@@ -29,6 +29,18 @@ final class EnvConfigStore {
             "HEARTH_LOG_LEVEL=INFO",
             "HEARTH_WEB_RESEARCH_ENABLED=true",
         ]
+        if !config.skipIMessageForNow {
+            lines.append("HEARTH_CHANNEL_IMESSAGE_ENABLED=true")
+            lines.append(
+                "HEARTH_IMESSAGE_INBOX_PATH=\(paths.applicationSupport.path)/imessage-inbox.jsonl"
+            )
+            lines.append(
+                "HEARTH_IMESSAGE_ALLOW_UNRESTRICTED=\(config.imessageAllowUnrestricted ? "true" : "false")"
+            )
+            lines.append("HEARTH_IMESSAGE_POLL_SECONDS=2")
+        } else {
+            lines.append("HEARTH_CHANNEL_IMESSAGE_ENABLED=false")
+        }
         let body = lines.joined(separator: "\n") + "\n"
         try body.write(to: paths.envFile, atomically: true, encoding: .utf8)
     }

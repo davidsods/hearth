@@ -9,6 +9,8 @@ struct OnboardingStore {
     var allowedChatIds: String
     var allowUnrestricted: Bool
     var skipTelegramForNow: Bool
+    var skipIMessageForNow: Bool
+    var imessageAllowUnrestricted: Bool
 
     static func initial() -> OnboardingStore {
         let defaultRepo = HearthPaths.shared.defaultRepoRootFromBundle()
@@ -19,7 +21,9 @@ struct OnboardingStore {
             telegramToken: "",
             allowedChatIds: "",
             allowUnrestricted: false,
-            skipTelegramForNow: false
+            skipTelegramForNow: false,
+            skipIMessageForNow: false,
+            imessageAllowUnrestricted: true
         )
     }
 }

@@ -25,8 +25,11 @@ HEARTH_IMESSAGE_POLL_SECONDS=2
 
 ## macOS permissions & entitlements
 
+Hearth.app onboarding includes a guided step that deep-links to **Privacy_AllFiles** (chat.db / Full Disk Access) and **Privacy_Automation** (Messages), verifies both checks, and allows **Skip iMessage for now**.
+
 | Requirement | Notes |
 |-------------|-------|
+| **Full Disk Access** | Required to read `~/Library/Messages/chat.db` for inbound message detection. |
 | **Automation → Messages.app** | Required for AppleScript send path. User grants in System Settings → Privacy & Security. |
 | **App Store / notarization** | No public iMessage entitlement for arbitrary assistants. Hearth stays **dev-signed / private distribution** until Apple policy is clear. |
 | **Private APIs (IMCore)** | Faster inbound detection but **high review / ToS risk** — deferred; bridge file is the supported scaffold. |

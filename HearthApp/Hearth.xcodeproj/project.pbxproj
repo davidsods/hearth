@@ -17,6 +17,9 @@
 		E10000000000000000000008 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000018 /* OnboardingView.swift */; };
 		E10000000000000000000009 /* StatusMenuView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000019 /* StatusMenuView.swift */; };
 		E1000000000000000000000B /* AutoUpdateController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001D /* AutoUpdateController.swift */; };
+		E1000000000000000000000C /* IMessagePermissionChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001E /* IMessagePermissionChecker.swift */; };
+		E1000000000000000000000D /* IMessageOnboardingStepView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001F /* IMessageOnboardingStepView.swift */; };
+		E1000000000000000000000E /* IMessagePermissionCheckerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */; };
 		E1000000000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001A /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -35,6 +38,10 @@
 		E1000000000000000000001B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		E1000000000000000000001C /* Hearth.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Hearth.entitlements; sourceTree = "<group>"; };
 		E1000000000000000000001D /* AutoUpdateController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoUpdateController.swift; sourceTree = "<group>"; };
+		E1000000000000000000001E /* IMessagePermissionChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMessagePermissionChecker.swift; sourceTree = "<group>"; };
+		E1000000000000000000001F /* IMessageOnboardingStepView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMessageOnboardingStepView.swift; sourceTree = "<group>"; };
+		E10000000000000000000020 /* HearthTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HearthTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMessagePermissionCheckerTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -52,6 +59,7 @@
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000031 /* Hearth */,
+				E10000000000000000000033 /* HearthTests */,
 				E10000000000000000000032 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -69,6 +77,8 @@
 				E10000000000000000000018 /* OnboardingView.swift */,
 				E10000000000000000000019 /* StatusMenuView.swift */,
 				E1000000000000000000001D /* AutoUpdateController.swift */,
+				E1000000000000000000001E /* IMessagePermissionChecker.swift */,
+				E1000000000000000000001F /* IMessageOnboardingStepView.swift */,
 				E1000000000000000000001A /* Assets.xcassets */,
 				E1000000000000000000001B /* Info.plist */,
 				E1000000000000000000001C /* Hearth.entitlements */,
@@ -80,11 +90,30 @@
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000010 /* Hearth.app */,
+				E10000000000000000000020 /* HearthTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
+		E10000000000000000000033 /* HearthTests */ = {
+			isa = PBXGroup;
+			children = (
+				E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */,
+			);
+			path = HearthTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
+
+/* Begin PBXContainerItemProxy section */
+		E10000000000000000000043 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E10000000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000000000000000000040;
+			remoteInfo = Hearth;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXNativeTarget section */
 		E10000000000000000000040 /* Hearth */ = {
@@ -104,7 +133,32 @@
 			productReference = E10000000000000000000010 /* Hearth.app */;
 			productType = "com.apple.product-type.application";
 		};
+		E10000000000000000000045 /* HearthTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E10000000000000000000065 /* Build configuration list for PBXNativeTarget "HearthTests" */;
+			buildPhases = (
+				E10000000000000000000046 /* Sources */,
+				E10000000000000000000047 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				E10000000000000000000048 /* PBXTargetDependency */,
+			);
+			name = HearthTests;
+			productName = HearthTests;
+			productReference = E10000000000000000000020 /* HearthTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
+
+/* Begin PBXTargetDependency section */
+		E10000000000000000000048 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000000000000000000040 /* Hearth */;
+			targetProxy = E10000000000000000000043 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXProject section */
 		E10000000000000000000050 /* Project object */ = {
@@ -116,6 +170,10 @@
 				TargetAttributes = {
 					E10000000000000000000040 = {
 						CreatedOnToolsVersion = 15.0;
+					};
+					E10000000000000000000045 = {
+						CreatedOnToolsVersion = 15.0;
+						TestTargetID = E10000000000000000000040;
 					};
 				};
 			};
@@ -133,6 +191,7 @@
 			projectRoot = "";
 			targets = (
 				E10000000000000000000040 /* Hearth */,
+				E10000000000000000000045 /* HearthTests */,
 			);
 		};
 /* End PBXProject section */
@@ -147,6 +206,16 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		E10000000000000000000047 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		E10000000000000000000041 /* Sources */ = {
@@ -163,6 +232,16 @@
 				E10000000000000000000008 /* OnboardingView.swift in Sources */,
 				E10000000000000000000009 /* StatusMenuView.swift in Sources */,
 				E1000000000000000000000B /* AutoUpdateController.swift in Sources */,
+				E1000000000000000000000C /* IMessagePermissionChecker.swift in Sources */,
+				E1000000000000000000000D /* IMessageOnboardingStepView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E10000000000000000000046 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E1000000000000000000000E /* IMessagePermissionCheckerTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,6 +291,7 @@
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Hearth/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -250,6 +330,34 @@
 			};
 			name = Release;
 		};
+		E10000000000000000000063 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.hearth.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Hearth.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Hearth";
+			};
+			name = Debug;
+		};
+		E10000000000000000000064 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.hearth.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Hearth.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Hearth";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -267,6 +375,15 @@
 			buildConfigurations = (
 				E10000000000000000000061 /* Debug */,
 				E10000000000000000000062 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E10000000000000000000065 /* Build configuration list for PBXNativeTarget "HearthTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E10000000000000000000063 /* Debug */,
+				E10000000000000000000064 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

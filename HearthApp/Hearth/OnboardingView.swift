@@ -5,6 +5,7 @@ struct OnboardingView: View {
     @State private var step = 0
     @State private var config = OnboardingStore.initial()
     @State private var ollamaOK = false
+    @State private var imessagePermissionsOK = false
     @State private var busy = false
 
     var body: some View {
@@ -14,10 +15,11 @@ struct OnboardingView: View {
                 welcomeStep.tag(0)
                 ollamaStep.tag(1)
                 telegramStep.tag(2)
-                installStep.tag(3)
+                imessageStep.tag(3)
+                installStep.tag(4)
             }
             .tabViewStyle(.automatic)
-            .frame(maxHeight: 380)
+            .frame(maxHeight: 420)
 
             if let err = appState.lastError {
                 Text(err)
@@ -31,10 +33,10 @@ struct OnboardingView: View {
                     Button("Back") { step -= 1 }
                 }
                 Spacer()
-                if step < 3 {
+                if step < 4 {
                     Button("Continue") { step += 1 }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(step == 1 && !ollamaOK)
+                        .disabled(continueDisabled)
                 } else {
                     Button(busy ? "Working…" : "Install & start") {
                         busy = true
@@ -67,7 +69,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("What you’ll need")
                 .font(.headline)
-            Text("• Ollama running with a chat model\n• Optional: Telegram bot token for messaging\n• About one minute — we handle the Python venv for you")
+            Text("• Ollama running with a chat model\n• Optional: Telegram bot token or iMessage permissions\n• About one minute — we handle the Python venv for you")
             Text("Hearth repo path")
                 .font(.headline)
                 .padding(.top, 8)
@@ -97,6 +99,19 @@ struct OnboardingView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var continueDisabled: Bool {
+        if step == 1 && !ollamaOK { return true }
+        if step == 3 && !imessagePermissionsOK { return true }
+        return false
+    }
+
+    private var imessageStep: some View {
+        IMessageOnboardingStepView(
+            skipIMessage: $config.skipIMessageForNow,
+            permissionsReady: $imessagePermissionsOK
+        )
     }
 
     private var telegramStep: some View {

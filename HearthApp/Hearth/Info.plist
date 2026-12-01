@@ -28,5 +28,7 @@
 	<string>Hearth reads and creates calendar events when you ask (on-device assistant).</string>
 	<key>NSRemindersUsageDescription</key>
 	<string>Hearth manages reminders you request locally.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Hearth needs to control Messages so it can send iMessage replies you approve.</string>
 </dict>
 </plist>
