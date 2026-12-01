@@ -36,8 +36,8 @@ Use this list when inviting a trusted tester to run Hearth on a spare Mac mini (
 
 ### WhatsApp (optional)
 
-- [ ] David completes Meta Business setup (`docs/whatsapp-setup.md`).
-- [ ] Tunnel to loopback webhook if not on the same LAN.
+- [ ] David completes Meta Business setup (`docs/whatsapp-setup.md`) — token, phone number ID, verify token, **app secret**, allowlist.
+- [ ] HTTPS tunnel to `http://127.0.0.1:8765/webhook` (Cloudflare Tunnel or ngrok; see guide).
 
 ## Verify core jobs
 
