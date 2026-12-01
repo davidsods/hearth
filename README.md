@@ -49,7 +49,7 @@ hearth-daemon
 
 ### Continuous integration
 
-Every pull request and push to `main` runs **pytest** on Ubuntu via [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Changes under `HearthApp/` also run adhoc **xcodebuild** on macOS ([`macos-build.yml`](.github/workflows/macos-build.yml)). Dev-signed beta builds and Sparkle appcast updates use [`macos-app-release.yml`](.github/workflows/macos-app-release.yml) ([`docs/auto-update.md`](docs/auto-update.md)).
+Every pull request and push to `main` runs **pytest** on Ubuntu via [`.github/workflows/ci.yml`](.github/workflows/ci.yml). After merge to `main`, changes under `HearthApp/` run adhoc **xcodebuild** on macOS ([`macos-build.yml`](.github/workflows/macos-build.yml)). Dev-signed beta builds and Sparkle appcast updates use [`macos-app-release.yml`](.github/workflows/macos-app-release.yml) ([`docs/auto-update.md`](docs/auto-update.md)).
 
 ### Messaging channels (M6)
 
