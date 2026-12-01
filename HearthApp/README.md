@@ -68,9 +68,9 @@ Stub `Hearth.entitlements` is minimal. Before shipping Mail/Calendar/Reminders b
 - Full Disk Access → user-directed in **System Settings** (documented in `docs/macos-integration.md`)
 - Apple Events / Mail → tighten when replacing M3 stubs
 
-## Auto-update (M7 placeholder)
+## Auto-update (Sparkle stub + GitHub appcast)
 
-`Hearth/AutoUpdateController.swift` is a **no-op stub** (`isEnabled = false`) until David hosts a signed appcast and adds Sparkle. See `docs/auto-update.md` and `docs/RISKS.md` #23.
+`Hearth/AutoUpdateController.swift` points at the GitHub Pages appcast (`https://davidsods.github.io/hearth/appcast.xml`) but stays **disabled** (`isEnabled = false`) until Sparkle SPM and EdDSA public key land in `Info.plist`. CI publishes dev-signed ZIPs via [`macos-app-release.yml`](../.github/workflows/macos-app-release.yml). See `docs/auto-update.md` and `docs/RISKS.md` #23.
 
 ## Python integration hooks
 
