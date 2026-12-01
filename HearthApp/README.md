@@ -26,7 +26,8 @@ Native **menu bar** supervisor for `hearth-daemon`: guided onboarding, LaunchAge
 3. On first launch, complete onboarding:
    - Confirm **Hearth repo path** (defaults to the folder two levels above `HearthApp` when running from Xcode).
    - Pick an **Ollama model** name (default `llama3.2`).
-   - **Telegram** is optional in the UI copy, but the daemon requires a BotFather token before it will stay running — you can skip onboarding and add the token later in **Settings**.
+   - **Telegram** is optional — skip and add a BotFather token later if you prefer.
+   - **iMessage** step explains Full Disk Access (chat.db) and Automation (Messages), opens the correct System Settings panes, verifies both checks, or **Skip iMessage for now**.
    - Click **Install & start** to bootstrap `~/Library/Application Support/Hearth/venv`, write `.env`, and load `com.hearth.daemon` LaunchAgent.
 
 4. Use the menu bar **flame** icon for status, start/stop, logs, and settings.
