@@ -1,4 +1,4 @@
-# macOS integration notes (M3 core tools)
+# macOS integration notes (M3 tools + M5 app shell)
 
 Hearth's daemon runs on a Mac mini and uses **least-privilege** tool adapters. Linux/CI uses stubs and portable fallbacks so pytest can run without Apple frameworks.
 
@@ -47,3 +47,15 @@ Set `HEARTH_FILE_SEARCH_ROOTS` to comma-separated paths to scope search (recomme
 5. `add_reminder` — should complete without approval gate.
 
 Stub adapters log intent until the Swift app shell requests TCC prompts in M5.
+
+## M5 — Hearth.app supervisor
+
+| Piece | Location |
+|-------|----------|
+| Swift menu bar app | `HearthApp/` (build: `HearthApp/README.md`) |
+| LaunchAgent label | `com.hearth.daemon` |
+| User config + venv | `~/Library/Application Support/Hearth/` |
+| Bootstrap script | `scripts/hearth-daemon-bootstrap.sh` |
+| Health check | `hearth-daemon --doctor` (JSON) |
+
+The app writes `.env` under Application Support, bootstraps an editable venv from the repo, and loads a user LaunchAgent — no root, no inbound ports on the daemon.

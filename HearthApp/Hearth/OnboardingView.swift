@@ -1,0 +1,138 @@
+import SwiftUI
+
+struct OnboardingView: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var step = 0
+    @State private var config = OnboardingStore.initial()
+    @State private var ollamaOK = false
+    @State private var busy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            TabView(selection: $step) {
+                welcomeStep.tag(0)
+                ollamaStep.tag(1)
+                telegramStep.tag(2)
+                installStep.tag(3)
+            }
+            .tabViewStyle(.automatic)
+            .frame(maxHeight: 380)
+
+            if let err = appState.lastError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+
+            HStack {
+                if step > 0 {
+                    Button("Back") { step -= 1 }
+                }
+                Spacer()
+                if step < 3 {
+                    Button("Continue") { step += 1 }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(step == 1 && !ollamaOK)
+                } else {
+                    Button(busy ? "Working…" : "Install & start") {
+                        busy = true
+                        Task {
+                            await appState.bootstrapAndStart(config: config)
+                            busy = false
+                        }
+                    }
+                    .disabled(busy)
+                }
+            }
+        }
+        .padding(24)
+        .task {
+            ollamaOK = await OllamaService.isReachable()
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Hearth setup")
+                .font(.title2.bold())
+            Text("Private assistant on your Mac mini — no cloud LLM, no Docker.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var welcomeStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What you’ll need")
+                .font(.headline)
+            Text("• Ollama running with a chat model\n• Optional: Telegram bot token for messaging\n• About one minute — we handle the Python venv for you")
+            Text("Hearth repo path")
+                .font(.headline)
+                .padding(.top, 8)
+            TextField("Path to hearth git checkout", text: repoPathBinding)
+                .textFieldStyle(.roundedBorder)
+            Text("Used to install the daemon into Application Support.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var ollamaStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: ollamaOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(ollamaOK ? .green : .orange)
+                Text(ollamaOK ? "Ollama is reachable on this Mac" : "Start Ollama (ollama serve), then retry")
+            }
+            Button("Check again") {
+                Task { ollamaOK = await OllamaService.isReachable() }
+            }
+            Text("Model name")
+                .font(.headline)
+            TextField("e.g. llama3.2", text: $config.ollamaModel)
+                .textFieldStyle(.roundedBorder)
+            Text("Use a model you’ve already pulled (`ollama pull <name>`). Hearth does not call cloud APIs.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var telegramStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Telegram (optional now)")
+                .font(.headline)
+            Text("Messaging-first is the product goal. For now, Telegram is the supported channel. You can skip and add a BotFather token later in Settings — the daemon stays off until a token is set.")
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("I’ll configure Telegram later", isOn: $config.skipTelegramForNow)
+            if !config.skipTelegramForNow {
+                SecureField("BotFather token", text: $config.telegramToken)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Allowed chat IDs (comma-separated)", text: $config.allowedChatIds)
+                    .textFieldStyle(.roundedBorder)
+                Toggle("Allow any chat (local dogfooding only)", isOn: $config.allowUnrestricted)
+            }
+        }
+    }
+
+    private var installStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Ready to install")
+                .font(.headline)
+            Label("Creates ~/Library/Application Support/Hearth", systemImage: "folder")
+            Label("Registers LaunchAgent com.hearth.daemon", systemImage: "gearshape")
+            Label("Runs hearth-daemon under your user (no root)", systemImage: "person")
+            Text("After install, use the menu bar flame icon for status and logs.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var repoPathBinding: Binding<String> {
+        Binding(
+            get: { config.repoRootURL.path },
+            set: { config.repoRootURL = URL(fileURLWithPath: $0, isDirectory: true) }
+        )
+    }
+}
