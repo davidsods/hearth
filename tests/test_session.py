@@ -1,0 +1,144 @@
+"""Conversation service: preference capture + approval interception without Ollama."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from hearth_daemon.approvals import (
+    ApprovalGate,
+    ImpactTag,
+    outbound_stub_log,
+    register_default_executors,
+    reset_outbound_stub_log,
+)
+from hearth_daemon.memory import MemoryStore
+from hearth_daemon.session import ConversationService, maybe_extract_preference
+
+
+@pytest.fixture(autouse=True)
+def _clear_stub_log() -> None:
+    reset_outbound_stub_log()
+    yield
+    reset_outbound_stub_log()
+
+
+def test_maybe_extract_preference() -> None:
+    assert maybe_extract_preference("Remember that I prefer dark mode") == (
+        "preference",
+        "dark mode",
+    )
+    assert maybe_extract_preference("My preferred name is David") == (
+        "preferred_name",
+        "David",
+    )
+    assert maybe_extract_preference("remember that my timezone is UTC") == (
+        "timezone",
+        "UTC",
+    )
+    assert maybe_extract_preference("what's the weather?") is None
+
+
+@pytest.mark.asyncio
+async def test_preference_saved_and_survives_restart(tmp_path: Path) -> None:
+    db = tmp_path / "hearth.db"
+    memory = MemoryStore(db)
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+
+    agent = MagicMock()
+    # ConversationService calls chat() which uses agent.run — patch via module.
+    service = ConversationService(memory=memory, approvals=approvals, agent=agent)
+
+    async def fake_chat(*_a: Any, **_k: Any) -> str:
+        return "I'll remember that."
+
+    import hearth_daemon.session as session_mod
+
+    monkey_chat = AsyncMock(side_effect=fake_chat)
+    original = session_mod.chat
+    session_mod.chat = monkey_chat  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "My preferred name is David")
+        assert result.preference_saved == ("preferred_name", "David")
+        assert memory.get_preference("preferred_name") is not None
+        assert memory.get_preference("preferred_name").value == "David"  # type: ignore[union-attr]
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+    with MemoryStore(db) as restarted:
+        fact = restarted.get_preference("preferred_name")
+        assert fact is not None
+        assert fact.value == "David"
+
+
+@pytest.mark.asyncio
+async def test_pending_approval_blocks_agent_and_denial_skips_send(
+    tmp_path: Path,
+) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    service = ConversationService(memory=memory, approvals=approvals, agent=agent)
+
+    approvals.request(
+        "1",
+        action_type="outbound_send",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send to 'Ada': 'Hello'",
+        payload={"recipient": "Ada", "body": "Hello"},
+    )
+
+    import hearth_daemon.session as session_mod
+
+    monkey_chat = AsyncMock(return_value="should not run")
+    original = session_mod.chat
+    session_mod.chat = monkey_chat  # type: ignore[assignment]
+    try:
+        denied = await service.handle_turn("1", "no")
+        assert denied.handled_as_approval is True
+        assert outbound_stub_log() == []
+        monkey_chat.assert_not_called()
+
+        # No pending anymore — a later yes must not resurrect the send.
+        approvals.request(
+            "1",
+            action_type="outbound_send",
+            impact=ImpactTag.OUTBOUND,
+            summary="Send to 'Ada': 'Hello'",
+            payload={"recipient": "Ada", "body": "Hello"},
+        )
+        approved = await service.handle_turn("1", "yes")
+        assert approved.handled_as_approval is True
+        assert outbound_stub_log() == [{"recipient": "Ada", "body": "Hello"}]
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+def test_telegram_deny_by_default() -> None:
+    from hearth_daemon.config import Settings
+
+    settings = Settings(
+        HEARTH_TELEGRAM_ALLOWED_CHAT_IDS="",
+        HEARTH_TELEGRAM_ALLOW_UNRESTRICTED="false",
+    )
+    assert settings.telegram_chat_allowed(123) is False
+
+    open_settings = Settings(
+        HEARTH_TELEGRAM_ALLOWED_CHAT_IDS="",
+        HEARTH_TELEGRAM_ALLOW_UNRESTRICTED="true",
+    )
+    assert open_settings.telegram_chat_allowed(123) is True
+
+    listed = Settings(
+        HEARTH_TELEGRAM_ALLOWED_CHAT_IDS="42,99",
+        HEARTH_TELEGRAM_ALLOW_UNRESTRICTED="false",
+    )
+    assert listed.telegram_chat_allowed(42) is True
+    assert listed.telegram_chat_allowed(7) is False

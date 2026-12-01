@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hearth-daemon"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hearth daemon — private always-on personal AI assistant runtime (Ollama + PydanticAI + Telegram)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,6 +19,12 @@ dependencies = [
     "python-telegram-bot==22.5",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+]
+
 [project.scripts]
 hearth-daemon = "hearth_daemon.__main__:main"
 
@@ -28,9 +34,16 @@ packages = ["src/hearth_daemon"]
 [tool.hatch.build.targets.sdist]
 include = [
     "src/hearth_daemon",
+    "tests",
     "docs",
     "README.md",
     "LICENSE",
     "NOTICE",
     ".env.example",
 ]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]

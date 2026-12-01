@@ -9,10 +9,13 @@ import sys
 
 from hearth_daemon import PRODUCT_NAME, __version__
 from hearth_daemon.agent import build_agent
+from hearth_daemon.approvals import ApprovalGate, register_default_executors
 from hearth_daemon.config import MissingConfigError, Settings
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.ollama_client import OllamaUnavailableError, check_ollama
+from hearth_daemon.session import ConversationService
 from hearth_daemon.telegram_bot import build_telegram_app
+from hearth_daemon.memory import MemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +38,13 @@ def _run(argv: list[str] | None = None) -> int:
         logger.error("%s", exc)
         return 1
 
+    if not settings.telegram_allowed_chat_ids and not settings.telegram_allow_unrestricted:
+        logger.warning(
+            "Telegram allowlist is empty and HEARTH_TELEGRAM_ALLOW_UNRESTRICTED is false — "
+            "all chats will be denied. Set HEARTH_TELEGRAM_ALLOWED_CHAT_IDS or, for local "
+            "dogfooding only, HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=true."
+        )
+
     try:
         asyncio.run(_async_main(settings))
     except KeyboardInterrupt:
@@ -54,8 +64,21 @@ def _run(argv: list[str] | None = None) -> int:
 
 async def _async_main(settings: Settings) -> None:
     await check_ollama(settings)
+
+    db_path = settings.sqlite_path()
+    memory = MemoryStore(db_path)
+    logger.info("SQLite memory at %s", db_path)
+
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+
     agent = build_agent(settings)
-    application = build_telegram_app(settings, agent)
+    conversation = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        agent=agent,
+    )
+    application = build_telegram_app(settings, conversation)
 
     stop_event = asyncio.Event()
 
@@ -76,18 +99,21 @@ async def _async_main(settings: Settings) -> None:
     assert application.updater is not None
     await application.updater.start_polling(drop_pending_updates=True)
     logger.info(
-        "%s is online on Telegram (model=%s). Send a message to your bot.",
+        "%s is online on Telegram (model=%s). Send a message to your bot. "
+        "No inbound ports are opened by the daemon (long-poll only).",
         PRODUCT_NAME,
         settings.ollama_model,
     )
 
-    await stop_event.wait()
-
-    logger.info("Stopping %s…", PRODUCT_NAME)
-    await application.updater.stop()
-    await application.stop()
-    await application.shutdown()
-    logger.info("%s stopped.", PRODUCT_NAME)
+    try:
+        await stop_event.wait()
+    finally:
+        logger.info("Stopping %s…", PRODUCT_NAME)
+        await application.updater.stop()
+        await application.stop()
+        await application.shutdown()
+        memory.close()
+        logger.info("%s stopped.", PRODUCT_NAME)
 
 
 if __name__ == "__main__":
