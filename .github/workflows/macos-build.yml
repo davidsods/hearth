@@ -1,0 +1,40 @@
+name: macOS build (Hearth.app)
+
+on:
+  # macOS runners are not available on forked/PR jobs in this private repo; validate on main.
+  push:
+    branches: [main]
+    paths:
+      - "HearthApp/**"
+      - ".github/workflows/macos-build.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  XCODE_PROJECT: HearthApp/Hearth.xcodeproj
+  XCODE_SCHEME: Hearth
+
+jobs:
+  xcodebuild:
+    name: Xcode Release build (adhoc)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Release \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            ONLY_ACTIVE_ARCH=NO \
+            build

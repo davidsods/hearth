@@ -2,18 +2,18 @@ import Foundation
 
 /// Sparkle auto-update placeholder (M7). See `docs/auto-update.md`.
 ///
-/// Production feed URL, EdDSA keys, and notarized builds require David's Apple Developer
-/// account (see `docs/RISKS.md` #15). Keep disabled until the first notarized release.
+/// Appcast is hosted on GitHub Pages; release ZIPs on GitHub Releases. Sparkle SPM and
+/// `isEnabled` stay off until David adds the framework and (optionally) Developer ID builds.
 enum AutoUpdateController {
-    /// Flip to `true` only after Sparkle SPM dependency and hosted `appcast.xml` exist.
+    /// Flip to `true` only after Sparkle SPM is linked and EdDSA public key is in `Info.plist`.
     static let isEnabled = false
 
-    /// Placeholder — replace with a real HTTPS appcast when hosting is ready.
-    static let feedURLPlaceholder = "https://hearth.example.com/appcast.xml"
+    /// Canonical feed — must match `hearth_daemon.release_config.SPARKLE_APPCAST_FEED_URL`.
+    static let feedURL = "https://davidsods.github.io/hearth/appcast.xml"
 
-    /// No-op today. Future: `SUUpdater.shared().checkForUpdates(nil)` (Sparkle 2.x).
+    /// No-op today. Future: Sparkle 2.x `SPUUpdater` with `feedURL` above.
     static func checkForUpdatesIfNeeded() {
         guard isEnabled else { return }
-        // Integrate Sparkle after Developer ID + appcast (docs/auto-update.md).
+        // Integrate Sparkle after SPM + SUPublicEDKey (docs/auto-update.md).
     }
 }

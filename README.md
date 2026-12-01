@@ -9,7 +9,7 @@
 | **Daemon developers** | [Local development](#local-development-daemon-only) below |
 | **Product / architecture** | [`docs/SPEC.md`](docs/SPEC.md), [`docs/architecture.md`](docs/architecture.md) |
 
-**M7 (polish)** adds GitHub Actions pytest CI, opt-in local crash reports, Sparkle auto-update placeholder, beta onboarding docs, and version **0.7.0**. Messaging channels from **M6** (Telegram, iMessage scaffold, WhatsApp Cloud adapter) and the **M5** menu bar app remain the recommended install path.
+**M7 (polish)** adds GitHub Actions pytest CI, opt-in local crash reports, Sparkle appcast + macOS release workflows, beta onboarding docs, and version **0.7.0**. Messaging channels from **M6** (Telegram, iMessage scaffold, WhatsApp Cloud adapter) and the **M5** menu bar app remain the recommended install path.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ hearth-daemon
 
 ### Continuous integration
 
-Every pull request and push to `main` runs **pytest** on Ubuntu via [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Swift/Xcode builds are still manual on a Mac ([RISKS.md](docs/RISKS.md) #17).
+Every pull request and push to `main` runs **pytest** on Ubuntu via [`.github/workflows/ci.yml`](.github/workflows/ci.yml). After merge to `main`, changes under `HearthApp/` run adhoc **xcodebuild** on macOS ([`macos-build.yml`](.github/workflows/macos-build.yml)). Dev-signed beta builds and Sparkle appcast updates use [`macos-app-release.yml`](.github/workflows/macos-app-release.yml) ([`docs/auto-update.md`](docs/auto-update.md)).
 
 ### Messaging channels (M6)
 
@@ -74,7 +74,7 @@ Enable with `HEARTH_CHANNEL_*_ENABLED` in `.env.example`.
 | Topic | Docs |
 |-------|------|
 | Opt-in **local** crash reports (no upload) | `docs/crash-reporting.md` |
-| Sparkle auto-update **placeholder** | `docs/auto-update.md` |
+| Sparkle appcast + GitHub Releases (dev-signed) | `docs/auto-update.md` |
 | Beta onboarding checklist | `docs/private-beta-onboarding.md` |
 
 ### Environment variables
