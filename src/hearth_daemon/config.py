@@ -64,6 +64,21 @@ class Settings(BaseSettings):
 
     log_level: str = Field(default="INFO", validation_alias="HEARTH_LOG_LEVEL")
 
+    # M3 — core tools (least-privilege defaults)
+    file_search_roots: list[Path] = Field(
+        default_factory=list,
+        validation_alias="HEARTH_FILE_SEARCH_ROOTS",
+        description="Optional comma-separated roots for file search; empty = platform default.",
+    )
+    web_research_enabled: bool = Field(
+        default=True,
+        validation_alias="HEARTH_WEB_RESEARCH_ENABLED",
+    )
+    web_research_max_bytes: int = Field(
+        default=512_000,
+        validation_alias="HEARTH_WEB_RESEARCH_MAX_BYTES",
+    )
+
     @field_validator("telegram_allowed_chat_ids", mode="before")
     @classmethod
     def _parse_chat_ids(cls, value: object) -> object:
@@ -83,6 +98,18 @@ class Settings(BaseSettings):
     def _parse_data_dir(cls, value: object) -> object:
         if value is None or value == "":
             return Path("data")
+        return value
+
+    @field_validator("file_search_roots", mode="before")
+    @classmethod
+    def _parse_file_search_roots(cls, value: object) -> object:
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return [Path(p) for p in value]
+        if isinstance(value, (str, Path)):
+            parts = [p.strip() for p in str(value).split(",") if p.strip()]
+            return [Path(p) for p in parts]
         return value
 
     def require_telegram_token(self) -> str:

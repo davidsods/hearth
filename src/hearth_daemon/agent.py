@@ -29,7 +29,14 @@ SYSTEM_PROMPT_BASE = (
     "- Never claim you sent, deleted, or spent anything unless a tool result confirms it.\n"
     "- High-impact actions (outbound send / delete / spend) require the user's explicit yes "
     "in chat. If a tool says approval is required, tell the user clearly and wait.\n"
-    "- Do not invent tool results."
+    "- Do not invent tool results.\n\n"
+    "Core tools (M3):\n"
+    "- `search_local_files` — local Spotlight/file search (read-only).\n"
+    "- `research_web_page` — fetch public pages as text (sandboxed HTTP; inference stays local).\n"
+    "- `search_email` / `list_calendar_events` / `list_reminders` — read-only stubs until Mac "
+    "permissions are granted.\n"
+    "- `send_email` and `create_calendar_event` — outbound; require approval before you claim success.\n"
+    "- `add_reminder` — local reminder (no send approval)."
 )
 
 
@@ -103,6 +110,10 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
             "APPROVAL_REQUIRED — do not claim the message was sent. "
             f"Tell the user: {prompt}"
         )
+
+    from hearth_daemon.tools.registry import register_core_tools
+
+    register_core_tools(agent, settings)
 
     logger.info(
         "Built %s agent (model=%s base_url=%s)",

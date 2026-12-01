@@ -12,3 +12,7 @@ Running register of risks, deferred work, and tech debt. Update this file whenev
 | 6 | Outbound send is a stub (logged, not delivered) | Cannot actually message third parties yet; easy to over-trust demos | **M3+** real channel/email send tools still behind the same approval gate | Open (deferred by design) |
 | 7 | Preference learning still partly heuristic + model tool-calling | Model may miss `save_preference`; narrow regex only catches clear phrasings | Improve extraction / always-on memory writes in **M3/M4**; keep gate + SQLite as source of truth | Open |
 | 8 | Approval yes/no parser is English keyword–based | Non-English or ambiguous confirmations may not unlock a pending action (safe: still no auto-run) | Broader NLU or button UX in later channel polish (**M6/M7**) | Open |
+| 9 | Web research tool performs outbound HTTP | Page content leaves sites (not LLM prompts); mis-fetch could leak assistant context in URLs | Keep SSRF/size limits; document in README; optional disable via env | Open (mitigated M3) |
+| 10 | Mail / Calendar / Reminders are stubs without EventKit/Mail bridges | Demo may look capable before TCC permissions exist | **M5** Mac app requests permissions; real bridges **M5/M6** | Open |
+| 11 | Spotlight search may need Full Disk Access for some paths | File search misses files outside granted volumes | Document in `docs/macos-integration.md`; scoped roots via env | Open |
+| 12 | `mdfind` subprocess on macOS | Rare timeout/hang on huge indexes | Timeout + walk fallback | Open (mitigated M3) |
