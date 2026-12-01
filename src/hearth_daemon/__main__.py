@@ -12,6 +12,11 @@ from hearth_daemon.agent import build_agent
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
 from hearth_daemon.channels.hub import build_channel_hub
 from hearth_daemon.config import MissingConfigError, Settings
+from hearth_daemon.crash_reporting import (
+    install_asyncio_exception_handler,
+    install_unhandled_exception_hook,
+    record_error,
+)
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.ollama_client import OllamaUnavailableError, check_ollama
@@ -37,8 +42,14 @@ def _run(argv: list[str] | None = None) -> int:
         print(__version__)
         return 0
 
+    settings: Settings | None = None
     settings = Settings()
     configure_logging(settings.log_level)
+    install_unhandled_exception_hook(
+        settings.data_dir,
+        enabled=settings.crash_reporting_enabled,
+        max_files=settings.crash_reporting_max_files,
+    )
     logger.info("Starting %s daemon v%s", PRODUCT_NAME, __version__)
 
     if (
@@ -63,13 +74,26 @@ def _run(argv: list[str] | None = None) -> int:
     except OllamaUnavailableError as exc:
         logger.error("%s", exc)
         return 1
-    except Exception:
+    except Exception as exc:
+        if settings is not None:
+            record_error(
+                settings.data_dir,
+                exc,
+                enabled=settings.crash_reporting_enabled,
+                max_files=settings.crash_reporting_max_files,
+                origin="daemon.main",
+            )
         logger.exception("%s daemon crashed", PRODUCT_NAME)
         return 1
     return 0
 
 
 async def _async_main(settings: Settings) -> None:
+    install_asyncio_exception_handler(
+        settings.data_dir,
+        enabled=settings.crash_reporting_enabled,
+        max_files=settings.crash_reporting_max_files,
+    )
     await check_ollama(settings)
 
     db_path = settings.sqlite_path()

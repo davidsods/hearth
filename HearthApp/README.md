@@ -56,7 +56,7 @@ launchctl unload ~/Library/LaunchAgents/com.hearth.daemon.plist
 | Stage | Who | Steps |
 |-------|-----|--------|
 | **M5 (now)** | Any developer | Xcode → **Signing & Capabilities** → Team = your Apple ID → **Sign to Run Locally**. Gatekeeper may require **Right-click → Open** on first launch. |
-| **Production** | **David's Apple Developer Program** membership | 1) Create **Developer ID Application** certificate. 2) Enable Hardened Runtime + entitlements as TCC bridges land. 3) `notarytool submit` + staple. 4) Sparkle or similar for updates (M7). |
+| **Production** | **David's Apple Developer Program** membership | 1) Create **Developer ID Application** certificate. 2) Enable Hardened Runtime + entitlements as TCC bridges land. 3) `notarytool submit` + staple. 4) Wire Sparkle via `AutoUpdateController.swift` (`docs/auto-update.md`). |
 
 **Blocker:** CI and cloud agents cannot complete notarization without David's credentials and App Store Connect API key. Do not guess certificate IDs — use Apple Developer portal when ready.
 
@@ -67,6 +67,10 @@ Stub `Hearth.entitlements` is minimal. Before shipping Mail/Calendar/Reminders b
 - Calendar / Reminders → `com.apple.security.personal-information.calendars` (and Reminders via EventKit usage strings in `Info.plist`)
 - Full Disk Access → user-directed in **System Settings** (documented in `docs/macos-integration.md`)
 - Apple Events / Mail → tighten when replacing M3 stubs
+
+## Auto-update (M7 placeholder)
+
+`Hearth/AutoUpdateController.swift` is a **no-op stub** (`isEnabled = false`) until David hosts a signed appcast and adds Sparkle. See `docs/auto-update.md` and `docs/RISKS.md` #23.
 
 ## Python integration hooks
 
