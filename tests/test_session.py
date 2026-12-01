@@ -17,6 +17,7 @@ from hearth_daemon.approvals import (
 )
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.session import ConversationService, maybe_extract_preference
+from hearth_daemon.skills.registry import SkillRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +25,10 @@ def _clear_stub_log() -> None:
     reset_outbound_stub_log()
     yield
     reset_outbound_stub_log()
+
+
+def _skills(tmp_path: Path, memory: MemoryStore) -> SkillRegistry:
+    return SkillRegistry(memory, tmp_path / "skills")
 
 
 def test_maybe_extract_preference() -> None:
@@ -51,7 +56,10 @@ async def test_preference_saved_and_survives_restart(tmp_path: Path) -> None:
 
     agent = MagicMock()
     # ConversationService calls chat() which uses agent.run — patch via module.
-    service = ConversationService(memory=memory, approvals=approvals, agent=agent)
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory, approvals=approvals, skills=skills, agent=agent
+    )
 
     async def fake_chat(*_a: Any, **_k: Any) -> str:
         return "I'll remember that."
@@ -84,7 +92,10 @@ async def test_pending_approval_blocks_agent_and_denial_skips_send(
     approvals = ApprovalGate(memory)
     register_default_executors(approvals)
     agent = MagicMock()
-    service = ConversationService(memory=memory, approvals=approvals, agent=agent)
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory, approvals=approvals, skills=skills, agent=agent
+    )
 
     approvals.request(
         "1",

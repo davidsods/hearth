@@ -124,6 +124,10 @@ class Settings(BaseSettings):
     def sqlite_path(self) -> Path:
         return Path(self.data_dir) / "hearth.db"
 
+    def skills_dir(self) -> Path:
+        """User-writable directory for enabled skill packages (manifest + SKILL.md)."""
+        return Path(self.data_dir) / "skills"
+
     def telegram_chat_allowed(self, chat_id: int) -> bool:
         """Deny-by-default: empty allowlist rejects unless unrestricted dogfood flag is set."""
         allowed = self.telegram_allowed_chat_ids

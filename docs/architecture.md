@@ -45,7 +45,7 @@
 2. **Agent core** — system prompt + memory retrieval + tool calling; confirmation gate for high-impact tools.
 3. **Memory** — short-term thread context; long-term preference facts; optional skill drafts awaiting approval.
 4. **Tools** — day-one: Mail/Calendar (EventKit / AppleScript or Graph where needed), Spotlight/file search, sandboxed browser/research, local reminders.
-5. **Approval gate** — tools tagged `destructive | outbound | spend` pause and ask in chat before running.
+5. **Approval gate** — tools tagged `destructive | outbound | spend | behavior` pause and ask in chat before running (skills use `behavior`).
 6. **App shell** — install Ollama if missing, pull default model, register LaunchAgent, guide channel linking.
 
 ### Messaging notes

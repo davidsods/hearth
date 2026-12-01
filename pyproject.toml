@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hearth-daemon"
-version = "0.3.0"
+version = "0.4.0"
 description = "Hearth daemon — private always-on personal AI assistant runtime (Ollama + PydanticAI + Telegram)"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -34,6 +34,7 @@ packages = ["src/hearth_daemon"]
 [tool.hatch.build.targets.sdist]
 include = [
     "src/hearth_daemon",
+    "skill_packages",
     "tests",
     "docs",
     "README.md",
