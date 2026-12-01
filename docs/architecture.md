@@ -58,17 +58,17 @@
 
 ## Milestone plan
 
+Shape **M2+** with the Product principles in `docs/SPEC.md`: one-click setup (no Docker/terminal/API keys), messaging-first local-only models, approval-gated self-improvement, and security defaults (sandbox, least privilege, no exposed ports).
+
 | Milestone | Outcome | Exit criteria |
 |-----------|---------|---------------|
 | **M1 — Skeleton** | Repo + SPEC + daemon hello-world talking to Ollama; Telegram echo/agent loop | Spec in `docs/SPEC.md`; `hearth-daemon` replies on Telegram via a local model |
-| **M2 — Memory & approvals** | SQLite memory; preference learning; confirmation gate for behavior changes and risky actions | Remembers a stated preference across restarts; refuses outbound send / delete / spend without yes; no behavior change without approval |
-| **M3 — Core tools** | Email, calendar, file search, web research, reminders — sandboxed, least-privilege | Each tool has a smoke path, approval tags where needed, and constrained permissions (no exposed ports by default) |
-| **M4 — Skills & routines** | Skill package format; draft → approve → enable | User can approve a proposed skill/automation and invoke it later; unapproved drafts never run |
-| **M5 — Mac app shell** | Signed-ready Swift app: one-click install, guided onboarding, automatic model pull, LaunchAgent | Non-technical happy path without Docker, Terminal, or API keys (dev-signed OK) |
-| **M6 — iMessage + WhatsApp** | iMessage adapter; WhatsApp Cloud API adapter; messaging-first UX across channels | All three channels send/receive through the same local-only agent; no cloud LLM keys |
-| **M7 — Polish** | Auto-update, crash reporting (privacy-preserving), docs, security defaults review | Ready for closed private beta; sandbox + least-privilege posture documented |
-
-Product principles (see `docs/SPEC.md`) land across **M2+**; **M1 does not expand** beyond the daemon skeleton below.
+| **M2 — Memory & approvals** | SQLite memory; preference learning; confirmation gate; no exposed ports by default | Remembers a stated preference across restarts; refuses outbound send/delete/spend without yes |
+| **M3 — Core tools** | Email, calendar, file search, web research, reminders — sandboxed, least-privilege | Each tool has a smoke path and approval tags where needed |
+| **M4 — Skills & routines** | Skill package format; draft → approve → enable (behavior changes need yes) | User can approve a proposed skill and invoke it later |
+| **M5 — Mac app shell** | Signed one-click app: guided onboarding, auto model download, start daemon (no Docker/terminal/API keys) | Non-technical happy path without Terminal (dev-signed OK) |
+| **M6 — iMessage + WhatsApp** | iMessage adapter; WhatsApp Cloud API adapter (messaging-first) | All three channels send/receive through the same agent |
+| **M7 — Polish** | Auto-update, crash reporting (privacy-preserving), docs | Ready for closed private beta |
 
 ## M1 scope (this run’s build target)
 
@@ -77,8 +77,6 @@ Product principles (see `docs/SPEC.md`) land across **M2+**; **M1 does not expan
 3. Minimal PydanticAI (or thin agent wrapper) agent that answers over Telegram Bot API.
 4. README with local-dev setup (daemon-only; app comes in M5).
 5. Open PR with the above.
-
-M1 intentionally omits one-click install, multi-channel messaging, memory, approvals, and sandbox hardening — those are M2–M6.
 
 ## Risks to watch
 
