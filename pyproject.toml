@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hearth-daemon"
+version = "0.1.0"
+description = "Hearth daemon — private always-on personal AI assistant runtime (Ollama + PydanticAI + Telegram)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+authors = [{ name = "David Sotir" }]
+keywords = ["hearth", "ollama", "telegram", "pydantic-ai", "personal-assistant"]
+dependencies = [
+    "pydantic-ai==2.77.0",
+    "pydantic-settings==2.16.3",
+    "python-dotenv==1.2.4",
+    "httpx==0.28.1",
+    "python-telegram-bot==22.5",
+]
+
+[project.scripts]
+hearth-daemon = "hearth_daemon.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hearth_daemon"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/hearth_daemon",
+    "docs",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    ".env.example",
+]
