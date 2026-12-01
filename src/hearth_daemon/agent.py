@@ -14,6 +14,7 @@ from hearth_daemon import PRODUCT_NAME
 from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore, ThreadMessage
+from hearth_daemon.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,12 @@ SYSTEM_PROMPT_BASE = (
     "- `search_email` / `list_calendar_events` / `list_reminders` — read-only stubs until Mac "
     "permissions are granted.\n"
     "- `send_email` and `create_calendar_event` — outbound; require approval before you claim success.\n"
-    "- `add_reminder` — local reminder (no send approval)."
+    "- `add_reminder` — local reminder (no send approval).\n\n"
+    "Skills (M4):\n"
+    "- Reusable routines live in the local skill registry (draft → user yes → enabled).\n"
+    "- `propose_skill` — draft a new skill; requires user **yes** before it is enabled.\n"
+    "- `list_skills` / `invoke_skill` — list registry state and run an enabled skill playbook.\n"
+    "- Enabled skills are listed below; follow their instructions when invoked."
 )
 
 
@@ -46,6 +52,7 @@ class AgentDeps:
 
     memory: MemoryStore
     approvals: ApprovalGate
+    skills: SkillRegistry
     chat_id: str
 
 
@@ -66,6 +73,10 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     @agent.system_prompt
     def _dynamic_prefs(ctx: RunContext[AgentDeps]) -> str:
         return f"Known preferences (durable):\n{ctx.deps.memory.format_preferences_block()}"
+
+    @agent.system_prompt
+    def _dynamic_skills(ctx: RunContext[AgentDeps]) -> str:
+        return f"Enabled skills:\n{ctx.deps.skills.format_enabled_skills_block()}"
 
     @agent.tool
     def save_preference(ctx: RunContext[AgentDeps], key: str, value: str) -> str:
@@ -111,9 +122,11 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
             f"Tell the user: {prompt}"
         )
 
+    from hearth_daemon.skills.tools import register_skill_tools
     from hearth_daemon.tools.registry import register_core_tools
 
     register_core_tools(agent, settings)
+    register_skill_tools(agent, settings)
 
     logger.info(
         "Built %s agent (model=%s base_url=%s)",

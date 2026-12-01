@@ -1,0 +1,7 @@
+{
+  "id": "daily-check-in",
+  "name": "Daily check-in",
+  "description": "A short morning routine: calendar glance, top reminders, and one focus item.",
+  "version": "1",
+  "format": "hearth-skill-v1"
+}

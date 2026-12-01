@@ -2,7 +2,7 @@
 
 **Hearth** is a private, always-on personal AI assistant for an Apple Silicon Mac mini. All model inference stays on-device via [Ollama](https://ollama.com) — no cloud LLM calls.
 
-This repository (`davidsods/hearth`) holds the product code. **M3 (Core tools)** adds sandboxed day-one tools on top of **M2 (Memory & approvals)**: file search, web research, and thin email/calendar/reminders adapters with approval gates where required.
+This repository (`davidsods/hearth`) holds the product code. **M4 (Skills & routines)** adds a local skill registry (draft → approve → enable) on top of **M3 (Core tools)** and **M2 (Memory & approvals)**.
 
 The macOS app (install / onboarding / LaunchAgent) arrives in a later milestone. See `docs/SPEC.md` and `docs/architecture.md`.
 
@@ -60,6 +60,15 @@ Message your Telegram bot. Hearth replies using the local Ollama model. The daem
 
 macOS permission details: `docs/macos-integration.md`.
 
+### M4 skills & routines
+
+| Capability | Behavior |
+|------------|----------|
+| **Skill packages** | Enabled skills live under `HEARTH_DATA_DIR/skills/<id>/` as `manifest.json` + `SKILL.md`. See `docs/skills.md` and repo example `skill_packages/daily-check-in/`. |
+| **Registry** | Skill metadata and status (`draft` / `enabled`) in SQLite alongside memory. |
+| **Propose → approve → enable** | Agent `propose_skill` creates a draft and parks behind the approval gate (`behavior` impact). User **yes** writes the package and enables the skill. |
+| **Invoke later** | `invoke_skill` returns the enabled playbook so the agent can run the routine on demand. |
+
 ### Environment variables
 
 | Variable | Required | Default | Purpose |
@@ -85,7 +94,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Automated tests cover memory, approvals, file search (portable walk), web research policy/fetch, and M3 approval smoke paths. See `docs/macos-integration.md` for Mac permissions and manual smoke steps.
+Automated tests cover memory, approvals, skills lifecycle, file search (portable walk), web research policy/fetch, and tool approval smoke paths. See `docs/macos-integration.md` for Mac permissions and manual smoke steps.
 
 ## Package layout
 
@@ -96,6 +105,8 @@ Automated tests cover memory, approvals, file search (portable walk), web resear
 | `docs/SPEC.md` | Product spec |
 | `docs/architecture.md` | Architecture & milestone plan |
 | `docs/RISKS.md` | Risks & tech-debt register |
+| `docs/skills.md` | Skill package format & lifecycle |
+| `skill_packages/` | Example skill packages (not auto-installed) |
 | `hearth-daemon` | Console entry point |
 
 ## License

@@ -19,6 +19,7 @@ class ImpactTag(str, Enum):
     DESTRUCTIVE = "destructive"
     OUTBOUND = "outbound"
     SPEND = "spend"
+    BEHAVIOR = "behavior"
 
 
 YES_PATTERNS = re.compile(
@@ -207,11 +208,25 @@ def execute_outbound_send(payload: dict[str, Any]) -> str:
     return f"Sent message to {recipient}: {body}"
 
 
-def register_default_executors(gate: ApprovalGate) -> None:
-    """Wire built-in high-impact executors (M2 outbound + M3 email/calendar stubs)."""
+def register_default_executors(
+    gate: ApprovalGate,
+    *,
+    skill_registry: object | None = None,
+) -> None:
+    """Wire built-in high-impact executors (M2 outbound + M3 email/calendar + M4 skills)."""
     from hearth_daemon.tools.calendar_adapter import execute_calendar_create
     from hearth_daemon.tools.email_adapter import execute_email_send
 
     gate.register_executor("outbound_send", execute_outbound_send)
     gate.register_executor("email_send", execute_email_send)
     gate.register_executor("calendar_create", execute_calendar_create)
+
+    if skill_registry is not None:
+        from hearth_daemon.skills.enable import make_skill_enable_executor
+        from hearth_daemon.skills.registry import SkillRegistry
+
+        if isinstance(skill_registry, SkillRegistry):
+            gate.register_executor(
+                "skill_enable",
+                make_skill_enable_executor(skill_registry),
+            )

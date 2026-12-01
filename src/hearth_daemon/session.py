@@ -11,6 +11,7 @@ from pydantic_ai import Agent
 from hearth_daemon.agent import AgentDeps, chat, thread_to_model_messages
 from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.memory import MemoryStore
+from hearth_daemon.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -76,11 +77,13 @@ class ConversationService:
         *,
         memory: MemoryStore,
         approvals: ApprovalGate,
+        skills: SkillRegistry,
         agent: Agent[AgentDeps, str],
         history_limit: int = 20,
     ) -> None:
         self.memory = memory
         self.approvals = approvals
+        self.skills = skills
         self.agent = agent
         self.history_limit = history_limit
 
@@ -112,6 +115,7 @@ class ConversationService:
         deps = AgentDeps(
             memory=self.memory,
             approvals=self.approvals,
+            skills=self.skills,
             chat_id=str(chat_id),
         )
 

@@ -16,6 +16,7 @@ from hearth_daemon.ollama_client import OllamaUnavailableError, check_ollama
 from hearth_daemon.session import ConversationService
 from hearth_daemon.telegram_bot import build_telegram_app
 from hearth_daemon.memory import MemoryStore
+from hearth_daemon.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -69,13 +70,17 @@ async def _async_main(settings: Settings) -> None:
     memory = MemoryStore(db_path)
     logger.info("SQLite memory at %s", db_path)
 
+    skills = SkillRegistry(memory, settings.skills_dir())
+    logger.info("Skills directory at %s", settings.skills_dir())
+
     approvals = ApprovalGate(memory)
-    register_default_executors(approvals)
+    register_default_executors(approvals, skill_registry=skills)
 
     agent = build_agent(settings)
     conversation = ConversationService(
         memory=memory,
         approvals=approvals,
+        skills=skills,
         agent=agent,
     )
     application = build_telegram_app(settings, conversation)
