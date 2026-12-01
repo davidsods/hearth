@@ -1,0 +1,72 @@
+"""Configuration for the Hearth daemon (env / .env)."""
+
+from __future__ import annotations
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime settings loaded from environment variables or a local `.env` file."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Telegram
+    telegram_bot_token: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_TELEGRAM_BOT_TOKEN",
+        description="BotFather token for the Hearth Telegram bot.",
+    )
+    telegram_allowed_chat_ids: list[int] = Field(
+        default_factory=list,
+        validation_alias="HEARTH_TELEGRAM_ALLOWED_CHAT_IDS",
+        description="Comma-separated Telegram chat IDs allowed to talk to Hearth. Empty = allow all (dev only).",
+    )
+
+    # Ollama (local OpenAI-compatible API — no cloud LLM calls)
+    ollama_base_url: str = Field(
+        default="http://127.0.0.1:11434/v1",
+        validation_alias="HEARTH_OLLAMA_BASE_URL",
+    )
+    ollama_model: str = Field(
+        default="llama3.2",
+        validation_alias="HEARTH_OLLAMA_MODEL",
+    )
+    ollama_api_key: str = Field(
+        default="ollama",
+        validation_alias="HEARTH_OLLAMA_API_KEY",
+        description="Placeholder key required by the OpenAI client; Ollama ignores it.",
+    )
+
+    log_level: str = Field(default="INFO", validation_alias="HEARTH_LOG_LEVEL")
+
+    @field_validator("telegram_allowed_chat_ids", mode="before")
+    @classmethod
+    def _parse_chat_ids(cls, value: object) -> object:
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return value
+        if isinstance(value, int):
+            return [value]
+        if isinstance(value, str):
+            parts = [p.strip() for p in value.split(",") if p.strip()]
+            return [int(p) for p in parts]
+        return value
+
+    def require_telegram_token(self) -> str:
+        token = (self.telegram_bot_token or "").strip()
+        if not token:
+            raise MissingConfigError(
+                "Missing Telegram bot token. Set HEARTH_TELEGRAM_BOT_TOKEN "
+                "(see .env.example). Create a bot with @BotFather, then restart Hearth."
+            )
+        return token
+
+
+class MissingConfigError(RuntimeError):
+    """Raised when required configuration is absent."""

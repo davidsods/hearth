@@ -1,0 +1,15 @@
+Hearth (`davidsods/hearth`)
+Copyright (c) 2026 David Sotir
+
+This product includes third-party open-source software. Those components remain under
+their respective licenses (for example MIT, Apache-2.0, or BSD as declared by each
+package). Key runtime dependencies declared in pyproject.toml include:
+
+- pydantic-ai (and transitive packages such as pydantic, httpx)
+- python-telegram-bot
+- pydantic-settings / python-dotenv
+
+Install metadata and exact license texts are available from each package on PyPI and in
+the local virtualenv after `pip install -e .` (typically under site-packages/*LICENSE*).
+
+Hearth itself is proprietary; see LICENSE.

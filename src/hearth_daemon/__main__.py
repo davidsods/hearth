@@ -1,0 +1,94 @@
+"""CLI entry for the Hearth daemon."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+import sys
+
+from hearth_daemon import PRODUCT_NAME, __version__
+from hearth_daemon.agent import build_agent
+from hearth_daemon.config import MissingConfigError, Settings
+from hearth_daemon.logging_setup import configure_logging
+from hearth_daemon.ollama_client import OllamaUnavailableError, check_ollama
+from hearth_daemon.telegram_bot import build_telegram_app
+
+logger = logging.getLogger(__name__)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Load config, verify Ollama, then run the Telegram long-poll loop."""
+    raise SystemExit(_run(argv))
+
+
+def _run(argv: list[str] | None = None) -> int:
+    """Return a process exit code (used by tests and `python -m`)."""
+    _ = argv  # reserved for future flags
+    settings = Settings()
+    configure_logging(settings.log_level)
+    logger.info("Starting %s daemon v%s", PRODUCT_NAME, __version__)
+
+    try:
+        settings.require_telegram_token()
+    except MissingConfigError as exc:
+        logger.error("%s", exc)
+        return 1
+
+    try:
+        asyncio.run(_async_main(settings))
+    except KeyboardInterrupt:
+        logger.info("%s daemon interrupted; shutting down.", PRODUCT_NAME)
+        return 0
+    except MissingConfigError as exc:
+        logger.error("%s", exc)
+        return 1
+    except OllamaUnavailableError as exc:
+        logger.error("%s", exc)
+        return 1
+    except Exception:
+        logger.exception("%s daemon crashed", PRODUCT_NAME)
+        return 1
+    return 0
+
+
+async def _async_main(settings: Settings) -> None:
+    await check_ollama(settings)
+    agent = build_agent(settings)
+    application = build_telegram_app(settings, agent)
+
+    stop_event = asyncio.Event()
+
+    def _request_stop(*_: object) -> None:
+        logger.info("Shutdown signal received.")
+        stop_event.set()
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+        except NotImplementedError:
+            # Windows / restricted environments
+            signal.signal(sig, lambda *_a: _request_stop())
+
+    await application.initialize()
+    await application.start()
+    assert application.updater is not None
+    await application.updater.start_polling(drop_pending_updates=True)
+    logger.info(
+        "%s is online on Telegram (model=%s). Send a message to your bot.",
+        PRODUCT_NAME,
+        settings.ollama_model,
+    )
+
+    await stop_event.wait()
+
+    logger.info("Stopping %s…", PRODUCT_NAME)
+    await application.updater.stop()
+    await application.stop()
+    await application.shutdown()
+    logger.info("%s stopped.", PRODUCT_NAME)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
