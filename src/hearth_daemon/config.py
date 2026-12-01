@@ -78,6 +78,17 @@ class Settings(BaseSettings):
 
     log_level: str = Field(default="INFO", validation_alias="HEARTH_LOG_LEVEL")
 
+    # M7 — local-only crash reports (opt-in; no network upload)
+    crash_reporting_enabled: bool = Field(
+        default=False,
+        validation_alias="HEARTH_CRASH_REPORTING_ENABLED",
+    )
+    crash_reporting_max_files: int = Field(
+        default=20,
+        validation_alias="HEARTH_CRASH_REPORTING_MAX_FILES",
+        description="Retain at most this many crash-*.json files under HEARTH_DATA_DIR.",
+    )
+
     # M3 — core tools (least-privilege defaults)
     file_search_roots: list[Path] = Field(
         default_factory=list,

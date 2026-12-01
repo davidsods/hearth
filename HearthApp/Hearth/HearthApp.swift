@@ -4,6 +4,10 @@ import SwiftUI
 struct HearthApp: App {
     @StateObject private var appState = AppState()
 
+    init() {
+        AutoUpdateController.checkForUpdatesIfNeeded()
+    }
+
     var body: some Scene {
         MenuBarExtra("Hearth", systemImage: appState.statusIcon) {
             StatusMenuView()

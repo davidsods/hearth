@@ -68,7 +68,7 @@ Shape **M2+** with the Product principles in `docs/SPEC.md`: one-click setup (no
 | **M4 — Skills & routines** | Skill package format; draft → approve → enable (behavior changes need yes) | User can approve a proposed skill and invoke it later |
 | **M5 — Mac app shell** | Signed one-click app: guided onboarding, auto model download, start daemon (no Docker/terminal/API keys) | Non-technical happy path without Terminal (dev-signed OK) |
 | **M6 — iMessage + WhatsApp** | Channel hub; iMessage Mac scaffold; WhatsApp Cloud API webhook adapter | All three channels send/receive through the same agent (`docs/channels.md`) |
-| **M7 — Polish** | Auto-update, crash reporting (privacy-preserving), docs | Ready for closed private beta |
+| **M7 — Polish** | Auto-update stub, opt-in local crash reports, pytest CI, beta onboarding docs | Ready for closed private beta (v0.7) |
 
 ## M1 scope (this run’s build target)
 
