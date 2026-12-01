@@ -1,0 +1,138 @@
+"""Per-chat turn orchestration: memory, approvals, then agent."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+
+from pydantic_ai import Agent
+
+from hearth_daemon.agent import AgentDeps, chat, thread_to_model_messages
+from hearth_daemon.approvals import ApprovalGate
+from hearth_daemon.memory import MemoryStore
+
+logger = logging.getLogger(__name__)
+
+# Lightweight preference capture so durable facts land even if the model
+# forgets to call save_preference. Patterns are intentionally narrow.
+_PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"^\s*(?:please\s+)?remember(?:\s+that)?\s+i\s+prefer\s+(.+?)\s*$",
+            re.IGNORECASE,
+        ),
+        "preference",
+    ),
+    (
+        re.compile(
+            r"^\s*(?:please\s+)?remember(?:\s+that)?\s+my\s+(.+?)\s+is\s+(.+?)\s*$",
+            re.IGNORECASE,
+        ),
+        "keyed",
+    ),
+    (
+        re.compile(
+            r"^\s*my\s+preferred\s+name\s+is\s+(.+?)\s*$",
+            re.IGNORECASE,
+        ),
+        "preferred_name",
+    ),
+]
+
+
+def maybe_extract_preference(text: str) -> tuple[str, str] | None:
+    """Return (key, value) if the user message clearly states a durable preference."""
+    stripped = text.strip()
+    for pattern, kind in _PREF_PATTERNS:
+        match = pattern.match(stripped)
+        if not match:
+            continue
+        if kind == "preference":
+            return "preference", match.group(1).strip().rstrip(".")
+        if kind == "keyed":
+            key = match.group(1).strip().lower().replace(" ", "_")
+            value = match.group(2).strip().rstrip(".")
+            return key, value
+        if kind == "preferred_name":
+            return "preferred_name", match.group(1).strip().rstrip(".")
+    return None
+
+
+@dataclass
+class TurnResult:
+    """Outcome of one inbound chat turn."""
+
+    reply: str
+    handled_as_approval: bool = False
+    preference_saved: tuple[str, str] | None = None
+
+
+class ConversationService:
+    """Wire memory + approval gate + agent for a single messaging channel."""
+
+    def __init__(
+        self,
+        *,
+        memory: MemoryStore,
+        approvals: ApprovalGate,
+        agent: Agent[AgentDeps, str],
+        history_limit: int = 20,
+    ) -> None:
+        self.memory = memory
+        self.approvals = approvals
+        self.agent = agent
+        self.history_limit = history_limit
+
+    async def handle_turn(self, chat_id: str, user_text: str) -> TurnResult:
+        text = user_text.strip()
+        if not text:
+            return TurnResult(reply="")
+
+        # 1) Confirmation gate consumes the turn when something high-impact is pending.
+        if self.approvals.has_pending(chat_id):
+            decision_reply = self.approvals.handle_user_reply(chat_id, text)
+            assert decision_reply is not None
+            self.memory.append_message(chat_id, "user", text)
+            self.memory.append_message(chat_id, "assistant", decision_reply)
+            return TurnResult(reply=decision_reply, handled_as_approval=True)
+
+        # 2) Deterministic preference capture (durable across restarts).
+        preference_saved: tuple[str, str] | None = None
+        extracted = maybe_extract_preference(text)
+        if extracted is not None:
+            key, value = extracted
+            self.memory.set_preference(key, value, source="user")
+            preference_saved = (key, value)
+            logger.info("Stored preference via pattern key=%s chat_id=%s", key, chat_id)
+
+        # 3) Build short-term history (prior turns only), then run the agent.
+        prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
+        history = thread_to_model_messages(prior)
+        deps = AgentDeps(
+            memory=self.memory,
+            approvals=self.approvals,
+            chat_id=str(chat_id),
+        )
+
+        try:
+            reply = await chat(
+                self.agent,
+                deps=deps,
+                user_text=text,
+                message_history=history,
+            )
+        except Exception:
+            logger.exception("Agent failed for chat_id=%s", chat_id)
+            raise
+
+        # If we saved a preference and the model didn't acknowledge it, append a note.
+        if preference_saved is not None:
+            key, value = preference_saved
+            ack = f"(Got it — I'll remember {key}={value}.)"
+            if key not in reply.lower() and value.lower() not in reply.lower():
+                reply = f"{reply.rstrip()}\n\n{ack}"
+
+        self.memory.append_message(chat_id, "user", text)
+        self.memory.append_message(chat_id, "assistant", reply or "")
+        return TurnResult(reply=reply or "", preference_saved=preference_saved)

@@ -1,37 +1,109 @@
-"""Minimal PydanticAI agent backed by a local Ollama model."""
+"""PydanticAI agent with memory retrieval and approval-gated tools."""
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from hearth_daemon import PRODUCT_NAME
+from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
+from hearth_daemon.memory import MemoryStore, ThreadMessage
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = (
+SYSTEM_PROMPT_BASE = (
     f"You are {PRODUCT_NAME}, a private personal AI assistant running entirely on the user's "
-    "local Mac. Be concise, helpful, and friendly. You have no cloud tools in this milestone — "
-    "answer from conversation only. Never claim to send email, modify files, or browse the web yet."
+    "local Mac. Be concise, helpful, and friendly. All inference stays on-device.\n\n"
+    "Memory:\n"
+    "- When the user states a durable preference (name, timezone, tone, likes/dislikes, "
+    "defaults), call `save_preference` so it survives restarts.\n"
+    "- Use `list_preferences` when you need to recall stored facts.\n"
+    "- Known preferences are also listed below; trust them across sessions.\n\n"
+    "Safety:\n"
+    "- Never claim you sent, deleted, or spent anything unless a tool result confirms it.\n"
+    "- High-impact actions (outbound send / delete / spend) require the user's explicit yes "
+    "in chat. If a tool says approval is required, tell the user clearly and wait.\n"
+    "- Do not invent tool results."
 )
 
 
-def build_agent(settings: Settings) -> Agent[None, str]:
+@dataclass
+class AgentDeps:
+    """Per-turn dependencies injected into tools."""
+
+    memory: MemoryStore
+    approvals: ApprovalGate
+    chat_id: str
+
+
+def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     """Create a Hearth chat agent pointed at the local Ollama OpenAI-compatible endpoint."""
     provider = OpenAIProvider(
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
     )
     model = OpenAIChatModel(settings.ollama_model, provider=provider)
-    agent: Agent[None, str] = Agent(
+    agent: Agent[AgentDeps, str] = Agent(
         model,
-        system_prompt=SYSTEM_PROMPT,
+        deps_type=AgentDeps,
         output_type=str,
+        system_prompt=SYSTEM_PROMPT_BASE,
     )
+
+    @agent.system_prompt
+    def _dynamic_prefs(ctx: RunContext[AgentDeps]) -> str:
+        return f"Known preferences (durable):\n{ctx.deps.memory.format_preferences_block()}"
+
+    @agent.tool
+    def save_preference(ctx: RunContext[AgentDeps], key: str, value: str) -> str:
+        """Save a durable user preference that should survive restarts.
+
+        Args:
+            key: Short preference name (e.g. preferred_name, tone, timezone).
+            value: The preference value to remember.
+        """
+        fact = ctx.deps.memory.set_preference(key, value, source="agent")
+        return f"Saved preference {fact.key}={fact.value}"
+
+    @agent.tool
+    def list_preferences(ctx: RunContext[AgentDeps]) -> str:
+        """List all durable preferences currently stored for this user."""
+        prefs = ctx.deps.memory.list_preferences()
+        if not prefs:
+            return "No preferences stored yet."
+        return "\n".join(f"{p.key}: {p.value}" for p in prefs)
+
+    @agent.tool
+    def send_outbound_message(ctx: RunContext[AgentDeps], recipient: str, body: str) -> str:
+        """Send an outbound message to someone. HIGH-IMPACT (outbound) — requires user yes.
+
+        Do not call this unless the user asked you to send something. After calling,
+        if approval is required, tell the user and wait for their yes/no.
+
+        Args:
+            recipient: Who to send to (name, email, or handle).
+            body: Message text to send.
+        """
+        summary = f"Send to {recipient!r}: {body!r}"
+        # Always park behind the gate — never send on the first tool call.
+        prompt = ctx.deps.approvals.request(
+            ctx.deps.chat_id,
+            action_type="outbound_send",
+            impact=ImpactTag.OUTBOUND,
+            summary=summary,
+            payload={"recipient": recipient, "body": body},
+        )
+        return (
+            "APPROVAL_REQUIRED — do not claim the message was sent. "
+            f"Tell the user: {prompt}"
+        )
+
     logger.info(
         "Built %s agent (model=%s base_url=%s)",
         PRODUCT_NAME,
@@ -41,7 +113,29 @@ def build_agent(settings: Settings) -> Agent[None, str]:
     return agent
 
 
-async def chat(agent: Agent[None, str], user_text: str) -> str:
+def thread_to_model_messages(messages: list[ThreadMessage]) -> list[ModelMessage]:
+    """Convert stored thread turns into PydanticAI message history (excluding the latest user turn)."""
+    history: list[ModelMessage] = []
+    for msg in messages:
+        if msg.role == "user":
+            history.append(ModelRequest(parts=[UserPromptPart(content=msg.content)]))
+        elif msg.role == "assistant":
+            history.append(ModelResponse(parts=[TextPart(content=msg.content)]))
+        # system messages are handled via system_prompt hooks
+    return history
+
+
+async def chat(
+    agent: Agent[AgentDeps, str],
+    *,
+    deps: AgentDeps,
+    user_text: str,
+    message_history: list[ModelMessage] | None = None,
+) -> str:
     """Run one user turn through the agent and return the text reply."""
-    result = await agent.run(user_text)
+    result = await agent.run(
+        user_text,
+        deps=deps,
+        message_history=message_history or [],
+    )
     return result.output

@@ -4,22 +4,14 @@ from __future__ import annotations
 
 import logging
 
-from pydantic_ai import Agent
 from telegram import Update
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from hearth_daemon import PRODUCT_NAME
-from hearth_daemon.agent import chat
 from hearth_daemon.config import Settings
+from hearth_daemon.session import ConversationService
 
 logger = logging.getLogger(__name__)
-
-
-def _is_allowed(chat_id: int, settings: Settings) -> bool:
-    allowed = settings.telegram_allowed_chat_ids
-    if not allowed:
-        return True
-    return chat_id in allowed
 
 
 async def _on_text(
@@ -27,7 +19,7 @@ async def _on_text(
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     settings: Settings = context.application.bot_data["settings"]
-    agent: Agent[None, str] = context.application.bot_data["agent"]
+    conversation: ConversationService = context.application.bot_data["conversation"]
 
     message = update.effective_message
     user = update.effective_user
@@ -36,10 +28,13 @@ async def _on_text(
         return
 
     chat_id = chat_obj.id
-    if not _is_allowed(chat_id, settings):
+    if not settings.telegram_chat_allowed(chat_id):
         logger.warning("Ignoring message from unauthorized chat_id=%s", chat_id)
         await message.reply_text(
-            f"{PRODUCT_NAME} is not enabled for this chat. Ask the owner to allow your chat ID."
+            f"{PRODUCT_NAME} is not enabled for this chat. "
+            "Ask the owner to add your chat ID to HEARTH_TELEGRAM_ALLOWED_CHAT_IDS "
+            "(deny-by-default), or for local dogfooding only set "
+            "HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=true."
         )
         return
 
@@ -55,7 +50,7 @@ async def _on_text(
     )
 
     try:
-        reply = await chat(agent, text)
+        result = await conversation.handle_turn(str(chat_id), text)
     except Exception:
         logger.exception("Agent failed for chat_id=%s", chat_id)
         await message.reply_text(
@@ -64,14 +59,14 @@ async def _on_text(
         )
         return
 
-    await message.reply_text(reply or "(empty reply)")
+    await message.reply_text(result.reply or "(empty reply)")
 
 
-def build_telegram_app(settings: Settings, agent: Agent[None, str]) -> Application:
-    """Build a python-telegram-bot Application wired to the Hearth agent."""
+def build_telegram_app(settings: Settings, conversation: ConversationService) -> Application:
+    """Build a python-telegram-bot Application wired to the Hearth conversation service."""
     token = settings.require_telegram_token()
     application = Application.builder().token(token).build()
     application.bot_data["settings"] = settings
-    application.bot_data["agent"] = agent
+    application.bot_data["conversation"] = conversation
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, _on_text))
     return application
