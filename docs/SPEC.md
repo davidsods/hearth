@@ -2,6 +2,14 @@
 
 Software that turns a spare Mac mini into a private, always-on personal AI assistant (a self-hosted Grok Bot–style product). Everyday, non-technical people are the first audience, so setup must just work, with no terminal.
 
+## Product principles
+
+Approved differentiators vs. OpenClaw, Sentient OS, and Oki Home. These guide every milestone; M1 stays a daemon skeleton and does not expand to ship them yet.
+
+1. **True one-click setup on a Mac mini for non-technical people.** No Docker, terminal, or API keys. Signed installer, guided onboarding, and automatic model download.
+2. **Messaging-first with local-only models by default.** Talk to Hearth in iMessage, Telegram, and WhatsApp. No cloud API key; data never leaves the home.
+3. **Approval-gated self-improvement with safe defaults.** Learns preferences and proposes new skills/automations, but asks before changing its own behavior or taking risky actions (send, delete, spend). Security is a differentiator vs. OpenClaw: sandbox tools, least-privilege permissions, no exposed ports by default.
+
 ## Decided
 
 | Area | Decision |
