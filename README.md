@@ -2,7 +2,7 @@
 
 **Hearth** is a private, always-on personal AI assistant for an Apple Silicon Mac mini. All model inference stays on-device via [Ollama](https://ollama.com) — no cloud LLM calls.
 
-This repository (`davidsods/hearth`) holds the product code. **M2 (Memory & approvals)** builds on the M1 daemon skeleton: local SQLite memory (thread context + durable preferences), an approval gate for high-impact actions, and deny-by-default Telegram access.
+This repository (`davidsods/hearth`) holds the product code. **M3 (Core tools)** adds sandboxed day-one tools on top of **M2 (Memory & approvals)**: file search, web research, and thin email/calendar/reminders adapters with approval gates where required.
 
 The macOS app (install / onboarding / LaunchAgent) arrives in a later milestone. See `docs/SPEC.md` and `docs/architecture.md`.
 
@@ -46,6 +46,20 @@ Message your Telegram bot. Hearth replies using the local Ollama model. The daem
 | **Approval gate** | Tools tagged `destructive` / `outbound` / `spend` ask in chat and wait for an explicit **yes** before running. Denial or a non-yes reply does **not** execute. M2 ships a stub outbound-send path (logged, not delivered) so the gate is real and testable. |
 | **Telegram allowlist** | **Deny-by-default.** Empty `HEARTH_TELEGRAM_ALLOWED_CHAT_IDS` rejects chats unless `HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=true` (local dogfooding only). |
 
+### M3 core tools
+
+| Tool | Risk / approval | Notes |
+|------|-----------------|-------|
+| **File search** | Read-only | Spotlight (`mdfind`) on macOS; walk fallback in CI. Optional `HEARTH_FILE_SEARCH_ROOTS`. |
+| **Web research** | Sandboxed HTTP | Public URLs only; private IPs blocked; toggle `HEARTH_WEB_RESEARCH_ENABLED`. |
+| **Email search** | Read-only stub | Real Mail.app bridge + permissions in Mac app (M5+). |
+| **Send email** | **outbound** approval | Stub executor after yes (same gate pattern as M2). |
+| **Calendar list** | Read-only stub | EventKit permission on Mac. |
+| **Create calendar event** | **outbound** if attendees | Solo events use stub write without invite approval. |
+| **Reminders** | Local add / list | EventKit on Mac; no approval for personal reminders. |
+
+macOS permission details: `docs/macos-integration.md`.
+
 ### Environment variables
 
 | Variable | Required | Default | Purpose |
@@ -58,6 +72,9 @@ Message your Telegram bot. Hearth replies using the local Ollama model. The daem
 | `HEARTH_OLLAMA_API_KEY` | no | `ollama` | Placeholder for the OpenAI client |
 | `HEARTH_DATA_DIR` | no | `data` | SQLite memory directory |
 | `HEARTH_LOG_LEVEL` | no | `INFO` | Logging level |
+| `HEARTH_FILE_SEARCH_ROOTS` | no | empty (platform default) | Comma-separated search roots |
+| `HEARTH_WEB_RESEARCH_ENABLED` | no | `true` | Allow sandboxed web fetch tool |
+| `HEARTH_WEB_RESEARCH_MAX_BYTES` | no | `512000` | Max download size per fetch |
 
 If the Telegram token is missing, or Ollama is unreachable, the daemon exits with a clear error (no hang).
 
@@ -68,7 +85,7 @@ pip install -e ".[dev]"
 pytest
 ```
 
-Automated tests cover preference persistence across SQLite restarts, approval-required outbound send, and denial / non-yes (no execute).
+Automated tests cover memory, approvals, file search (portable walk), web research policy/fetch, and M3 approval smoke paths. See `docs/macos-integration.md` for Mac permissions and manual smoke steps.
 
 ## Package layout
 

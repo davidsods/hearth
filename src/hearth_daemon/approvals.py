@@ -208,5 +208,10 @@ def execute_outbound_send(payload: dict[str, Any]) -> str:
 
 
 def register_default_executors(gate: ApprovalGate) -> None:
-    """Wire built-in high-impact executors (outbound stub for M2)."""
+    """Wire built-in high-impact executors (M2 outbound + M3 email/calendar stubs)."""
+    from hearth_daemon.tools.calendar_adapter import execute_calendar_create
+    from hearth_daemon.tools.email_adapter import execute_email_send
+
     gate.register_executor("outbound_send", execute_outbound_send)
+    gate.register_executor("email_send", execute_email_send)
+    gate.register_executor("calendar_create", execute_calendar_create)
