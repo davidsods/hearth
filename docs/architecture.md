@@ -67,7 +67,7 @@ Shape **M2+** with the Product principles in `docs/SPEC.md`: one-click setup (no
 | **M3 — Core tools** | Email, calendar, file search, web research, reminders — sandboxed, least-privilege | Each tool has a smoke path and approval tags where needed |
 | **M4 — Skills & routines** | Skill package format; draft → approve → enable (behavior changes need yes) | User can approve a proposed skill and invoke it later |
 | **M5 — Mac app shell** | Signed one-click app: guided onboarding, auto model download, start daemon (no Docker/terminal/API keys) | Non-technical happy path without Terminal (dev-signed OK) |
-| **M6 — iMessage + WhatsApp** | iMessage adapter; WhatsApp Cloud API adapter (messaging-first) | All three channels send/receive through the same agent |
+| **M6 — iMessage + WhatsApp** | Channel hub; iMessage Mac scaffold; WhatsApp Cloud API webhook adapter | All three channels send/receive through the same agent (`docs/channels.md`) |
 | **M7 — Polish** | Auto-update, crash reporting (privacy-preserving), docs | Ready for closed private beta |
 
 ## M1 scope (this run’s build target)
