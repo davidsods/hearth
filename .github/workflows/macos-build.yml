@@ -1,16 +1,13 @@
 name: macOS build (Hearth.app)
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "HearthApp/**"
-      - ".github/workflows/macos-build.yml"
+  # macOS runners are not available on forked/PR jobs in this private repo; validate on main.
   push:
     branches: [main]
     paths:
       - "HearthApp/**"
       - ".github/workflows/macos-build.yml"
+  workflow_dispatch:
 
 concurrency:
   group: macos-build-${{ github.workflow }}-${{ github.ref }}
