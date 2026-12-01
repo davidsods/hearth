@@ -2,7 +2,7 @@
 
 **Hearth** is a private, always-on personal AI assistant for an Apple Silicon Mac mini. All model inference stays on-device via [Ollama](https://ollama.com) — no cloud LLM calls.
 
-This repository (`davidsods/hearth`) holds the product code. **M5 (Mac app shell)** adds `HearthApp/` — a menu bar supervisor with guided onboarding and LaunchAgent install. It builds on **M4 (Skills & routines)**, **M3 (Core tools)**, and **M2 (Memory & approvals)**.
+This repository (`davidsods/hearth`) holds the product code. **M6 (iMessage + WhatsApp)** adds a channel hub with Telegram, iMessage (Mac scaffold), and WhatsApp Business Cloud API adapters. **M5 (Mac app shell)** adds `HearthApp/` — a menu bar supervisor with guided onboarding and LaunchAgent install.
 
 See `HearthApp/README.md` for building on a Mac (dev-signed). See `docs/SPEC.md` and `docs/architecture.md`.
 
@@ -46,7 +46,17 @@ hearth-daemon
 # health check: hearth-daemon --doctor
 ```
 
-Message your Telegram bot. Hearth replies using the local Ollama model. The daemon uses Telegram **long polling** only — it does not open inbound ports.
+Message your Telegram bot (default channel). Hearth replies using the local Ollama model. Telegram uses **long polling** only (no inbound port). Optional WhatsApp webhook binds to loopback — see `docs/channels.md`.
+
+### M6 messaging channels
+
+| Channel | Docs | Notes |
+|---------|------|-------|
+| Telegram | (default) | Long-poll; deny-by-default allowlist |
+| iMessage | `docs/imessage.md` | macOS only; JSONL inbox + AppleScript send |
+| WhatsApp | `docs/whatsapp-setup.md` | Meta Business Cloud API; **David** sets up credentials + tunnel |
+
+Enable with `HEARTH_CHANNEL_*_ENABLED` flags in `.env.example`.
 
 ### M2 behavior
 
@@ -84,7 +94,10 @@ macOS permission details: `docs/macos-integration.md`.
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `HEARTH_TELEGRAM_BOT_TOKEN` | yes | — | BotFather token |
+| `HEARTH_CHANNEL_TELEGRAM_ENABLED` | no | `true` | Enable Telegram adapter |
+| `HEARTH_CHANNEL_IMESSAGE_ENABLED` | no | `false` | Enable iMessage (Mac) |
+| `HEARTH_CHANNEL_WHATSAPP_ENABLED` | no | `false` | Enable WhatsApp Cloud API |
+| `HEARTH_TELEGRAM_BOT_TOKEN` | when Telegram on | — | BotFather token |
 | `HEARTH_TELEGRAM_ALLOWED_CHAT_IDS` | recommended | empty (deny) | Comma-separated chat IDs |
 | `HEARTH_TELEGRAM_ALLOW_UNRESTRICTED` | no | `false` | If `true`, empty allowlist accepts every chat (dev only) |
 | `HEARTH_OLLAMA_BASE_URL` | no | `http://127.0.0.1:11434/v1` | OpenAI-compatible Ollama base |
@@ -96,7 +109,7 @@ macOS permission details: `docs/macos-integration.md`.
 | `HEARTH_WEB_RESEARCH_ENABLED` | no | `true` | Allow sandboxed web fetch tool |
 | `HEARTH_WEB_RESEARCH_MAX_BYTES` | no | `512000` | Max download size per fetch |
 
-If the Telegram token is missing, or Ollama is unreachable, the daemon exits with a clear error (no hang).
+If no channels are enabled, required credentials are missing, or Ollama is unreachable, the daemon exits with a clear error (no hang).
 
 ### Tests
 
@@ -117,6 +130,9 @@ Automated tests cover memory, approvals, skills lifecycle, file search (portable
 | `docs/architecture.md` | Architecture & milestone plan |
 | `docs/RISKS.md` | Risks & tech-debt register |
 | `docs/skills.md` | Skill package format & lifecycle |
+| `docs/channels.md` | Channel hub (M6) |
+| `docs/imessage.md` | iMessage Mac integration |
+| `docs/whatsapp-setup.md` | WhatsApp Business setup (David) |
 | `skill_packages/` | Example skill packages (not auto-installed) |
 | `HearthApp/` | macOS menu bar app + Xcode project (M5) |
 | `scripts/` | Daemon bootstrap for the Mac app |

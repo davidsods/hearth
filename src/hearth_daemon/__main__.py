@@ -10,25 +10,24 @@ import sys
 from hearth_daemon import PRODUCT_NAME, __version__
 from hearth_daemon.agent import build_agent
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
+from hearth_daemon.channels.hub import build_channel_hub
 from hearth_daemon.config import MissingConfigError, Settings
 from hearth_daemon.logging_setup import configure_logging
+from hearth_daemon.memory import MemoryStore
 from hearth_daemon.ollama_client import OllamaUnavailableError, check_ollama
 from hearth_daemon.session import ConversationService
-from hearth_daemon.telegram_bot import build_telegram_app
-from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Load config, verify Ollama, then run the Telegram long-poll loop."""
+    """Load config, verify Ollama, then run enabled messaging channel adapters."""
     raise SystemExit(_run(argv))
 
 
 def _run(argv: list[str] | None = None) -> int:
     """Return a process exit code (used by tests and `python -m`)."""
-    from hearth_daemon import __version__
     from hearth_daemon.doctor import run_doctor
 
     args = list(sys.argv[1:] if argv is None else argv)
@@ -42,16 +41,14 @@ def _run(argv: list[str] | None = None) -> int:
     configure_logging(settings.log_level)
     logger.info("Starting %s daemon v%s", PRODUCT_NAME, __version__)
 
-    try:
-        settings.require_telegram_token()
-    except MissingConfigError as exc:
-        logger.error("%s", exc)
-        return 1
-
-    if not settings.telegram_allowed_chat_ids and not settings.telegram_allow_unrestricted:
+    if (
+        settings.channel_telegram_enabled
+        and not settings.telegram_allowed_chat_ids
+        and not settings.telegram_allow_unrestricted
+    ):
         logger.warning(
             "Telegram allowlist is empty and HEARTH_TELEGRAM_ALLOW_UNRESTRICTED is false — "
-            "all chats will be denied. Set HEARTH_TELEGRAM_ALLOWED_CHAT_IDS or, for local "
+            "all Telegram chats will be denied. Set HEARTH_TELEGRAM_ALLOWED_CHAT_IDS or, for local "
             "dogfooding only, HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=true."
         )
 
@@ -92,7 +89,7 @@ async def _async_main(settings: Settings) -> None:
         skills=skills,
         agent=agent,
     )
-    application = build_telegram_app(settings, conversation)
+    hub = build_channel_hub(settings, conversation)
 
     stop_event = asyncio.Event()
 
@@ -105,29 +102,18 @@ async def _async_main(settings: Settings) -> None:
         try:
             loop.add_signal_handler(sig, _request_stop)
         except NotImplementedError:
-            # Windows / restricted environments
             signal.signal(sig, lambda *_a: _request_stop())
 
-    await application.initialize()
-    await application.start()
-    assert application.updater is not None
-    await application.updater.start_polling(drop_pending_updates=True)
     logger.info(
-        "%s is online on Telegram (model=%s). Send a message to your bot. "
-        "No inbound ports are opened by the daemon (long-poll only).",
+        "%s is online on channels=%s (model=%s).",
         PRODUCT_NAME,
+        ", ".join(hub.adapter_names),
         settings.ollama_model,
     )
 
-    try:
-        await stop_event.wait()
-    finally:
-        logger.info("Stopping %s…", PRODUCT_NAME)
-        await application.updater.stop()
-        await application.stop()
-        await application.shutdown()
-        memory.close()
-        logger.info("%s stopped.", PRODUCT_NAME)
+    await hub.run_until_stopped(stop_event)
+    memory.close()
+    logger.info("%s stopped.", PRODUCT_NAME)
 
 
 if __name__ == "__main__":

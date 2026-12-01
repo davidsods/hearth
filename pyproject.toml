@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hearth-daemon"
-version = "0.5.0"
-description = "Hearth daemon — private always-on personal AI assistant runtime (Ollama + PydanticAI + Telegram)"
+version = "0.6.0"
+description = "Hearth daemon — private always-on personal AI assistant runtime (Ollama + PydanticAI + messaging channels)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }

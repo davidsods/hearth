@@ -17,6 +17,20 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    # Channel hub — enable one or more adapters (at least one required to run).
+    channel_telegram_enabled: bool = Field(
+        default=True,
+        validation_alias="HEARTH_CHANNEL_TELEGRAM_ENABLED",
+    )
+    channel_imessage_enabled: bool = Field(
+        default=False,
+        validation_alias="HEARTH_CHANNEL_IMESSAGE_ENABLED",
+    )
+    channel_whatsapp_enabled: bool = Field(
+        default=False,
+        validation_alias="HEARTH_CHANNEL_WHATSAPP_ENABLED",
+    )
+
     # Telegram
     telegram_bot_token: str | None = Field(
         default=None,
@@ -79,6 +93,70 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_WEB_RESEARCH_MAX_BYTES",
     )
 
+    # iMessage (macOS — see docs/imessage.md)
+    imessage_inbox_path: Path = Field(
+        default=Path("data/imessage-inbox.jsonl"),
+        validation_alias="HEARTH_IMESSAGE_INBOX_PATH",
+        description="JSONL inbox written by Hearth.app bridge on macOS.",
+    )
+    imessage_allowed_handles: list[str] = Field(
+        default_factory=list,
+        validation_alias="HEARTH_IMESSAGE_ALLOWED_HANDLES",
+        description="Comma-separated phone/email handles allowed to talk to Hearth.",
+    )
+    imessage_allow_unrestricted: bool = Field(
+        default=False,
+        validation_alias="HEARTH_IMESSAGE_ALLOW_UNRESTRICTED",
+    )
+    imessage_poll_seconds: float = Field(
+        default=2.0,
+        validation_alias="HEARTH_IMESSAGE_POLL_SECONDS",
+    )
+
+    # WhatsApp Business Cloud API (see docs/whatsapp-setup.md)
+    whatsapp_access_token: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_WHATSAPP_ACCESS_TOKEN",
+    )
+    whatsapp_phone_number_id: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_WHATSAPP_PHONE_NUMBER_ID",
+    )
+    whatsapp_verify_token: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_WHATSAPP_VERIFY_TOKEN",
+        description="Shared secret for Meta webhook verification (you choose this value).",
+    )
+    whatsapp_graph_base_url: str = Field(
+        default="https://graph.facebook.com/v21.0",
+        validation_alias="HEARTH_WHATSAPP_GRAPH_BASE_URL",
+    )
+    whatsapp_allowed_senders: list[str] = Field(
+        default_factory=list,
+        validation_alias="HEARTH_WHATSAPP_ALLOWED_SENDERS",
+        description="Comma-separated WhatsApp user ids (phone numbers without +).",
+    )
+    whatsapp_allow_unrestricted: bool = Field(
+        default=False,
+        validation_alias="HEARTH_WHATSAPP_ALLOW_UNRESTRICTED",
+    )
+    whatsapp_webhook_enabled: bool = Field(
+        default=True,
+        validation_alias="HEARTH_WHATSAPP_WEBHOOK_ENABLED",
+    )
+    whatsapp_webhook_host: str = Field(
+        default="127.0.0.1",
+        validation_alias="HEARTH_WHATSAPP_WEBHOOK_HOST",
+    )
+    whatsapp_webhook_port: int = Field(
+        default=8765,
+        validation_alias="HEARTH_WHATSAPP_WEBHOOK_PORT",
+    )
+    whatsapp_webhook_path: str = Field(
+        default="/webhook",
+        validation_alias="HEARTH_WHATSAPP_WEBHOOK_PATH",
+    )
+
     @field_validator("telegram_allowed_chat_ids", mode="before")
     @classmethod
     def _parse_chat_ids(cls, value: object) -> object:
@@ -98,6 +176,35 @@ class Settings(BaseSettings):
     def _parse_data_dir(cls, value: object) -> object:
         if value is None or value == "":
             return Path("data")
+        return value
+
+    @field_validator("imessage_allowed_handles", mode="before")
+    @classmethod
+    def _parse_handles(cls, value: object) -> object:
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return [str(v).strip() for v in value if str(v).strip()]
+        if isinstance(value, str):
+            return [p.strip() for p in value.split(",") if p.strip()]
+        return value
+
+    @field_validator("whatsapp_allowed_senders", mode="before")
+    @classmethod
+    def _parse_whatsapp_senders(cls, value: object) -> object:
+        if value is None or value == "":
+            return []
+        if isinstance(value, list):
+            return [str(v).strip() for v in value if str(v).strip()]
+        if isinstance(value, str):
+            return [p.strip() for p in value.split(",") if p.strip()]
+        return value
+
+    @field_validator("imessage_inbox_path", mode="before")
+    @classmethod
+    def _parse_imessage_inbox(cls, value: object) -> object:
+        if value is None or value == "":
+            return Path("data/imessage-inbox.jsonl")
         return value
 
     @field_validator("file_search_roots", mode="before")
@@ -134,6 +241,59 @@ class Settings(BaseSettings):
         if allowed:
             return chat_id in allowed
         return self.telegram_allow_unrestricted
+
+    def enabled_channels(self) -> list[str]:
+        names: list[str] = []
+        if self.channel_telegram_enabled:
+            names.append("telegram")
+        if self.channel_imessage_enabled:
+            names.append("imessage")
+        if self.channel_whatsapp_enabled:
+            names.append("whatsapp")
+        return names
+
+    def require_whatsapp_access_token(self) -> str:
+        token = (self.whatsapp_access_token or "").strip()
+        if not token:
+            raise MissingConfigError(
+                "Missing HEARTH_WHATSAPP_ACCESS_TOKEN (Meta Business → WhatsApp → API setup)."
+            )
+        return token
+
+    def require_whatsapp_phone_number_id(self) -> str:
+        phone_id = (self.whatsapp_phone_number_id or "").strip()
+        if not phone_id:
+            raise MissingConfigError(
+                "Missing HEARTH_WHATSAPP_PHONE_NUMBER_ID from the WhatsApp Cloud API dashboard."
+            )
+        return phone_id
+
+    def require_whatsapp_verify_token(self) -> str:
+        token = (self.whatsapp_verify_token or "").strip()
+        if not token:
+            raise MissingConfigError(
+                "Missing HEARTH_WHATSAPP_VERIFY_TOKEN — choose a secret string for webhook verify."
+            )
+        return token
+
+    def require_imessage_enabled_config(self) -> None:
+        if not self.imessage_allowed_handles and not self.imessage_allow_unrestricted:
+            raise MissingConfigError(
+                "iMessage is enabled but no allowlist is set. Configure "
+                "HEARTH_IMESSAGE_ALLOWED_HANDLES or, for local dogfooding only, "
+                "HEARTH_IMESSAGE_ALLOW_UNRESTRICTED=true."
+            )
+
+    def require_whatsapp_enabled_config(self) -> None:
+        self.require_whatsapp_access_token()
+        self.require_whatsapp_phone_number_id()
+        if self.whatsapp_webhook_enabled:
+            self.require_whatsapp_verify_token()
+        if not self.whatsapp_allowed_senders and not self.whatsapp_allow_unrestricted:
+            raise MissingConfigError(
+                "WhatsApp is enabled but no allowlist is set. Configure "
+                "HEARTH_WHATSAPP_ALLOWED_SENDERS or HEARTH_WHATSAPP_ALLOW_UNRESTRICTED=true."
+            )
 
 
 class MissingConfigError(RuntimeError):

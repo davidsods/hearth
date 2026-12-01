@@ -19,7 +19,7 @@ Guiding principles from a competitor scan (closest rivals: OpenClaw, Sentient OS
 | Models | Private local models only (Ollama, MLX, or llama.cpp). No cloud LLM calls; data never leaves the machine |
 | Day-one jobs | Tight core: email + calendar help, local file search, web research/browsing, reminders |
 | Self-improving | Learns preferences, remembers context, discovers new ways to help (memory, reusable skills, routines/automations) |
-| Interface | Chat via iMessage, Telegram, and WhatsApp. iMessage native on Mac; Telegram Bot API; WhatsApp approach TBD (see open items) |
+| Interface | Chat via iMessage, Telegram, and WhatsApp. Channel hub (M6): Telegram long-poll; iMessage Mac scaffold; WhatsApp Business Cloud API |
 | Licensing | Closed source; free for now |
 | Stack | Existing open agent framework + local model runner (not built from scratch) |
 
