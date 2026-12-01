@@ -2,15 +2,25 @@
 
 **Hearth** is a private, always-on personal AI assistant for an Apple Silicon Mac mini. All model inference stays on-device via [Ollama](https://ollama.com) — no cloud LLM calls.
 
-This repository (`davidsods/hearth`) holds the product code. **M4 (Skills & routines)** adds a local skill registry (draft → approve → enable) on top of **M3 (Core tools)** and **M2 (Memory & approvals)**.
+This repository (`davidsods/hearth`) holds the product code. **M5 (Mac app shell)** adds `HearthApp/` — a menu bar supervisor with guided onboarding and LaunchAgent install. It builds on **M4 (Skills & routines)**, **M3 (Core tools)**, and **M2 (Memory & approvals)**.
 
-The macOS app (install / onboarding / LaunchAgent) arrives in a later milestone. See `docs/SPEC.md` and `docs/architecture.md`.
+See `HearthApp/README.md` for building on a Mac (dev-signed). See `docs/SPEC.md` and `docs/architecture.md`.
 
 ## Requirements
 
 - Python 3.11+
 - [Ollama](https://ollama.com) running locally with a chat model pulled (default: `llama3.2`)
 - A Telegram bot token from [@BotFather](https://t.me/BotFather)
+
+## Mac app (M5)
+
+On a Mac with Xcode 15+:
+
+```bash
+cd HearthApp && open Hearth.xcodeproj
+```
+
+Run the **Hearth** scheme, complete onboarding, and use the menu bar icon to start/stop the daemon. Details: `HearthApp/README.md`.
 
 ## Local development (daemon only)
 
@@ -33,6 +43,7 @@ ollama pull llama3.2
 
 hearth-daemon
 # equivalent: python -m hearth_daemon
+# health check: hearth-daemon --doctor
 ```
 
 Message your Telegram bot. Hearth replies using the local Ollama model. The daemon uses Telegram **long polling** only — it does not open inbound ports.
@@ -107,6 +118,8 @@ Automated tests cover memory, approvals, skills lifecycle, file search (portable
 | `docs/RISKS.md` | Risks & tech-debt register |
 | `docs/skills.md` | Skill package format & lifecycle |
 | `skill_packages/` | Example skill packages (not auto-installed) |
+| `HearthApp/` | macOS menu bar app + Xcode project (M5) |
+| `scripts/` | Daemon bootstrap for the Mac app |
 | `hearth-daemon` | Console entry point |
 
 ## License

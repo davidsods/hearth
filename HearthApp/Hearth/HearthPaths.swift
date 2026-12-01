@@ -1,0 +1,45 @@
+import Foundation
+
+struct HearthPaths {
+    static let shared = HearthPaths()
+
+    let appSupportDirectory: URL
+    let envFile: URL
+    let dataDirectory: URL
+    let logsDirectory: URL
+    let venvDirectory: URL
+    let venvPython: URL
+    let launchAgentPlist: URL
+    let launchAgentLabel = "com.hearth.daemon"
+
+    init() {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Hearth", isDirectory: true)
+        appSupportDirectory = base
+        envFile = base.appendingPathComponent(".env")
+        dataDirectory = base.appendingPathComponent("data", isDirectory: true)
+        logsDirectory = base.appendingPathComponent("logs", isDirectory: true)
+        venvDirectory = base.appendingPathComponent("venv", isDirectory: true)
+        venvPython = venvDirectory.appendingPathComponent("bin/python")
+        launchAgentPlist = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+    }
+
+    func defaultRepoRootFromBundle() -> URL? {
+        // HearthApp/Hearth.xcodeproj lives in HearthApp/; repo root is parent of HearthApp.
+        let bundle = Bundle.main.bundleURL
+        let hearthAppDir = bundle.deletingLastPathComponent()
+        let repo = hearthAppDir.deletingLastPathComponent()
+        let daemonSrc = repo.appendingPathComponent("src/hearth_daemon")
+        if FileManager.default.fileExists(atPath: daemonSrc.path) {
+            return repo
+        }
+        return nil
+    }
+
+    func ensureDirectories() throws {
+        try FileManager.default.createDirectory(at: appSupportDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
+    }
+}

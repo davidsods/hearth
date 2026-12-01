@@ -28,7 +28,16 @@ def main(argv: list[str] | None = None) -> None:
 
 def _run(argv: list[str] | None = None) -> int:
     """Return a process exit code (used by tests and `python -m`)."""
-    _ = argv  # reserved for future flags
+    from hearth_daemon import __version__
+    from hearth_daemon.doctor import run_doctor
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("--doctor", "doctor"):
+        return run_doctor(Settings())
+    if args and args[0] in ("--version", "-V", "version"):
+        print(__version__)
+        return 0
+
     settings = Settings()
     configure_logging(settings.log_level)
     logger.info("Starting %s daemon v%s", PRODUCT_NAME, __version__)
