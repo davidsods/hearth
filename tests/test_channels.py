@@ -64,6 +64,7 @@ async def test_whatsapp_deny_by_default(tmp_path: Path) -> None:
         HEARTH_WHATSAPP_ACCESS_TOKEN="test-token",
         HEARTH_WHATSAPP_PHONE_NUMBER_ID="100",
         HEARTH_WHATSAPP_VERIFY_TOKEN="verify",
+        HEARTH_WHATSAPP_APP_SECRET="app-secret",
         HEARTH_WHATSAPP_ALLOWED_SENDERS="",
         HEARTH_WHATSAPP_ALLOW_UNRESTRICTED="false",
     )
@@ -107,6 +108,7 @@ async def test_whatsapp_send_uses_graph_api(tmp_path: Path) -> None:
         HEARTH_WHATSAPP_ACCESS_TOKEN="token",
         HEARTH_WHATSAPP_PHONE_NUMBER_ID="phone-id",
         HEARTH_WHATSAPP_VERIFY_TOKEN="v",
+        HEARTH_WHATSAPP_APP_SECRET="sec",
         HEARTH_WHATSAPP_ALLOW_UNRESTRICTED="true",
         HEARTH_WHATSAPP_WEBHOOK_ENABLED="false",
     )
@@ -121,3 +123,44 @@ async def test_whatsapp_send_uses_graph_api(tmp_path: Path) -> None:
 
     with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=mock_response):
         await adapter.send_text("15550001", "hi there")
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_send_surfaces_graph_401(tmp_path: Path) -> None:
+    settings = Settings(
+        HEARTH_DATA_DIR=str(tmp_path),
+        HEARTH_WHATSAPP_ACCESS_TOKEN="token",
+        HEARTH_WHATSAPP_PHONE_NUMBER_ID="phone-id",
+        HEARTH_WHATSAPP_VERIFY_TOKEN="v",
+        HEARTH_WHATSAPP_APP_SECRET="sec",
+        HEARTH_WHATSAPP_ALLOW_UNRESTRICTED="true",
+        HEARTH_WHATSAPP_WEBHOOK_ENABLED="false",
+    )
+    conversation = AsyncMock(spec=ConversationService)
+    adapter = WhatsAppAdapter(settings, conversation)  # type: ignore[arg-type]
+
+    import httpx
+
+    req = httpx.Request("POST", "https://graph.facebook.com/v21.0/x/messages")
+    resp = httpx.Response(401, request=req, text='{"error":{"message":"Invalid OAuth"}}')
+    err = httpx.HTTPStatusError("401", request=req, response=resp)
+
+    mock_ok = type(
+        "Resp",
+        (),
+        {"raise_for_status": lambda self: None, "json": lambda self: {"messages": []}},
+    )()
+
+    call_count = 0
+
+    async def fake_post(*_a: object, **_k: object) -> object:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise err
+        return mock_ok
+
+    with patch("httpx.AsyncClient.post", new_callable=AsyncMock, side_effect=fake_post):
+        await adapter.send_text("15550001", "hello")
+
+    assert call_count == 2

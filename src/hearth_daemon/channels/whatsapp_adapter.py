@@ -8,7 +8,11 @@ from typing import Any
 
 from hearth_daemon import PRODUCT_NAME
 from hearth_daemon.channels.base import ChannelAdapter, InboundMessage
-from hearth_daemon.channels.whatsapp_client import WhatsAppCloudClient, WhatsAppCredentials
+from hearth_daemon.channels.whatsapp_client import (
+    WhatsAppCloudClient,
+    WhatsAppCredentials,
+    WhatsAppSendError,
+)
 from hearth_daemon.channels.whatsapp_webhook import WhatsAppWebhookServer
 from hearth_daemon.config import Settings
 from hearth_daemon.session import ConversationService
@@ -46,10 +50,12 @@ class WhatsAppAdapter(ChannelAdapter):
         self._inject_queue = asyncio.Queue()
         if self.settings.whatsapp_webhook_enabled:
             verify = self.settings.require_whatsapp_verify_token()
+            app_secret = self.settings.require_whatsapp_app_secret()
             self._webhook = WhatsAppWebhookServer(
                 host=self.settings.whatsapp_webhook_host,
                 port=self.settings.whatsapp_webhook_port,
                 verify_token=verify,
+                app_secret=app_secret,
                 on_body=self._on_webhook_body,
                 path=self.settings.whatsapp_webhook_path,
             )
@@ -82,6 +88,16 @@ class WhatsAppAdapter(ChannelAdapter):
     async def send_text(self, sender_id: str, text: str) -> None:
         try:
             await self._client.send_text(sender_id, text)
+        except WhatsAppSendError as exc:
+            logger.warning("WhatsApp send failed for sender_id=%s: %s", sender_id, exc)
+            try:
+                await self._client.send_text(sender_id, exc.user_message)
+            except WhatsAppSendError:
+                logger.warning(
+                    "Could not deliver WhatsApp error notice to sender_id=%s", sender_id
+                )
+            except Exception:
+                logger.exception("Could not deliver WhatsApp error notice to sender_id=%s", sender_id)
         except Exception:
             logger.exception("WhatsApp send failed for sender_id=%s", sender_id)
 

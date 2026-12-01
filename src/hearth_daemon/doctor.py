@@ -95,11 +95,12 @@ def _check_whatsapp(settings: Settings) -> CheckResult | None:
     except MissingConfigError as exc:
         return CheckResult(name="whatsapp", ok=False, detail=str(exc))
     host = settings.whatsapp_webhook_host
+    sig = "signature validation on" if (settings.whatsapp_app_secret or "").strip() else "no app secret"
     detail = (
         f"Cloud API credentials set. Webhook "
         f"{'enabled' if settings.whatsapp_webhook_enabled else 'disabled'} "
-        f"on {host}:{settings.whatsapp_webhook_port}{settings.whatsapp_webhook_path}. "
-        "Production needs Meta Business setup — docs/whatsapp-setup.md."
+        f"on {host}:{settings.whatsapp_webhook_port}{settings.whatsapp_webhook_path} "
+        f"({sig}). Expose via home tunnel — docs/whatsapp-setup.md."
     )
     return CheckResult(name="whatsapp", ok=True, detail=detail)
 

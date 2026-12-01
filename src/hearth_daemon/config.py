@@ -138,6 +138,11 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_WHATSAPP_VERIFY_TOKEN",
         description="Shared secret for Meta webhook verification (you choose this value).",
     )
+    whatsapp_app_secret: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_WHATSAPP_APP_SECRET",
+        description="Meta app secret for X-Hub-Signature-256 webhook validation.",
+    )
     whatsapp_graph_base_url: str = Field(
         default="https://graph.facebook.com/v21.0",
         validation_alias="HEARTH_WHATSAPP_GRAPH_BASE_URL",
@@ -287,6 +292,15 @@ class Settings(BaseSettings):
             )
         return token
 
+    def require_whatsapp_app_secret(self) -> str:
+        secret = (self.whatsapp_app_secret or "").strip()
+        if not secret:
+            raise MissingConfigError(
+                "Missing HEARTH_WHATSAPP_APP_SECRET — copy App secret from Meta for Developers "
+                "→ your app → App settings → Basic (needed for webhook signature checks)."
+            )
+        return secret
+
     def require_imessage_enabled_config(self) -> None:
         if not self.imessage_allowed_handles and not self.imessage_allow_unrestricted:
             raise MissingConfigError(
@@ -300,6 +314,7 @@ class Settings(BaseSettings):
         self.require_whatsapp_phone_number_id()
         if self.whatsapp_webhook_enabled:
             self.require_whatsapp_verify_token()
+            self.require_whatsapp_app_secret()
         if not self.whatsapp_allowed_senders and not self.whatsapp_allow_unrestricted:
             raise MissingConfigError(
                 "WhatsApp is enabled but no allowlist is set. Configure "
