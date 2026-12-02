@@ -26,12 +26,13 @@ final class HearthAppDelegate: NSObject, NSApplicationDelegate {
             return true
         }
         HearthServices.statusBar.toggleStatusMenu()
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp?.activate(ignoringOtherApps: true)
         return true
     }
 
     static func applyActivationPolicy(onboardingIncomplete: Bool) {
-        NSApp.setActivationPolicy(onboardingIncomplete ? .regular : .accessory)
+        guard let app = NSApp else { return }
+        app.setActivationPolicy(onboardingIncomplete ? .regular : .accessory)
     }
 
     static func presentOnboarding() {

@@ -158,6 +158,7 @@ remove_prefs_caches() {
     fi
   done
   if has_cmd defaults; then
+    defaults delete "${APP_BUNDLE_ID}" hearth.preservedTelegramToken 2>/dev/null || true
     defaults delete "${APP_BUNDLE_ID}" 2>/dev/null || true
   fi
 }

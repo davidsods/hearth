@@ -221,6 +221,7 @@ configure_dev_test_app_defaults() {
   fi
   log "Configuring Hearth dev-test onboarding (Telegram only, skip iMessage)"
   defaults delete "${APP_BUNDLE_ID}" hearth.onboarding.completed 2>/dev/null || true
+  defaults delete "${APP_BUNDLE_ID}" hearth.preservedTelegramToken 2>/dev/null || true
   defaults write "${APP_BUNDLE_ID}" hearth.devTestInstall -bool true
   defaults write "${APP_BUNDLE_ID}" hearth.onboarding.completed -bool false
 }
