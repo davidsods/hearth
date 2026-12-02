@@ -1,0 +1,66 @@
+"""Audit paths install / app / daemon touch (documentation test)."""
+
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# Paths written or managed by install-dev.sh / uninstall-dev.sh / Hearth.app onboarding.
+INSTALLER_PATHS = [
+    "~/Library/Application Support/Hearth",
+    "~/Library/Application Support/Hearth/install-receipt.json",
+    "~/Library/Application Support/Hearth/.python-for-venv",
+    "~/Library/Application Support/Hearth/.env",
+    "~/Library/Application Support/Hearth/venv",
+    "~/Library/Application Support/Hearth/data",
+    "~/Library/Application Support/Hearth/logs",
+    "~/Library/LaunchAgents/com.hearth.daemon.plist",
+    "~/Library/Preferences/com.hearth.app.plist",
+    "~/Library/Caches/com.hearth.app",
+    "/Applications/Hearth.app",
+    "~/hearth",
+    "~/hearth/.hearth-installer-managed",
+]
+
+SCRIPT_FILES = [
+    "scripts/install-dev.sh",
+    "scripts/uninstall-dev.sh",
+    "scripts/lib/install-receipt.sh",
+    "scripts/hearth-daemon-bootstrap.sh",
+]
+
+
+def test_installer_scripts_exist():
+    for rel in SCRIPT_FILES:
+        assert (REPO_ROOT / rel).is_file(), rel
+
+
+def test_uninstall_references_receipt_field_names():
+    text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
+    for field in (
+        "ollama_installed_by_hearth",
+        "ollama_model_pulled_by_hearth",
+        "clone_managed_by_hearth",
+        "brew_python_installed_by_hearth",
+    ):
+        assert field in text
+
+
+def test_install_writes_receipt_keys():
+    text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "install-receipt" in text or "hearth_write_receipt" in text
+    assert "telegram-only" in text
+    assert "hearth.devTestInstall" in text
+
+
+def test_onboarding_store_dev_test_keys():
+    store = REPO_ROOT / "HearthApp/Hearth/OnboardingStore.swift"
+    content = store.read_text(encoding="utf-8")
+    assert "hearth.devTestInstall" in content
+    assert "hearth.preservedTelegramToken" in content
+
+
+def test_env_config_channel_flags():
+    env = REPO_ROOT / "HearthApp/Hearth/EnvConfigStore.swift"
+    content = env.read_text(encoding="utf-8")
+    assert "HEARTH_CHANNEL_TELEGRAM_ENABLED" in content
+    assert "HEARTH_CHANNEL_WHATSAPP_ENABLED" in content

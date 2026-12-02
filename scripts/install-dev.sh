@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Idempotent Mac setup for non-developer Hearth testing (davidsods/hearth).
-# Installs Ollama + model, clones repo for daemon bootstrap, installs latest release Hearth.app.
+# Telegram-only dev test path: iMessage/WhatsApp off; install receipt for uninstall-dev.sh.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/install-receipt.sh
+source "${SCRIPT_DIR}/lib/install-receipt.sh"
 
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
 REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
@@ -11,6 +15,18 @@ MODEL="${HEARTH_OLLAMA_MODEL:-llama3.2}"
 SKIP_OLLAMA_PULL="${HEARTH_SKIP_OLLAMA_PULL:-0}"
 SKIP_RELEASE="${HEARTH_SKIP_RELEASE_DOWNLOAD:-0}"
 OPEN_APP="${HEARTH_OPEN_APP:-1}"
+APP_BUNDLE_ID="com.hearth.app"
+
+# Track receipt fields
+RECEIPT_OLLAMA_PREEXISTING=0
+RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=0
+RECEIPT_OLLAMA_METHOD=""
+RECEIPT_MODEL_PULLED_BY_HEARTH=0
+RECEIPT_CLONE_MANAGED=0
+RECEIPT_BREW_PYTHON=0
+RECEIPT_PYTHON_FOR_VENV=""
+RECEIPT_RELEASE_TAG=""
+CLONE_CREATED=0
 
 log() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -44,18 +60,115 @@ check_macos_version() {
   fi
 }
 
-check_python() {
+python_version_triple() {
+  local py="$1"
+  "${py}" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")'
+}
+
+python_supports_hearth_venv() {
+  local py="$1"
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp}"' RETURN
+  if ! "${py}" -m venv "${tmp}/v" >/dev/null 2>&1; then
+    return 1
+  fi
+  if ! "${tmp}/v/bin/pip" install -q "pydantic-ai==2.77.0" >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+select_python_for_venv() {
+  local candidates=()
   if has_cmd python3; then
-    local ver
-    ver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-    local maj min
-    maj="${ver%%.*}"
-    min="${ver#*.}"
-    if [[ "${maj}" -lt 3 ]] || { [[ "${maj}" -eq 3 ]] && [[ "${min}" -lt 11 ]]; }; then
-      warn "Python 3.11+ is required for the daemon venv; found ${ver}. Install Xcode Command Line Tools: xcode-select --install"
+    candidates+=("$(command -v python3)")
+  fi
+  if has_cmd brew; then
+    for formula in python@3.12 python@3.13; do
+      local brew_py
+      brew_py="$(brew --prefix "${formula}" 2>/dev/null)/bin/python3"
+      if [[ -x "${brew_py}" ]]; then
+        candidates+=("${brew_py}")
+      fi
+    done
+  fi
+  local py ver
+  for py in $(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++'); do
+    [[ -x "${py}" ]] || continue
+    ver="$(python_version_triple "${py}")"
+    log "Checking Python ${ver} for daemon venv (${py})"
+    if python_supports_hearth_venv "${py}"; then
+      RECEIPT_PYTHON_FOR_VENV="${py}"
+      log "Using Python ${ver} for hearth-daemon venv"
+      return 0
     fi
-  else
-    warn "python3 not found. Install Xcode Command Line Tools: xcode-select --install"
+    warn "Python ${ver} failed venv/pydantic-ai smoke test"
+  done
+
+  if has_cmd brew; then
+    log "Installing python@3.12 via Homebrew for daemon venv (system Python unsuitable)"
+    brew install python@3.12
+    RECEIPT_BREW_PYTHON=1
+    local brew_py
+    brew_py="$(brew --prefix python@3.12)/bin/python3"
+    if python_supports_hearth_venv "${brew_py}"; then
+      RECEIPT_PYTHON_FOR_VENV="${brew_py}"
+      return 0
+    fi
+  fi
+  die "No working Python 3.11+ found for hearth-daemon venv. Install Xcode CLT or: brew install python@3.12"
+}
+
+write_install_receipt() {
+  local json
+  json="$(python3 -c '
+import json, os
+from datetime import datetime, timezone
+print(json.dumps({
+    "receipt_version": 1,
+    "install_mode": "dev-test",
+    "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "repo_slug": os.environ["REPO_SLUG"],
+    "app_path": os.environ["APP_INSTALL"],
+    "clone_dir": os.environ["CLONE_DIR"],
+    "clone_managed_by_hearth": os.environ["RECEIPT_CLONE_MANAGED"] == "1",
+    "clone_created_this_run": os.environ["CLONE_CREATED"] == "1",
+    "ollama_preexisting": os.environ["RECEIPT_OLLAMA_PREEXISTING"] == "1",
+    "ollama_installed_by_hearth": os.environ["RECEIPT_OLLAMA_INSTALLED_BY_HEARTH"] == "1",
+    "ollama_install_method": os.environ["RECEIPT_OLLAMA_METHOD"],
+    "ollama_model_pulled": os.environ["MODEL"] if os.environ["RECEIPT_MODEL_PULLED_BY_HEARTH"] == "1" else "",
+    "ollama_model_pulled_by_hearth": os.environ["RECEIPT_MODEL_PULLED_BY_HEARTH"] == "1",
+    "python_for_venv": os.environ["RECEIPT_PYTHON_FOR_VENV"],
+    "brew_python_installed_by_hearth": os.environ["RECEIPT_BREW_PYTHON"] == "1",
+    "release_tag": os.environ["RECEIPT_RELEASE_TAG"],
+    "channels": "telegram-only",
+    "model_name": os.environ["MODEL"],
+}))
+' )"
+  hearth_write_receipt "${json}"
+  log "Wrote install receipt to $(hearth_receipt_path)"
+}
+
+configure_dev_test_app_defaults() {
+  if ! has_cmd defaults; then
+    return 0
+  fi
+  log "Configuring Hearth dev-test onboarding (Telegram only, skip iMessage)"
+  defaults delete "${APP_BUNDLE_ID}" hearth.onboarding.completed 2>/dev/null || true
+  defaults write "${APP_BUNDLE_ID}" hearth.devTestInstall -bool true
+  defaults write "${APP_BUNDLE_ID}" hearth.onboarding.completed -bool false
+}
+
+load_preserved_telegram_token() {
+  if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
+    log "Found preserved Telegram token at ${HEARTH_TOKEN_PRESERVE_PATH} (paste is optional — app can load on next onboarding)"
+    has_cmd defaults || return 0
+    local token
+    token="$(tr -d '\n' < "${HEARTH_TOKEN_PRESERVE_PATH}")"
+    if [[ -n "${token}" ]]; then
+      defaults write "${APP_BUNDLE_ID}" hearth.preservedTelegramToken -string "${token}"
+    fi
   fi
 }
 
@@ -71,6 +184,8 @@ ram_hint() {
   local mem_gb=$((mem_bytes / 1024 / 1024 / 1024))
   if [[ "${mem_gb}" -gt 0 && "${mem_gb}" -le 8 ]]; then
     warn "About ${mem_gb} GB RAM detected. For 8 GB MacBooks use HEARTH_OLLAMA_MODEL=llama3.2:1b (~1.3 GB download)."
+  elif [[ "${mem_gb}" -ge 32 ]]; then
+    log "About ${mem_gb} GB RAM — default model ${MODEL} is appropriate."
   fi
 }
 
@@ -88,11 +203,14 @@ Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md"
 install_ollama() {
   if has_cmd ollama; then
     log "Ollama already installed ($(command -v ollama))"
+    RECEIPT_OLLAMA_PREEXISTING=1
     return 0
   fi
   if has_cmd brew; then
     log "Installing Ollama via Homebrew"
     brew install ollama
+    RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
+    RECEIPT_OLLAMA_METHOD="brew"
     return 0
   fi
   log "Homebrew not found (brew is recommended for gh and private-repo access)"
@@ -112,6 +230,8 @@ EOF
   cp -R "/Volumes/Ollama/Ollama.app" /Applications/ 2>/dev/null || cp -R "/Volumes/Ollama 1/Ollama.app" /Applications/ 2>/dev/null || \
     die "Could not find Ollama.app in the mounted DMG"
   hdiutil detach "$(hdiutil info | grep -m1 '/Volumes/Ollama' | awk '{print $1}')" -quiet 2>/dev/null || true
+  RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
+  RECEIPT_OLLAMA_METHOD="dmg"
   log "Open Ollama from Applications once if the menu bar icon does not appear."
 }
 
@@ -133,13 +253,29 @@ ensure_ollama_running() {
 pull_model() {
   [[ "${SKIP_OLLAMA_PULL}" == "1" ]] && { log "Skipping model pull (HEARTH_SKIP_OLLAMA_PULL=1)"; return 0; }
   has_cmd ollama || die "ollama CLI missing after install"
+  if ollama list 2>/dev/null | awk '{print $1}' | grep -qx "${MODEL}"; then
+    log "Model ${MODEL} already present"
+    return 0
+  fi
   log "Pulling model: ${MODEL}"
   ollama pull "${MODEL}"
+  RECEIPT_MODEL_PULLED_BY_HEARTH=1
+}
+
+marker_clone_managed() {
+  mkdir -p "${CLONE_DIR}"
+  date -u +"%Y-%m-%dT%H:%M:%SZ" > "${CLONE_DIR}/${HEARTH_INSTALLER_MARKER}"
+  RECEIPT_CLONE_MANAGED=1
 }
 
 clone_repo() {
   if [[ -d "${CLONE_DIR}/src/hearth_daemon" ]]; then
     log "Hearth sources already at ${CLONE_DIR}"
+    if [[ -f "${CLONE_DIR}/${HEARTH_INSTALLER_MARKER}" ]]; then
+      RECEIPT_CLONE_MANAGED=1
+    else
+      warn "Existing clone without installer marker — uninstall will not remove this directory automatically."
+    fi
     return 0
   fi
   if gh_authenticated; then
@@ -155,6 +291,8 @@ clone_repo() {
   else
     missing_github_auth_die
   fi
+  CLONE_CREATED=1
+  marker_clone_managed
 }
 
 release_zip_asset_url_from_json() {
@@ -170,6 +308,10 @@ sys.exit(1)
 '
 }
 
+release_tag_from_json() {
+  python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))'
+}
+
 latest_release_zip_via_api() {
   [[ -n "${GITHUB_TOKEN:-}" ]] || return 1
   local api="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
@@ -179,6 +321,7 @@ latest_release_zip_via_api() {
     -H "Authorization: Bearer ${GITHUB_TOKEN}" \
     -H "X-GitHub-Api-Version: 2022-11-28" \
     "${api}")" || return 1
+  RECEIPT_RELEASE_TAG="$(printf '%s' "${json}" | release_tag_from_json)" || true
   asset_api="$(printf '%s' "${json}" | release_zip_asset_url_from_json)" || return 1
   printf '%s' "${asset_api}"
 }
@@ -186,6 +329,9 @@ latest_release_zip_via_api() {
 download_release_zip_gh() {
   local dest_dir="$1"
   gh release download --repo "${REPO_SLUG}" --pattern 'Hearth-*.zip' --dir "${dest_dir}" --clobber
+  if gh release view --repo "${REPO_SLUG}" --json tagName -q .tagName 2>/dev/null; then
+    RECEIPT_RELEASE_TAG="$(gh release view --repo "${REPO_SLUG}" --json tagName -q .tagName)"
+  fi
 }
 
 install_hearth_app_from_zip() {
@@ -231,7 +377,6 @@ install_hearth_app() {
       curl -fsSL \
         -H "Accept: application/octet-stream" \
         -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-        -H "X-GitHub-Api-Version: 2022-11-28" \
         -o "${zip}" \
         "${asset_api}"
       downloaded=1
@@ -243,6 +388,13 @@ install_hearth_app() {
   fi
 
   install_hearth_app_from_zip "${zip}"
+}
+
+write_python_hint_for_bootstrap() {
+  mkdir -p "${HOME}/Library/Application Support/Hearth"
+  if [[ -n "${RECEIPT_PYTHON_FOR_VENV}" ]]; then
+    printf '%s\n' "${RECEIPT_PYTHON_FOR_VENV}" > "${HOME}/Library/Application Support/Hearth/.python-for-venv"
+  fi
 }
 
 launch_hearth() {
@@ -260,13 +412,21 @@ Hearth install finished
   • Hearth.app:     ${APP_INSTALL}
   • Repo (daemon):  ${CLONE_DIR}
   • Ollama model:   ${MODEL}
+  • Python (venv):  ${RECEIPT_PYTHON_FOR_VENV}
+  • Receipt:        $(hearth_receipt_path)
 
-Next in the Hearth window:
+Next in the Hearth window (Telegram only — iMessage step skipped):
   1. Repo path → ${CLONE_DIR}
-  2. Ollama step → model name "${MODEL}", click Check again
-  3. Telegram → easiest first channel (@BotFather token)
-  4. iMessage → Skip for now, unless you need it
-  5. Install & start → look for the menu bar flame icon
+  2. Ollama → model "${MODEL}", Check again
+  3. Telegram → paste BotFather token; **Allow any chat** is on for solo testing
+  4. Install & start → menu bar flame icon
+
+Uninstall (back to normal):
+  gh api repos/${REPO_SLUG}/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+
+Optional: keep bot token across reinstall
+  mkdir -p ~/.hearth && cp ~/Library/Application\\ Support/Hearth/.env ~/.hearth/telegram-bot-token
+  (edit file to token-only — see docs/test-on-your-mac.md)
 
 Logs: ~/Library/Application Support/Hearth/logs/
 Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
@@ -278,9 +438,13 @@ main() {
   require_macos
   check_arch
   check_macos_version
-  check_python
   check_xcode_cli
   ram_hint
+  select_python_for_venv
+
+  export REPO_SLUG APP_INSTALL CLONE_DIR MODEL RECEIPT_CLONE_MANAGED CLONE_CREATED
+  export RECEIPT_OLLAMA_PREEXISTING RECEIPT_OLLAMA_INSTALLED_BY_HEARTH RECEIPT_OLLAMA_METHOD
+  export RECEIPT_MODEL_PULLED_BY_HEARTH RECEIPT_BREW_PYTHON RECEIPT_PYTHON_FOR_VENV RECEIPT_RELEASE_TAG
 
   log "Prerequisites"
   install_ollama
@@ -288,6 +452,10 @@ main() {
   pull_model
   clone_repo
   install_hearth_app
+  write_python_hint_for_bootstrap
+  configure_dev_test_app_defaults
+  load_preserved_telegram_token
+  write_install_receipt
   launch_hearth
   print_next_steps
 }

@@ -7,7 +7,16 @@ REPO_ROOT="${1:?Usage: hearth-daemon-bootstrap.sh <repo_root> <app_support_dir>}
 APP_SUPPORT="${2:?Usage: hearth-daemon-bootstrap.sh <repo_root> <app_support_dir>}"
 
 VENV="${APP_SUPPORT}/venv"
-PYTHON="$(command -v python3)"
+PYTHON_HINT="${APP_SUPPORT}/.python-for-venv"
+if [[ -f "${PYTHON_HINT}" ]]; then
+  PYTHON="$(tr -d '[:space:]' < "${PYTHON_HINT}")"
+  if [[ ! -x "${PYTHON}" ]]; then
+    echo "warning: ${PYTHON_HINT} points to missing interpreter; falling back to python3" >&2
+    PYTHON="$(command -v python3)"
+  fi
+else
+  PYTHON="$(command -v python3)"
+fi
 
 if [[ ! -d "${REPO_ROOT}/src/hearth_daemon" ]]; then
   echo "error: hearth_daemon sources not found under ${REPO_ROOT}" >&2
