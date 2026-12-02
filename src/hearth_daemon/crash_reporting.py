@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import sys
 import traceback
 from datetime import UTC, datetime
@@ -12,28 +11,14 @@ from pathlib import Path
 from typing import Any
 
 from hearth_daemon import __version__
+from hearth_daemon.secret_redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
-
-_REDACT_RULES: list[tuple[re.Pattern[str], str]] = [
-    (
-        re.compile(r"(?i)\b(HEARTH_[A-Z0-9_]+)\s*=\s*[^\s#]+"),
-        r"\1=[REDACTED]",
-    ),
-    (re.compile(r"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
-    (re.compile(r"Bearer\s+\S+", re.IGNORECASE), "Bearer [REDACTED]"),
-    (re.compile(r"\b\d{8,}:[A-Za-z0-9_-]{20,}\b"), "[REDACTED_BOT_TOKEN]"),
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[REDACTED_EMAIL]"),
-    (re.compile(r"\+?\d[\d\s().-]{8,}\d"), "[REDACTED_PHONE]"),
-]
 
 
 def redact_text(text: str) -> str:
     """Strip likely secrets and PII from free-form log or traceback text."""
-    redacted = text
-    for pattern, replacement in _REDACT_RULES:
-        redacted = pattern.sub(replacement, redacted)
-    return redacted
+    return redact_secrets(text)
 
 
 def crash_reports_dir(data_dir: Path) -> Path:

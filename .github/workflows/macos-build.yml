@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - "HearthApp/**"
+      - "src/**"
       - ".github/workflows/macos-build.yml"
   pull_request:
     branches: [main]
     paths:
       - "HearthApp/**"
+      - "src/**"
       - ".github/workflows/macos-build.yml"
   workflow_dispatch:
 
