@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+
+from hearth_daemon.tool_prepare import ToolProfile
 _EXACT_REPLY = re.compile(
     r"^\s*reply\s+with\s+exactly\s*:\s*(.+?)\s*$",
     re.IGNORECASE | re.DOTALL,
@@ -50,8 +52,13 @@ RESEARCH_WEB_PAGE_DENIED = (
 class TurnRoute:
     """Per-turn model settings (Ollama always runs)."""
 
-    disable_tools: bool = False
-    """When True, pass tool_choice='none' to the model for this turn."""
+    tool_profile: ToolProfile = "all"
+    """Which function tools may be advertised to the model this turn."""
+
+    @property
+    def disable_tools(self) -> bool:
+        """Legacy flag: no tools on the wire for this turn."""
+        return self.tool_profile == "none"
 
 
 def research_web_page_denied(user_turn_text: str) -> str | None:
@@ -68,20 +75,17 @@ def route_turn(user_text: str) -> TurnRoute:
         return TurnRoute()
 
     if _EXACT_REPLY.match(stripped) or _MODEL_IDENTITY.match(stripped):
-        return TurnRoute(disable_tools=True)
+        return TurnRoute(tool_profile="none")
 
     if _GREETING_ONLY.match(stripped):
-        return TurnRoute(
-            disable_tools=True,
-        )
+        return TurnRoute(tool_profile="none")
 
     if not user_message_requests_web_research(stripped):
-        # Small models still get tools for file search / mail when relevant, but web
-        # fetch is gated in research_web_page; disable tools for very short non-action text.
         if len(stripped) < 80 and "?" not in stripped and not _looks_like_tool_request(stripped):
-            return TurnRoute(disable_tools=True)
+            return TurnRoute(tool_profile="none")
+        return TurnRoute(tool_profile="no_web")
 
-    return TurnRoute()
+    return TurnRoute(tool_profile="all")
 
 
 def user_message_requests_web_research(text: str) -> bool:
