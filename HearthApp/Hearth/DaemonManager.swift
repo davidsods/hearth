@@ -23,7 +23,7 @@ final class DaemonManager {
     func bootstrapEnvironment(repoRoot: URL) async throws {
         try paths.ensureDirectories()
         let script = repoRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap.sh")
-        guard FileManager.default.isExecutableFile(atPath: script.path) else {
+        if !FileManager.default.isExecutableFile(atPath: script.path) {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         }
 
