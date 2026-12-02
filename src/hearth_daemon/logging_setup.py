@@ -1,4 +1,4 @@
-"""Logging helpers for the Hearth daemon."""
+"""Logging helpers for the Hearth daemon (stdout + rotating files, with secret redaction)."""
 
 from __future__ import annotations
 
