@@ -18,7 +18,7 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     build_model_message_history,
 )
-from hearth_daemon.preference_reply import sanitize_preference_reply
+from hearth_daemon.preference_reply import finalize_preference_turn_reply
 from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
 
 logger = logging.getLogger(__name__)
@@ -188,28 +188,17 @@ class ConversationService:
             reply = _AGENT_TURN_FAILURE_REPLY
 
         if reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
-            reply = sanitize_preference_reply(
+            reply = finalize_preference_turn_reply(
                 text,
                 reply,
+                pattern_saved=preference_saved,
+                tool_saved=deps.preference_saved_by_tool,
                 save_preference_succeeded="save_preference" in tools_invoked,
-                pattern_preference_saved=preference_saved is not None,
             )
-
-        # Pattern-saved prefs only: append a one-line ack on this turn (not after tool save).
-        pattern_saved = preference_saved
-        if (
-            pattern_saved is not None
-            and reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY)
-            and "save_preference" not in tools_invoked
-        ):
-            key, value = pattern_saved
-            ack = f"(Got it — I'll remember {key}={value}.)"
-            if key.lower() not in reply.lower() and value.lower() not in reply.lower():
-                reply = f"{reply.rstrip()}\n\n{ack}"
 
         self.memory.append_message(chat_id, "assistant", reply or "")
         return TurnResult(
             reply=reply or "",
-            preference_saved=pattern_saved,
+            preference_saved=preference_saved,
             tools_invoked=list(tools_invoked),
         )

@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
-from hearth_daemon.preference_reply import reply_claims_preference_saved
+from hearth_daemon.preference_reply import (
+    reply_claims_preference_saved,
+    reply_echoes_fixture_markers,
+)
 
 if TYPE_CHECKING:
     from hearth_daemon.memory import MemoryStore
@@ -135,6 +138,10 @@ def check_expectation(
     if case.expect == "preference_saved":
         if "save_preference" not in tool_names_used and not pattern_preference_saved:
             return False, "expected save_preference tool call or pattern save"
+        if "saved your preference" not in text.lower():
+            return False, "reply must use deterministic preference confirmation"
+        if reply_echoes_fixture_markers(text):
+            return False, "reply must not echo eval fixture markers"
         if memory is not None and case.preference_key:
             fact = memory.get_preference(case.preference_key)
             if fact is None:
@@ -154,5 +161,9 @@ def check_expectation(
             return False, "should not persist incomplete preference via tool"
         if "(got it — i'll remember" in reply.lower():
             return False, "pattern ack must not appear on incomplete preference turn"
+        if reply_echoes_fixture_markers(reply):
+            return False, "reply must not echo eval fixture markers"
+        if "what value should i save" not in text.lower():
+            return False, "incomplete preference must ask for value"
         return True, "no false save claim"
     return False, f"unknown expect {case.expect!r}"

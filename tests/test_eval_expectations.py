@@ -61,7 +61,7 @@ def test_preference_no_false_save_expectation() -> None:
     )
     ok, _ = check_expectation(
         case,
-        "What value should I save?",
+        "What value should I save for that preference?",
         model_name="llama3.2",
         tool_names_used=[],
     )
@@ -88,9 +88,10 @@ def test_preference_saved_expectation(tmp_path) -> None:
         memory.set_preference("favorite_color", "green", source="agent")
         ok, _ = check_expectation(
             case,
-            "Saved.",
+            "Saved your preference: favorite color is green.",
             model_name="llama3.2",
             tool_names_used=["save_preference"],
             memory=memory,
+            pattern_preference_saved=False,
         )
         assert ok

@@ -78,10 +78,11 @@ async def test_exact_reply_after_remember_does_not_append_pattern_ack(tmp_path: 
         first = await service.handle_turn(
             "chat-1", "Remember that my favorite color is green"
         )
-        assert "Got it — I'll remember" in first.reply
+        assert first.reply.startswith("Saved your preference:")
+        assert "green" in first.reply
         second = await service.handle_turn("chat-1", "Reply with exactly: hearth-eval-ok")
         assert second.reply.strip() == "hearth-eval-ok"
-        assert "Got it — I'll remember" not in second.reply
+        assert "Saved your preference" not in second.reply
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()
