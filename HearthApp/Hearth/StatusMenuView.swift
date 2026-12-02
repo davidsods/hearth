@@ -18,6 +18,16 @@ struct StatusMenuView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
 
+            if !appState.daemonRunning || appState.doctorSummary.contains("not running")
+                || appState.doctorSummary.contains("failed") {
+                if let err = appState.lastError, !err.isEmpty {
+                    Text(err)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(5)
+                }
+            }
+
             Divider()
 
             if appState.daemonRunning {

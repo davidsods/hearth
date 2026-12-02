@@ -11,6 +11,17 @@ enum EnvConfigStoreError: LocalizedError {
     }
 }
 
+enum DotenvLine {
+    /// Parse `KEY=value` including empty values (`KEY=`).
+    static func keyValue(from trimmed: String) -> (key: String, value: String)? {
+        guard let equal = trimmed.firstIndex(of: "=") else { return nil }
+        let key = String(trimmed[..<equal])
+        guard !key.isEmpty else { return nil }
+        let value = String(trimmed[trimmed.index(after: equal)...])
+        return (key, value)
+    }
+}
+
 final class EnvConfigStore {
     static let shared = EnvConfigStore()
     private let paths = HearthPaths.shared
@@ -52,9 +63,8 @@ final class EnvConfigStore {
         for line in contents.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            let parts = trimmed.split(separator: "=", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
-            setenv(parts[0], parts[1], 1)
+            guard let (key, value) = DotenvLine.keyValue(from: trimmed) else { continue }
+            setenv(key, value, 1)
         }
     }
 }

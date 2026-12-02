@@ -35,6 +35,8 @@ struct OnboardingView: View {
             HStack {
                 if step > 0 {
                     Button("Back") { step -= 1 }
+                        .accessibilityLabel("Back")
+                        .accessibilityIdentifier("onboarding.back")
                 }
                 Spacer()
                 let lastStep = config.devTestInstall ? 3 : 4
@@ -42,8 +44,11 @@ struct OnboardingView: View {
                     Button("Continue") { step += 1 }
                         .keyboardShortcut(.defaultAction)
                         .disabled(continueDisabled)
+                        .accessibilityLabel("Continue")
+                        .accessibilityIdentifier("onboarding.continue")
                 } else {
-                    Button(busy ? "Working…" : "Install & start") {
+                    let installTitle = busy ? "Working…" : "Install & start"
+                    Button(installTitle) {
                         busy = true
                         Task {
                             await appState.bootstrapAndStart(config: config)
@@ -51,6 +56,8 @@ struct OnboardingView: View {
                         }
                     }
                     .disabled(busy)
+                    .accessibilityLabel(installTitle)
+                    .accessibilityIdentifier(busy ? "onboarding.install.working" : "onboarding.install.start")
                 }
             }
         }
