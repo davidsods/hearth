@@ -118,11 +118,7 @@ class ConversationService:
             preference_saved = (key, value)
             logger.info("Stored preference via pattern key=%s chat_id=%s", key, chat_id)
 
-        turn_route = route_turn(text, self.settings)
-        if turn_route.fast_reply is not None:
-            self.memory.append_message(chat_id, "user", text)
-            self.memory.append_message(chat_id, "assistant", turn_route.fast_reply)
-            return TurnResult(reply=turn_route.fast_reply, preference_saved=preference_saved)
+        turn_route = route_turn(text)
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)

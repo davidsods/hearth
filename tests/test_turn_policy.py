@@ -9,25 +9,30 @@ import pytest
 from hearth_daemon.config import Settings
 from hearth_daemon.secret_redaction import redact_secrets
 from hearth_daemon.session import ConversationService
-from hearth_daemon.turn_policy import identity_reply, route_turn, user_message_requests_web_research
+from hearth_daemon.turn_policy import (
+    RESEARCH_WEB_PAGE_DENIED,
+    research_web_page_denied,
+    route_turn,
+    user_message_requests_web_research,
+)
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
 
 
-def test_exact_reply_route_skips_model() -> None:
-    route = route_turn("Reply with exactly: hearth-e2e-ok2", Settings())
-    assert route.fast_reply == "hearth-e2e-ok2"
-    assert route.disable_tools is False
+def test_exact_reply_route_disables_tools_but_not_fast_path() -> None:
+    route = route_turn("Reply with exactly: hearth-e2e-ok2")
+    assert route.disable_tools is True
 
 
-def test_model_question_identity_uses_configured_name() -> None:
-    settings = Settings(HEARTH_OLLAMA_MODEL="llama3.2")
-    route = route_turn("What model are you running?", settings)
-    assert route.fast_reply is not None
-    assert "llama3.2" in route.fast_reply
-    assert "Hearth" in route.fast_reply
-    assert route.fast_reply == identity_reply(settings)
+def test_model_question_route_disables_tools() -> None:
+    route = route_turn("What model are you running?")
+    assert route.disable_tools is True
+
+
+def test_research_web_denied_for_exact_reply_and_model_question() -> None:
+    assert research_web_page_denied("Reply with exactly: hearth-e2e-ok2") == RESEARCH_WEB_PAGE_DENIED
+    assert research_web_page_denied("What model are you running?") == RESEARCH_WEB_PAGE_DENIED
 
 
 def test_user_message_requests_web_research_negative() -> None:
@@ -41,7 +46,7 @@ def test_user_message_requests_web_research_positive() -> None:
 
 
 @pytest.mark.asyncio
-async def test_exact_reply_turn_does_not_invoke_agent(tmp_path) -> None:
+async def test_exact_reply_turn_invokes_chat_with_tools_disabled(tmp_path) -> None:
     memory = MemoryStore(tmp_path / "hearth.db")
     approvals = ApprovalGate(memory)
     register_default_executors(approvals)
@@ -57,22 +62,21 @@ async def test_exact_reply_turn_does_not_invoke_agent(tmp_path) -> None:
 
     import hearth_daemon.session as session_mod
 
-    chat_mock = AsyncMock(return_value="should not run")
+    chat_mock = AsyncMock(return_value="hearth-e2e-ok2")
     original = session_mod.chat
     session_mod.chat = chat_mock  # type: ignore[assignment]
     try:
         result = await service.handle_turn("1", "Reply with exactly: hearth-e2e-ok2")
         assert result.reply == "hearth-e2e-ok2"
-        chat_mock.assert_not_awaited()
-        rows = memory.get_recent_messages("1")
-        assert rows[-1].content == "hearth-e2e-ok2"
+        chat_mock.assert_awaited_once()
+        assert chat_mock.await_args.kwargs["disable_tools"] is True
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()
 
 
 @pytest.mark.asyncio
-async def test_model_question_turn_does_not_invoke_agent(tmp_path) -> None:
+async def test_model_question_invokes_chat_with_tools_disabled(tmp_path) -> None:
     memory = MemoryStore(tmp_path / "hearth.db")
     approvals = ApprovalGate(memory)
     register_default_executors(approvals)
@@ -89,13 +93,14 @@ async def test_model_question_turn_does_not_invoke_agent(tmp_path) -> None:
 
     import hearth_daemon.session as session_mod
 
-    chat_mock = AsyncMock()
+    chat_mock = AsyncMock(return_value="Running llama3.2 locally via Ollama.")
     original = session_mod.chat
     session_mod.chat = chat_mock  # type: ignore[assignment]
     try:
         result = await service.handle_turn("1", "What model are you running?")
         assert "llama3.2" in result.reply
-        chat_mock.assert_not_awaited()
+        chat_mock.assert_awaited_once()
+        assert chat_mock.await_args.kwargs["disable_tools"] is True
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

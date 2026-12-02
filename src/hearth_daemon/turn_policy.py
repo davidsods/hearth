@@ -1,12 +1,9 @@
-"""Turn-level routing for small local models: fast replies and tool gating."""
+"""Turn-level tool gating for small local models (model always runs)."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from hearth_daemon import PRODUCT_NAME
-from hearth_daemon.config import Settings
-
 _EXACT_REPLY = re.compile(
     r"^\s*reply\s+with\s+exactly\s*:\s*(.+?)\s*$",
     re.IGNORECASE | re.DOTALL,
@@ -43,37 +40,35 @@ _WEB_RESEARCH_CUES = (
 )
 
 
+RESEARCH_WEB_PAGE_DENIED = (
+    "TOOL_ERROR: research_web_page is only for explicit web lookup requests. "
+    "Answer from your Runtime/identity instructions or ask the user to clarify."
+)
+
+
 @dataclass(frozen=True)
 class TurnRoute:
-    """How a user turn should be executed."""
+    """Per-turn model settings (Ollama always runs)."""
 
-    fast_reply: str | None = None
-    """When set, skip the model entirely and return this text."""
     disable_tools: bool = False
     """When True, pass tool_choice='none' to the model for this turn."""
 
 
-def identity_reply(settings: Settings) -> str:
-    """Text answer for who/what model questions (no tools)."""
-    return (
-        f"I'm {PRODUCT_NAME}, your private personal assistant on this Mac. "
-        f"I run entirely on-device via Ollama model {settings.ollama_model!r} "
-        f"(OpenAI-compatible API at {settings.ollama_base_url})."
-    )
+def research_web_page_denied(user_turn_text: str) -> str | None:
+    """Return the TOOL_ERROR body when web fetch is not allowed for this user message."""
+    if user_turn_text.strip() and not user_message_requests_web_research(user_turn_text):
+        return RESEARCH_WEB_PAGE_DENIED
+    return None
 
 
-def route_turn(user_text: str, settings: Settings) -> TurnRoute:
-    """Choose fast-path reply and/or tool gating for this inbound message."""
+def route_turn(user_text: str) -> TurnRoute:
+    """Choose tool gating for this inbound message (never skips the model)."""
     stripped = user_text.strip()
     if not stripped:
         return TurnRoute()
 
-    exact = _EXACT_REPLY.match(stripped)
-    if exact:
-        return TurnRoute(fast_reply=exact.group(1).strip())
-
-    if _MODEL_IDENTITY.match(stripped):
-        return TurnRoute(fast_reply=identity_reply(settings))
+    if _EXACT_REPLY.match(stripped) or _MODEL_IDENTITY.match(stripped):
+        return TurnRoute(disable_tools=True)
 
     if _GREETING_ONLY.match(stripped):
         return TurnRoute(
