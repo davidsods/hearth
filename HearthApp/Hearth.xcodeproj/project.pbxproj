@@ -45,7 +45,7 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		E10000000000000000000020 /* Frameworks */ = {
+		E10000000000000000000049 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -121,7 +121,7 @@
 			buildConfigurationList = E10000000000000000000060 /* Build configuration list for PBXNativeTarget "Hearth" */;
 			buildPhases = (
 				E10000000000000000000041 /* Sources */,
-				E10000000000000000000020 /* Frameworks */,
+				E10000000000000000000049 /* Frameworks */,
 				E10000000000000000000042 /* Resources */,
 			);
 			buildRules = (
