@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# hearth-mac-verify.sh — one-shot post-merge Mac verification (eval + Telegram E2E).
+#
+# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull]
+# Exit codes: 10 locked, 11 permission UI, 20 git, 30 daemon/ollama, 40 eval,
+#   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
+#
+# Never prints the Telegram bot token. Does not call getUpdates or open System Settings.
+set -euo pipefail
+
+VERIFY_START=$(date +%s)
+NO_PULL=0
+if [ "${1:-}" = "--no-pull" ]; then
+  NO_PULL=1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="${HEARTH_REPO:-$HOME/hearth}"
+SUP="$HOME/Library/Application Support/Hearth"
+PY="$SUP/venv/bin/python"
+ERRLOG="$SUP/logs/hearth-daemon.stderr.log"
+D="gui/$(id -u)/com.hearth.daemon"
+EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-llama3.2}"
+PREFLIGHT="$HOME/.hearth/hearth-preflight"
+
+redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
+fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
+lp() { launchctl print "$D" 2>/dev/null | awk -v k="$1" '$1==k && $2=="=" {print $3; exit}'; }
+
+is_macos() { [ "$(uname -s)" = "Darwin" ]; }
+
+echo "=== hearth-mac-verify ==="
+echo "started: $(date '+%Y-%m-%d %H:%M:%S %Z')"
+
+# ----- step 0: build tg tools -----
+if is_macos; then
+  bash "$SCRIPT_DIR/lib/build-tg-tools.sh"
+else
+  fail 1 "hearth-mac-verify requires macOS (Darwin)"
+fi
+
+# ----- step 1: preflight -----
+echo ""
+echo "[1] preflight (frontmost app / permission dialogs)"
+PREC=0
+PREF_OUT=$("$PREFLIGHT" 2>&1) || PREC=$?
+echo "$PREF_OUT" | redact
+case "$PREC" in
+  0) echo "    PREFLIGHT=OK" ;;
+  10) fail 10 "Mac locked (loginwindow frontmost)" ;;
+  11) fail 11 "macOS permission dialog visible — resolve manually" ;;
+  *) fail 1 "preflight exited $PREC" ;;
+esac
+
+# ----- step 2: git pull -----
+echo ""
+echo "[2] git sync"
+if [ "$NO_PULL" -eq 0 ]; then
+  [ -d "$REPO/.git" ] || fail 20 "repo missing: $REPO"
+  if ! git -C "$REPO" pull --ff-only origin main; then
+    fail 20 "git pull --ff-only failed in $REPO"
+  fi
+else
+  echo "    skipped (--no-pull)"
+fi
+HEAD_SHORT=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo "?")
+echo "    HEAD=$HEAD_SHORT"
+
+# ----- step 3: daemon + Ollama -----
+echo ""
+echo "[3] daemon kickstart + stability + Ollama"
+[ -x "$PY" ] || fail 30 "venv python missing: $PY"
+launchctl kickstart -k "$D" 2>/dev/null || fail 30 "launchctl kickstart failed for $D"
+P1=$(lp pid); R1=$(lp runs)
+sleep 6
+P2=$(lp pid); R2=$(lp runs)
+[[ "$P1" =~ ^[0-9]+$ ]] && [ "$P1" = "$P2" ] && [ "$R1" = "$R2" ] \
+  || fail 30 "daemon not stable after kickstart (pid '$P1'->'$P2' runs $R1->$R2)"
+echo "    daemon pid=$P2 runs=$R2"
+OLLAMA_OK=0
+for _ in $(seq 1 15); do
+  if curl -sf -m 5 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    OLLAMA_OK=1
+    break
+  fi
+  sleep 2
+done
+[ "$OLLAMA_OK" -eq 1 ] || fail 30 "Ollama /api/tags not healthy on 127.0.0.1:11434"
+echo "    Ollama /api/tags OK"
+
+# ----- step 4: eval -----
+echo ""
+echo "[4] hearth-eval (local Ollama)"
+export HEARTH_PYTHON="$PY"
+EVAL1_OUT="$(mktemp)"
+EVAL2_OUT="$(mktemp)"
+set +e
+(cd "$REPO" && "$REPO/scripts/hearth-eval.sh") 2>&1 | tee "$EVAL1_OUT"
+EVAL1_RC=${PIPESTATUS[0]}
+(cd "$REPO" && "$REPO/scripts/hearth-eval.sh" --with-history-from-fixture) 2>&1 | tee "$EVAL2_OUT"
+EVAL2_RC=${PIPESTATUS[0]}
+set -e
+EVAL1_SUM=$(grep -E '^[0-9]+/[0-9]+ passed' "$EVAL1_OUT" | tail -1 || true)
+EVAL2_SUM=$(grep -E '^[0-9]+/[0-9]+ passed' "$EVAL2_OUT" | tail -1 || true)
+[ "$EVAL1_RC" -eq 0 ] || fail 40 "hearth-eval default suite failed (exit $EVAL1_RC) $EVAL1_SUM"
+[ "$EVAL2_RC" -eq 0 ] || fail 41 "hearth-eval --with-history-from-fixture failed (exit $EVAL2_RC) $EVAL2_SUM"
+echo "    eval default: ${EVAL1_SUM:-ok}"
+echo "    eval fixture: ${EVAL2_SUM:-ok}"
+rm -f "$EVAL1_OUT" "$EVAL2_OUT"
+
+assert_turn_log() {
+  local label="$1"
+  local chunk="$2"
+  if ! printf '%s\n' "$chunk" | grep -q 'tool_profile=none'; then
+    fail 51 "[$label] daemon log missing tool_profile=none"
+  fi
+  if ! printf '%s\n' "$chunk" | grep -q 'tools=0'; then
+    fail 51 "[$label] daemon log missing tools=0"
+  fi
+  local posts
+  posts=$(printf '%s\n' "$chunk" | grep -cE 'POST.*/v1/chat/completions' || true)
+  if [ "$posts" -ne 1 ]; then
+    fail 51 "[$label] expected exactly 1 POST /v1/chat/completions in new log (saw $posts)"
+  fi
+  if printf '%s\n' "$chunk" | grep -E 'HTTP Request: GET https?://' | grep -vE '127\.0\.0\.1|localhost|api\.telegram\.org' | grep -q .; then
+    fail 51 "[$label] unexpected HTTP GET to non-localhost (not api.telegram.org)"
+  fi
+}
+
+run_tg_turn() {
+  local label="$1"
+  local msg="$2"
+  local expect="$3"
+  local fail_code="$4"
+  [ -f "$ERRLOG" ] || fail "$fail_code" "daemon log missing: $ERRLOG"
+  local log0
+  log0=$(wc -c < "$ERRLOG" | tr -d ' ')
+  local outf
+  outf="$(mktemp)"
+  set +e
+  "$SCRIPT_DIR/hearth-telegram-e2e.sh" "$msg" "$expect" 2>&1 | tee "$outf"
+  local rc=${PIPESTATUS[0]}
+  set -e
+  [ "$rc" -eq 0 ] || fail "$fail_code" "$label telegram E2E failed (exit $rc)"
+  local user_id asst_id
+  user_id=$(grep '^E2E_USER_ID=' "$outf" | tail -1 | cut -d= -f2-)
+  asst_id=$(grep '^E2E_ASST_ID=' "$outf" | tail -1 | cut -d= -f2-)
+  rm -f "$outf"
+  local chunk
+  chunk=$(tail -c +"$((log0 + 1))" "$ERRLOG" | redact)
+  assert_turn_log "$label" "$chunk"
+  TG_USER_ID="$user_id"
+  TG_ASST_ID="$asst_id"
+  TG_TURN_LABEL="$label"
+}
+
+# ----- step 5: Telegram -----
+echo ""
+echo "[5] Telegram round trips"
+E2E_TOKEN="hearth-e2e-$(date +%s)"
+run_tg_turn "exact-reply" "Reply with exactly: $E2E_TOKEN" "$E2E_TOKEN" 50
+EXACT_USER="$TG_USER_ID"
+EXACT_ASST="$TG_ASST_ID"
+echo "    exact-reply PASS user_id=$EXACT_USER asst_id=$EXACT_ASST"
+
+run_tg_turn "what-model" "What model are you running?" "$EXPECT_MODEL" 52
+MODEL_USER="$TG_USER_ID"
+MODEL_ASST="$TG_ASST_ID"
+echo "    what-model PASS user_id=$MODEL_USER asst_id=$MODEL_ASST"
+
+# ----- summary -----
+WALL=$(( $(date +%s) - VERIFY_START ))
+echo ""
+echo "=== hearth-mac-verify SUMMARY ==="
+echo "HEAD=$HEAD_SHORT"
+echo "eval: default PASS | fixture PASS"
+echo "telegram exact-reply: PASS (user=$EXACT_USER assistant=$EXACT_ASST)"
+echo "telegram what-model: PASS (user=$MODEL_USER assistant=$MODEL_ASST)"
+echo "wall_seconds=$WALL"
+echo "RESULT: PASS"
+exit 0

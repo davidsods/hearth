@@ -21,6 +21,10 @@ jobs:
           bash -n scripts/install-dev.sh
           bash -n scripts/uninstall-dev.sh
           bash -n scripts/e2e-dev.sh
+          bash -n scripts/hearth-eval.sh
+          bash -n scripts/hearth-mac-verify.sh
+          bash -n scripts/hearth-telegram-e2e.sh
+          bash -n scripts/lib/build-tg-tools.sh
           bash -n scripts/lib/install-receipt.sh
           bash -n scripts/lib/hearth-script-bootstrap.sh
           bash -n tests/bash/return_trap_regression.sh
@@ -30,7 +34,9 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           shellcheck --severity=error -x scripts/install-dev.sh scripts/uninstall-dev.sh \
             scripts/lib/install-receipt.sh scripts/lib/hearth-script-bootstrap.sh \
-            scripts/e2e-dev.sh
+            scripts/lib/build-tg-tools.sh \
+            scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-mac-verify.sh \
+            scripts/hearth-telegram-e2e.sh
       - name: Install script dry run (checkout path)
         run: HEARTH_INSTALL_DRY_RUN=1 bash scripts/install-dev.sh
       - name: Uninstall script dry run (checkout path)
