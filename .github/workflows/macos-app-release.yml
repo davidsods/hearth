@@ -32,7 +32,9 @@ env:
 jobs:
   release:
     name: Build, release, appcast
-    runs-on: macos-latest
+    # Avoid macos-latest / macos-15 arm64 pool — private repos often cancel after ~15m queue.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +54,26 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Clear leftover draft release (safe re-dispatch)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            draft=$(gh release view "$TAG" --json isDraft -q .isDraft)
+            if [ "$draft" = "true" ]; then
+              echo "Removing leftover draft release ${TAG} (and tag)"
+              gh release delete "$TAG" --yes --cleanup-tag
+            else
+              echo "error: ${TAG} is already published; bump the tag or delete the release before re-running." >&2
+              exit 1
+            fi
+          elif git ls-remote --exit-code origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Removing orphan remote tag ${TAG}"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG}"
+          fi
+
       - name: Read bundle versions from Info.plist
         id: plist
         run: |
@@ -60,6 +82,9 @@ jobs:
           BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")
           echo "marketing_version=$SHORT" >> "$GITHUB_OUTPUT"
           echo "build_version=$BUILD" >> "$GITHUB_OUTPUT"
+
+      - name: Select Xcode 16.4 (macOS 15 SDK on Intel image)
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
 
       - name: Build Hearth.app (adhoc dev sign)
         run: |
@@ -79,6 +104,23 @@ jobs:
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
           test -d "$APP"
           echo "APP_PATH=$APP" >> "$GITHUB_ENV"
+
+      - name: Verify universal binary (arm64 + x86_64)
+        run: |
+          set -euo pipefail
+          BIN="$APP_PATH/Contents/MacOS/Hearth"
+          test -f "$BIN"
+          ARCHS=$(lipo -archs "$BIN")
+          echo "Hearth architectures: ${ARCHS}"
+          for required in arm64 x86_64; do
+            case " ${ARCHS} " in
+              *" ${required} "*) ;;
+              *)
+                echo "error: ${BIN} missing ${required} (got: ${ARCHS})" >&2
+                exit 1
+                ;;
+            esac
+          done
 
       - name: Zip release archive
         run: |
