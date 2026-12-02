@@ -20,6 +20,12 @@
 		E1000000000000000000000C /* IMessagePermissionChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001E /* IMessagePermissionChecker.swift */; };
 		E1000000000000000000000D /* IMessageOnboardingStepView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001F /* IMessageOnboardingStepView.swift */; };
 		E1000000000000000000000E /* IMessagePermissionCheckerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */; };
+		E10000000000000000000022 /* HearthAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000023 /* HearthAppDelegate.swift */; };
+		E10000000000000000000024 /* StatusBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000025 /* StatusBarController.swift */; };
+		E10000000000000000000026 /* LaunchWindowCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000027 /* LaunchWindowCoordinator.swift */; };
+		E10000000000000000000028 /* HearthAppNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000029 /* HearthAppNavigation.swift */; };
+		E1000000000000000000002A /* HearthServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000002B /* HearthServices.swift */; };
+		E1000000000000000000002C /* InvisibleLifecycleHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000002D /* InvisibleLifecycleHost.swift */; };
 		E1000000000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001A /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -42,6 +48,12 @@
 		E1000000000000000000001F /* IMessageOnboardingStepView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMessageOnboardingStepView.swift; sourceTree = "<group>"; };
 		E10000000000000000000020 /* HearthTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HearthTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IMessagePermissionCheckerTests.swift; sourceTree = "<group>"; };
+		E10000000000000000000023 /* HearthAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthAppDelegate.swift; sourceTree = "<group>"; };
+		E10000000000000000000025 /* StatusBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusBarController.swift; sourceTree = "<group>"; };
+		E10000000000000000000027 /* LaunchWindowCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchWindowCoordinator.swift; sourceTree = "<group>"; };
+		E10000000000000000000029 /* HearthAppNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthAppNavigation.swift; sourceTree = "<group>"; };
+		E1000000000000000000002B /* HearthServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthServices.swift; sourceTree = "<group>"; };
+		E1000000000000000000002D /* InvisibleLifecycleHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InvisibleLifecycleHost.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -68,6 +80,12 @@
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000011 /* HearthApp.swift */,
+				E10000000000000000000023 /* HearthAppDelegate.swift */,
+				E10000000000000000000029 /* HearthAppNavigation.swift */,
+				E1000000000000000000002B /* HearthServices.swift */,
+				E10000000000000000000025 /* StatusBarController.swift */,
+				E10000000000000000000027 /* LaunchWindowCoordinator.swift */,
+				E1000000000000000000002D /* InvisibleLifecycleHost.swift */,
 				E10000000000000000000012 /* AppState.swift */,
 				E10000000000000000000013 /* HearthPaths.swift */,
 				E10000000000000000000014 /* EnvConfigStore.swift */,
@@ -223,6 +241,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				E10000000000000000000001 /* HearthApp.swift in Sources */,
+				E10000000000000000000022 /* HearthAppDelegate.swift in Sources */,
+				E10000000000000000000028 /* HearthAppNavigation.swift in Sources */,
+				E1000000000000000000002A /* HearthServices.swift in Sources */,
+				E10000000000000000000024 /* StatusBarController.swift in Sources */,
+				E10000000000000000000026 /* LaunchWindowCoordinator.swift in Sources */,
+				E1000000000000000000002C /* InvisibleLifecycleHost.swift in Sources */,
 				E10000000000000000000002 /* AppState.swift in Sources */,
 				E10000000000000000000003 /* HearthPaths.swift in Sources */,
 				E10000000000000000000004 /* EnvConfigStore.swift in Sources */,

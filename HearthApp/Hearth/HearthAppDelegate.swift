@@ -1,0 +1,39 @@
+import AppKit
+
+@MainActor
+final class HearthAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let onboardingIncomplete = !UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
+        Self.applyActivationPolicy(onboardingIncomplete: onboardingIncomplete)
+
+        HearthServices.statusBar.install(appState: HearthServices.appState)
+
+        if onboardingIncomplete {
+            // Defer one turn so SwiftUI registers the onboarding `Window` scene.
+            DispatchQueue.main.async {
+                Self.presentOnboarding()
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        let onboardingIncomplete = !UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
+        if onboardingIncomplete {
+            Self.presentOnboarding()
+            return true
+        }
+        HearthServices.statusBar.toggleStatusMenu()
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
+    static func applyActivationPolicy(onboardingIncomplete: Bool) {
+        NSApp.setActivationPolicy(onboardingIncomplete ? .regular : .accessory)
+    }
+
+    static func presentOnboarding() {
+        applyActivationPolicy(onboardingIncomplete: true)
+        NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
+        HearthAppNavigation.focusOnboardingWindow()
+    }
+}
