@@ -81,7 +81,9 @@ After Merging UI changes, cut a new tag so testers get the new app:
 gh workflow run macos-app-release.yml --repo davidsods/hearth -f tag=hearth-v0.7.6
 ```
 
-Wait for the workflow to finish (it publishes the release with `draft=false`). Then re-run install:
+Wait for the workflow to finish (it publishes the release with `draft=false`). If a run is **cancelled** while queued (e.g. arm64 pool) or mid-flight, you can **re-dispatch the same tag** after this fix is on `main`: the workflow deletes any **draft** release (and tag) or **orphan tag** for that name before creating a new one. A **published** release with that tag blocks re-runs until you use a new tag or delete it manually.
+
+Then re-run install:
 
 ```bash
 gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
