@@ -3,11 +3,14 @@ name: macOS app release (Sparkle)
 # Dev-signed Hearth.app → GitHub Release + docs/appcast.xml (GitHub Pages feed).
 # Does not run notarytool or Developer ID signing.
 
+# install-dev.sh uses `gh release download` / GET /releases/latest → latest *published*
+# non-prerelease release (drafts are ignored until Publish). Use workflow_dispatch
+# with tag=hearth-v0.7.6 after merging app changes so testers get a fresh Hearth.app.
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Git tag for the release (e.g. hearth-v0.7.0)"
+        description: "Git tag for the release (e.g. hearth-v0.7.6)"
         required: true
         type: string
   push:
