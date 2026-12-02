@@ -1,0 +1,118 @@
+"""Turn routing and tool policy for small local models."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from hearth_daemon.config import Settings
+from hearth_daemon.secret_redaction import redact_secrets
+from hearth_daemon.session import ConversationService
+from hearth_daemon.turn_policy import (
+    RESEARCH_WEB_PAGE_DENIED,
+    research_web_page_denied,
+    route_turn,
+    user_message_requests_web_research,
+)
+from hearth_daemon.approvals import ApprovalGate, register_default_executors
+from hearth_daemon.memory import MemoryStore
+from hearth_daemon.skills.registry import SkillRegistry
+
+
+def test_exact_reply_route_disables_tools_but_not_fast_path() -> None:
+    route = route_turn("Reply with exactly: hearth-e2e-ok2")
+    assert route.disable_tools is True
+
+
+def test_model_question_route_disables_tools() -> None:
+    route = route_turn("What model are you running?")
+    assert route.disable_tools is True
+
+
+def test_research_web_denied_for_exact_reply_and_model_question() -> None:
+    assert research_web_page_denied("Reply with exactly: hearth-e2e-ok2") == RESEARCH_WEB_PAGE_DENIED
+    assert research_web_page_denied("What model are you running?") == RESEARCH_WEB_PAGE_DENIED
+
+
+def test_user_message_requests_web_research_negative() -> None:
+    assert user_message_requests_web_research("What model are you running?") is False
+    assert user_message_requests_web_research("Reply with exactly: hearth-e2e-ok2") is False
+
+
+def test_user_message_requests_web_research_positive() -> None:
+    assert user_message_requests_web_research("Please look up the weather on the web") is True
+    assert user_message_requests_web_research("Fetch https://example.com/page") is True
+
+
+@pytest.mark.asyncio
+async def test_exact_reply_turn_invokes_chat_with_tools_disabled(tmp_path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    skills = SkillRegistry(memory, tmp_path / "skills")
+    agent = MagicMock()
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(HEARTH_OLLAMA_MODEL="llama3.2"),
+    )
+
+    import hearth_daemon.session as session_mod
+
+    chat_mock = AsyncMock(return_value="hearth-e2e-ok2")
+    original = session_mod.chat
+    session_mod.chat = chat_mock  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "Reply with exactly: hearth-e2e-ok2")
+        assert result.reply == "hearth-e2e-ok2"
+        chat_mock.assert_awaited_once()
+        assert chat_mock.await_args.kwargs["disable_tools"] is True
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_model_question_invokes_chat_with_tools_disabled(tmp_path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    skills = SkillRegistry(memory, tmp_path / "skills")
+    agent = MagicMock()
+    settings = Settings(HEARTH_OLLAMA_MODEL="llama3.2")
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=settings,
+    )
+
+    import hearth_daemon.session as session_mod
+
+    chat_mock = AsyncMock(return_value="Running llama3.2 locally via Ollama.")
+    original = session_mod.chat
+    session_mod.chat = chat_mock  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "What model are you running?")
+        assert "llama3.2" in result.reply
+        chat_mock.assert_awaited_once()
+        assert chat_mock.await_args.kwargs["disable_tools"] is True
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+def test_log_line_redaction_keeps_timestamp_and_sender() -> None:
+    line = (
+        "2026-12-02T17:25:30 inbound telegram sender=7123456789 chars=42 "
+        f"GET https://api.telegram.org/bot123456789:AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx/getUpdates"
+    )
+    redacted = redact_secrets(line)
+    assert "2026-12-02T17:25:30" in redacted
+    assert "sender=7123456789" in redacted
+    assert "AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx" not in redacted
+    assert "bot<REDACTED>" in redacted

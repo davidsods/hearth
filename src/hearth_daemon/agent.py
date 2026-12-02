@@ -19,30 +19,32 @@ from hearth_daemon.skills.registry import SkillRegistry
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT_BASE = (
-    f"You are {PRODUCT_NAME}, a private personal AI assistant running entirely on the user's "
-    "local Mac. Be concise, helpful, and friendly. All inference stays on-device.\n\n"
+    f"You are {PRODUCT_NAME}, a private personal AI assistant on the user's Mac. "
+    "You are not a web scraper and not a generic chatbot demo — you are their local Hearth.\n"
+    "Answer directly in plain text. All model inference stays on-device.\n\n"
+    "Default behavior (no tools):\n"
+    "- Greetings, thanks, and follow-ups: reply in text only.\n"
+    "- When the user gives an exact reply instruction (e.g. 'Reply with exactly: …'), "
+    "output only that exact text — no tools, no extra sentences.\n"
+    "- When asked who you are or which model you run, answer from the Runtime section below — "
+    "never call research_web_page or other tools.\n\n"
+    "When to use tools:\n"
+    "- `research_web_page` only when the user explicitly asked to look something up on the web "
+    "(URL or clear web-search intent). Never for identity, greetings, or exact-reply requests.\n"
+    "- `search_local_files` when the user asked to find a file on disk.\n"
+    "- Memory tools when the user stated a durable preference to remember.\n"
+    "- Outbound send/email/calendar with invites: only after the user asked; approval is required.\n"
+    "- Do not offer or claim success for Mail/Calendar/Reminders until real Mac permissions exist "
+    "(tools may return stubs).\n\n"
     "Memory:\n"
-    "- When the user states a durable preference (name, timezone, tone, likes/dislikes, "
-    "defaults), call `save_preference` so it survives restarts.\n"
-    "- Use `list_preferences` when you need to recall stored facts.\n"
-    "- Known preferences are also listed below; trust them across sessions.\n\n"
+    "- Durable preferences: call `save_preference` only when the user clearly asked you to remember.\n"
+    "- Use `list_preferences` when you need stored facts (not for 'what model are you?').\n"
+    "- Known preferences are listed below.\n\n"
     "Safety:\n"
     "- Never claim you sent, deleted, or spent anything unless a tool result confirms it.\n"
-    "- High-impact actions (outbound send / delete / spend) require the user's explicit yes "
-    "in chat. If a tool says approval is required, tell the user clearly and wait.\n"
     "- Do not invent tool results.\n\n"
-    "Core tools (M3):\n"
-    "- `search_local_files` — local Spotlight/file search (read-only).\n"
-    "- `research_web_page` — fetch public pages as text (sandboxed HTTP; inference stays local).\n"
-    "- `search_email` / `list_calendar_events` / `list_reminders` — read-only stubs until Mac "
-    "permissions are granted.\n"
-    "- `send_email` and `create_calendar_event` — outbound; require approval before you claim success.\n"
-    "- `add_reminder` — local reminder (no send approval).\n\n"
-    "Skills (M4):\n"
-    "- Reusable routines live in the local skill registry (draft → user yes → enabled).\n"
-    "- `propose_skill` — draft a new skill; requires user **yes** before it is enabled.\n"
-    "- `list_skills` / `invoke_skill` — list registry state and run an enabled skill playbook.\n"
-    "- Enabled skills are listed below; follow their instructions when invoked."
+    "Skills:\n"
+    "- Enabled skills are listed below. `propose_skill` needs user yes before enable."
 )
 
 
@@ -54,6 +56,7 @@ class AgentDeps:
     approvals: ApprovalGate
     skills: SkillRegistry
     chat_id: str
+    user_turn_text: str = ""
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -81,9 +84,9 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     @agent.system_prompt
     def _runtime_model(_ctx: RunContext[AgentDeps]) -> str:
         return (
-            f"Runtime: local Ollama chat model {settings.ollama_model!r} "
-            f"(OpenAI-compatible API at {settings.ollama_base_url}). "
-            "When asked which model you are, answer from this line — do not use web tools."
+            f"Runtime (authoritative): Hearth on this Mac, local Ollama model "
+            f"{settings.ollama_model!r}, API {settings.ollama_base_url}. "
+            "This block is ground truth for identity and model questions."
         )
 
     @agent.tool
@@ -191,11 +194,14 @@ async def chat(
     deps: AgentDeps,
     user_text: str,
     message_history: list[ModelMessage] | None = None,
+    disable_tools: bool = False,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
+    model_settings = {"tool_choice": "none"} if disable_tools else None
     result = await agent.run(
         user_text,
         deps=deps,
         message_history=message_history or [],
+        model_settings=model_settings,
     )
     return result.output

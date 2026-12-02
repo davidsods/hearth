@@ -21,6 +21,7 @@ from hearth_daemon.tools.reminders_adapter import (
     format_reminders,
     list_open_reminders,
 )
+from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.tools.web_research import WebResearchError, fetch_page_text
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,9 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
         Args:
             url: http or https URL (public sites only; private IPs blocked).
         """
-        _ = ctx
+        denied = research_web_page_denied(ctx.deps.user_turn_text)
+        if denied is not None:
+            return denied
         if not settings.web_research_enabled:
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
         try:

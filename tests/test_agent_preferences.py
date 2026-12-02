@@ -40,6 +40,7 @@ async def test_agent_failure_still_persists_turn(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
     from hearth_daemon.approvals import ApprovalGate, register_default_executors
+    from hearth_daemon.config import Settings
     from hearth_daemon.session import ConversationService, _AGENT_TURN_FAILURE_REPLY
     from hearth_daemon.skills.registry import SkillRegistry
 
@@ -53,6 +54,7 @@ async def test_agent_failure_still_persists_turn(tmp_path: Path) -> None:
         approvals=approvals,
         skills=skills,
         agent=MagicMock(),
+        settings=Settings(),
     )
 
     import hearth_daemon.session as session_mod
@@ -61,13 +63,13 @@ async def test_agent_failure_still_persists_turn(tmp_path: Path) -> None:
     session_mod.chat = AsyncMock(side_effect=RuntimeError("tool blew up"))  # type: ignore[assignment]
     try:
         result = await service.handle_turn(
-            "chat-7", "Reply with exactly: hearth-e2e-ok"
+            "chat-7", "What is the capital of France?"
         )
         assert result.reply == _AGENT_TURN_FAILURE_REPLY
         recent = memory.get_recent_messages("chat-7", limit=10)
         assert len(recent) == 2
         assert recent[0].role == "user"
-        assert recent[0].content == "Reply with exactly: hearth-e2e-ok"
+        assert recent[0].content == "What is the capital of France?"
         assert recent[1].role == "assistant"
         assert recent[1].content == _AGENT_TURN_FAILURE_REPLY
     finally:

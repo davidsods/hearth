@@ -112,6 +112,7 @@ async def _async_main(settings: Settings) -> None:
         approvals=approvals,
         skills=skills,
         agent=agent,
+        settings=settings,
     )
     hub = build_channel_hub(settings, conversation)
 
