@@ -61,36 +61,19 @@ async def run_eval_suite(
         settings=settings,
     )
 
-    chat_id = "eval-thread"
-    last_tools: list[str] = []
-
-    import hearth_daemon.session as session_mod
-
-    original_chat = session_mod.chat
-
-    async def tracking_chat(*args, **kwargs):
-        deps = kwargs.get("deps")
-        result = await original_chat(*args, **kwargs)
-        if deps is not None:
-            last_tools.clear()
-            last_tools.extend(getattr(deps, "tools_invoked", []))
-        return result
-
-    session_mod.chat = tracking_chat  # type: ignore[assignment]
-
     def _emit(row: EvalCaseResult) -> None:
         if on_case_done is not None:
             on_case_done(row)
 
     try:
-        if with_poisoned_history:
-            for role, content in POISONED_THREAD_FIXTURE:
-                memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
-
         for case in cases:
-            if not with_poisoned_history:
-                memory.clear_thread(chat_id)
-            last_tools.clear()
+            chat_id = f"eval:{case.name}"
+            memory.clear_thread(chat_id)
+            memory.clear_all_preferences()
+            if with_poisoned_history:
+                for role, content in POISONED_THREAD_FIXTURE:
+                    memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
+
             start = time.perf_counter()
             try:
                 turn = await asyncio.wait_for(
@@ -98,12 +81,13 @@ async def run_eval_suite(
                     timeout=CASE_TIMEOUT_SEC,
                 )
                 reply = turn.reply
+                tools = list(turn.tools_invoked)
                 reason_suffix = ""
             except asyncio.TimeoutError:
                 reply = f"(eval case timed out after {CASE_TIMEOUT_SEC:.0f}s)"
+                tools = []
                 reason_suffix = "timeout"
             latency = time.perf_counter() - start
-            tools = list(last_tools)
             if reason_suffix:
                 row = EvalCaseResult(
                     case=case,
@@ -120,6 +104,7 @@ async def run_eval_suite(
                     model_name=settings.ollama_model,
                     tool_names_used=tools,
                     memory=memory,
+                    pattern_preference_saved=turn.preference_saved is not None,
                 )
                 row = EvalCaseResult(
                     case=case,
@@ -132,7 +117,6 @@ async def run_eval_suite(
             results.append(row)
             _emit(row)
     finally:
-        session_mod.chat = original_chat  # type: ignore[assignment]
         memory.close()
 
     return results

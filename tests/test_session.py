@@ -46,6 +46,45 @@ def test_maybe_extract_preference() -> None:
         "UTC",
     )
     assert maybe_extract_preference("what's the weather?") is None
+    assert maybe_extract_preference("Remember my preference: favorite_color is") is None
+
+
+@pytest.mark.asyncio
+async def test_exact_reply_after_remember_does_not_append_pattern_ack(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+
+    import hearth_daemon.session as session_mod
+
+    async def scripted_chat(*_a: Any, **_k: Any) -> str:
+        prompt = _k.get("user_text") or (_a[1] if len(_a) > 1 else "")
+        if "favorite color" in prompt:
+            return "Sure, I'll remember that."
+        return "hearth-eval-ok"
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=scripted_chat)  # type: ignore[assignment]
+    try:
+        first = await service.handle_turn(
+            "chat-1", "Remember that my favorite color is green"
+        )
+        assert "Got it — I'll remember" in first.reply
+        second = await service.handle_turn("chat-1", "Reply with exactly: hearth-eval-ok")
+        assert second.reply.strip() == "hearth-eval-ok"
+        assert "Got it — I'll remember" not in second.reply
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
 
 
 @pytest.mark.asyncio

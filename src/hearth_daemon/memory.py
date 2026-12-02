@@ -215,6 +215,11 @@ class MemoryStore:
             for row in rows
         ]
 
+    def clear_all_preferences(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM preferences")
+            self._conn.commit()
+
     def delete_preference(self, key: str) -> bool:
         cleaned_key = key.strip().lower().replace(" ", "_")
         with self._lock:

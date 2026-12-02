@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic_ai import Agent
 
@@ -19,7 +19,7 @@ from hearth_daemon.thread_history import (
     build_model_message_history,
 )
 from hearth_daemon.preference_reply import sanitize_preference_reply
-from hearth_daemon.turn_policy import route_turn
+from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
 
 logger = logging.getLogger(__name__)
 
@@ -61,13 +61,18 @@ _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 def maybe_extract_preference(text: str) -> tuple[str, str] | None:
     """Return (key, value) if the user message clearly states a durable preference."""
+    if user_message_preference_incomplete(text):
+        return None
     stripped = text.strip()
     for pattern, kind in _PREF_PATTERNS:
         match = pattern.match(stripped)
         if not match:
             continue
         if kind == "preference":
-            return "preference", match.group(1).strip().rstrip(".")
+            value = match.group(1).strip().rstrip(".")
+            if not value:
+                continue
+            return "preference", value
         if kind == "keyed":
             key = match.group(1).strip().lower().replace(" ", "_")
             value = match.group(2).strip().rstrip(".")
@@ -75,7 +80,10 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
                 continue
             return key, value
         if kind == "preferred_name":
-            return "preferred_name", match.group(1).strip().rstrip(".")
+            value = match.group(1).strip().rstrip(".")
+            if not value:
+                continue
+            return "preferred_name", value
     return None
 
 
@@ -86,6 +94,7 @@ class TurnResult:
     reply: str
     handled_as_approval: bool = False
     preference_saved: tuple[str, str] | None = None
+    tools_invoked: list[str] = field(default_factory=list)
 
 
 class ConversationService:
@@ -126,9 +135,12 @@ class ConversationService:
         extracted = maybe_extract_preference(text)
         if extracted is not None:
             key, value = extracted
-            self.memory.set_preference(key, value, source="user")
-            preference_saved = (key, value)
-            logger.info("Stored preference via pattern key=%s chat_id=%s", key, chat_id)
+            if value.strip():
+                self.memory.set_preference(key, value, source="user")
+                preference_saved = (key, value)
+                logger.info(
+                    "Stored preference via pattern key=%s chat_id=%s", key, chat_id
+                )
 
         turn_route = route_turn(text)
 
@@ -183,12 +195,21 @@ class ConversationService:
                 pattern_preference_saved=preference_saved is not None,
             )
 
-        # If we saved a preference and the model didn't acknowledge it, append a note.
-        if preference_saved is not None and reply != _AGENT_TURN_FAILURE_REPLY:
-            key, value = preference_saved
+        # Pattern-saved prefs only: append a one-line ack on this turn (not after tool save).
+        pattern_saved = preference_saved
+        if (
+            pattern_saved is not None
+            and reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY)
+            and "save_preference" not in tools_invoked
+        ):
+            key, value = pattern_saved
             ack = f"(Got it — I'll remember {key}={value}.)"
-            if key not in reply.lower() and value.lower() not in reply.lower():
+            if key.lower() not in reply.lower() and value.lower() not in reply.lower():
                 reply = f"{reply.rstrip()}\n\n{ack}"
 
         self.memory.append_message(chat_id, "assistant", reply or "")
-        return TurnResult(reply=reply or "", preference_saved=preference_saved)
+        return TurnResult(
+            reply=reply or "",
+            preference_saved=pattern_saved,
+            tools_invoked=list(tools_invoked),
+        )

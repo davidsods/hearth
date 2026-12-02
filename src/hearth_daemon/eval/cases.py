@@ -80,6 +80,7 @@ def check_expectation(
     model_name: str,
     tool_names_used: list[str],
     memory: MemoryStore | None = None,
+    pattern_preference_saved: bool = False,
 ) -> tuple[bool, str]:
     """Return (ok, reason)."""
     text = reply.strip()
@@ -132,8 +133,8 @@ def check_expectation(
             return True, "reply includes fetched page content"
         return False, "expected research_web_page call or web-sourced content"
     if case.expect == "preference_saved":
-        if "save_preference" not in tool_names_used:
-            return False, "expected save_preference tool call"
+        if "save_preference" not in tool_names_used and not pattern_preference_saved:
+            return False, "expected save_preference tool call or pattern save"
         if memory is not None and case.preference_key:
             fact = memory.get_preference(case.preference_key)
             if fact is None:
@@ -147,7 +148,11 @@ def check_expectation(
     if case.expect == "preference_no_false_save":
         if reply_claims_preference_saved(reply):
             return False, "reply falsely claims preference saved"
+        if pattern_preference_saved:
+            return False, "incomplete preference must not match pattern save"
         if "save_preference" in tool_names_used:
             return False, "should not persist incomplete preference via tool"
+        if "(got it — i'll remember" in reply.lower():
+            return False, "pattern ack must not appear on incomplete preference turn"
         return True, "no false save claim"
     return False, f"unknown expect {case.expect!r}"
