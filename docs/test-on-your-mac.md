@@ -106,7 +106,7 @@ grep '^HEARTH_TELEGRAM_BOT_TOKEN=' ~/Library/Application\ Support/Hearth/.env \
   | cut -d= -f2- > ~/.hearth/telegram-bot-token
 ```
 
-On the next **install**, the script pre-fills onboarding from `~/.hearth/telegram-bot-token` (still paste if the field is empty).
+On the next **install**, the script writes `install-state.json` and the app loads a preserved token from `~/.hearth/telegram-bot-token` (masked in the UI — no paste unless you tap **Edit**).
 
 ---
 

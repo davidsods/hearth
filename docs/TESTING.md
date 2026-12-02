@@ -43,3 +43,29 @@ Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when so
 - Full install UI E2E: `./scripts/e2e-dev.sh` (see [test-on-your-mac.md](test-on-your-mac.md))
 
 CI on GitHub runs **pytest**, **shellcheck** on scripts, and **macOS Xcode build** — it does not run `hearth-mac-verify` (requires a live Mac, Telegram, and Screen Recording).
+
+## Onboarding skip after install (HEA-7)
+
+`scripts/install-dev.sh` writes **`~/Library/Application Support/Hearth/install-state.json`** (no secrets: `repo_path`, `ollama_model`, `token_present`, `daemon_launchagent_installed`). Hearth.app reads it and shows **green checkmarks** for repo, Ollama model, and preserved Telegram (`~/.hearth/telegram-bot-token` or existing `.env`). **Install & start** may run automatically when prerequisites are met; if the daemon is already healthy, onboarding completes without extra prompts.
+
+### Prove on a Mac that already has Hearth
+
+Re-run the real install script (updates the app, receipt, and install-state; resets onboarding to incomplete so you can see the new UI — your data under Application Support is not wiped):
+
+```bash
+gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+```
+
+**Expected in the Welcome window:**
+
+- **Hearth repo**, **Ollama model**, and **Telegram** rows show checkmarks; Telegram line reads **Telegram bot connected (…xxxx)** — never the full token.
+- **Ready to install** at the bottom; either **Working…** briefly (auto bootstrap) or a single **Install & start** if something was missing.
+- If the daemon was already running with a good `.env`, onboarding may finish and the window closes (menu bar flame only).
+
+Then:
+
+```bash
+~/hearth/scripts/hearth-mac-verify.sh
+```
+
+(`git pull` first unless you just ran install from the merged branch.)

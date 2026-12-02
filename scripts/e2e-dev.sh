@@ -99,27 +99,35 @@ if [ "$MODE" != "--assert-installed" ]; then
   grep -q '^<EMPTY>|' "$WORK/btn.txt" && fail "EMPTY AX titles on Welcome buttons: $(tr '\n' ' ' < "$WORK/btn.txt")"
   ok "$(tr '\n' ' ' < "$WORK/btn.txt")"
 
-  step "Drive onboarding to Ready to install"
-  for i in 1 2 3 4; do
+  step "Onboarding (checklist; may auto Install & start)"
+  T0=$(date +%s)
+  while [ $(( $(date +%s) - T0 )) -lt "${E2E_ONBOARDING_WAIT:-180}" ]; do
+    if [ "$(defaults read com.hearth.app hearth.onboarding.completed 2>/dev/null)" = "1" ]; then
+      ok "onboarding completed (auto or prior run)"
+      break
+    fi
     ax_texts "Welcome to Hearth" | grep -q "Ready to install" && break
-    for _ in $(seq 30); do ax_buttons "Welcome to Hearth" | grep -qE '^(Back|Continue)\|true' && break; sleep 1; done
-    ax_buttons "Welcome to Hearth" | grep -q '^Continue|true' || fail "Continue disabled on page $i: $(ax_texts 'Welcome to Hearth' | head -4 | tr '\n' ' ')"
-    [ "$(ax_click 'Welcome to Hearth' Continue)" = "true" ] || fail "could not click Continue on page $i"
-    sleep 1
+    sleep 2
   done
-  ax_texts "Welcome to Hearth" | grep -q "Ready to install" || fail "never reached Ready to install"
-  ok "Ready to install"
   [ "$MODE" = "--no-install" ] && { echo "Stopping before Install (--no-install)"; exit 0; }
 
-  step "Install & start"
-  [ "$(ax_click 'Welcome to Hearth' 'Install & start')" = "true" ] || fail "Install & start not clickable: $(ax_buttons 'Welcome to Hearth' | tr '\n' ' ')"
-  T0=$(date +%s)
-  sleep 2
-  while ax_buttons "Welcome to Hearth" | grep -qE '^Working'; do
-    [ $(( $(date +%s) - T0 )) -gt "${E2E_INSTALL_TIMEOUT:-900}" ] && fail "stuck on Working… (busy never cleared)"; sleep 3; done
-  ERR=$(ax_texts "Welcome to Hearth" | grep -iE "error|failed|missing|denied" | head -3)
-  [ -z "$ERR" ] || fail "lastError shown: $ERR"
-  ok "install returned without visible error"
+  if [ "$(defaults read com.hearth.app hearth.onboarding.completed 2>/dev/null)" != "1" ]; then
+    ax_texts "Welcome to Hearth" | grep -q "Ready to install" || fail "never reached Ready to install"
+    ok "Ready to install"
+    step "Install & start (if not already auto-started)"
+    if ax_buttons "Welcome to Hearth" | grep -qE '^Install & start\|true'; then
+      [ "$(ax_click 'Welcome to Hearth' 'Install & start')" = "true" ] || fail "Install & start not clickable"
+    fi
+    T1=$(date +%s)
+    sleep 2
+    while ax_buttons "Welcome to Hearth" | grep -qE '^Working'; do
+      [ $(( $(date +%s) - T1 )) -gt "${E2E_INSTALL_TIMEOUT:-900}" ] && fail "stuck on Working…"
+      sleep 3
+    done
+    ERR=$(ax_texts "Welcome to Hearth" | grep -iE "error|failed|missing|denied" | head -3)
+    [ -z "$ERR" ] || fail "lastError shown: $ERR"
+    ok "install returned without visible error"
+  fi
 fi
 
 # ---------- post-install ----------
