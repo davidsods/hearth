@@ -1,0 +1,45 @@
+# Testing Hearth
+
+## Mac post-merge verification (`hearth-mac-verify.sh`)
+
+After each merge to `main`, run one command on David's signed-in Mac:
+
+```bash
+~/hearth/scripts/hearth-mac-verify.sh
+```
+
+Skip `git pull` when the tree is already at the target commit:
+
+```bash
+~/hearth/scripts/hearth-mac-verify.sh --no-pull
+```
+
+### What it checks (in order)
+
+1. **Preflight** — Mac not locked (`loginwindow`); no blocking macOS permission banner (OCR; does not click it).
+2. **`git pull --ff-only`** on `~/hearth` and prints short `HEAD`.
+3. **`launchctl kickstart`** for `com.hearth.daemon`, daemon stability, Ollama `GET /api/tags`.
+4. **`hearth-eval.sh`** and **`hearth-eval.sh --with-history-from-fixture`** via the installed venv Python (throwaway DB only).
+5. **Two Telegram E2E turns** (`hearth-telegram-e2e.sh`): unique exact-reply token, then “What model are you running?” (expects `llama3.2` by default). Asserts per-turn daemon log lines: `tool_profile=none`, `tools=0`, exactly one `POST …/v1/chat/completions`, no non-local GET except `api.telegram.org`.
+
+Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when sources in `scripts/tg/` are newer.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 10 | Mac locked |
+| 11 | Permission dialog visible |
+| 20 | `git pull` failed |
+| 30 | Daemon or Ollama unhealthy |
+| 40 | Default eval suite failed |
+| 41 | Eval with poisoned fixture failed |
+| 50 / 52 | Telegram E2E failure |
+| 51 | Post-turn log policy check failed |
+
+### Related
+
+- Local Ollama-only eval (no Telegram): `./scripts/hearth-eval.sh`
+- Full install UI E2E: `./scripts/e2e-dev.sh` (see [test-on-your-mac.md](test-on-your-mac.md))
+
+CI on GitHub runs **pytest**, **shellcheck** on scripts, and **macOS Xcode build** — it does not run `hearth-mac-verify` (requires a live Mac, Telegram, and Screen Recording).

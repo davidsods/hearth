@@ -4,4 +4,5 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m hearth_daemon.eval "$@"
+PYTHON="${HEARTH_PYTHON:-python3}"
+exec "$PYTHON" -m hearth_daemon.eval "$@"

@@ -1,5 +1,7 @@
 # Test Hearth on your MacBook Pro
 
+For the **post-merge one-command verify** (`hearth-mac-verify.sh`), see [TESTING.md](TESTING.md).
+
 Plain-language guide for **non-developers** who want to run the private Hearth beta on a **MacBook Pro** (Apple Silicon / M-series). No Docker, no cloud LLM — the assistant runs on your laptop with [Ollama](https://ollama.com).
 
 > **Laptop vs Mac mini:** Hearth was designed for an always-on home Mac. On a MacBook Pro it works for testing, but **closing the lid or long sleep** pauses the assistant until the Mac is awake again. See [Laptop caveats](#laptop-caveats-sleep-battery) below.
