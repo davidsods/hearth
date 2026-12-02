@@ -36,8 +36,9 @@ SYSTEM_PROMPT_BASE = (
     "- If the user says 'Reply with exactly: X', your entire reply must be exactly X "
     "(same spelling and punctuation, nothing else).\n\n"
     "Tools (only when the user clearly needs them):\n"
-    "- When the user asks to look something up on the web, you MUST call research_web_page "
-    "with a suitable public https URL. Do not refuse or claim you lack web access.\n"
+    "- When the user asks to look something up on the web, call search_web first unless they "
+    "gave an exact https URL. Then call research_web_page only for URLs from search_web or "
+    "from the user. Never invent URLs.\n"
     "- Use file search, email/calendar/reminders, memory, and skills only when the user asked "
     "for that kind of action.\n"
     "- Do not offer or claim success for Mail/Calendar/Reminders until real Mac permissions exist.\n\n"
@@ -65,6 +66,7 @@ class AgentDeps:
     ollama_model: str = ""
     tools_invoked: list[str] = field(default_factory=list)
     preference_saved_by_tool: tuple[str, str] | None = None
+    allowed_research_urls: set[str] = field(default_factory=set)
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:

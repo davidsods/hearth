@@ -23,7 +23,8 @@ from hearth_daemon.tools.reminders_adapter import (
     list_open_reminders,
 )
 from hearth_daemon.turn_policy import research_web_page_denied
-from hearth_daemon.tools.web_research import WebResearchError, fetch_page_text
+from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
+from hearth_daemon.tools.web_search import search_web_urls
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +51,35 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
         return format_file_hits(hits)
 
     @agent.tool
-    async def research_web_page(ctx: RunContext[AgentDeps], url: str) -> str:
-        """Fetch a public web page as plain text. REQUIRED when the user asked to look something
-        up on the web — call this with a relevant public https URL instead of refusing.
+    async def search_web(ctx: RunContext[AgentDeps], query: str, limit: int = 5) -> str:
+        """Search the public web and return real https URLs. Call before research_web_page
+        when the user did not supply a URL.
 
-        Network fetch leaves the Mac for HTTP only; model inference stays local.
+        Args:
+            query: Short web search query.
+            limit: Max URLs to return (1–8).
+        """
+        ctx.deps.tools_invoked.append("search_web")
+        denied = research_web_page_denied(ctx.deps.user_turn_text)
+        if denied is not None:
+            return denied
+        if not settings.web_research_enabled:
+            return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
+        capped = max(1, min(8, limit))
+        try:
+            urls = await search_web_urls(query.strip() or ctx.deps.user_turn_text, max_results=capped)
+        except Exception as exc:
+            logger.warning("search_web failed query=%r err=%s", query, exc)
+            return f"TOOL_ERROR: Web search failed ({exc}). Do not invent URLs."
+        if not urls:
+            return "TOOL_ERROR: No search results. Do not invent URLs."
+        ctx.deps.allowed_research_urls.update(urls)
+        lines = "\n".join(f"- {u}" for u in urls)
+        return f"Search results (use research_web_page with one of these URLs):\n{lines}"
+
+    @agent.tool
+    async def research_web_page(ctx: RunContext[AgentDeps], url: str) -> str:
+        """Fetch a public web page as plain text. URL must come from search_web or the user.
 
         Args:
             url: http or https URL (public sites only; private IPs blocked).
@@ -65,17 +90,14 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             return denied
         if not settings.web_research_enabled:
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
-        try:
-            text = await fetch_page_text(
-                url,
-                max_bytes=settings.web_research_max_bytes,
-            )
-        except WebResearchError as exc:
-            return f"Web research blocked: {exc}"
-        except Exception as exc:
-            logger.warning("Web research failed url=%s err=%s", url, exc)
-            return f"Could not fetch page: {exc}"
-        return f"Content from {url}:\n\n{text}"
+        _final_url, body, allowed = await fetch_research_page_with_fallback(
+            url,
+            user_text=ctx.deps.user_turn_text,
+            allowed_urls=ctx.deps.allowed_research_urls,
+            max_bytes=settings.web_research_max_bytes,
+        )
+        ctx.deps.allowed_research_urls = allowed
+        return body
 
     @agent.tool
     def search_email(ctx: RunContext[AgentDeps], query: str) -> str:

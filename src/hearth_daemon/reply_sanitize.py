@@ -1,0 +1,51 @@
+"""Strip raw tool-call syntax from model replies before users see them."""
+
+from __future__ import annotations
+
+import json
+import re
+
+_TOOL_XML = re.compile(r"<tool_call>.*?</tool_call>", re.IGNORECASE | re.DOTALL)
+_TOOL_OPEN = re.compile(r"<\|[^|]+\|>", re.DOTALL)
+_TOOL_JSON_NAME = re.compile(
+    r'\{\s*"(?:name|function)"\s*:\s*"[^"]+"\s*,\s*"(?:arguments|parameters)"\s*:',
+    re.IGNORECASE | re.DOTALL,
+)
+_FAILED_FETCH_AS_ANSWER = re.compile(
+    r"(?i)^(?:content from https?://[^\n]+:\s*)?(?:could not fetch|web research blocked)",
+)
+
+
+def reply_contains_raw_tool_call(text: str) -> bool:
+    if _TOOL_XML.search(text):
+        return True
+    if _TOOL_OPEN.search(text):
+        return True
+    if _TOOL_JSON_NAME.search(text):
+        return True
+    try:
+        data = json.loads(text.strip())
+        if isinstance(data, dict) and ("name" in data or "function" in data):
+            return True
+    except json.JSONDecodeError:
+        pass
+    return False
+
+
+def sanitize_assistant_reply(reply: str) -> str:
+    text = reply.strip()
+    if not text:
+        return reply
+    cleaned = _TOOL_XML.sub("", text)
+    cleaned = _TOOL_OPEN.sub("", cleaned)
+    if reply_contains_raw_tool_call(cleaned):
+        return (
+            "Sorry — I had trouble formatting that answer. "
+            "Please ask again in plain language."
+        )
+    if _FAILED_FETCH_AS_ANSWER.match(cleaned):
+        return (
+            "I couldn't load that web page. Try again with a direct link "
+            "or a more specific search."
+        )
+    return cleaned.strip() if cleaned != text else reply
