@@ -2,68 +2,48 @@ import SwiftUI
 
 struct OnboardingView: View {
     @EnvironmentObject private var appState: AppState
-    @State private var step = 0
     @State private var config = OnboardingStore.initial()
-    @State private var ollamaOK = false
-    @State private var imessagePermissionsOK = false
+    @State private var detection = OnboardingDetectionResult(
+        repoReady: false,
+        ollamaReachable: false,
+        modelReady: false,
+        telegramReady: false,
+        venvReady: false,
+        daemonHealthy: false,
+        envFileReady: false
+    )
+    @State private var editRepo = false
+    @State private var editOllama = false
+    @State private var editTelegram = false
     @State private var busy = false
+    @State private var didRunBootstrap = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
-            TabView(selection: $step) {
-                welcomeStep.tag(0)
-                ollamaStep.tag(1)
-                telegramStep.tag(2)
-                if !config.devTestInstall {
-                    imessageStep.tag(3)
-                    installStep.tag(4)
-                } else {
-                    installStep.tag(3)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    repoSection
+                    ollamaSection
+                    telegramSection
+                    installSection
                 }
             }
-            .tabViewStyle(.automatic)
             .frame(maxHeight: 420)
 
             if let err = appState.lastError {
                 Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
-                    .lineLimit(3)
+                    .lineLimit(4)
             }
 
-            HStack {
-                if step > 0 {
-                    Button("Back") { step -= 1 }
-                        .accessibilityLabel("Back")
-                        .accessibilityIdentifier("onboarding.back")
-                }
-                Spacer()
-                let lastStep = config.devTestInstall ? 3 : 4
-                if step < lastStep {
-                    Button("Continue") { step += 1 }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(continueDisabled)
-                        .accessibilityLabel("Continue")
-                        .accessibilityIdentifier("onboarding.continue")
-                } else {
-                    let installTitle = busy ? "Working…" : "Install & start"
-                    Button(installTitle) {
-                        busy = true
-                        Task {
-                            await appState.bootstrapAndStart(config: config)
-                            busy = false
-                        }
-                    }
-                    .disabled(busy)
-                    .accessibilityLabel(installTitle)
-                    .accessibilityIdentifier(busy ? "onboarding.install.working" : "onboarding.install.start")
-                }
-            }
+            footerActions
         }
         .padding(24)
         .task {
-            ollamaOK = await OllamaService.isReachable()
+            await refreshDetection()
+            await runAutomaticFlowIfNeeded()
         }
     }
 
@@ -71,77 +51,77 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Hearth setup")
                 .font(.title2.bold())
-            Text("Private assistant on your Mac mini — no cloud LLM, no Docker.")
+            Text("Private assistant on your Mac — no cloud LLM, no Docker.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private var welcomeStep: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("What you’ll need")
-                .font(.headline)
-            Text("• Ollama running with a chat model\n• Optional: Telegram bot token or iMessage permissions\n• About one minute — we handle the Python venv for you")
-            Text("Hearth repo path")
-                .font(.headline)
-                .padding(.top, 8)
-            TextField("Path to hearth git checkout", text: repoPathBinding)
-                .textFieldStyle(.roundedBorder)
-            Text("Used to install the daemon into Application Support.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var ollamaStep: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: ollamaOK ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(ollamaOK ? .green : .orange)
-                Text(ollamaOK ? "Ollama is reachable on this Mac" : "Start Ollama (ollama serve), then retry")
-            }
-            Button("Check again") {
-                Task { ollamaOK = await OllamaService.isReachable() }
-            }
-            Text("Model name")
-                .font(.headline)
-            TextField("e.g. llama3.2", text: $config.ollamaModel)
-                .textFieldStyle(.roundedBorder)
-            Text("Use a model you’ve already pulled (`ollama pull <name>`). Hearth does not call cloud APIs.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var continueDisabled: Bool {
-        if step == 1 && !ollamaOK { return true }
-        if step == 3 && !config.devTestInstall && !imessagePermissionsOK { return true }
-        return false
-    }
-
-    private var imessageStep: some View {
-        IMessageOnboardingStepView(
-            skipIMessage: $config.skipIMessageForNow,
-            permissionsReady: $imessagePermissionsOK
-        )
-    }
-
-    private var telegramStep: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(config.devTestInstall ? "Telegram (required for this test)" : "Telegram (optional now)")
-                .font(.headline)
-            Text(
-                config.devTestInstall
-                    ? "This install is Telegram-only. Create a bot with @BotFather, paste the token below, then message Hello to your bot."
-                    : "Messaging-first is the product goal. For now, Telegram is the supported channel. You can skip and add a BotFather token later in Settings — the daemon stays off until a token is set."
+    private var repoSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            onboardingCheckRow(
+                title: "Hearth repo",
+                detail: detection.repoReady ? config.repoRootURL.path : "Path to git checkout with src/hearth_daemon",
+                complete: detection.repoReady,
+                editAction: { editRepo.toggle() }
             )
-                .fixedSize(horizontal: false, vertical: true)
-            if !config.devTestInstall {
-                Toggle("I’ll configure Telegram later", isOn: $config.skipTelegramForNow)
+            if editRepo || !detection.repoReady {
+                TextField("Path to hearth git checkout", text: repoPathBinding)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: config.repoRootURL) { _, _ in
+                        Task { await refreshDetection() }
+                    }
             }
-            if !config.skipTelegramForNow {
+        }
+    }
+
+    private var ollamaSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let detail: String = {
+                if detection.modelReady { return "Ollama running — model \(config.ollamaModel) available" }
+                if detection.ollamaReachable { return "Ollama reachable; confirm model name" }
+                return "Start Ollama, then refresh"
+            }()
+            onboardingCheckRow(
+                title: "Ollama model",
+                detail: detail,
+                complete: detection.modelReady,
+                editAction: { editOllama.toggle() }
+            )
+            if editOllama || !detection.modelReady {
+                Button("Check again") {
+                    Task { await refreshDetection() }
+                }
+                TextField("Model name", text: $config.ollamaModel)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: config.ollamaModel) { _, _ in
+                        Task { await refreshDetection() }
+                    }
+            }
+        }
+    }
+
+    private var telegramSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let masked = TelegramTokenStore.connectedStatusLine()
+            let detail = masked ?? "BotFather token for Telegram channel"
+            onboardingCheckRow(
+                title: "Telegram",
+                detail: detail,
+                complete: detection.telegramReady,
+                editAction: { editTelegram.toggle() }
+            )
+            if editTelegram || !detection.telegramReady {
+                if config.devTestInstall {
+                    Text("Paste only if you do not have a preserved token.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 SecureField("BotFather token", text: $config.telegramToken)
                     .textFieldStyle(.roundedBorder)
+                    .onChange(of: config.telegramToken) { _, _ in
+                        Task { await refreshDetection() }
+                    }
                 TextField("Allowed chat IDs (comma-separated)", text: $config.allowedChatIds)
                     .textFieldStyle(.roundedBorder)
                 Toggle("Allow any chat (local dogfooding only)", isOn: $config.allowUnrestricted)
@@ -149,16 +129,104 @@ struct OnboardingView: View {
         }
     }
 
-    private var installStep: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var installSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Ready to install")
                 .font(.headline)
-            Label("Creates ~/Library/Application Support/Hearth", systemImage: "folder")
-            Label("Registers LaunchAgent com.hearth.daemon", systemImage: "gearshape")
-            Label("Runs hearth-daemon under your user (no root)", systemImage: "person")
+            if detection.readyToFinish {
+                Label("Daemon is already running", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else {
+                Label("Creates ~/Library/Application Support/Hearth", systemImage: "folder")
+                Label("Registers LaunchAgent com.hearth.daemon", systemImage: "gearshape")
+                Label("Runs hearth-daemon under your user (no root)", systemImage: "person")
+            }
             Text("After install, use the menu bar flame icon for status and logs.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    private var footerActions: some View {
+        HStack {
+            Spacer()
+            if detection.readyToFinish && !busy {
+                Button("Finish") {
+                    Task { await finishIfDaemonHealthy() }
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityLabel("Finish")
+                .accessibilityIdentifier("onboarding.install.start")
+            } else {
+                let installTitle = busy ? "Working…" : "Install & start"
+                Button(installTitle) {
+                    busy = true
+                    Task {
+                        await appState.bootstrapAndStart(config: config)
+                        busy = false
+                        await refreshDetection()
+                    }
+                }
+                .disabled(busy || !detection.prerequisitesMet)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityLabel(installTitle)
+                .accessibilityIdentifier(busy ? "onboarding.install.working" : "onboarding.install.start")
+            }
+        }
+    }
+
+    private func onboardingCheckRow(
+        title: String,
+        detail: String,
+        complete: Bool,
+        editAction: @escaping () -> Void
+    ) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: complete ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(complete ? .green : .secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(title).font(.headline)
+                    Spacer()
+                    Button("Edit", action: editAction)
+                        .font(.caption)
+                }
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+        }
+    }
+
+    private func refreshDetection() async {
+        detection = await OnboardingDetection.evaluate(config: config)
+    }
+
+    private func runAutomaticFlowIfNeeded() async {
+        if detection.readyToFinish {
+            await finishIfDaemonHealthy()
+            return
+        }
+        guard detection.needsInstallBootstrap, !didRunBootstrap else { return }
+        didRunBootstrap = true
+        busy = true
+        if config.telegramToken.isEmpty, let token = TelegramTokenStore.loadToken() {
+            config.telegramToken = token
+        }
+        await appState.bootstrapAndStart(config: config)
+        busy = false
+        await refreshDetection()
+        if detection.readyToFinish {
+            await finishIfDaemonHealthy()
+        }
+    }
+
+    private func finishIfDaemonHealthy() async {
+        guard detection.readyToFinish else { return }
+        await appState.runDoctor()
+        if appState.daemonRunning && appState.doctorSummary == "All checks passed" {
+            appState.completeOnboarding()
         }
     }
 

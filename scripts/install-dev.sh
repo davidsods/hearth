@@ -226,13 +226,7 @@ configure_dev_test_app_defaults() {
 
 load_preserved_telegram_token() {
   if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
-    log "Found preserved Telegram token at ${HEARTH_TOKEN_PRESERVE_PATH} (paste is optional — app can load on next onboarding)"
-    has_cmd defaults || return 0
-    local token
-    token="$(tr -d '\n' < "${HEARTH_TOKEN_PRESERVE_PATH}")"
-    if [[ -n "${token}" ]]; then
-      defaults write "${APP_BUNDLE_ID}" hearth.preservedTelegramToken -string "${token}"
-    fi
+    log "Found preserved Telegram token at ${HEARTH_TOKEN_PRESERVE_PATH} (onboarding loads it — never stored in install-state)"
   fi
 }
 
@@ -506,11 +500,9 @@ Hearth install finished
   • Python (venv):  ${RECEIPT_PYTHON_FOR_VENV}
   • Receipt:        $(hearth_receipt_path)
 
-Next in the Hearth window (Telegram only — iMessage step skipped):
-  1. Repo path → ${CLONE_DIR}
-  2. Ollama → model "${MODEL}", Check again
-  3. Telegram → paste BotFather token; **Allow any chat** is on for solo testing
-  4. Install & start → menu bar flame icon
+Next in the Hearth window (installer pre-fills completed steps when possible):
+  • Repo, Ollama model "${MODEL}", and preserved Telegram token load from install-state
+  • Tap **Edit** on a row only if you need to change something; otherwise **Install & start** (may run automatically)
 
 Uninstall (back to normal):
   gh api repos/${REPO_SLUG}/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash
@@ -570,6 +562,8 @@ main() {
   configure_dev_test_app_defaults
   load_preserved_telegram_token
   sync_install_receipt
+  hearth_write_install_state
+  log "Wrote install state to $(hearth_install_state_path)"
   launch_hearth
   print_next_steps
 }

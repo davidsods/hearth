@@ -8,6 +8,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALLER_PATHS = [
     "~/Library/Application Support/Hearth",
     "~/Library/Application Support/Hearth/install-receipt.json",
+    "~/Library/Application Support/Hearth/install-state.json",
     "~/Library/Application Support/Hearth/.python-for-venv",
     "~/Library/Application Support/Hearth/.env",
     "~/Library/Application Support/Hearth/venv",
@@ -72,7 +73,7 @@ def test_onboarding_store_dev_test_keys():
     store = REPO_ROOT / "HearthApp/Hearth/OnboardingStore.swift"
     content = store.read_text(encoding="utf-8")
     assert "hearth.devTestInstall" in content
-    assert "hearth.preservedTelegramToken" in content
+    assert "applyInstallState" in content
 
 
 def test_env_config_channel_flags():

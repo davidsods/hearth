@@ -3,8 +3,6 @@ import Foundation
 struct OnboardingStore {
     static let completedKey = "hearth.onboarding.completed"
     static let devTestInstallKey = "hearth.devTestInstall"
-    static let preservedTelegramTokenKey = "hearth.preservedTelegramToken"
-
     var repoRootURL: URL
     var ollamaModel: String
     var telegramToken: String
@@ -21,11 +19,10 @@ struct OnboardingStore {
         let devTest = defaults.bool(forKey: devTestInstallKey)
         let defaultRepo = HearthPaths.shared.defaultRepoRootFromBundle()
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("hearth")
-        let preserved = defaults.string(forKey: preservedTelegramTokenKey) ?? ""
-        return OnboardingStore(
+        var store = OnboardingStore(
             repoRootURL: defaultRepo,
             ollamaModel: "llama3.2",
-            telegramToken: preserved,
+            telegramToken: "",
             allowedChatIds: "",
             allowUnrestricted: devTest,
             skipTelegramForNow: false,
@@ -33,5 +30,11 @@ struct OnboardingStore {
             imessageAllowUnrestricted: true,
             devTestInstall: devTest
         )
+        OnboardingDetection.applyInstallState(&store)
+        if store.telegramToken.isEmpty, let token = TelegramTokenStore.loadToken() {
+            store.telegramToken = token
+            store.skipTelegramForNow = false
+        }
+        return store
     }
 }

@@ -1,0 +1,76 @@
+import Foundation
+
+struct OnboardingDetectionResult: Equatable {
+    var repoReady: Bool
+    var ollamaReachable: Bool
+    var modelReady: Bool
+    var telegramReady: Bool
+    var venvReady: Bool
+    var daemonHealthy: Bool
+    var envFileReady: Bool
+
+    var prerequisitesMet: Bool {
+        repoReady && ollamaReachable && modelReady && telegramReady
+    }
+
+    /// Daemon running with venv — onboarding can complete without another install.
+    var readyToFinish: Bool {
+        prerequisitesMet && venvReady && daemonHealthy && envFileReady
+    }
+
+    var needsInstallBootstrap: Bool {
+        prerequisitesMet && !readyToFinish
+    }
+}
+
+enum OnboardingDetection {
+    static func repoLayoutValid(at url: URL) -> Bool {
+        let daemonSrc = url.appendingPathComponent("src/hearth_daemon", isDirectory: true)
+        return FileManager.default.fileExists(atPath: daemonSrc.path)
+    }
+
+    static func evaluate(config: OnboardingStore) async -> OnboardingDetectionResult {
+        let paths = HearthPaths.shared
+        let repoOK = repoLayoutValid(at: config.repoRootURL)
+        let reachable = await OllamaService.isReachable()
+        let modelOK: Bool
+        if reachable {
+            modelOK = await OllamaService.isModelAvailable(config.ollamaModel)
+        } else {
+            modelOK = false
+        }
+        let telegramOK = TelegramTokenStore.isConfigured()
+        let venvOK = FileManager.default.fileExists(atPath: paths.venvPython.path)
+        let daemonUp = DaemonManager.shared.isDaemonProcessRunning()
+        let envOK = FileManager.default.fileExists(atPath: paths.envFile.path)
+            && envHasTelegramToken()
+        return OnboardingDetectionResult(
+            repoReady: repoOK,
+            ollamaReachable: reachable,
+            modelReady: modelOK,
+            telegramReady: telegramOK,
+            venvReady: venvOK,
+            daemonHealthy: daemonUp,
+            envFileReady: envOK
+        )
+    }
+
+    private static func envHasTelegramToken() -> Bool {
+        TelegramTokenStore.isConfigured()
+    }
+
+    static func applyInstallState(_ config: inout OnboardingStore) {
+        guard let state = InstallState.load(from: HearthPaths.shared.appSupportDirectory) else { return }
+        if OnboardingDetection.repoLayoutValid(at: URL(fileURLWithPath: state.repoPath, isDirectory: true)) {
+            config.repoRootURL = URL(fileURLWithPath: state.repoPath, isDirectory: true)
+        }
+        if !state.ollamaModel.isEmpty {
+            config.ollamaModel = state.ollamaModel
+        }
+        config.devTestInstall = state.devTestInstall || config.devTestInstall
+        if state.tokenPresent, let token = TelegramTokenStore.loadToken() {
+            config.telegramToken = token
+            config.skipTelegramForNow = false
+        }
+    }
+}

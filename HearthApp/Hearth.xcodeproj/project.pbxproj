@@ -27,6 +27,10 @@
 		E1000000000000000000002A /* HearthServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000002B /* HearthServices.swift */; };
 		E1000000000000000000002C /* InvisibleLifecycleHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000002D /* InvisibleLifecycleHost.swift */; };
 		E1000000000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000001A /* Assets.xcassets */; };
+		E1000000000000000000002E /* InstallState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000035 /* InstallState.swift */; };
+		E1000000000000000000002F /* OnboardingDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000036 /* OnboardingDetection.swift */; };
+		E10000000000000000000039 /* TelegramTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000037 /* TelegramTokenStore.swift */; };
+		E10000000000000000000034 /* InstallStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000038 /* InstallStateTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,6 +58,10 @@
 		E10000000000000000000029 /* HearthAppNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthAppNavigation.swift; sourceTree = "<group>"; };
 		E1000000000000000000002B /* HearthServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthServices.swift; sourceTree = "<group>"; };
 		E1000000000000000000002D /* InvisibleLifecycleHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InvisibleLifecycleHost.swift; sourceTree = "<group>"; };
+		E10000000000000000000035 /* InstallState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallState.swift; sourceTree = "<group>"; };
+		E10000000000000000000036 /* OnboardingDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingDetection.swift; sourceTree = "<group>"; };
+		E10000000000000000000037 /* TelegramTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramTokenStore.swift; sourceTree = "<group>"; };
+		E10000000000000000000038 /* InstallStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallStateTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -92,6 +100,9 @@
 				E10000000000000000000015 /* DaemonManager.swift */,
 				E10000000000000000000016 /* OllamaService.swift */,
 				E10000000000000000000017 /* OnboardingStore.swift */,
+				E10000000000000000000035 /* InstallState.swift */,
+				E10000000000000000000036 /* OnboardingDetection.swift */,
+				E10000000000000000000037 /* TelegramTokenStore.swift */,
 				E10000000000000000000018 /* OnboardingView.swift */,
 				E10000000000000000000019 /* StatusMenuView.swift */,
 				E1000000000000000000001D /* AutoUpdateController.swift */,
@@ -117,6 +128,7 @@
 			isa = PBXGroup;
 			children = (
 				E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */,
+				E10000000000000000000038 /* InstallStateTests.swift */,
 			);
 			path = HearthTests;
 			sourceTree = "<group>";
@@ -253,6 +265,9 @@
 				E10000000000000000000005 /* DaemonManager.swift in Sources */,
 				E10000000000000000000006 /* OllamaService.swift in Sources */,
 				E10000000000000000000007 /* OnboardingStore.swift in Sources */,
+				E1000000000000000000002E /* InstallState.swift in Sources */,
+				E1000000000000000000002F /* OnboardingDetection.swift in Sources */,
+				E10000000000000000000039 /* TelegramTokenStore.swift in Sources */,
 				E10000000000000000000008 /* OnboardingView.swift in Sources */,
 				E10000000000000000000009 /* StatusMenuView.swift in Sources */,
 				E1000000000000000000000B /* AutoUpdateController.swift in Sources */,
@@ -266,6 +281,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E1000000000000000000000E /* IMessagePermissionCheckerTests.swift in Sources */,
+				E10000000000000000000034 /* InstallStateTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
