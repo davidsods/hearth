@@ -59,6 +59,7 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(true, forKey: OnboardingStore.completedKey)
         showOnboarding = false
         HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: false)
+        HearthAppNavigation.closeOnboardingWindowsIfPresent()
         refreshStatus()
         startPolling()
     }

@@ -36,6 +36,9 @@ final class HearthAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     static func presentOnboarding() {
+        guard !UserDefaults.standard.bool(forKey: OnboardingStore.completedKey) else {
+            return
+        }
         applyActivationPolicy(onboardingIncomplete: true)
         NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
         HearthAppNavigation.focusOnboardingWindow()
