@@ -15,6 +15,11 @@ from hearth_daemon.skills.registry import SkillRegistry
 
 logger = logging.getLogger(__name__)
 
+_AGENT_TURN_FAILURE_REPLY = (
+    "Sorry — I hit an error finishing that request. Your message was saved; "
+    "check the daemon log or try again."
+)
+
 # Lightweight preference capture so durable facts land even if the model
 # forgets to call save_preference. Patterns are intentionally narrow.
 _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -109,7 +114,7 @@ class ConversationService:
             preference_saved = (key, value)
             logger.info("Stored preference via pattern key=%s chat_id=%s", key, chat_id)
 
-        # 3) Build short-term history (prior turns only), then run the agent.
+        # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
         history = thread_to_model_messages(prior)
         deps = AgentDeps(
@@ -118,6 +123,8 @@ class ConversationService:
             skills=self.skills,
             chat_id=str(chat_id),
         )
+
+        self.memory.append_message(chat_id, "user", text)
 
         try:
             reply = await chat(
@@ -128,15 +135,14 @@ class ConversationService:
             )
         except Exception:
             logger.exception("Agent failed for chat_id=%s", chat_id)
-            raise
+            reply = _AGENT_TURN_FAILURE_REPLY
 
         # If we saved a preference and the model didn't acknowledge it, append a note.
-        if preference_saved is not None:
+        if preference_saved is not None and reply != _AGENT_TURN_FAILURE_REPLY:
             key, value = preference_saved
             ack = f"(Got it — I'll remember {key}={value}.)"
             if key not in reply.lower() and value.lower() not in reply.lower():
                 reply = f"{reply.rstrip()}\n\n{ack}"
 
-        self.memory.append_message(chat_id, "user", text)
         self.memory.append_message(chat_id, "assistant", reply or "")
         return TurnResult(reply=reply or "", preference_saved=preference_saved)
