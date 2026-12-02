@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.capabilities import PrepareTools
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -15,6 +16,7 @@ from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore, ThreadMessage
 from hearth_daemon.skills.registry import SkillRegistry
+from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ class AgentDeps:
     skills: SkillRegistry
     chat_id: str
     user_turn_text: str = ""
+    tool_profile: ToolProfile = "all"
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -71,6 +74,7 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         deps_type=AgentDeps,
         output_type=str,
         system_prompt=SYSTEM_PROMPT_BASE,
+        capabilities=[PrepareTools(prepare_hearth_tools)],
     )
 
     @agent.system_prompt
@@ -197,6 +201,8 @@ async def chat(
     disable_tools: bool = False,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
+    # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
+    # Ollama/llama3.2 may ignore it. `AgentDeps.tool_profile` + PrepareTools omits tools.
     model_settings = {"tool_choice": "none"} if disable_tools else None
     result = await agent.run(
         user_text,

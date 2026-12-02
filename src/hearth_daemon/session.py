@@ -129,6 +129,7 @@ class ConversationService:
             skills=self.skills,
             chat_id=str(chat_id),
             user_turn_text=text,
+            tool_profile=turn_route.tool_profile,
         )
 
         self.memory.append_message(chat_id, "user", text)

@@ -9,6 +9,7 @@ import pytest
 from hearth_daemon.config import Settings
 from hearth_daemon.secret_redaction import redact_secrets
 from hearth_daemon.session import ConversationService
+from hearth_daemon.tool_prepare import RESEARCH_WEB_TOOL_NAME
 from hearth_daemon.turn_policy import (
     RESEARCH_WEB_PAGE_DENIED,
     research_web_page_denied,
@@ -20,14 +21,20 @@ from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
 
 
-def test_exact_reply_route_disables_tools_but_not_fast_path() -> None:
+def test_exact_reply_route_uses_tool_profile_none() -> None:
     route = route_turn("Reply with exactly: hearth-e2e-ok2")
+    assert route.tool_profile == "none"
     assert route.disable_tools is True
 
 
-def test_model_question_route_disables_tools() -> None:
+def test_model_question_route_uses_tool_profile_none() -> None:
     route = route_turn("What model are you running?")
-    assert route.disable_tools is True
+    assert route.tool_profile == "none"
+
+
+def test_non_web_question_uses_no_web_profile() -> None:
+    route = route_turn("What is the capital of France?")
+    assert route.tool_profile == "no_web"
 
 
 def test_research_web_denied_for_exact_reply_and_model_question() -> None:
@@ -70,6 +77,7 @@ async def test_exact_reply_turn_invokes_chat_with_tools_disabled(tmp_path) -> No
         assert result.reply == "hearth-e2e-ok2"
         chat_mock.assert_awaited_once()
         assert chat_mock.await_args.kwargs["disable_tools"] is True
+        assert chat_mock.await_args.kwargs["deps"].tool_profile == "none"
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()
@@ -101,9 +109,44 @@ async def test_model_question_invokes_chat_with_tools_disabled(tmp_path) -> None
         assert "llama3.2" in result.reply
         chat_mock.assert_awaited_once()
         assert chat_mock.await_args.kwargs["disable_tools"] is True
+        assert chat_mock.await_args.kwargs["deps"].tool_profile == "none"
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()
+
+
+@pytest.mark.asyncio
+async def test_built_agent_exact_reply_omits_tools_on_wire(tmp_path) -> None:
+    from hearth_daemon.agent import AgentDeps, build_agent
+    from hearth_daemon.config import Settings
+    from pydantic_ai.models.test import TestModel
+
+    settings = Settings(HEARTH_OLLAMA_MODEL="llama3.2")
+    agent = build_agent(settings)
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    skills = SkillRegistry(memory, tmp_path / "skills")
+    deps = AgentDeps(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        chat_id="1",
+        user_turn_text="Reply with exactly: hearth-e2e-ok3",
+        tool_profile="none",
+    )
+    test_model = TestModel(call_tools=[])
+    await agent.run(
+        "Reply with exactly: hearth-e2e-ok3",
+        deps=deps,
+        model=test_model,
+        model_settings={"tool_choice": "none"},
+    )
+    params = test_model.last_model_request_parameters
+    assert params is not None
+    assert RESEARCH_WEB_TOOL_NAME not in params.tool_defs
+    assert list(params.tool_defs.keys()) == []
+    memory.close()
 
 
 def test_log_line_redaction_keeps_timestamp_and_sender() -> None:
