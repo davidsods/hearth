@@ -74,6 +74,17 @@ ram_hint() {
   fi
 }
 
+gh_authenticated() {
+  has_cmd gh && gh auth status >/dev/null 2>&1
+}
+
+missing_github_auth_die() {
+  die "Cannot download from private repo ${REPO_SLUG} without GitHub auth.
+Install and log in:  brew install gh && gh auth login
+Or set GITHUB_TOKEN with repo read access, then re-run.
+Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md"
+}
+
 install_ollama() {
   if has_cmd ollama; then
     log "Ollama already installed ($(command -v ollama))"
@@ -84,6 +95,14 @@ install_ollama() {
     brew install ollama
     return 0
   fi
+  log "Homebrew not found (brew is recommended for gh and private-repo access)"
+  cat <<'EOF' >&2
+  Optional — install Homebrew, then GitHub CLI:
+    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    brew install gh && gh auth login
+
+  Continuing with the official Ollama installer (no Homebrew required).
+EOF
   log "Installing Ollama via official installer"
   local tmp
   tmp="$(mktemp -d)"
@@ -123,42 +142,60 @@ clone_repo() {
     log "Hearth sources already at ${CLONE_DIR}"
     return 0
   fi
-  has_cmd git || die "git not found; install Xcode Command Line Tools (xcode-select --install)"
-  log "Cloning ${REPO_SLUG} to ${CLONE_DIR}"
-  git clone --depth 1 "${REPO_URL}" "${CLONE_DIR}"
+  if gh_authenticated; then
+    log "Cloning ${REPO_SLUG} to ${CLONE_DIR} (gh)"
+  else
+    has_cmd git || die "git not found; install Xcode Command Line Tools (xcode-select --install)"
+    log "Cloning ${REPO_SLUG} to ${CLONE_DIR}"
+  fi
+  if gh_authenticated; then
+    gh repo clone "${REPO_SLUG}" "${CLONE_DIR}" -- --depth 1
+  elif git clone --depth 1 "${REPO_URL}" "${CLONE_DIR}" 2>/dev/null; then
+    :
+  else
+    missing_github_auth_die
+  fi
 }
 
-latest_release_zip_url() {
-  local api="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
-  local json
-  json="$(curl -fsSL -H "Accept: application/vnd.github+json" "${api}" 2>/dev/null)" || return 1
-  printf '%s' "${json}" | python3 -c '
+release_zip_asset_url_from_json() {
+  python3 -c '
 import json, sys
 data = json.load(sys.stdin)
 for a in data.get("assets", []):
     n = a.get("name", "")
     if n.startswith("Hearth-") and n.endswith(".zip"):
-        print(a["browser_download_url"])
+        print(a["url"])
         sys.exit(0)
 sys.exit(1)
 '
 }
 
-install_hearth_app() {
-  [[ "${SKIP_RELEASE_DOWNLOAD}" == "1" ]] && { log "Skipping Hearth.app download (HEARTH_SKIP_RELEASE_DOWNLOAD=1)"; return 0; }
+latest_release_zip_via_api() {
+  [[ -n "${GITHUB_TOKEN:-}" ]] || return 1
+  local api="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
+  local json asset_api
+  json="$(curl -fsSL \
+    -H "Accept: application/vnd.github+json" \
+    -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    "${api}")" || return 1
+  asset_api="$(printf '%s' "${json}" | release_zip_asset_url_from_json)" || return 1
+  printf '%s' "${asset_api}"
+}
 
-  local url
-  url="$(latest_release_zip_url)" || die "No GitHub Release with Hearth-*.zip found. See docs/test-on-your-mac.md (Xcode fallback)."
+download_release_zip_gh() {
+  local dest_dir="$1"
+  gh release download --repo "${REPO_SLUG}" --pattern 'Hearth-*.zip' --dir "${dest_dir}" --clobber
+}
 
-  log "Downloading release: ${url}"
-  local tmp zip staging
-  tmp="$(mktemp -d)"
-  zip="${tmp}/Hearth.zip"
-  curl -fsSL -o "${zip}" "${url}"
+install_hearth_app_from_zip() {
+  local zip="$1"
+  local tmp staging app
+  tmp="$(dirname "${zip}")"
   staging="${tmp}/staged"
   mkdir -p "${staging}"
   ditto -x -k "${zip}" "${staging}"
-  local app="${staging}/Hearth.app"
+  app="${staging}/Hearth.app"
   [[ -d "${app}" ]] || die "Hearth.app not found inside release zip"
 
   if [[ -d "${APP_INSTALL}" ]]; then
@@ -168,6 +205,44 @@ install_hearth_app() {
   log "Installing to ${APP_INSTALL}"
   ditto "${app}" "${APP_INSTALL}"
   xattr -cr "${APP_INSTALL}" 2>/dev/null || true
+}
+
+install_hearth_app() {
+  [[ "${SKIP_RELEASE}" == "1" ]] && { log "Skipping Hearth.app download (HEARTH_SKIP_RELEASE_DOWNLOAD=1)"; return 0; }
+
+  local tmp zip="" downloaded=0
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "${tmp}"' RETURN
+
+  if gh_authenticated; then
+    log "Downloading latest release via gh (${REPO_SLUG})"
+    if download_release_zip_gh "${tmp}"; then
+      zip="$(find "${tmp}" -maxdepth 1 -name 'Hearth-*.zip' -print -quit)"
+      [[ -n "${zip}" ]] && downloaded=1
+    fi
+  fi
+
+  if [[ "${downloaded}" != "1" && -n "${GITHUB_TOKEN:-}" ]]; then
+    local asset_api
+    asset_api="$(latest_release_zip_via_api)" || true
+    if [[ -n "${asset_api:-}" ]]; then
+      zip="${tmp}/Hearth.zip"
+      log "Downloading release asset via GitHub API (GITHUB_TOKEN)"
+      curl -fsSL \
+        -H "Accept: application/octet-stream" \
+        -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        -o "${zip}" \
+        "${asset_api}"
+      downloaded=1
+    fi
+  fi
+
+  if [[ "${downloaded}" != "1" ]]; then
+    missing_github_auth_die
+  fi
+
+  install_hearth_app_from_zip "${zip}"
 }
 
 launch_hearth() {

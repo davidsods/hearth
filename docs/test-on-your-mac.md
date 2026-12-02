@@ -15,6 +15,7 @@ Plain-language guide for **non-developers** who want to run the private Hearth b
 | **RAM** | **16 GB** recommended for the default model. **8 GB** can work with a smaller model (see [Ollama model](#ollama--ai-model-on-your-mac)) |
 | **Disk** | ~5 GB free (app + Ollama + one model) |
 | **Network** | Wi‑Fi for downloading the app, Ollama, and the model; Telegram setup uses the internet — **chat with the bot does not send prompts to a cloud LLM** |
+| **GitHub access** | This repo is **private**. You need [GitHub CLI](https://cli.github.com) (`gh`) logged in, or a read token — see [Fast path](#fast-path-one-command-recommended) |
 | **Apple ID** | Not required for this dev-signed test build |
 | **Xcode** | **Not required** if you use the [one-command installer](../scripts/install-dev.sh) or a [GitHub Release](#get-hearthapp) zip |
 
@@ -24,19 +25,32 @@ Optional: a **Telegram** account (easiest way to talk to Hearth — see [Telegra
 
 ## Fast path: one command (recommended)
 
-If you are comfortable pasting one line into **Terminal** (`Applications → Utilities → Terminal`):
+The Hearth repo is **private**, so `curl` against `raw.githubusercontent.com` returns **404** unless you use a authenticated GitHub path. Use **Homebrew** to install `gh`, log in once, then run the installer.
+
+**One-time setup** (skip if `gh auth status` already succeeds):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/davidsods/hearth/main/scripts/install-dev.sh | bash
+brew install gh
+gh auth login
 ```
 
-That script checks your Mac, installs Ollama if needed, downloads the model, fetches the latest **Hearth.app** release, installs it to `/Applications`, and opens the app. When it finishes, it prints what to do next in the Hearth onboarding window.
+If **Homebrew is not installed**, install it from [https://brew.sh](https://brew.sh), then run the commands above. Without Homebrew you can still [install Ollama manually](#1-install-ollama-and-pull-a-model) and use the [Xcode build fallback](#xcode-build-fallback-developers-only); the one-command script expects `gh` for release and clone.
 
-To use a smaller model on **8 GB RAM** Macs:
+**Install Hearth** — paste into **Terminal** (`Applications → Utilities → Terminal`):
 
 ```bash
-HEARTH_OLLAMA_MODEL=llama3.2:1b curl -fsSL https://raw.githubusercontent.com/davidsods/hearth/main/scripts/install-dev.sh | bash
+gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
 ```
+
+That script checks your Mac, installs Ollama (Homebrew or [official download](https://ollama.com/download)), downloads the model, fetches the latest **Hearth.app** release via `gh`, clones the private repo for the daemon, installs the app to `/Applications`, and opens it. When it finishes, it prints what to do next in the Hearth onboarding window.
+
+**8 GB RAM** Macs — smaller model (env prefix still works):
+
+```bash
+HEARTH_OLLAMA_MODEL=llama3.2:1b gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+```
+
+**Alternative auth:** set `GITHUB_TOKEN` to a token with **repo** read access before running the same `gh api … | bash` command (the script uses it for release download if `gh` is unavailable).
 
 ---
 
@@ -80,10 +94,16 @@ HEARTH_OLLAMA_MODEL=llama3.2:1b curl -fsSL https://raw.githubusercontent.com/dav
 
 ### 2. Get Hearth.app
 
-**Preferred:** latest build from **GitHub Releases**.
+**Preferred:** latest build from **GitHub Releases** (requires GitHub login for this private repo).
 
-1. Open [https://github.com/davidsods/hearth/releases/latest](https://github.com/davidsods/hearth/releases/latest).
-2. Under **Assets**, download **`Hearth-0.7.0.zip`** (version number may match the release title).
+1. After `gh auth login`, in Terminal:
+
+   ```bash
+   gh release download --repo davidsods/hearth --pattern 'Hearth-*.zip' --dir ~/Downloads
+   ```
+
+   Or open [https://github.com/davidsods/hearth/releases/latest](https://github.com/davidsods/hearth/releases/latest) in a browser while signed in.
+2. Under **Assets**, download **`Hearth-*.zip`** (version matches the release title).
 3. Double-click the zip to expand it, then drag **Hearth.app** into **Applications**.
 
 **If there is no release yet:** ask the team to publish one, or use the [Xcode build fallback](#xcode-build-fallback-developers-only) below.
@@ -111,11 +131,13 @@ You only need the extra Gatekeeper step on first launch.
 
 The menu bar app installs a small Python **daemon** from a copy of the project on disk (private beta limitation — not a separate installer yet).
 
-In Terminal:
+In Terminal (with `gh auth login` for the private repo):
 
 ```bash
-git clone https://github.com/davidsods/hearth.git ~/hearth
+gh repo clone davidsods/hearth ~/hearth
 ```
+
+Or: `git clone https://github.com/davidsods/hearth.git ~/hearth` after `gh auth login` (Git credential helper).
 
 If you do not have `git`, install **Xcode Command Line Tools** when macOS prompts you, or run `xcode-select --install`.
 
