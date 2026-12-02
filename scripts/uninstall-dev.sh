@@ -206,7 +206,8 @@ remove_ollama_if_installed_by_hearth() {
   }
   if [[ "${OLLAMA_METHOD}" == "brew" ]] && has_cmd brew; then
     log "Removing Ollama (installed by Hearth via Homebrew)"
-    brew uninstall ollama 2>/dev/null || warn "brew uninstall ollama failed"
+    HOMEBREW_NO_AUTO_UPDATE=1 brew services stop ollama 2>/dev/null || true
+    HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --formula ollama 2>/dev/null || warn "brew uninstall ollama failed"
     removed "ollama (brew)"
   elif [[ -d /Applications/Ollama.app ]]; then
     log "Removing Ollama.app (installed by Hearth via DMG)"
@@ -219,7 +220,7 @@ remove_brew_python_if_installed() {
   [[ "${BREW_PYTHON_INSTALLED}" == "1" ]] && has_cmd brew || return 0
   if brew list python@3.12 >/dev/null 2>&1; then
     log "Removing python@3.12 installed for Hearth venv"
-    brew uninstall python@3.12 2>/dev/null || warn "brew uninstall python@3.12 failed"
+    HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --formula python@3.12 2>/dev/null || warn "brew uninstall python@3.12 failed"
     removed "python@3.12 (brew)"
   fi
 }

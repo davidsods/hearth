@@ -40,7 +40,8 @@ gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: applic
 
 What it does:
 
-- Installs **Ollama** (Homebrew if available) and pulls **`llama3.2`** by default (override with `HEARTH_OLLAMA_MODEL=llama3.2:1b` on 8 GB machines)
+- Installs **Ollama** (Homebrew formula if available; starts **`brew services start ollama`** and waits for the API before pulling) and pulls **`llama3.2`** by default (override with `HEARTH_OLLAMA_MODEL=llama3.2:1b` on 8 GB machines)
+- Updates **`install-receipt.json` after each step** (Ollama, model, Python, clone, app) so a partial install can still be uninstalled safely
 - Verifies **Python** for the daemon venv (on **Python 3.14**, may install `python@3.12` via Homebrew only for the venv — recorded in the install receipt)
 - Downloads the latest **Hearth.app** release via `gh`
 - Clones **`~/hearth`** (shallow, installer-managed) for the daemon
@@ -63,6 +64,8 @@ Removes **only what the install receipt says Hearth added**:
 | Ollama + model **if the installer added them** | Ollama you had **before** install |
 | Installer clone `~/hearth` (if `.hearth-installer-managed`) | Custom `~/hearth` checkouts without the marker (warns) |
 | `python@3.12` **if** installer added it for the venv | Your system `python3` |
+
+**Homebrew note:** Install may run `brew install` with `HOMEBREW_NO_AUTO_UPDATE=1`, but Homebrew can still **upgrade dependencies** of `ollama` or `python@3.12`. Uninstall removes only the formulas Hearth added — it does **not** roll back those dependency upgrades.
 
 The script prints a short **removed / left in place** summary.
 

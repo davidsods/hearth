@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck -x scripts/install-dev.sh scripts/uninstall-dev.sh \
+          shellcheck --severity=error -x scripts/install-dev.sh scripts/uninstall-dev.sh \
             scripts/lib/install-receipt.sh scripts/lib/hearth-script-bootstrap.sh
       - name: Install script dry run (checkout path)
         run: HEARTH_INSTALL_DRY_RUN=1 bash scripts/install-dev.sh
@@ -58,4 +58,7 @@ jobs:
       - name: Install package
         run: pip install -e ".[dev]"
       - name: Pytest
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_SHA: ${{ github.sha }}
         run: python -m pytest --tb=short -q

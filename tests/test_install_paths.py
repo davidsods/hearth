@@ -48,9 +48,24 @@ def test_uninstall_references_receipt_field_names():
 
 def test_install_writes_receipt_keys():
     text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
-    assert "install-receipt" in text or "hearth_write_receipt" in text
+    assert "sync_install_receipt" in text
+    assert "hearth_write_receipt" in text
     assert "telegram-only" in text
     assert "hearth.devTestInstall" in text
+
+
+def test_install_ollama_brew_and_incremental_receipt():
+    text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "hearth_brew_install ollama" in text
+    assert "brew services start ollama" in text
+    assert "/api/version" in text
+    ollama_block = text.split("install_ollama()")[1].split("ollama_api_ready()")[0]
+    assert "sync_install_receipt" in ollama_block
+
+
+def test_uninstall_stops_ollama_brew_service():
+    text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
+    assert "brew services stop ollama" in text
 
 
 def test_onboarding_store_dev_test_keys():
