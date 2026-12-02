@@ -1,8 +1,12 @@
 name: macOS build (Hearth.app)
 
 on:
-  # macOS runners are not available on forked/PR jobs in this private repo; validate on main.
   push:
+    branches: [main]
+    paths:
+      - "HearthApp/**"
+      - ".github/workflows/macos-build.yml"
+  pull_request:
     branches: [main]
     paths:
       - "HearthApp/**"
