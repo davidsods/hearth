@@ -33,7 +33,12 @@ enum OnboardingDetection {
         let paths = HearthPaths.shared
         let repoOK = repoLayoutValid(at: config.repoRootURL)
         let reachable = await OllamaService.isReachable()
-        let modelOK = reachable && await OllamaService.isModelAvailable(config.ollamaModel)
+        let modelOK: Bool
+        if reachable {
+            modelOK = await OllamaService.isModelAvailable(config.ollamaModel)
+        } else {
+            modelOK = false
+        }
         let telegramOK = TelegramTokenStore.isConfigured()
         let venvOK = FileManager.default.fileExists(atPath: paths.venvPython.path)
         let daemonUp = DaemonManager.shared.isDaemonProcessRunning()
