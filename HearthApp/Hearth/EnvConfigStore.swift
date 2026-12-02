@@ -32,7 +32,7 @@ final class EnvConfigStore {
         if !config.skipIMessageForNow {
             lines.append("HEARTH_CHANNEL_IMESSAGE_ENABLED=true")
             lines.append(
-                "HEARTH_IMESSAGE_INBOX_PATH=\(paths.applicationSupport.path)/imessage-inbox.jsonl"
+                "HEARTH_IMESSAGE_INBOX_PATH=\(paths.appSupportDirectory.path)/imessage-inbox.jsonl"
             )
             lines.append(
                 "HEARTH_IMESSAGE_ALLOW_UNRESTRICTED=\(config.imessageAllowUnrestricted ? "true" : "false")"
