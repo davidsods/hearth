@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -35,26 +36,30 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
     )
 
     @agent.tool
-    def search_local_files(ctx: RunContext[AgentDeps], query: str, limit: int = 25) -> str:
+    async def search_local_files(ctx: RunContext[AgentDeps], query: str, limit: int = 25) -> str:
         """Search the user's Mac for files by name (Spotlight on macOS). Read-only; no approval.
+
+        Only use when the user asked to find a file, folder, or document on this Mac.
 
         Args:
             query: Filename or keyword to match.
             limit: Max results (1–100).
         """
-        _ = ctx
-        hits = search_files(query, roots=roots, limit=limit)
+        ctx.deps.tools_invoked.append("search_local_files")
+        hits = await asyncio.to_thread(search_files, query, roots=roots, limit=limit)
         return format_file_hits(hits)
 
     @agent.tool
     async def research_web_page(ctx: RunContext[AgentDeps], url: str) -> str:
-        """Fetch a public web page as plain text for research. Sandboxed: no JS, size limits.
+        """Fetch a public web page as plain text. REQUIRED when the user asked to look something
+        up on the web — call this with a relevant public https URL instead of refusing.
 
         Network fetch leaves the Mac for HTTP only; model inference stays local.
 
         Args:
             url: http or https URL (public sites only; private IPs blocked).
         """
+        ctx.deps.tools_invoked.append("research_web_page")
         denied = research_web_page_denied(ctx.deps.user_turn_text)
         if denied is not None:
             return denied

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -15,12 +17,39 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 25
 DEFAULT_TIMEOUT_SEC = 20
+WALK_MAX_WALL_SEC = 2.0
+WALK_MAX_ENTRIES_SCANNED = 20_000
+
+# Tests may tighten caps without walking the whole home directory.
+_walk_wall_sec_override: float | None = None
+_walk_max_entries_override: int | None = None
 
 
 @dataclass(frozen=True)
 class FileHit:
     path: Path
     backend: str
+
+
+def _effective_walk_caps() -> tuple[float, int]:
+    wall = _walk_wall_sec_override if _walk_wall_sec_override is not None else WALK_MAX_WALL_SEC
+    entries = (
+        _walk_max_entries_override
+        if _walk_max_entries_override is not None
+        else WALK_MAX_ENTRIES_SCANNED
+    )
+    return wall, entries
+
+
+def set_walk_search_limits_for_tests(
+    *,
+    max_wall_sec: float | None = None,
+    max_entries: int | None = None,
+) -> None:
+    """Override walk caps (pytest only)."""
+    global _walk_wall_sec_override, _walk_max_entries_override
+    _walk_wall_sec_override = max_wall_sec
+    _walk_max_entries_override = max_entries
 
 
 def _expand_roots(roots: list[Path] | None) -> list[Path]:
@@ -32,24 +61,68 @@ def _expand_roots(roots: list[Path] | None) -> list[Path]:
     return [Path.cwd().resolve()]
 
 
+def _skip_dir(name: str, dir_path: Path, home: Path) -> bool:
+    if name.startswith("."):
+        return True
+    library = home / "Library"
+    try:
+        resolved = dir_path.resolve()
+        if resolved == library or library in resolved.parents:
+            return True
+    except OSError:
+        return True
+    return False
+
+
 def _walk_search(roots: list[Path], term: str, limit: int) -> list[FileHit]:
-    """Portable filename substring search (no shell, no arbitrary code)."""
+    """Portable filename substring search with hard time/entry caps."""
     needle = term.casefold()
     hits: list[FileHit] = []
-    for root in roots:
-        if not root.exists():
-            logger.warning("File search root missing: %s", root)
-            continue
+    max_wall, max_entries = _effective_walk_caps()
+    started = time.monotonic()
+    home = Path.home()
+    scanned = 0
+    stack: list[Path] = [r for r in roots if r.exists()]
+
+    while stack and len(hits) < limit:
+        if time.monotonic() - started > max_wall:
+            logger.info(
+                "Walk search stopped: time cap %.1fs (%d scanned)", max_wall, scanned
+            )
+            break
+        if scanned >= max_entries:
+            logger.info("Walk search stopped: entry cap %d", max_entries)
+            break
+
+        current = stack.pop()
         try:
-            for path in root.rglob("*"):
-                if not path.is_file():
-                    continue
-                if needle in path.name.casefold():
-                    hits.append(FileHit(path=path, backend="walk"))
-                    if len(hits) >= limit:
-                        return hits
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    scanned += 1
+                    if scanned >= max_entries or time.monotonic() - started > max_wall:
+                        break
+                    if entry.is_symlink():
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            child = Path(entry.path)
+                            if not _skip_dir(entry.name, child, home):
+                                stack.append(child)
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    path = Path(entry.path)
+                    if needle in path.name.casefold():
+                        hits.append(FileHit(path=path, backend="walk"))
+                        if len(hits) >= limit:
+                            return hits
         except OSError as exc:
-            logger.warning("Walk search failed under %s: %s", root, exc)
+            logger.warning("Walk search failed under %s: %s", current, exc)
+
+    if not hits and scanned > 0:
+        logger.debug("Walk search: no matches (%d entries scanned)", scanned)
     return hits
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import PrepareTools
@@ -35,7 +35,8 @@ SYSTEM_PROMPT_BASE = (
     "- If the user says 'Reply with exactly: X', your entire reply must be exactly X "
     "(same spelling and punctuation, nothing else).\n\n"
     "Tools (only when the user clearly needs them):\n"
-    "- Use web research only when the user explicitly asked to look something up on the web.\n"
+    "- When the user asks to look something up on the web, you MUST call research_web_page "
+    "with a suitable public https URL. Do not refuse or claim you lack web access.\n"
     "- Use file search, email/calendar/reminders, memory, and skills only when the user asked "
     "for that kind of action.\n"
     "- Do not offer or claim success for Mail/Calendar/Reminders until real Mac permissions exist.\n\n"
@@ -61,6 +62,7 @@ class AgentDeps:
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
     ollama_model: str = ""
+    tools_invoked: list[str] = field(default_factory=list)
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:

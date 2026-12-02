@@ -32,8 +32,14 @@ def test_model_question_route_uses_tool_profile_none() -> None:
     assert route.tool_profile == "none"
 
 
-def test_non_web_question_uses_no_web_profile() -> None:
+def test_factual_question_uses_tool_profile_none() -> None:
     route = route_turn("What is the capital of France?")
+    assert route.tool_profile == "none"
+    assert route.disable_tools is True
+
+
+def test_file_question_uses_no_web_profile() -> None:
+    route = route_turn("Find my budget spreadsheet on this Mac")
     assert route.tool_profile == "no_web"
 
 

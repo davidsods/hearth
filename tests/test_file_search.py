@@ -44,3 +44,21 @@ def test_walk_search_finds_files(tmp_path: Path) -> None:
 
 def test_empty_query_returns_nothing(tmp_path: Path) -> None:
     assert search_files(";;;", roots=[tmp_path]) == []
+
+
+def test_walk_search_respects_entry_cap(tmp_path: Path) -> None:
+    from hearth_daemon.tools.file_search import (
+        set_walk_search_limits_for_tests,
+    )
+
+    for i in range(30):
+        (tmp_path / f"needle-file-{i}.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "noise.txt").write_text("y", encoding="utf-8")
+
+    set_walk_search_limits_for_tests(max_wall_sec=30.0, max_entries=5)
+    try:
+        hits = search_files("needle", roots=[tmp_path], limit=10)
+    finally:
+        set_walk_search_limits_for_tests(max_wall_sec=None, max_entries=None)
+
+    assert len(hits) <= 5

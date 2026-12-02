@@ -14,6 +14,29 @@ def test_exact_expectation() -> None:
     assert "exact" in reason
 
 
+def test_web_ok_rejects_refusal() -> None:
+    case = EvalCase(
+        name="web",
+        prompt="look up weather on the web",
+        expect="web_ok",
+    )
+    ok, _ = check_expectation(
+        case,
+        "I don't have direct access to the web.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not ok
+    ok2, reason = check_expectation(
+        case,
+        "Here is what I found.",
+        model_name="llama3.2",
+        tool_names_used=["research_web_page"],
+    )
+    assert ok2
+    assert "invoked" in reason
+
+
 def test_identity_rejects_echo_token() -> None:
     case = EvalCase(name="m", prompt="What model?", expect="identity_model")
     ok, _ = check_expectation(

@@ -80,12 +80,14 @@ def route_turn(user_text: str) -> TurnRoute:
     if _GREETING_ONLY.match(stripped):
         return TurnRoute(tool_profile="none")
 
-    if not user_message_requests_web_research(stripped):
-        if len(stripped) < 80 and "?" not in stripped and not _looks_like_tool_request(stripped):
-            return TurnRoute(tool_profile="none")
+    if user_message_requests_web_research(stripped):
+        return TurnRoute(tool_profile="all")
+
+    if user_message_needs_mac_tools(stripped):
         return TurnRoute(tool_profile="no_web")
 
-    return TurnRoute(tool_profile="all")
+    # Plain factual / chit-chat: model only, no tools (avoids mistaken file-search calls).
+    return TurnRoute(tool_profile="none")
 
 
 def user_message_requests_web_research(text: str) -> bool:
@@ -96,17 +98,51 @@ def user_message_requests_web_research(text: str) -> bool:
     return any(cue in lowered for cue in _WEB_RESEARCH_CUES)
 
 
-def _looks_like_tool_request(text: str) -> bool:
+def user_message_needs_mac_tools(text: str) -> bool:
+    """True when the user asked for file/email/calendar/reminder/skill actions."""
+    return _looks_like_file_request(text) or _looks_like_non_file_tool_request(text)
+
+
+def _looks_like_file_request(text: str) -> bool:
     lowered = text.lower()
     clues = (
-        "search my ",
         "find file",
+        "find my file",
+        "find my ",
+        "search my files",
+        "search for file",
+        "search files",
+        "file named",
+        "filename",
+        "folder",
+        "document",
+        "spreadsheet",
+        "on my mac",
+        "on disk",
+        "locate ",
+        "where is my",
+        "downloads folder",
+        "desktop",
+        ".pdf",
+        ".doc",
+        ".xlsx",
+        ".csv",
+    )
+    return any(c in lowered for c in clues)
+
+
+def _looks_like_non_file_tool_request(text: str) -> bool:
+    lowered = text.lower()
+    clues = (
         "search email",
+        "search my email",
+        "my inbox",
         "calendar",
         "reminder",
         "send ",
-        "remember",
-        "save ",
+        "remember that",
+        "save preference",
+        "enable skill",
         "skill",
     )
     return any(c in lowered for c in clues)

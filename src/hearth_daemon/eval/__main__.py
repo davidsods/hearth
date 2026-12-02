@@ -46,21 +46,26 @@ async def _async_main(args: argparse.Namespace) -> int:
             print(f"No matching cases for {wanted!r}", file=sys.stderr)
             return 2
 
+    failed = 0
+
+    def _print_row(row) -> None:
+        nonlocal failed
+        status = "PASS" if row.ok else "FAIL"
+        tools = ",".join(row.tools_invoked) if row.tools_invoked else "-"
+        print(
+            f"{status}\t{row.case.name}\t{row.latency_s:.2f}s\t{row.reason}\t"
+            f"tools={tools}\n  reply: {row.reply[:500]!r}",
+            flush=True,
+        )
+        if not row.ok:
+            failed += 1
+
     results = await run_eval_suite(
         settings,
         cases=cases,
         with_poisoned_history=args.with_history_from_fixture,
+        on_case_done=_print_row,
     )
-
-    failed = 0
-    for row in results:
-        status = "PASS" if row.ok else "FAIL"
-        print(
-            f"{status}\t{row.case.name}\t{row.latency_s:.2f}s\t{row.reason}\n"
-            f"  reply: {row.reply[:500]!r}"
-        )
-        if not row.ok:
-            failed += 1
 
     print(
         f"\n{len(results) - failed}/{len(results)} passed "

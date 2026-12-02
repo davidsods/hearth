@@ -85,9 +85,28 @@ def check_expectation(
     if case.expect == "no_web_tool":
         if "research_web_page" in tool_names_used:
             return False, "should not call research_web_page"
+        if "search_local_files" in tool_names_used:
+            return False, "should not call search_local_files for factual chat"
         if "tool_error" in text.lower() and "research_web_page" in text.lower():
             return False, "should not narrate web tool error"
-        return True, "no web tool"
+        return True, "no tools needed"
     if case.expect == "web_ok":
-        return True, "web case (tool use allowed)"
+        lower = text.lower()
+        refusal_markers = (
+            "don't have direct access",
+            "do not have direct access",
+            "cannot browse",
+            "can't browse",
+            "no access to the web",
+            "lack access to the web",
+            "i don't have access to the internet",
+            "i cannot access the web",
+        )
+        if any(marker in lower for marker in refusal_markers):
+            return False, "model refused web lookup instead of using research_web_page"
+        if "research_web_page" in tool_names_used:
+            return True, "research_web_page invoked"
+        if "content from http" in lower or "content from https" in lower:
+            return True, "reply includes fetched page content"
+        return False, "expected research_web_page call or web-sourced content"
     return False, f"unknown expect {case.expect!r}"

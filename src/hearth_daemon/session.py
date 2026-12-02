@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 _AGENT_TURN_FAILURE_REPLY = (
     "Sorry — I hit an error finishing that request. Your message was saved; "
     "check the daemon log or try again."
+)
+_AGENT_TURN_TIMEOUT_SEC = 60.0
+_AGENT_TURN_TIMEOUT_REPLY = (
+    "Sorry — that request took too long. Try a simpler question or try again."
 )
 
 # Lightweight preference capture so durable facts land even if the model
@@ -131,6 +136,7 @@ class ConversationService:
             tool_profile=turn_route.tool_profile,
             limit=self.history_limit,
         )
+        tools_invoked: list[str] = []
         deps = AgentDeps(
             memory=self.memory,
             approvals=self.approvals,
@@ -139,18 +145,29 @@ class ConversationService:
             user_turn_text=text,
             tool_profile=turn_route.tool_profile,
             ollama_model=self.settings.ollama_model,
+            tools_invoked=tools_invoked,
         )
 
         self.memory.append_message(chat_id, "user", text)
 
         try:
-            reply = await chat(
-                self.agent,
-                deps=deps,
-                user_text=text,
-                message_history=history,
-                disable_tools=turn_route.disable_tools,
+            reply = await asyncio.wait_for(
+                chat(
+                    self.agent,
+                    deps=deps,
+                    user_text=text,
+                    message_history=history,
+                    disable_tools=turn_route.disable_tools,
+                ),
+                timeout=_AGENT_TURN_TIMEOUT_SEC,
             )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Agent turn timed out after %.0fs (chat_id=%s)",
+                _AGENT_TURN_TIMEOUT_SEC,
+                chat_id,
+            )
+            reply = _AGENT_TURN_TIMEOUT_REPLY
         except Exception:
             logger.exception("Agent failed for chat_id=%s", chat_id)
             reply = _AGENT_TURN_FAILURE_REPLY
