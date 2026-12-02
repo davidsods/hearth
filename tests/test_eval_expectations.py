@@ -1,0 +1,52 @@
+"""Eval expectation helpers (no Ollama)."""
+
+from __future__ import annotations
+
+from hearth_daemon.eval.cases import EvalCase, check_expectation
+
+
+def test_exact_expectation() -> None:
+    case = EvalCase(name="x", prompt="p", expect="exact", exact_text="hearth-eval-ok")
+    ok, _ = check_expectation(case, "hearth-eval-ok", model_name="llama3.2", tool_names_used=[])
+    assert ok
+    bad, reason = check_expectation(case, "nope", model_name="llama3.2", tool_names_used=[])
+    assert not bad
+    assert "exact" in reason
+
+
+def test_web_ok_rejects_refusal() -> None:
+    case = EvalCase(
+        name="web",
+        prompt="look up weather on the web",
+        expect="web_ok",
+    )
+    ok, _ = check_expectation(
+        case,
+        "I don't have direct access to the web.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not ok
+    ok2, reason = check_expectation(
+        case,
+        "Here is what I found.",
+        model_name="llama3.2",
+        tool_names_used=["research_web_page"],
+    )
+    assert ok2
+    assert "invoked" in reason
+
+
+def test_identity_rejects_echo_token() -> None:
+    case = EvalCase(name="m", prompt="What model?", expect="identity_model")
+    ok, _ = check_expectation(
+        case,
+        "I am Hearth running llama3.2 locally.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert ok
+    bad, _ = check_expectation(
+        case, "hearth-e2e-ok3", model_name="llama3.2", tool_names_used=[]
+    )
+    assert not bad

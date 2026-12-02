@@ -32,8 +32,14 @@ def test_model_question_route_uses_tool_profile_none() -> None:
     assert route.tool_profile == "none"
 
 
-def test_non_web_question_uses_no_web_profile() -> None:
+def test_factual_question_uses_tool_profile_none() -> None:
     route = route_turn("What is the capital of France?")
+    assert route.tool_profile == "none"
+    assert route.disable_tools is True
+
+
+def test_file_question_uses_no_web_profile() -> None:
+    route = route_turn("Find my budget spreadsheet on this Mac")
     assert route.tool_profile == "no_web"
 
 
@@ -50,6 +56,23 @@ def test_user_message_requests_web_research_negative() -> None:
 def test_user_message_requests_web_research_positive() -> None:
     assert user_message_requests_web_research("Please look up the weather on the web") is True
     assert user_message_requests_web_research("Fetch https://example.com/page") is True
+
+
+@pytest.mark.asyncio
+async def test_exact_reply_omits_history_on_wire(tmp_path) -> None:
+    from hearth_daemon.agent import AgentDeps
+    from hearth_daemon.thread_history import build_model_message_history
+    from hearth_daemon.memory import ThreadMessage
+
+    poison = ThreadMessage(
+        id=1,
+        role="assistant",
+        content="TOOL_ERROR: research_web_page is only for explicit web lookup.",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    history = build_model_message_history([poison], tool_profile="none", limit=12)
+    assert history == []
+    _ = AgentDeps  # import used by session integration below
 
 
 @pytest.mark.asyncio

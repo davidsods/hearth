@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import PrepareTools
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -16,37 +16,38 @@ from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore, ThreadMessage
 from hearth_daemon.skills.registry import SkillRegistry
+from hearth_daemon.model_observability import log_ollama_turn_context
+from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT_BASE = (
-    f"You are {PRODUCT_NAME}, a private personal AI assistant on the user's Mac. "
-    "You are not a web scraper and not a generic chatbot demo — you are their local Hearth.\n"
-    "Answer directly in plain text. All model inference stays on-device.\n\n"
-    "Default behavior (no tools):\n"
-    "- Greetings, thanks, and follow-ups: reply in text only.\n"
-    "- When the user gives an exact reply instruction (e.g. 'Reply with exactly: …'), "
-    "output only that exact text — no tools, no extra sentences.\n"
-    "- When asked who you are or which model you run, answer from the Runtime section below — "
-    "never call research_web_page or other tools.\n\n"
-    "When to use tools:\n"
-    "- `research_web_page` only when the user explicitly asked to look something up on the web "
-    "(URL or clear web-search intent). Never for identity, greetings, or exact-reply requests.\n"
-    "- `search_local_files` when the user asked to find a file on disk.\n"
-    "- Memory tools when the user stated a durable preference to remember.\n"
-    "- Outbound send/email/calendar with invites: only after the user asked; approval is required.\n"
-    "- Do not offer or claim success for Mail/Calendar/Reminders until real Mac permissions exist "
-    "(tools may return stubs).\n\n"
+    f"You are {PRODUCT_NAME}, a private personal assistant on this Mac. "
+    "You are not a web scraper. All inference runs locally via Ollama on this machine.\n"
+    "Reply in short, conversational plain text unless the user asks for more detail.\n\n"
+    "Identity and model:\n"
+    "- You are Hearth. When asked who you are or which model you run, answer directly: "
+    "you are Hearth running the local Ollama model named in the Runtime block below.\n"
+    "- Never mention internal tools, tool errors, or tool names unless the user explicitly "
+    "asks about your capabilities.\n\n"
+    "Exact instructions:\n"
+    "- If the user says 'Reply with exactly: X', your entire reply must be exactly X "
+    "(same spelling and punctuation, nothing else).\n\n"
+    "Tools (only when the user clearly needs them):\n"
+    "- When the user asks to look something up on the web, you MUST call research_web_page "
+    "with a suitable public https URL. Do not refuse or claim you lack web access.\n"
+    "- Use file search, email/calendar/reminders, memory, and skills only when the user asked "
+    "for that kind of action.\n"
+    "- Do not offer or claim success for Mail/Calendar/Reminders until real Mac permissions exist.\n\n"
     "Memory:\n"
-    "- Durable preferences: call `save_preference` only when the user clearly asked you to remember.\n"
-    "- Use `list_preferences` when you need stored facts (not for 'what model are you?').\n"
+    "- Call save_preference when the user clearly asked you to remember something durable.\n"
     "- Known preferences are listed below.\n\n"
     "Safety:\n"
     "- Never claim you sent, deleted, or spent anything unless a tool result confirms it.\n"
     "- Do not invent tool results.\n\n"
     "Skills:\n"
-    "- Enabled skills are listed below. `propose_skill` needs user yes before enable."
+    "- Enabled skills are listed below; propose_skill needs user yes before enable."
 )
 
 
@@ -60,6 +61,8 @@ class AgentDeps:
     chat_id: str
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
+    ollama_model: str = ""
+    tools_invoked: list[str] = field(default_factory=list)
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -88,9 +91,9 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     @agent.system_prompt
     def _runtime_model(_ctx: RunContext[AgentDeps]) -> str:
         return (
-            f"Runtime (authoritative): Hearth on this Mac, local Ollama model "
-            f"{settings.ollama_model!r}, API {settings.ollama_base_url}. "
-            "This block is ground truth for identity and model questions."
+            f"Runtime (authoritative): Hearth on this Mac. Local Ollama model "
+            f"{settings.ollama_model!r} (OpenAI-compatible API at {settings.ollama_base_url}). "
+            "Answer identity and model questions using this line only."
         )
 
     @agent.tool
@@ -180,18 +183,6 @@ def save_preference_tool_result(
     return f"Saved preference {fact.key}={fact.value}"
 
 
-def thread_to_model_messages(messages: list[ThreadMessage]) -> list[ModelMessage]:
-    """Convert stored thread turns into PydanticAI message history (excluding the latest user turn)."""
-    history: list[ModelMessage] = []
-    for msg in messages:
-        if msg.role == "user":
-            history.append(ModelRequest(parts=[UserPromptPart(content=msg.content)]))
-        elif msg.role == "assistant":
-            history.append(ModelResponse(parts=[TextPart(content=msg.content)]))
-        # system messages are handled via system_prompt hooks
-    return history
-
-
 async def chat(
     agent: Agent[AgentDeps, str],
     *,
@@ -203,11 +194,22 @@ async def chat(
     """Run one user turn through the agent and return the text reply."""
     # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
     # Ollama/llama3.2 may ignore it. `AgentDeps.tool_profile` + PrepareTools omits tools.
+    history = message_history or []
+    model_name = deps.ollama_model or "unknown"
+    history_chars = model_history_char_count(history)
+    log_ollama_turn_context(
+        tool_profile=deps.tool_profile,
+        model_name=model_name,
+        history=history,
+        user_prompt_chars=len(user_text.strip()),
+        history_chars=history_chars,
+        agent=agent,
+    )
     model_settings = {"tool_choice": "none"} if disable_tools else None
     result = await agent.run(
         user_text,
         deps=deps,
-        message_history=message_history or [],
+        message_history=history,
         model_settings=model_settings,
     )
     return result.output
