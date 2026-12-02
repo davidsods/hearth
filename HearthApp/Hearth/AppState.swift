@@ -15,9 +15,7 @@ final class AppState: ObservableObject {
     init() {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
-        if showOnboarding {
-            HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: true)
-        }
+        // Regular vs accessory activation is applied in applicationDidFinishLaunching (not here).
         if completed {
             refreshStatus()
             startPolling()
