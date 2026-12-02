@@ -119,6 +119,7 @@ async def run_eval_suite(
                     reply,
                     model_name=settings.ollama_model,
                     tool_names_used=tools,
+                    memory=memory,
                 )
                 row = EvalCaseResult(
                     case=case,
