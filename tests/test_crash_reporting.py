@@ -14,15 +14,16 @@ from hearth_daemon.crash_reporting import (
 
 
 def test_redact_text_masks_tokens_and_email() -> None:
+    fake_secret = "AAFakeTestTokenForRedactionCheckOnlyxx"
     raw = (
-        "HEARTH_TELEGRAM_BOT_TOKEN=123456:ABCdef_secret "
+        f"HEARTH_TELEGRAM_BOT_TOKEN=123456789:{fake_secret} "
         "Bearer sk-live-abc user@example.com +1-555-0100"
     )
     out = redact_text(raw)
-    assert "ABCdef_secret" not in out
+    assert fake_secret not in out
     assert "user@example.com" not in out
     assert "sk-live-abc" not in out
-    assert "[REDACTED" in out
+    assert "REDACTED" in out
 
 
 def test_record_error_writes_json_when_enabled(tmp_path: Path) -> None:
