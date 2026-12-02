@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
 # Shared install receipt helpers for install-dev.sh / uninstall-dev.sh.
 # Receipt format version 1 — JSON at Application Support/Hearth/install-receipt.json
 
