@@ -1,17 +1,39 @@
 import SwiftUI
 
-/// Opens the onboarding window when AppKit posts `hearthOpenOnboarding` (launch, Dock click, menu).
+/// Opens or closes the onboarding window from AppState / AppKit notifications.
 struct LaunchWindowCoordinator: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onReceive(NotificationCenter.default.publisher(for: .hearthOpenOnboarding)) { _ in
-                openWindow(id: "onboarding")
-                DispatchQueue.main.async {
-                    HearthAppNavigation.focusOnboardingWindow()
+            .onChange(of: appState.showOnboarding) { _, show in
+                if show {
+                    presentOnboardingWindow()
+                } else {
+                    dismissOnboardingWindow()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .hearthOpenOnboarding)) { _ in
+                guard appState.showOnboarding else { return }
+                presentOnboardingWindow()
+            }
+    }
+
+    private func presentOnboardingWindow() {
+        openWindow(id: "onboarding")
+        DispatchQueue.main.async {
+            HearthAppNavigation.focusOnboardingWindow()
+        }
+    }
+
+    private func dismissOnboardingWindow() {
+        dismissWindow(id: "onboarding")
+        HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: false)
+        DispatchQueue.main.async {
+            HearthAppNavigation.closeOnboardingWindowsIfPresent()
+        }
     }
 }

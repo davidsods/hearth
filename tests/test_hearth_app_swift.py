@@ -48,5 +48,34 @@ def test_install_scripts_purge_legacy_telegram_defaults_key():
 
 def test_info_plist_marketing_and_build_versions():
     plist = (ROOT / "HearthApp/Hearth/Info.plist").read_text(encoding="utf-8")
-    assert "<string>0.7.7</string>" in plist
-    assert re.search(r"<key>CFBundleVersion</key>\s*<string>4</string>", plist)
+    assert "<string>0.7.8</string>" in plist
+    assert re.search(r"<key>CFBundleVersion</key>\s*<string>5</string>", plist)
+
+
+def test_onboarding_window_dismisses_when_complete():
+    coordinator = (ROOT / "HearthApp/Hearth/LaunchWindowCoordinator.swift").read_text(
+        encoding="utf-8"
+    )
+    assert "dismissWindow" in coordinator
+    assert "onChange(of: appState.showOnboarding)" in coordinator
+    assert "guard appState.showOnboarding" in coordinator
+
+    app_state = (ROOT / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
+    assert "closeOnboardingWindowsIfPresent" in app_state
+    assert re.search(
+        r"showOnboarding\s*=\s*false",
+        app_state,
+    )
+    complete = re.search(
+        r"func completeOnboarding\(\)[^{]*\{([^}]*(?:\{[^}]*\}[^}]*)*)\}",
+        app_state,
+        re.DOTALL,
+    )
+    assert complete
+    assert "OnboardingStore.completedKey" in complete.group(1)
+
+
+def test_present_onboarding_skips_when_already_complete():
+    delegate = (ROOT / "HearthApp/Hearth/HearthAppDelegate.swift").read_text(encoding="utf-8")
+    assert "presentOnboarding()" in delegate
+    assert "OnboardingStore.completedKey" in delegate.split("presentOnboarding")[1][:400]

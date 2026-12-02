@@ -29,4 +29,14 @@ enum HearthAppNavigation {
             focusOnboardingWindow(retry: retry + 1)
         }
     }
+
+    @MainActor
+    static func closeOnboardingWindowsIfPresent() {
+        guard let app = NSApp else { return }
+        let welcome = "Welcome to Hearth"
+        for window in app.windows where window.title == welcome {
+            window.orderOut(nil)
+            window.close()
+        }
+    }
 }
