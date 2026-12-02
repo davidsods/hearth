@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -37,7 +38,7 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_TELEGRAM_BOT_TOKEN",
         description="BotFather token for the Hearth Telegram bot.",
     )
-    telegram_allowed_chat_ids: list[int] = Field(
+    telegram_allowed_chat_ids: Annotated[list[int], NoDecode] = Field(
         default_factory=list,
         validation_alias="HEARTH_TELEGRAM_ALLOWED_CHAT_IDS",
         description=(
@@ -90,7 +91,7 @@ class Settings(BaseSettings):
     )
 
     # M3 — core tools (least-privilege defaults)
-    file_search_roots: list[Path] = Field(
+    file_search_roots: Annotated[list[Path], NoDecode] = Field(
         default_factory=list,
         validation_alias="HEARTH_FILE_SEARCH_ROOTS",
         description="Optional comma-separated roots for file search; empty = platform default.",
@@ -110,7 +111,7 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_IMESSAGE_INBOX_PATH",
         description="JSONL inbox written by Hearth.app bridge on macOS.",
     )
-    imessage_allowed_handles: list[str] = Field(
+    imessage_allowed_handles: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         validation_alias="HEARTH_IMESSAGE_ALLOWED_HANDLES",
         description="Comma-separated phone/email handles allowed to talk to Hearth.",
@@ -147,7 +148,7 @@ class Settings(BaseSettings):
         default="https://graph.facebook.com/v21.0",
         validation_alias="HEARTH_WHATSAPP_GRAPH_BASE_URL",
     )
-    whatsapp_allowed_senders: list[str] = Field(
+    whatsapp_allowed_senders: Annotated[list[str], NoDecode] = Field(
         default_factory=list,
         validation_alias="HEARTH_WHATSAPP_ALLOWED_SENDERS",
         description="Comma-separated WhatsApp user ids (phone numbers without +).",

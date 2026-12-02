@@ -38,3 +38,16 @@ jobs:
             CODE_SIGNING_ALLOWED=YES \
             ONLY_ACTIVE_ARCH=NO \
             build
+      - name: Zip Hearth.app (adhoc)
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          test -d "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$RUNNER_TEMP/Hearth-adhoc.zip"
+      - name: Upload adhoc Hearth.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hearth-adhoc-${{ github.sha }}
+          path: ${{ runner.temp }}/Hearth-adhoc.zip
+          if-no-files-found: error
+          retention-days: 14

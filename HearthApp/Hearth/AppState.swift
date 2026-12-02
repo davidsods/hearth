@@ -44,8 +44,17 @@ final class AppState: ObservableObject {
     }
 
     func refreshStatus() {
-        daemonRunning = daemon.isLaunchAgentLoaded()
-        lastError = daemon.readRecentStderrTail()
+        daemonRunning = daemon.isDaemonProcessRunning()
+        if daemonRunning {
+            if doctorSummary.hasPrefix("Config OK but daemon") {
+                doctorSummary = "Not checked yet"
+            }
+            return
+        }
+        let tail = daemon.readRecentStderrTail()
+        if let tail, !tail.isEmpty {
+            lastError = tail
+        }
     }
 
     func completeOnboarding() {
@@ -57,31 +66,63 @@ final class AppState: ObservableObject {
     }
 
     func runDoctor() async {
+        refreshStatus()
         do {
             let output = try await daemon.runDoctor()
+            let daemonUp = daemon.isDaemonProcessRunning()
             if let data = output.data(using: .utf8),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let ok = json["ok"] as? Bool {
-                doctorSummary = ok ? "All checks passed" : "Some checks failed — see logs"
+                if ok && daemonUp {
+                    doctorSummary = "All checks passed"
+                    lastError = nil
+                } else if ok && !daemonUp {
+                    doctorSummary = "Config OK but daemon is not running"
+                    lastError = daemon.humanDaemonFailureMessage()
+                } else {
+                    doctorSummary = "Some checks failed — see logs"
+                    if !daemonUp {
+                        lastError = daemon.humanDaemonFailureMessage()
+                    }
+                }
             } else {
                 doctorSummary = String(output.prefix(240))
             }
         } catch {
             doctorSummary = error.localizedDescription
+            if !daemon.isDaemonProcessRunning() {
+                lastError = daemon.humanDaemonFailureMessage()
+            }
         }
     }
 
     func bootstrapAndStart(config: OnboardingStore) async {
         lastError = nil
+        doctorSummary = "Installing…"
         do {
             try await daemon.bootstrapEnvironment(repoRoot: config.repoRootURL)
             try EnvConfigStore.shared.write(config: config)
             try daemon.writeLaunchAgentPlist()
             try daemon.loadLaunchAgent()
+            try await daemon.waitForStableDaemon()
             await runDoctor()
+            guard daemon.isDaemonProcessRunning() else {
+                lastError = daemon.humanDaemonFailureMessage()
+                doctorSummary = "Install finished but daemon is not running"
+                refreshStatus()
+                return
+            }
+            guard doctorSummary == "All checks passed" else {
+                refreshStatus()
+                return
+            }
             completeOnboarding()
         } catch {
             lastError = error.localizedDescription
+            if lastError == nil || lastError?.isEmpty == true {
+                lastError = daemon.humanDaemonFailureMessage()
+            }
+            doctorSummary = "Install did not complete"
         }
         refreshStatus()
     }
