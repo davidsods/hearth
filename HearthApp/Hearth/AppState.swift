@@ -15,6 +15,9 @@ final class AppState: ObservableObject {
     init() {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
+        if showOnboarding {
+            HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: true)
+        }
         if completed {
             refreshStatus()
             startPolling()
@@ -48,6 +51,7 @@ final class AppState: ObservableObject {
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: OnboardingStore.completedKey)
         showOnboarding = false
+        HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: false)
         refreshStatus()
         startPolling()
     }

@@ -2,8 +2,6 @@ import SwiftUI
 
 struct StatusMenuView: View {
     @EnvironmentObject private var appState: AppState
-    @Environment(\.openWindow) private var openWindow
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Hearth")
@@ -32,7 +30,9 @@ struct StatusMenuView: View {
             }
             Button("Open logs folder") { appState.revealLogs() }
             Button("Open settings (.env)") { appState.revealEnv() }
-            Button("Setup wizard…") { openWindow(id: "onboarding") }
+            Button("Setup wizard…") {
+                NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
+            }
 
             Divider()
             Button("Quit Hearth") { NSApplication.shared.terminate(nil) }
@@ -41,9 +41,6 @@ struct StatusMenuView: View {
         .frame(width: 280)
         .onAppear {
             appState.refreshStatus()
-            if appState.showOnboarding {
-                openWindow(id: "onboarding")
-            }
         }
     }
 }
