@@ -18,6 +18,7 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     build_model_message_history,
 )
+from hearth_daemon.preference_reply import sanitize_preference_reply
 from hearth_daemon.turn_policy import route_turn
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,8 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
         if kind == "keyed":
             key = match.group(1).strip().lower().replace(" ", "_")
             value = match.group(2).strip().rstrip(".")
+            if not value:
+                continue
             return key, value
         if kind == "preferred_name":
             return "preferred_name", match.group(1).strip().rstrip(".")
@@ -171,6 +174,14 @@ class ConversationService:
         except Exception:
             logger.exception("Agent failed for chat_id=%s", chat_id)
             reply = _AGENT_TURN_FAILURE_REPLY
+
+        if reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
+            reply = sanitize_preference_reply(
+                text,
+                reply,
+                save_preference_succeeded="save_preference" in tools_invoked,
+                pattern_preference_saved=preference_saved is not None,
+            )
 
         # If we saved a preference and the model didn't acknowledge it, append a note.
         if preference_saved is not None and reply != _AGENT_TURN_FAILURE_REPLY:

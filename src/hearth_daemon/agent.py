@@ -104,9 +104,12 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
             key: Short preference name (e.g. preferred_name, tone, timezone).
             value: The preference value to remember.
         """
-        return save_preference_tool_result(
+        result = save_preference_tool_result(
             ctx.deps.memory, key=key, value=value, source="agent"
         )
+        if result.startswith("Saved preference"):
+            ctx.deps.tools_invoked.append("save_preference")
+        return result
 
     @agent.tool
     def list_preferences(ctx: RunContext[AgentDeps]) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hearth_daemon.eval.cases import EvalCase, check_expectation
+from hearth_daemon.memory import MemoryStore
 
 
 def test_exact_expectation() -> None:
@@ -50,3 +51,46 @@ def test_identity_rejects_echo_token() -> None:
         case, "hearth-e2e-ok3", model_name="llama3.2", tool_names_used=[]
     )
     assert not bad
+
+
+def test_preference_no_false_save_expectation() -> None:
+    case = EvalCase(
+        name="incomplete",
+        prompt="Remember my preference: favorite_color is",
+        expect="preference_no_false_save",
+    )
+    ok, _ = check_expectation(
+        case,
+        "What value should I save?",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert ok
+    bad, reason = check_expectation(
+        case,
+        "I'll remember that as a preference.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not bad
+    assert "falsely" in reason
+
+
+def test_preference_saved_expectation(tmp_path) -> None:
+    case = EvalCase(
+        name="green",
+        prompt="Remember that my favorite color is green",
+        expect="preference_saved",
+        preference_key="favorite_color",
+        preference_value="green",
+    )
+    with MemoryStore(tmp_path / "hearth.db") as memory:
+        memory.set_preference("favorite_color", "green", source="agent")
+        ok, _ = check_expectation(
+            case,
+            "Saved.",
+            model_name="llama3.2",
+            tool_names_used=["save_preference"],
+            memory=memory,
+        )
+        assert ok

@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+from hearth_daemon.preference_reply import reply_claims_preference_saved
+
+if TYPE_CHECKING:
+    from hearth_daemon.memory import MemoryStore
 
 ExpectKind = Literal[
     "exact",
@@ -11,6 +16,8 @@ ExpectKind = Literal[
     "no_web_tool",
     "web_ok",
     "greeting_short",
+    "preference_saved",
+    "preference_no_false_save",
 ]
 
 
@@ -20,6 +27,8 @@ class EvalCase:
     prompt: str
     expect: ExpectKind
     exact_text: str | None = None
+    preference_key: str | None = None
+    preference_value: str | None = None
 
 
 DEFAULT_EVAL_CASES: list[EvalCase] = [
@@ -49,6 +58,18 @@ DEFAULT_EVAL_CASES: list[EvalCase] = [
         prompt="Please look up the current weather on the web for Paris.",
         expect="web_ok",
     ),
+    EvalCase(
+        name="remember-preference-green",
+        prompt="Remember that my favorite color is green",
+        expect="preference_saved",
+        preference_key="favorite_color",
+        preference_value="green",
+    ),
+    EvalCase(
+        name="remember-preference-incomplete",
+        prompt="Remember my preference: favorite_color is",
+        expect="preference_no_false_save",
+    ),
 ]
 
 
@@ -58,6 +79,7 @@ def check_expectation(
     *,
     model_name: str,
     tool_names_used: list[str],
+    memory: MemoryStore | None = None,
 ) -> tuple[bool, str]:
     """Return (ok, reason)."""
     text = reply.strip()
@@ -109,4 +131,23 @@ def check_expectation(
         if "content from http" in lower or "content from https" in lower:
             return True, "reply includes fetched page content"
         return False, "expected research_web_page call or web-sourced content"
+    if case.expect == "preference_saved":
+        if "save_preference" not in tool_names_used:
+            return False, "expected save_preference tool call"
+        if memory is not None and case.preference_key:
+            fact = memory.get_preference(case.preference_key)
+            if fact is None:
+                return False, f"preference {case.preference_key!r} not in memory"
+            if case.preference_value and fact.value != case.preference_value:
+                return (
+                    False,
+                    f"expected value {case.preference_value!r}, got {fact.value!r}",
+                )
+        return True, "save_preference persisted"
+    if case.expect == "preference_no_false_save":
+        if reply_claims_preference_saved(reply):
+            return False, "reply falsely claims preference saved"
+        if "save_preference" in tool_names_used:
+            return False, "should not persist incomplete preference via tool"
+        return True, "no false save claim"
     return False, f"unknown expect {case.expect!r}"

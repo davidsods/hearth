@@ -24,6 +24,18 @@ _GREETING_ONLY = re.compile(
 )
 
 # User must explicitly ask for web lookup — not for identity, exact text, or chit-chat.
+_PREFERENCE_SAVE_CUES = (
+    "remember",
+    "don't forget",
+    "dont forget",
+    "do not forget",
+    "my preference",
+    "save preference",
+    "i prefer",
+    "call me ",
+    "preferred name",
+)
+
 _WEB_RESEARCH_CUES = (
     "look up",
     "look on the web",
@@ -83,11 +95,32 @@ def route_turn(user_text: str) -> TurnRoute:
     if user_message_requests_web_research(stripped):
         return TurnRoute(tool_profile="all")
 
+    if user_message_requests_preference_save(stripped):
+        return TurnRoute(tool_profile="no_web")
+
     if user_message_needs_mac_tools(stripped):
         return TurnRoute(tool_profile="no_web")
 
     # Plain factual / chit-chat: model only, no tools (avoids mistaken file-search calls).
     return TurnRoute(tool_profile="none")
+
+
+def user_message_requests_preference_save(text: str) -> bool:
+    """True when the user asked to remember or set a durable preference."""
+    lowered = text.lower()
+    return any(cue in lowered for cue in _PREFERENCE_SAVE_CUES)
+
+
+def user_message_preference_incomplete(text: str) -> bool:
+    """True when a remember request is missing the value (e.g. ends with 'favorite_color is')."""
+    if not user_message_requests_preference_save(text):
+        return False
+    stripped = text.strip()
+    if re.search(r"(?:^|:)\s*[a-z0-9_ ]+\s+is\s*\.?\s*$", stripped, re.IGNORECASE):
+        return True
+    if re.search(r"\bremember\b.*\bis\s*\.?\s*$", stripped, re.IGNORECASE):
+        return True
+    return False
 
 
 def user_message_requests_web_research(text: str) -> bool:
