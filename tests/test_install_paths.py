@@ -25,6 +25,7 @@ SCRIPT_FILES = [
     "scripts/install-dev.sh",
     "scripts/uninstall-dev.sh",
     "scripts/lib/install-receipt.sh",
+    "scripts/lib/hearth-script-bootstrap.sh",
     "scripts/hearth-daemon-bootstrap.sh",
 ]
 

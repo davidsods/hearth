@@ -3,11 +3,57 @@
 # Telegram-only dev test path: iMessage/WhatsApp off; install receipt for uninstall-dev.sh.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/lib/install-receipt.sh
-source "${SCRIPT_DIR}/lib/install-receipt.sh"
-
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
+_HEARTH_PIPE_LIB_TMP=""
+
+hearth_fetch_script_raw() {
+  local repo_path="$1"
+  local dest="$2"
+  local api="repos/${REPO_SLUG}/contents/${repo_path}"
+  local ref_q=""
+  if [[ -n "${HEARTH_GITHUB_REF:-}" ]]; then
+    ref_q="?ref=${HEARTH_GITHUB_REF}"
+  fi
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    if [[ -n "${HEARTH_GITHUB_REF:-}" ]]; then
+      gh api "${api}?ref=${HEARTH_GITHUB_REF}" -H 'Accept: application/vnd.github.raw' >"${dest}"
+    else
+      gh api "${api}" -H 'Accept: application/vnd.github.raw' >"${dest}"
+    fi
+    return 0
+  fi
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    curl -fsSL \
+      -H "Accept: application/vnd.github.raw" \
+      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "https://api.github.com/${api}${ref_q}" \
+      -o "${dest}"
+    return 0
+  fi
+  printf 'error: need gh auth or GITHUB_TOKEN to load %s when script is piped to bash\n' "${repo_path}" >&2
+  return 1
+}
+
+_hearth_script_self="${BASH_SOURCE[0]:-}"
+
+hearth_load_install_libs() {
+  local script_self="${1:-}"
+  if [[ -n "${script_self}" ]] && [[ "${script_self}" == *install-dev.sh ]] && [[ -f "${script_self}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${script_self}")" && pwd)"
+    # shellcheck source=lib/hearth-script-bootstrap.sh
+    source "${SCRIPT_DIR}/lib/hearth-script-bootstrap.sh"
+    hearth_source_install_receipt_from_checkout
+    return 0
+  fi
+  _HEARTH_PIPE_LIB_TMP="$(mktemp -d)"
+  hearth_fetch_script_raw "scripts/lib/hearth-script-bootstrap.sh" "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  # shellcheck source=/dev/null
+  source "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  hearth_source_install_receipt_piped "${_HEARTH_PIPE_LIB_TMP}"
+}
+
+hearth_load_install_libs "${_hearth_script_self}"
 REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
@@ -69,7 +115,7 @@ python_supports_hearth_venv() {
   local py="$1"
   local tmp
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
+  trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
   if ! "${py}" -m venv "${tmp}/v" >/dev/null 2>&1; then
     return 1
   fi
@@ -224,7 +270,7 @@ EOF
   log "Installing Ollama via official installer"
   local tmp
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
+  trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
   curl -fsSL -o "${tmp}/Ollama.dmg" "https://ollama.com/download/Ollama.dmg"
   hdiutil attach "${tmp}/Ollama.dmg" -nobrowse -quiet
   cp -R "/Volumes/Ollama/Ollama.app" /Applications/ 2>/dev/null || cp -R "/Volumes/Ollama 1/Ollama.app" /Applications/ 2>/dev/null || \
@@ -358,7 +404,7 @@ install_hearth_app() {
 
   local tmp zip="" downloaded=0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
+  trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
 
   if gh_authenticated; then
     log "Downloading latest release via gh (${REPO_SLUG})"
@@ -434,7 +480,26 @@ Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
 EOF
 }
 
+run_install_dry_run() {
+  log "Dry run: install libraries loaded"
+  if has_cmd python3; then
+    local py
+    py="$(command -v python3)"
+    if python_supports_hearth_venv "${py}"; then
+      RECEIPT_PYTHON_FOR_VENV="${py}"
+      log "Dry run: python_supports_hearth_venv OK (${py})"
+    else
+      warn "Dry run: python_supports_hearth_venv failed (non-fatal for smoke)"
+    fi
+  fi
+  log "Dry run complete (receipt path: $(hearth_receipt_path))"
+}
+
 main() {
+  if [[ "${HEARTH_INSTALL_DRY_RUN:-0}" == "1" ]]; then
+    run_install_dry_run
+    exit 0
+  fi
   require_macos
   check_arch
   check_macos_version
