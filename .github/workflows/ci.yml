@@ -1,3 +1,4 @@
+# run-name makes Actions runs identifiable in the UI (PR vs main, SHA).
 name: CI
 run-name: CI (${{ github.ref_name }} @ ${{ github.sha }})
 
