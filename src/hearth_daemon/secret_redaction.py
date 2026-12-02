@@ -19,7 +19,14 @@ _GENERIC_SECRET = re.compile(
     r"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*\S+"
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_PHONE = re.compile(r"\+?\d[\d\s().-]{8,}\d")
+# E.164 or classic US formatting — avoid ISO timestamps and numeric chat ids.
+_PHONE = re.compile(
+    r"\+\d{10,15}(?![\w])"
+    r"|"
+    r"\(\d{3}\)\s*\d{3}[-.\s]?\d{4}"
+    r"|"
+    r"\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b"
+)
 
 
 def redact_secrets(text: str) -> str:

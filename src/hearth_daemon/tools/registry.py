@@ -21,6 +21,7 @@ from hearth_daemon.tools.reminders_adapter import (
     format_reminders,
     list_open_reminders,
 )
+from hearth_daemon.turn_policy import user_message_requests_web_research
 from hearth_daemon.tools.web_research import WebResearchError, fetch_page_text
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,12 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
         Args:
             url: http or https URL (public sites only; private IPs blocked).
         """
-        _ = ctx
+        user_text = ctx.deps.user_turn_text.strip()
+        if user_text and not user_message_requests_web_research(user_text):
+            return (
+                "TOOL_ERROR: research_web_page is only for explicit web lookup requests. "
+                "Answer from your Runtime/identity instructions or ask the user to clarify."
+            )
         if not settings.web_research_enabled:
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
         try:

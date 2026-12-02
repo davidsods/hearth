@@ -15,6 +15,7 @@ from hearth_daemon.approvals import (
     register_default_executors,
     reset_outbound_stub_log,
 )
+from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.session import ConversationService, maybe_extract_preference
 from hearth_daemon.skills.registry import SkillRegistry
@@ -58,7 +59,11 @@ async def test_preference_saved_and_survives_restart(tmp_path: Path) -> None:
     # ConversationService calls chat() which uses agent.run — patch via module.
     skills = _skills(tmp_path, memory)
     service = ConversationService(
-        memory=memory, approvals=approvals, skills=skills, agent=agent
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
     )
 
     async def fake_chat(*_a: Any, **_k: Any) -> str:
@@ -94,7 +99,11 @@ async def test_pending_approval_blocks_agent_and_denial_skips_send(
     agent = MagicMock()
     skills = _skills(tmp_path, memory)
     service = ConversationService(
-        memory=memory, approvals=approvals, skills=skills, agent=agent
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
     )
 
     approvals.request(

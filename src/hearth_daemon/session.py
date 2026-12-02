@@ -10,8 +10,10 @@ from pydantic_ai import Agent
 
 from hearth_daemon.agent import AgentDeps, chat, thread_to_model_messages
 from hearth_daemon.approvals import ApprovalGate
+from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
+from hearth_daemon.turn_policy import route_turn
 
 logger = logging.getLogger(__name__)
 
@@ -84,12 +86,14 @@ class ConversationService:
         approvals: ApprovalGate,
         skills: SkillRegistry,
         agent: Agent[AgentDeps, str],
+        settings: Settings,
         history_limit: int = 20,
     ) -> None:
         self.memory = memory
         self.approvals = approvals
         self.skills = skills
         self.agent = agent
+        self.settings = settings
         self.history_limit = history_limit
 
     async def handle_turn(self, chat_id: str, user_text: str) -> TurnResult:
@@ -114,6 +118,12 @@ class ConversationService:
             preference_saved = (key, value)
             logger.info("Stored preference via pattern key=%s chat_id=%s", key, chat_id)
 
+        turn_route = route_turn(text, self.settings)
+        if turn_route.fast_reply is not None:
+            self.memory.append_message(chat_id, "user", text)
+            self.memory.append_message(chat_id, "assistant", turn_route.fast_reply)
+            return TurnResult(reply=turn_route.fast_reply, preference_saved=preference_saved)
+
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
         history = thread_to_model_messages(prior)
@@ -122,6 +132,7 @@ class ConversationService:
             approvals=self.approvals,
             skills=self.skills,
             chat_id=str(chat_id),
+            user_turn_text=text,
         )
 
         self.memory.append_message(chat_id, "user", text)
@@ -132,6 +143,7 @@ class ConversationService:
                 deps=deps,
                 user_text=text,
                 message_history=history,
+                disable_tools=turn_route.disable_tools,
             )
         except Exception:
             logger.exception("Agent failed for chat_id=%s", chat_id)

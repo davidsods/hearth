@@ -170,11 +170,14 @@ async def test_conversation_consumes_skill_approval(
 
     monkeypatch.setattr("hearth_daemon.session.chat", _fail_chat)
 
+    from hearth_daemon.config import Settings
+
     service = ConversationService(
         memory=store,
         approvals=gate,
         skills=registry,
         agent=object(),  # type: ignore[arg-type]
+        settings=Settings(),
     )
     result = await service.handle_turn("chat-88", "yes")
     assert result.handled_as_approval
