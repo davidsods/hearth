@@ -54,10 +54,6 @@ hearth_load_install_libs() {
 }
 
 hearth_load_install_libs "${_hearth_script_self}"
-if [[ -f "${SCRIPT_DIR}/lib/hearth-app-lifecycle.sh" ]]; then
-  # shellcheck source=lib/hearth-app-lifecycle.sh
-  source "${SCRIPT_DIR}/lib/hearth-app-lifecycle.sh"
-fi
 REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"

@@ -35,6 +35,8 @@ hearth_fetch_github_raw() {
 hearth_source_install_receipt_from_checkout() {
   # shellcheck source=lib/install-receipt.sh
   source "${SCRIPT_DIR}/lib/install-receipt.sh"
+  # shellcheck source=lib/hearth-app-lifecycle.sh
+  source "${SCRIPT_DIR}/lib/hearth-app-lifecycle.sh"
 }
 
 hearth_source_install_receipt_piped() {
