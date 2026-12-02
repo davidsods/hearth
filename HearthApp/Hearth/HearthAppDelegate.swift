@@ -9,9 +9,12 @@ final class HearthAppDelegate: NSObject, NSApplicationDelegate {
         HearthServices.statusBar.install(appState: HearthServices.appState)
 
         if onboardingIncomplete {
-            // Defer one turn so SwiftUI registers the onboarding `Window` scene.
+            // Defer so SwiftUI registers the onboarding `Window` scene, then force it on-screen.
             DispatchQueue.main.async {
                 Self.presentOnboarding()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    HearthAppNavigation.focusOnboardingWindow()
+                }
             }
         }
     }

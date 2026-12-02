@@ -75,6 +75,50 @@ raise SystemExit(1)
 PY
 }
 
+hearth_git_release_commit_sha() {
+  local tag="$1"
+  local clone_dir="$2"
+  [[ -n "${tag}" && -d "${clone_dir}/.git" ]] || return 1
+  git -C "${clone_dir}" rev-parse "${tag}^{commit}" 2>/dev/null
+}
+
+hearth_warn_if_release_app_behind_main() {
+  local tag="${1:-}"
+  local clone_dir="${2:-}"
+  local repo_slug="${3:-davidsods/hearth}"
+  [[ -n "${tag}" && -d "${clone_dir}/.git" ]] || return 0
+  local release_sha main_sha
+  git -C "${clone_dir}" fetch origin main --quiet 2>/dev/null || true
+  git -C "${clone_dir}" fetch origin "refs/tags/${tag}:refs/tags/${tag}" --quiet 2>/dev/null \
+    || git -C "${clone_dir}" fetch origin --tags --quiet 2>/dev/null || true
+  main_sha="$(git -C "${clone_dir}" rev-parse "origin/main" 2>/dev/null)" || return 0
+  release_sha="$(hearth_git_release_commit_sha "${tag}" "${clone_dir}")" || return 0
+  printf '%s\n' "==> Release ${tag} → commit ${release_sha:0:12} (GitHub release zip)"
+  printf '%s\n' "==> origin/main → ${main_sha:0:12}"
+  if [[ "${release_sha}" == "${main_sha}" ]]; then
+    return 0
+  fi
+  local changes
+  changes="$(git -C "${clone_dir}" diff --name-only "${release_sha}..${main_sha}" -- HearthApp/ 2>/dev/null || true)"
+  if [[ -z "${changes}" ]]; then
+    return 0
+  fi
+  local count
+  count="$(printf '%s\n' "${changes}" | sed '/^$/d' | wc -l | tr -d ' ')"
+  printf 'warning: ═══════════════════════════════════════════════════════════\n' >&2
+  printf 'warning: Hearth.app release %s is BEHIND origin/main for the Mac UI (%s HearthApp/** files).\n' \
+    "${tag}" "${count}" >&2
+  printf 'warning: install-dev.sh always installs the latest *published* GitHub Release zip,\n' >&2
+  printf 'warning: not your local main checkout. Draft/prerelease releases are ignored.\n' >&2
+  printf 'warning: Cut a new tag (e.g. hearth-v0.7.6) via workflow_dispatch on macos-app-release.yml.\n' >&2
+  printf 'warning: ═══════════════════════════════════════════════════════════\n' >&2
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    printf 'warning:   %s\n' "${line}" >&2
+  done <<<"${changes}"
+  _HEARTH_RELEASE_STALE=1
+}
+
 hearth_write_install_state() {
   export HEARTH_STATE_REPO="${CLONE_DIR:-${HOME}/hearth}"
   export HEARTH_STATE_MODEL="${MODEL:-llama3.2}"

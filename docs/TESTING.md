@@ -69,3 +69,24 @@ Then:
 ```
 
 (`git pull` first unless you just ran install from the merged branch.)
+
+## Hearth.app release vs `main` (installer)
+
+`install-dev.sh` **always** installs `Hearth.app` from the latest **published** GitHub Release zip (`gh release download` / `GET /releases/latest`). **Draft** and **prerelease** releases are ignored until published.
+
+After Merging UI changes, cut a new tag so testers get the new app:
+
+```bash
+# From github.com/davidsods/hearth — Actions → "macOS app release (Sparkle)" → Run workflow
+gh workflow run macos-app-release.yml --repo davidsods/hearth -f tag=hearth-v0.7.6
+```
+
+Wait for the workflow to finish (it publishes the release with `draft=false`). Then re-run install:
+
+```bash
+gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+```
+
+Optional pin: `HEARTH_RELEASE_TAG=hearth-v0.7.6 bash` (same pipe) downloads that tag explicitly.
+
+The installer logs the release tag/commit and **warns** when `origin/main` has `HearthApp/**` changes not contained in that release.

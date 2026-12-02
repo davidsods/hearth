@@ -40,6 +40,9 @@ hearth_source_install_receipt_from_checkout() {
 hearth_source_install_receipt_piped() {
   local staging="$1"
   hearth_fetch_github_raw "scripts/lib/install-receipt.sh" "${staging}/install-receipt.sh"
+  hearth_fetch_github_raw "scripts/lib/hearth-app-lifecycle.sh" "${staging}/hearth-app-lifecycle.sh"
   # shellcheck source=/dev/null
   source "${staging}/install-receipt.sh"
+  # shellcheck source=/dev/null
+  source "${staging}/hearth-app-lifecycle.sh"
 }

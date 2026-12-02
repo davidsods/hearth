@@ -54,6 +54,10 @@ hearth_load_install_libs() {
 }
 
 hearth_load_install_libs "${_hearth_script_self}"
+if [[ -f "${SCRIPT_DIR}/lib/hearth-app-lifecycle.sh" ]]; then
+  # shellcheck source=lib/hearth-app-lifecycle.sh
+  source "${SCRIPT_DIR}/lib/hearth-app-lifecycle.sh"
+fi
 REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
@@ -72,6 +76,7 @@ RECEIPT_CLONE_MANAGED=0
 RECEIPT_BREW_PYTHON=0
 RECEIPT_PYTHON_FOR_VENV=""
 RECEIPT_RELEASE_TAG=""
+_HEARTH_RELEASE_STALE=0
 CLONE_CREATED=0
 
 log() { printf '==> %s\n' "$*"; }
@@ -406,15 +411,43 @@ latest_release_zip_via_api() {
     -H "X-GitHub-Api-Version: 2022-11-28" \
     "${api}")" || return 1
   RECEIPT_RELEASE_TAG="$(printf '%s' "${json}" | release_tag_from_json)" || true
+  printf '%s' "${json}" | python3 -c 'import json,sys;d=json.load(sys.stdin);print("==> GitHub /releases/latest tag=%s draft=%s prerelease=%s published_at=%s"%(d.get("tag_name"),d.get("draft"),d.get("prerelease"),d.get("published_at")))' \
+    || true
   asset_api="$(printf '%s' "${json}" | release_zip_asset_url_from_json)" || return 1
   printf '%s' "${asset_api}"
 }
 
+hearth_log_release_metadata() {
+  local tag="${1:-}"
+  [[ -n "${tag}" ]] || return 0
+  if has_cmd gh; then
+    gh release view "${tag}" --repo "${REPO_SLUG}" \
+      --json tagName,targetCommitish,createdAt,publishedAt,isDraft,isPrerelease 2>/dev/null \
+      | python3 -c 'import json,sys;d=json.load(sys.stdin);print("==> release tag=%s target=%s draft=%s prerelease=%s"%(d.get("tagName"),d.get("targetCommitish"),d.get("isDraft"),d.get("isPrerelease")));print("==> released_at=%s"%(d.get("publishedAt") or d.get("createdAt")))' \
+      || true
+  fi
+}
+
 download_release_zip_gh() {
   local dest_dir="$1"
-  gh release download --repo "${REPO_SLUG}" --pattern 'Hearth-*.zip' --dir "${dest_dir}" --clobber
-  if gh release view --repo "${REPO_SLUG}" --json tagName -q .tagName 2>/dev/null; then
-    RECEIPT_RELEASE_TAG="$(gh release view --repo "${REPO_SLUG}" --json tagName -q .tagName)"
+  local tag_args=()
+  if [[ -n "${HEARTH_RELEASE_TAG:-}" ]]; then
+    log "Downloading GitHub release ${HEARTH_RELEASE_TAG} (HEARTH_RELEASE_TAG set)"
+    tag_args=(--tag "${HEARTH_RELEASE_TAG}")
+  else
+    log "Downloading latest published GitHub release (gh: non-draft, non-prerelease)"
+  fi
+  gh release download --repo "${REPO_SLUG}" "${tag_args[@]}" --pattern 'Hearth-*.zip' \
+    --dir "${dest_dir}" --clobber
+  local viewed_tag=""
+  if [[ -n "${HEARTH_RELEASE_TAG:-}" ]]; then
+    viewed_tag="${HEARTH_RELEASE_TAG}"
+  else
+    viewed_tag="$(gh release view --repo "${REPO_SLUG}" --json tagName -q .tagName 2>/dev/null)" || true
+  fi
+  if [[ -n "${viewed_tag}" ]]; then
+    RECEIPT_RELEASE_TAG="${viewed_tag}"
+    hearth_log_release_metadata "${RECEIPT_RELEASE_TAG}"
   fi
 }
 
@@ -427,6 +460,8 @@ install_hearth_app_from_zip() {
   ditto -x -k "${zip}" "${staging}"
   app="${staging}/Hearth.app"
   [[ -d "${app}" ]] || die "Hearth.app not found inside release zip"
+
+  quit_hearth_app_before_replace
 
   if [[ -d "${APP_INSTALL}" ]]; then
     log "Replacing existing ${APP_INSTALL}"
@@ -471,6 +506,10 @@ install_hearth_app() {
     missing_github_auth_die
   fi
 
+  if [[ -n "${RECEIPT_RELEASE_TAG:-}" ]]; then
+    hearth_warn_if_release_app_behind_main "${RECEIPT_RELEASE_TAG}" "${CLONE_DIR}" "${REPO_SLUG}"
+  fi
+
   install_hearth_app_from_zip "${zip}"
   sync_install_receipt
 }
@@ -484,8 +523,10 @@ write_python_hint_for_bootstrap() {
 
 launch_hearth() {
   [[ "${OPEN_APP}" != "1" ]] && return 0
-  log "Opening Hearth (use Right-click → Open on first launch if Gatekeeper warns)"
+  log "Launching fresh Hearth.app (use Right-click → Open on first launch if Gatekeeper warns)"
   open -a "${APP_INSTALL}" 2>/dev/null || open "${APP_INSTALL}"
+  sleep 1
+  osascript -e "tell application id \"${APP_BUNDLE_ID}\" to activate" 2>/dev/null || true
 }
 
 print_next_steps() {
