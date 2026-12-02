@@ -3,11 +3,57 @@
 # Does not remove Homebrew, gh, or Xcode CLT.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/lib/install-receipt.sh
-source "${SCRIPT_DIR}/lib/install-receipt.sh"
-
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
+_HEARTH_PIPE_LIB_TMP=""
+
+hearth_fetch_script_raw() {
+  local repo_path="$1"
+  local dest="$2"
+  local api="repos/${REPO_SLUG}/contents/${repo_path}"
+  local ref_q=""
+  if [[ -n "${HEARTH_GITHUB_REF:-}" ]]; then
+    ref_q="?ref=${HEARTH_GITHUB_REF}"
+  fi
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    if [[ -n "${HEARTH_GITHUB_REF:-}" ]]; then
+      gh api "${api}?ref=${HEARTH_GITHUB_REF}" -H 'Accept: application/vnd.github.raw' >"${dest}"
+    else
+      gh api "${api}" -H 'Accept: application/vnd.github.raw' >"${dest}"
+    fi
+    return 0
+  fi
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    curl -fsSL \
+      -H "Accept: application/vnd.github.raw" \
+      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "https://api.github.com/${api}${ref_q}" \
+      -o "${dest}"
+    return 0
+  fi
+  printf 'error: need gh auth or GITHUB_TOKEN to load %s when script is piped to bash\n' "${repo_path}" >&2
+  return 1
+}
+
+_hearth_script_self="${BASH_SOURCE[0]:-}"
+
+hearth_load_install_libs() {
+  local script_self="${1:-}"
+  if [[ -n "${script_self}" ]] && [[ "${script_self}" == *uninstall-dev.sh ]] && [[ -f "${script_self}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${script_self}")" && pwd)"
+    # shellcheck source=lib/hearth-script-bootstrap.sh
+    source "${SCRIPT_DIR}/lib/hearth-script-bootstrap.sh"
+    hearth_source_install_receipt_from_checkout
+    return 0
+  fi
+  _HEARTH_PIPE_LIB_TMP="$(mktemp -d)"
+  hearth_fetch_script_raw "scripts/lib/hearth-script-bootstrap.sh" "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  # shellcheck source=/dev/null
+  source "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  hearth_source_install_receipt_piped "${_HEARTH_PIPE_LIB_TMP}"
+}
+
+hearth_load_install_libs "${_hearth_script_self}"
 APP_BUNDLE_ID="com.hearth.app"
 LAUNCH_AGENT_LABEL="com.hearth.daemon"
 DEFAULT_APP="/Applications/Hearth.app"
@@ -160,7 +206,8 @@ remove_ollama_if_installed_by_hearth() {
   }
   if [[ "${OLLAMA_METHOD}" == "brew" ]] && has_cmd brew; then
     log "Removing Ollama (installed by Hearth via Homebrew)"
-    brew uninstall ollama 2>/dev/null || warn "brew uninstall ollama failed"
+    HOMEBREW_NO_AUTO_UPDATE=1 brew services stop ollama 2>/dev/null || true
+    HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --formula ollama 2>/dev/null || warn "brew uninstall ollama failed"
     removed "ollama (brew)"
   elif [[ -d /Applications/Ollama.app ]]; then
     log "Removing Ollama.app (installed by Hearth via DMG)"
@@ -173,7 +220,7 @@ remove_brew_python_if_installed() {
   [[ "${BREW_PYTHON_INSTALLED}" == "1" ]] && has_cmd brew || return 0
   if brew list python@3.12 >/dev/null 2>&1; then
     log "Removing python@3.12 installed for Hearth venv"
-    brew uninstall python@3.12 2>/dev/null || warn "brew uninstall python@3.12 failed"
+    HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --formula python@3.12 2>/dev/null || warn "brew uninstall python@3.12 failed"
     removed "python@3.12 (brew)"
   fi
 }
@@ -211,6 +258,11 @@ EOF
 }
 
 main() {
+  if [[ "${HEARTH_UNINSTALL_DRY_RUN:-0}" == "1" ]]; then
+    log "Dry run: uninstall libraries loaded"
+    printf 'receipt path: %s\n' "$(hearth_receipt_path)"
+    exit 0
+  fi
   require_macos
   check_arch
   load_receipt_or_defaults

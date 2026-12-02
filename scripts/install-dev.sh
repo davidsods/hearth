@@ -3,11 +3,57 @@
 # Telegram-only dev test path: iMessage/WhatsApp off; install receipt for uninstall-dev.sh.
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/lib/install-receipt.sh
-source "${SCRIPT_DIR}/lib/install-receipt.sh"
-
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
+_HEARTH_PIPE_LIB_TMP=""
+
+hearth_fetch_script_raw() {
+  local repo_path="$1"
+  local dest="$2"
+  local api="repos/${REPO_SLUG}/contents/${repo_path}"
+  local ref_q=""
+  if [[ -n "${HEARTH_GITHUB_REF:-}" ]]; then
+    ref_q="?ref=${HEARTH_GITHUB_REF}"
+  fi
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    if [[ -n "${HEARTH_GITHUB_REF:-}" ]]; then
+      gh api "${api}?ref=${HEARTH_GITHUB_REF}" -H 'Accept: application/vnd.github.raw' >"${dest}"
+    else
+      gh api "${api}" -H 'Accept: application/vnd.github.raw' >"${dest}"
+    fi
+    return 0
+  fi
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    curl -fsSL \
+      -H "Accept: application/vnd.github.raw" \
+      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "https://api.github.com/${api}${ref_q}" \
+      -o "${dest}"
+    return 0
+  fi
+  printf 'error: need gh auth or GITHUB_TOKEN to load %s when script is piped to bash\n' "${repo_path}" >&2
+  return 1
+}
+
+_hearth_script_self="${BASH_SOURCE[0]:-}"
+
+hearth_load_install_libs() {
+  local script_self="${1:-}"
+  if [[ -n "${script_self}" ]] && [[ "${script_self}" == *install-dev.sh ]] && [[ -f "${script_self}" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "${script_self}")" && pwd)"
+    # shellcheck source=lib/hearth-script-bootstrap.sh
+    source "${SCRIPT_DIR}/lib/hearth-script-bootstrap.sh"
+    hearth_source_install_receipt_from_checkout
+    return 0
+  fi
+  _HEARTH_PIPE_LIB_TMP="$(mktemp -d)"
+  hearth_fetch_script_raw "scripts/lib/hearth-script-bootstrap.sh" "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  # shellcheck source=/dev/null
+  source "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  hearth_source_install_receipt_piped "${_HEARTH_PIPE_LIB_TMP}"
+}
+
+hearth_load_install_libs "${_hearth_script_self}"
 REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
@@ -40,6 +86,10 @@ has_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+hearth_brew_install() {
+  HOMEBREW_NO_AUTO_UPDATE=1 brew install --formula "$@"
+}
+
 require_macos() {
   on_macos || die "This script must run on macOS (Apple Silicon M-series MacBook/Mac)."
 }
@@ -69,7 +119,7 @@ python_supports_hearth_venv() {
   local py="$1"
   local tmp
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
+  trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
   if ! "${py}" -m venv "${tmp}/v" >/dev/null 2>&1; then
     return 1
   fi
@@ -101,6 +151,7 @@ select_python_for_venv() {
     if python_supports_hearth_venv "${py}"; then
       RECEIPT_PYTHON_FOR_VENV="${py}"
       log "Using Python ${ver} for hearth-daemon venv"
+      sync_install_receipt
       return 0
     fi
     warn "Python ${ver} failed venv/pydantic-ai smoke test"
@@ -108,14 +159,16 @@ select_python_for_venv() {
 
   if has_cmd brew; then
     log "Installing python@3.12 via Homebrew for daemon venv (system Python unsuitable)"
-    brew install python@3.12
+    hearth_brew_install python@3.12
     RECEIPT_BREW_PYTHON=1
     local brew_py
     brew_py="$(brew --prefix python@3.12)/bin/python3"
     if python_supports_hearth_venv "${brew_py}"; then
       RECEIPT_PYTHON_FOR_VENV="${brew_py}"
+      sync_install_receipt
       return 0
     fi
+    sync_install_receipt
   fi
   die "No working Python 3.11+ found for hearth-daemon venv. Install Xcode CLT or: brew install python@3.12"
 }
@@ -148,6 +201,17 @@ print(json.dumps({
 ' )"
   hearth_write_receipt "${json}"
   log "Wrote install receipt to $(hearth_receipt_path)"
+}
+
+export_receipt_env() {
+  export REPO_SLUG APP_INSTALL CLONE_DIR MODEL RECEIPT_CLONE_MANAGED CLONE_CREATED
+  export RECEIPT_OLLAMA_PREEXISTING RECEIPT_OLLAMA_INSTALLED_BY_HEARTH RECEIPT_OLLAMA_METHOD
+  export RECEIPT_MODEL_PULLED_BY_HEARTH RECEIPT_BREW_PYTHON RECEIPT_PYTHON_FOR_VENV RECEIPT_RELEASE_TAG
+}
+
+sync_install_receipt() {
+  export_receipt_env
+  write_install_receipt
 }
 
 configure_dev_test_app_defaults() {
@@ -204,13 +268,15 @@ install_ollama() {
   if has_cmd ollama; then
     log "Ollama already installed ($(command -v ollama))"
     RECEIPT_OLLAMA_PREEXISTING=1
+    sync_install_receipt
     return 0
   fi
   if has_cmd brew; then
     log "Installing Ollama via Homebrew"
-    brew install ollama
+    hearth_brew_install ollama
     RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
     RECEIPT_OLLAMA_METHOD="brew"
+    sync_install_receipt
     return 0
   fi
   log "Homebrew not found (brew is recommended for gh and private-repo access)"
@@ -224,7 +290,7 @@ EOF
   log "Installing Ollama via official installer"
   local tmp
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
+  trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
   curl -fsSL -o "${tmp}/Ollama.dmg" "https://ollama.com/download/Ollama.dmg"
   hdiutil attach "${tmp}/Ollama.dmg" -nobrowse -quiet
   cp -R "/Volumes/Ollama/Ollama.app" /Applications/ 2>/dev/null || cp -R "/Volumes/Ollama 1/Ollama.app" /Applications/ 2>/dev/null || \
@@ -232,27 +298,48 @@ EOF
   hdiutil detach "$(hdiutil info | grep -m1 '/Volumes/Ollama' | awk '{print $1}')" -quiet 2>/dev/null || true
   RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
   RECEIPT_OLLAMA_METHOD="dmg"
+  sync_install_receipt
   log "Open Ollama from Applications once if the menu bar icon does not appear."
 }
 
+ollama_api_ready() {
+  curl -fsS "http://127.0.0.1:11434/api/version" >/dev/null 2>&1
+}
+
 ensure_ollama_running() {
-  if curl -fsS "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1; then
+  if ollama_api_ready; then
     log "Ollama API is reachable"
     return 0
   fi
   if [[ -d /Applications/Ollama.app ]]; then
     log "Starting Ollama.app"
     open -a Ollama 2>/dev/null || true
-    sleep 3
+  elif has_cmd brew && brew list --formula ollama >/dev/null 2>&1; then
+    log "Starting Ollama via brew services (Homebrew formula — no Ollama.app)"
+    HOMEBREW_NO_AUTO_UPDATE=1 brew services start ollama 2>/dev/null || true
+  elif has_cmd ollama; then
+    log "Starting ollama serve"
+    if ! pgrep -x ollama >/dev/null 2>&1; then
+      nohup ollama serve >"${TMPDIR:-/tmp}/hearth-ollama-serve.log" 2>&1 &
+    fi
   fi
-  if ! curl -fsS "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1; then
-    warn "Ollama API not responding. Open Ollama from Applications or run: ollama serve"
-  fi
+  local attempt=0
+  local max_attempts=30
+  while [[ "${attempt}" -lt "${max_attempts}" ]]; do
+    if ollama_api_ready; then
+      log "Ollama API is reachable"
+      return 0
+    fi
+    sleep 2
+    attempt=$((attempt + 1))
+  done
+  die "Ollama API not responding (~60s). Homebrew: brew services start ollama — or run: ollama serve"
 }
 
 pull_model() {
   [[ "${SKIP_OLLAMA_PULL}" == "1" ]] && { log "Skipping model pull (HEARTH_SKIP_OLLAMA_PULL=1)"; return 0; }
   has_cmd ollama || die "ollama CLI missing after install"
+  ensure_ollama_running
   if ollama list 2>/dev/null | awk '{print $1}' | grep -qx "${MODEL}"; then
     log "Model ${MODEL} already present"
     return 0
@@ -260,6 +347,7 @@ pull_model() {
   log "Pulling model: ${MODEL}"
   ollama pull "${MODEL}"
   RECEIPT_MODEL_PULLED_BY_HEARTH=1
+  sync_install_receipt
 }
 
 marker_clone_managed() {
@@ -276,6 +364,7 @@ clone_repo() {
     else
       warn "Existing clone without installer marker — uninstall will not remove this directory automatically."
     fi
+    sync_install_receipt
     return 0
   fi
   if gh_authenticated; then
@@ -293,6 +382,7 @@ clone_repo() {
   fi
   CLONE_CREATED=1
   marker_clone_managed
+  sync_install_receipt
 }
 
 release_zip_asset_url_from_json() {
@@ -358,7 +448,7 @@ install_hearth_app() {
 
   local tmp zip="" downloaded=0
   tmp="$(mktemp -d)"
-  trap 'rm -rf "${tmp}"' RETURN
+  trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
 
   if gh_authenticated; then
     log "Downloading latest release via gh (${REPO_SLUG})"
@@ -388,6 +478,7 @@ install_hearth_app() {
   fi
 
   install_hearth_app_from_zip "${zip}"
+  sync_install_receipt
 }
 
 write_python_hint_for_bootstrap() {
@@ -434,17 +525,40 @@ Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
 EOF
 }
 
+run_install_dry_run() {
+  log "Dry run: install libraries loaded"
+  if has_cmd python3; then
+    local py
+    py="$(command -v python3)"
+    if python_supports_hearth_venv "${py}"; then
+      RECEIPT_PYTHON_FOR_VENV="${py}"
+      log "Dry run: python_supports_hearth_venv OK (${py})"
+    else
+      warn "Dry run: python_supports_hearth_venv failed (non-fatal for smoke)"
+    fi
+  fi
+  RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
+  RECEIPT_OLLAMA_METHOD="brew"
+  sync_install_receipt
+  if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ollama_installed_by_hearth") else 1)' "$(hearth_receipt_path)"; then
+    log "Dry run: incremental receipt records ollama_installed_by_hearth"
+  else
+    die "Dry run: receipt missing ollama_installed_by_hearth"
+  fi
+  log "Dry run complete (receipt path: $(hearth_receipt_path))"
+}
+
 main() {
+  if [[ "${HEARTH_INSTALL_DRY_RUN:-0}" == "1" ]]; then
+    run_install_dry_run
+    exit 0
+  fi
   require_macos
   check_arch
   check_macos_version
   check_xcode_cli
   ram_hint
   select_python_for_venv
-
-  export REPO_SLUG APP_INSTALL CLONE_DIR MODEL RECEIPT_CLONE_MANAGED CLONE_CREATED
-  export RECEIPT_OLLAMA_PREEXISTING RECEIPT_OLLAMA_INSTALLED_BY_HEARTH RECEIPT_OLLAMA_METHOD
-  export RECEIPT_MODEL_PULLED_BY_HEARTH RECEIPT_BREW_PYTHON RECEIPT_PYTHON_FOR_VENV RECEIPT_RELEASE_TAG
 
   log "Prerequisites"
   install_ollama
@@ -455,7 +569,7 @@ main() {
   write_python_hint_for_bootstrap
   configure_dev_test_app_defaults
   load_preserved_telegram_token
-  write_install_receipt
+  sync_install_receipt
   launch_hearth
   print_next_steps
 }
