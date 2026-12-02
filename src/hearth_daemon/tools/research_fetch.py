@@ -1,0 +1,90 @@
+"""Allowed URL research with search fallback on block / 404."""
+
+from __future__ import annotations
+
+import httpx
+
+from hearth_daemon.research_url_policy import (
+    normalize_research_url,
+    research_url_allowed,
+    web_search_query_from_user_text,
+)
+from hearth_daemon.tools.web_research import WebResearchError, fetch_page_text
+from hearth_daemon.tools.web_search import search_web_urls
+
+HTTP_NOT_FOUND = {404, 410}
+
+
+async def fetch_research_page_with_fallback(
+    url: str,
+    *,
+    user_text: str,
+    allowed_urls: set[str],
+    max_bytes: int,
+) -> tuple[str, str, set[str]]:
+    """
+    Fetch page text when URL is allowed; otherwise search and retry.
+
+    Returns (final_url, body_text_or_TOOL_ERROR, updated_allowed_urls).
+    """
+    allowed = set(allowed_urls)
+    query = web_search_query_from_user_text(user_text)
+
+    async def _search_more() -> list[str]:
+        found = await search_web_urls(query, max_results=5)
+        for item in found:
+            allowed.add(item)
+        return found
+
+    target = url.strip()
+    if not research_url_allowed(target, user_text=user_text, allowed_urls=allowed):
+        found = await _search_more()
+        if not found:
+            return (
+                target,
+                "TOOL_ERROR: URL not allowed (not from the user or search_web). "
+                "Call search_web, then fetch a URL from those results.",
+                allowed,
+            )
+        target = found[0]
+
+    normalized = normalize_research_url(target)
+
+    async def _try_fetch(fetch_url: str) -> str:
+        text = await fetch_page_text(fetch_url, max_bytes=max_bytes)
+        return f"Content from {fetch_url}:\n\n{text}"
+
+    try:
+        body = await _try_fetch(normalized)
+        return normalized, body, allowed
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code not in HTTP_NOT_FOUND:
+            return (
+                normalized,
+                f"TOOL_ERROR: HTTP {exc.response.status_code} fetching {normalized}. "
+                "Do not invent page content.",
+                allowed,
+            )
+        found = await _search_more()
+        for candidate in found:
+            if candidate == normalized:
+                continue
+            try:
+                body = await _try_fetch(candidate)
+                return candidate, body, allowed
+            except (httpx.HTTPStatusError, WebResearchError, Exception):
+                continue
+        return (
+            normalized,
+            "TOOL_ERROR: Page not found and search did not return a working URL. "
+            "Tell the user you could not load the page.",
+            allowed,
+        )
+    except WebResearchError as exc:
+        return normalized, f"TOOL_ERROR: {exc}", allowed
+    except Exception as exc:
+        return (
+            normalized,
+            f"TOOL_ERROR: Could not fetch page ({exc}). Do not invent content.",
+            allowed,
+        )

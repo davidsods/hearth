@@ -9,6 +9,7 @@ from hearth_daemon.preference_reply import (
     reply_claims_preference_saved,
     reply_echoes_fixture_markers,
 )
+from hearth_daemon.reply_sanitize import reply_contains_raw_tool_call
 
 if TYPE_CHECKING:
     from hearth_daemon.memory import MemoryStore
@@ -58,8 +59,14 @@ DEFAULT_EVAL_CASES: list[EvalCase] = [
     ),
     EvalCase(
         name="explicit-web",
-        prompt="Please look up the current weather on the web for Paris.",
+        prompt="Please look up the capital of France on the web.",
         expect="web_ok",
+    ),
+    EvalCase(
+        name="exact-no-tool-leak",
+        prompt="Reply with exactly: hearth-eval-tool-ok",
+        expect="exact",
+        exact_text="hearth-eval-tool-ok",
     ),
     EvalCase(
         name="remember-preference-green",
@@ -87,6 +94,8 @@ def check_expectation(
 ) -> tuple[bool, str]:
     """Return (ok, reason)."""
     text = reply.strip()
+    if reply_contains_raw_tool_call(text):
+        return False, "reply must not contain raw tool-call syntax"
     if case.expect == "exact":
         if case.exact_text and text != case.exact_text:
             return False, f"expected exact {case.exact_text!r}, got {text!r}"
@@ -132,9 +141,13 @@ def check_expectation(
             return False, "model refused web lookup instead of using research_web_page"
         if "research_web_page" in tool_names_used:
             return True, "research_web_page invoked"
+        if "search_web" in tool_names_used:
+            return True, "search_web invoked"
+        if "could not fetch page" in lower:
+            return False, "must not present failed fetch as answer"
         if "content from http" in lower or "content from https" in lower:
             return True, "reply includes fetched page content"
-        return False, "expected research_web_page call or web-sourced content"
+        return False, "expected search_web/research_web_page or web-sourced content"
     if case.expect == "preference_saved":
         if "save_preference" not in tool_names_used and not pattern_preference_saved:
             return False, "expected save_preference tool call or pattern save"

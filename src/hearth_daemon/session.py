@@ -19,6 +19,8 @@ from hearth_daemon.thread_history import (
     build_model_message_history,
 )
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
+from hearth_daemon.research_url_policy import urls_from_user_text
+from hearth_daemon.reply_sanitize import sanitize_assistant_reply
 from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
 
 logger = logging.getLogger(__name__)
@@ -161,6 +163,7 @@ class ConversationService:
             tool_profile=turn_route.tool_profile,
             ollama_model=self.settings.ollama_model,
             tools_invoked=tools_invoked,
+            allowed_research_urls=urls_from_user_text(text),
         )
 
         self.memory.append_message(chat_id, "user", text)
@@ -195,6 +198,7 @@ class ConversationService:
                 tool_saved=deps.preference_saved_by_tool,
                 save_preference_succeeded="save_preference" in tools_invoked,
             )
+            reply = sanitize_assistant_reply(reply)
 
         self.memory.append_message(chat_id, "assistant", reply or "")
         return TurnResult(
