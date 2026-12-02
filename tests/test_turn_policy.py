@@ -53,6 +53,23 @@ def test_user_message_requests_web_research_positive() -> None:
 
 
 @pytest.mark.asyncio
+async def test_exact_reply_omits_history_on_wire(tmp_path) -> None:
+    from hearth_daemon.agent import AgentDeps
+    from hearth_daemon.thread_history import build_model_message_history
+    from hearth_daemon.memory import ThreadMessage
+
+    poison = ThreadMessage(
+        id=1,
+        role="assistant",
+        content="TOOL_ERROR: research_web_page is only for explicit web lookup.",
+        created_at="2026-01-01T00:00:00Z",
+    )
+    history = build_model_message_history([poison], tool_profile="none", limit=12)
+    assert history == []
+    _ = AgentDeps  # import used by session integration below
+
+
+@pytest.mark.asyncio
 async def test_exact_reply_turn_invokes_chat_with_tools_disabled(tmp_path) -> None:
     memory = MemoryStore(tmp_path / "hearth.db")
     approvals = ApprovalGate(memory)

@@ -8,11 +8,15 @@ from dataclasses import dataclass
 
 from pydantic_ai import Agent
 
-from hearth_daemon.agent import AgentDeps, chat, thread_to_model_messages
+from hearth_daemon.agent import AgentDeps, chat
 from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
+from hearth_daemon.thread_history import (
+    DEFAULT_THREAD_HISTORY_LIMIT,
+    build_model_message_history,
+)
 from hearth_daemon.turn_policy import route_turn
 
 logger = logging.getLogger(__name__)
@@ -87,7 +91,7 @@ class ConversationService:
         skills: SkillRegistry,
         agent: Agent[AgentDeps, str],
         settings: Settings,
-        history_limit: int = 20,
+        history_limit: int = DEFAULT_THREAD_HISTORY_LIMIT,
     ) -> None:
         self.memory = memory
         self.approvals = approvals
@@ -122,7 +126,11 @@ class ConversationService:
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
-        history = thread_to_model_messages(prior)
+        history = build_model_message_history(
+            prior,
+            tool_profile=turn_route.tool_profile,
+            limit=self.history_limit,
+        )
         deps = AgentDeps(
             memory=self.memory,
             approvals=self.approvals,
@@ -130,6 +138,7 @@ class ConversationService:
             chat_id=str(chat_id),
             user_turn_text=text,
             tool_profile=turn_route.tool_profile,
+            ollama_model=self.settings.ollama_model,
         )
 
         self.memory.append_message(chat_id, "user", text)

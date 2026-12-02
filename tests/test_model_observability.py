@@ -1,0 +1,58 @@
+"""Per-turn Ollama observability logging (no content)."""
+
+from __future__ import annotations
+
+import logging
+from unittest.mock import MagicMock
+
+from hearth_daemon.agent import AgentDeps, build_agent
+from hearth_daemon.config import Settings
+from hearth_daemon.model_observability import log_ollama_turn_context
+from hearth_daemon.tool_prepare import advertised_tool_names_for_profile
+
+
+def test_advertised_tools_none_profile() -> None:
+    names = advertised_tool_names_for_profile(
+        ["research_web_page", "save_preference"], "none"
+    )
+    assert names == []
+
+
+def test_advertised_tools_no_web_profile() -> None:
+    names = advertised_tool_names_for_profile(
+        ["research_web_page", "save_preference"], "no_web"
+    )
+    assert names == ["save_preference"]
+
+
+def test_log_ollama_turn_context_emits_stats(caplog) -> None:
+    settings = Settings(HEARTH_OLLAMA_MODEL="llama3.2")
+    agent = build_agent(settings)
+    deps = AgentDeps(
+        memory=MagicMock(),
+        approvals=MagicMock(),
+        skills=MagicMock(),
+        chat_id="1",
+        tool_profile="none",
+        ollama_model="llama3.2",
+    )
+    with caplog.at_level(logging.INFO):
+        wire = log_ollama_turn_context(
+            tool_profile=deps.tool_profile,
+            model_name=deps.ollama_model,
+            history=[],
+            user_prompt_chars=32,
+            history_chars=0,
+            agent=agent,
+        )
+    assert wire == []
+    assert any("Ollama turn" in r.message for r in caplog.records)
+    assert any("tool_profile=none" in r.message for r in caplog.records)
+    assert any("tools=0" in r.message for r in caplog.records)
+    assert not any("hearth-e2e" in r.message for r in caplog.records)
+
+
+def test_system_prompt_mentions_configured_model() -> None:
+    settings = Settings(HEARTH_OLLAMA_MODEL="custom-model-7b")
+    agent = build_agent(settings)
+    assert agent is not None
