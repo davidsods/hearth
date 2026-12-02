@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck shell=bash
 # Shared install receipt helpers for install-dev.sh / uninstall-dev.sh.
 # Receipt format version 1 — JSON at Application Support/Hearth/install-receipt.json
 
