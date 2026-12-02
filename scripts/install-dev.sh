@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib/install-receipt.sh
+# shellcheck source=./lib/install-receipt.sh
 source "${SCRIPT_DIR}/lib/install-receipt.sh"
 
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
