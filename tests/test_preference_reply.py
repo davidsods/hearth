@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hearth_daemon.preference_reply import (
+    finalize_preference_turn_reply,
     reply_claims_preference_saved,
     sanitize_preference_reply,
 )
@@ -51,11 +52,24 @@ def test_sanitize_incomplete_replaces_false_claim() -> None:
     assert "value" in out.lower()
 
 
-def test_sanitize_leaves_reply_when_tool_saved() -> None:
-    out = sanitize_preference_reply(
-        "Remember that my favorite color is green",
-        "Got it — I'll remember your favorite color is green.",
-        save_preference_succeeded=True,
-        pattern_preference_saved=False,
+def test_finalize_incomplete_always_asks() -> None:
+    out = finalize_preference_turn_reply(
+        "Remember my preference: favorite_color is",
+        "My favorite color is red.",
+        pattern_saved=None,
+        tool_saved=None,
+        save_preference_succeeded=False,
     )
-    assert out.startswith("Got it")
+    assert "value" in out.lower()
+    assert "red" not in out
+
+
+def test_finalize_pattern_save_is_deterministic() -> None:
+    out = finalize_preference_turn_reply(
+        "Remember that my favorite color is green",
+        "hearth-e2e-ok3",
+        pattern_saved=("favorite_color", "green"),
+        tool_saved=None,
+        save_preference_succeeded=False,
+    )
+    assert out == "Saved your preference: favorite color is green."

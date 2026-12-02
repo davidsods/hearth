@@ -18,6 +18,7 @@ from hearth_daemon.memory import MemoryStore, ThreadMessage
 from hearth_daemon.skills.registry import SkillRegistry
 from hearth_daemon.model_observability import log_ollama_turn_context
 from hearth_daemon.thread_history import model_history_char_count
+from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ class AgentDeps:
     tool_profile: ToolProfile = "all"
     ollama_model: str = ""
     tools_invoked: list[str] = field(default_factory=list)
+    preference_saved_by_tool: tuple[str, str] | None = None
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -105,10 +107,16 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
             value: The preference value to remember.
         """
         result = save_preference_tool_result(
-            ctx.deps.memory, key=key, value=value, source="agent"
+            ctx.deps.memory,
+            key=key,
+            value=value,
+            source="agent",
+            user_turn_text=ctx.deps.user_turn_text,
         )
         if result.startswith("Saved preference"):
             ctx.deps.tools_invoked.append("save_preference")
+            cleaned_key = key.strip().lower().replace(" ", "_")
+            ctx.deps.preference_saved_by_tool = (cleaned_key, value.strip())
         return result
 
     @agent.tool
@@ -165,6 +173,7 @@ def save_preference_tool_result(
     key: str,
     value: str,
     source: str = "agent",
+    user_turn_text: str | None = None,
 ) -> str:
     """Persist a preference or return a tool error string (never raises)."""
     cleaned_key = key.strip().lower().replace(" ", "_")
@@ -179,6 +188,12 @@ def save_preference_tool_result(
             "Ask the user what to remember or skip save_preference. "
             "Do not claim the preference was saved."
         )
+    if user_turn_text is not None and user_turn_text.strip():
+        if not preference_value_in_user_message(value, user_turn_text):
+            return (
+                "TOOL_ERROR: preference value must appear in the user's message. "
+                "Do not invent values. Do not claim the preference was saved."
+            )
     try:
         fact = memory.set_preference(key, value, source=source)
     except ValueError as exc:

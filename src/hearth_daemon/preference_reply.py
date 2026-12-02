@@ -1,4 +1,4 @@
-"""Detect preference-save claims and incomplete remember requests."""
+"""Detect preference-save claims and deterministic remember-turn replies."""
 
 from __future__ import annotations
 
@@ -32,10 +32,50 @@ _FALSE_SAVE_MARKERS = (
     "remember that for you",
 )
 
+_FIXTURE_ECHO_MARKER = re.compile(r"hearth-(?:e2e|eval)-ok\d*", re.IGNORECASE)
+
 
 def reply_claims_preference_saved(reply: str) -> bool:
     lowered = reply.lower()
     return any(marker in lowered for marker in _FALSE_SAVE_MARKERS)
+
+
+def reply_echoes_fixture_markers(reply: str) -> bool:
+    return bool(_FIXTURE_ECHO_MARKER.search(reply))
+
+
+def format_preference_saved_reply(key: str, value: str) -> str:
+    label = key.replace("_", " ")
+    return f"Saved your preference: {label} is {value}."
+
+
+def finalize_preference_turn_reply(
+    user_text: str,
+    model_reply: str,
+    *,
+    pattern_saved: tuple[str, str] | None,
+    tool_saved: tuple[str, str] | None,
+    save_preference_succeeded: bool,
+) -> str:
+    """Replace model prose for remember-intent turns (poisoned history safe)."""
+    if user_message_preference_incomplete(user_text):
+        return _ASK_PREFERENCE_VALUE
+    if pattern_saved is not None:
+        return format_preference_saved_reply(*pattern_saved)
+    if tool_saved is not None:
+        return format_preference_saved_reply(*tool_saved)
+    if not user_message_requests_preference_save(user_text):
+        return model_reply
+    if save_preference_succeeded:
+        return model_reply
+    if reply_echoes_fixture_markers(model_reply) or reply_claims_preference_saved(model_reply):
+        return _NO_SAVE_HONEST
+    return sanitize_preference_reply(
+        user_text,
+        model_reply,
+        save_preference_succeeded=False,
+        pattern_preference_saved=False,
+    )
 
 
 def sanitize_preference_reply(

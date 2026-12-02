@@ -12,7 +12,9 @@ from hearth_daemon.memory import MemoryStore
 
 def test_save_preference_tool_rejects_empty_key(tmp_path: Path) -> None:
     with MemoryStore(tmp_path / "hearth.db") as memory:
-        result = save_preference_tool_result(memory, key="   ", value="dark mode")
+        result = save_preference_tool_result(
+            memory, key="   ", value="dark mode", user_turn_text="Remember dark mode"
+        )
         assert result.startswith("TOOL_ERROR")
         assert "key" in result.lower()
         assert memory.list_preferences() == []
@@ -20,7 +22,9 @@ def test_save_preference_tool_rejects_empty_key(tmp_path: Path) -> None:
 
 def test_save_preference_tool_rejects_empty_value(tmp_path: Path) -> None:
     with MemoryStore(tmp_path / "hearth.db") as memory:
-        result = save_preference_tool_result(memory, key="tone", value="  ")
+        result = save_preference_tool_result(
+            memory, key="tone", value="  ", user_turn_text="tone"
+        )
         assert result.startswith("TOOL_ERROR")
         assert "value" in result.lower()
         assert memory.list_preferences() == []
@@ -28,7 +32,12 @@ def test_save_preference_tool_rejects_empty_value(tmp_path: Path) -> None:
 
 def test_save_preference_tool_persists_valid_value(tmp_path: Path) -> None:
     with MemoryStore(tmp_path / "hearth.db") as memory:
-        result = save_preference_tool_result(memory, key="Tone", value=" concise ")
+        result = save_preference_tool_result(
+            memory,
+            key="Tone",
+            value=" concise ",
+            user_turn_text="Remember concise tone",
+        )
         assert result == "Saved preference tone=concise"
         fact = memory.get_preference("tone")
         assert fact is not None
