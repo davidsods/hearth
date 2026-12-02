@@ -12,17 +12,20 @@ concurrency:
 
 jobs:
   install-dev-script:
-    name: install-dev.sh (bash -n, shellcheck)
+    name: install/uninstall scripts (bash -n, shellcheck)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Bash syntax check
-        run: bash -n scripts/install-dev.sh
+        run: |
+          bash -n scripts/install-dev.sh
+          bash -n scripts/uninstall-dev.sh
+          bash -n scripts/lib/install-receipt.sh
       - name: Shellcheck
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck scripts/install-dev.sh
+          shellcheck -x scripts/install-dev.sh scripts/uninstall-dev.sh scripts/lib/install-receipt.sh
 
   pytest:
     name: Python tests (pytest)

@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Remove Hearth dev-test install using install-receipt.json (safe, idempotent).
+# Does not remove Homebrew, gh, or Xcode CLT.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/install-receipt.sh
+source "${SCRIPT_DIR}/lib/install-receipt.sh"
+
+REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
+APP_BUNDLE_ID="com.hearth.app"
+LAUNCH_AGENT_LABEL="com.hearth.daemon"
+DEFAULT_APP="/Applications/Hearth.app"
+DEFAULT_CLONE="${HEARTH_REPO_DIR:-${HOME}/hearth}"
+DEFAULT_APP_SUPPORT="${HOME}/Library/Application Support/Hearth"
+FORCE_CLONE="${HEARTH_UNINSTALL_REMOVE_CLONE:-0}"
+
+log() { printf '==> %s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+note() { printf '    left in place: %s\n' "$*"; }
+removed() { printf '    removed: %s\n' "$*"; }
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+
+on_macos() { [[ "$(uname -s)" == "Darwin" ]]; }
+
+require_macos() {
+  on_macos || { warn "Not on macOS — only receipt-free paths will be skipped."; }
+}
+
+check_arch() {
+  local arch
+  arch="$(uname -m)"
+  if [[ "${arch}" != "arm64" ]]; then
+    warn "Expected Apple Silicon (arm64); found ${arch}. Intel Macs are unsupported in this beta."
+  fi
+}
+
+load_receipt_or_defaults() {
+  if [[ -f "$(hearth_receipt_path)" ]]; then
+    RECEIPT_JSON="$(hearth_read_receipt)"
+    APP_PATH="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("app_path",""))')"
+    CLONE_DIR="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("clone_dir",""))')"
+    OLLAMA_INSTALLED_BY_HEARTH="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("ollama_installed_by_hearth") else "0")')"
+    OLLAMA_METHOD="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ollama_install_method",""))')"
+    OLLAMA_MODEL="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ollama_model_pulled",""))')"
+    MODEL_PULLED_BY_HEARTH="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("ollama_model_pulled_by_hearth") else "0")')"
+    CLONE_MANAGED="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("clone_managed_by_hearth") else "0")')"
+    BREW_PYTHON_INSTALLED="$(printf '%s' "${RECEIPT_JSON}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("brew_python_installed_by_hearth") else "0")')"
+    HAS_RECEIPT=1
+  else
+    warn "No install receipt at $(hearth_receipt_path) — using defaults and only removing known Hearth paths."
+    APP_PATH="${DEFAULT_APP}"
+    CLONE_DIR="${DEFAULT_CLONE}"
+    OLLAMA_INSTALLED_BY_HEARTH=0
+    OLLAMA_METHOD=""
+    OLLAMA_MODEL=""
+    MODEL_PULLED_BY_HEARTH=0
+    CLONE_MANAGED=0
+    BREW_PYTHON_INSTALLED=0
+    HAS_RECEIPT=0
+  fi
+  [[ -n "${APP_PATH}" ]] || APP_PATH="${DEFAULT_APP}"
+  [[ -n "${CLONE_DIR}" ]] || CLONE_DIR="${DEFAULT_CLONE}"
+}
+
+quit_hearth_app() {
+  if pgrep -xq "Hearth" 2>/dev/null; then
+    log "Quitting Hearth.app"
+    osascript -e 'quit app "Hearth"' 2>/dev/null || true
+    sleep 1
+    pkill -x "Hearth" 2>/dev/null || true
+  fi
+}
+
+stop_launch_agent() {
+  local plist="${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist"
+  if [[ -f "${plist}" ]]; then
+    log "Stopping LaunchAgent ${LAUNCH_AGENT_LABEL}"
+    launchctl bootout "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" 2>/dev/null \
+      || launchctl unload -w "${plist}" 2>/dev/null \
+      || true
+    rm -f "${plist}"
+    removed "${plist}"
+  fi
+}
+
+remove_app_support() {
+  if [[ -d "${DEFAULT_APP_SUPPORT}" ]]; then
+    log "Removing Application Support"
+    rm -rf "${DEFAULT_APP_SUPPORT}"
+    removed "${DEFAULT_APP_SUPPORT}"
+  fi
+}
+
+remove_app() {
+  if [[ -d "${APP_PATH}" ]]; then
+    log "Removing Hearth.app"
+    rm -rf "${APP_PATH}"
+    removed "${APP_PATH}"
+  fi
+}
+
+remove_prefs_caches() {
+  local prefs="${HOME}/Library/Preferences/${APP_BUNDLE_ID}.plist"
+  local caches="${HOME}/Library/Caches/${APP_BUNDLE_ID}"
+  local saved="${HOME}/Library/Saved Application State/${APP_BUNDLE_ID}.savedState"
+  for p in "${prefs}" "${caches}" "${saved}"; do
+    if [[ -e "${p}" ]]; then
+      rm -rf "${p}"
+      removed "${p}"
+    fi
+  done
+  if has_cmd defaults; then
+    defaults delete "${APP_BUNDLE_ID}" 2>/dev/null || true
+  fi
+}
+
+clone_safe_to_remove() {
+  [[ -d "${CLONE_DIR}" ]] || return 1
+  local marker="${CLONE_DIR}/${HEARTH_INSTALLER_MARKER}"
+  if [[ ! -f "${marker}" && "${CLONE_MANAGED}" != "1" ]]; then
+    warn "Clone ${CLONE_DIR} has no installer marker — not removing (set HEARTH_UNINSTALL_REMOVE_CLONE=1 to override)."
+    return 1
+  fi
+  if has_cmd git && [[ -d "${CLONE_DIR}/.git" ]]; then
+    if [[ -n "$(git -C "${CLONE_DIR}" status --porcelain 2>/dev/null)" ]]; then
+      if [[ "${FORCE_CLONE}" != "1" ]]; then
+        warn "Clone ${CLONE_DIR} has uncommitted changes — not removing (set HEARTH_UNINSTALL_REMOVE_CLONE=1 to override)."
+        return 1
+      fi
+      warn "Removing clone despite uncommitted changes (HEARTH_UNINSTALL_REMOVE_CLONE=1)."
+    fi
+  fi
+  return 0
+}
+
+remove_clone() {
+  if ! clone_safe_to_remove; then
+    note "${CLONE_DIR} (git checkout)"
+    return 0
+  fi
+  log "Removing installer clone ${CLONE_DIR}"
+  rm -rf "${CLONE_DIR}"
+  removed "${CLONE_DIR}"
+}
+
+remove_ollama_model() {
+  [[ "${MODEL_PULLED_BY_HEARTH}" == "1" && -n "${OLLAMA_MODEL}" ]] || return 0
+  has_cmd ollama || return 0
+  log "Removing Ollama model pulled by installer: ${OLLAMA_MODEL}"
+  ollama rm "${OLLAMA_MODEL}" 2>/dev/null || warn "Could not remove model ${OLLAMA_MODEL}"
+  removed "ollama model ${OLLAMA_MODEL}"
+}
+
+remove_ollama_if_installed_by_hearth() {
+  [[ "${OLLAMA_INSTALLED_BY_HEARTH}" == "1" ]] || {
+    note "Ollama (pre-existing or not tracked)"
+    return 0
+  }
+  if [[ "${OLLAMA_METHOD}" == "brew" ]] && has_cmd brew; then
+    log "Removing Ollama (installed by Hearth via Homebrew)"
+    brew uninstall ollama 2>/dev/null || warn "brew uninstall ollama failed"
+    removed "ollama (brew)"
+  elif [[ -d /Applications/Ollama.app ]]; then
+    log "Removing Ollama.app (installed by Hearth via DMG)"
+    rm -rf /Applications/Ollama.app
+    removed "/Applications/Ollama.app"
+  fi
+}
+
+remove_brew_python_if_installed() {
+  [[ "${BREW_PYTHON_INSTALLED}" == "1" ]] && has_cmd brew || return 0
+  if brew list python@3.12 >/dev/null 2>&1; then
+    log "Removing python@3.12 installed for Hearth venv"
+    brew uninstall python@3.12 2>/dev/null || warn "brew uninstall python@3.12 failed"
+    removed "python@3.12 (brew)"
+  fi
+}
+
+remove_token_preserve_file() {
+  # Default uninstall = full wipe; optional token file is removed unless user sets KEEP.
+  if [[ "${HEARTH_UNINSTALL_KEEP_TELEGRAM_TOKEN:-0}" == "1" ]]; then
+    note "${HEARTH_TOKEN_PRESERVE_PATH} (HEARTH_UNINSTALL_KEEP_TELEGRAM_TOKEN=1)"
+    return 0
+  fi
+  if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
+    rm -f "${HEARTH_TOKEN_PRESERVE_PATH}"
+    removed "${HEARTH_TOKEN_PRESERVE_PATH}"
+  fi
+  if [[ -d "${HOME}/.hearth" ]] && [[ -z "$(ls -A "${HOME}/.hearth" 2>/dev/null || true)" ]]; then
+    rmdir "${HOME}/.hearth" 2>/dev/null || true
+  fi
+}
+
+print_summary() {
+  cat <<EOF
+
+────────────────────────────────────────
+Hearth uninstall finished
+
+Receipt: $([[ "${HAS_RECEIPT}" == "1" ]] && echo "used $(hearth_receipt_path)" || echo "none — conservative defaults")
+
+Homebrew, gh, and Xcode CLT were not touched.
+Reinstall:
+  gh api repos/${REPO_SLUG}/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+
+Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
+────────────────────────────────────────
+EOF
+}
+
+main() {
+  require_macos
+  check_arch
+  load_receipt_or_defaults
+  quit_hearth_app
+  stop_launch_agent
+  remove_app_support
+  remove_app
+  remove_prefs_caches
+  remove_clone
+  remove_ollama_model
+  remove_ollama_if_installed_by_hearth
+  remove_brew_python_if_installed
+  remove_token_preserve_file
+  print_summary
+}
+
+main "$@"

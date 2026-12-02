@@ -15,8 +15,12 @@ struct OnboardingView: View {
                 welcomeStep.tag(0)
                 ollamaStep.tag(1)
                 telegramStep.tag(2)
-                imessageStep.tag(3)
-                installStep.tag(4)
+                if !config.devTestInstall {
+                    imessageStep.tag(3)
+                    installStep.tag(4)
+                } else {
+                    installStep.tag(3)
+                }
             }
             .tabViewStyle(.automatic)
             .frame(maxHeight: 420)
@@ -33,7 +37,8 @@ struct OnboardingView: View {
                     Button("Back") { step -= 1 }
                 }
                 Spacer()
-                if step < 4 {
+                let lastStep = config.devTestInstall ? 3 : 4
+                if step < lastStep {
                     Button("Continue") { step += 1 }
                         .keyboardShortcut(.defaultAction)
                         .disabled(continueDisabled)
@@ -103,7 +108,7 @@ struct OnboardingView: View {
 
     private var continueDisabled: Bool {
         if step == 1 && !ollamaOK { return true }
-        if step == 3 && !imessagePermissionsOK { return true }
+        if step == 3 && !config.devTestInstall && !imessagePermissionsOK { return true }
         return false
     }
 
@@ -116,11 +121,17 @@ struct OnboardingView: View {
 
     private var telegramStep: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Telegram (optional now)")
+            Text(config.devTestInstall ? "Telegram (required for this test)" : "Telegram (optional now)")
                 .font(.headline)
-            Text("Messaging-first is the product goal. For now, Telegram is the supported channel. You can skip and add a BotFather token later in Settings — the daemon stays off until a token is set.")
+            Text(
+                config.devTestInstall
+                    ? "This install is Telegram-only. Create a bot with @BotFather, paste the token below, then message Hello to your bot."
+                    : "Messaging-first is the product goal. For now, Telegram is the supported channel. You can skip and add a BotFather token later in Settings — the daemon stays off until a token is set."
+            )
                 .fixedSize(horizontal: false, vertical: true)
-            Toggle("I’ll configure Telegram later", isOn: $config.skipTelegramForNow)
+            if !config.devTestInstall {
+                Toggle("I’ll configure Telegram later", isOn: $config.skipTelegramForNow)
+            }
             if !config.skipTelegramForNow {
                 SecureField("BotFather token", text: $config.telegramToken)
                     .textFieldStyle(.roundedBorder)
