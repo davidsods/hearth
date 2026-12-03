@@ -42,6 +42,7 @@ jobs:
           bash -n scripts/lib/hearth-app-lifecycle.sh
           bash -n scripts/lib/install-receipt.sh
           bash -n scripts/lib/hearth-script-bootstrap.sh
+          bash -n scripts/lib/hearth-uninstall-lib.sh
           bash -n scripts/lib/hearth-download-defaults.sh
           bash -n scripts/hearth-daemon-bootstrap-bundled.sh
           bash -n scripts/package-bundled-daemon.sh
@@ -53,6 +54,7 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           shellcheck --severity=error -x scripts/install-dev.sh scripts/uninstall-dev.sh \
             scripts/lib/install-receipt.sh scripts/lib/hearth-script-bootstrap.sh \
+            scripts/lib/hearth-uninstall-lib.sh \
             scripts/lib/hearth-download-defaults.sh scripts/hearth-daemon-bootstrap-bundled.sh \
             scripts/ci-bundled-daemon-smoke.sh \
             scripts/lib/build-tg-tools.sh scripts/lib/hearth-app-lifecycle.sh \

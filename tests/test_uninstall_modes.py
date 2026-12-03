@@ -1,0 +1,120 @@
+"""Uninstall keep-data vs remove-everything using a temporary HOME (Linux-safe)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+UNINSTALL = REPO_ROOT / "scripts" / "uninstall-dev.sh"
+FAKE_TOKEN = "0000000000:test-fake-token-not-real"
+
+
+def _fake_hearth_home(base: Path) -> None:
+    app_support = base / "Library/Application Support/Hearth"
+    data = app_support / "data"
+    data.mkdir(parents=True)
+    (data / "hearth.db").write_text("sqlite-placeholder", encoding="utf-8")
+    secrets = app_support / "secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "telegram-bot-token").write_text(FAKE_TOKEN + "\n", encoding="utf-8")
+    (app_support / ".env").write_text(
+        f"HEARTH_TELEGRAM_BOT_TOKEN={FAKE_TOKEN}\n",
+        encoding="utf-8",
+    )
+    (app_support / "logs").mkdir(parents=True)
+    (app_support / "logs" / "daemon.log").write_text("log\n", encoding="utf-8")
+    prefs = base / "Library/Preferences"
+    prefs.mkdir(parents=True)
+    (prefs / "com.hearth.app.plist").write_text("<?xml version='1.0'?><plist/>", encoding="utf-8")
+    agents = base / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / "com.hearth.daemon.plist").write_text("plist", encoding="utf-8")
+    apps = base / "Applications"
+    apps.mkdir(parents=True)
+    hearth_app = apps / "Hearth.app"
+    hearth_app.mkdir()
+    (hearth_app / "Contents").mkdir()
+    (base / ".hearth").mkdir()
+    (base / ".hearth" / "telegram-bot-token").write_text(FAKE_TOKEN + "\n", encoding="utf-8")
+    receipt = {
+        "receipt_version": 1,
+        "app_path": str(hearth_app),
+        "clone_dir": str(base / "hearth"),
+        "ollama_installed_by_hearth": False,
+        "ollama_model_pulled_by_hearth": False,
+        "clone_managed_by_hearth": False,
+        "brew_python_installed_by_hearth": False,
+    }
+    (app_support / "install-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+
+def _run_uninstall(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    merged = {**os.environ, **env}
+    return subprocess.run(
+        ["bash", str(UNINSTALL), *args],
+        cwd=REPO_ROOT,
+        env=merged,
+        text=True,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+
+
+def test_keep_data_removes_app_and_agent_only():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        proc = _run_uninstall({"HOME": str(home)}, "--keep-data", "--yes")
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "All verification checks passed" in proc.stdout
+        assert FAKE_TOKEN not in proc.stdout
+        assert not (home / "Applications/Hearth.app").exists()
+        assert not (home / "Library/LaunchAgents/com.hearth.daemon.plist").exists()
+        assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
+        assert (home / "Library/Application Support/Hearth/secrets/telegram-bot-token").is_file()
+        assert (home / "Library/Preferences/com.hearth.app.plist").is_file()
+
+
+def test_remove_everything_wipes_data_and_secrets():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        proc = _run_uninstall({"HOME": str(home)}, "--remove-everything", "--yes")
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "All verification checks passed" in proc.stdout
+        assert FAKE_TOKEN not in proc.stdout
+        assert not (home / "Applications/Hearth.app").exists()
+        assert not (home / "Library/LaunchAgents/com.hearth.daemon.plist").exists()
+        assert not (home / "Library/Application Support/Hearth").exists()
+        assert not (home / "Library/Preferences/com.hearth.app.plist").exists()
+        assert not (home / ".hearth/telegram-bot-token").exists()
+
+
+def test_plan_only_prints_paths_without_deleting():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        proc = _run_uninstall(
+            {"HOME": str(home)},
+            "--keep-data",
+            "--plan",
+            "--yes",
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "Will remove" in proc.stdout
+        assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
+
+
+def test_uninstall_script_shellcheck_regression():
+    text = UNINSTALL.read_text(encoding="utf-8")
+    assert "hearth-uninstall-lib.sh" in text
+    assert "--keep-data" in text
+    assert "--remove-everything" in text
+    lib = (REPO_ROOT / "scripts/lib/hearth-uninstall-lib.sh").read_text(encoding="utf-8")
+    assert "hearth_uninstall_verify_results" in lib

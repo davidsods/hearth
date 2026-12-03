@@ -1,0 +1,114 @@
+import AppKit
+import Foundation
+
+/// Runs `scripts/uninstall-dev.sh` for menu-driven reset (never logs secrets).
+enum HearthUninstallMode: String, Equatable {
+    case keepData = "keep-data"
+    case removeEverything = "remove-everything"
+}
+
+enum HearthUninstallService {
+    static func uninstallScriptURL() -> URL? {
+        let fm = FileManager.default
+        let paths = HearthPaths.shared
+        if let repo = paths.defaultRepoRootFromBundle() {
+            let script = repo.appendingPathComponent("scripts/uninstall-dev.sh")
+            if fm.fileExists(atPath: script.path) {
+                return script
+            }
+        }
+        let homeScript = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("hearth/scripts/uninstall-dev.sh")
+        if fm.fileExists(atPath: homeScript.path) {
+            return homeScript
+        }
+        return nil
+    }
+
+    static func planSummary(for mode: HearthUninstallMode) -> String {
+        switch mode {
+        case .keepData:
+            return """
+            Removes:
+            • Hearth.app
+            • Daemon LaunchAgent (com.hearth.daemon)
+
+            Keeps:
+            • Application Support (hearth.db, logs, .env, venv)
+            • Preferences and Telegram connection
+            • Ollama and local models
+            """
+        case .removeEverything:
+            return """
+            Removes:
+            • Hearth.app and LaunchAgent
+            • All Application Support data, logs, and Telegram secrets
+            • Preferences, caches, and saved app state
+            • Installer-managed clone, Homebrew Ollama/python (when receipt says so)
+            • Legacy token files and Hearth Keychain items (if any)
+
+            Ollama models: only if you confirm removing them in the script.
+            """
+        }
+    }
+
+    @MainActor
+    static func confirmThenRun(mode: HearthUninstallMode, removeOllamaModels: Bool) async -> String? {
+        guard let script = uninstallScriptURL() else {
+            return "Uninstall script not found. Reinstall from the repo or run install-dev.sh."
+        }
+        let alert = NSAlert()
+        alert.messageText = mode == .keepData ? "Uninstall, keep my data?" : "Remove everything?"
+        alert.informativeText = planSummary(for: mode)
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        let response = alert.runModal()
+        guard response == .alertFirstButtonReturn else { return nil }
+
+        var args = [script.path, "--\(mode.rawValue)", "--yes"]
+        if mode == .removeEverything, removeOllamaModels {
+            args.append("--remove-ollama-models")
+        }
+        do {
+            let output = try await runBashScript(executable: "/bin/bash", arguments: args)
+            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if mode == .removeEverything {
+                NSApplication.shared.terminate(nil)
+            }
+            return trimmed.isEmpty ? "Uninstall finished." : String(trimmed.suffix(2000))
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private static func runBashScript(executable: String, arguments: [String]) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: executable)
+                process.arguments = arguments
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    let text = String(data: data, encoding: .utf8) ?? ""
+                    if process.terminationStatus != 0 {
+                        continuation.resume(throwing: NSError(
+                            domain: "HearthUninstall",
+                            code: Int(process.terminationStatus),
+                            userInfo: [NSLocalizedDescriptionKey: text.isEmpty ? "Uninstall failed" : text]
+                        ))
+                    } else {
+                        continuation.resume(returning: text)
+                    }
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
