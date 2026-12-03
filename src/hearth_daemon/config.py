@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from hearth_daemon.ollama_defaults import (
+    default_ollama_model_for_settings,
+    default_reasoning_effort_for_model,
+)
 
 
 class Settings(BaseSettings):
@@ -70,7 +75,7 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_OLLAMA_BASE_URL",
     )
     ollama_model: str = Field(
-        default="llama3.2",
+        default_factory=default_ollama_model_for_settings,
         validation_alias="HEARTH_OLLAMA_MODEL",
     )
     ollama_num_ctx: int = Field(
@@ -195,6 +200,15 @@ class Settings(BaseSettings):
         default="/webhook",
         validation_alias="HEARTH_WHATSAPP_WEBHOOK_PATH",
     )
+
+    @model_validator(mode="after")
+    def _apply_default_reasoning_effort(self) -> Self:
+        if self.ollama_reasoning_effort is not None:
+            return self
+        effort = default_reasoning_effort_for_model(self.ollama_model)
+        if effort is not None:
+            self.ollama_reasoning_effort = effort
+        return self
 
     @field_validator("telegram_allowed_chat_ids", mode="before")
     @classmethod

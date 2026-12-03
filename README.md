@@ -16,7 +16,7 @@
 
 - **Mac mini (M-series), macOS 14+, 16GB+ RAM** for the product path
 - Python 3.11+ (daemon; app manages its own venv)
-- [Ollama](https://ollama.com) with a chat model (default: `llama3.2`)
+- [Ollama](https://ollama.com) with a chat model (**gpt-oss:20b** on Macs with 24 GiB+ RAM at install; otherwise **llama3.2** — override with `HEARTH_OLLAMA_MODEL`)
 - At least one messaging channel configured (Telegram is the easiest beta path)
 
 ## Mac app (recommended)
@@ -41,7 +41,7 @@ cp .env.example .env
 # Edit .env — channel tokens and allowlists (deny-by-default)
 
 ollama serve          # if not already running
-ollama pull llama3.2
+ollama pull llama3.2   # or gpt-oss:20b on 24 GiB+ Macs (installer pulls the right default)
 
 hearth-daemon
 # health check: hearth-daemon --doctor

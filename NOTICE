@@ -35,7 +35,9 @@ Planned / optional macOS components
 
 End-user inference stack (not shipped inside Hearth.git or the wheelhouse)
   - Ollama — MIT (https://github.com/ollama/ollama/blob/main/LICENSE)
-  - Default recommended model llama3.2 — Llama 3.2 Community License, Copyright
+  - Default on 24 GiB+ RAM Macs: gpt-oss:20b — Apache License 2.0
+    (https://www.apache.org/licenses/LICENSE-2.0)
+  - Default on smaller Macs: llama3.2 — Llama 3.2 Community License, Copyright
     Meta Platforms, Inc. Required notice when distributing Llama Materials (per
     Meta's license §1.b.iii):
 

@@ -28,7 +28,8 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | Component | License (verified source) | Why it matters |
 |-----------|---------------------------|----------------|
 | **python-telegram-bot** 22.5 | **LGPL-3.0-only** (PyPI `license_expression`) | Copyleft on **library** code; obligations if you redistribute a modified LGPL library or combine in ways that trigger LGPL redistribution terms. Typical pip use in a private venv / bundled wheels needs legal review for your distribution shape. |
-| **Llama 3.2** (default Ollama model) | **Llama 3.2 Community License** ([Meta](https://www.llama.com/llama3_2/license/)) | Not OSI “open source”; **use and redistribution conditions** (attribution, acceptable use, commercial MAU threshold). Hearth does not ship weights; users pull via `ollama pull`. |
+| **gpt-oss:20b** (default on 24 GiB+ RAM Macs) | **Apache License 2.0** | Pulled by user via `ollama pull`; not shipped in Hearth git or `.app`. |
+| **Llama 3.2** (default on &lt;24 GiB RAM Macs) | **Llama 3.2 Community License** ([Meta](https://www.llama.com/llama3_2/license/)) | Not OSI “open source”; **use and redistribution conditions** (attribution, acceptable use, commercial MAU threshold). Hearth does not ship weights; users pull via `ollama pull`. |
 | **regex** (pydantic-ai transitive) | **Apache-2.0 AND CNRI-Python** (wheel METADATA) | CNRI-Python has **notice** requirements on redistribution. |
 | **certifi** (transitive) | **MPL-2.0** (wheel METADATA) | Weak copyleft for **file-level** changes only; usually low risk when unmodified. |
 | **cryptography** (transitive) | **Apache-2.0 OR BSD-3-Clause** (wheel METADATA) | Dual-licensed; comply with one chosen license’s notice terms. |
@@ -110,7 +111,7 @@ CI downloads Sparkle binaries for **appcast signing** only ([`macos-app-release.
 | Component | Role | License | Verified from |
 |-----------|------|---------|---------------|
 | **Ollama** | Local model server; `hearth-daemon` calls OpenAI-compatible API | **MIT** | [ollama/ollama `LICENSE`](https://github.com/ollama/ollama/blob/main/LICENSE) |
-| **llama3.2** (default `HEARTH_OLLAMA_MODEL`) | Model weights pulled by user (`ollama pull llama3.2`) | **Llama 3.2 Community License** | [Meta license text](https://www.llama.com/llama3_2/license/) |
+| **gpt-oss:20b** / **llama3.2** (RAM-tier defaults for `HEARTH_OLLAMA_MODEL`) | Model weights pulled by user (`ollama pull …`) | **Apache-2.0** (gpt-oss) / **Llama 3.2 Community License** (llama3.2) | See NOTICE |
 
 ### Llama 3.2 — product obligations (non-exhaustive)
 
@@ -120,7 +121,7 @@ From Meta’s Llama 3.2 Community License (read the full agreement before shippi
 - If you **distribute** Llama Materials or certain derivative products, provide the **license copy**, **“Built with Llama”** attribution where required, and retain the **NOTICE** text specified in §1.b.iii.
 - **>700M MAU** commercial threshold requires a separate Meta license (unlikely for Hearth beta; still note for scale).
 
-Hearth **does not** vendor model weights in the git repo or `.app`; users download via Ollama. Documentation still references `llama3.2` as the default.
+Hearth **does not** vendor model weights in the git repo or `.app`; users download via Ollama. Installer picks **gpt-oss:20b** (24 GiB+ RAM) or **llama3.2** otherwise unless `HEARTH_OLLAMA_MODEL` / `HEARTH_OLLAMA_BASE_MODEL` override.
 
 ---
 

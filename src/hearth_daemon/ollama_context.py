@@ -5,7 +5,16 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from hearth_daemon.ollama_defaults import (
+    GPT_OSS_20B_MODEL,
+    LLAMA32_BASE_MODEL,
+    OllamaPullError,
+    resolve_default_base_ollama_model,
+    ollama_base_model_from_env,
+    ollama_model_from_env,
+)
 
 # (minimum RAM GiB inclusive, num_ctx) — first matching tier from the top.
 RAM_NUM_CTX_TIERS: tuple[tuple[int, int], ...] = (
@@ -123,7 +132,17 @@ def _ollama_show_modelfile(model: str) -> str | None:
 
 
 def _ollama_pull(model: str) -> None:
-    subprocess.check_call(["ollama", "pull", model])
+    proc = subprocess.run(
+        ["ollama", "pull", model],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise OllamaPullError(
+            model,
+            (proc.stderr or proc.stdout or "").strip(),
+        )
 
 
 def _ollama_create(variant: str, body: str) -> None:
@@ -140,49 +159,85 @@ def _ollama_create(variant: str, body: str) -> None:
         )
 
 
+@dataclass(frozen=True)
+class EnsureVariantResult:
+    plan: HearthModelPlan
+    rebuilt: bool
+    pull_fallback_message: str | None = None
+
+
 def ensure_hearth_variant_on_disk(
     plan: HearthModelPlan,
     *,
     pull_base: bool = True,
-) -> bool:
+) -> EnsureVariantResult:
     """
   Ensure the Hearth variant exists with the planned num_ctx.
 
   Returns True when `ollama create` ran; False when existing model was already correct.
   """
-    if not plan.use_variant:
-        if pull_base and plan.run_model != plan.base_model:
-            _ollama_pull(plan.run_model)
-        elif pull_base:
-            _ollama_pull(plan.base_model)
-        return False
+    fallback_msg: str | None = None
+    active = plan
 
-    existing = _ollama_show_modelfile(plan.variant_name)
+    def _pull_base(model: str) -> None:
+        nonlocal active, fallback_msg
+        try:
+            _ollama_pull(model)
+        except OllamaPullError as err:
+            if model != GPT_OSS_20B_MODEL:
+                raise
+            fallback_msg = (
+                f"Could not download {GPT_OSS_20B_MODEL} (~13 GB): "
+                f"{err.stderr.strip() or 'pull failed'}. "
+                f"Falling back to {LLAMA32_BASE_MODEL} (~2 GB)."
+            )
+            active = replace(
+                plan,
+                base_model=LLAMA32_BASE_MODEL,
+                variant_name=hearth_variant_name(LLAMA32_BASE_MODEL),
+                run_model=hearth_variant_name(LLAMA32_BASE_MODEL)
+                if plan.use_variant
+                else LLAMA32_BASE_MODEL,
+            )
+            _ollama_pull(LLAMA32_BASE_MODEL)
+
+    if not active.use_variant:
+        if pull_base and active.run_model != active.base_model:
+            _pull_base(active.run_model)
+        elif pull_base:
+            _pull_base(active.base_model)
+        return EnsureVariantResult(plan=active, rebuilt=False, pull_fallback_message=fallback_msg)
+
+    existing = _ollama_show_modelfile(active.variant_name)
     if existing and modelfile_matches(
         modelfile=existing,
-        base_model=plan.base_model,
-        num_ctx=plan.num_ctx,
+        base_model=active.base_model,
+        num_ctx=active.num_ctx,
     ):
-        return False
+        return EnsureVariantResult(plan=active, rebuilt=False, pull_fallback_message=fallback_msg)
 
     if pull_base:
-        _ollama_pull(plan.base_model)
+        _pull_base(active.base_model)
 
-    body = modelfile_text(base_model=plan.base_model, num_ctx=plan.num_ctx)
-    _ollama_create(plan.variant_name, body)
-    return True
+    body = modelfile_text(base_model=active.base_model, num_ctx=active.num_ctx)
+    _ollama_create(active.variant_name, body)
+    return EnsureVariantResult(plan=active, rebuilt=True, pull_fallback_message=fallback_msg)
 
 
 def _cli_ensure() -> int:
     import os
 
-    base = os.environ.get("HEARTH_OLLAMA_BASE_MODEL", "llama3.2").strip()
     skip = os.environ.get("HEARTH_OLLAMA_SKIP_VARIANT", "0") == "1"
-    explicit = os.environ.get("HEARTH_OLLAMA_MODEL", "").strip() or None
     ram_env = os.environ.get("HEARTH_INSTALL_RAM_GB", "").strip()
     ram = int(ram_env) if ram_env.isdigit() else detect_mac_ram_gb()
     ctx_override = os.environ.get("HEARTH_OLLAMA_NUM_CTX", "").strip()
     num_ctx = int(ctx_override) if ctx_override.isdigit() else None
+    base = resolve_default_base_ollama_model(
+        ram_gb=ram,
+        explicit_model=ollama_model_from_env(),
+        explicit_base_model=ollama_base_model_from_env(),
+    )
+    explicit = ollama_model_from_env()
 
     plan = plan_hearth_model(
         base_model=base,
@@ -191,11 +246,14 @@ def _cli_ensure() -> int:
         skip_variant=skip,
         explicit_model=explicit,
     )
-    rebuilt = ensure_hearth_variant_on_disk(plan)
-    # Line 1: model for daemon, line 2: num_ctx, line 3: rebuilt flag
+    result = ensure_hearth_variant_on_disk(plan)
+    plan = result.plan
+    # Line 1: model, 2: num_ctx, 3: rebuilt, 4: optional fallback message
     print(plan.run_model)
     print(plan.num_ctx)
-    print("1" if rebuilt else "0")
+    print("1" if result.rebuilt else "0")
+    if result.pull_fallback_message:
+        print(result.pull_fallback_message)
     return 0
 
 
@@ -211,13 +269,17 @@ def main(argv: list[str] | None = None) -> int:
         import json
         import os
 
-        base = os.environ.get("HEARTH_OLLAMA_BASE_MODEL", "llama3.2")
         ram = detect_mac_ram_gb()
+        base = resolve_default_base_ollama_model(
+            ram_gb=ram,
+            explicit_model=ollama_model_from_env(),
+            explicit_base_model=ollama_base_model_from_env(),
+        )
         plan = plan_hearth_model(
             base_model=base,
             ram_gb=ram,
             skip_variant=os.environ.get("HEARTH_OLLAMA_SKIP_VARIANT", "0") == "1",
-            explicit_model=os.environ.get("HEARTH_OLLAMA_MODEL"),
+            explicit_model=ollama_model_from_env(),
         )
         print(
             json.dumps(

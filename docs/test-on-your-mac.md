@@ -14,8 +14,8 @@ Plain-language guide for **non-developers** who want to run the private Hearth b
 |-------------|---------|
 | **Mac** | MacBook Pro (or any Apple Silicon Mac), macOS **14 Sonoma** or newer |
 | **Chip** | **M-series (Apple Silicon)** required — Intel Macs are not supported in this beta |
-| **RAM** | **16 GB** recommended for the default model. **48 GB** (David’s M4 Pro) → default `llama3.2` is fine |
-| **Disk** | ~5 GB free (app + Ollama + one model) |
+| **RAM** | **16 GB** → default **llama3.2** (~2 GB download). **24 GB+** → default **gpt-oss:20b** (~13 GB download) |
+| **Disk** | **~15 GB** free on 24 GiB+ Macs (app + Ollama + gpt-oss:20b); **~5 GB** on 8–16 GiB Macs |
 | **Network** | Wi‑Fi for downloading the app, Ollama, and the model; Telegram setup uses the internet — **chat with the bot does not send prompts to a cloud LLM** |
 | **GitHub access** | This repo is **private**. You need [GitHub CLI](https://cli.github.com) (`gh`) logged in as **davidsods** with **repo** + **workflow** scope |
 | **Apple ID** | Not required for this dev-signed test build |
@@ -42,7 +42,7 @@ gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: applic
 
 What it does:
 
-- Installs **Ollama** (Homebrew formula if available; starts **`brew services start ollama`** and waits for the API before pulling) and builds a **`hearth-llama3.2`** variant with RAM-tier **`num_ctx`** (see `docs/context-budget.md`). On 8 GB machines use `HEARTH_OLLAMA_BASE_MODEL=llama3.2:1b` or `HEARTH_OLLAMA_SKIP_VARIANT=1`.
+- Installs **Ollama** (Homebrew formula if available; starts **`brew services start ollama`** and waits for the API before pulling), picks the default model from RAM (**gpt-oss:20b** when **24 GiB+**, else **llama3.2**), and builds a **`hearth-*`** variant with RAM-tier **`num_ctx`** (see `docs/context-budget.md`). If the large-model pull fails or disk is tight, setup falls back to **llama3.2** with a warning. On very constrained machines use `HEARTH_OLLAMA_BASE_MODEL=llama3.2:1b` or `HEARTH_OLLAMA_SKIP_VARIANT=1`.
 - Updates **`install-receipt.json` after each step** (Ollama, model, Python, clone, app) so a partial install can still be uninstalled safely
 - Verifies **Python** for the daemon venv (on **Python 3.14**, may install `python@3.12` via Homebrew only for the venv — recorded in the install receipt)
 - Downloads the latest **Hearth.app** release via `gh`
@@ -50,7 +50,7 @@ What it does:
 - Writes **`~/Library/Application Support/Hearth/install-receipt.json`** for a safe uninstall
 - Opens Hearth with **dev-test onboarding** (skips iMessage, **Allow any chat** on by default)
 
-**48 GB RAM** — use the default command above (`llama3.2`, not `1b`).
+**48 GB RAM** — use the default command above; expect **gpt-oss:20b** (~13 GB), not `1b`.
 
 ### Uninstall / reset (one script, two modes)
 

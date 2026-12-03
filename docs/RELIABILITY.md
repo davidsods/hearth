@@ -50,7 +50,9 @@ Exit codes: `5` = gate failure (see `GATE_FAIL:` lines on stderr).
 | Side effects | **Idempotent** actions (prefs, approvals, skills) — eval resets DB/prefs per case. |
 | Telegram | Real round-trip tested **three times** (`hearth-telegram-e2e.sh` / Mac verify). |
 
-## Baseline measurement (Mac, llama3.2)
+## Baseline measurement (Mac)
+
+Installer picks **gpt-oss:20b** on Macs with **24 GiB+ RAM** (otherwise **llama3.2**). Baseline JSON files and bake-off comparisons still pin **`llama3.2`** until you recapture on your machine. Override anytime with `HEARTH_OLLAMA_MODEL`.
 
 Capture metrics after a green run:
 

@@ -5,7 +5,7 @@ Use this list when inviting a trusted tester to run Hearth on a spare Mac mini (
 ## Before you invite someone
 
 - [ ] David has a **dev-signed** or **notarized** `Hearth.app` build to share (see `HearthApp/README.md`).
-- [ ] Default model choice documented (e.g. `llama3.2`) and fits 16GB RAM.
+- [ ] Default model fits RAM (**llama3.2** on 8–16 GiB; **gpt-oss:20b** on 24 GiB+ with ~13 GB disk headroom).
 - [ ] You know which **messaging channel** the tester will use first (Telegram is easiest).
 
 ## Tester machine prep

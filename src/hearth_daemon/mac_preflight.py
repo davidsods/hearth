@@ -13,10 +13,21 @@ from typing import Any, Literal
 from urllib.error import URLError
 from urllib.request import urlopen
 
+from hearth_daemon.ollama_defaults import (
+    GPT_OSS_20B_MODEL,
+    GPT_OSS_DOWNLOAD_GIB,
+    LLAMA32_1B_DOWNLOAD_GIB,
+    LLAMA32_BASE_MODEL,
+    LLAMA32_DOWNLOAD_GIB,
+    LLAMA32_SMALL_MODEL,
+    RAM_GIB_FOR_GPT_OSS,
+    default_base_ollama_model_for_ram,
+)
+
 PreflightOutcome = Literal["ready", "ready_smaller_model", "cannot_run"]
 
-DEFAULT_BASE_MODEL = "llama3.2"
-SMALLEST_MODEL = "llama3.2:1b"
+DEFAULT_BASE_MODEL = LLAMA32_BASE_MODEL
+SMALLEST_MODEL = LLAMA32_SMALL_MODEL
 
 # Approximate pull sizes (GiB) — documented in docs/test-on-your-mac.md.
 DISK_HEADROOM_GIB = 0.5
@@ -33,14 +44,20 @@ class OllamaModelTier:
 # Largest first — pick_model walks this list.
 MODEL_TIERS: tuple[OllamaModelTier, ...] = (
     OllamaModelTier(
+        name=GPT_OSS_20B_MODEL,
+        download_gib=GPT_OSS_DOWNLOAD_GIB,
+        min_ram_gib=RAM_GIB_FOR_GPT_OSS,
+        label="GPT-OSS 20B",
+    ),
+    OllamaModelTier(
         name=DEFAULT_BASE_MODEL,
-        download_gib=2.0,
-        min_ram_gib=12,
+        download_gib=LLAMA32_DOWNLOAD_GIB,
+        min_ram_gib=8,
         label="Llama 3.2 (standard)",
     ),
     OllamaModelTier(
         name=SMALLEST_MODEL,
-        download_gib=1.3,
+        download_gib=LLAMA32_1B_DOWNLOAD_GIB,
         min_ram_gib=4,
         label="Llama 3.2 small (1B)",
     ),
@@ -218,7 +235,10 @@ def evaluate_preflight(facts: MacHardwareFacts) -> PreflightResult:
             facts=facts,
         )
 
-    default_tier = MODEL_TIERS[0]
+    default_tier = next(
+        (t for t in MODEL_TIERS if t.name == default_base_ollama_model_for_ram(facts.ram_gib)),
+        MODEL_TIERS[1],
+    )
     outcome: PreflightOutcome = "ready"
     if tier.name != default_tier.name:
         outcome = "ready_smaller_model"
@@ -343,7 +363,7 @@ def detect_ollama_model_installed(model_name: str) -> bool:
 
 def gather_local_facts(
     *,
-    preferred_base_model: str = DEFAULT_BASE_MODEL,
+    preferred_base_model: str = "",
     home: Path | None = None,
 ) -> MacHardwareFacts:
     """Collect hardware facts locally (never leaves the Mac)."""
@@ -354,7 +374,8 @@ def gather_local_facts(
     disk = detect_free_disk_gib(home)
     cli = detect_ollama_cli()
     api = detect_ollama_api_running() if is_darwin else False
-    preferred = preferred_base_model.strip() or DEFAULT_BASE_MODEL
+    explicit_preferred = preferred_base_model.strip()
+    preferred = explicit_preferred or default_base_ollama_model_for_ram(ram)
     model_installed = detect_ollama_model_installed(preferred) if is_darwin else False
     return MacHardwareFacts(
         is_darwin=is_darwin,
@@ -373,7 +394,7 @@ def gather_local_facts(
 def run_preflight(
     facts: MacHardwareFacts | None = None,
     *,
-    preferred_base_model: str = DEFAULT_BASE_MODEL,
+    preferred_base_model: str = "",
 ) -> PreflightResult:
     if facts is None:
         facts = gather_local_facts(preferred_base_model=preferred_base_model)
@@ -382,7 +403,7 @@ def run_preflight(
 
 def run_preflight_cli(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    preferred = DEFAULT_BASE_MODEL
+    preferred = ""
     for idx, arg in enumerate(args):
         if arg == "--base-model" and idx + 1 < len(args):
             preferred = args[idx + 1]

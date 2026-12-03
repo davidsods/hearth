@@ -31,8 +31,8 @@ def test_ready_apple_silicon_high_ram():
     report = evaluate_preflight(_facts())
     assert report.outcome == "ready"
     assert report.can_proceed
-    assert report.chosen_model == "llama3.2"
-    assert report.download_gib == 2.0
+    assert report.chosen_model == "gpt-oss:20b"
+    assert report.download_gib == 13.0
     assert "ready for Hearth" in report.headline
     assert "brew" not in report.message.lower()
     assert "terminal" not in report.message.lower()
@@ -40,7 +40,9 @@ def test_ready_apple_silicon_high_ram():
 
 
 def test_ready_when_model_already_installed():
-    report = evaluate_preflight(_facts(ollama_model_installed=True))
+    report = evaluate_preflight(
+        _facts(ollama_model_installed=True, preferred_base_model="gpt-oss:20b")
+    )
     assert report.can_proceed
     assert "already on this Mac" in report.message
     assert "We will download" not in report.message
@@ -48,9 +50,17 @@ def test_ready_when_model_already_installed():
 
 def test_ready_smaller_model_low_ram():
     report = evaluate_preflight(_facts(ram_gib=8, free_disk_gib=20.0, ollama_api_running=False))
+    assert report.outcome == "ready"
+    assert report.can_proceed
+    assert report.chosen_model == "llama3.2"
+    assert report.download_gib == 2.0
+
+
+def test_ready_smaller_model_when_disk_blocks_gpt_oss():
+    report = evaluate_preflight(_facts(ram_gib=48, free_disk_gib=5.0))
     assert report.outcome == "ready_smaller_model"
     assert report.can_proceed
-    assert report.chosen_model == "llama3.2:1b"
+    assert report.chosen_model == "llama3.2"
     assert "smaller model" in report.headline.lower()
 
 
@@ -88,11 +98,12 @@ def test_cli_json_shape():
 
 def test_vendored_install_preflight_matches_src():
     root = Path(__file__).resolve().parents[1]
-    src = (root / "src/hearth_daemon/mac_preflight.py").read_text(encoding="utf-8")
-    vendored = (
-        root / "scripts/lib/hearth-daemon-preflight/hearth_daemon/mac_preflight.py"
-    ).read_text(encoding="utf-8")
-    assert src == vendored
+    for name in ("mac_preflight.py", "ollama_defaults.py"):
+        src = (root / f"src/hearth_daemon/{name}").read_text(encoding="utf-8")
+        vendored = (
+            root / f"scripts/lib/hearth-daemon-preflight/hearth_daemon/{name}"
+        ).read_text(encoding="utf-8")
+        assert src == vendored, name
 
 
 def test_gather_local_facts_on_linux_ci():

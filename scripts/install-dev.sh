@@ -70,9 +70,10 @@ REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
 BUNDLED_DAEMON_ROOT="${APP_INSTALL}/Contents/Resources/hearth-daemon"
-OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-llama3.2}"
+OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-}"
 HEARTH_OLLAMA_SKIP_VARIANT="${HEARTH_OLLAMA_SKIP_VARIANT:-0}"
-MODEL="${HEARTH_OLLAMA_MODEL:-}"
+USER_OLLAMA_MODEL="${HEARTH_OLLAMA_MODEL:-}"
+MODEL="${USER_OLLAMA_MODEL}"
 HEARTH_OLLAMA_NUM_CTX="${HEARTH_OLLAMA_NUM_CTX:-}"
 SKIP_OLLAMA_PULL="${HEARTH_SKIP_OLLAMA_PULL:-0}"
 SKIP_RELEASE="${HEARTH_SKIP_RELEASE_DOWNLOAD:-0}"
@@ -142,6 +143,7 @@ hearth_preflight_pythonpath() {
       die "Mac preflight could not find its helper files. Run install-dev.sh from the Hearth release folder (with scripts/lib), not a trimmed copy."
     fi
     hearth_fetch_script_raw "src/hearth_daemon/__init__.py" "${mod}/__init__.py"
+    hearth_fetch_script_raw "src/hearth_daemon/ollama_defaults.py" "${mod}/ollama_defaults.py"
     hearth_fetch_script_raw "src/hearth_daemon/mac_preflight.py" "${mod}/mac_preflight.py"
   fi
   printf '%s' "${pkg}"
@@ -172,8 +174,29 @@ if hint:
     print()
     print(hint)
 '
-  MODEL="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(json.load(sys.stdin)["chosen_model"])')"
-  export MODEL
+  if [[ -z "${USER_OLLAMA_MODEL}" ]]; then
+    MODEL="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(json.load(sys.stdin)["chosen_model"])')"
+    if [[ -z "${OLLAMA_BASE}" ]]; then
+      OLLAMA_BASE="${MODEL}"
+    fi
+  else
+    MODEL="${USER_OLLAMA_MODEL}"
+    if [[ -z "${OLLAMA_BASE}" ]]; then
+      if [[ "${MODEL}" == hearth-* ]]; then
+        OLLAMA_BASE="$(
+          PYTHONPATH="${pypath}" "${py}" -c \
+            'import sys; from hearth_daemon.ollama_defaults import base_model_from_hearth_variant; print(base_model_from_hearth_variant(sys.argv[1]))' \
+            "${MODEL}"
+        )"
+      else
+        OLLAMA_BASE="${MODEL}"
+      fi
+    fi
+  fi
+  if [[ -z "${OLLAMA_BASE}" ]]; then
+    OLLAMA_BASE="llama3.2"
+  fi
+  export MODEL OLLAMA_BASE
   local can
   can="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print("1" if json.load(sys.stdin).get("can_proceed") else "0")')"
   if [[ "${can}" != "1" ]]; then
@@ -406,8 +429,20 @@ pull_base_model() {
     return 0
   fi
   log "Pulling Ollama base model: ${base}"
-  ollama pull "${base}"
-  RECEIPT_MODEL_PULLED_BY_HEARTH=1
+  if ollama pull "${base}"; then
+    RECEIPT_MODEL_PULLED_BY_HEARTH=1
+    return 0
+  fi
+  if [[ "${base}" == "gpt-oss:20b" && -z "${USER_OLLAMA_MODEL}" ]]; then
+    warn "Could not download gpt-oss:20b (~13 GB). Falling back to llama3.2 (~2 GB)."
+    OLLAMA_BASE="llama3.2"
+    export OLLAMA_BASE
+    if ollama pull "llama3.2"; then
+      RECEIPT_MODEL_PULLED_BY_HEARTH=1
+      return 0
+    fi
+  fi
+  die "Ollama model pull failed for ${base}"
 }
 
 hearth_ollama_context_py() {
@@ -421,6 +456,7 @@ hearth_ollama_context_py() {
   mod="${pkg}/hearth_daemon"
   mkdir -p "${mod}"
   hearth_fetch_script_raw "src/hearth_daemon/__init__.py" "${mod}/__init__.py"
+  hearth_fetch_script_raw "src/hearth_daemon/ollama_defaults.py" "${mod}/ollama_defaults.py"
   hearth_fetch_script_raw "src/hearth_daemon/ollama_context.py" "${mod}/ollama_context.py"
   PYTHONPATH="${pkg}" "${py}" -m hearth_daemon.ollama_context "$@"
 }
@@ -429,13 +465,23 @@ hearth_patch_ollama_env() {
   local env_file="${HOME}/Library/Application Support/Hearth/.env"
   mkdir -p "$(dirname "${env_file}")"
   touch "${env_file}"
-  python3 - "${env_file}" "${MODEL}" "${HEARTH_OLLAMA_NUM_CTX}" <<'PY'
-import pathlib, re, sys
+  local py pypath
+  py="$(command -v python3)"
+  pypath="${CLONE_DIR}/src"
+  if [[ ! -d "${pypath}/hearth_daemon" ]]; then
+    pypath="$(hearth_preflight_pythonpath)"
+  fi
+  PYTHONPATH="${pypath}" "${py}" - "${env_file}" "${MODEL}" "${HEARTH_OLLAMA_NUM_CTX}" <<'PY'
+import pathlib, sys
+
+from hearth_daemon.ollama_defaults import default_reasoning_effort_for_model
+
 path, model, num_ctx = sys.argv[1:4]
 text = pathlib.Path(path).read_text(encoding="utf-8") if pathlib.Path(path).exists() else ""
 lines = text.splitlines()
 out: list[str] = []
-seen_model = seen_ctx = False
+seen_model = seen_ctx = seen_effort = False
+effort = default_reasoning_effort_for_model(model)
 for line in lines:
     if line.startswith("HEARTH_OLLAMA_MODEL="):
         out.append(f"HEARTH_OLLAMA_MODEL={model}")
@@ -443,12 +489,18 @@ for line in lines:
     elif line.startswith("HEARTH_OLLAMA_NUM_CTX="):
         out.append(f"HEARTH_OLLAMA_NUM_CTX={num_ctx}")
         seen_ctx = True
+    elif line.startswith("HEARTH_OLLAMA_REASONING_EFFORT="):
+        if effort:
+            out.append(f"HEARTH_OLLAMA_REASONING_EFFORT={effort}")
+        seen_effort = True
     else:
         out.append(line)
 if not seen_model:
     out.append(f"HEARTH_OLLAMA_MODEL={model}")
 if not seen_ctx:
     out.append(f"HEARTH_OLLAMA_NUM_CTX={num_ctx}")
+if effort and not seen_effort:
+    out.append(f"HEARTH_OLLAMA_REASONING_EFFORT={effort}")
 pathlib.Path(path).write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
 PY
 }
@@ -476,6 +528,15 @@ ensure_hearth_ollama_variant() {
   MODEL="$(printf '%s\n' "${out}" | sed -n '1p')"
   HEARTH_OLLAMA_NUM_CTX="$(printf '%s\n' "${out}" | sed -n '2p')"
   rebuilt="$(printf '%s\n' "${out}" | sed -n '3p')"
+  local fallback_line
+  fallback_line="$(printf '%s\n' "${out}" | sed -n '4p')"
+  if [[ -n "${fallback_line}" ]]; then
+    warn "${fallback_line}"
+    if [[ "${OLLAMA_BASE}" == "gpt-oss:20b" ]]; then
+      OLLAMA_BASE="llama3.2"
+      export OLLAMA_BASE
+    fi
+  fi
   if [[ "${rebuilt}" == "1" ]]; then
     log "Created/updated Ollama model ${MODEL} (num_ctx=${HEARTH_OLLAMA_NUM_CTX})"
     RECEIPT_MODEL_PULLED_BY_HEARTH=1
