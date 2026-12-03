@@ -86,6 +86,7 @@ class AgentDeps:
     web_presearch_done: bool = False
     web_presearch_result: str = ""
     web_search_sources: list[str] = field(default_factory=list)
+    web_search_grounding_failed: bool = False
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:

@@ -34,3 +34,18 @@ def test_fetch_search_excerpts_skips_failures(monkeypatch: pytest.MonkeyPatch) -
     out = asyncio.run(search_excerpts.fetch_search_excerpts(urls, "bears score", max_pages=2))
     assert [u for u, _ in out] == ["https://good.example/b", "https://good.example/c"]
     assert all("27-24" in text for _, text in out)
+
+
+def test_excerpts_ground_search_requires_key_terms() -> None:
+    assert not search_excerpts.excerpts_ground_search(
+        "weather San Francisco tomorrow",
+        [("https://en.wikipedia.org/wiki/San", "San means saint in Spanish.")],
+    )
+    assert not search_excerpts.excerpts_ground_search(
+        "F1 race recent",
+        [("https://www.merriam-webster.com/dictionary/most", "most — adjective, greatest.")],
+    )
+    assert search_excerpts.excerpts_ground_search(
+        "F1 race recent",
+        [("https://www.formula1.com/", "Max Verstappen won the latest F1 race.")],
+    )

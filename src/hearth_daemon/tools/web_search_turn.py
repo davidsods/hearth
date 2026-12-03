@@ -9,19 +9,42 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
+from hearth_daemon.research_url_policy import search_query_keywords
 from hearth_daemon.tools import web_search as web_search_mod
-from hearth_daemon.tools.search_excerpts import fetch_search_excerpts
+from hearth_daemon.tools.search_excerpts import excerpts_ground_search, fetch_search_excerpts
 from hearth_daemon.tools.web_research import WebResearchError
+from hearth_daemon.tools.web_search_retry import (
+    MAX_SEARCH_ATTEMPTS,
+    prioritize_search_urls,
+    search_attempt_queries,
+    search_needs_retry,
+)
 
 logger = logging.getLogger(__name__)
 
 MAX_QUERY_CHARS = 200
+SEARCH_BUDGET_SEC = 15.0
 SEARCH_FAILED_PREFIX = "TOOL_ERROR: Web search failed"
+NOT_GROUNDED_PREFIX = (
+    "Web search returned pages that do not match the query. "
+    "I could not find a reliable answer in the fetched excerpts."
+)
 
 _WS = re.compile(r"\s+")
+
+
+def _excerpts_grounded(deps: Any, excerpts: list[tuple[str, str]]) -> bool:
+    """Grounding is judged against the topic keyword query, not verbatim retries (avoids \"most\" → dictionary URLs)."""
+    user = getattr(deps, "user_turn_text", "")
+    if user:
+        user_query = search_query_keywords(user)
+        if user_query:
+            return excerpts_ground_search(user_query, excerpts)
+    return bool(excerpts)
 
 
 def validate_search_query(query: str, fallback: str = "") -> str:
@@ -74,27 +97,71 @@ async def run_web_search(
         return presearch
 
     capped = max(1, min(8, int(limit or 5)))
-    try:
-        urls = await web_search_mod.search_web_urls(q, max_results=capped)
-    except (WebResearchError, Exception) as exc:  # backends are best-effort
-        logger.warning("search_web failed query=%r err=%s", q, repr(exc))
-        deps.research_tool_error = True
-        result = f"{SEARCH_FAILED_PREFIX} ({type(exc).__name__}). Do not invent URLs or results."
-        cache[key] = result
-        return result
+    user_text = getattr(deps, "user_turn_text", "") or ""
+    attempt_queries = search_attempt_queries(user_text, primary=q)
+    if attempt_queries and attempt_queries[0].lower() != q.lower():
+        attempt_queries = [q] + [a for a in attempt_queries if a.lower() != q.lower()]
+    elif q.lower() not in {a.lower() for a in attempt_queries}:
+        attempt_queries = [q, *attempt_queries]
+
+    deadline = time.monotonic() + SEARCH_BUDGET_SEC
+    urls: list[str] = []
+    excerpts: list[tuple[str, str]] = []
+    used_query = q
+    last_exc: Exception | None = None
+
+    for attempt_idx, attempt_q in enumerate(attempt_queries[:MAX_SEARCH_ATTEMPTS]):
+        if time.monotonic() >= deadline:
+            logger.info("search_web stopped: %.0fs budget exhausted", SEARCH_BUDGET_SEC)
+            break
+        try:
+            found = await web_search_mod.search_web_urls(attempt_q, max_results=capped)
+        except (WebResearchError, Exception) as exc:
+            last_exc = exc
+            logger.warning("search_web failed query=%r err=%s", attempt_q, repr(exc))
+            if not urls:
+                continue
+            break
+        found = prioritize_search_urls(found, attempt_q)
+        if not found:
+            continue
+        deps.allowed_research_urls.update(found)
+        fetched = (
+            await fetch_search_excerpts(found, attempt_q, max_bytes=max_bytes)
+            if with_excerpts
+            else []
+        )
+        urls, excerpts, used_query = found, fetched, attempt_q
+        if attempt_idx + 1 >= MAX_SEARCH_ATTEMPTS:
+            break
+        if not search_needs_retry(urls, excerpts, query=attempt_q, user_text=user_text):
+            break
+
     if not urls:
         deps.research_tool_error = True
-        result = "TOOL_ERROR: No search results. Do not invent URLs or results."
+        if last_exc is not None:
+            result = (
+                f"{SEARCH_FAILED_PREFIX} ({type(last_exc).__name__}). "
+                "Do not invent URLs or results."
+            )
+        else:
+            result = "TOOL_ERROR: No search results. Do not invent URLs or results."
         cache[key] = result
         return result
 
-    deps.allowed_research_urls.update(urls)
+    q = used_query
     lines = "\n".join(f"- {u}" for u in urls)
-    excerpts = (
-        await fetch_search_excerpts(urls, q, max_bytes=max_bytes) if with_excerpts else []
-    )
     if not excerpts:
         result = f"Search results (use research_web_page with one of these URLs):\n{lines}"
+    elif not _excerpts_grounded(deps, excerpts):
+        try:
+            deps.web_search_sources = []
+            deps.web_search_grounding_failed = True  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+        result = (
+            f"{NOT_GROUNDED_PREFIX} Do not invent an answer and do not cite unrelated URLs."
+        )
     else:
         try:
             deps.web_search_sources = [u for u, _text in excerpts]
@@ -107,10 +174,17 @@ async def run_web_search(
             for u, text in excerpts
         )
         result = (
-            "Web search results with page excerpts (answer from these and name the source "
-            "site; if they do not contain the answer, say so):\n\n"
+            "Web search results with page excerpts. Answer only using the text below; "
+            "if it does not contain the answer, say plainly that you could not find a "
+            "reliable answer — do not guess or cite pages you did not use:\n\n"
             f"{blocks}"
         )
-    logger.info("search_web ok query_chars=%d urls=%d excerpts=%d", len(q), len(urls), len(excerpts))
+    logger.info(
+        "search_web ok query=%r query_chars=%d urls=%d excerpts=%d",
+        q,
+        len(q),
+        len(urls),
+        len(excerpts),
+    )
     cache[key] = result
     return result

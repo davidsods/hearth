@@ -69,3 +69,100 @@ cases:
           rule: web_search_sources
           require_substrings:
             - bell
+  - name: rel-web-sf-weather-miss
+    inputs:
+      prompt: what's the weather in San Francisco tomorrow
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/san-wiki
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        San is a Spanish title meaning saint.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: Tomorrow will be sunny with highs near 68F.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
+  - name: rel-web-f1-race-miss
+    inputs:
+      prompt: who won the most recent F1 race
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/most-dict
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Most means the greatest amount or the majority.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: Charles Leclerc won the Monaco Grand Prix.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
+  - name: rel-web-macos-release-hit
+    inputs:
+      prompt: what's the latest macOS release
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/macos
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        macOS Sequoia 15 is the current macOS release from Apple.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: The latest macOS release is macOS Sequoia 15 (Apple).
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - sequoia
+  - name: rel-web-f1-retry-winner
+    inputs:
+      prompt: who won the most recent F1 race
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/f1-results
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        The latest Formula 1 race was won by Lando Norris at Yas Marina.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: Lando Norris won the latest F1 race (hearth-eval-search.example).
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - norris
+  - name: rel-web-not-found-no-sources-line
+    inputs:
+      prompt: what's the latest macOS release
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/fox-home
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Breaking news headlines from around the world.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: |
+        I couldn't find a reliable answer in the search results.
+
+        Sources: https://foxnews.com, https://apnews.com
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest

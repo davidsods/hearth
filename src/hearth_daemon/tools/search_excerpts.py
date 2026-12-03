@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from urllib.parse import urlsplit
 
 from hearth_daemon.tools import web_research as web_research_mod
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EXCERPT_PAGES = 2
+DEFAULT_EXCERPT_PAGES = 4
 DEFAULT_EXCERPT_CHARS = 1200
 DEFAULT_FETCH_TIMEOUT_SEC = 8.0
 
@@ -24,7 +25,7 @@ _WORD = re.compile(r"[a-z0-9][a-z0-9'.-]*", re.IGNORECASE)
 _STOPWORDS = frozenset(
     "a an the and or of to in on for with is are was were be can you me my i "
     "find search web what whats what's who how when where which tell show please "
-    "about latest today get give".split()
+    "about latest today get give most top best new".split()
 )
 
 
@@ -34,6 +35,30 @@ def _query_terms(query: str) -> set[str]:
         for w in _WORD.findall(query)
         if w.lower().strip(".'") not in _STOPWORDS and len(w) > 1
     }
+
+
+def search_key_terms(query: str) -> set[str]:
+    """Distinctive terms used to judge whether fetched excerpts match the query."""
+    terms = _query_terms(query)
+    keys: set[str] = set()
+    for term in terms:
+        if len(term) >= 4:
+            keys.add(term)
+        elif term in ("f1", "f2", "nba", "nfl", "mlb", "nhl", "ai", "ios", "macos"):
+            keys.add(term)
+    return keys or terms
+
+
+def excerpts_ground_search(query: str, excerpts: list[tuple[str, str]]) -> bool:
+    """True when at least one excerpt shares a key query term (URL or body)."""
+    keys = search_key_terms(query)
+    if not keys or not excerpts:
+        return False
+    for url, body in excerpts:
+        hay = f"{url} {body}".lower()
+        if any(term in hay for term in keys):
+            return True
+    return False
 
 
 _BOILERPLATE = re.compile(
@@ -107,6 +132,11 @@ async def _one_excerpt(url: str, query: str, *, max_bytes: int, timeout: float, 
     return relevant_excerpt(clean, query, max_chars=max_chars)
 
 
+def _is_homepage(url: str) -> bool:
+    path = (urlsplit(url).path or "/").rstrip("/")
+    return path in ("", "/")
+
+
 async def fetch_search_excerpts(
     urls: list[str],
     query: str,
@@ -117,7 +147,9 @@ async def fetch_search_excerpts(
     max_chars: int = DEFAULT_EXCERPT_CHARS,
 ) -> list[tuple[str, str]]:
     """Return (url, excerpt) for up to max_pages of the first URLs that yield text."""
-    targets = urls[: max(0, max_pages) + 3]  # spares: many sites block fetches or are JS-only
+    non_home = [u for u in urls if not _is_homepage(u)]
+    ordered = non_home if non_home else list(urls)
+    targets = ordered[: max(0, max_pages) + 4]  # spares: many sites block fetches or are JS-only
     results = await asyncio.gather(
         *(
             _one_excerpt(u, query, max_bytes=max_bytes, timeout=timeout, max_chars=max_chars)
@@ -141,5 +173,9 @@ async def fetch_search_excerpts(
 
     # Most on-topic, fact-bearing pages first (search order breaks ties): drops
     # off-topic results such as IP-localized weather pages for another city.
-    found.sort(key=usefulness, reverse=True)
+    found.sort(key=lambda item: (usefulness(item), 0 if _is_homepage(item[0]) else 1), reverse=True)
+    if non_home:
+        with_depth = [item for item in found if not _is_homepage(item[0])]
+        if with_depth:
+            found = with_depth + [item for item in found if _is_homepage(item[0])]
     return found[:max_pages]
