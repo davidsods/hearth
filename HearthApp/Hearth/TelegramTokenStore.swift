@@ -9,7 +9,15 @@ enum TelegramTokenStore {
             .appendingPathComponent(preserveRelative)
     }
 
+    static func vaultTokenURL() -> URL {
+        HearthPaths.shared.appSupportDirectory
+            .appendingPathComponent("secrets/telegram-bot-token")
+    }
+
     static func loadToken() -> String? {
+        if let fromVault = readTokenFile(vaultTokenURL()) {
+            return fromVault
+        }
         if let fromFile = readTokenFile(preservedTokenURL()) {
             return fromFile
         }

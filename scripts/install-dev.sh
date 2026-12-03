@@ -226,10 +226,9 @@ configure_dev_test_app_defaults() {
   defaults write "${APP_BUNDLE_ID}" hearth.onboarding.completed -bool false
 }
 
-load_preserved_telegram_token() {
-  if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
-    log "Found preserved Telegram token at ${HEARTH_TOKEN_PRESERVE_PATH} (onboarding loads it — never stored in install-state)"
-  fi
+ensure_telegram_token_preserved() {
+  hearth_telegram_migrate_and_restore
+  log "$(hearth_telegram_install_status)"
 }
 
 check_xcode_cli() {
@@ -542,12 +541,10 @@ Next in the Hearth window (installer pre-fills completed steps when possible):
   • Repo, Ollama model "${MODEL}", and preserved Telegram token load from install-state
   • Tap **Edit** on a row only if you need to change something; otherwise **Install & start** (may run automatically)
 
-Uninstall (back to normal):
-  gh api repos/${REPO_SLUG}/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+  • $(hearth_telegram_install_status)
 
-Optional: keep bot token across reinstall
-  mkdir -p ~/.hearth && cp ~/Library/Application\\ Support/Hearth/.env ~/.hearth/telegram-bot-token
-  (edit file to token-only — see docs/test-on-your-mac.md)
+Uninstall (back to normal; Telegram token kept unless you pass --purge):
+  gh api repos/${REPO_SLUG}/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash
 
 Logs: ~/Library/Application Support/Hearth/logs/
 Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
@@ -598,7 +595,7 @@ main() {
   install_hearth_app
   write_python_hint_for_bootstrap
   configure_dev_test_app_defaults
-  load_preserved_telegram_token
+  ensure_telegram_token_preserved
   sync_install_receipt
   hearth_write_install_state
   log "Wrote install state to $(hearth_install_state_path)"

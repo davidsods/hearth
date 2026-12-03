@@ -44,6 +44,8 @@ def test_install_scripts_purge_legacy_telegram_defaults_key():
     assert 'defaults delete "${APP_BUNDLE_ID}" hearth.preservedTelegramToken' in install
     assert "hearth.preservedTelegramToken" in uninstall
     assert not re.search(r"defaults write[^\n]*preservedTelegramToken", install)
+    token_store = ROOT / "HearthApp/Hearth/TelegramTokenStore.swift"
+    assert "secrets/telegram-bot-token" in token_store.read_text(encoding="utf-8")
 
 
 def test_info_plist_marketing_and_build_versions():

@@ -60,6 +60,7 @@ DEFAULT_APP="/Applications/Hearth.app"
 DEFAULT_CLONE="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 DEFAULT_APP_SUPPORT="${HOME}/Library/Application Support/Hearth"
 FORCE_CLONE="${HEARTH_UNINSTALL_REMOVE_CLONE:-0}"
+HEARTH_UNINSTALL_PURGE="${HEARTH_UNINSTALL_PURGE:-0}"
 
 log() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -132,10 +133,34 @@ stop_launch_agent() {
 }
 
 remove_app_support() {
-  if [[ -d "${DEFAULT_APP_SUPPORT}" ]]; then
-    log "Removing Application Support"
+  if [[ ! -d "${DEFAULT_APP_SUPPORT}" ]]; then
+    return 0
+  fi
+  if [[ "${HEARTH_UNINSTALL_PURGE}" == "1" ]]; then
+    log "Removing Application Support (purge — includes Telegram token)"
+    hearth_telegram_vault_py purge >/dev/null 2>&1 || true
     rm -rf "${DEFAULT_APP_SUPPORT}"
-    removed "${DEFAULT_APP_SUPPORT}"
+    removed "${DEFAULT_APP_SUPPORT} (purged)"
+    return 0
+  fi
+  log "Removing Application Support (keeping Telegram token in secrets/)"
+  hearth_telegram_vault_py migrate >/dev/null 2>&1 || true
+  local entry base
+  shopt -s dotglob nullglob
+  for entry in "${DEFAULT_APP_SUPPORT}"/*; do
+    [[ -e "${entry}" ]] || continue
+    base="$(basename "${entry}")"
+    if [[ "${base}" == "secrets" ]]; then
+      continue
+    fi
+    rm -rf "${entry}"
+    removed "${entry}"
+  done
+  shopt -u dotglob nullglob
+  if [[ ! -d "${DEFAULT_APP_SUPPORT}/secrets" ]]; then
+    note "no Telegram secrets to keep"
+  else
+    note "${DEFAULT_APP_SUPPORT}/secrets (Telegram token — 0600)"
   fi
 }
 
@@ -226,15 +251,20 @@ remove_brew_python_if_installed() {
   fi
 }
 
-remove_token_preserve_file() {
-  # Default uninstall = full wipe; optional token file is removed unless user sets KEEP.
-  if [[ "${HEARTH_UNINSTALL_KEEP_TELEGRAM_TOKEN:-0}" == "1" ]]; then
-    note "${HEARTH_TOKEN_PRESERVE_PATH} (HEARTH_UNINSTALL_KEEP_TELEGRAM_TOKEN=1)"
+remove_legacy_token_files() {
+  if [[ "${HEARTH_UNINSTALL_PURGE}" == "1" ]]; then
+    hearth_telegram_vault_py purge >/dev/null 2>&1 || true
+    if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
+      rm -f "${HEARTH_TOKEN_PRESERVE_PATH}"
+      removed "${HEARTH_TOKEN_PRESERVE_PATH}"
+    fi
     return 0
   fi
+  # Vault is canonical; drop legacy ~/.hearth copy after migrate.
+  hearth_telegram_vault_py migrate >/dev/null 2>&1 || true
   if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
     rm -f "${HEARTH_TOKEN_PRESERVE_PATH}"
-    removed "${HEARTH_TOKEN_PRESERVE_PATH}"
+    removed "${HEARTH_TOKEN_PRESERVE_PATH} (migrated to Application Support secrets)"
   fi
   if [[ -d "${HOME}/.hearth" ]] && [[ -z "$(ls -A "${HOME}/.hearth" 2>/dev/null || true)" ]]; then
     rmdir "${HOME}/.hearth" 2>/dev/null || true
@@ -250,7 +280,7 @@ Hearth uninstall finished
 Receipt: $([[ "${HAS_RECEIPT}" == "1" ]] && echo "used $(hearth_receipt_path)" || echo "none — conservative defaults")
 
 Homebrew, gh, and Xcode CLT were not touched.
-Reinstall:
+Reinstall (Telegram token kept automatically unless you used --purge):
   gh api repos/${REPO_SLUG}/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
 
 Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
@@ -258,7 +288,17 @@ Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
 EOF
 }
 
+parse_uninstall_args() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --purge) HEARTH_UNINSTALL_PURGE=1 ;;
+    esac
+  done
+}
+
 main() {
+  parse_uninstall_args "$@"
   if [[ "${HEARTH_UNINSTALL_DRY_RUN:-0}" == "1" ]]; then
     log "Dry run: uninstall libraries loaded"
     printf 'receipt path: %s\n' "$(hearth_receipt_path)"
@@ -276,7 +316,7 @@ main() {
   remove_ollama_model
   remove_ollama_if_installed_by_hearth
   remove_brew_python_if_installed
-  remove_token_preserve_file
+  remove_legacy_token_files
   print_summary
 }
 
