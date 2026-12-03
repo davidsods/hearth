@@ -106,7 +106,11 @@ jobs:
         run: bash scripts/ci-verify-notice-packaging.sh
       - name: Eval regression gate (fixtures, no Ollama)
         run: |
-          python -m pytest tests/test_eval_regression_gate.py tests/test_eval_reliability_metrics.py -q
+          python -m pytest tests/test_eval_regression_gate.py tests/test_eval_reliability_metrics.py tests/test_regression_eval_policy.py tests/test_eval_mock_per_case.py -q
+      - name: Bug-fix regression eval hint (HEA-69)
+        env:
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: python3 scripts/ci-check-bugfix-regression-eval.py
       - name: Pytest
         env:
           GITHUB_TOKEN: ${{ github.token }}
