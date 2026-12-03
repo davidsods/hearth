@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 import tempfile
 import time
 from contextlib import asynccontextmanager
@@ -325,6 +326,13 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
 def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
     if not isinstance(metadata, dict):
         return False, ""
+    hermetic = os.environ.get("HEARTH_EVAL_HERMETIC_ONLY", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if hermetic and metadata.get("requires_live_web"):
+        return True, "requires_live_web skipped (hermetic eval)"
     if not metadata.get("expected_skip"):
         return False, ""
     reason = str(metadata.get("expected_skip_reason") or metadata.get("description") or "")
