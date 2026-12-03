@@ -96,6 +96,10 @@ async def run_web_search(
     if not excerpts:
         result = f"Search results (use research_web_page with one of these URLs):\n{lines}"
     else:
+        try:
+            deps.web_search_sources = [u for u, _text in excerpts]
+        except AttributeError:
+            pass
         if not getattr(deps, "research_fetched_plaintext", ""):
             deps.research_fetched_plaintext = excerpts[0][1]
         blocks = "\n\n".join(

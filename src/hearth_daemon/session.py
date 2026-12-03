@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -106,6 +107,22 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
                 continue
             return "preferred_name", value
     return None
+
+
+def ensure_web_sources_cited(
+    reply: str, *, sources: list[str], research_tool_error: bool
+) -> str:
+    """Web answers always name where they came from (HEA-65/66).
+
+    The model writes the answer; if it forgot to cite, append the pages it was given.
+    """
+    if research_tool_error or not sources or not (reply or "").strip():
+        return reply
+    lower = reply.lower()
+    hosts = [urlsplit(u).netloc.lower().removeprefix("www.") for u in sources]
+    if any(h and h in lower for h in hosts):
+        return reply
+    return reply.rstrip() + "\n\nSources: " + ", ".join(sources)
 
 
 @dataclass
@@ -315,6 +332,11 @@ class ConversationService:
                 research_fetched_plaintext=deps.research_fetched_plaintext,
             )
             reply = sanitize_assistant_reply(reply)
+            reply = ensure_web_sources_cited(
+                reply,
+                sources=deps.web_search_sources if deps.web_presearch_done else [],
+                research_tool_error=deps.research_tool_error,
+            )
 
         self.memory.append_message(chat_id, "assistant", reply or "")
         return TurnResult(

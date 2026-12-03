@@ -83,6 +83,7 @@ class AgentDeps:
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False
     web_presearch_result: str = ""
+    web_search_sources: list[str] = field(default_factory=list)
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:

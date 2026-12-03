@@ -153,3 +153,17 @@ def test_search_query_keywords_topic_first(text: str, query: str) -> None:
     from hearth_daemon.research_url_policy import search_query_keywords
 
     assert search_query_keywords(text) == query
+
+
+def test_ensure_web_sources_cited_appends_when_missing() -> None:
+    from hearth_daemon.session import ensure_web_sources_cited
+
+    out = ensure_web_sources_cited(
+        "Bears won 27-24.", sources=["https://www.espn.com/x"], research_tool_error=False
+    )
+    assert out.endswith("Sources: https://www.espn.com/x")
+    kept = ensure_web_sources_cited(
+        "Bears won 27-24 (espn.com).", sources=["https://www.espn.com/x"], research_tool_error=False
+    )
+    assert kept == "Bears won 27-24 (espn.com)."
+    assert ensure_web_sources_cited("x", sources=["https://a.example/"], research_tool_error=True) == "x"
