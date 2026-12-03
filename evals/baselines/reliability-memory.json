@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "status": "pending",
+  "content_hash": "f8ef94c3df260261ad19885afc7611ba0d97dbaee93801c328f8fb5677e5d5e6",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-memory.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": null,
+    "p50_latency_s": null,
+    "p95_latency_s": null,
+    "peak_memory_mb": null
+  },
+  "cases": {}
+}

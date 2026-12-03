@@ -33,6 +33,7 @@ jobs:
           bash -n scripts/uninstall-dev.sh
           bash -n scripts/e2e-dev.sh
           bash -n scripts/hearth-eval.sh
+          bash -n scripts/hearth-model-bakeoff.sh
           bash -n scripts/hearth-mac-verify.sh
           bash -n scripts/hearth-first-run-check.sh
           bash -n scripts/post-merge-verify.sh
@@ -63,7 +64,8 @@ jobs:
             scripts/lib/hearth-download-defaults.sh scripts/hearth-daemon-bootstrap-bundled.sh \
             scripts/ci-bundled-daemon-smoke.sh \
             scripts/lib/build-tg-tools.sh scripts/lib/hearth-app-lifecycle.sh \
-            scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-mac-verify.sh \
+            scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-model-bakeoff.sh \
+            scripts/hearth-mac-verify.sh \
             scripts/hearth-first-run-check.sh scripts/post-merge-verify.sh \
             scripts/hearth-telegram-e2e.sh
       - name: Install script dry run (checkout path)
@@ -102,6 +104,9 @@ jobs:
         run: bash scripts/license-check.sh
       - name: NOTICE packaging inputs (Ubuntu)
         run: bash scripts/ci-verify-notice-packaging.sh
+      - name: Eval regression gate (fixtures, no Ollama)
+        run: |
+          python -m pytest tests/test_eval_regression_gate.py tests/test_eval_reliability_metrics.py -q
       - name: Pytest
         env:
           GITHUB_TOKEN: ${{ github.token }}

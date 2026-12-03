@@ -36,6 +36,14 @@ def test_ready_apple_silicon_high_ram():
     assert "ready for Hearth" in report.headline
     assert "brew" not in report.message.lower()
     assert "terminal" not in report.message.lower()
+    assert "We will download" in report.message
+
+
+def test_ready_when_model_already_installed():
+    report = evaluate_preflight(_facts(ollama_model_installed=True))
+    assert report.can_proceed
+    assert "already on this Mac" in report.message
+    assert "We will download" not in report.message
 
 
 def test_ready_smaller_model_low_ram():

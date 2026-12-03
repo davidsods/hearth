@@ -26,9 +26,11 @@ def log_ollama_turn_context(
     *,
     tool_profile: ToolProfile,
     model_name: str,
+    context_size: int,
     history: Sequence[ModelMessage],
     user_prompt_chars: int,
     history_chars: int,
+    history_dropped: int,
     agent: Any,
     user_turn_text: str = "",
     tool_allowlist: frozenset[str] | None = None,
@@ -44,15 +46,34 @@ def log_ollama_turn_context(
     )
     intent_part = f" turn_intent={turn_intent}" if turn_intent else ""
     logger.info(
-        "Ollama turn tool_profile=%s%s model=%s history_msgs=%d tools=%d "
-        "tool_names=%s prompt_chars=%d history_chars=%d",
+        "Ollama turn tool_profile=%s%s model=%s context_size=%d history_msgs=%d "
+        "history_dropped=%d tools=%d tool_names=%s prompt_chars=%d history_chars=%d",
         tool_profile,
         intent_part,
         model_name,
+        context_size,
         len(history),
+        history_dropped,
         len(wire_names),
         ",".join(wire_names) if wire_names else "-",
         user_prompt_chars,
         history_chars,
     )
     return wire_names
+
+
+def log_ollama_turn_usage(
+    *,
+    model_name: str,
+    context_size: int,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+) -> None:
+    """Emit token usage from the model response (no message bodies)."""
+    logger.info(
+        "Ollama turn usage model=%s context_size=%d prompt_tokens=%s completion_tokens=%s",
+        model_name,
+        context_size,
+        prompt_tokens if prompt_tokens is not None else "-",
+        completion_tokens if completion_tokens is not None else "-",
+    )

@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from enum import Enum
+from typing import Any
 
 from hearth_daemon.tool_prepare import (
     FILE_INTENT_TOOLS,
@@ -168,3 +169,34 @@ def route_from_intent(user_text: str) -> TurnRoute:
             omit_model_history=True,
             turn_intent=TurnIntent.QUESTION_NO_TOOLS,
         )
+
+
+def _ambiguous_no_tools_route() -> TurnRoute:
+    return TurnRoute(
+        tool_profile="none",
+        omit_model_history=True,
+        turn_intent=TurnIntent.QUESTION_NO_TOOLS,
+    )
+
+
+async def resolve_turn_route(user_text: str, settings: Any) -> TurnRoute:
+    """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
+    mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
+    if mode == "deterministic":
+        return route_from_intent(user_text)
+    try:
+        det = classify_turn_intent(user_text)
+        if mode == "hybrid" and det != TurnIntent.QUESTION_NO_TOOLS:
+            return build_turn_route(user_text, det)
+        if mode in ("ollama", "hybrid"):
+            from hearth_daemon.intent_router_ollama import classify_turn_intent_ollama
+
+            ollama_intent = await classify_turn_intent_ollama(user_text, settings)
+            if ollama_intent is not None:
+                return build_turn_route(user_text, ollama_intent)
+        if mode == "hybrid":
+            return build_turn_route(user_text, det)
+        return _ambiguous_no_tools_route()
+    except Exception:
+        logger.exception("resolve_turn_route failed; falling back to no tools")
+        return _ambiguous_no_tools_route()

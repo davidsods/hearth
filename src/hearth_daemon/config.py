@@ -72,10 +72,23 @@ class Settings(BaseSettings):
         default="llama3.2",
         validation_alias="HEARTH_OLLAMA_MODEL",
     )
+    ollama_num_ctx: int = Field(
+        default=4096,
+        validation_alias="HEARTH_OLLAMA_NUM_CTX",
+        description="Model context length (from Hearth Ollama variant / install tier).",
+    )
     ollama_api_key: str = Field(
         default="ollama",
         validation_alias="HEARTH_OLLAMA_API_KEY",
         description="Placeholder key required by the OpenAI client; Ollama ignores it.",
+    )
+    intent_router_mode: str = Field(
+        default="hybrid",
+        validation_alias="HEARTH_INTENT_ROUTER",
+        description=(
+            "Intent routing: deterministic (keywords only), ollama (JSON schema), "
+            "or hybrid (deterministic when confident, else Ollama)."
+        ),
     )
 
     # Local data (SQLite memory) — no network ports opened by the daemon itself

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "status": "pending",
+  "content_hash": "7c5611ee10de5f3f36154596d1ccf3b6473311b940cc2cf50b29fcdb1b1f6ff1",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-routing.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": null,
+    "p50_latency_s": null,
+    "p95_latency_s": null,
+    "peak_memory_mb": null,
+    "outcome_consistency_rate": null,
+    "mean_tool_sequence_variance": null
+  },
+  "cases": {}
+}

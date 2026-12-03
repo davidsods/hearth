@@ -35,7 +35,7 @@ def test_content_hash_gate_fails_when_dataset_tampered(tmp_path: Path) -> None:
 def test_pass_rate_gate_fails_below_threshold() -> None:
     baseline = {
         "status": "captured",
-        "thresholds": {"min_pass_rate": 0.95, "per_case_min_pass_rate": 0.8},
+        "thresholds": {"min_pass_rate": 0.95, "per_case_min_pass_rate": 0.95},
         "aggregate": {"pass_rate": 0.99},
         "cases": {"exact-reply": {"pass_rate": 0.9}},
     }

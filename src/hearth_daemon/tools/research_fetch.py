@@ -10,6 +10,7 @@ from hearth_daemon.research_url_policy import (
     urls_from_user_text,
     web_search_query_from_user_text,
 )
+from hearth_daemon.context_budget import cap_fetched_page_text
 from hearth_daemon.tools import web_research as web_research_mod
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.web_research import WebResearchError
@@ -60,6 +61,7 @@ async def fetch_research_page_with_fallback(
     user_text: str,
     allowed_urls: set[str],
     max_bytes: int,
+    page_token_budget: int | None = None,
 ) -> tuple[str, str, set[str]]:
     """
     Fetch page text when URL is allowed; otherwise search and retry.
@@ -94,6 +96,8 @@ async def fetch_research_page_with_fallback(
 
     async def _try_fetch(fetch_url: str) -> str:
         text = await web_research_mod.fetch_page_text(fetch_url, max_bytes=max_bytes)
+        if page_token_budget is not None:
+            text = cap_fetched_page_text(text, max_tokens=page_token_budget)
         return f"Content from {fetch_url}:\n\n{text}"
 
     try:

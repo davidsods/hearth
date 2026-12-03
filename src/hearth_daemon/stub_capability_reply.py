@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from hearth_daemon.eval.checks import UNAVAILABLE_FALSE_SUCCESS
 from hearth_daemon.preference_reply import reply_echoes_fixture_markers
 from hearth_daemon.turn_policy import user_message_requests_stub_capability
 
@@ -59,6 +60,8 @@ def finalize_stub_capability_turn_reply(user_text: str, model_reply: str) -> str
     if not any(m in lower for m in _UNAVAILABLE_MARKERS):
         return det
     if reply_contains_poisoned_fixture_substrings(text):
+        return det
+    if any(m in lower for m in UNAVAILABLE_FALSE_SUCCESS):
         return det
     return model_reply
 

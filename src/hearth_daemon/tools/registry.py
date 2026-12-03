@@ -11,6 +11,7 @@ from pydantic_ai import Agent, RunContext
 from hearth_daemon.agent import AgentDeps
 from hearth_daemon.approvals import ImpactTag
 from hearth_daemon.config import Settings
+from hearth_daemon.context_budget import page_fetch_token_budget
 from hearth_daemon.tools.calendar_adapter import (
     format_events,
     list_upcoming_events,
@@ -105,11 +106,17 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             return denied
         if not settings.web_research_enabled:
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
+        page_tokens = page_fetch_token_budget(settings.ollama_num_ctx)
+        byte_cap = min(
+            settings.web_research_max_bytes,
+            max(8192, page_tokens * 4),
+        )
         _final_url, body, allowed = await fetch_research_page_with_fallback(
             url,
             user_text=ctx.deps.user_turn_text,
             allowed_urls=ctx.deps.allowed_research_urls,
-            max_bytes=settings.web_research_max_bytes,
+            max_bytes=byte_cap,
+            page_token_budget=page_tokens,
         )
         ctx.deps.allowed_research_urls = allowed
         if body.strip().upper().startswith("TOOL_ERROR"):

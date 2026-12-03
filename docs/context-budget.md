@@ -1,0 +1,52 @@
+# Context window and turn token budget (HEA-42)
+
+Hearth sets Ollama `num_ctx` on a **Modelfile variant** (`hearth-llama3.2` from `llama3.2`) at install time from RAM tier. The daemon never sends per-request `num_ctx` (Ollama’s OpenAI `/v1` path ignores it).
+
+## RAM tiers (`num_ctx`)
+
+| Min RAM (GiB) | `num_ctx` |
+|---------------|-----------|
+| 48            | 32768     |
+| 24            | 16384     |
+| 16            | 8192      |
+| below 16      | 4096      |
+
+David’s M4 Pro (48 GiB) should receive **32768** after install/update.
+
+## Per-turn budget rule
+
+Each turn may use at most **80%** of `HEARTH_OLLAMA_NUM_CTX` for the combined prompt (system, tools, history, user, fetched page text, headroom).
+
+## Token budget table (planning reserves)
+
+These are **planning reserves** used before the model runs. Where noted, numbers were checked against Ollama `usage.input_tokens` on a short local turn (Linux CI smoke with `TestModel`; on Mac use daemon logs: `Ollama turn usage … prompt_tokens=`).
+
+| Component | Tokens (reserve) | How measured |
+|-----------|------------------|--------------|
+| System prompt + dynamic blocks | 1200 | Character count of `SYSTEM_PROMPT_BASE` + typical prefs/skills/runtime blocks ÷ 4 (~4600 chars → ~1150); rounded up |
+| Tool schemas (per tool) | 180 × wire count | Observed order-of-magnitude when `tools=15` on wire; full wire minus history ~2700 in 8k ctx smoke |
+| Memory / prefs block | 300 | Documented reserve for growing preference list |
+| User turn | 150 | Typical Telegram message |
+| Fetched web page (cap) | 2500 max | `cap_fetched_page_text` + byte cap in `research_web_page` |
+| Thread history (variable) | remainder | Oldest turns dropped first |
+| Headroom | 200 | Safety margin under 80% cap |
+
+**Example (48 GiB, `num_ctx=32768`, tool_profile=all, 15 tools on wire):**
+
+- Turn budget (80%): 26,214 tokens  
+- Fixed reserves (approx.): 1200 + 2700 + 300 + 150 + 2500 + 200 ≈ 7,050  
+- History budget: ≈ **19,164 tokens** (trim oldest messages if estimate exceeds this)
+
+## Logging
+
+Per turn the daemon logs (no message content):
+
+- Pre-call: `context_size`, `history_dropped`, tool wire stats  
+- Post-call: `prompt_tokens`, `completion_tokens`, `context_size` from Ollama usage fields
+
+## Overrides
+
+- `HEARTH_OLLAMA_BASE_MODEL` — Modelfile `FROM` (default `llama3.2`)  
+- `HEARTH_OLLAMA_MODEL` — runtime model name (default variant `hearth-llama3.2`)  
+- `HEARTH_OLLAMA_SKIP_VARIANT=1` — skip variant; use base/custom name only  
+- `HEARTH_OLLAMA_NUM_CTX` — written by installer; may be set manually if you manage Modelfiles yourself

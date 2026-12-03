@@ -112,6 +112,38 @@ def check_routing_offered_tools(
     return True, "routing tool offer ok"
 
 
+def check_expected_tools(
+    tool_names_used: list[str],
+    *,
+    expected: tuple[str, ...] | None = None,
+    forbidden: tuple[str, ...] = (),
+    require: tuple[str, ...] = (),
+    allowed: tuple[str, ...] = (),
+) -> tuple[bool, str]:
+    """Score tool-call accuracy: exact set, forbidden tools, and optional allowlist."""
+    invoked = list(tool_names_used)
+    for name in forbidden:
+        if name in invoked:
+            return False, f"forbidden tool {name!r} was invoked"
+    if require:
+        missing = [t for t in require if t not in invoked]
+        if missing:
+            return False, f"missing required tools {missing!r}; invoked={invoked!r}"
+    if allowed:
+        ok, reason = check_allowed_tools(invoked, allowed)
+        if not ok:
+            return ok, reason
+    if expected is not None:
+        exp = sorted(expected)
+        got = sorted(invoked)
+        if exp != got:
+            return False, f"expected tools {exp!r}, got {got!r}"
+    elif not require and not forbidden:
+        if invoked:
+            return False, f"expected no tools, got {invoked!r}"
+    return True, "tools match expectation"
+
+
 def check_allowed_tools(
     tool_names_used: list[str], allowed: tuple[str, ...]
 ) -> tuple[bool, str]:

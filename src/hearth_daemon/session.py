@@ -15,9 +15,15 @@ from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
+from hearth_daemon.context_budget import (
+    PAGE_FETCH_RESERVE_TOKENS,
+    history_token_budget,
+    max_tool_count_for_profile,
+    trim_thread_messages_to_budget,
+)
 from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
-    build_model_message_history,
+    thread_to_model_messages,
 )
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
 from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
@@ -25,7 +31,8 @@ from hearth_daemon.tools.research_fetch import fetch_deterministic_user_url_plai
 from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
-from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
+from hearth_daemon.intent_router import resolve_turn_route
+from hearth_daemon.turn_policy import user_message_preference_incomplete
 
 logger = logging.getLogger(__name__)
 
@@ -150,17 +157,30 @@ class ConversationService:
                     "Stored preference via pattern key=%s chat_id=%s", key, chat_id
                 )
 
-        turn_route = route_turn(text)
+        turn_route = await resolve_turn_route(text, self.settings)
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
-        history = build_model_message_history(
-            prior,
-            tool_profile=turn_route.tool_profile,
-            omit_history=turn_route.omit_model_history,
-            limit=self.history_limit,
-            current_user_text=text,
-        )
+        if turn_route.omit_model_history:
+            history = []
+            dropped = 0
+        else:
+            tool_count = max_tool_count_for_profile(turn_route.tool_profile)
+            page_fetch_reserve = (
+                0 if turn_route.tool_profile == "none" else None
+            )
+            hist_budget = history_token_budget(
+                self.settings.ollama_num_ctx,
+                tool_count=tool_count,
+                page_fetch_reserve=page_fetch_reserve,
+            )
+            trimmed, _est_tokens, dropped = trim_thread_messages_to_budget(
+                prior,
+                token_budget=hist_budget,
+                poison_filter_limit=self.history_limit,
+                current_user_text=text,
+            )
+            history = thread_to_model_messages(trimmed)
         tools_invoked: list[str] = []
         deps = AgentDeps(
             memory=self.memory,
@@ -174,6 +194,7 @@ class ConversationService:
                 turn_route.turn_intent.value if turn_route.turn_intent is not None else None
             ),
             ollama_model=self.settings.ollama_model,
+            ollama_num_ctx=self.settings.ollama_num_ctx,
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
         )
@@ -188,6 +209,7 @@ class ConversationService:
                 message_history=history,
                 disable_tools=turn_route.disable_tools,
                 model=model_override,
+                history_dropped=dropped,
             )
         )
         try:

@@ -1,0 +1,97 @@
+# Hearth reliability standard (HEA-66)
+
+Every shipped feature must be **reliable, consistent, and deterministic** under repeat testing. This document is the bar for evals, the regression gate, model bake-offs, and feature PRs.
+
+## Repeat-run eval harness
+
+- Run each case **at least five times** (`--repeat 5`, default for `--v2` and `--gate`).
+- **`--seed 42`** is the canonical seed (logged in the summary; `TestModel` uses it; Ollama runs log seed explicitly).
+- Per case we record:
+  - **pass count** and **pass rate** across repeats
+  - **outcome consistency** — same pass/fail on every repeat (flaky = mixed outcomes)
+  - **tool-sequence variance** — `0` when every repeat invokes the same tools in the same order
+- Suite summary includes **outcome consistency rate** (fraction of cases with identical pass/fail across all runs) and lists **FLAKY_CASES** / **TOOL_SEQUENCE_VARIANT_CASES**.
+
+```bash
+./scripts/hearth-eval.sh --v2 --repeat 5 --seed 42 --mode full-agent
+```
+
+## Pass-rate thresholds
+
+- **95%** minimum pass rate **per case** (default `per_case_min_pass_rate` in baseline JSON).
+- **95%** minimum **overall** suite pass rate (`min_pass_rate`).
+
+With five repeats, 95% requires **5/5** passes per case.
+
+## Regression gate (`--gate`)
+
+```bash
+./scripts/hearth-eval.sh --v2 --gate --seed 42
+# CI / smoke without Ollama:
+./scripts/hearth-eval.sh --dataset evals/reliability-tools.yaml --mock --gate
+```
+
+`--gate` implies `--check-baseline`, requires `repeat >= 5`, uses **hermetic** cases only (`HEARTH_EVAL_HERMETIC_ONLY`), and compares against **`evals/baselines/<suite-stem>.json`** (legacy `evals/baseline.json` for `v2.yaml`).
+
+The gate fails when:
+
+- content hash mismatches the baseline (prompt / tools / dataset changed without refresh)
+- any case or overall pass rate is below threshold
+- metrics **regressed** vs the committed baseline (pass rates or outcome consistency)
+
+Exit codes: `5` = gate failure (see `GATE_FAIL:` lines on stderr).
+
+## Implementation expectations
+
+| Area | Requirement |
+|------|-------------|
+| Common intents | Prefer **fixed code paths** or **constrained schemas** (evaluators encode expected behavior). |
+| Tool calls | Validated with `ExpectedToolsCheck` / `HearthBehaviorCheck`; graceful failure copy when a tool cannot run. |
+| Side effects | **Idempotent** actions (prefs, approvals, skills) — eval resets DB/prefs per case. |
+| Telegram | Real round-trip tested **three times** (`hearth-telegram-e2e.sh` / Mac verify). |
+
+## Baseline measurement (Mac, llama3.2)
+
+Capture metrics after a green run:
+
+```bash
+PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
+for suite in v2 tool-call-accuracy reliability-web-search reliability-memory reliability-tools reliability-routing; do
+  "$PY" -m hearth_daemon.eval --dataset "evals/${suite}.yaml" --repeat 5 --seed 42 \
+    --write-baseline-metrics --baseline "evals/baselines/${suite}.json"
+done
+```
+
+Hermetic reliability suites live in separate files from live-web fixes (HEA-65):
+
+- `evals/reliability-web-search.yaml`
+- `evals/reliability-memory.yaml`
+- `evals/reliability-tools.yaml`
+- `evals/reliability-routing.yaml` — HEA-44/47 intent routing, 7-tool cap, schema/fallback checks
+
+## Model bake-off
+
+`scripts/hearth-model-bakeoff.sh` runs **default**, **poisoned-history**, and **tool-call-accuracy** with the same repeat/consistency metrics. **`llama3.2`** stays the baseline.
+
+A candidate **clearly beats** the baseline when:
+
+1. Pass rate ≥ baseline on every suite.
+2. **Outcome consistency** ≥ baseline on every suite.
+3. Tool-call suite: pass rate ≥ baseline **+ 5%** *and* **every case ≥ 95%** pass rate.
+
+## Feature PR checklist
+
+Copy into your PR description (also in `.github/pull_request_template.md`):
+
+- [ ] Behavior covered by eval case(s) (hermetic where possible)
+- [ ] `--repeat 5` run recorded (pass rates + consistency); no new flaky cases
+- [ ] If prompt/tools/dataset changed: `content_hash` + `evals/baselines/*.json` updated on Mac
+- [ ] `./scripts/hearth-eval.sh --gate` (or relevant `--dataset … --gate`) passes locally or with `--mock` when hermetic-only
+- [ ] Tool errors fail gracefully (no raw JSON / hallucinated success)
+- [ ] Idempotent side effects verified
+- [ ] If user-facing channel change: Telegram round-trip ×3 on Mac (when applicable)
+
+## See also
+
+- [`docs/EVAL-V2.md`](EVAL-V2.md) — dataset layout and legacy Mac verify
+- [`evals/baselines/`](../../evals/baselines/) — committed regression metrics

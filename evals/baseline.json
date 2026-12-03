@@ -17,7 +17,7 @@
   },
   "thresholds": {
     "min_pass_rate": 0.95,
-    "per_case_min_pass_rate": 0.8
+    "per_case_min_pass_rate": 0.95
   },
   "aggregate": {
     "pass_rate": null,
