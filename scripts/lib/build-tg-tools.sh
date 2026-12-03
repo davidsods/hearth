@@ -32,15 +32,18 @@ build_if_stale() {
   for fw in "${frameworks[@]}"; do
     args+=(-framework "$fw")
   done
-  swiftc "${args[@]}"
+  if ! swiftc "${args[@]}"; then
+    echo "FAIL: tg-tool build failed for ${name} (swiftc error above)" >&2
+    return 1
+  fi
   chmod +x "$out"
   echo "built $out"
 }
 
 hearth_build_all_tg_tools() {
-  build_if_stale tg-drive AppKit ApplicationServices Vision CoreGraphics
-  build_if_stale tg-ax AppKit ApplicationServices
-  build_if_stale hearth-preflight AppKit ApplicationServices Vision CoreGraphics Quartz
+  build_if_stale tg-drive AppKit ApplicationServices Vision CoreGraphics || return 1
+  build_if_stale tg-ax AppKit ApplicationServices || return 1
+  build_if_stale hearth-preflight AppKit ApplicationServices Vision CoreGraphics Quartz || return 1
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

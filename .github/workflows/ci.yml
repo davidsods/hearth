@@ -25,6 +25,7 @@ jobs:
           bash -n scripts/hearth-eval.sh
           bash -n scripts/hearth-mac-verify.sh
           bash -n scripts/mac-verify-preflight.sh
+          bash -n scripts/hearth-sync-launch-agent.sh
           bash -n scripts/hearth-telegram-e2e.sh
           bash -n scripts/ci-check-sha.sh
           bash -n scripts/lib/build-tg-tools.sh

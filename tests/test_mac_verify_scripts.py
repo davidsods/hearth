@@ -11,6 +11,7 @@ def test_mac_verify_script_tree_exists() -> None:
     required = [
         "scripts/hearth-mac-verify.sh",
         "scripts/mac-verify-preflight.sh",
+        "scripts/hearth-sync-launch-agent.sh",
         "scripts/hearth-telegram-e2e.sh",
         "scripts/hearth-eval.sh",
         "scripts/lib/build-tg-tools.sh",
@@ -25,3 +26,10 @@ def test_mac_verify_script_tree_exists() -> None:
         if rel.endswith(".sh"):
             text = path.read_text(encoding="utf-8")
             assert text.startswith("#!/usr/bin/env bash"), rel
+
+
+def test_macos_build_compiles_tg_swift() -> None:
+    workflow = REPO / ".github/workflows/macos-build.yml"
+    text = workflow.read_text(encoding="utf-8")
+    assert "build-tg-tools.sh" in text
+    assert "scripts/tg/**" in text

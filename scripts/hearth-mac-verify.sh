@@ -3,7 +3,7 @@
 #
 # Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull]
 # Exit codes: 10 locked, 11 permission UI, 12 display asleep, 13 battery low,
-#   14 telegram chat, 15 telegram focus, 20 git, 30 daemon/ollama, 40 eval,
+#   14 telegram chat, 15 telegram focus, 16 tg-tool build, 20 git, 30 daemon/ollama, 40 eval,
 #   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
 #
 # Never prints the Telegram bot token. Does not call getUpdates or open System Settings.
@@ -13,6 +13,7 @@ VERIFY_PID=$$
 VERIFY_START=$(date +%s)
 NO_PULL=0
 CAFF_PID=""
+VERIFY_CAFF_PID=""
 
 if [ "${1:-}" = "--no-pull" ]; then
   NO_PULL=1
@@ -34,6 +35,7 @@ is_macos() { [ "$(uname -s)" = "Darwin" ]; }
 
 stop_keep_awake() {
   if [ -n "${CAFF_PID}" ]; then
+    VERIFY_CAFF_PID="$CAFF_PID"
     kill "$CAFF_PID" 2>/dev/null || true
     wait "$CAFF_PID" 2>/dev/null || true
     CAFF_PID=""
@@ -41,11 +43,19 @@ stop_keep_awake() {
 }
 
 assert_caffeinate_cleared() {
-  if pmset -g assertions 2>/dev/null | grep -q caffeinate; then
-  echo "WARN: caffeinate assertion still listed after verify (expected none)" >&2
-    pmset -g assertions 2>/dev/null | grep caffeinate | sed 's/^/    /' >&2 || true
+  local pid="${VERIFY_CAFF_PID:-}"
+  if [ -z "$pid" ]; then
+    return
+  fi
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "WARN: verify caffeinate helper still running (pid $pid)" >&2
+    return
+  fi
+  if pmset -g assertions 2>/dev/null | grep -q "pid ${pid}(caffeinate)"; then
+    echo "WARN: pmset still shows assertion for verify caffeinate pid ${pid}" >&2
+    pmset -g assertions 2>/dev/null | grep "pid ${pid}(caffeinate)" | sed 's/^/    /' >&2 || true
   else
-    echo "    keep-awake: caffeinate assertion cleared"
+    echo "    keep-awake: verify caffeinate pid ${pid} cleared"
   fi
 }
 
@@ -60,8 +70,9 @@ start_keep_awake() {
   CAFF_PID=$!
   sleep 0.3
   echo "    keep-awake: caffeinate -u -d -i -w $VERIFY_PID (helper pid $CAFF_PID)"
-  echo "    pmset caffeinate assertions (during verify):"
-  pmset -g assertions 2>/dev/null | grep caffeinate | sed 's/^/      /' || echo "      (no caffeinate line yet)"
+  echo "    pmset caffeinate assertions (verify helper pid $CAFF_PID):"
+  pmset -g assertions 2>/dev/null | grep "pid ${CAFF_PID}(caffeinate)" | sed 's/^/      /' \
+    || echo "      (no assertion line for pid ${CAFF_PID} yet)"
 }
 
 echo "=== hearth-mac-verify ==="
@@ -69,7 +80,13 @@ echo "started: $(date '+%Y-%m-%d %H:%M:%S %Z')"
 
 # ----- step 0: build tg tools -----
 if is_macos; then
+  set +e
   bash "$SCRIPT_DIR/lib/build-tg-tools.sh"
+  TG_BUILD_RC=$?
+  set -e
+  if [ "$TG_BUILD_RC" -ne 0 ]; then
+    fail 16 "FAIL: preflight tg-tool build failed (swiftc exit $TG_BUILD_RC); fix scripts/tg/*.swift and re-run"
+  fi
 else
   fail 1 "hearth-mac-verify requires macOS (Darwin)"
 fi
@@ -105,8 +122,11 @@ echo "    HEAD=$HEAD_SHORT"
 
 # ----- step 3: daemon + Ollama -----
 echo ""
-echo "[3] daemon kickstart + stability + Ollama"
+echo "[3] LaunchAgent sync + daemon kickstart + Ollama"
 [ -x "$PY" ] || fail 30 "venv python missing: $PY"
+if ! bash "$SCRIPT_DIR/hearth-sync-launch-agent.sh"; then
+  fail 30 "LaunchAgent sync failed (see launch-agent-sync output)"
+fi
 launchctl kickstart -k "$D" 2>/dev/null || fail 30 "launchctl kickstart failed for $D"
 P1=$(lp pid); R1=$(lp runs)
 sleep 6
