@@ -48,6 +48,23 @@ Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when so
 
 CI on GitHub runs **pytest**, **shellcheck** on scripts, and **macOS Xcode build** — it does not run `hearth-mac-verify` (requires a live Mac, Telegram, and Screen Recording).
 
+## Hermetic daemon round trip (Ubuntu, no Mac / Telegram / Ollama)
+
+The **`tests/e2e/`** package runs the real Telegram channel adapter, conversation stack, and Ollama client against **in-process fake HTTP servers** (dummy bot token only in test code). It is part of the normal **Python tests (pytest)** job on `ubuntu-latest` — no extra workflow or macOS minutes.
+
+From a clone with dev dependencies installed:
+
+```bash
+pip install -e ".[dev]"
+python -m pytest tests/e2e -q
+```
+
+Optional: run the full suite with the same hermetic coverage included:
+
+```bash
+python -m pytest -q
+```
+
 After merge, confirm the commit’s Actions runs (requires `gh auth login`):
 
 ```bash

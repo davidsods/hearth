@@ -54,6 +54,14 @@ class Settings(BaseSettings):
             "Default false = deny-by-default."
         ),
     )
+    telegram_bot_api_base_url: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_TELEGRAM_BOT_API_BASE",
+        description=(
+            "Optional override for the Telegram Bot API root (for hermetic tests or "
+            "a local Bot API server). Token is still appended by the client library."
+        ),
+    )
 
     # Ollama (local OpenAI-compatible API — no cloud LLM calls)
     ollama_base_url: str = Field(

@@ -41,7 +41,11 @@ class TelegramAdapter(ChannelAdapter):
     def __init__(self, settings: Settings, conversation: ConversationService) -> None:
         super().__init__(settings, conversation)
         token = settings.require_telegram_token()
-        self._application = Application.builder().token(token).build()
+        builder = Application.builder().token(token)
+        if settings.telegram_bot_api_base_url:
+            base = settings.telegram_bot_api_base_url.rstrip("/")
+            builder = builder.base_url(f"{base}/bot").base_file_url(f"{base}/file/bot")
+        self._application = builder.build()
         self._application.bot_data["adapter"] = self
         self._application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, _on_text)
@@ -61,6 +65,9 @@ class TelegramAdapter(ChannelAdapter):
             "(deny-by-default), or for local dogfooding only set "
             "HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=true."
         )
+
+    async def _on_unauthorized_sender(self, message: InboundMessage) -> None:
+        """Telegram deny-by-default: drop silently (no outbound message to strangers)."""
 
     async def start(self) -> None:
         await self._application.initialize()
