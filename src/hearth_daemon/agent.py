@@ -17,7 +17,10 @@ from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore, ThreadMessage
 from hearth_daemon.skills.registry import SkillRegistry
-from hearth_daemon.model_observability import log_ollama_turn_context
+from hearth_daemon.model_observability import (
+    log_ollama_turn_context,
+    log_ollama_turn_usage,
+)
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
@@ -70,6 +73,7 @@ class AgentDeps:
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
     ollama_model: str = ""
+    ollama_num_ctx: int = 4096
     tools_invoked: list[str] = field(default_factory=list)
     preference_saved_by_tool: tuple[str, str] | None = None
     allowed_research_urls: set[str] = field(default_factory=set)
@@ -218,6 +222,7 @@ async def chat(
     user_text: str,
     message_history: list[ModelMessage] | None = None,
     disable_tools: bool = False,
+    history_dropped: int = 0,
     model: Any | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
@@ -225,13 +230,16 @@ async def chat(
     # Ollama/llama3.2 may ignore it. `AgentDeps.tool_profile` + PrepareTools omits tools.
     history = message_history or []
     model_name = deps.ollama_model or "unknown"
+    context_size = deps.ollama_num_ctx
     history_chars = model_history_char_count(history)
     log_ollama_turn_context(
         tool_profile=deps.tool_profile,
         model_name=model_name,
+        context_size=context_size,
         history=history,
         user_prompt_chars=len(user_text.strip()),
         history_chars=history_chars,
+        history_dropped=history_dropped,
         agent=agent,
     )
     model_settings = {"tool_choice": "none"} if disable_tools else None
@@ -243,4 +251,13 @@ async def chat(
     if model is not None:
         run_kwargs["model"] = model
     result = await agent.run(user_text, **run_kwargs)
+    usage = result.usage
+    prompt_tokens = usage.input_tokens or None
+    completion_tokens = usage.output_tokens or None
+    log_ollama_turn_usage(
+        model_name=model_name,
+        context_size=context_size,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
     return result.output

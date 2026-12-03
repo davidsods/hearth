@@ -72,6 +72,11 @@ class Settings(BaseSettings):
         default="llama3.2",
         validation_alias="HEARTH_OLLAMA_MODEL",
     )
+    ollama_num_ctx: int = Field(
+        default=4096,
+        validation_alias="HEARTH_OLLAMA_NUM_CTX",
+        description="Model context length (from Hearth Ollama variant / install tier).",
+    )
     ollama_api_key: str = Field(
         default="ollama",
         validation_alias="HEARTH_OLLAMA_API_KEY",

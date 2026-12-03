@@ -68,3 +68,9 @@ def test_macos_build_compiles_tg_swift() -> None:
     text = workflow.read_text(encoding="utf-8")
     assert "build-tg-tools.sh" in text
     assert "scripts/tg/**" in text
+
+
+def test_mac_verify_checks_ollama_context() -> None:
+    text = (REPO / "scripts/hearth-mac-verify.sh").read_text(encoding="utf-8")
+    assert "modelfile_num_ctx" in text
+    assert "num_ctx is still 4096" in text
