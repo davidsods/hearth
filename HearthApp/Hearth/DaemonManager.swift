@@ -131,14 +131,55 @@ final class DaemonManager {
             )
             try data.write(to: paths.launchAgentPlist)
         }
+        let wrapperPath = paths.daemonLaunchWrapper.path
         if prior == data && launchctlJobRegistered() {
-            return
+            if let loaded = readLaunchAgentProgram(),
+               pathsMatch(loaded, wrapperPath) {
+                return
+            }
         }
-        try runLaunchctl(arguments: ["load", "-w", paths.launchAgentPlist.path])
+        if launchctlJobRegistered() {
+            bootoutLaunchAgentIfLoaded()
+        }
+        try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", paths.launchAgentPlist.path])
+        guard let loaded = readLaunchAgentProgram(),
+              pathsMatch(loaded, wrapperPath) else {
+            let seen = readLaunchAgentProgram() ?? "(missing)"
+            throw DaemonManagerError.launchctlFailed(
+                "LaunchAgent program must be hearth-daemon-launch (saw \(seen))"
+            )
+        }
     }
 
     func unloadLaunchAgent() throws {
-        try runLaunchctl(arguments: ["unload", "-w", paths.launchAgentPlist.path])
+        bootoutLaunchAgentIfLoaded()
+    }
+
+    private func readLaunchAgentProgram() -> String? {
+        guard let output = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["print", launchAgentServiceName()]
+        ) else { return nil }
+        for line in output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("program = ") {
+                return String(trimmed.dropFirst("program = ".count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private func pathsMatch(_ loaded: String, _ expected: String) -> Bool {
+        let a = URL(fileURLWithPath: loaded).standardizedFileURL
+        let b = URL(fileURLWithPath: expected).standardizedFileURL
+        return a == b
+    }
+
+    private func bootoutLaunchAgentIfLoaded() {
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["bootout", launchAgentServiceName()]
+        )
     }
 
     /// True only when launchd reports a live PID (not `-` during a KeepAlive crash loop).

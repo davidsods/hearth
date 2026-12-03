@@ -127,6 +127,12 @@ echo "[3] LaunchAgent sync + daemon kickstart + Ollama"
 if ! bash "$SCRIPT_DIR/hearth-sync-launch-agent.sh"; then
   fail 30 "LaunchAgent sync failed (see launch-agent-sync output)"
 fi
+WRAPPER="$SUP/bin/hearth-daemon-launch"
+LA_PROG="$(launchctl print "$D" 2>/dev/null | awk -F' = ' '$1=="program" {print $2; exit}')"
+if [ -z "$LA_PROG" ] || [ "$LA_PROG" != "$WRAPPER" ]; then
+  fail 30 "LaunchAgent program must be hearth-daemon-launch (got: ${LA_PROG:-missing})"
+fi
+echo "    LaunchAgent program=$LA_PROG"
 launchctl kickstart -k "$D" 2>/dev/null || fail 30 "launchctl kickstart failed for $D"
 P1=$(lp pid); R1=$(lp runs)
 sleep 6

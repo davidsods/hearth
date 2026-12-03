@@ -7,11 +7,14 @@ import plistlib
 from pathlib import Path
 
 from hearth_daemon.launch_agent_sync import (
+    _program_path_from_print,
     build_plist_dict,
     ensure_wrapper,
+    program_is_wrapper,
     sync_launch_agent,
     wrapper_path,
 )
+from hearth_daemon import launch_agent_sync as las
 
 
 def test_build_plist_uses_wrapper_only(tmp_path: Path) -> None:
@@ -30,17 +33,8 @@ def test_sync_writes_wrapper_and_plist(tmp_path: Path, monkeypatch) -> None:
     plist_home.mkdir(parents=True)
     plist_file = plist_home / "com.hearth.daemon.plist"
 
-    def fake_home() -> Path:
-        return tmp_path
-
-    monkeypatch.setattr(
-        "hearth_daemon.launch_agent_sync.launch_agent_plist_path",
-        lambda: plist_file,
-    )
-    monkeypatch.setattr(
-        "hearth_daemon.launch_agent_sync.default_app_support",
-        lambda: tmp_path,
-    )
+    monkeypatch.setattr(las, "launch_agent_plist_path", lambda: plist_file)
+    monkeypatch.setattr(las, "default_app_support", lambda: tmp_path)
 
     status, changed = sync_launch_agent(app_support=tmp_path, load_if_needed=False)
     assert status == "ok"
@@ -55,3 +49,76 @@ def test_sync_skips_without_venv(tmp_path: Path) -> None:
     status, changed = sync_launch_agent(app_support=tmp_path, load_if_needed=False)
     assert status == "skipped_no_venv"
     assert changed is False
+
+
+def test_program_is_wrapper_samefile(tmp_path: Path) -> None:
+    wrap = tmp_path / "bin" / "hearth-daemon-launch"
+    wrap.parent.mkdir(parents=True)
+    wrap.write_text("#!/bin/sh")
+    wrap.chmod(0o755)
+    assert program_is_wrapper(str(wrap), wrap)
+
+
+def test_launchctl_program_path_parses_print() -> None:
+    sample = "state = running\nprogram = /tmp/hearth-daemon-launch\n"
+    assert _program_path_from_print(sample) == "/tmp/hearth-daemon-launch"
+
+
+def test_sync_bootstraps_when_loaded_program_is_stale(monkeypatch, tmp_path: Path) -> None:
+    venv_py = tmp_path / "venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("#!/bin/sh\ntrue\n")
+    venv_py.chmod(0o755)
+    plist = tmp_path / "LaunchAgents" / "com.hearth.daemon.plist"
+    plist.parent.mkdir(parents=True)
+    wrap = ensure_wrapper(tmp_path)
+    plist.write_bytes(plistlib.dumps(build_plist_dict(tmp_path), fmt=plistlib.FMT_XML))
+    calls: list[str] = []
+    programs = [str(tmp_path / "venv/bin/python"), str(wrap)]
+
+    def fake_program(_uid=None):
+        return programs[0] if len(programs) == 2 else programs[-1]
+
+    def fake_bootstrap(_p, _uid=None):
+        calls.append("bootstrap")
+        programs.pop(0)
+
+    monkeypatch.setattr(las, "launch_agent_plist_path", lambda: plist)
+    monkeypatch.setattr(las, "default_app_support", lambda: tmp_path)
+    monkeypatch.setattr(las, "launchctl_job_registered", lambda uid=None: True)
+    monkeypatch.setattr(las, "launchctl_program_path", fake_program)
+    monkeypatch.setattr(las, "bootout_launch_agent", lambda uid=None: calls.append("bootout"))
+    monkeypatch.setattr(las, "bootstrap_launch_agent", fake_bootstrap)
+
+    status, changed = sync_launch_agent(app_support=tmp_path, load_if_needed=True)
+    assert status == "ok"
+    assert changed is False
+    assert calls == ["bootout", "bootstrap"]
+
+
+def test_sync_noop_when_unchanged_and_wrapper_loaded(monkeypatch, tmp_path: Path) -> None:
+    venv_py = tmp_path / "venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("#!/bin/sh\ntrue\n")
+    venv_py.chmod(0o755)
+    plist = tmp_path / "LaunchAgents" / "com.hearth.daemon.plist"
+    plist.parent.mkdir(parents=True)
+    wrap = ensure_wrapper(tmp_path)
+    plist.write_bytes(plistlib.dumps(build_plist_dict(tmp_path), fmt=plistlib.FMT_XML))
+    calls: list[str] = []
+
+    monkeypatch.setattr(las, "launch_agent_plist_path", lambda: plist)
+    monkeypatch.setattr(las, "default_app_support", lambda: tmp_path)
+    monkeypatch.setattr(las, "launchctl_job_registered", lambda uid=None: True)
+    monkeypatch.setattr(las, "launchctl_program_path", lambda uid=None: str(wrap))
+    monkeypatch.setattr(las, "bootout_launch_agent", lambda uid=None: calls.append("bootout"))
+    monkeypatch.setattr(
+        las,
+        "bootstrap_launch_agent",
+        lambda p, uid=None: calls.append("bootstrap"),
+    )
+
+    status, changed = sync_launch_agent(app_support=tmp_path, load_if_needed=True)
+    assert status == "ok"
+    assert changed is False
+    assert calls == []
