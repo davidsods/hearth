@@ -19,10 +19,7 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     build_model_message_history,
 )
-from hearth_daemon.preference_reply import (
-    finalize_preference_turn_reply,
-    incomplete_preference_reply,
-)
+from hearth_daemon.preference_reply import finalize_preference_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
 from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
@@ -150,12 +147,6 @@ class ConversationService:
                     "Stored preference via pattern key=%s chat_id=%s", key, chat_id
                 )
 
-        if user_message_preference_incomplete(text):
-            self.memory.append_message(chat_id, "user", text)
-            reply = incomplete_preference_reply()
-            self.memory.append_message(chat_id, "assistant", reply)
-            return TurnResult(reply=reply, tools_invoked=[])
-
         turn_route = route_turn(text)
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
@@ -163,6 +154,7 @@ class ConversationService:
         history = build_model_message_history(
             prior,
             tool_profile=turn_route.tool_profile,
+            omit_history=turn_route.omit_model_history,
             limit=self.history_limit,
         )
         tools_invoked: list[str] = []

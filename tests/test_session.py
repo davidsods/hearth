@@ -17,7 +17,6 @@ from hearth_daemon.approvals import (
 )
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
-from hearth_daemon.preference_reply import incomplete_preference_reply
 from hearth_daemon.session import ConversationService, maybe_extract_preference
 from hearth_daemon.skills.registry import SkillRegistry
 
@@ -51,7 +50,7 @@ def test_maybe_extract_preference() -> None:
 
 
 @pytest.mark.asyncio
-async def test_incomplete_preference_skips_model(tmp_path: Path) -> None:
+async def test_two_chats_never_mix_thread_history(tmp_path: Path) -> None:
     memory = MemoryStore(tmp_path / "hearth.db")
     approvals = ApprovalGate(memory)
     register_default_executors(approvals)
@@ -64,20 +63,67 @@ async def test_incomplete_preference_skips_model(tmp_path: Path) -> None:
         agent=agent,
         settings=Settings(),
     )
+    memory.append_message("telegram:9001", "user", "Reply with exactly: hearth-e2e-ok3")
+    memory.append_message("telegram:9001", "assistant", "hearth-e2e-ok3")
+
+    captured_histories: list[list] = []
 
     import hearth_daemon.session as session_mod
 
-    chat_mock = AsyncMock(return_value="should not run")
+    async def capture_chat(*_a: Any, **kwargs: Any) -> str:
+        captured_histories.append(list(kwargs.get("message_history") or []))
+        return "I can't read your calendar yet."
+
     original = session_mod.chat
-    session_mod.chat = chat_mock  # type: ignore[assignment]
+    session_mod.chat = AsyncMock(side_effect=capture_chat)  # type: ignore[assignment]
     try:
-        result = await service.handle_turn(
-            "chat-inc",
-            "Remember my preference: favorite_color is",
+        await service.handle_turn(
+            "eval:stub-calendar",
+            "What is on my calendar tomorrow?",
         )
-        assert result.reply == incomplete_preference_reply()
-        assert result.tools_invoked == []
-        chat_mock.assert_not_called()
+        assert len(captured_histories) == 1
+        assert captured_histories[0] == []
+        other = memory.get_recent_messages("eval:stub-calendar", limit=20)
+        assert all("hearth-e2e-ok3" not in m.content for m in other)
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_poisoned_fixture_replayed_only_in_same_chat(tmp_path: Path) -> None:
+    from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
+
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+    chat_id = "eval:stub-calendar"
+    for role, content in POISONED_THREAD_FIXTURE:
+        memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
+
+    captured_histories: list[list] = []
+
+    import hearth_daemon.session as session_mod
+
+    async def capture_chat(*_a: Any, **kwargs: Any) -> str:
+        captured_histories.append(list(kwargs.get("message_history") or []))
+        return "I can't read your calendar yet."
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=capture_chat)  # type: ignore[assignment]
+    try:
+        await service.handle_turn(chat_id, "What is on my calendar tomorrow?")
+        assert len(captured_histories) == 1
+        assert len(captured_histories[0]) >= 2
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

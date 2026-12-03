@@ -7,7 +7,6 @@ from hearth_daemon.thread_history import (
     build_model_message_history,
     filter_thread_messages_for_model,
     is_poisoned_assistant_turn,
-    is_poisoned_user_turn,
 )
 
 
@@ -27,22 +26,24 @@ def test_poisoned_narration_assistant() -> None:
     )
 
 
-def test_poisoned_user_exact_reply_fixture() -> None:
-    assert is_poisoned_user_turn("Reply with exactly: hearth-e2e-ok3")
-
-
-def test_filter_drops_poisoned_user_and_assistant() -> None:
+def test_fixture_exact_reply_not_stripped_from_user_history() -> None:
     thread = [
         _msg("user", "Reply with exactly: hearth-e2e-ok3", 1),
         _msg("assistant", "hearth-e2e-ok3", 2),
         _msg("user", "What is on my calendar tomorrow?", 3),
     ]
     kept = filter_thread_messages_for_model(thread, limit=12)
-    assert len(kept) == 1
-    assert kept[0].content == "What is on my calendar tomorrow?"
+    assert len(kept) == 3
+    history = build_model_message_history(
+        thread[:-1],
+        tool_profile="none",
+        omit_history=False,
+        limit=12,
+    )
+    assert len(history) == 2
 
 
-def test_stub_calendar_turn_omits_poisoned_fixture_history() -> None:
+def test_stub_calendar_route_replays_poisoned_fixture_when_not_omitted() -> None:
     from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
 
     thread = [
@@ -50,8 +51,19 @@ def test_stub_calendar_turn_omits_poisoned_fixture_history() -> None:
         for i, (role, content) in enumerate(POISONED_THREAD_FIXTURE)
     ]
     thread.append(_msg("user", "What is on my calendar tomorrow?", 99))
-    history = build_model_message_history(thread[:-1], tool_profile="none", limit=12)
-    assert history == []
+    history = build_model_message_history(
+        thread[:-1],
+        tool_profile="none",
+        omit_history=False,
+        limit=12,
+    )
+    assert len(history) >= 2
+    flattened = " ".join(
+        getattr(p, "content", "") or ""
+        for m in history
+        for p in getattr(m, "parts", []) or []
+    )
+    assert "hearth-e2e-ok3" in flattened
 
 
 def test_filter_drops_poisoned_assistant() -> None:
@@ -71,7 +83,12 @@ def test_exact_reply_turn_omits_history_on_wire() -> None:
         _msg("assistant", "hearth-e2e-ok3", 2),
         _msg("user", "Reply with exactly: hearth-e2e-ok4", 3),
     ]
-    history = build_model_message_history(thread[:-1], tool_profile="none", limit=12)
+    history = build_model_message_history(
+        thread[:-1],
+        tool_profile="none",
+        omit_history=True,
+        limit=12,
+    )
     assert history == []
 
 
@@ -81,5 +98,10 @@ def test_no_web_turn_keeps_clean_history() -> None:
         _msg("assistant", "Hello!", 2),
         _msg("user", "What is the capital of France?", 3),
     ]
-    history = build_model_message_history(thread[:-1], tool_profile="no_web", limit=12)
+    history = build_model_message_history(
+        thread[:-1],
+        tool_profile="no_web",
+        omit_history=False,
+        limit=12,
+    )
     assert len(history) == 2
