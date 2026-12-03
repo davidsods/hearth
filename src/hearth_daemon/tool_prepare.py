@@ -10,6 +10,7 @@ from pydantic_ai.tools import ToolDefinition
 ToolProfile = Literal["all", "none", "no_web"]
 
 RESEARCH_WEB_TOOL_NAME = "research_web_page"
+WEB_PRESEARCH_TOOL_NAMES = frozenset({"search_web", RESEARCH_WEB_TOOL_NAME})
 SAVE_PREFERENCE_TOOL_NAME = "save_preference"
 PROPOSE_SKILL_TOOL_NAME = "propose_skill"
 SEARCH_LOCAL_FILES_TOOL_NAME = "search_local_files"
@@ -49,6 +50,12 @@ async def prepare_hearth_tools(
     )
 
     filtered = [td for td in filtered if tool_name_offered_to_model(td.name)]
+    if getattr(ctx.deps, "web_presearch_done", False):
+        # Web-intent turn already searched in code: only web tools stay on the wire
+        # (llama3.2 otherwise wanders into search_local_files). search_web stays visible
+        # because hiding it makes small models print a fake JSON call; it returns the
+        # cached pre-search result.
+        filtered = [td for td in filtered if td.name in WEB_PRESEARCH_TOOL_NAMES]
 
     user_text = getattr(ctx.deps, "user_turn_text", "") or ""
     if user_message_requests_preference_save(user_text):

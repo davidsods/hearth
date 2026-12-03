@@ -27,6 +27,7 @@ from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.tools import web_research as web_research_mod
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
+from hearth_daemon.tools.web_search_turn import run_web_search
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 from hearth_daemon.tools.web_research import WebResearchError
 
@@ -68,30 +69,19 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             query: Short web search query.
             limit: Max URLs to return (1–8).
         """
-        ctx.deps.tools_invoked.append("search_web")
         denied = research_web_page_denied(ctx.deps.user_turn_text)
         if denied is not None:
+            ctx.deps.tools_invoked.append("search_web")
             return denied
         if not settings.web_research_enabled:
+            ctx.deps.tools_invoked.append("search_web")
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
-        capped = max(1, min(8, limit))
-        try:
-            urls = await web_search_mod.search_web_urls(
-                query.strip() or ctx.deps.user_turn_text, max_results=capped
-            )
-        except WebResearchError as exc:
-            logger.warning("search_web failed query=%r err=%s", query, exc)
-            ctx.deps.research_tool_error = True
-            return f"TOOL_ERROR: Web search failed ({exc}). Do not invent URLs."
-        except Exception as exc:
-            logger.warning("search_web failed query=%r err=%s", query, exc)
-            ctx.deps.research_tool_error = True
-            return f"TOOL_ERROR: Web search failed ({exc}). Do not invent URLs."
-        if not urls:
-            return "TOOL_ERROR: No search results. Do not invent URLs."
-        ctx.deps.allowed_research_urls.update(urls)
-        lines = "\n".join(f"- {u}" for u in urls)
-        return f"Search results (use research_web_page with one of these URLs):\n{lines}"
+        return await run_web_search(
+            ctx.deps,
+            query,
+            limit=limit,
+            max_bytes=settings.web_research_max_bytes,
+        )
 
     @agent.tool
     async def research_web_page(ctx: RunContext[AgentDeps], url: str) -> str:
