@@ -6,15 +6,15 @@ from typing import Literal
 
 NoticeKind = Literal["background_items_informational", "permission_prompt", "unknown"]
 
-_BACKGROUND_MARKERS = (
+_BACKGROUND_TITLE_MARKERS = (
     "background items",
     "background item",
+    "app background activity",
+    "background activity",
 )
-_BACKGROUND_BODY = (
+_BACKGROUND_BODY_HINTS = (
     "can run in the background",
     "login items",
-    "login items & extensions",
-    "login items and extensions",
 )
 
 # Real TCC / privacy prompts (never auto-dismissed by verify).
@@ -49,11 +49,21 @@ def normalize_ocr_text(text: str) -> str:
     return " ".join(text.lower().split())
 
 
+def _has_background_activity_body_pair(norm: str) -> bool:
+    return "can run in the background" in norm and "login items" in norm
+
+
+def _has_background_activity_title(norm: str) -> bool:
+    return any(m in norm for m in _BACKGROUND_TITLE_MARKERS)
+
+
 def is_background_items_informational(text: str) -> bool:
     norm = normalize_ocr_text(text)
-    if not any(m in norm for m in _BACKGROUND_MARKERS):
+    if _has_background_activity_body_pair(norm):
+        return True
+    if not _has_background_activity_title(norm):
         return False
-    return any(m in norm for m in _BACKGROUND_BODY)
+    return any(m in norm for m in _BACKGROUND_BODY_HINTS)
 
 
 def is_permission_prompt(text: str) -> bool:
@@ -62,8 +72,8 @@ def is_permission_prompt(text: str) -> bool:
     norm = normalize_ocr_text(text)
     if any(m in norm for m in _PERMISSION_MARKERS):
         return True
-    # Allow / Don't Allow buttons without background-items wording.
-    if "allow" in norm and "background items" not in norm:
+    # Standalone Allow / Don't Allow chips — not the Login Items informational banner.
+    if "allow" in norm and not _has_background_activity_body_pair(norm):
         return True
     return False
 
