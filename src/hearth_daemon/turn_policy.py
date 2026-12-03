@@ -229,7 +229,22 @@ def user_message_requests_stub_capability(text: str) -> bool:
 
 def user_message_needs_mac_tools(text: str) -> bool:
     """True when the user asked for file search or skill registry actions."""
-    return _looks_like_file_request(text) or _looks_like_skill_request(text)
+    return (
+        _looks_like_file_request(text)
+        or _looks_like_preference_list_request(text)
+        or _looks_like_skill_request(text)
+    )
+
+
+def _looks_like_preference_list_request(text: str) -> bool:
+    lowered = text.lower()
+    clues = (
+        "saved preferences",
+        "my preferences",
+        "preferences do you have",
+        "preferences have you saved",
+    )
+    return any(c in lowered for c in clues)
 
 
 def _looks_like_file_request(text: str) -> bool:
@@ -239,6 +254,7 @@ def _looks_like_file_request(text: str) -> bool:
         "find my file",
         "find my ",
         "search my files",
+        "local file",
         "search for file",
         "search files",
         "file named",
