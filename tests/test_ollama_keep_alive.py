@@ -51,3 +51,13 @@ def test_merge_model_settings_extra_body() -> None:
 def test_ollama_extra_body() -> None:
     s = Settings(HEARTH_OLLAMA_KEEP_ALIVE="30m")
     assert ollama_extra_body(s) == {"keep_alive": "30m"}
+
+
+@pytest.mark.asyncio
+async def test_preload_skipped_when_disabled() -> None:
+    from hearth_daemon.ollama_runtime import preload_ollama_model
+
+    s = Settings(HEARTH_OLLAMA_PRELOAD_ON_STARTUP=False)
+    result = await preload_ollama_model(s)
+    assert result.ok is True
+    assert "disabled" in result.detail.lower()
