@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+import subprocess
 from pathlib import Path
 
 from hearth_daemon.launch_agent_sync import (
@@ -64,6 +65,26 @@ def test_launchctl_program_path_parses_print() -> None:
     assert _program_path_from_print(sample) == "/tmp/hearth-daemon-launch"
 
 
+def test_bootstrap_retries_io_error_then_succeeds(monkeypatch, tmp_path: Path) -> None:
+    plist = tmp_path / "job.plist"
+    plist.write_text("<?xml version='1.0'?><plist/>")
+    calls: list[int] = []
+
+    def fake_bootstrap(_plist: Path, _uid=None) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise subprocess.CalledProcessError(
+                5,
+                "bootstrap",
+                stderr="Bootstrap failed: 5: Input/output error",
+            )
+
+    monkeypatch.setattr(las, "bootstrap_launch_agent", fake_bootstrap)
+    err = las.bootstrap_launch_agent_with_retry(plist, sleep_fn=lambda _s: None)
+    assert err is None
+    assert len(calls) == 2
+
+
 def test_sync_bootstraps_when_loaded_program_is_stale(monkeypatch, tmp_path: Path) -> None:
     venv_py = tmp_path / "venv" / "bin" / "python"
     venv_py.parent.mkdir(parents=True)
@@ -86,14 +107,41 @@ def test_sync_bootstraps_when_loaded_program_is_stale(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(las, "launch_agent_plist_path", lambda: plist)
     monkeypatch.setattr(las, "default_app_support", lambda: tmp_path)
     monkeypatch.setattr(las, "launchctl_job_registered", lambda uid=None: True)
+
+    def fake_reload(_plist, _wrap, uid=None, sleep_fn=None):
+        calls.append("bootout")
+        calls.append("bootstrap")
+        programs.pop(0)
+
     monkeypatch.setattr(las, "launchctl_program_path", fake_program)
-    monkeypatch.setattr(las, "bootout_launch_agent", lambda uid=None: calls.append("bootout"))
-    monkeypatch.setattr(las, "bootstrap_launch_agent", fake_bootstrap)
+    monkeypatch.setattr(las, "reload_launch_agent_job", fake_reload)
 
     status, changed = sync_launch_agent(app_support=tmp_path, load_if_needed=True)
     assert status == "ok"
     assert changed is False
     assert calls == ["bootout", "bootstrap"]
+
+
+def test_sync_ok_when_bootstrap_errors_but_program_correct(monkeypatch, tmp_path: Path) -> None:
+    venv_py = tmp_path / "venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("#!/bin/sh\ntrue\n")
+    venv_py.chmod(0o755)
+    plist = tmp_path / "LaunchAgents" / "com.hearth.daemon.plist"
+    plist.parent.mkdir(parents=True)
+    wrap = ensure_wrapper(tmp_path)
+    plist.write_bytes(plistlib.dumps(build_plist_dict(tmp_path), fmt=plistlib.FMT_XML))
+
+    monkeypatch.setattr(las, "launch_agent_plist_path", lambda: plist)
+    monkeypatch.setattr(las, "default_app_support", lambda: tmp_path)
+    monkeypatch.setattr(las, "launchctl_job_registered", lambda uid=None: True)
+    monkeypatch.setattr(las, "launchctl_program_path", lambda uid=None: str(wrap))
+    io_err = subprocess.CalledProcessError(5, "bootstrap", stderr="Bootstrap failed: 5: Input/output error")
+    monkeypatch.setattr(las, "reload_launch_agent_job", lambda *a, **k: io_err)
+
+    status, changed = sync_launch_agent(app_support=tmp_path, load_if_needed=True)
+    assert status == "ok"
+    assert changed is False
 
 
 def test_sync_noop_when_unchanged_and_wrapper_loaded(monkeypatch, tmp_path: Path) -> None:
