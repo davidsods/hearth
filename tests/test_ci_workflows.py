@@ -15,7 +15,7 @@ def test_ci_skips_drafts_and_docs() -> None:
     assert "docs/**" in text
 
 
-def test_macos_build_has_skip_job_and_path_filter() -> None:
+def test_macos_build_pr_stub_and_build_mac_label() -> None:
     text = (REPO / ".github/workflows/macos-build.yml").read_text(encoding="utf-8")
     assert "dorny/paths-filter" in text
     assert "xcodebuild-skipped" in text
@@ -23,5 +23,14 @@ def test_macos_build_has_skip_job_and_path_filter() -> None:
     assert text.count("name: Xcode Release build (adhoc)") >= 2
     assert "build-tg-tools.sh" in text
     assert "scripts/tg/**" in text
-    assert "src/**" not in text
-    assert "draft == false" in text
+    assert "build-mac" in text
+    assert "cursor[bot]" in text
+    assert "real_macos" in text
+    assert "refs/heads/main" in text
+
+
+def test_macos_release_dispatch_only() -> None:
+    text = (REPO / ".github/workflows/macos-app-release.yml").read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in text
+    assert "hearth-v*" not in text
+    assert "    tags:" not in text

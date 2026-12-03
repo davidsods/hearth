@@ -8,7 +8,7 @@ on:
       - "**/*.md"
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
@@ -29,7 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      macos: ${{ steps.outputs.macos }}
+      macos_paths: ${{ steps.outputs.macos_paths }}
+      real_macos: ${{ steps.outputs.real_macos }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -43,19 +44,54 @@ jobs:
               - ".github/workflows/macos-build.yml"
               - ".github/workflows/macos-app-release.yml"
       - id: outputs
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          ACTOR: ${{ github.actor }}
+          PR_USER: ${{ github.event.pull_request.user.login }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PATHS_MACOS: ${{ steps.filter.outputs.macos }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "macos=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ steps.filter.outputs.macos }}" = "true" ]; then
-            echo "macos=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "macos=false" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          has_label_build_mac=false
+          if [ "$EVENT" = "pull_request" ]; then
+            if printf '%s' "$PR_LABELS" | grep -q 'build-mac'; then
+              has_label_build_mac=true
+            fi
           fi
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "real_macos=true" >> "$GITHUB_OUTPUT"
+            echo "macos_paths=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            echo "macos_paths=$PATHS_MACOS" >> "$GITHUB_OUTPUT"
+            if [ "$PATHS_MACOS" = "true" ]; then
+              echo "real_macos=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "real_macos=false" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "macos_paths=$PATHS_MACOS" >> "$GITHUB_OUTPUT"
+            if [ "$has_label_build_mac" = "true" ]; then
+              echo "real_macos=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "real_macos=false" >> "$GITHUB_OUTPUT"
+              if [ "$PR_USER" = "cursor[bot]" ] || [ "$ACTOR" = "cursor[bot]" ]; then
+                echo "cursor[bot] PR without build-mac → macOS runner disabled"
+              fi
+            fi
+            exit 0
+          fi
+          echo "macos_paths=false" >> "$GITHUB_OUTPUT"
+          echo "real_macos=false" >> "$GITHUB_OUTPUT"
 
   xcodebuild:
     name: Xcode Release build (adhoc)
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: needs.changes.outputs.real_macos == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -120,11 +156,12 @@ jobs:
   xcodebuild-skipped:
     name: Xcode Release build (adhoc)
     needs: changes
-    if: needs.changes.outputs.macos != 'true'
+    if: needs.changes.outputs.real_macos != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: macOS build not required for this diff
+      - name: macOS build deferred (Ubuntu stub for required checks)
         run: |
-          echo "No changes under HearthApp/, scripts/tg/, build-tg-tools.sh, or macOS workflows."
-          echo "Skipping paid macOS runner (required check reports success)."
+          echo "Pull requests use this Ubuntu stub unless labeled build-mac."
+          echo "Paid macOS runners run on: push to main (app/Swift paths), workflow_dispatch, or build-mac PRs."
+          echo "Required check reports success without billing macOS minutes."

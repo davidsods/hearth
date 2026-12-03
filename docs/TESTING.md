@@ -2,7 +2,7 @@
 
 ## Continuous integration (GitHub Actions)
 
-**pytest** and **shellcheck** run on **ubuntu-latest** for non-draft PRs that touch code (not docs-only). **Xcode + `scripts/tg` swiftc** run on **macos-15-intel** only when `HearthApp/`, `scripts/tg/`, or the macOS workflows change; other PRs get a cheap Ubuntu **skip** job with the same check name. Draft PRs and docs-only pushes do not start workflows. See **[ci-minutes.md](./ci-minutes.md)** for billed-minute estimates.
+**pytest** and **shellcheck** run on **ubuntu-latest** for non-draft PRs that touch code (not docs-only). **Xcode** runs on **macos-15-intel** on **push to `main`** (app/Swift paths), **workflow_dispatch**, or PRs labeled **`build-mac`**; ordinary PRs get a cheap Ubuntu stub with the same check name. Draft PRs, docs-only paths, and **`cursor[bot]`** PRs never bill macOS unless **`build-mac`**. See **[ci-minutes.md](./ci-minutes.md)**.
 
 ## Mac post-merge verification (`hearth-mac-verify.sh`)
 

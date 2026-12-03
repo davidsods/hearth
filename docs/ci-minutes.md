@@ -1,35 +1,43 @@
 # GitHub Actions — minute budget
 
-Private repos bill **macOS runners at 10×** wall time. These workflows are tuned so most PRs never start a paid macOS job.
+Private repos bill **macOS runners at 10×** wall time. These workflows minimize paid macOS time on pull requests.
 
-## What runs when
+## Trigger table
 
-| Trigger | CI (`ci.yml`) | macOS build (`macos-build.yml`) |
-|--------|----------------|----------------------------------|
-| **Draft PR** | Skipped | Skipped |
-| **Docs / markdown only** | Skipped (`paths-ignore`) | Skipped |
-| **Python / scripts only** | Ubuntu: shellcheck + pytest | Ubuntu skip job only (~30s) |
-| **HearthApp / `scripts/tg/` / tg build script / macOS workflows** | Ubuntu (as above) | **macOS**: swiftc tg-tools + `xcodebuild` |
-| **push `main`** | Same rules | Same rules |
+| Event | CI (`ci.yml`) | macOS build (`macos-build.yml`) | Release (`macos-app-release.yml`) |
+|--------|----------------|----------------------------------|-----------------------------------|
+| **Draft PR** | Skipped | Skipped | — |
+| **Docs / markdown only** | Skipped (`paths-ignore`) | Skipped | — |
+| **Open PR** (default) | Ubuntu: shellcheck + pytest | **Ubuntu stub** only (same job name) | — |
+| **PR + label `build-mac`** | Ubuntu | **macOS** swiftc + xcodebuild | — |
+| **PR from `cursor[bot]`** | Ubuntu | **Ubuntu stub** (unless `build-mac`) | — |
+| **Push `main`** (app/Swift/macOS workflow paths) | Ubuntu | **macOS** | — |
+| **Push `main`** (other paths) | Ubuntu | Ubuntu stub | — |
+| **`workflow_dispatch`** (macOS build) | — | **macOS** | — |
+| **`workflow_dispatch`** (release) | — | — | **macOS** release |
 
-`concurrency` with **cancel-in-progress** is enabled per branch so a new push cancels an in-flight run.
+Tag push **does not** start the release workflow; cut releases with **workflow_dispatch** only.
+
+`concurrency` with **cancel-in-progress** per branch/ref cancels superseded runs.
 
 ## Expected billed minutes (approx.)
 
-| PR type | Ubuntu wall | macOS wall | Billed minutes (macOS ×10) | Typical total billed |
-|--------|-------------|------------|----------------------------|----------------------|
-| Docs only | — | — | 0 | **0** (workflows not triggered) |
-| Daemon / scripts / evals | ~4–7 min × 2 jobs | skip job ~0.5 min | 0 | **~8–14** |
-| App or Swift tg-tools | ~4–7 min × 2 jobs | ~12–25 min | **~120–250** | **~130–270** |
-
-Release builds (`macos-app-release.yml`, `workflow_dispatch` or tag) are **manual** and always use macOS (~15–30 min wall → **150–300** billed).
+| Change type | Ubuntu wall | macOS wall | Typical billed total |
+|-------------|-------------|------------|----------------------|
+| Docs only | — | — | **0** (no workflow) |
+| Typical PR (daemon/scripts) | ~4–7 min × 2 jobs | stub ~0.5 min | **~8–14** |
+| PR with `build-mac` | ~4–7 min × 2 | ~15–30 min | **~160–310** |
+| Push `main` with app changes | ~4–7 min × 2 | ~15–30 min | **~160–310** |
+| Manual release dispatch | — | ~15–30 min | **~150–300** |
 
 ## Required checks
 
-`scripts/ci-check-sha.sh` still expects:
+`scripts/ci-check-sha.sh` expects:
 
 1. **CI** — `install/uninstall scripts (bash -n, shellcheck)`
 2. **CI** — `Python tests (pytest)`
-3. **macOS build (Hearth.app)** — `Xcode Release build (adhoc)` (real build or intentional Ubuntu skip job)
+3. **macOS build (Hearth.app)** — `Xcode Release build (adhoc)` (real macOS or Ubuntu stub)
 
-See also [TESTING.md](./TESTING.md) and [RISKS.md](./RISKS.md) (#43 billing / runner capacity).
+Label **`build-mac`** on a PR when you intentionally need a full Xcode build before merge.
+
+See also [TESTING.md](./TESTING.md) and [RISKS.md](./RISKS.md) (#43).
