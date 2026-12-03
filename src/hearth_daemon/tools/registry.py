@@ -23,10 +23,11 @@ from hearth_daemon.tools.reminders_adapter import (
     list_open_reminders,
 )
 from hearth_daemon.turn_policy import research_web_page_denied
+from hearth_daemon.tools import web_research as web_research_mod
+from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 from hearth_daemon.tools.web_research import WebResearchError
-from hearth_daemon.tools.web_search import search_web_urls
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,9 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
         capped = max(1, min(8, limit))
         try:
-            urls = await search_web_urls(query.strip() or ctx.deps.user_turn_text, max_results=capped)
+            urls = await web_search_mod.search_web_urls(
+                query.strip() or ctx.deps.user_turn_text, max_results=capped
+            )
         except WebResearchError as exc:
             logger.warning("search_web failed query=%r err=%s", query, exc)
             ctx.deps.research_tool_error = True
@@ -112,7 +115,13 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
         if body.strip().upper().startswith("TOOL_ERROR"):
             ctx.deps.research_tool_error = True
             return body
-        return sanitize_fetched_page_body(body)
+        sanitized = sanitize_fetched_page_body(body)
+        header, sep, rest = sanitized.partition("\n\n")
+        if sep and header.lower().startswith("content from "):
+            ctx.deps.research_fetched_plaintext = rest.strip()
+        else:
+            ctx.deps.research_fetched_plaintext = sanitized.strip()
+        return sanitized
 
     @agent.tool
     def search_email(ctx: RunContext[AgentDeps], query: str) -> str:

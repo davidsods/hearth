@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import html as html_module
 import logging
 import re
 import time
 from html.parser import HTMLParser
 from typing import Awaitable, Callable
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
@@ -71,11 +73,118 @@ def _collect_unique_urls(
 
 
 def _href_links(html: str, *, class_hint: str | None = None) -> list[str]:
+    flags = re.IGNORECASE | re.DOTALL
     if class_hint:
-        pattern = rf'<a[^>]+class="[^"]*{re.escape(class_hint)}[^"]*"[^>]+href="(https?://[^"]+)"'
+        pattern = (
+            rf'<a[^>]+class="[^"]*{re.escape(class_hint)}[^"]*"[^>]+href="([^"]+)"'
+        )
     else:
-        pattern = r'href="(https?://[^"]+)"'
-    return re.findall(pattern, html, flags=re.IGNORECASE)
+        pattern = r'href="([^"]+)"'
+    return [html_module.unescape(h) for h in re.findall(pattern, html, flags=flags)]
+
+
+def _decode_duckduckgo_redirect(href: str) -> str | None:
+    href = href.strip()
+    if not href:
+        return None
+    if href.startswith("//"):
+        href = f"https:{href}"
+    parsed = urlparse(href)
+    query = parse_qs(parsed.query)
+    if "uddg" in query and query["uddg"]:
+        return unquote(query["uddg"][0])
+    match = re.search(r"[?&]uddg=([^&\"]+)", href, flags=re.IGNORECASE)
+    if match:
+        return unquote(match.group(1))
+    return None
+
+
+def _decode_bing_ck_redirect(href: str) -> str | None:
+    href = html_module.unescape(href)
+    match = re.search(r"[?&]u=(a1[a-zA-Z0-9_-]+)", href)
+    if not match:
+        return None
+    encoded = match.group(1)[2:]
+    pad = "=" * (-len(encoded) % 4)
+    try:
+        return base64.urlsafe_b64decode(encoded + pad).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _resolve_result_href(href: str, *, skip_hosts: frozenset[str]) -> str | None:
+    href = href.strip()
+    if not href or href.startswith("javascript:"):
+        return None
+    if "duckduckgo.com/l/" in href or "uddg=" in href:
+        decoded = _decode_duckduckgo_redirect(href)
+        if decoded:
+            href = decoded
+    elif "bing.com/ck/a" in href:
+        decoded = _decode_bing_ck_redirect(href)
+        if decoded:
+            href = decoded
+    if href.startswith("//"):
+        href = f"https:{href}"
+    if not href.startswith("http"):
+        return None
+    if any(host in href for host in skip_hosts):
+        return None
+    try:
+        return normalize_research_url(href)
+    except ValueError:
+        return None
+
+
+def parse_bing_result_urls(html: str, *, max_results: int) -> list[str]:
+    skip = frozenset({"bing.com", "microsoft.com"})
+    links: list[str] = []
+    for block in re.finditer(
+        r'<li class="b_algo"[^>]*>(.*?)</li>',
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    ):
+        for match in re.finditer(
+            r'<h2>\s*<a[^>]+href="([^"]+)"',
+            block.group(1),
+            flags=re.IGNORECASE,
+        ):
+            links.append(html_module.unescape(match.group(1)))
+            break
+    if not links:
+        for match in re.finditer(
+            r'href="(https://www\.bing\.com/ck/a[^"]+)"',
+            html,
+            flags=re.IGNORECASE,
+        ):
+            links.append(html_module.unescape(match.group(1)))
+    out: list[str] = []
+    seen: set[str] = set()
+    for href in links:
+        resolved = _resolve_result_href(href, skip_hosts=skip)
+        if not resolved or resolved in seen:
+            continue
+        seen.add(resolved)
+        out.append(resolved)
+        if len(out) >= max_results:
+            break
+    return out
+
+
+def parse_duckduckgo_lite_urls(html: str, *, max_results: int) -> list[str]:
+    skip = frozenset({"duckduckgo.com"})
+    candidates = _href_links(html, class_hint="result-link") or _href_links(html)
+    out: list[str] = []
+    seen: set[str] = set()
+    for href in candidates:
+        resolved = _resolve_result_href(href, skip_hosts=skip)
+        if not resolved or resolved in seen:
+            continue
+        seen.add(resolved)
+        out.append(resolved)
+        if len(out) >= max_results:
+            break
+    return out
 
 
 async def _post_with_retry(
@@ -190,15 +299,16 @@ async def _search_duckduckgo_lite(
         params={"q": query},
         deadline=deadline,
     )
-    links = _href_links(resp.text, class_hint="result-link")
-    if not links:
-        links = _href_links(resp.text)
-    return _collect_unique_urls(
-        links,
-        max_results=max_results,
-        seen=seen,
-        skip_hosts=frozenset({"duckduckgo.com"}),
-    )
+    urls = parse_duckduckgo_lite_urls(resp.text, max_results=max_results)
+    out: list[str] = []
+    for url in urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+        if len(out) >= max_results:
+            break
+    return out
 
 
 async def _search_brave_html(
@@ -247,22 +357,16 @@ async def _search_bing_html(
         params={"q": query},
         deadline=deadline,
     )
-    links = [
-        m.group(1)
-        for m in re.finditer(
-            r'<li class="b_algo"[^>]*>.*?<a href="(https?://[^"]+)"',
-            resp.text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-    ]
-    if not links:
-        links = _href_links(resp.text, class_hint="tilk")
-    return _collect_unique_urls(
-        links,
-        max_results=max_results,
-        seen=seen,
-        skip_hosts=frozenset({"bing.com", "microsoft.com"}),
-    )
+    urls = parse_bing_result_urls(resp.text, max_results=max_results)
+    out: list[str] = []
+    for url in urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+        if len(out) >= max_results:
+            break
+    return out
 
 
 _Backend = Callable[
@@ -306,11 +410,12 @@ async def search_web_urls(
         _search_brave_html,
         _search_bing_html,
     )
-    last_error: WebResearchError | None = None
+    outcomes: list[str] = []
     seen: set[str] = set()
     try:
         for backend in backends:
             if time.monotonic() >= deadline:
+                outcomes.append(f"{backend.__name__}: time budget exhausted")
                 break
             try:
                 urls = await _run_backend(
@@ -322,7 +427,7 @@ async def search_web_urls(
                     deadline=deadline,
                 )
             except WebResearchError as exc:
-                last_error = exc
+                outcomes.append(f"{backend.__name__}: {exc}")
                 logger.warning(
                     "Web search backend %s failed query=%r: %s",
                     backend.__name__,
@@ -332,8 +437,11 @@ async def search_web_urls(
                 continue
             if urls:
                 return urls[:max_results]
-        if last_error is not None:
-            raise last_error
+            outcomes.append(f"{backend.__name__}: 0 parsed results")
+        if outcomes:
+            raise WebResearchError(
+                "Web search failed (" + "; ".join(outcomes) + ")."
+            )
         raise WebResearchError("Web search returned no results.")
     finally:
         if owns_client:

@@ -216,6 +216,7 @@ class ConversationService:
                 reply,
                 tools_invoked=tools_invoked,
                 research_tool_error=deps.research_tool_error,
+                research_fetched_plaintext=deps.research_fetched_plaintext,
             )
             reply = sanitize_assistant_reply(reply)
 

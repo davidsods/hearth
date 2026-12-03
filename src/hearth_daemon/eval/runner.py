@@ -304,6 +304,10 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
                 msg.get("role", "user"),
                 msg.get("content", ""),
             )
+        if fixtures or fail_hosts:
+            runtime._install_web_fixture(fixtures, fail_hosts=fail_hosts)
+        if parsed.hermetic_search_urls:
+            runtime._install_hermetic_search(parsed.hermetic_search_urls)
 
     if parsed.restart_before_prompt:
         runtime.service = runtime._build_service()

@@ -54,6 +54,45 @@ async def test_search_web_returns_tool_error_when_backend_raises(
 
 
 @pytest.mark.asyncio
+async def test_search_web_tool_uses_module_level_search_patch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hearth_daemon.tools.web_search as web_search_mod
+
+    seen: list[str] = []
+
+    async def stub(query: str, *, max_results: int = 5, client=None) -> list[str]:
+        seen.append(query)
+        return ["https://hearth-eval-search.example/stub"]
+
+    monkeypatch.setattr(web_search_mod, "search_web_urls", stub)
+
+    settings = Settings(data_dir=tmp_path / "cfg")
+    agent = build_agent(settings)
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    skills = SkillRegistry(memory, tmp_path / "skills")
+    deps = AgentDeps(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        chat_id="1",
+        user_turn_text="Use the web to find official Python site.",
+        tool_profile="all",
+        tools_invoked=[],
+    )
+    test_model = TestModel(call_tools=["search_web"], custom_output_text="Done.")
+    await agent.run(
+        "Use the web to find official Python site.",
+        deps=deps,
+        model=test_model,
+    )
+    assert seen
+    memory.close()
+
+
+@pytest.mark.asyncio
 async def test_research_fetch_search_fallback_swallows_search_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -66,8 +105,11 @@ async def test_research_fetch_search_fallback_swallows_search_error(
         _ = url
         return "fixture page"
 
-    monkeypatch.setattr(research_fetch_mod, "search_web_urls", boom)
-    monkeypatch.setattr(research_fetch_mod, "fetch_page_text", fake_fetch)
+    import hearth_daemon.tools.web_search as web_search_mod
+    import hearth_daemon.tools.web_research as web_research_mod
+
+    monkeypatch.setattr(web_search_mod, "search_web_urls", boom)
+    monkeypatch.setattr(web_research_mod, "fetch_page_text", fake_fetch)
 
     _url, body, _allowed = await research_fetch_mod.fetch_research_page_with_fallback(
         "https://invented.example/only-from-search",

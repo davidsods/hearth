@@ -7,7 +7,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from hearth_daemon.eval.models import HearthEvalInputs
 from hearth_daemon.eval.runner import EvalRunConfig, EvalRuntime
 from hearth_daemon.config import Settings
 import hearth_daemon.tools.web_research as web_research_mod
