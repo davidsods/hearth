@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import PrepareTools
@@ -213,6 +214,7 @@ async def chat(
     user_text: str,
     message_history: list[ModelMessage] | None = None,
     disable_tools: bool = False,
+    model: Any | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
     # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
@@ -229,10 +231,12 @@ async def chat(
         agent=agent,
     )
     model_settings = {"tool_choice": "none"} if disable_tools else None
-    result = await agent.run(
-        user_text,
-        deps=deps,
-        message_history=history,
-        model_settings=model_settings,
-    )
+    run_kwargs: dict[str, Any] = {
+        "deps": deps,
+        "message_history": history,
+        "model_settings": model_settings,
+    }
+    if model is not None:
+        run_kwargs["model"] = model
+    result = await agent.run(user_text, **run_kwargs)
     return result.output

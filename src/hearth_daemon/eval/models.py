@@ -1,0 +1,60 @@
+"""Typed eval case inputs/outputs for pydantic-evals."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class HearthEvalInputs:
+    """One eval turn (plus optional setup turns) from dataset YAML."""
+
+    prompt: str
+    pre_turns: list[str] = field(default_factory=list)
+    restart_before_prompt: bool = False
+    seed_messages: list[dict[str, str]] = field(default_factory=list)
+    web_fixture_url: str | None = None
+    web_fixture_html: str | None = None
+
+    @classmethod
+    def parse(cls, raw: Any) -> HearthEvalInputs:
+        if isinstance(raw, str):
+            return cls(prompt=raw)
+        if not isinstance(raw, dict):
+            raise TypeError(f"eval inputs must be str or dict, got {type(raw)!r}")
+        pre_turns = list(raw.get("peturns") or [])
+        seed = list(raw.get("seed_messages") or [])
+        return cls(
+            prompt=str(raw["prompt"]),
+            pre_turns=[str(p) for p in pre_turns],
+            restart_before_prompt=bool(raw.get("restart_before_prompt")),
+            seed_messages=seed,
+            web_fixture_url=raw.get("web_fixture_url"),
+            web_fixture_html=raw.get("web_fixture_html"),
+        )
+
+
+@dataclass
+class HearthEvalOutput:
+    """Task output passed to pydantic-evals evaluators."""
+
+    reply: str
+    tools_invoked: list[str] = field(default_factory=list)
+    pattern_preference_saved: bool = False
+    timed_out: bool = False
+    preference_key: str | None = None
+    preference_value: str | None = None
+    pending_approval: bool = False
+
+
+def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
+    return {
+        "reply": out.reply,
+        "tools_invoked": list(out.tools_invoked),
+        "pattern_preference_saved": out.pattern_preference_saved,
+        "timed_out": out.timed_out,
+        "preference_key": out.preference_key,
+        "preference_value": out.preference_value,
+        "pending_approval": out.pending_approval,
+    }

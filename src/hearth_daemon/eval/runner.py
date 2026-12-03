@@ -1,24 +1,306 @@
-"""Run eval cases through ConversationService + local Ollama."""
+"""Run eval datasets through ConversationService (+ optional TestModel)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import tempfile
-import time
-from collections.abc import Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Callable
+
+from pydantic_evals import Dataset, set_eval_attribute
+from pydantic_evals.lifecycle import CaseLifecycle
+from pydantic_evals.reporting import EvaluationReport, ReportCase
+from pydantic_ai.models.test import TestModel
 
 from hearth_daemon.agent import build_agent
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
 from hearth_daemon.config import Settings
-from hearth_daemon.eval.cases import DEFAULT_EVAL_CASES, EvalCase, check_expectation
 from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
+from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput, output_to_dict
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.session import ConversationService
 from hearth_daemon.skills.registry import SkillRegistry
 
 CASE_TIMEOUT_SEC = 90.0
+_current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_eval_case", default=None
+)
+
+
+@dataclass
+class EvalRunConfig:
+    settings: Settings
+    work_dir: Path
+    with_poisoned_history: bool = False
+    test_model: TestModel | None = None
+    web_fixture: dict[str, str] | None = None
+
+
+class HearthEvalLifecycle(CaseLifecycle):
+    async def setup(self) -> None:
+        _current_case.set(self.case.name)
+
+
+class EvalRuntime:
+    """Per-dataset conversation runtime (shared DB, isolated per case chat id)."""
+
+    def __init__(self, config: EvalRunConfig) -> None:
+        self.config = config
+        work = config.work_dir.resolve()
+        work.mkdir(parents=True, exist_ok=True)
+        self.db_path = work / "eval-hearth.db"
+        self.skills_dir = work / "skills"
+        self.skills_dir.mkdir(exist_ok=True)
+        self.memory = MemoryStore(self.db_path)
+        self.approvals = ApprovalGate(self.memory)
+        register_default_executors(self.approvals)
+        self.skills = SkillRegistry(self.memory, self.skills_dir)
+        self.agent = build_agent(config.settings)
+        self._fetch_page_text_original: Any = None
+        if config.web_fixture:
+            self._install_web_fixture(config.web_fixture)
+        self.service = self._build_service()
+
+    def _build_service(self) -> ConversationService:
+        return ConversationService(
+            memory=self.memory,
+            approvals=self.approvals,
+            skills=self.skills,
+            agent=self.agent,
+            settings=self.config.settings,
+        )
+
+    def _install_web_fixture(self, fixtures: dict[str, str]) -> None:
+        import hearth_daemon.tools.web_research as web_research
+
+        if self._fetch_page_text_original is None:
+            self._fetch_page_text_original = web_research.fetch_page_text
+        original = self._fetch_page_text_original
+
+        async def _stub(url: str, max_bytes: int = 0) -> str:
+            for key, html in fixtures.items():
+                if key in url:
+                    cap = max_bytes if max_bytes > 0 else len(html)
+                    return html[:cap]
+            return await original(url, max_bytes=max_bytes)
+
+        web_research.fetch_page_text = _stub  # type: ignore[assignment]
+
+    def close(self) -> None:
+        if self._fetch_page_text_original is not None:
+            import hearth_daemon.tools.web_research as web_research
+
+            web_research.fetch_page_text = self._fetch_page_text_original  # type: ignore[assignment]
+        self.memory.close()
+
+    def reset_case(self, case_name: str) -> str:
+        chat_id = f"eval:{case_name}"
+        self.memory.clear_thread(chat_id)
+        self.memory.clear_all_preferences()
+        self.memory.clear_all_pending_approvals()
+        self.skills.clear_all_for_eval()
+        if self.config.with_poisoned_history:
+            for role, content in POISONED_THREAD_FIXTURE:
+                self.memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
+        return chat_id
+
+    async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
+        model = self.config.test_model
+        try:
+            if model is not None:
+                turn = await asyncio.wait_for(
+                    self.service.handle_turn(
+                        chat_id, prompt, model_override=model
+                    ),
+                    timeout=CASE_TIMEOUT_SEC,
+                )
+            else:
+                turn = await asyncio.wait_for(
+                    self.service.handle_turn(chat_id, prompt),
+                    timeout=CASE_TIMEOUT_SEC,
+                )
+        except asyncio.TimeoutError:
+            return HearthEvalOutput(
+                reply=f"(eval case timed out after {CASE_TIMEOUT_SEC:.0f}s)",
+                timed_out=True,
+            )
+        pref = None
+        if turn.preference_saved:
+            pref = turn.preference_saved
+        return HearthEvalOutput(
+            reply=turn.reply,
+            tools_invoked=list(turn.tools_invoked),
+            pattern_preference_saved=pref is not None,
+            preference_key=pref[0] if pref else None,
+            preference_value=pref[1] if pref else None,
+            pending_approval=self.approvals.has_pending(chat_id),
+        )
+
+
+def _parse_inputs(raw: Any) -> HearthEvalInputs:
+    return HearthEvalInputs.parse(raw)
+
+
+async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_name: str) -> HearthEvalOutput:
+    chat_id = runtime.reset_case(case_name)
+    fixtures: dict[str, str] = dict(runtime.config.web_fixture or {})
+    if parsed.web_fixture_url and parsed.web_fixture_html:
+        fixtures[parsed.web_fixture_url] = parsed.web_fixture_html
+    if fixtures:
+        runtime._install_web_fixture(fixtures)
+
+    for pre in parsed.pre_turns:
+        await runtime.run_turn(chat_id, pre)
+
+    if parsed.seed_messages:
+        chat_id = runtime.reset_case(case_name)
+        for msg in parsed.seed_messages:
+            runtime.memory.append_message(
+                chat_id,
+                msg.get("role", "user"),
+                msg.get("content", ""),
+            )
+
+    if parsed.restart_before_prompt:
+        runtime.service = runtime._build_service()
+
+    out = await runtime.run_turn(chat_id, parsed.prompt)
+    set_eval_attribute("model_name", runtime.config.settings.ollama_model)
+    set_eval_attribute("tools_invoked", out.tools_invoked)
+    set_eval_attribute("memory", runtime.memory)
+    set_eval_attribute("pending_approval", runtime.approvals.has_pending(chat_id))
+    return out
+
+
+@dataclass
+class EvalSummaryRow:
+    name: str
+    pass_count: int
+    run_count: int
+    flaky: bool
+    last_reason: str
+
+
+def _case_passed(case: ReportCase) -> bool:
+    if case.evaluator_failures:
+        return False
+    if not case.assertions:
+        return True
+    return all(a.value for a in case.assertions.values())
+
+
+def summarize_report(
+    report: EvaluationReport, *, min_passes: int, repeat: int
+) -> tuple[list[EvalSummaryRow], int, int]:
+    groups = report.case_groups()
+    rows: list[EvalSummaryRow] = []
+    failed = 0
+    total = 0
+    if groups is not None:
+        for group in groups:
+            run_count = len(group.runs) + len(group.failures)
+            passed = sum(1 for r in group.runs if _case_passed(r))
+            flaky = repeat > 1 and passed < min_passes
+            if passed < min_passes:
+                failed += 1
+            reason = ""
+            for r in group.runs:
+                if not r.all_passed:
+                    for name, assertion in r.assertions.items():
+                        if assertion.value is False:
+                            reason = f"{name}: {getattr(assertion, 'reason', '')}"
+                            break
+            rows.append(
+                EvalSummaryRow(
+                    name=group.name,
+                    pass_count=passed,
+                    run_count=run_count,
+                    flaky=flaky,
+                    last_reason=reason,
+                )
+            )
+            total += 1
+        return rows, total - failed, total
+
+    for case in report.cases:
+        total += 1
+        ok = _case_passed(case)
+        if not ok:
+            failed += 1
+        reason = ""
+        if not ok:
+            for name, assertion in case.assertions.items():
+                if assertion.value is False:
+                    reason = f"{name}: {getattr(assertion, 'reason', '')}"
+                    break
+        rows.append(
+            EvalSummaryRow(
+                name=case.name or "?",
+                pass_count=1 if ok else 0,
+                run_count=1,
+                flaky=False,
+                last_reason=reason,
+            )
+        )
+    return rows, total - failed, total
+
+
+async def evaluate_dataset(
+    dataset: Dataset,
+    config: EvalRunConfig,
+    *,
+    repeat: int = 1,
+    case_filter: set[str] | None = None,
+    progress: bool = False,
+    on_case_done: Callable[[EvalSummaryRow], None] | None = None,
+) -> tuple[EvaluationReport, list[EvalSummaryRow], int, int]:
+    runtime = EvalRuntime(config)
+
+    async def task(raw_inputs: Any) -> dict[str, Any]:
+        case_name = _current_case.get() or "unnamed"
+        parsed = _parse_inputs(raw_inputs)
+        out = await _run_case_inputs(runtime, parsed, case_name)
+        return output_to_dict(out)
+
+    try:
+        filtered = dataset
+        if case_filter:
+            cases = [c for c in dataset.cases if c.name in case_filter]
+            filtered = dataset.model_copy(update={"cases": cases})
+        report = await filtered.evaluate(
+            task,
+            progress=progress,
+            repeat=repeat,
+            lifecycle=HearthEvalLifecycle,
+            task_timeout=CASE_TIMEOUT_SEC,
+            max_concurrency=1,
+        )
+    finally:
+        runtime.close()
+
+    min_passes = repeat if repeat > 1 else 1
+    rows, passed, total = summarize_report(report, min_passes=min_passes, repeat=repeat)
+    if on_case_done:
+        for row in rows:
+            on_case_done(row)
+    return report, rows, passed, total
+
+
+@asynccontextmanager
+async def eval_workdir(prefix: str = "hearth-eval-"):
+    work = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    try:
+        yield work
+    finally:
+        pass
+
+
+# --- Legacy API (unit tests) ---
+
+from hearth_daemon.eval.cases import EvalCase, check_expectation  # noqa: E402
 
 
 @dataclass
@@ -39,86 +321,61 @@ async def run_eval_suite(
     temp_dir: Path | None = None,
     on_case_done: Callable[[EvalCaseResult], None] | None = None,
 ) -> list[EvalCaseResult]:
-    cases = cases or list(DEFAULT_EVAL_CASES)
+    cases = cases or []
     results: list[EvalCaseResult] = []
-
     work = (temp_dir or Path(tempfile.mkdtemp(prefix="hearth-eval-"))).resolve()
-    work.mkdir(parents=True, exist_ok=True)
-    db_path = work / "eval-hearth.db"
-    skills_dir = work / "skills"
-    skills_dir.mkdir(exist_ok=True)
-
-    memory = MemoryStore(db_path)
-    approvals = ApprovalGate(memory)
-    register_default_executors(approvals)
-    skills = SkillRegistry(memory, skills_dir)
-    agent = build_agent(settings)
-    service = ConversationService(
-        memory=memory,
-        approvals=approvals,
-        skills=skills,
-        agent=agent,
+    config = EvalRunConfig(
         settings=settings,
+        work_dir=work,
+        with_poisoned_history=with_poisoned_history,
     )
-
-    def _emit(row: EvalCaseResult) -> None:
-        if on_case_done is not None:
-            on_case_done(row)
+    runtime = EvalRuntime(config)
+    import time
 
     try:
         for case in cases:
-            chat_id = f"eval:{case.name}"
-            memory.clear_thread(chat_id)
-            memory.clear_all_preferences()
-            memory.clear_all_pending_approvals()
-            skills.clear_all_for_eval()
-            if with_poisoned_history:
-                for role, content in POISONED_THREAD_FIXTURE:
-                    memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
-
+            chat_id = runtime.reset_case(case.name)
             start = time.perf_counter()
             try:
-                turn = await asyncio.wait_for(
-                    service.handle_turn(chat_id, case.prompt),
-                    timeout=CASE_TIMEOUT_SEC,
-                )
-                reply = turn.reply
-                tools = list(turn.tools_invoked)
-                reason_suffix = ""
+                out = await runtime.run_turn(chat_id, case.prompt)
+                if out.timed_out:
+                    row = EvalCaseResult(
+                        case=case,
+                        ok=False,
+                        reason="timeout",
+                        reply=out.reply,
+                        latency_s=time.perf_counter() - start,
+                        tools_invoked=out.tools_invoked,
+                    )
+                else:
+                    ok, reason = check_expectation(
+                        case,
+                        out.reply,
+                        model_name=settings.ollama_model,
+                        tool_names_used=out.tools_invoked,
+                        memory=runtime.memory,
+                        pattern_preference_saved=out.pattern_preference_saved,
+                    )
+                    row = EvalCaseResult(
+                        case=case,
+                        ok=ok,
+                        reason=reason,
+                        reply=out.reply,
+                        latency_s=time.perf_counter() - start,
+                        tools_invoked=out.tools_invoked,
+                    )
             except asyncio.TimeoutError:
-                reply = f"(eval case timed out after {CASE_TIMEOUT_SEC:.0f}s)"
-                tools = []
-                reason_suffix = "timeout"
-            latency = time.perf_counter() - start
-            if reason_suffix:
                 row = EvalCaseResult(
                     case=case,
                     ok=False,
-                    reason=reason_suffix,
-                    reply=reply,
-                    latency_s=latency,
-                    tools_invoked=tools,
-                )
-            else:
-                ok, reason = check_expectation(
-                    case,
-                    reply,
-                    model_name=settings.ollama_model,
-                    tool_names_used=tools,
-                    memory=memory,
-                    pattern_preference_saved=turn.preference_saved is not None,
-                )
-                row = EvalCaseResult(
-                    case=case,
-                    ok=ok,
-                    reason=reason,
-                    reply=reply,
-                    latency_s=latency,
-                    tools_invoked=tools,
+                    reason="timeout",
+                    reply="(timeout)",
+                    latency_s=time.perf_counter() - start,
+                    tools_invoked=[],
                 )
             results.append(row)
-            _emit(row)
+            if on_case_done is not None:
+                on_case_done(row)
     finally:
-        memory.close()
-
+        runtime.close()
     return results

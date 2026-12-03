@@ -6,6 +6,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic_ai import Agent
 
@@ -119,7 +120,9 @@ class ConversationService:
         self.settings = settings
         self.history_limit = history_limit
 
-    async def handle_turn(self, chat_id: str, user_text: str) -> TurnResult:
+    async def handle_turn(
+        self, chat_id: str, user_text: str, *, model_override: Any | None = None
+    ) -> TurnResult:
         text = user_text.strip()
         if not text:
             return TurnResult(reply="")
@@ -176,6 +179,7 @@ class ConversationService:
                     user_text=text,
                     message_history=history,
                     disable_tools=turn_route.disable_tools,
+                    model=model_override,
                 ),
                 timeout=_AGENT_TURN_TIMEOUT_SEC,
             )
