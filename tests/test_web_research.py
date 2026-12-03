@@ -45,7 +45,7 @@ async def test_fetch_page_text_uses_response() -> None:
 
 
 @pytest.mark.asyncio
-async def test_fetch_rejects_oversized_body() -> None:
+async def test_fetch_truncates_oversized_body() -> None:
     huge = b"x" * 600_000
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -53,9 +53,9 @@ async def test_fetch_rejects_oversized_body() -> None:
 
     transport = httpx.MockTransport(handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        with pytest.raises(WebResearchError, match="size limit"):
-            await fetch_page_text(
-                "https://example.org/big",
-                max_bytes=1000,
-                client=client,
-            )
+        text = await fetch_page_text(
+            "https://example.org/big",
+            max_bytes=1000,
+            client=client,
+        )
+    assert text == "x" * 1000

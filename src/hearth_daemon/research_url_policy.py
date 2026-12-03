@@ -34,9 +34,27 @@ def research_url_allowed(url: str, *, user_text: str, allowed_urls: set[str]) ->
     return False
 
 
+_QUERY_LEADIN = re.compile(
+    r"^(?:(?:hey|hi|ok|okay)[,!\s]+)?(?:hearth[,:\s]+)?"
+    r"(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+)?"
+    r"(?:what(?:'s|\s+is|\s+are)\s+(?:the\s+)?)?"
+    r"(?:search\s+(?:the\s+web|online|the\s+internet)\s+(?:for\s+|and\s+(?:tell\s+me|find)\s+)?"
+    r"|use\s+the\s+(?:web|internet)\s+to\s+(?:find\s+(?:out\s+)?|look\s+up\s+)?"
+    r"|search\s+for\s+|look\s+up\s+|look\s+for\s+|find\s+out\s+|find\s+(?:me\s+)?|google\s+"
+    r"|tell\s+me\s+|check\s+)?",
+    re.IGNORECASE,
+)
+
+
 def web_search_query_from_user_text(text: str) -> str:
     """Derive a short search query from a web-research user message."""
     stripped = text.strip()
+    if not urls_from_user_text(stripped):
+        trimmed = _QUERY_LEADIN.sub("", stripped, count=1).strip(" .?!")
+        trimmed = re.sub(r"\s+(?:on|from)\s+the\s+(?:web|internet)\b", "", trimmed, flags=re.IGNORECASE)
+        trimmed = re.sub(r"\s+with\s+sources?\s*$", "", trimmed, flags=re.IGNORECASE).strip(" .?!")
+        if len(trimmed) >= 3:
+            return trimmed[:240]
     lowered = stripped.lower()
     for prefix in (
         "please look up ",

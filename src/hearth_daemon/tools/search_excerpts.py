@@ -36,29 +36,45 @@ def _query_terms(query: str) -> set[str]:
     }
 
 
+def _line_score(line: str, terms: set[str]) -> float:
+    lower = line.lower()
+    words = line.split()
+    hits = sum(1 for t in terms if t in lower)
+    score = hits * 2.0
+    if any(ch.isdigit() for ch in line):
+        score += 1.0
+    # Prefer sentence/headline-like lines over short navigation labels.
+    score += min(len(words), 16) / 4.0
+    if len(words) < 4:
+        score -= 3.0
+    if line.rstrip().endswith((".", "!", "?")):
+        score += 1.0
+    return score
+
+
 def relevant_excerpt(text: str, query: str, *, max_chars: int = DEFAULT_EXCERPT_CHARS) -> str:
-    """Pick the lines that best match the query, kept in page order, within max_chars."""
-    lines = [ln.strip() for ln in text.splitlines()]
-    lines = [ln for ln in lines if len(ln) >= 3]
+    """Pick the most query-relevant, content-like lines (deduped, in page order)."""
+    seen: set[str] = set()
+    lines: list[str] = []
+    for raw in text.splitlines():
+        ln = " ".join(raw.split())
+        if len(ln) < 3 or ln.lower() in seen:
+            continue
+        seen.add(ln.lower())
+        lines.append(ln)
     if not lines:
         return ""
     terms = _query_terms(query)
-    if not terms:
-        return " ".join(lines)[:max_chars].strip()
-    scored: list[tuple[int, int]] = []
-    for idx, line in enumerate(lines):
-        lower = line.lower()
-        hits = sum(1 for t in terms if t in lower)
-        has_digit = any(ch.isdigit() for ch in line)
-        if hits:
-            scored.append((hits * 2 + (1 if has_digit else 0), idx))
-    if not scored:
-        return " ".join(lines)[:max_chars].strip()
-    scored.sort(key=lambda item: (-item[0], item[1]))
+    scored = sorted(
+        ((_line_score(ln, terms), idx) for idx, ln in enumerate(lines)),
+        key=lambda item: (-item[0], item[1]),
+    )
     chosen: list[int] = []
     budget = max_chars
-    for _score, idx in scored:
-        cost = len(lines[idx]) + 1
+    for score, idx in scored:
+        if score <= 0 and chosen:
+            break
+        cost = len(lines[idx]) + 3
         if cost > budget:
             if not chosen:
                 chosen.append(idx)
@@ -67,8 +83,7 @@ def relevant_excerpt(text: str, query: str, *, max_chars: int = DEFAULT_EXCERPT_
         budget -= cost
         if budget <= 40:
             break
-    text_out = " ".join(lines[i] for i in sorted(chosen))
-    return text_out[:max_chars].strip()
+    return " | ".join(lines[i] for i in sorted(chosen))[:max_chars].strip()
 
 
 async def _one_excerpt(url: str, query: str, *, max_bytes: int, timeout: float, max_chars: int) -> str:
@@ -93,7 +108,7 @@ async def fetch_search_excerpts(
     max_chars: int = DEFAULT_EXCERPT_CHARS,
 ) -> list[tuple[str, str]]:
     """Return (url, excerpt) for up to max_pages of the first URLs that yield text."""
-    targets = urls[: max(0, max_pages) + 1]  # one spare in case a page fails
+    targets = urls[: max(0, max_pages) + 2]  # spares: news sites often block fetches
     results = await asyncio.gather(
         *(
             _one_excerpt(u, query, max_bytes=max_bytes, timeout=timeout, max_chars=max_chars)
