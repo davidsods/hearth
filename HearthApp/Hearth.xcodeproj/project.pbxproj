@@ -35,6 +35,7 @@
 		E1000000000000000000005B /* HearthStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005D /* HearthStatusTests.swift */; };
 		E1000000000000000000003B /* StatusMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003A /* StatusMenuModel.swift */; };
 		E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003C /* StatusMenuModelTests.swift */; };
+		E1000000000000000000003F /* MacPreflightService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003E /* MacPreflightService.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -70,6 +71,7 @@
 		E1000000000000000000005D /* HearthStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatusTests.swift; sourceTree = "<group>"; };
 		E1000000000000000000003A /* StatusMenuModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModel.swift; sourceTree = "<group>"; };
 		E1000000000000000000003C /* StatusMenuModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModelTests.swift; sourceTree = "<group>"; };
+		E1000000000000000000003E /* MacPreflightService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreflightService.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -108,6 +110,7 @@
 				E10000000000000000000014 /* EnvConfigStore.swift */,
 				E10000000000000000000015 /* DaemonManager.swift */,
 				E10000000000000000000016 /* OllamaService.swift */,
+				E1000000000000000000003E /* MacPreflightService.swift */,
 				E10000000000000000000017 /* OnboardingStore.swift */,
 				E10000000000000000000035 /* InstallState.swift */,
 				E10000000000000000000036 /* OnboardingDetection.swift */,
@@ -277,6 +280,7 @@
 				E10000000000000000000004 /* EnvConfigStore.swift in Sources */,
 				E10000000000000000000005 /* DaemonManager.swift in Sources */,
 				E10000000000000000000006 /* OllamaService.swift in Sources */,
+				E1000000000000000000003F /* MacPreflightService.swift in Sources */,
 				E10000000000000000000007 /* OnboardingStore.swift in Sources */,
 				E1000000000000000000002E /* InstallState.swift in Sources */,
 				E1000000000000000000002F /* OnboardingDetection.swift in Sources */,

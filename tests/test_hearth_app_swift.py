@@ -105,6 +105,16 @@ def test_status_menu_view_shows_plain_state_labels():
     assert "Daemon running" not in menu
 
 
+def test_onboarding_wires_mac_preflight_section():
+    onboarding = (ROOT / "HearthApp/Hearth/OnboardingView.swift").read_text(encoding="utf-8")
+    assert "macPreflightSection" in onboarding
+    assert "MacPreflightService" in onboarding
+    assert "onboarding.mac.preflight" in onboarding
+    install = (ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "run_mac_preflight" in install
+    assert "hearth_daemon.mac_preflight" in install
+
+
 def test_present_onboarding_skips_when_already_complete():
     delegate = (ROOT / "HearthApp/Hearth/HearthAppDelegate.swift").read_text(encoding="utf-8")
     assert "presentOnboarding()" in delegate
