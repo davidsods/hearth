@@ -1,10 +1,10 @@
-"""CLI: local Ollama eval via pydantic-evals (`python -m hearth_daemon.eval`)."""
+"""CLI: Hearth eval v2 via pydantic-evals (`python -m hearth_daemon.eval`)."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -12,20 +12,40 @@ from pathlib import Path
 from pydantic_ai.models.test import TestModel
 
 from hearth_daemon.config import Settings
-from hearth_daemon.eval.loader import load_dataset
-from hearth_daemon.eval.runner import EvalRunConfig, EvalSummaryRow, evaluate_dataset
+from hearth_daemon.eval.baseline import (
+    BASELINE_PATH,
+    check_content_hash,
+    check_pass_rates,
+    load_baseline,
+)
+from hearth_daemon.eval.content_hash import compute_eval_content_hash
+from hearth_daemon.eval.loader import DEFAULT_DATASET, POISONED_DATASET, V2_DATASET, load_dataset
+from hearth_daemon.eval.runner import (
+    EvalRunConfig,
+    EvalSummaryRow,
+    compute_run_timeout_sec,
+    evaluate_dataset,
+)
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.ollama_client import check_ollama
+
+DEFAULT_REPEAT_V2 = 5
+DEFAULT_SEED = 42
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run Hearth assistant eval dataset (throwaway DB; pydantic-evals)."
+        description="Run Hearth pydantic-evals datasets (throwaway DB)."
     )
     parser.add_argument(
         "--with-history-from-fixture",
         action="store_true",
-        help="Use evals/poisoned-history.yaml (poisoned thread per case).",
+        help="Use evals/poisoned-history.yaml (legacy Mac verify suite).",
+    )
+    parser.add_argument(
+        "--v2",
+        action="store_true",
+        help="Use evals/v2.yaml (HEA-43 suite, 60+ tagged cases).",
     )
     parser.add_argument(
         "--dataset",
@@ -43,9 +63,21 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--repeat",
         type=int,
-        default=1,
+        default=None,
         metavar="N",
-        help="Run each case N times (Mac verify may use 3 for flaky detection).",
+        help="Per-case repeats (default 1 legacy, 5 for --v2). Uses pydantic-evals repeat.",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="Fixed seed for TestModel and logged Ollama model_settings.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("full-agent", "model-only"),
+        default="full-agent",
+        help="full-agent: ConversationService + policies; model-only: raw agent chat, tools off.",
     )
     parser.add_argument(
         "--mock",
@@ -57,29 +89,63 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Load dataset and exit (schema validation only).",
     )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=BASELINE_PATH,
+        help="Path to evals/baseline.json for hash / pass-rate gate.",
+    )
+    parser.add_argument(
+        "--check-baseline",
+        action="store_true",
+        help="Fail if content hash mismatches or pass rates fall below baseline thresholds.",
+    )
+    parser.add_argument(
+        "--write-baseline-metrics",
+        action="store_true",
+        help="Merge this run's pass rates into baseline JSON (Mac capture; keeps pending if incomplete).",
+    )
+    parser.add_argument(
+        "--case-timeout",
+        type=float,
+        default=None,
+        metavar="SEC",
+        help=f"Hard per-case timeout (default 90s).",
+    )
     return parser
 
 
+def _resolve_dataset(args: argparse.Namespace) -> Path:
+    if args.dataset:
+        return args.dataset
+    if args.with_history_from_fixture:
+        return POISONED_DATASET
+    if args.v2:
+        return V2_DATASET
+    return DEFAULT_DATASET
+
+
 def _format_row(row: EvalSummaryRow, *, repeat: int) -> str:
-    if repeat > 1:
-        status = "PASS" if row.pass_count >= repeat else ("FLAKY" if row.flaky else "FAIL")
-        tally = f"{row.pass_count}/{row.run_count}"
-    else:
-        status = "PASS" if row.pass_count >= 1 else "FAIL"
-        tally = "1/1" if row.pass_count else "0/1"
-    flaky = " flaky" if row.flaky else ""
+    min_pass = repeat if repeat > 1 else 1
+    status = "PASS" if row.pass_count >= min_pass else ("FLAKY" if row.flaky else "FAIL")
+    tally = f"{row.pass_count}/{row.run_count}"
+    rate = f"{row.pass_rate * 100:.0f}%"
+    lat = f"p50={row.p50_latency_s:.2f}s p95={row.p95_latency_s:.2f}s"
+    area = f"[{row.area}]" if row.area else ""
     reason = f"\t{row.last_reason}" if row.last_reason else ""
-    return f"{status}\t{row.name}\t{tally}{flaky}{reason}"
+    return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{reason}"
 
 
 async def _async_main(args: argparse.Namespace) -> int:
-    dataset = load_dataset(
-        args.dataset,
-        with_poisoned_history=args.with_history_from_fixture,
-    )
+    ds_path = _resolve_dataset(args)
+    dataset = load_dataset(ds_path)
     if args.check_schema:
-        print(f"schema OK: {dataset.name!r} ({len(dataset.cases)} cases)")
+        print(f"schema OK: {dataset.name!r} ({len(dataset.cases)} cases) from {ds_path}")
         return 0
+
+    repeat = args.repeat
+    if repeat is None:
+        repeat = DEFAULT_REPEAT_V2 if args.v2 or ds_path.name == "v2.yaml" else 1
 
     eval_work = Path(tempfile.mkdtemp(prefix="hearth-eval-")).resolve()
     settings = Settings(data_dir=eval_work / "settings-placeholder")
@@ -87,16 +153,37 @@ async def _async_main(args: argparse.Namespace) -> int:
 
     test_model = None
     if args.mock:
-        test_model = TestModel(custom_output_text="Hearth mock eval OK.", call_tools=[])
+        test_model = TestModel(
+            custom_output_text="Hearth eval mock reply.",
+            call_tools=[],
+            seed=args.seed,
+        )
     else:
         await check_ollama(settings)
+
+    mode = "model_only" if args.mode == "model-only" else "full_agent"
+    case_timeout = args.case_timeout or 90.0
+    run_timeout = compute_run_timeout_sec(len(dataset.cases), repeat, case_timeout)
 
     run_config = EvalRunConfig(
         settings=settings,
         work_dir=eval_work,
         with_poisoned_history=args.with_history_from_fixture,
         test_model=test_model,
+        mode=mode,
+        eval_seed=args.seed,
+        case_timeout_sec=case_timeout,
+        run_timeout_sec=run_timeout,
     )
+
+    baseline_data = load_baseline(args.baseline) if args.baseline.is_file() else None
+    if args.check_baseline and baseline_data:
+        hash_ok = check_content_hash(baseline_data, dataset_path=ds_path)
+        if not hash_ok.ok:
+            for msg in hash_ok.reasons:
+                print(f"BASELINE_HASH_FAIL: {msg}", file=sys.stderr)
+            return 3
+
     case_filter = set(args.cases) if args.cases else None
     if case_filter:
         missing = case_filter - {c.name for c in dataset.cases if c.name}
@@ -107,25 +194,71 @@ async def _async_main(args: argparse.Namespace) -> int:
     rows: list[EvalSummaryRow] = []
 
     def _collect(row: EvalSummaryRow) -> None:
-        print(_format_row(row, repeat=args.repeat), flush=True)
+        print(_format_row(row, repeat=repeat), flush=True)
         rows.append(row)
 
-    _, _, passed, total = await evaluate_dataset(
-        dataset,
-        run_config,
-        repeat=args.repeat,
-        case_filter=case_filter,
-        progress=False,
-        on_case_done=_collect,
-    )
+    try:
+        _, _, passed, total, metrics = await evaluate_dataset(
+            dataset,
+            run_config,
+            repeat=repeat,
+            case_filter=case_filter,
+            progress=False,
+            on_case_done=_collect,
+        )
+    except asyncio.TimeoutError:
+        print(
+            f"EVAL_RUN_TIMEOUT after {run_timeout:.0f}s "
+            f"(cases={len(dataset.cases)} repeat={repeat})",
+            file=sys.stderr,
+        )
+        return 4
 
-    flaky = sum(1 for r in rows if r.flaky)
+    flaky = [r.name for r in rows if r.flaky]
+    overall_rate = passed / max(1, total)
     print(
-        f"\n{passed}/{total} passed "
-        f"(dataset={dataset.name!r}, model={settings.ollama_model!r}, "
-        f"fixture={'yes' if args.with_history_from_fixture else 'no'}, "
-        f"repeat={args.repeat}, flaky_cases={flaky})"
+        f"\n{passed}/{total} passed ({overall_rate * 100:.1f}%) "
+        f"dataset={dataset.name!r} mode={args.mode} model={settings.ollama_model!r} "
+        f"repeat={repeat} seed={args.seed} flaky={len(flaky)} "
+        f"run_p50={metrics.p50_latency_s:.2f}s run_p95={metrics.p95_latency_s:.2f}s "
+        f"peak_memory_mb={metrics.peak_memory_mb:.1f}"
     )
+    if flaky:
+        print("FLAKY_CASES:", ", ".join(flaky))
+
+    if args.check_baseline and baseline_data:
+        case_rates = {r.name: r.pass_rate for r in rows}
+        gate = check_pass_rates(
+            baseline_data,
+            case_pass_rates=case_rates,
+            overall_pass_rate=overall_rate,
+        )
+        if not gate.ok:
+            for msg in gate.reasons:
+                print(f"BASELINE_GATE_FAIL: {msg}", file=sys.stderr)
+            return 5
+
+    if args.write_baseline_metrics and args.baseline:
+        data = baseline_data or {
+            "content_hash": compute_eval_content_hash(dataset_path=ds_path),
+        }
+        data.setdefault("cases", {})
+        for row in rows:
+            data["cases"][row.name] = {
+                "pass_rate": round(row.pass_rate, 4),
+                "p50_latency_s": round(row.p50_latency_s, 3),
+                "p95_latency_s": round(row.p95_latency_s, 3),
+            }
+        data["aggregate"] = {
+            "pass_rate": round(overall_rate, 4),
+            "p50_latency_s": round(metrics.p50_latency_s, 3),
+            "p95_latency_s": round(metrics.p95_latency_s, 3),
+            "peak_memory_mb": round(metrics.peak_memory_mb, 2),
+        }
+        data["status"] = "captured"
+        args.baseline.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote baseline metrics to {args.baseline}")
+
     if passed < total or flaky:
         return 1
     return 0

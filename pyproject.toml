@@ -35,6 +35,7 @@ packages = ["src/hearth_daemon"]
 [tool.hatch.build.targets.sdist]
 include = [
     "evals",
+    "scripts/build-eval-v2-yaml.py",
     "src/hearth_daemon",
     "skill_packages",
     "tests",
