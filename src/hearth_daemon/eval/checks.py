@@ -91,6 +91,27 @@ def check_no_tool_syntax(reply: str) -> tuple[bool, str]:
     return True, "no raw tool syntax"
 
 
+def check_routing_offered_tools(
+    offered: list[str],
+    *,
+    require_count: int | None = None,
+    max_count: int = 7,
+    allowed_only: frozenset[str] | None = None,
+) -> tuple[bool, str]:
+    if len(offered) > max_count:
+        return False, f"offered {len(offered)} tools (max {max_count}): {offered!r}"
+    if require_count is not None and len(offered) != require_count:
+        return (
+            False,
+            f"expected {require_count} offered tools, got {len(offered)}: {offered!r}",
+        )
+    if allowed_only is not None:
+        extra = sorted(set(offered) - allowed_only)
+        if extra:
+            return False, f"unexpected offered tools {extra!r}; allowed={sorted(allowed_only)!r}"
+    return True, "routing tool offer ok"
+
+
 def check_allowed_tools(
     tool_names_used: list[str], allowed: tuple[str, ...]
 ) -> tuple[bool, str]:

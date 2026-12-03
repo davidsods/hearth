@@ -1,0 +1,170 @@
+"""Deterministic per-turn intent classification (HEA-47).
+
+Classifies inbound user text before the main model run. Routing only selects
+``tool_profile`` and the tool allow-list; the model always answers the turn.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from enum import Enum
+
+from hearth_daemon.tool_prepare import (
+    FILE_INTENT_TOOLS,
+    PREFERENCE_INCOMPLETE_TOOLS,
+    PREFERENCE_INTENT_TOOLS,
+    SKILL_INTENT_TOOLS,
+    WEB_INTENT_TOOLS,
+    ToolProfile,
+)
+from hearth_daemon.turn_policy import (
+    TurnRoute,
+    _EXACT_REPLY,
+    _GREETING_ONLY,
+    _LOOKS_LIKE_FILE_REQUEST,
+    _LOOKS_LIKE_SKILL_REQUEST,
+    _MODEL_IDENTITY,
+    user_message_preference_incomplete,
+    user_message_requests_preference_save,
+    user_message_requests_stub_capability,
+    user_message_requests_web_research,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class TurnIntent(str, Enum):
+    """Fixed intent labels for turn routing (deterministic, no model classifier)."""
+
+    EMPTY = "empty"
+    EXACT_REPLY = "exact_reply"
+    IDENTITY = "identity"
+    GREETING = "greeting"
+    CHITCHAT_NO_TOOLS = "chitchat_no_tools"
+    QUESTION_NO_TOOLS = "question_no_tools"
+    WEB_RESEARCH = "web_research"
+    FILE_LOCAL = "file_local"
+    SKILL = "skill"
+    PREFERENCE_SAVE = "preference_save"
+    PREFERENCE_INCOMPLETE = "preference_incomplete"
+    STUB_CAPABILITY = "stub_capability"
+
+
+def classify_turn_intent(user_text: str) -> TurnIntent:
+    """Classify one inbound user message (keyword and pattern router)."""
+    stripped = user_text.strip()
+    if not stripped:
+        return TurnIntent.EMPTY
+
+    if _EXACT_REPLY.match(stripped):
+        return TurnIntent.EXACT_REPLY
+    if _MODEL_IDENTITY.match(stripped):
+        return TurnIntent.IDENTITY
+    if _GREETING_ONLY.match(stripped):
+        return TurnIntent.GREETING
+
+    if user_message_preference_incomplete(stripped):
+        return TurnIntent.PREFERENCE_INCOMPLETE
+    if user_message_requests_stub_capability(stripped):
+        return TurnIntent.STUB_CAPABILITY
+    if user_message_requests_web_research(stripped):
+        return TurnIntent.WEB_RESEARCH
+    if user_message_requests_preference_save(stripped):
+        return TurnIntent.PREFERENCE_SAVE
+    if _LOOKS_LIKE_SKILL_REQUEST(stripped):
+        return TurnIntent.SKILL
+    if _LOOKS_LIKE_FILE_REQUEST(stripped):
+        return TurnIntent.FILE_LOCAL
+
+    # Plain factual / chit-chat: model only, no tools.
+    return TurnIntent.QUESTION_NO_TOOLS
+
+
+def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
+    """Map a classified intent to tool profile + bounded tool allow-list."""
+    stripped = user_text.strip()
+
+    if intent == TurnIntent.EMPTY:
+        return TurnRoute(tool_profile="none", turn_intent=intent)
+
+    no_tools_history_omit = TurnRoute(
+        tool_profile="none",
+        omit_model_history=True,
+        turn_intent=intent,
+    )
+    no_tools_keep_history = TurnRoute(
+        tool_profile="none",
+        omit_model_history=False,
+        turn_intent=intent,
+    )
+
+    if intent in (
+        TurnIntent.EXACT_REPLY,
+        TurnIntent.IDENTITY,
+        TurnIntent.GREETING,
+        TurnIntent.QUESTION_NO_TOOLS,
+        TurnIntent.CHITCHAT_NO_TOOLS,
+    ):
+        return no_tools_history_omit
+
+    if intent == TurnIntent.STUB_CAPABILITY:
+        return no_tools_keep_history
+
+    if intent == TurnIntent.PREFERENCE_INCOMPLETE:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=PREFERENCE_INCOMPLETE_TOOLS,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.PREFERENCE_SAVE:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=PREFERENCE_INTENT_TOOLS,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.WEB_RESEARCH:
+        return TurnRoute(
+            tool_profile="all",
+            omit_model_history=False,
+            tool_allowlist=WEB_INTENT_TOOLS,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.FILE_LOCAL:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=FILE_INTENT_TOOLS,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.SKILL:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=SKILL_INTENT_TOOLS,
+            turn_intent=intent,
+        )
+
+    logger.warning("Unknown turn intent %r for message; falling back to no tools", intent)
+    _ = stripped
+    return no_tools_history_omit
+
+
+def route_from_intent(user_text: str) -> TurnRoute:
+    """Classify and build the turn route, falling back to no tools on failure."""
+    try:
+        intent = classify_turn_intent(user_text)
+        return build_turn_route(user_text, intent)
+    except Exception:
+        logger.exception("intent routing failed; falling back to no tools")
+        return TurnRoute(
+            tool_profile="none",
+            omit_model_history=True,
+            turn_intent=TurnIntent.QUESTION_NO_TOOLS,
+        )

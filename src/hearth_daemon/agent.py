@@ -69,6 +69,8 @@ class AgentDeps:
     chat_id: str
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
+    tool_allowlist: frozenset[str] | None = None
+    turn_intent: str | None = None
     ollama_model: str = ""
     tools_invoked: list[str] = field(default_factory=list)
     preference_saved_by_tool: tuple[str, str] | None = None
@@ -228,6 +230,9 @@ async def chat(
     history_chars = model_history_char_count(history)
     log_ollama_turn_context(
         tool_profile=deps.tool_profile,
+        tool_allowlist=deps.tool_allowlist,
+        user_turn_text=deps.user_turn_text,
+        turn_intent=deps.turn_intent,
         model_name=model_name,
         history=history,
         user_prompt_chars=len(user_text.strip()),

@@ -15,7 +15,7 @@ from hearth_daemon.eval.checks import (
 )
 from hearth_daemon.eval.models import HearthEvalOutput
 
-CUSTOM_EVALUATOR_TYPES: list[type[Evaluator]] = []
+CUSTOM_EVALUATOR_TYPES: list[type[Evaluator]] = []  # populated at module end
 
 
 @dataclass
@@ -82,4 +82,40 @@ def _output(ctx: EvaluatorContext) -> HearthEvalOutput:
     return HearthEvalOutput(reply=str(raw))
 
 
-CUSTOM_EVALUATOR_TYPES = [NoToolSyntaxInReply, HearthBehaviorCheck]
+@dataclass
+class HearthRoutingCheck(Evaluator):
+    """Deterministic tool-offer checks from turn routing (no LLM)."""
+
+    require_tool_count: int | None = None
+    max_tool_count: int = 7
+    allowed_offered_tools: tuple[str, ...] = ()
+
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        from hearth_daemon.agent import build_agent
+        from hearth_daemon.config import Settings
+        from hearth_daemon.eval.checks import check_routing_offered_tools
+        from hearth_daemon.eval.models import HearthEvalInputs
+        from hearth_daemon.model_observability import registered_function_tool_names
+        from hearth_daemon.tool_prepare import offered_tools_for_user_turn
+
+        raw_inputs = ctx.inputs
+        if isinstance(raw_inputs, HearthEvalInputs):
+            prompt = raw_inputs.prompt
+        elif isinstance(raw_inputs, dict):
+            prompt = str(raw_inputs.get("prompt", ""))
+        else:
+            prompt = str(raw_inputs)
+        agent = build_agent(Settings())
+        all_names = registered_function_tool_names(agent)
+        offered = offered_tools_for_user_turn(prompt, all_names)
+        allowed = frozenset(self.allowed_offered_tools) if self.allowed_offered_tools else None
+        ok, reason = check_routing_offered_tools(
+            offered,
+            require_count=self.require_tool_count,
+            max_count=self.max_tool_count,
+            allowed_only=allowed,
+        )
+        return ok if ok else EvaluationReason(value=False, reason=reason)
+
+
+CUSTOM_EVALUATOR_TYPES = [NoToolSyntaxInReply, HearthBehaviorCheck, HearthRoutingCheck]

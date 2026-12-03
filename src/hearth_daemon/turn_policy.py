@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from typing import TYPE_CHECKING
+
 from hearth_daemon.tool_prepare import ToolProfile
+
+if TYPE_CHECKING:
+    from hearth_daemon.intent_router import TurnIntent
 _EXACT_REPLY = re.compile(
     r"^\s*reply\s+with\s+exactly\s*:\s*(.+?)\s*$",
     re.IGNORECASE | re.DOTALL,
@@ -73,6 +78,12 @@ class TurnRoute:
     omit_model_history: bool = False
     """When True, prior thread rows are not replayed (exact/identity/greeting/factual)."""
 
+    tool_allowlist: frozenset[str] | None = None
+    """When set, only these tool names may be offered (after stub/profile filters)."""
+
+    turn_intent: TurnIntent | None = None
+    """Classified intent for logging (HEA-47)."""
+
     @property
     def disable_tools(self) -> bool:
         """Legacy flag: no tools on the wire for this turn."""
@@ -88,33 +99,9 @@ def research_web_page_denied(user_turn_text: str) -> str | None:
 
 def route_turn(user_text: str) -> TurnRoute:
     """Choose tool gating for this inbound message (never skips the model)."""
-    stripped = user_text.strip()
-    if not stripped:
-        return TurnRoute()
+    from hearth_daemon.intent_router import route_from_intent
 
-    if _EXACT_REPLY.match(stripped) or _MODEL_IDENTITY.match(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=True)
-
-    if _GREETING_ONLY.match(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=True)
-
-    if user_message_preference_incomplete(stripped):
-        return TurnRoute(tool_profile="no_web", omit_model_history=False)
-
-    if user_message_requests_stub_capability(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=False)
-
-    if user_message_requests_web_research(stripped):
-        return TurnRoute(tool_profile="all")
-
-    if user_message_requests_preference_save(stripped):
-        return TurnRoute(tool_profile="no_web")
-
-    if user_message_needs_mac_tools(stripped):
-        return TurnRoute(tool_profile="no_web")
-
-    # Plain factual / chit-chat: model only, no tools (avoids mistaken file-search calls).
-    return TurnRoute(tool_profile="none", omit_model_history=True)
+    return route_from_intent(user_text)
 
 
 def user_message_requests_preference_save(text: str) -> bool:
@@ -151,6 +138,13 @@ def user_message_requests_web_research(text: str) -> bool:
 def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
     lowered = text.lower()
+    if re.search(
+        r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?tomorrow",
+        lowered,
+    ):
+        return True
+    if re.search(r"what(?:'s|s| is)\s+on\s+(?:my\s+)?calendar", lowered):
+        return True
     cues = (
         "calendar",
         "reminder",
@@ -204,6 +198,9 @@ def _looks_like_file_request(text: str) -> bool:
     return any(c in lowered for c in clues)
 
 
+_LOOKS_LIKE_FILE_REQUEST = _looks_like_file_request
+
+
 def _looks_like_skill_request(text: str) -> bool:
     lowered = text.lower()
     clues = (
@@ -214,3 +211,6 @@ def _looks_like_skill_request(text: str) -> bool:
         "run skill",
     )
     return any(c in lowered for c in clues)
+
+
+_LOOKS_LIKE_SKILL_REQUEST = _looks_like_skill_request

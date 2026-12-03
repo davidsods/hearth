@@ -169,6 +169,10 @@ class ConversationService:
             chat_id=str(chat_id),
             user_turn_text=text,
             tool_profile=turn_route.tool_profile,
+            tool_allowlist=turn_route.tool_allowlist,
+            turn_intent=(
+                turn_route.turn_intent.value if turn_route.turn_intent is not None else None
+            ),
             ollama_model=self.settings.ollama_model,
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),

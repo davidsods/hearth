@@ -14,7 +14,11 @@ from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.model_observability import registered_function_tool_names
 from hearth_daemon.skills.registry import SkillRegistry
-from hearth_daemon.tool_prepare import advertised_tool_names_for_profile, prepare_hearth_tools
+from hearth_daemon.tool_prepare import (
+    RESEARCH_WEB_TOOL_NAME,
+    advertised_tool_names_for_profile,
+    prepare_hearth_tools,
+)
 from hearth_daemon.tools.catalog import (
     HEARTH_TOOL_CATALOG,
     stub_or_disabled_tool_names,
@@ -57,14 +61,17 @@ async def test_prepare_tools_all_omits_stub_tools(tmp_path) -> None:
         approvals=ApprovalGate(memory),
         skills=SkillRegistry(memory, tmp_path / "skills"),
         chat_id="1",
-        user_turn_text="hello",
+        user_turn_text="look up capital on the web",
         tool_profile="all",
+        tool_allowlist=__import__(
+            "hearth_daemon.tool_prepare", fromlist=["WEB_INTENT_TOOLS"]
+        ).WEB_INTENT_TOOLS,
     )
     ctx = RunContext(deps=deps, model=MagicMock(), usage=MagicMock())
     offered = [td.name for td in await prepare_hearth_tools(ctx, defs)]
     memory.close()
     assert blocked.isdisjoint(offered)
-    assert "save_preference" in offered
+    assert "search_web" in offered or RESEARCH_WEB_TOOL_NAME in offered
 
 
 def test_advertised_names_for_all_profile_filters_stubs() -> None:
@@ -72,4 +79,7 @@ def test_advertised_names_for_all_profile_filters_stubs() -> None:
     wire = advertised_tool_names_for_profile(all_names, "all")
     blocked = stub_or_disabled_tool_names()
     assert blocked.isdisjoint(wire)
-    assert "save_preference" in wire
+    assert wire == ["research_web_page", "search_web"] or wire == [
+        "search_web",
+        "research_web_page",
+    ]
