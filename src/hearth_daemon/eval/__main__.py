@@ -313,6 +313,22 @@ async def _async_main(args: argparse.Namespace) -> int:
             return 5
 
     write_path = baseline_path if args.gate else args.baseline
+    run_summary = {
+        "dataset": dataset.name,
+        "mode": args.mode,
+        "ollama_model": settings.ollama_model,
+        "ollama_num_ctx": settings.ollama_num_ctx,
+        "passed": passed,
+        "total": total,
+        "pass_rate": round(overall_rate, 4),
+        "seed": args.seed,
+        "repeat": repeat,
+    }
+    (eval_work / "run-summary.json").write_text(
+        json.dumps(run_summary, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
     if args.write_baseline_metrics and write_path:
         data = baseline_data or {
             "content_hash": compute_eval_content_hash(dataset_path=ds_path),
@@ -340,6 +356,9 @@ async def _async_main(args: argparse.Namespace) -> int:
         }
         data.setdefault("run_config", {})["repeat"] = repeat
         data.setdefault("run_config", {})["seed"] = args.seed
+        data.setdefault("environment", {})
+        data["environment"]["ollama_model"] = settings.ollama_model
+        data["environment"]["ollama_num_ctx"] = settings.ollama_num_ctx
         data["status"] = "captured"
         write_path.parent.mkdir(parents=True, exist_ok=True)
         write_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
