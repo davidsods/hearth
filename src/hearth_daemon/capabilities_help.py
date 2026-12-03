@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from hearth_daemon.tools.catalog import HEARTH_TOOL_CATALOG, ToolCatalogEntry
+from hearth_daemon.tools.catalog import HEARTH_TOOL_CATALOG
 
 # User-facing one-liners keyed by tool name (only for real tools).
 _REAL_CAPABILITY_LINES: dict[str, str] = {
@@ -141,8 +141,3 @@ def build_capabilities_help_reply(*, web_research_enabled: bool = True) -> str:
     else:
         lines.append(f"Ask me to {', '.join(ask_bits[:-1])}, or {ask_bits[-1]}.")
     return "\n".join(lines)
-
-
-def catalog_entries_for_tests() -> tuple[ToolCatalogEntry, ...]:
-    """Expose catalog for tests that simulate add/remove."""
-    return HEARTH_TOOL_CATALOG
