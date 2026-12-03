@@ -113,8 +113,40 @@ def route_turn(user_text: str) -> TurnRoute:
     if user_message_needs_mac_tools(stripped):
         return TurnRoute(tool_profile="no_web")
 
+    # Recall must see the earlier remember turn. General factual chat still
+    # drops history so poisoned threads cannot steer "what is the capital" turns.
+    if user_message_requests_preference_recall(stripped):
+        return TurnRoute(tool_profile="none", omit_model_history=False)
+
     # Plain factual / chit-chat: model only, no tools (avoids mistaken file-search calls).
     return TurnRoute(tool_profile="none", omit_model_history=True)
+
+
+# "What is my favorite color?" / "What's my preferred name?"
+_PREFERENCE_RECALL = re.compile(
+    r"^\s*what(?:'s| is|s)\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def preference_recall_key(text: str) -> str | None:
+    """Preference key for a 'what is my <fact>?' question, or None."""
+    match = _PREFERENCE_RECALL.match(text.strip())
+    if match is None:
+        return None
+    phrase = match.group(1).strip().strip(".").strip()
+    if not phrase:
+        return None
+    key = phrase.lower().replace(" ", "_").replace("-", "_")
+    key = re.sub(r"_+", "_", key).strip("_")
+    if not key or not re.fullmatch(r"[a-z0-9_]+", key):
+        return None
+    return key
+
+
+def user_message_requests_preference_recall(text: str) -> bool:
+    """True when the user is asking for one stored preference by name."""
+    return preference_recall_key(text) is not None
 
 
 def user_message_requests_preference_save(text: str) -> bool:

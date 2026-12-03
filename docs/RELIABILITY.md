@@ -65,7 +65,7 @@ done
 Hermetic reliability suites live in separate files from live-web fixes (HEA-65):
 
 - `evals/reliability-web-search.yaml`
-- `evals/reliability-memory.yaml`
+- `evals/reliability-memory.yaml` — `rel-recall-after-preturn` is the live recall gate (HEA-81). The harness must run `preturns` before the scored prompt and keep that thread across `restart_before_prompt`. Questions of the form "what is my favorite color?" are answered from SQLite, not from model luck. The case fails when the stored fact is missing, including when the reply guesses the value. Older copies in `v2.yaml`, `default.yaml`, and `poisoned-history.yaml` stay `expected_skip` so those suites do not double-count it.
 - `evals/reliability-tools.yaml`
 - `evals/reliability-telegram-tools.yaml` (Telegram / bug-ticket tool regressions, HEA-67)
 

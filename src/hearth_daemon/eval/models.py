@@ -27,7 +27,9 @@ class HearthEvalInputs:
             return cls(prompt=raw)
         if not isinstance(raw, dict):
             raise TypeError(f"eval inputs must be str or dict, got {type(raw)!r}")
-        pre_turns = list(raw.get("peturns") or [])
+        # Datasets use `preturns`. A previous typo (`peturns`) dropped every
+        # setup turn, so recall cases asked the model with an empty thread.
+        pre_turns = list(raw.get("preturns") or [])
         seed = list(raw.get("seed_messages") or [])
         return cls(
             prompt=str(raw["prompt"]),
