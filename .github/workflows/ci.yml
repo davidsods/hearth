@@ -47,6 +47,8 @@ jobs:
           bash -n scripts/hearth-daemon-bootstrap-bundled.sh
           bash -n scripts/package-bundled-daemon.sh
           bash -n scripts/ci-bundled-daemon-smoke.sh
+          bash -n scripts/license-check.sh
+          bash -n scripts/ci-verify-notice-packaging.sh
           bash -n tests/bash/return_trap_regression.sh
       - name: Shellcheck
         run: |
@@ -92,6 +94,10 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Bundled daemon install smoke (no gh, no clone)
         run: bash scripts/ci-bundled-daemon-smoke.sh
+      - name: Python dependency license check (HEA-61)
+        run: bash scripts/license-check.sh
+      - name: NOTICE packaging inputs (Ubuntu)
+        run: bash scripts/ci-verify-notice-packaging.sh
       - name: Pytest
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -124,6 +124,7 @@ jobs:
           set -euo pipefail
           bash scripts/package-bundled-daemon.sh "$APP_PATH"
           test -f "$APP_PATH/Contents/Resources/hearth-daemon/manifest.json"
+          test -s "$APP_PATH/Contents/Resources/NOTICE"
 
       - name: Zip release archive
         run: |
