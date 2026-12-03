@@ -55,6 +55,20 @@ async def test_ddg_persistent_202_falls_back_to_lite() -> None:
 
 
 @pytest.mark.asyncio
+async def test_all_backends_fail_lists_each_outcome() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>no results here</body></html>")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(WebResearchError, match="0 parsed results") as exc:
+            await search_web_urls("query", client=client)
+    msg = str(exc.value)
+    assert "_search_duckduckgo_html" in msg
+    assert "_search_bing_html" in msg
+
+
+@pytest.mark.asyncio
 async def test_all_backends_fail_raises_clear_error() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(202, text="accepted")
@@ -63,6 +77,6 @@ async def test_all_backends_fail_raises_clear_error() -> None:
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(
             WebResearchError,
-            match=r"failed after|time budget|no results|Web search HTTP",
+            match=r"failed after|time budget|no results|Web search HTTP|Web search failed",
         ):
             await search_web_urls("query", client=client)

@@ -72,6 +72,7 @@ class AgentDeps:
     preference_saved_by_tool: tuple[str, str] | None = None
     allowed_research_urls: set[str] = field(default_factory=set)
     research_tool_error: bool = False
+    research_fetched_plaintext: str = ""
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:

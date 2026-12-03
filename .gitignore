@@ -46,6 +46,9 @@ Icon?
 !.env.example
 data/
 *.sqlite
+
+# Captured live search HTML (trimmed copies live under tests/fixtures/web_search/)
+tests/fixtures/web_search_samples/
 *.db
 
 # Logs

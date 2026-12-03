@@ -10,8 +10,9 @@ from hearth_daemon.research_url_policy import (
     urls_from_user_text,
     web_search_query_from_user_text,
 )
-from hearth_daemon.tools.web_research import WebResearchError, fetch_page_text
-from hearth_daemon.tools.web_search import search_web_urls
+from hearth_daemon.tools import web_research as web_research_mod
+from hearth_daemon.tools import web_search as web_search_mod
+from hearth_daemon.tools.web_research import WebResearchError
 
 HTTP_NOT_FOUND = {404, 410}
 
@@ -33,7 +34,7 @@ async def fetch_research_page_with_fallback(
 
     async def _search_more() -> list[str]:
         try:
-            found = await search_web_urls(query, max_results=5)
+            found = await web_search_mod.search_web_urls(query, max_results=5)
         except WebResearchError:
             return []
         for item in found:
@@ -55,7 +56,7 @@ async def fetch_research_page_with_fallback(
     normalized = normalize_research_url(target)
 
     async def _try_fetch(fetch_url: str) -> str:
-        text = await fetch_page_text(fetch_url, max_bytes=max_bytes)
+        text = await web_research_mod.fetch_page_text(fetch_url, max_bytes=max_bytes)
         return f"Content from {fetch_url}:\n\n{text}"
 
     try:
