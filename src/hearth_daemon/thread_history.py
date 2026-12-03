@@ -71,10 +71,12 @@ def build_model_message_history(
     prior: list[ThreadMessage],
     *,
     tool_profile: ToolProfile,
+    omit_history: bool = False,
     limit: int = DEFAULT_THREAD_HISTORY_LIMIT,
 ) -> list[ModelMessage]:
-    """History for pydantic-ai: identity/exact-reply turns omit history entirely."""
-    if tool_profile == "none":
+    """History for pydantic-ai; omit only when the turn route says so."""
+    _ = tool_profile  # kept for call-site symmetry with tool gating
+    if omit_history:
         return []
     filtered = filter_thread_messages_for_model(prior, limit=limit)
     return thread_to_model_messages(filtered)

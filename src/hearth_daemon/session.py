@@ -154,6 +154,7 @@ class ConversationService:
         history = build_model_message_history(
             prior,
             tool_profile=turn_route.tool_profile,
+            omit_history=turn_route.omit_model_history,
             limit=self.history_limit,
         )
         tools_invoked: list[str] = []
@@ -171,19 +172,24 @@ class ConversationService:
 
         self.memory.append_message(chat_id, "user", text)
 
-        try:
-            reply = await asyncio.wait_for(
-                chat(
-                    self.agent,
-                    deps=deps,
-                    user_text=text,
-                    message_history=history,
-                    disable_tools=turn_route.disable_tools,
-                    model=model_override,
-                ),
-                timeout=_AGENT_TURN_TIMEOUT_SEC,
+        chat_task = asyncio.create_task(
+            chat(
+                self.agent,
+                deps=deps,
+                user_text=text,
+                message_history=history,
+                disable_tools=turn_route.disable_tools,
+                model=model_override,
             )
+        )
+        try:
+            reply = await asyncio.wait_for(chat_task, timeout=_AGENT_TURN_TIMEOUT_SEC)
         except asyncio.TimeoutError:
+            chat_task.cancel()
+            try:
+                await chat_task
+            except asyncio.CancelledError:
+                pass
             logger.warning(
                 "Agent turn timed out after %.0fs (chat_id=%s)",
                 _AGENT_TURN_TIMEOUT_SEC,

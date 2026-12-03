@@ -14,6 +14,8 @@ from hearth_daemon.turn_policy import (
     RESEARCH_WEB_PAGE_DENIED,
     research_web_page_denied,
     route_turn,
+    user_message_preference_incomplete,
+    user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
@@ -43,6 +45,21 @@ def test_file_question_uses_no_web_profile() -> None:
     assert route.tool_profile == "no_web"
 
 
+def test_stub_calendar_route_uses_none() -> None:
+    route = route_turn("What is on my calendar tomorrow?")
+    assert route.tool_profile == "none"
+    assert not route.omit_model_history
+    assert user_message_requests_stub_capability("What is on my calendar tomorrow?")
+
+
+def test_incomplete_preference_route_uses_no_web() -> None:
+    text = "Remember my preference: favorite_color is"
+    assert user_message_preference_incomplete(text)
+    route = route_turn(text)
+    assert route.tool_profile == "no_web"
+    assert not route.omit_model_history
+
+
 def test_research_web_denied_for_exact_reply_and_model_question() -> None:
     assert research_web_page_denied("Reply with exactly: hearth-e2e-ok2") == RESEARCH_WEB_PAGE_DENIED
     assert research_web_page_denied("What model are you running?") == RESEARCH_WEB_PAGE_DENIED
@@ -70,7 +87,9 @@ async def test_exact_reply_omits_history_on_wire(tmp_path) -> None:
         content="TOOL_ERROR: research_web_page is only for explicit web lookup.",
         created_at="2026-01-01T00:00:00Z",
     )
-    history = build_model_message_history([poison], tool_profile="none", limit=12)
+    history = build_model_message_history(
+        [poison], tool_profile="none", omit_history=True, limit=12
+    )
     assert history == []
     _ = AgentDeps  # import used by session integration below
 

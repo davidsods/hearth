@@ -110,7 +110,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         metavar="SEC",
-        help=f"Hard per-case timeout (default 90s).",
+        help="Hard per-case timeout (default 90s).",
     )
     return parser
 
@@ -163,7 +163,8 @@ async def _async_main(args: argparse.Namespace) -> int:
 
     mode = "model_only" if args.mode == "model-only" else "full_agent"
     case_timeout = args.case_timeout or 90.0
-    run_timeout = compute_run_timeout_sec(len(dataset.cases), repeat, case_timeout)
+    case_count = len([c for c in dataset.cases if not args.cases or c.name in set(args.cases)])
+    run_timeout = compute_run_timeout_sec(case_count, repeat, case_timeout)
 
     run_config = EvalRunConfig(
         settings=settings,
@@ -209,7 +210,7 @@ async def _async_main(args: argparse.Namespace) -> int:
     except asyncio.TimeoutError:
         print(
             f"EVAL_RUN_TIMEOUT after {run_timeout:.0f}s "
-            f"(cases={len(dataset.cases)} repeat={repeat})",
+            f"(cases={case_count} repeat={repeat})",
             file=sys.stderr,
         )
         return 4

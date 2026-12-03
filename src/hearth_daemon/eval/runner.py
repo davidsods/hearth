@@ -35,8 +35,11 @@ DEFAULT_RUN_TIMEOUT_SEC = 3600.0
 def compute_run_timeout_sec(
     num_cases: int, repeat: int, case_timeout_sec: float = CASE_TIMEOUT_SEC
 ) -> float:
+    """Wall-clock cap for an entire dataset run (cases × repeat + margin)."""
     budget = num_cases * repeat * case_timeout_sec + 120.0
     return min(DEFAULT_RUN_TIMEOUT_SEC, max(120.0, budget))
+
+
 EvalMode = Literal["full_agent", "model_only"]
 _current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_eval_case", default=None
@@ -175,22 +178,26 @@ class EvalRuntime:
         if self.config.mode == "model_only":
             return await self.run_model_only_turn(chat_id, prompt)
         model = self.config.test_model
+        if model is not None:
+            turn_task = asyncio.create_task(
+                self.service.handle_turn(chat_id, prompt, model_override=model)
+            )
+        else:
+            turn_task = asyncio.create_task(self.service.handle_turn(chat_id, prompt))
         try:
-            if model is not None:
-                turn = await asyncio.wait_for(
-                    self.service.handle_turn(
-                        chat_id, prompt, model_override=model
-                    ),
-                    timeout=self.config.case_timeout_sec,
-                )
-            else:
-                turn = await asyncio.wait_for(
-                    self.service.handle_turn(chat_id, prompt),
-                    timeout=self.config.case_timeout_sec,
-                )
+            turn = await asyncio.wait_for(
+                turn_task, timeout=self.config.case_timeout_sec
+            )
         except asyncio.TimeoutError:
+            turn_task.cancel()
+            try:
+                await turn_task
+            except asyncio.CancelledError:
+                pass
             return HearthEvalOutput(
-                reply=f"(eval case timed out after {CASE_TIMEOUT_SEC:.0f}s)",
+                reply=(
+                    f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
+                ),
                 timed_out=True,
             )
         pref = None
