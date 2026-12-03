@@ -3,24 +3,19 @@ name: macOS build (Hearth.app)
 on:
   push:
     branches: [main]
-    paths:
-      - "HearthApp/**"
-      - "src/**"
-      - "scripts/tg/**"
-      - "scripts/lib/build-tg-tools.sh"
-      - ".github/workflows/macos-build.yml"
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   pull_request:
     branches: [main]
-    paths:
-      - "HearthApp/**"
-      - "src/**"
-      - "scripts/tg/**"
-      - "scripts/lib/build-tg-tools.sh"
-      - ".github/workflows/macos-build.yml"
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
 
 concurrency:
-  group: macos-build-${{ github.workflow }}-${{ github.ref }}
+  group: macos-build-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,9 +23,39 @@ env:
   XCODE_SCHEME: Hearth
 
 jobs:
+  changes:
+    name: Detect macOS build inputs
+    if: github.event_name != "pull_request" || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            macos:
+              - "HearthApp/**"
+              - "scripts/tg/**"
+              - "scripts/lib/build-tg-tools.sh"
+              - ".github/workflows/macos-build.yml"
+              - ".github/workflows/macos-app-release.yml"
+      - id: outputs
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.filter.outputs.macos }}" = "true" ]; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
+          fi
+
   xcodebuild:
     name: Xcode Release build (adhoc)
-    # Avoid macos-latest / macos-15 arm64 pool — private repos often cancel after ~15m queue.
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -91,3 +116,15 @@ jobs:
           path: ${{ runner.temp }}/Hearth-adhoc.zip
           if-no-files-found: error
           retention-days: 14
+
+  xcodebuild-skipped:
+    name: Xcode Release build (adhoc)
+    needs: changes
+    if: needs.changes.outputs.macos != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: macOS build not required for this diff
+        run: |
+          echo "No changes under HearthApp/, scripts/tg/, build-tg-tools.sh, or macOS workflows."
+          echo "Skipping paid macOS runner (required check reports success)."

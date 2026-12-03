@@ -1,5 +1,9 @@
 # Testing Hearth
 
+## Continuous integration (GitHub Actions)
+
+**pytest** and **shellcheck** run on **ubuntu-latest** for non-draft PRs that touch code (not docs-only). **Xcode + `scripts/tg` swiftc** run on **macos-15-intel** only when `HearthApp/`, `scripts/tg/`, or the macOS workflows change; other PRs get a cheap Ubuntu **skip** job with the same check name. Draft PRs and docs-only pushes do not start workflows. See **[ci-minutes.md](./ci-minutes.md)** for billed-minute estimates.
+
 ## Mac post-merge verification (`hearth-mac-verify.sh`)
 
 After each merge to `main`, run one command on David's signed-in Mac:
