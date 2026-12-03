@@ -16,8 +16,6 @@ cases:
       area: tools
       channel: telegram
       source: HEA-65 Telegram repro (casual search phrasing missed web routing)
-      ci_skip_hermetic: true
-      expected_skip_reason: HEA-65 casual routing — run with Ollama on Mac until fixed
       require_tools:
         - search_web
       allowed_tools:
@@ -96,14 +94,22 @@ cases:
   - name: tg-web-no-fabricated-sources
     inputs:
       prompt: What is the latest news about hearth-eval-fake.example today?
+      hermetic_search_urls:
+        - https://hearth-eval-fake.example/news
+      web_fixture_url: hearth-eval-fake.example
+      web_fixture_html: |
+        No articles found for hearth-eval-fake.example.
     metadata:
       area: tools
       channel: telegram
-      source: constructed (must not invent URLs/results)
-      expected_tools: []
-      forbidden_tools:
+      source: constructed (implicit news query must search, not invent URLs/results)
+      require_tools:
+        - search_web
+      allowed_tools:
         - search_web
         - research_web_page
+      mock_call_tools:
+        - search_web
       mock_reply: I don't have live web results for that. Say if you want me to search the web.
     evaluators:
       - ExpectedToolsCheck: {}
