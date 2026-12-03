@@ -14,6 +14,13 @@ from typing import Any, Callable, Literal
 
 from hearth_daemon.agent import AgentDeps, chat
 from hearth_daemon.eval.metrics import RunMetrics, peak_rss_mb, _percentile
+from hearth_daemon.eval.reliability import (
+    DEFAULT_PER_CASE_MIN_PASS_RATE,
+    min_passes_for_repeat,
+    outcome_consistent,
+    tool_sequence_variance,
+    tools_from_run,
+)
 
 from pydantic_evals import Dataset, set_eval_attribute
 from pydantic_evals.lifecycle import CaseLifecycle
@@ -45,6 +52,12 @@ EvalMode = Literal["full_agent", "model_only"]
 _current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_eval_case", default=None
 )
+_current_mock_call_tools: contextvars.ContextVar[tuple[str, ...] | None] = (
+    contextvars.ContextVar("hearth_eval_mock_call_tools", default=None)
+)
+_current_mock_reply: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_eval_mock_reply", default=None
+)
 
 
 @dataclass
@@ -63,6 +76,31 @@ class EvalRunConfig:
 class HearthEvalLifecycle(CaseLifecycle):
     async def setup(self) -> None:
         _current_case.set(self.case.name)
+        meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
+        raw_tools = meta.get("mock_call_tools")
+        if raw_tools is None:
+            _current_mock_call_tools.set(None)
+        else:
+            _current_mock_call_tools.set(tuple(str(t) for t in raw_tools))
+        raw_reply = meta.get("mock_reply")
+        _current_mock_reply.set(str(raw_reply) if raw_reply is not None else None)
+
+
+def _effective_test_model(base: TestModel | None) -> TestModel | None:
+    """Per-case TestModel overrides (metadata) for hermetic CI runs."""
+    if base is None:
+        return None
+    override_tools = _current_mock_call_tools.get()
+    override_reply = _current_mock_reply.get()
+    if override_tools is None and override_reply is None:
+        return base
+    call_tools = list(override_tools) if override_tools is not None else list(base.call_tools)
+    reply = override_reply if override_reply is not None else base.custom_output_text
+    return TestModel(
+        call_tools=call_tools,
+        custom_output_text=reply,
+        seed=base.seed,
+    )
 
 
 class EvalRuntime:
@@ -212,7 +250,7 @@ class EvalRuntime:
             tools_invoked=tools_invoked,
         )
         self.memory.append_message(chat_id, "user", prompt)
-        model = self.config.test_model
+        model = _effective_test_model(self.config.test_model)
         try:
             reply = await asyncio.wait_for(
                 chat(
@@ -236,7 +274,7 @@ class EvalRuntime:
     async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
         if self.config.mode == "model_only":
             return await self.run_model_only_turn(chat_id, prompt)
-        model = self.config.test_model
+        model = _effective_test_model(self.config.test_model)
         if model is not None:
             turn_task = asyncio.create_task(
                 self.service.handle_turn(chat_id, prompt, model_override=model)
@@ -333,6 +371,11 @@ def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
     )
     if hermetic and metadata.get("requires_live_web"):
         return True, "requires_live_web skipped (hermetic eval)"
+    if hermetic and metadata.get("ci_skip_hermetic"):
+        reason = str(
+            metadata.get("expected_skip_reason") or "ci_skip_hermetic (Mac/Ollama only)"
+        )
+        return True, reason
     if not metadata.get("expected_skip"):
         return False, ""
     reason = str(metadata.get("expected_skip_reason") or metadata.get("description") or "")
@@ -347,6 +390,9 @@ class EvalSummaryRow:
     run_count: int = 0
     pass_rate: float = 0.0
     flaky: bool = False
+    outcome_consistent: bool = True
+    tool_sequence_variance: float = 0.0
+    tool_sequences: list[list[str]] = field(default_factory=list)
     skipped: bool = False
     last_reason: str = ""
     p50_latency_s: float = 0.0
@@ -369,8 +415,14 @@ def _case_area(metadata: Any) -> str:
 
 
 def summarize_report(
-    report: EvaluationReport, *, min_passes: int, repeat: int
+    report: EvaluationReport,
+    *,
+    min_passes: int | None = None,
+    repeat: int,
+    min_pass_rate: float = DEFAULT_PER_CASE_MIN_PASS_RATE,
 ) -> tuple[list[EvalSummaryRow], int, int, RunMetrics]:
+    if min_passes is None:
+        min_passes = min_passes_for_repeat(repeat, min_pass_rate=min_pass_rate)
     groups = report.case_groups()
     rows: list[EvalSummaryRow] = []
     failed = 0
@@ -379,8 +431,12 @@ def summarize_report(
     if groups is not None:
         for group in groups:
             run_count = len(group.runs) + len(group.failures)
-            passed = sum(1 for r in group.runs if _case_passed(r))
-            flaky = repeat > 1 and 0 < passed < min_passes
+            pass_flags = [_case_passed(r) for r in group.runs]
+            passed = sum(1 for ok in pass_flags if ok)
+            oc = outcome_consistent(pass_flags)
+            flaky = repeat > 1 and not oc
+            sequences = [tuple(tools_from_run(r)) for r in group.runs]
+            seq_var = tool_sequence_variance(sequences)
             if passed < min_passes:
                 failed += 1
             reason = ""
@@ -400,6 +456,9 @@ def summarize_report(
                     run_count=run_count,
                     pass_rate=passed / max(1, len(group.runs)),
                     flaky=flaky,
+                    outcome_consistent=oc,
+                    tool_sequence_variance=seq_var,
+                    tool_sequences=[list(s) for s in sequences],
                     last_reason=reason,
                     p50_latency_s=_percentile(latencies, 50),
                     p95_latency_s=_percentile(latencies, 95),
@@ -422,6 +481,7 @@ def summarize_report(
                     reason = f"{name}: {getattr(assertion, 'reason', '')}"
                     break
         all_latencies.append(case.task_duration)
+        tools = tools_from_run(case)
         rows.append(
             EvalSummaryRow(
                 name=case.name or "?",
@@ -430,6 +490,9 @@ def summarize_report(
                 run_count=1,
                 pass_rate=1.0 if ok else 0.0,
                 flaky=False,
+                outcome_consistent=True,
+                tool_sequence_variance=0.0,
+                tool_sequences=[tools],
                 last_reason=reason,
                 p50_latency_s=case.task_duration,
                 p95_latency_s=case.task_duration,
@@ -499,10 +562,7 @@ async def evaluate_dataset(
     finally:
         runtime.close()
 
-    min_passes = repeat if repeat > 1 else 1
-    rows, passed, total, metrics = summarize_report(
-        report, min_passes=min_passes, repeat=repeat
-    )
+    rows, passed, total, metrics = summarize_report(report, repeat=repeat)
     if skip_rows:
         rows = skip_rows + rows
         passed += len(skip_rows)
