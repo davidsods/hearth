@@ -67,6 +67,11 @@ def _factual_reply_from_page(user_text: str, page_text: str) -> str | None:
     return None
 
 
+_NOT_GROUNDED_REPLY = (
+    "I searched the web but couldn't find a reliable answer in the pages I could read."
+)
+
+
 def finalize_web_turn_reply(
     user_text: str,
     model_reply: str,
@@ -74,7 +79,20 @@ def finalize_web_turn_reply(
     tools_invoked: list[str],
     research_tool_error: bool,
     research_fetched_plaintext: str = "",
+    web_search_grounding_failed: bool = False,
 ) -> str:
+    if web_search_grounding_failed and "search_web" in tools_invoked:
+        lower = (model_reply or "").lower()
+        if user_message_requests_web_research(user_text):
+            honest_markers = (
+                "could not find",
+                "couldn't find",
+                "couldn’t find",
+                "no reliable answer",
+                "do not contain the answer",
+            )
+            if not any(m in lower for m in honest_markers):
+                return _NOT_GROUNDED_REPLY
     if research_tool_error:
         if "research_web_page" in tools_invoked and urls_from_user_text(user_text):
             return _PLAIN_FETCH_FAILURE

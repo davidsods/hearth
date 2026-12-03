@@ -13,13 +13,20 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hearth_daemon.tools import web_search as web_search_mod
-from hearth_daemon.tools.search_excerpts import fetch_search_excerpts
+from hearth_daemon.tools.search_excerpts import (
+    excerpts_ground_search,
+    fetch_search_excerpts,
+)
 from hearth_daemon.tools.web_research import WebResearchError
 
 logger = logging.getLogger(__name__)
 
 MAX_QUERY_CHARS = 200
 SEARCH_FAILED_PREFIX = "TOOL_ERROR: Web search failed"
+NOT_GROUNDED_PREFIX = (
+    "Web search returned pages that do not match the query. "
+    "I could not find a reliable answer in the fetched excerpts."
+)
 
 _WS = re.compile(r"\s+")
 
@@ -95,6 +102,15 @@ async def run_web_search(
     )
     if not excerpts:
         result = f"Search results (use research_web_page with one of these URLs):\n{lines}"
+    elif not excerpts_ground_search(q, excerpts):
+        try:
+            deps.web_search_sources = []
+            deps.web_search_grounding_failed = True  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+        result = (
+            f"{NOT_GROUNDED_PREFIX} Do not invent an answer and do not cite unrelated URLs."
+        )
     else:
         try:
             deps.web_search_sources = [u for u, _text in excerpts]
@@ -107,8 +123,9 @@ async def run_web_search(
             for u, text in excerpts
         )
         result = (
-            "Web search results with page excerpts (answer from these and name the source "
-            "site; if they do not contain the answer, say so):\n\n"
+            "Web search results with page excerpts. Answer only using the text below; "
+            "if it does not contain the answer, say plainly that you could not find a "
+            "reliable answer — do not guess or cite pages you did not use:\n\n"
             f"{blocks}"
         )
     logger.info("search_web ok query_chars=%d urls=%d excerpts=%d", len(q), len(urls), len(excerpts))

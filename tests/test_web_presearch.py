@@ -82,6 +82,33 @@ async def test_model_search_call_after_presearch_is_idempotent(
 
 
 @pytest.mark.asyncio
+async def test_presearch_irrelevant_excerpts_not_grounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    import hearth_daemon.tools.web_research as web_research_mod
+    import hearth_daemon.tools.web_search as web_search_mod
+
+    async def search(query: str, *, max_results: int = 5, client=None) -> list[str]:
+        calls.append(query)
+        return ["https://www.merriam-webster.com/dictionary/most"]
+
+    async def fetch(url: str, max_bytes: int = 0, **_: object) -> str:
+        return "MOST definition: greatest in amount or degree."
+
+    monkeypatch.setattr(web_search_mod, "search_web_urls", search)
+    monkeypatch.setattr(web_research_mod, "fetch_page_text", fetch)
+    service, memory = _service(tmp_path)
+    model = TestModel(call_tools=[], custom_output_text="Charles Leclerc won in Monaco.")
+    turn = await service.handle_turn("c1", "who won the most recent F1 race", model_override=model)
+    assert calls == ["F1 race recent"]
+    assert "couldn't find" in turn.reply.lower()
+    assert "leclerc" not in turn.reply.lower()
+    assert "merriam-webster" not in turn.reply.lower()
+    memory.close()
+
+
+@pytest.mark.asyncio
 async def test_presearch_failure_gives_graceful_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -142,11 +169,20 @@ async def test_run_web_search_caches_same_query(
     ("text", "query"),
     [
         ("can you find the bears game score", "bears game score"),
-        ("What's the weather in Chicago today?", "Chicago weather"),
-        ("What is the latest news about NASA?", "NASA news"),
-        ("who won the lakers game last night", "lakers game"),
-        ("Search the web and tell me the top news about the Chicago Bears with sources", "Chicago Bears news"),
-        ("What's the price of bitcoin right now?", "bitcoin price"),
+        ("What's the weather in Chicago today?", "weather Chicago today"),
+        ("What is the latest news about NASA?", "latest news NASA"),
+        ("who won the lakers game last night", "lakers game last night"),
+        (
+            "Search the web and tell me the top news about the Chicago Bears with sources",
+            "news Chicago Bears",
+        ),
+        ("What's the price of bitcoin right now?", "price bitcoin"),
+        (
+            "what's the weather in San Francisco tomorrow",
+            "weather San Francisco tomorrow",
+        ),
+        ("who won the most recent F1 race", "F1 race recent"),
+        ("what's the latest macOS release", "latest macOS release"),
     ],
 )
 def test_search_query_keywords_topic_first(text: str, query: str) -> None:

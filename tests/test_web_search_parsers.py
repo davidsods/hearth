@@ -21,6 +21,14 @@ def test_parse_bing_fixture_python_site() -> None:
     assert any("python.org" in u or "merriam" in u for u in urls)
 
 
+def test_parse_bing_fixture_sf_weather() -> None:
+    html = (FIXTURES / "bing_sf_weather.html").read_text(encoding="utf-8")
+    urls = parse_bing_result_urls(html, max_results=5)
+    assert urls
+    assert all("bing.com/ck/a" not in u for u in urls)
+    assert any("accuweather.com" in u or "weather.com" in u for u in urls)
+
+
 def test_parse_bing_fixture_pride_author() -> None:
     html = (FIXTURES / "bing_pride_author.html").read_text(encoding="utf-8")
     urls = parse_bing_result_urls(html, max_results=5)
