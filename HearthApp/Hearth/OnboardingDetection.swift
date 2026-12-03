@@ -8,13 +8,12 @@ struct OnboardingDetectionResult: Equatable {
     var venvReady: Bool
     var daemonHealthy: Bool
     var envFileReady: Bool
+    var telegramTokenReady: Bool = false
 
     /// Install can start once a Telegram token is saved (daemon must run to accept /start pairing).
     var prerequisitesMet: Bool {
         repoReady && ollamaReachable && modelReady && (telegramTokenReady || telegramReady)
     }
-
-    var telegramTokenReady: Bool = false
 
     /// Daemon running with venv — onboarding can complete without another install.
     var readyToFinish: Bool {
@@ -70,11 +69,11 @@ enum OnboardingDetection {
             repoReady: repoOK,
             ollamaReachable: reachable,
             modelReady: modelOK,
-            telegramTokenReady: tokenOK,
             telegramReady: telegramOK,
             venvReady: venvOK,
             daemonHealthy: daemonUp,
-            envFileReady: envOK
+            envFileReady: envOK,
+            telegramTokenReady: tokenOK
         )
     }
 

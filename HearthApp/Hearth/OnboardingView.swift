@@ -8,10 +8,10 @@ struct OnboardingView: View {
         ollamaReachable: false,
         modelReady: false,
         telegramReady: false,
-        telegramTokenReady: false,
         venvReady: false,
         daemonHealthy: false,
-        envFileReady: false
+        envFileReady: false,
+        telegramTokenReady: false
     )
     @State private var editRepo = false
     @State private var editOllama = false
