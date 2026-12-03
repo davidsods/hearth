@@ -24,6 +24,8 @@ class ToolCatalogEntry:
 HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("save_preference", "real", "SQLite durable prefs."),
     ToolCatalogEntry("list_preferences", "real", "Read stored prefs."),
+    ToolCatalogEntry("save_user_memory", "real", "Durable user memories (FTS5)."),
+    ToolCatalogEntry("list_user_memories", "real", "List active user memories."),
     ToolCatalogEntry(
         "send_outbound_message",
         "disabled",

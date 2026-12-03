@@ -173,10 +173,17 @@ class ConversationService:
 
         turn_route = route_turn(text)
 
-        # 3) Build short-term history (prior turns only), persist this user turn, run agent.
+        # 3) Build short-term history (prior turns only), then run agent on this user turn.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
+        prior_for_history = prior
+        if (
+            prior_for_history
+            and prior_for_history[-1].role == "user"
+            and prior_for_history[-1].content == text
+        ):
+            prior_for_history = prior_for_history[:-1]
         history = build_model_message_history(
-            prior,
+            prior_for_history,
             tool_profile=turn_route.tool_profile,
             omit_history=turn_route.omit_model_history,
             limit=self.history_limit,
@@ -195,8 +202,6 @@ class ConversationService:
             allowed_research_urls=urls_from_user_text(text),
             memory_recall_block=memory_recall,
         )
-
-        self.memory.append_message(chat_id, "user", text)
 
         chat_task = asyncio.create_task(
             chat(
