@@ -17,12 +17,23 @@ func norm(_ s: String) -> String {
         .joined(separator: " ")
 }
 
+func hasBackgroundActivityBodyPair(_ n: String) -> Bool {
+    n.contains("can run in the background") && n.contains("login items")
+}
+
+func hasBackgroundActivityTitle(_ n: String) -> Bool {
+    let titles = [
+        "background items", "background item",
+        "app background activity", "background activity",
+    ]
+    return titles.contains(where: { n.contains($0) })
+}
+
 func isBackgroundItemsInformational(_ text: String) -> Bool {
     let n = norm(text)
-    let hasTitle = n.contains("background items") || n.contains("background item")
-    if !hasTitle { return false }
-    return n.contains("can run in the background")
-        || n.contains("login items")
+    if hasBackgroundActivityBodyPair(n) { return true }
+    if !hasBackgroundActivityTitle(n) { return false }
+    return n.contains("can run in the background") || n.contains("login items")
 }
 
 func isPermissionPrompt(_ text: String) -> Bool {
@@ -37,7 +48,7 @@ func isPermissionPrompt(_ text: String) -> Bool {
         "privacy & security", "privacy and security",
     ]
     for m in markers where n.contains(m) { return true }
-    if n.contains("allow") && !n.contains("background items") { return true }
+    if n.contains("allow") && !hasBackgroundActivityBodyPair(n) { return true }
     return false
 }
 

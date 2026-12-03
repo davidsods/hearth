@@ -19,6 +19,20 @@ def test_background_items_sample_from_mac_verify() -> None:
     assert is_permission_prompt("\n".join(ocr)) is False
 
 
+def test_macos_26_app_background_activity_ocr_sample() -> None:
+    """Real Notification Center OCR from macOS 26 (owner=Notification Center, layer=21)."""
+    ocr = [
+        "App Background Activity",
+        '"python" can run in the background. You can',
+        "manage background activity in Login Items &",
+        "Extensions.",
+    ]
+    combined = "\n".join(ocr)
+    assert is_background_items_informational(combined)
+    assert classify_notification_ocr(ocr) == "background_items_informational"
+    assert is_permission_prompt(combined) is False
+
+
 def test_accessibility_prompt_is_permission() -> None:
     ocr = [
         '"Hearth" would like to control this computer using accessibility features.',
