@@ -50,6 +50,7 @@ SuiteName = Literal["default", "poisoned_history", "tool_call_accuracy"]
 class SuiteResult:
     name: SuiteName
     dataset: str
+    ollama_model: str
     passed: int
     total: int
     pass_rate: float
@@ -83,9 +84,16 @@ def _suite_with_poisoned(suite: SuiteName) -> bool:
     return suite == "poisoned_history"
 
 
-def _row_to_case_json(row: EvalSummaryRow, *, model: str, suite: SuiteName) -> dict[str, Any]:
+def _row_to_case_json(
+    row: EvalSummaryRow,
+    *,
+    model: str,
+    suite: SuiteName,
+    ollama_model_configured: str,
+) -> dict[str, Any]:
     return {
         "model": model,
+        "ollama_model_configured": ollama_model_configured,
         "suite": suite,
         "case": row.name,
         "pass_rate": round(row.pass_rate, 4),
@@ -154,8 +162,16 @@ async def run_suite(
     skipped = [r.name for r in rows if r.skipped]
     consistency = summarize_suite_consistency(rows=rows, repeat=repeat, seed=seed)
     case_json: list[dict[str, Any]] = []
+    configured = settings.ollama_model
     for row in rows:
-        case_json.append(_row_to_case_json(row, model=model, suite=suite))
+        case_json.append(
+            _row_to_case_json(
+                row,
+                model=model,
+                suite=suite,
+                ollama_model_configured=configured,
+            )
+        )
         if emit_case_json_dir is not None:
             out = emit_case_json_dir / model.replace(":", "_") / suite
             out.mkdir(parents=True, exist_ok=True)
@@ -168,6 +184,7 @@ async def run_suite(
     return SuiteResult(
         name=suite,
         dataset=ds_path.name,
+        ollama_model=configured,
         passed=passed,
         total=total,
         pass_rate=passed / max(1, total),

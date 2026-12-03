@@ -15,6 +15,7 @@ def _suite(name: str, rate: float) -> SuiteResult:
     return SuiteResult(
         name=name,  # type: ignore[arg-type]
         dataset="x.yaml",
+        ollama_model="llama3.2",
         passed=int(rate * 10),
         total=10,
         pass_rate=rate,
