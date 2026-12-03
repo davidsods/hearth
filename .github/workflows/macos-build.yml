@@ -26,12 +26,12 @@ env:
 jobs:
   changes:
     name: Detect macOS build inputs
-    if: github.event_name != "pull_request" || github.event.pull_request.draft == false
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      macos_paths: ${{ steps.outputs.macos_paths }}
-      real_macos: ${{ steps.outputs.real_macos }}
+      macos_paths: ${{ steps.decide.outputs.macos_paths }}
+      real_macos: ${{ steps.decide.outputs.real_macos }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -44,7 +44,7 @@ jobs:
               - "scripts/lib/build-tg-tools.sh"
               - ".github/workflows/macos-build.yml"
               - ".github/workflows/macos-app-release.yml"
-      - id: outputs
+      - id: decide
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
