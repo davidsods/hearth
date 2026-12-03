@@ -13,6 +13,7 @@ authors = [{ name = "David Sotir" }]
 keywords = ["hearth", "ollama", "telegram", "pydantic-ai", "personal-assistant"]
 dependencies = [
     "pydantic-ai==2.77.0",
+    "pydantic-evals==2.77.0",
     "pydantic-settings==2.16.3",
     "python-dotenv==1.2.4",
     "httpx==0.28.1",
@@ -33,6 +34,7 @@ packages = ["src/hearth_daemon"]
 
 [tool.hatch.build.targets.sdist]
 include = [
+    "evals",
     "src/hearth_daemon",
     "skill_packages",
     "tests",

@@ -19,7 +19,7 @@ Skip `git pull` when the tree is already at the target commit:
 1. **Preflight** — Mac not locked (`loginwindow`); no blocking macOS permission banner (OCR; does not click it). The informational **Background Items Added** notice (e.g. after reinstall) is a **WARN** only; real TCC prompts still fail the run.
 2. **`git pull --ff-only`** on `~/hearth` and prints short `HEAD`.
 3. **`launchctl kickstart`** for `com.hearth.daemon`, daemon stability, Ollama `GET /api/tags`.
-4. **`hearth-eval.sh`** and **`hearth-eval.sh --with-history-from-fixture`** via the installed venv Python (throwaway DB only).
+4. **`hearth-eval.sh`** and **`hearth-eval.sh --with-history-from-fixture`** via the installed venv Python (throwaway DB; datasets in **`evals/`**). Optional **`--repeat 3`** for flaky detection (default repeat is 1).
 5. **Two Telegram E2E turns** (`hearth-telegram-e2e.sh`): unique exact-reply token, then “What model are you running?” (expects `llama3.2` by default). Asserts per-turn daemon log lines: `tool_profile=none`, `tools=0`, exactly one `POST …/v1/chat/completions`, no non-local GET except `api.telegram.org`.
 
 Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when sources in `scripts/tg/` are newer.

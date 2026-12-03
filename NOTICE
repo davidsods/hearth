@@ -5,7 +5,7 @@ This product includes third-party open-source software. Those components remain 
 their respective licenses (for example MIT, Apache-2.0, or BSD as declared by each
 package). Key runtime dependencies declared in pyproject.toml include:
 
-- pydantic-ai (and transitive packages such as pydantic, httpx)
+- pydantic-ai and pydantic-evals 2.77.0 (and transitive packages such as pydantic, httpx)
 - python-telegram-bot
 - pydantic-settings / python-dotenv
 

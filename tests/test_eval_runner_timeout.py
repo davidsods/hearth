@@ -38,6 +38,7 @@ async def test_eval_case_timeout_fails_fast(tmp_path: Path, monkeypatch) -> None
             append_message=MagicMock(),
             clear_thread=MagicMock(),
             clear_all_preferences=MagicMock(),
+            clear_all_pending_approvals=MagicMock(),
             close=MagicMock(),
         ),
     )

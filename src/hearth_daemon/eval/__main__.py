@@ -1,4 +1,4 @@
-"""CLI: local Ollama eval (`python -m hearth_daemon.eval`)."""
+"""CLI: local Ollama eval via pydantic-evals (`python -m hearth_daemon.eval`)."""
 
 from __future__ import annotations
 
@@ -9,74 +9,126 @@ import sys
 import tempfile
 from pathlib import Path
 
+from pydantic_ai.models.test import TestModel
+
 from hearth_daemon.config import Settings
-from hearth_daemon.eval.cases import DEFAULT_EVAL_CASES
-from hearth_daemon.eval.runner import run_eval_suite
+from hearth_daemon.eval.loader import load_dataset
+from hearth_daemon.eval.runner import EvalRunConfig, EvalSummaryRow, evaluate_dataset
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.ollama_client import check_ollama
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run Hearth agent eval prompts against local Ollama (throwaway DB)."
+        description="Run Hearth assistant eval dataset (throwaway DB; pydantic-evals)."
     )
     parser.add_argument(
         "--with-history-from-fixture",
         action="store_true",
-        help="Preload poisoned thread fixture before each case (E2E regression).",
+        help="Use evals/poisoned-history.yaml (poisoned thread per case).",
+    )
+    parser.add_argument(
+        "--dataset",
+        type=Path,
+        metavar="PATH",
+        help="Override dataset YAML/JSON path.",
     )
     parser.add_argument(
         "--case",
         action="append",
         dest="cases",
         metavar="NAME",
-        help="Run only named case(s) from the default suite.",
+        help="Run only named case(s).",
+    )
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Run each case N times (Mac verify may use 3 for flaky detection).",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Use pydantic-ai TestModel (CI smoke; no Ollama).",
+    )
+    parser.add_argument(
+        "--check-schema",
+        action="store_true",
+        help="Load dataset and exit (schema validation only).",
     )
     return parser
 
 
+def _format_row(row: EvalSummaryRow, *, repeat: int) -> str:
+    if repeat > 1:
+        status = "PASS" if row.pass_count >= repeat else ("FLAKY" if row.flaky else "FAIL")
+        tally = f"{row.pass_count}/{row.run_count}"
+    else:
+        status = "PASS" if row.pass_count >= 1 else "FAIL"
+        tally = "1/1" if row.pass_count else "0/1"
+    flaky = " flaky" if row.flaky else ""
+    reason = f"\t{row.last_reason}" if row.last_reason else ""
+    return f"{status}\t{row.name}\t{tally}{flaky}{reason}"
+
+
 async def _async_main(args: argparse.Namespace) -> int:
+    dataset = load_dataset(
+        args.dataset,
+        with_poisoned_history=args.with_history_from_fixture,
+    )
+    if args.check_schema:
+        print(f"schema OK: {dataset.name!r} ({len(dataset.cases)} cases)")
+        return 0
+
     eval_work = Path(tempfile.mkdtemp(prefix="hearth-eval-")).resolve()
     settings = Settings(data_dir=eval_work / "settings-placeholder")
     configure_logging(settings.log_level)
-    await check_ollama(settings)
 
-    cases = list(DEFAULT_EVAL_CASES)
-    if args.cases:
-        wanted = set(args.cases)
-        cases = [c for c in cases if c.name in wanted]
-        if not cases:
-            print(f"No matching cases for {wanted!r}", file=sys.stderr)
+    test_model = None
+    if args.mock:
+        test_model = TestModel(custom_output_text="Hearth mock eval OK.", call_tools=[])
+    else:
+        await check_ollama(settings)
+
+    run_config = EvalRunConfig(
+        settings=settings,
+        work_dir=eval_work,
+        with_poisoned_history=args.with_history_from_fixture,
+        test_model=test_model,
+    )
+    case_filter = set(args.cases) if args.cases else None
+    if case_filter:
+        missing = case_filter - {c.name for c in dataset.cases if c.name}
+        if missing:
+            print(f"No matching cases for {missing!r}", file=sys.stderr)
             return 2
 
-    failed = 0
+    rows: list[EvalSummaryRow] = []
 
-    def _print_row(row) -> None:
-        nonlocal failed
-        status = "PASS" if row.ok else "FAIL"
-        tools = ",".join(row.tools_invoked) if row.tools_invoked else "-"
-        print(
-            f"{status}\t{row.case.name}\t{row.latency_s:.2f}s\t{row.reason}\t"
-            f"tools={tools}\n  reply: {row.reply[:500]!r}",
-            flush=True,
-        )
-        if not row.ok:
-            failed += 1
+    def _collect(row: EvalSummaryRow) -> None:
+        print(_format_row(row, repeat=args.repeat), flush=True)
+        rows.append(row)
 
-    results = await run_eval_suite(
-        settings,
-        cases=cases,
-        with_poisoned_history=args.with_history_from_fixture,
-        temp_dir=eval_work,
-        on_case_done=_print_row,
+    _, _, passed, total = await evaluate_dataset(
+        dataset,
+        run_config,
+        repeat=args.repeat,
+        case_filter=case_filter,
+        progress=False,
+        on_case_done=_collect,
     )
 
+    flaky = sum(1 for r in rows if r.flaky)
     print(
-        f"\n{len(results) - failed}/{len(results)} passed "
-        f"(model={settings.ollama_model!r}, "
-        f"fixture={'yes' if args.with_history_from_fixture else 'no'})"
+        f"\n{passed}/{total} passed "
+        f"(dataset={dataset.name!r}, model={settings.ollama_model!r}, "
+        f"fixture={'yes' if args.with_history_from_fixture else 'no'}, "
+        f"repeat={args.repeat}, flaky_cases={flaky})"
     )
-    return 1 if failed else 0
+    if passed < total or flaky:
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> None:

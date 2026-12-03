@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hearth-mac-verify.sh — one-shot post-merge Mac verification (eval + Telegram E2E).
 #
-# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull]
+# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N]
 # Exit codes: 10 locked, 11 permission UI, 12 display asleep, 13 battery low,
 #   14 telegram chat, 15 telegram focus, 16 tg-tool build, 20 git, 30 daemon/ollama, 40 eval,
 #   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
@@ -12,12 +12,9 @@ set -euo pipefail
 VERIFY_PID=$$
 VERIFY_START=$(date +%s)
 NO_PULL=0
+EVAL_REPEAT=1
 CAFF_PID=""
 VERIFY_CAFF_PID=""
-
-if [ "${1:-}" = "--no-pull" ]; then
-  NO_PULL=1
-fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${HEARTH_REPO:-$HOME/hearth}"
@@ -32,6 +29,20 @@ fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
 lp() { launchctl print "$D" 2>/dev/null | awk -v k="$1" '$1==k && $2=="=" {print $3; exit}'; }
 
 is_macos() { [ "$(uname -s)" = "Darwin" ]; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-pull) NO_PULL=1 ;;
+    --repeat)
+      shift
+      EVAL_REPEAT="${1:-}"
+      [[ "$EVAL_REPEAT" =~ ^[0-9]+$ ]] && [ "$EVAL_REPEAT" -ge 1 ] \
+        || fail 1 "usage: --repeat N (positive integer)"
+      ;;
+    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N])" ;;
+  esac
+  shift
+done
 
 stop_keep_awake() {
   if [ -n "${CAFF_PID}" ]; then
@@ -153,22 +164,39 @@ echo "    Ollama /api/tags OK"
 
 # ----- step 4: eval -----
 echo ""
-echo "[4] hearth-eval (local Ollama)"
+echo "[4] hearth-eval (local Ollama, repeat=$EVAL_REPEAT)"
 export HEARTH_PYTHON="$PY"
+EVAL_ARGS=()
+[ "$EVAL_REPEAT" -gt 1 ] && EVAL_ARGS+=(--repeat "$EVAL_REPEAT")
 EVAL1_OUT="$(mktemp)"
 EVAL2_OUT="$(mktemp)"
 set +e
-(cd "$REPO" && "$REPO/scripts/hearth-eval.sh") 2>&1 | tee "$EVAL1_OUT"
+(cd "$REPO" && "$REPO/scripts/hearth-eval.sh" "${EVAL_ARGS[@]}") 2>&1 | tee "$EVAL1_OUT"
 EVAL1_RC=${PIPESTATUS[0]}
-(cd "$REPO" && "$REPO/scripts/hearth-eval.sh" --with-history-from-fixture) 2>&1 | tee "$EVAL2_OUT"
+(cd "$REPO" && "$REPO/scripts/hearth-eval.sh" --with-history-from-fixture "${EVAL_ARGS[@]}") 2>&1 | tee "$EVAL2_OUT"
 EVAL2_RC=${PIPESTATUS[0]}
 set -e
 EVAL1_SUM=$(grep -E '^[0-9]+/[0-9]+ passed' "$EVAL1_OUT" | tail -1 || true)
 EVAL2_SUM=$(grep -E '^[0-9]+/[0-9]+ passed' "$EVAL2_OUT" | tail -1 || true)
+print_eval_table() {
+  local label="$1"
+  local f="$2"
+  echo "    --- $label (per case) ---"
+  grep -E '^(PASS|FAIL|FLAKY)\t' "$f" | while IFS= read -r line; do
+    echo "    $line"
+  done
+}
 [ "$EVAL1_RC" -eq 0 ] || fail 40 "hearth-eval default suite failed (exit $EVAL1_RC) $EVAL1_SUM"
 [ "$EVAL2_RC" -eq 0 ] || fail 41 "hearth-eval --with-history-from-fixture failed (exit $EVAL2_RC) $EVAL2_SUM"
 echo "    eval default: ${EVAL1_SUM:-ok}"
+print_eval_table "default" "$EVAL1_OUT"
 echo "    eval fixture: ${EVAL2_SUM:-ok}"
+print_eval_table "fixture" "$EVAL2_OUT"
+if [ "$EVAL_REPEAT" -gt 1 ]; then
+  if grep -qE '^FLAKY\t' "$EVAL1_OUT" "$EVAL2_OUT"; then
+    fail 40 "eval flaky case(s) with repeat=$EVAL_REPEAT (need ${EVAL_REPEAT}/${EVAL_REPEAT})"
+  fi
+fi
 rm -f "$EVAL1_OUT" "$EVAL2_OUT"
 
 assert_turn_log() {
