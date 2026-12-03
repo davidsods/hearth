@@ -27,6 +27,7 @@ from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.tools import web_research as web_research_mod
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
+from hearth_daemon.tools.search_excerpts import fetch_search_excerpts
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 from hearth_daemon.tools.web_research import WebResearchError
 
@@ -91,7 +92,22 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             return "TOOL_ERROR: No search results. Do not invent URLs."
         ctx.deps.allowed_research_urls.update(urls)
         lines = "\n".join(f"- {u}" for u in urls)
-        return f"Search results (use research_web_page with one of these URLs):\n{lines}"
+        effective_query = query.strip() or ctx.deps.user_turn_text
+        excerpts = await fetch_search_excerpts(
+            urls,
+            effective_query,
+            max_bytes=settings.web_research_max_bytes,
+        )
+        if not excerpts:
+            return f"Search results (use research_web_page with one of these URLs):\n{lines}"
+        ctx.deps.research_fetched_plaintext = excerpts[0][1]
+        blocks = "\n\n".join(f"Source: {u}\n{text}" for u, text in excerpts)
+        return (
+            "Web search results with page excerpts. Answer the user from these excerpts and "
+            "name the source site(s). If the excerpts do not contain the answer, say so or "
+            "call research_web_page on one of the URLs.\n\n"
+            f"{blocks}\n\nAll result URLs:\n{lines}"
+        )
 
     @agent.tool
     async def research_web_page(ctx: RunContext[AgentDeps], url: str) -> str:
