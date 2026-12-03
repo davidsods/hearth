@@ -66,7 +66,7 @@ Enable with `HEARTH_CHANNEL_*_ENABLED` in `.env.example`.
 | Area | Docs |
 |------|------|
 | Thread memory + preferences + approval gate | This README + `docs/SPEC.md` |
-| Core tools (files, web, email/calendar stubs) | `docs/macos-integration.md` |
+| Core tools (files, web; mail/calendar gated) | `docs/macos-integration.md`, `docs/tools-status.md` |
 | Skills propose → approve → enable | `docs/skills.md` |
 
 ### M7 diagnostics & updates

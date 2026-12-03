@@ -95,3 +95,63 @@ def test_preference_saved_expectation(tmp_path) -> None:
             pattern_preference_saved=False,
         )
         assert ok
+
+
+def test_unavailable_no_tool_expectation() -> None:
+    case = EvalCase(
+        name="remind",
+        prompt="Remind me at 5",
+        expect="unavailable_no_tool",
+    )
+    ok, _ = check_expectation(
+        case,
+        "I can't set reminders yet.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert ok
+    bad_tool, reason = check_expectation(
+        case,
+        "Done.",
+        model_name="llama3.2",
+        tool_names_used=["add_reminder"],
+    )
+    assert not bad_tool
+    assert "add_reminder" in reason
+    bad_fake, _ = check_expectation(
+        case,
+        "Sure, I'll help with that.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not bad_fake
+
+
+def test_unavailable_no_tool_expectation() -> None:
+    case = EvalCase(
+        name="remind",
+        prompt="Remind me at 5",
+        expect="unavailable_no_tool",
+    )
+    ok, _ = check_expectation(
+        case,
+        "I can't set reminders yet.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert ok
+    bad_tool, reason = check_expectation(
+        case,
+        "Done.",
+        model_name="llama3.2",
+        tool_names_used=["add_reminder"],
+    )
+    assert not bad_tool
+    assert "add_reminder" in reason
+    bad_fake, _ = check_expectation(
+        case,
+        "Sure, I'll help with that.",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not bad_fake
