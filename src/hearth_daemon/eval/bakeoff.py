@@ -26,6 +26,11 @@ from hearth_daemon.eval.ollama_metrics import (
     max_ollama_ps_mb,
     ollama_ps_snapshot,
 )
+from hearth_daemon.eval.reliability import (
+    DEFAULT_EVAL_REPEAT,
+    DEFAULT_PER_CASE_MIN_PASS_RATE,
+    summarize_suite_consistency,
+)
 from hearth_daemon.eval.runner import EvalRunConfig, EvalSummaryRow, evaluate_dataset
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.ollama_client import check_ollama
@@ -34,8 +39,9 @@ from pydantic_ai.models.test import TestModel
 TOOL_CALL_DATASET = REPO_ROOT / "evals" / "tool-call-accuracy.yaml"
 DEFAULT_BASELINE_MODEL = "llama3.2"
 DEFAULT_SEED = 42
-DEFAULT_REPEAT = 3
+DEFAULT_REPEAT = DEFAULT_EVAL_REPEAT
 TOOL_ACCURACY_MARGIN = 0.05  # 5 percentage points above baseline on tool-call suite
+TOOL_SUITE_PER_CASE_MIN = DEFAULT_PER_CASE_MIN_PASS_RATE
 
 SuiteName = Literal["default", "poisoned_history", "tool_call_accuracy"]
 
@@ -53,6 +59,9 @@ class SuiteResult:
     ollama_ps_peak_mb: float
     skipped_cases: list[str] = field(default_factory=list)
     case_rows: list[dict[str, Any]] = field(default_factory=list)
+    outcome_consistency_rate: float = 1.0
+    mean_tool_sequence_variance: float = 0.0
+    flaky_cases: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -84,6 +93,8 @@ def _row_to_case_json(row: EvalSummaryRow, *, model: str, suite: SuiteName) -> d
         "run_count": row.run_count,
         "skipped": row.skipped,
         "flaky": row.flaky,
+        "outcome_consistent": row.outcome_consistent,
+        "tool_sequence_variance": round(row.tool_sequence_variance, 4),
         "last_reason": row.last_reason,
         "p50_latency_s": round(row.p50_latency_s, 4),
         "p95_latency_s": round(row.p95_latency_s, 4),
@@ -141,6 +152,7 @@ async def run_suite(
 
     latencies = [lat for row in rows for lat in row.latencies_s if lat > 0]
     skipped = [r.name for r in rows if r.skipped]
+    consistency = summarize_suite_consistency(rows=rows, repeat=repeat, seed=seed)
     case_json: list[dict[str, Any]] = []
     for row in rows:
         case_json.append(_row_to_case_json(row, model=model, suite=suite))
@@ -165,7 +177,26 @@ async def run_suite(
         ollama_ps_peak_mb=ollama_peak,
         skipped_cases=skipped,
         case_rows=case_json,
+        outcome_consistency_rate=consistency.outcome_consistency_rate,
+        mean_tool_sequence_variance=consistency.mean_tool_sequence_variance,
+        flaky_cases=consistency.flaky_cases,
     )
+
+
+def _tool_suite_meets_per_case_floor(tool_suite: SuiteResult | None) -> tuple[bool, list[str]]:
+    if tool_suite is None:
+        return False, ["tool_call_accuracy suite missing"]
+    failures: list[str] = []
+    for row in tool_suite.case_rows:
+        if row.get("skipped"):
+            continue
+        rate = float(row.get("pass_rate", 0.0))
+        if rate + 1e-9 < TOOL_SUITE_PER_CASE_MIN:
+            failures.append(
+                f"tool_call_accuracy/{row.get('case')}: pass_rate {rate:.1%} "
+                f"< {TOOL_SUITE_PER_CASE_MIN:.0%} per-case floor"
+            )
+    return not failures, failures
 
 
 def model_clearly_beats_baseline(
@@ -188,6 +219,12 @@ def model_clearly_beats_baseline(
                 f"{suite_key}: pass rate {cand.pass_rate:.1%} < baseline {base.pass_rate:.1%}"
             )
             ok = False
+        if cand.outcome_consistency_rate + 1e-9 < base.outcome_consistency_rate:
+            reasons.append(
+                f"{suite_key}: outcome consistency {cand.outcome_consistency_rate:.1%} "
+                f"< baseline {base.outcome_consistency_rate:.1%}"
+            )
+            ok = False
     tool = candidate.suites.get("tool_call_accuracy")
     base_tool = baseline.suites.get("tool_call_accuracy")
     if tool and base_tool:
@@ -202,6 +239,14 @@ def model_clearly_beats_baseline(
             reasons.append(
                 f"tool_call_accuracy: {tool.pass_rate:.1%} beats baseline "
                 f"{base_tool.pass_rate:.1%} by ≥{margin:.1%}"
+            )
+        per_case_ok, per_case_reasons = _tool_suite_meets_per_case_floor(tool)
+        if not per_case_ok:
+            ok = False
+            reasons.extend(per_case_reasons)
+        elif margin > 0:
+            reasons.append(
+                f"tool_call_accuracy: all cases ≥{TOOL_SUITE_PER_CASE_MIN:.0%} pass rate"
             )
     elif not ok:
         pass
@@ -221,13 +266,15 @@ def format_markdown_summary(
         "# Hearth model bake-off",
         "",
         f"Baseline: `{baseline_model}`. "
-        f"A candidate **clearly beats** the baseline when its pass rate is "
-        f"≥ baseline on every suite (default, poisoned-history, tool-call accuracy) "
-        f"and tool-call accuracy exceeds baseline by at least {TOOL_ACCURACY_MARGIN:.0%}.",
+        f"A candidate **clearly beats** `{baseline_model}` when: "
+        f"(1) pass rate ≥ baseline on every suite, "
+        f"(2) **outcome consistency** ≥ baseline on every suite (repeat runs), "
+        f"(3) tool-call accuracy exceeds baseline by ≥{TOOL_ACCURACY_MARGIN:.0%} **and** "
+        f"every tool-call case is ≥{TOOL_SUITE_PER_CASE_MIN:.0%} pass rate.",
         "",
-        "| Model | Default | Poisoned | Tool accuracy | p50 turn (s) | p95 turn (s) | "
-        "Ollama ps peak (MB) | Clearly beats baseline |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Model | Default | Poisoned | Tool accuracy | Outcome consistency | p50 turn (s) | "
+        "p95 turn (s) | Ollama ps peak (MB) | Clearly beats baseline |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for res in results:
         d = res.suites["default"]
@@ -238,13 +285,18 @@ def format_markdown_summary(
         p50 = _percentile(latencies, 50)
         p95 = _percentile(p95s, 95)
         ollama_peak = max(d.ollama_ps_peak_mb, p.ollama_ps_peak_mb, t.ollama_ps_peak_mb)
+        oc = (
+            d.outcome_consistency_rate
+            + p.outcome_consistency_rate
+            + t.outcome_consistency_rate
+        ) / 3.0
         beats, _ = winners.get(res.model, (False, []))
         flag = "yes" if beats else "no"
         if res.model == baseline_model:
             flag = "baseline"
         lines.append(
             f"| `{res.model}` | {d.pass_rate:.0%} | {p.pass_rate:.0%} | {t.pass_rate:.0%} | "
-            f"{p50:.2f} | {p95:.2f} | {ollama_peak:.0f} | {flag} |"
+            f"{oc:.0%} | {p50:.2f} | {p95:.2f} | {ollama_peak:.0f} | {flag} |"
         )
     lines.extend(["", "## Llama 3.2 / shared tool-calling assumptions", ""])
     for item in LLAMA32_TOOLCALL_ASSUMPTIONS:
@@ -268,8 +320,10 @@ def build_summary_payload(
         "tool_accuracy_margin": TOOL_ACCURACY_MARGIN,
         "clearly_beats_rule": (
             "pass_rate >= baseline on default, poisoned_history, and tool_call_accuracy; "
-            "tool_call_accuracy >= baseline + margin"
+            "outcome_consistency_rate >= baseline on each suite; "
+            f"tool_call_accuracy >= baseline + margin and per-case >={TOOL_SUITE_PER_CASE_MIN:.0%}"
         ),
+        "tool_suite_per_case_min": TOOL_SUITE_PER_CASE_MIN,
         "llama32_assumptions": list(LLAMA32_TOOLCALL_ASSUMPTIONS),
         "models": [
             {

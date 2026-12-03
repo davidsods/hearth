@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -20,6 +21,15 @@ from hearth_daemon.eval.baseline import (
 )
 from hearth_daemon.eval.content_hash import compute_eval_content_hash
 from hearth_daemon.eval.loader import DEFAULT_DATASET, POISONED_DATASET, V2_DATASET, load_dataset
+from hearth_daemon.eval.reliability import (
+    DEFAULT_EVAL_REPEAT,
+    GATE_MIN_REPEAT,
+    format_seed_report,
+    min_passes_for_repeat,
+    resolve_baseline_path,
+    run_regression_gate,
+    summarize_suite_consistency,
+)
 from hearth_daemon.eval.runner import (
     EvalRunConfig,
     EvalSummaryRow,
@@ -29,7 +39,7 @@ from hearth_daemon.eval.runner import (
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.ollama_client import check_ollama
 
-DEFAULT_REPEAT_V2 = 5
+DEFAULT_REPEAT_V2 = DEFAULT_EVAL_REPEAT
 DEFAULT_SEED = 42
 
 
@@ -101,6 +111,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Fail if content hash mismatches or pass rates fall below baseline thresholds.",
     )
     parser.add_argument(
+        "--gate",
+        action="store_true",
+        help=(
+            f"Regression gate: repeat>={GATE_MIN_REPEAT}, per-case pass rate ≥95%%, "
+            "consistency vs evals/baselines/<suite>.json (implies --check-baseline)."
+        ),
+    )
+    parser.add_argument(
         "--write-baseline-metrics",
         action="store_true",
         help="Merge this run's pass rates into baseline JSON (Mac capture; keeps pending if incomplete).",
@@ -125,8 +143,7 @@ def _resolve_dataset(args: argparse.Namespace) -> Path:
     return DEFAULT_DATASET
 
 
-def _format_row(row: EvalSummaryRow, *, repeat: int) -> str:
-    min_pass = repeat if repeat > 1 else 1
+def _format_row(row: EvalSummaryRow, *, repeat: int, min_pass: int) -> str:
     if row.skipped:
         status = "SKIP"
     elif row.pass_count >= min_pass:
@@ -139,8 +156,14 @@ def _format_row(row: EvalSummaryRow, *, repeat: int) -> str:
     rate = f"{row.pass_rate * 100:.0f}%"
     lat = f"p50={row.p50_latency_s:.2f}s p95={row.p95_latency_s:.2f}s"
     area = f"[{row.area}]" if row.area else ""
+    consist = (
+        f"outcome_consistent={row.outcome_consistent} tool_var={row.tool_sequence_variance:.2f}"
+        if repeat > 1 and not row.skipped
+        else ""
+    )
     reason = f"\t{row.last_reason}" if row.last_reason else ""
-    return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{reason}"
+    extra = f"\t{consist}" if consist else ""
+    return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{extra}{reason}"
 
 
 async def _async_main(args: argparse.Namespace) -> int:
@@ -150,9 +173,23 @@ async def _async_main(args: argparse.Namespace) -> int:
         print(f"schema OK: {dataset.name!r} ({len(dataset.cases)} cases) from {ds_path}")
         return 0
 
+    if args.gate:
+        args.check_baseline = True
+        os.environ.setdefault("HEARTH_EVAL_HERMETIC_ONLY", "1")
+
     repeat = args.repeat
     if repeat is None:
-        repeat = DEFAULT_REPEAT_V2 if args.v2 or ds_path.name == "v2.yaml" else 1
+        repeat = (
+            DEFAULT_REPEAT_V2
+            if args.v2 or args.gate or ds_path.name == "v2.yaml"
+            else 1
+        )
+    if args.gate and repeat < GATE_MIN_REPEAT:
+        print(
+            f"GATE_FAIL: --gate requires repeat>={GATE_MIN_REPEAT} (got {repeat})",
+            file=sys.stderr,
+        )
+        return 2
 
     eval_work = Path(tempfile.mkdtemp(prefix="hearth-eval-")).resolve()
     settings = Settings(data_dir=eval_work / "settings-placeholder")
@@ -184,7 +221,11 @@ async def _async_main(args: argparse.Namespace) -> int:
         run_timeout_sec=run_timeout,
     )
 
-    baseline_data = load_baseline(args.baseline) if args.baseline.is_file() else None
+    baseline_path = args.baseline
+    if args.gate and baseline_path == BASELINE_PATH:
+        baseline_path = resolve_baseline_path(ds_path, None)
+
+    baseline_data = load_baseline(baseline_path) if baseline_path.is_file() else None
     if args.check_baseline and baseline_data:
         hash_ok = check_content_hash(baseline_data, dataset_path=ds_path)
         if not hash_ok.ok:
@@ -200,9 +241,10 @@ async def _async_main(args: argparse.Namespace) -> int:
             return 2
 
     rows: list[EvalSummaryRow] = []
+    min_pass = min_passes_for_repeat(repeat)
 
     def _collect(row: EvalSummaryRow) -> None:
-        print(_format_row(row, repeat=repeat), flush=True)
+        print(_format_row(row, repeat=repeat, min_pass=min_pass), flush=True)
         rows.append(row)
 
     try:
@@ -222,20 +264,44 @@ async def _async_main(args: argparse.Namespace) -> int:
         )
         return 4
 
-    flaky = [r.name for r in rows if r.flaky]
+    consistency = summarize_suite_consistency(rows=rows, repeat=repeat, seed=args.seed)
+    flaky = consistency.flaky_cases
     overall_rate = passed / max(1, total)
     print(
         f"\n{passed}/{total} passed ({overall_rate * 100:.1f}%) "
         f"dataset={dataset.name!r} mode={args.mode} model={settings.ollama_model!r} "
-        f"repeat={repeat} seed={args.seed} flaky={len(flaky)} "
+        f"{format_seed_report(args.seed, repeat=repeat)} flaky={len(flaky)} "
+        f"outcome_consistency={consistency.outcome_consistency_rate:.1%} "
+        f"mean_tool_var={consistency.mean_tool_sequence_variance:.3f} "
         f"run_p50={metrics.p50_latency_s:.2f}s run_p95={metrics.p95_latency_s:.2f}s "
         f"peak_memory_mb={metrics.peak_memory_mb:.1f}"
     )
     if flaky:
         print("FLAKY_CASES:", ", ".join(flaky))
+    if consistency.tool_sequence_flaky_cases:
+        print(
+            "TOOL_SEQUENCE_VARIANT_CASES:",
+            ", ".join(consistency.tool_sequence_flaky_cases),
+        )
 
-    if args.check_baseline and baseline_data:
-        case_rates = {r.name: r.pass_rate for r in rows}
+    case_rates = {r.name: r.pass_rate for r in rows if not r.skipped}
+
+    if args.gate:
+        gate = run_regression_gate(
+            baseline_path=baseline_path,
+            dataset_path=ds_path,
+            case_pass_rates=case_rates,
+            overall_pass_rate=overall_rate,
+            repeat=repeat,
+            seed=args.seed,
+            consistency=consistency,
+            baseline_consistency=(baseline_data or {}).get("aggregate"),
+        )
+        if not gate.ok:
+            for msg in gate.reasons:
+                print(f"GATE_FAIL: {msg}", file=sys.stderr)
+            return 5
+    elif args.check_baseline and baseline_data:
         gate = check_pass_rates(
             baseline_data,
             case_pass_rates=case_rates,
@@ -246,26 +312,38 @@ async def _async_main(args: argparse.Namespace) -> int:
                 print(f"BASELINE_GATE_FAIL: {msg}", file=sys.stderr)
             return 5
 
-    if args.write_baseline_metrics and args.baseline:
+    write_path = baseline_path if args.gate else args.baseline
+    if args.write_baseline_metrics and write_path:
         data = baseline_data or {
             "content_hash": compute_eval_content_hash(dataset_path=ds_path),
         }
         data.setdefault("cases", {})
         for row in rows:
+            if row.skipped:
+                continue
             data["cases"][row.name] = {
                 "pass_rate": round(row.pass_rate, 4),
                 "p50_latency_s": round(row.p50_latency_s, 3),
                 "p95_latency_s": round(row.p95_latency_s, 3),
+                "outcome_consistent": row.outcome_consistent,
+                "tool_sequence_variance": round(row.tool_sequence_variance, 4),
             }
         data["aggregate"] = {
             "pass_rate": round(overall_rate, 4),
             "p50_latency_s": round(metrics.p50_latency_s, 3),
             "p95_latency_s": round(metrics.p95_latency_s, 3),
             "peak_memory_mb": round(metrics.peak_memory_mb, 2),
+            "outcome_consistency_rate": round(consistency.outcome_consistency_rate, 4),
+            "mean_tool_sequence_variance": round(
+                consistency.mean_tool_sequence_variance, 4
+            ),
         }
+        data.setdefault("run_config", {})["repeat"] = repeat
+        data.setdefault("run_config", {})["seed"] = args.seed
         data["status"] = "captured"
-        args.baseline.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        print(f"Wrote baseline metrics to {args.baseline}")
+        write_path.parent.mkdir(parents=True, exist_ok=True)
+        write_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        print(f"Wrote baseline metrics to {write_path}")
 
     if passed < total or flaky:
         return 1

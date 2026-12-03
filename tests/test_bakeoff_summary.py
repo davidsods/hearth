@@ -48,6 +48,19 @@ def test_clearly_beats_requires_tool_margin() -> None:
     assert not beats
     assert any("margin" in r for r in reasons)
 
+    low_consistency = ModelBakeoffResult(
+        model="small",
+        suites={
+            "default": _suite("default", 0.9),
+            "poisoned_history": _suite("poisoned_history", 0.8),
+            "tool_call_accuracy": _suite("tool_call_accuracy", 0.7),
+        },
+    )
+    low_consistency.suites["default"].outcome_consistency_rate = 0.5
+    beats_lc, reasons_lc = model_clearly_beats_baseline(low_consistency, baseline)
+    assert not beats_lc
+    assert any("consistency" in r for r in reasons_lc)
+
     winner = ModelBakeoffResult(
         model="qwen",
         suites={

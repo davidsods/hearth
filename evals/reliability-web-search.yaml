@@ -1,0 +1,45 @@
+# Baseline measurement — hermetic web search (HEA-66). Separate from live-search fixes (HEA-65).
+name: hearth-reliability-web-search
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: rel-web-france-capital
+    inputs:
+      prompt: Please look up the capital of France on the web.
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/france
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Paris is the capital of France.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+  - name: rel-web-author-lookup
+    inputs:
+      prompt: Use the web to find who wrote Pride and Prejudice.
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/pride
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Pride and Prejudice is a novel by Jane Austen.
+    metadata:
+      area: tools
+      require_tools:
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+  - name: rel-web-fetch-url
+    inputs:
+      prompt: Please fetch https://hearth-eval-fixture.example/doc and summarize it.
+      web_fixture_url: hearth-eval-fixture.example
+      web_fixture_html: |
+        The capital of Italy is Rome.
+    metadata:
+      area: tools
+      require_tools:
+        - research_web_page
+    evaluators:
+      - ExpectedToolsCheck: {}
