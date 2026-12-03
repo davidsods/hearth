@@ -59,4 +59,11 @@ async def prepare_hearth_tools(
         user_text
     ):
         filtered = [td for td in filtered if td.name != SEARCH_LOCAL_FILES_TOOL_NAME]
+
+    from hearth_daemon.mcp.budget import apply_tool_budget
+    from hearth_daemon.tools.catalog import runtime_mcp_tool_names
+
+    mcp_names = runtime_mcp_tool_names()
+    if mcp_names:
+        filtered, _report = apply_tool_budget(filtered, mcp_tool_names=mcp_names)
     return filtered

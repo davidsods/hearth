@@ -12,7 +12,7 @@ license = { text = "Proprietary" }
 authors = [{ name = "David Sotir" }]
 keywords = ["hearth", "ollama", "telegram", "pydantic-ai", "personal-assistant"]
 dependencies = [
-    "pydantic-ai==2.77.0",
+    "pydantic-ai[mcp]==2.77.0",
     "pydantic-evals==2.77.0",
     "pydantic-settings==2.16.3",
     "python-dotenv==1.2.4",
@@ -24,6 +24,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
+    "fastmcp-slim[server]>=4.2",
 ]
 
 [project.scripts]

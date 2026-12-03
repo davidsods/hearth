@@ -20,6 +20,7 @@ from hearth_daemon.skills.registry import SkillRegistry
 from hearth_daemon.model_observability import log_ollama_turn_context
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
+from hearth_daemon.mcp.manager import McpManager
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
@@ -73,19 +74,33 @@ class AgentDeps:
     allowed_research_urls: set[str] = field(default_factory=set)
 
 
-def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
+def build_agent(
+    settings: Settings,
+    *,
+    mcp: McpManager | None = None,
+    approvals: ApprovalGate | None = None,
+) -> Agent[AgentDeps, str]:
     """Create a Hearth chat agent pointed at the local Ollama OpenAI-compatible endpoint."""
+    if mcp is None:
+        mcp = McpManager.from_settings(
+            config_path=settings.mcp_config_path_resolved(),
+            approvals=approvals,
+        )
     provider = OpenAIProvider(
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
     )
     model = OpenAIChatModel(settings.ollama_model, provider=provider)
+    # MCP toolsets are local stdio subprocesses only; no server instructions (untrusted).
+    tool_timeout = 20.0 if (mcp and mcp.toolsets) else None
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
         output_type=str,
         system_prompt=SYSTEM_PROMPT_BASE,
         capabilities=[PrepareTools(prepare_hearth_tools)],
+        toolsets=list(mcp.toolsets) if mcp and mcp.toolsets else None,
+        tool_timeout=tool_timeout,
     )
 
     @agent.system_prompt
@@ -164,11 +179,15 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     register_core_tools(agent, settings)
     register_skill_tools(agent, settings)
 
+    schema_tokens = mcp.schema_token_estimate if mcp else 0
+    mcp_count = len(mcp.mcp_tool_names) if mcp else 0
     logger.info(
-        "Built %s agent (model=%s base_url=%s)",
+        "Built %s agent (model=%s base_url=%s mcp_tools=%d mcp_schema_tokens=%d)",
         PRODUCT_NAME,
         settings.ollama_model,
         settings.ollama_base_url,
+        mcp_count,
+        schema_tokens,
     )
     return agent
 

@@ -129,7 +129,7 @@ class ConversationService:
 
         # 1) Confirmation gate consumes the turn when something high-impact is pending.
         if self.approvals.has_pending(chat_id):
-            decision_reply = self.approvals.handle_user_reply(chat_id, text)
+            decision_reply = await self.approvals.handle_user_reply_async(chat_id, text)
             assert decision_reply is not None
             self.memory.append_message(chat_id, "user", text)
             self.memory.append_message(chat_id, "assistant", decision_reply)

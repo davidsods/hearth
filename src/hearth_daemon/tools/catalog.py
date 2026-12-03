@@ -73,8 +73,31 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
 
+_RUNTIME_MCP_CATALOG: dict[str, ToolCatalogEntry] = {}
+
+
+def register_mcp_tool_names(names: list[str]) -> None:
+    """Register allow-listed MCP tool names as real for PrepareTools."""
+    for name in names:
+        _RUNTIME_MCP_CATALOG[name] = ToolCatalogEntry(
+            name,
+            "real",
+            "MCP allow-list (stdio subprocess).",
+        )
+
+
+def clear_runtime_mcp_catalog() -> None:
+    """Test helper."""
+    _RUNTIME_MCP_CATALOG.clear()
+
+
+def runtime_mcp_tool_names() -> frozenset[str]:
+    return frozenset(_RUNTIME_MCP_CATALOG)
+
 
 def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
+    if tool_name in _RUNTIME_MCP_CATALOG:
+        return _RUNTIME_MCP_CATALOG[tool_name]
     return _CATALOG_BY_NAME.get(tool_name)
 
 

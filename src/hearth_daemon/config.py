@@ -79,6 +79,12 @@ class Settings(BaseSettings):
 
     log_level: str = Field(default="INFO", validation_alias="HEARTH_LOG_LEVEL")
 
+    mcp_config_path: Path | None = Field(
+        default=None,
+        validation_alias="HEARTH_MCP_CONFIG_PATH",
+        description="Optional path to MCP allow-list JSON/TOML (default: Application Support).",
+    )
+
     # M7 — local-only crash reports (opt-in; no network upload)
     crash_reporting_enabled: bool = Field(
         default=False,
@@ -321,6 +327,12 @@ class Settings(BaseSettings):
                 "WhatsApp is enabled but no allowlist is set. Configure "
                 "HEARTH_WHATSAPP_ALLOWED_SENDERS or HEARTH_WHATSAPP_ALLOW_UNRESTRICTED=true."
             )
+
+    def mcp_config_path_resolved(self) -> Path | None:
+        """Explicit HEARTH_MCP_CONFIG_PATH or None to use Application Support defaults."""
+        if self.mcp_config_path is not None:
+            return self.mcp_config_path
+        return None
 
 
 class MissingConfigError(RuntimeError):

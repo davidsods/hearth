@@ -18,6 +18,7 @@ class HearthEvalInputs:
     web_fixture_html: str | None = None
     with_poisoned_history: bool = False
     poison_peer_chat: bool = False
+    mock_call_tools: list[str] = field(default_factory=list)
 
     @classmethod
     def parse(cls, raw: Any) -> HearthEvalInputs:
@@ -36,6 +37,7 @@ class HearthEvalInputs:
             web_fixture_html=raw.get("web_fixture_html"),
             with_poisoned_history=bool(raw.get("with_poisoned_history")),
             poison_peer_chat=bool(raw.get("poison_peer_chat")),
+            mock_call_tools=[str(t) for t in (raw.get("mock_call_tools") or [])],
         )
 
 

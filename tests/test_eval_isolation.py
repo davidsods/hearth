@@ -28,8 +28,12 @@ async def test_eval_suite_uses_fresh_chat_id_per_case(tmp_path: Path, monkeypatc
         lambda **kw: TrackingService(),
     )
     monkeypatch.setattr(
+        "hearth_daemon.eval.runner.McpManager.from_settings",
+        lambda **kw: MagicMock(toolsets=[], mcp_tool_names=frozenset()),
+    )
+    monkeypatch.setattr(
         "hearth_daemon.eval.runner.build_agent",
-        lambda settings: MagicMock(),
+        lambda settings, **kw: MagicMock(),
     )
 
     memory = MagicMock()
@@ -86,7 +90,14 @@ async def test_eval_poison_fixture_seeded_per_case_not_accumulated(
         "hearth_daemon.eval.runner.ConversationService",
         lambda **kw: TrackingService(),
     )
-    monkeypatch.setattr("hearth_daemon.eval.runner.build_agent", lambda s: MagicMock())
+    monkeypatch.setattr(
+        "hearth_daemon.eval.runner.McpManager.from_settings",
+        lambda **kw: MagicMock(toolsets=[], mcp_tool_names=frozenset()),
+    )
+    monkeypatch.setattr(
+        "hearth_daemon.eval.runner.build_agent",
+        lambda s, **kw: MagicMock(),
+    )
 
     memory = MagicMock()
     memory.clear_thread = MagicMock()
@@ -136,7 +147,14 @@ async def test_eval_suite_clears_skill_drafts_between_cases(tmp_path: Path, monk
         "hearth_daemon.eval.runner.ConversationService",
         lambda **kw: NoopService(),
     )
-    monkeypatch.setattr("hearth_daemon.eval.runner.build_agent", lambda s: MagicMock())
+    monkeypatch.setattr(
+        "hearth_daemon.eval.runner.McpManager.from_settings",
+        lambda **kw: MagicMock(toolsets=[], mcp_tool_names=frozenset()),
+    )
+    monkeypatch.setattr(
+        "hearth_daemon.eval.runner.build_agent",
+        lambda s, **kw: MagicMock(),
+    )
 
     work = tmp_path / "eval-work"
     await run_eval_suite(

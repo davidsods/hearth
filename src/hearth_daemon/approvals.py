@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable
+from typing import Any
 
 from hearth_daemon.memory import MemoryStore
 
@@ -54,6 +55,7 @@ class PendingAction:
 
 # Executors registered by action_type → callable(payload) -> str result
 ActionExecutor = Callable[[dict[str, Any]], str]
+AsyncActionExecutor = Callable[[dict[str, Any]], Awaitable[str]]
 
 
 class ApprovalRequired(Exception):
@@ -78,9 +80,13 @@ class ApprovalGate:
     def __init__(self, memory: MemoryStore) -> None:
         self._memory = memory
         self._executors: dict[str, ActionExecutor] = {}
+        self._async_executors: dict[str, AsyncActionExecutor] = {}
 
     def register_executor(self, action_type: str, executor: ActionExecutor) -> None:
         self._executors[action_type] = executor
+
+    def register_async_executor(self, action_type: str, executor: AsyncActionExecutor) -> None:
+        self._async_executors[action_type] = executor
 
     def has_pending(self, chat_id: str) -> bool:
         return self._memory.get_pending_approval(chat_id) is not None
@@ -137,12 +143,37 @@ class ApprovalGate:
         pending = self.get_pending(chat_id)
         if pending is None:
             raise RuntimeError("No pending approval to execute")
+        if pending.action_type in self._async_executors:
+            raise RuntimeError(
+                f"Action {pending.action_type!r} requires async approval handling"
+            )
         executor = self._executors.get(pending.action_type)
         if executor is None:
             self.clear(chat_id)
             raise RuntimeError(f"No executor registered for action_type={pending.action_type!r}")
         try:
             result = executor(pending.payload)
+        finally:
+            self.clear(chat_id)
+        logger.info("Approved action executed chat_id=%s action=%s", chat_id, pending.action_type)
+        return result
+
+    async def execute_approved_async(self, chat_id: str) -> str:
+        """Run pending action (sync or async executor)."""
+        pending = self.get_pending(chat_id)
+        if pending is None:
+            raise RuntimeError("No pending approval to execute")
+        async_executor = self._async_executors.get(pending.action_type)
+        sync_executor = self._executors.get(pending.action_type)
+        if async_executor is None and sync_executor is None:
+            self.clear(chat_id)
+            raise RuntimeError(f"No executor registered for action_type={pending.action_type!r}")
+        try:
+            if async_executor is not None:
+                result = await async_executor(pending.payload)
+            else:
+                assert sync_executor is not None
+                result = sync_executor(pending.payload)
         finally:
             self.clear(chat_id)
         logger.info("Approved action executed chat_id=%s action=%s", chat_id, pending.action_type)
@@ -169,11 +200,32 @@ class ApprovalGate:
 
         decision = parse_confirmation(text)
         if decision is True:
+            if pending.action_type in self._async_executors:
+                raise RuntimeError(
+                    "use handle_user_reply_async for MCP and other async approvals"
+                )
             return self.execute_approved(chat_id)
         if decision is False:
             return self.deny(chat_id)
 
         # Unclear — do not execute; remind the user.
+        return (
+            f"I still need an explicit yes or no before I ({pending.impact.value}): "
+            f"{pending.summary}\n\n"
+            'Reply **yes** to proceed, or **no** to cancel.'
+        )
+
+    async def handle_user_reply_async(self, chat_id: str, text: str) -> str | None:
+        """Like handle_user_reply, but awaits async executors (MCP side effects)."""
+        pending = self.get_pending(chat_id)
+        if pending is None:
+            return None
+
+        decision = parse_confirmation(text)
+        if decision is True:
+            return await self.execute_approved_async(chat_id)
+        if decision is False:
+            return self.deny(chat_id)
         return (
             f"I still need an explicit yes or no before I ({pending.impact.value}): "
             f"{pending.summary}\n\n"

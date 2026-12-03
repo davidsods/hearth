@@ -22,6 +22,15 @@ def registered_function_tool_names(agent: Any) -> list[str]:
     return sorted(set(names))
 
 
+def registered_tool_names(agent: Any) -> list[str]:
+    """Function tools plus allow-listed MCP tools attached to the agent."""
+    from hearth_daemon.tools.catalog import runtime_mcp_tool_names
+
+    names = set(registered_function_tool_names(agent))
+    names.update(runtime_mcp_tool_names())
+    return sorted(names)
+
+
 def log_ollama_turn_context(
     *,
     tool_profile: ToolProfile,
@@ -32,7 +41,7 @@ def log_ollama_turn_context(
     agent: Any,
 ) -> list[str]:
     """Emit one INFO line describing the outbound model request shape."""
-    all_names = registered_function_tool_names(agent)
+    all_names = registered_tool_names(agent)
     wire_names = advertised_tool_names_for_profile(all_names, tool_profile)
     logger.info(
         "Ollama turn tool_profile=%s model=%s history_msgs=%d tools=%d "

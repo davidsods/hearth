@@ -21,6 +21,7 @@ from pydantic_ai.models.test import TestModel
 
 from hearth_daemon.agent import build_agent
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
+from hearth_daemon.mcp.manager import McpManager
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput, output_to_dict
@@ -78,7 +79,15 @@ class EvalRuntime:
         self.approvals = ApprovalGate(self.memory)
         register_default_executors(self.approvals)
         self.skills = SkillRegistry(self.memory, self.skills_dir)
-        self.agent = build_agent(config.settings)
+        self.mcp = McpManager.from_settings(
+            config_path=config.settings.mcp_config_path_resolved(),
+            approvals=self.approvals,
+        )
+        self.agent = build_agent(
+            config.settings,
+            mcp=self.mcp,
+            approvals=self.approvals,
+        )
         self._fetch_page_text_original: Any = None
         if config.web_fixture:
             self._install_web_fixture(config.web_fixture)
@@ -174,11 +183,21 @@ class EvalRuntime:
         self.memory.append_message(chat_id, "assistant", reply or "")
         return HearthEvalOutput(reply=reply or "", tools_invoked=list(tools_invoked))
 
-    async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
+    async def run_turn(
+        self,
+        chat_id: str,
+        prompt: str,
+        *,
+        mock_call_tools: list[str] | None = None,
+    ) -> HearthEvalOutput:
         if self.config.mode == "model_only":
             return await self.run_model_only_turn(chat_id, prompt)
         model = self.config.test_model
-        if model is not None:
+        if model is not None and mock_call_tools:
+            from pydantic_ai.models.test import TestModel as _TestModel
+
+            model = _TestModel(custom_output_text="Done.", call_tools=mock_call_tools)
+        elif model is not None:
             turn_task = asyncio.create_task(
                 self.service.handle_turn(chat_id, prompt, model_override=model)
             )
@@ -248,7 +267,11 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     if parsed.restart_before_prompt:
         runtime.service = runtime._build_service()
 
-    out = await runtime.run_turn(chat_id, parsed.prompt)
+    out = await runtime.run_turn(
+        chat_id,
+        parsed.prompt,
+        mock_call_tools=parsed.mock_call_tools or None,
+    )
     set_eval_attribute("model_name", runtime.config.settings.ollama_model)
     set_eval_attribute("tools_invoked", out.tools_invoked)
     set_eval_attribute("memory", runtime.memory)
