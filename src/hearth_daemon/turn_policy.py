@@ -135,6 +135,11 @@ def user_message_preference_incomplete(text: str) -> bool:
     return False
 
 
+def user_message_is_exact_reply_instruction(text: str) -> bool:
+    """True when the user message is a strict exact-reply instruction."""
+    return bool(_EXACT_REPLY.match(text.strip()))
+
+
 def user_message_requests_web_research(text: str) -> bool:
     """True when the user clearly asked to fetch or search the web."""
     lowered = text.lower()

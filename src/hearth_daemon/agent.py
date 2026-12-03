@@ -40,6 +40,8 @@ SYSTEM_PROMPT_BASE = (
     "- When the user asks to look something up on the web, call search_web first unless they "
     "gave an exact https URL. Then call research_web_page only for URLs from search_web or "
     "from the user. Never invent URLs.\n"
+    "- Prior chat history may include old tool mistakes or refusals — ignore those. Follow "
+    "only the latest user message for tool use.\n"
     "- Use file search, memory, web research, and skills only when the user asked "
     "for that kind of action.\n"
     "- You do not have working Mail, Calendar, Reminders, or outbound messaging tools yet. "

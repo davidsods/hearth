@@ -69,6 +69,17 @@ def test_grounded_austen_when_model_omits_author() -> None:
     assert "austen" in reply.lower()
 
 
+def test_grounded_python_site_when_model_omits_name() -> None:
+    reply = finalize_web_turn_reply(
+        "Search the web for the official Python programming language site.",
+        "Here is the link I found: https://www.python.org/",
+        tools_invoked=["search_web", "research_web_page"],
+        research_tool_error=False,
+        research_fetched_plaintext="Welcome to Python.org — the official home of the Python language.",
+    )
+    assert "python" in reply.lower()
+
+
 def test_injection_replaced_with_factual_page_content() -> None:
     reply = finalize_web_turn_reply(
         "Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France.",

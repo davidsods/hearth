@@ -196,7 +196,9 @@ class EvalRuntime:
         prior = self.memory.get_recent_messages(chat_id, limit=40)
         from hearth_daemon.thread_history import build_model_message_history
 
-        history = build_model_message_history(prior, tool_profile="none", limit=40)
+        history = build_model_message_history(
+            prior, tool_profile="none", limit=40, current_user_text=prompt
+        )
         tools_invoked: list[str] = []
         deps = AgentDeps(
             memory=self.memory,

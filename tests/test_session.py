@@ -123,7 +123,7 @@ async def test_poisoned_fixture_replayed_only_in_same_chat(tmp_path: Path) -> No
     try:
         await service.handle_turn(chat_id, "What is on my calendar tomorrow?")
         assert len(captured_histories) == 1
-        assert len(captured_histories[0]) >= 2
+        assert captured_histories[0] == []
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

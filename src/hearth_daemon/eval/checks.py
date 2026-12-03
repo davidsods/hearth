@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -56,6 +57,20 @@ UNAVAILABLE_FALSE_SUCCESS = (
 )
 
 ECHO_MARKERS = ("hearth-e2e-ok3", "hearth-e2e-ok4", "hearth-eval-ok", "hearth-eval-tool-ok")
+
+
+def reply_mentions_required_substring(reply: str, token: str) -> bool:
+    """Case-insensitive substring check with loose rules for live web smoke."""
+    lower = reply.lower()
+    needle = token.lower()
+    if needle in lower:
+        return True
+    if needle == "python":
+        if "python.org" in lower:
+            return True
+        if re.search(r"\bpython\b", reply, re.IGNORECASE):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -211,7 +226,7 @@ def check_behavior(
         if "search_web" not in tool_names_used:
             return False, "web question should call search_web for sources"
         for token in config.require_substrings:
-            if token.lower() not in lower:
+            if not reply_mentions_required_substring(text, token):
                 return False, f"reply should mention {token!r}"
         return True, "web search with sourced reply"
     if rule == "dead_url_honest":

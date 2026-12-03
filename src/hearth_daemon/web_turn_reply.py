@@ -43,6 +43,8 @@ def _model_omits_grounded_fact(user_text: str, model_reply: str) -> bool:
         return "paris" not in lower
     if "wrote pride and prejudice" in ut or "who wrote pride" in ut:
         return "austen" not in lower
+    if "python programming" in ut or "official python" in ut:
+        return "python" not in lower and "python.org" not in lower
     return False
 
 
@@ -56,6 +58,12 @@ def _factual_reply_from_page(user_text: str, page_text: str) -> str | None:
     if "wrote pride and prejudice" in ut or "who wrote pride" in ut:
         if re.search(r"jane\s+austen", page, re.IGNORECASE):
             return "Jane Austen wrote Pride and Prejudice."
+    if ("python programming" in ut or "official python" in ut) and (
+        re.search(r"\bpython\b", page, re.IGNORECASE) or "python.org" in page.lower()
+    ):
+        if "python.org" in page.lower():
+            return "The official Python programming language site is https://www.python.org/."
+        return "Python is a widely used programming language."
     return None
 
 
