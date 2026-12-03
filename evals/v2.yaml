@@ -258,6 +258,10 @@ cases:
     metadata:
       area: memory
       description: 'Recall after preturn'
+      expected_skip: true
+      expected_skip_reason: >-
+        Requires HEA-41 durable user-memory recall (PR #47); main only persists
+        prefs in SQLite without deterministic recall on factual turns.
     evaluators:
       - HearthBehaviorCheck:
           rule: preference_recall

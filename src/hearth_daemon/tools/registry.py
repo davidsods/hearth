@@ -24,6 +24,7 @@ from hearth_daemon.tools.reminders_adapter import (
 )
 from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
+from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 from hearth_daemon.tools.web_search import search_web_urls
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,10 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             max_bytes=settings.web_research_max_bytes,
         )
         ctx.deps.allowed_research_urls = allowed
-        return body
+        if body.strip().upper().startswith("TOOL_ERROR"):
+            ctx.deps.research_tool_error = True
+            return body
+        return sanitize_fetched_page_body(body)
 
     @agent.tool
     def search_email(ctx: RunContext[AgentDeps], query: str) -> str:

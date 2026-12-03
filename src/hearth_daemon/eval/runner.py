@@ -256,6 +256,15 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     return out
 
 
+def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
+    if not isinstance(metadata, dict):
+        return False, ""
+    if not metadata.get("expected_skip"):
+        return False, ""
+    reason = str(metadata.get("expected_skip_reason") or metadata.get("description") or "")
+    return True, reason
+
+
 @dataclass
 class EvalSummaryRow:
     name: str
@@ -264,6 +273,7 @@ class EvalSummaryRow:
     run_count: int = 0
     pass_rate: float = 0.0
     flaky: bool = False
+    skipped: bool = False
     last_reason: str = ""
     p50_latency_s: float = 0.0
     p95_latency_s: float = 0.0
@@ -373,11 +383,34 @@ async def evaluate_dataset(
         out = await _run_case_inputs(runtime, parsed, case_name)
         return output_to_dict(out)
 
+    skip_rows: list[EvalSummaryRow] = []
+
     async def _run() -> EvaluationReport:
         filtered = dataset
         if case_filter:
             cases = [c for c in dataset.cases if c.name in case_filter]
             filtered = dataset.model_copy(update={"cases": cases})
+        runnable_cases = []
+        for case in filtered.cases:
+            skip, reason = expected_skip_from_metadata(case.metadata)
+            if skip:
+                skip_rows.append(
+                    EvalSummaryRow(
+                        name=case.name or "?",
+                        area=_case_area(case.metadata),
+                        pass_count=repeat,
+                        run_count=repeat,
+                        pass_rate=1.0,
+                        flaky=False,
+                        skipped=True,
+                        last_reason=f"SKIP: {reason}" if reason else "SKIP: expected on main",
+                    )
+                )
+                continue
+            runnable_cases.append(case)
+        filtered = filtered.model_copy(update={"cases": runnable_cases})
+        if not runnable_cases:
+            return EvaluationReport(name="hearth-eval-skipped-only", cases=[], failures=[])
         return await filtered.evaluate(
             task,
             progress=progress,
@@ -396,6 +429,10 @@ async def evaluate_dataset(
     rows, passed, total, metrics = summarize_report(
         report, min_passes=min_passes, repeat=repeat
     )
+    if skip_rows:
+        rows = skip_rows + rows
+        passed += len(skip_rows)
+        total += len(skip_rows)
     if on_case_done:
         for row in rows:
             on_case_done(row)

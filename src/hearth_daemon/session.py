@@ -20,6 +20,8 @@ from hearth_daemon.thread_history import (
     build_model_message_history,
 )
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
+from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
+from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
 from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
@@ -207,6 +209,13 @@ class ConversationService:
                 pattern_saved=preference_saved,
                 tool_saved=deps.preference_saved_by_tool,
                 save_preference_succeeded="save_preference" in tools_invoked,
+            )
+            reply = finalize_stub_capability_turn_reply(text, reply)
+            reply = finalize_web_turn_reply(
+                text,
+                reply,
+                tools_invoked=tools_invoked,
+                research_tool_error=deps.research_tool_error,
             )
             reply = sanitize_assistant_reply(reply)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from html.parser import HTMLParser
@@ -15,6 +16,9 @@ from hearth_daemon.tools.web_research import USER_AGENT, WebResearchError
 logger = logging.getLogger(__name__)
 
 _DDG_HTML = "https://html.duckduckgo.com/html/"
+_DDG_RETRYABLE_STATUS = frozenset({202, 429, 502, 503})
+_DDG_MAX_ATTEMPTS = 4
+_DDG_BACKOFF_SEC = (0.4, 1.0, 2.0)
 
 
 class _ResultLinkParser(HTMLParser):
@@ -59,12 +63,37 @@ async def search_web_urls(
             headers={"User-Agent": USER_AGENT},
         )
     try:
-        resp = await client.post(
-            _DDG_HTML,
-            data={"q": q},
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        resp.raise_for_status()
+        resp: httpx.Response | None = None
+        for attempt in range(_DDG_MAX_ATTEMPTS):
+            resp = await client.post(
+                _DDG_HTML,
+                data={"q": q},
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            if resp.status_code in _DDG_RETRYABLE_STATUS:
+                wait = _DDG_BACKOFF_SEC[min(attempt, len(_DDG_BACKOFF_SEC) - 1)]
+                logger.warning(
+                    "DuckDuckGo HTML search HTTP %s for query=%r; retry %s/%s in %.1fs",
+                    resp.status_code,
+                    q,
+                    attempt + 1,
+                    _DDG_MAX_ATTEMPTS,
+                    wait,
+                )
+                await asyncio.sleep(wait)
+                continue
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise WebResearchError(
+                    f"Web search HTTP {exc.response.status_code} from DuckDuckGo."
+                ) from exc
+            break
+        else:
+            code = resp.status_code if resp is not None else "unknown"
+            raise WebResearchError(
+                f"Web search failed after {_DDG_MAX_ATTEMPTS} attempts (last HTTP {code})."
+            )
         parser = _ResultLinkParser()
         parser.feed(resp.text)
         urls: list[str] = []

@@ -58,3 +58,32 @@ async def test_404_triggers_search_fallback(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert "Paris capital" in body
     assert body.startswith("Content from")
+
+
+@pytest.mark.asyncio
+async def test_user_provided_url_404_does_not_search_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hearth_daemon.tools.research_fetch as research_fetch_mod
+
+    async def fake_search(_q: str, *, max_results: int = 5, client=None) -> list[str]:
+        raise AssertionError("search fallback must not run for explicit user URL")
+
+    async def fake_fetch(url: str, *, max_bytes: int = 512_000, client=None, timeout=15.0) -> str:
+        req = httpx.Request("GET", url)
+        resp = httpx.Response(404, request=req)
+        raise httpx.HTTPStatusError("missing", request=req, response=resp)
+
+    monkeypatch.setattr(research_fetch_mod, "search_web_urls", fake_search)
+    monkeypatch.setattr(research_fetch_mod, "fetch_page_text", fake_fetch)
+
+    user_text = "Please fetch https://hearth-eval-dead.example/nope and summarize."
+    allowed = {normalize_research_url("https://hearth-eval-dead.example/nope")}
+    _url, body, _allowed = await fetch_research_page_with_fallback(
+        "https://hearth-eval-dead.example/nope",
+        user_text=user_text,
+        allowed_urls=allowed,
+        max_bytes=50_000,
+    )
+    assert body.startswith("TOOL_ERROR")
+    assert "404" in body

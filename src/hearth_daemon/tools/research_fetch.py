@@ -7,6 +7,7 @@ import httpx
 from hearth_daemon.research_url_policy import (
     normalize_research_url,
     research_url_allowed,
+    urls_from_user_text,
     web_search_query_from_user_text,
 )
 from hearth_daemon.tools.web_research import WebResearchError, fetch_page_text
@@ -63,6 +64,13 @@ async def fetch_research_page_with_fallback(
                 normalized,
                 f"TOOL_ERROR: HTTP {exc.response.status_code} fetching {normalized}. "
                 "Do not invent page content.",
+                allowed,
+            )
+        if normalized in urls_from_user_text(user_text):
+            return (
+                normalized,
+                f"TOOL_ERROR: Could not fetch {normalized} (HTTP {exc.response.status_code}). "
+                "Tell the user you could not load the page. Do not invent content.",
                 allowed,
             )
         found = await _search_more()
