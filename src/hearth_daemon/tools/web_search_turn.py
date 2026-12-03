@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from hearth_daemon.research_url_policy import search_query_keywords
 from hearth_daemon.tools import web_search as web_search_mod
-from hearth_daemon.tools.search_excerpts import fetch_search_excerpts
+from hearth_daemon.tools.search_excerpts import excerpts_ground_search, fetch_search_excerpts
 from hearth_daemon.tools.web_research import WebResearchError
 from hearth_daemon.tools.web_search_retry import (
     MAX_SEARCH_ATTEMPTS,
