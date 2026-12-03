@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hearth-mac-verify.sh — one-shot post-merge Mac verification (eval + Telegram E2E).
 #
-# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N]
+# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only]
 # Exit codes: 10 locked, 11 permission UI, 12 display asleep, 13 battery low,
 #   14 telegram chat, 15 telegram focus, 16 tg-tool build, 20 git, 30 daemon/ollama, 40 eval,
 #   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
@@ -13,6 +13,7 @@ VERIFY_PID=$$
 VERIFY_START=$(date +%s)
 NO_PULL=0
 EVAL_REPEAT=1
+CHECKS_ONLY=0
 CAFF_PID=""
 VERIFY_CAFF_PID=""
 
@@ -33,13 +34,19 @@ is_macos() { [ "$(uname -s)" = "Darwin" ]; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-pull) NO_PULL=1 ;;
+    --checks-only) CHECKS_ONLY=1 ;;
     --repeat)
       shift
       EVAL_REPEAT="${1:-}"
       [[ "$EVAL_REPEAT" =~ ^[0-9]+$ ]] && [ "$EVAL_REPEAT" -ge 1 ] \
         || fail 1 "usage: --repeat N (positive integer)"
       ;;
-    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N])" ;;
+    --help|-h)
+      echo "usage: hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only]"
+      echo "  --checks-only  preflight + git sync + daemon/Ollama (no eval, no Telegram send)"
+      exit 0
+      ;;
+    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N] [--checks-only])" ;;
   esac
   shift
 done
@@ -161,6 +168,17 @@ for _ in $(seq 1 15); do
 done
 [ "$OLLAMA_OK" -eq 1 ] || fail 30 "Ollama /api/tags not healthy on 127.0.0.1:11434"
 echo "    Ollama /api/tags OK"
+
+if [ "$CHECKS_ONLY" -eq 1 ]; then
+  WALL=$(( $(date +%s) - VERIFY_START ))
+  echo ""
+  echo "=== hearth-mac-verify SUMMARY (checks-only) ==="
+  echo "HEAD=$HEAD_SHORT"
+  echo "preflight: PASS | daemon: PASS | ollama: PASS"
+  echo "wall_seconds=$WALL"
+  echo "RESULT: PASS"
+  exit 0
+fi
 
 # ----- step 4: eval -----
 echo ""
