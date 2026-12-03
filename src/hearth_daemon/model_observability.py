@@ -8,6 +8,12 @@ from typing import Any, Sequence
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.toolsets.function import FunctionToolset
 
+from hearth_daemon.prompts.loader import (
+    PROMPT_VERSION,
+    estimate_system_prompt_chars,
+    estimate_token_count,
+)
+from hearth_daemon.prompts.budget import estimate_tool_schema_chars
 from hearth_daemon.tool_prepare import ToolProfile, advertised_tool_names_for_profile
 
 logger = logging.getLogger(__name__)
@@ -30,13 +36,28 @@ def log_ollama_turn_context(
     user_prompt_chars: int,
     history_chars: int,
     agent: Any,
+    memory: Any | None = None,
+    skills: Any | None = None,
+    settings: Any | None = None,
 ) -> list[str]:
     """Emit one INFO line describing the outbound model request shape."""
     all_names = registered_function_tool_names(agent)
     wire_names = advertised_tool_names_for_profile(all_names, tool_profile)
+    system_prompt_chars = 0
+    tool_schema_chars = 0
+    if memory is not None and skills is not None and settings is not None:
+        system_prompt_chars = estimate_system_prompt_chars(settings, memory, skills)
+        tool_schema_chars = estimate_tool_schema_chars(agent, tool_profile=tool_profile)
+    system_tokens_est = estimate_token_count(system_prompt_chars)
+    combined_tokens_est = estimate_token_count(
+        system_prompt_chars + tool_schema_chars
+    )
     logger.info(
-        "Ollama turn tool_profile=%s model=%s history_msgs=%d tools=%d "
-        "tool_names=%s prompt_chars=%d history_chars=%d",
+        "Ollama turn prompt_version=%s tool_profile=%s model=%s history_msgs=%d "
+        "tools=%d tool_names=%s user_prompt_chars=%d history_chars=%d "
+        "system_prompt_chars=%d system_prompt_tokens_est=%d "
+        "tool_schema_chars=%d combined_tokens_est=%d",
+        PROMPT_VERSION,
         tool_profile,
         model_name,
         len(history),
@@ -44,5 +65,9 @@ def log_ollama_turn_context(
         ",".join(wire_names) if wire_names else "-",
         user_prompt_chars,
         history_chars,
+        system_prompt_chars,
+        system_tokens_est,
+        tool_schema_chars,
+        combined_tokens_est,
     )
     return wire_names

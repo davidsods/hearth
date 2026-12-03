@@ -25,14 +25,21 @@ def test_advertised_tools_no_web_profile() -> None:
     assert names == ["save_preference"]
 
 
-def test_log_ollama_turn_context_emits_stats(caplog) -> None:
+def test_log_ollama_turn_context_emits_stats(tmp_path, caplog) -> None:
+    from hearth_daemon.approvals import ApprovalGate
+    from hearth_daemon.memory import MemoryStore
+    from hearth_daemon.skills.registry import SkillRegistry
+
     settings = Settings(HEARTH_OLLAMA_MODEL="llama3.2")
     agent = build_agent(settings)
+    memory = MemoryStore(tmp_path / "db.sqlite")
+    skills = SkillRegistry(memory, tmp_path / "skills")
     deps = AgentDeps(
-        memory=MagicMock(),
-        approvals=MagicMock(),
-        skills=MagicMock(),
+        memory=memory,
+        approvals=ApprovalGate(memory),
+        skills=skills,
         chat_id="1",
+        settings=settings,
         tool_profile="none",
         ollama_model="llama3.2",
     )
@@ -44,12 +51,17 @@ def test_log_ollama_turn_context_emits_stats(caplog) -> None:
             user_prompt_chars=32,
             history_chars=0,
             agent=agent,
+            memory=deps.memory,
+            skills=deps.skills,
+            settings=deps.settings,
         )
     assert wire == []
     assert any("Ollama turn" in r.message for r in caplog.records)
     assert any("tool_profile=none" in r.message for r in caplog.records)
     assert any("tools=0" in r.message for r in caplog.records)
+    assert any("prompt_version=system_v1" in r.message for r in caplog.records)
     assert not any("hearth-e2e" in r.message for r in caplog.records)
+    memory.close()
 
 
 def test_system_prompt_mentions_configured_model() -> None:

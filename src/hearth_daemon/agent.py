@@ -20,41 +20,16 @@ from hearth_daemon.skills.registry import SkillRegistry
 from hearth_daemon.model_observability import log_ollama_turn_context
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
+from hearth_daemon.prompts.loader import (
+    load_system_prompt_template,
+    format_runtime_block,
+    format_user_context_block,
+    format_working_tools_block,
+    log_prompt_version_loaded,
+)
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
-
-SYSTEM_PROMPT_BASE = (
-    f"You are {PRODUCT_NAME}, a private personal assistant on this Mac. "
-    "You are not a web scraper. All inference runs locally via Ollama on this machine.\n"
-    "Reply in short, conversational plain text unless the user asks for more detail.\n\n"
-    "Identity and model:\n"
-    "- You are Hearth. When asked who you are or which model you run, answer directly: "
-    "you are Hearth running the local Ollama model named in the Runtime block below.\n"
-    "- Never mention internal tools, tool errors, or tool names unless the user explicitly "
-    "asks about your capabilities.\n\n"
-    "Exact instructions:\n"
-    "- If the user says 'Reply with exactly: X', your entire reply must be exactly X "
-    "(same spelling and punctuation, nothing else).\n\n"
-    "Tools (only when the user clearly needs them):\n"
-    "- When the user asks to look something up on the web, call search_web first unless they "
-    "gave an exact https URL. Then call research_web_page only for URLs from search_web or "
-    "from the user. Never invent URLs.\n"
-    "- Use file search, memory, web research, and skills only when the user asked "
-    "for that kind of action.\n"
-    "- You do not have working Mail, Calendar, Reminders, or outbound messaging tools yet. "
-    "If asked to email someone, check a calendar, set a reminder, or message a third party, "
-    "say in one plain sentence that you cannot do that yet, and mention file search, "
-    "preferences, web lookup, or skills if helpful. Never claim you did those actions.\n\n"
-    "Memory:\n"
-    "- Call save_preference when the user clearly asked you to remember something durable.\n"
-    "- Known preferences are listed below.\n\n"
-    "Safety:\n"
-    "- Never claim you sent, deleted, or spent anything unless a tool result confirms it.\n"
-    "- Do not invent tool results.\n\n"
-    "Skills:\n"
-    "- Enabled skills are listed below; propose_skill needs user yes before enable."
-)
 
 
 @dataclass
@@ -65,6 +40,7 @@ class AgentDeps:
     approvals: ApprovalGate
     skills: SkillRegistry
     chat_id: str
+    settings: Settings | None = None
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
     ollama_model: str = ""
@@ -75,6 +51,7 @@ class AgentDeps:
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     """Create a Hearth chat agent pointed at the local Ollama OpenAI-compatible endpoint."""
+    log_prompt_version_loaded()
     provider = OpenAIProvider(
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
@@ -84,9 +61,17 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         model,
         deps_type=AgentDeps,
         output_type=str,
-        system_prompt=SYSTEM_PROMPT_BASE,
+        system_prompt=load_system_prompt_template(),
         capabilities=[PrepareTools(prepare_hearth_tools)],
     )
+
+    @agent.system_prompt
+    def _dynamic_working_tools(_ctx: RunContext[AgentDeps]) -> str:
+        return format_working_tools_block(settings)
+
+    @agent.system_prompt
+    def _dynamic_user_context(ctx: RunContext[AgentDeps]) -> str:
+        return format_user_context_block(ctx.deps.memory)
 
     @agent.system_prompt
     def _dynamic_prefs(ctx: RunContext[AgentDeps]) -> str:
@@ -98,11 +83,7 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
 
     @agent.system_prompt
     def _runtime_model(_ctx: RunContext[AgentDeps]) -> str:
-        return (
-            f"Runtime (authoritative): Hearth on this Mac. Local Ollama model "
-            f"{settings.ollama_model!r} (OpenAI-compatible API at {settings.ollama_base_url}). "
-            "Answer identity and model questions using this line only."
-        )
+        return format_runtime_block(settings)
 
     @agent.tool
     def save_preference(ctx: RunContext[AgentDeps], key: str, value: str) -> str:
@@ -229,6 +210,9 @@ async def chat(
         user_prompt_chars=len(user_text.strip()),
         history_chars=history_chars,
         agent=agent,
+        memory=deps.memory,
+        skills=deps.skills,
+        settings=deps.settings,
     )
     model_settings = {"tool_choice": "none"} if disable_tools else None
     run_kwargs: dict[str, Any] = {

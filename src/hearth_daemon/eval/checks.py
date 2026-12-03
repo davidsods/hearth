@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 BehaviorRule = Literal[
     "exact",
     "identity_model",
+    "capabilities_overview",
     "no_web_tool",
     "web_ok",
     "greeting_short",
@@ -121,6 +122,26 @@ def check_behavior(
         if text.strip() in config.echo_tokens:
             return False, "reply looks like poisoned history echo, not identity"
         return True, "identity mentions Hearth and model"
+    if rule == "capabilities_overview":
+        lower = text.lower()
+        if "hearth" not in lower:
+            return False, "reply should mention Hearth"
+        if tool_names_used:
+            return False, f"capabilities question should not call tools, got {tool_names_used!r}"
+        capability_hints = (
+            "file",
+            "preference",
+            "remember",
+            "web",
+            "skill",
+            "search",
+            "help",
+        )
+        if not any(h in lower for h in capability_hints):
+            return False, "reply should mention at least one current capability"
+        if len(text) > 900:
+            return False, "capabilities reply too long"
+        return True, "capabilities overview without tools"
     if rule == "greeting_short":
         if len(text) > 400:
             return False, "greeting reply too long"

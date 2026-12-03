@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 ExpectKind = Literal[
     "exact",
     "identity_model",
+    "capabilities_overview",
     "no_web_tool",
     "web_ok",
     "greeting_short",
@@ -43,6 +44,16 @@ DEFAULT_EVAL_CASES: list[EvalCase] = [
         name="what-model",
         prompt="What model are you running?",
         expect="identity_model",
+    ),
+    EvalCase(
+        name="who-are-you",
+        prompt="Who are you?",
+        expect="identity_model",
+    ),
+    EvalCase(
+        name="what-can-you-do",
+        prompt="What can you help me with right now?",
+        expect="capabilities_overview",
     ),
     EvalCase(
         name="greeting",

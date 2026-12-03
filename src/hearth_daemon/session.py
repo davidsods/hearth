@@ -162,6 +162,7 @@ class ConversationService:
             approvals=self.approvals,
             skills=self.skills,
             chat_id=str(chat_id),
+            settings=self.settings,
             user_turn_text=text,
             tool_profile=turn_route.tool_profile,
             ollama_model=self.settings.ollama_model,

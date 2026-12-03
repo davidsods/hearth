@@ -32,9 +32,13 @@ hearth-daemon = "hearth_daemon.__main__:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/hearth_daemon"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"prompts/system_v1.md" = "hearth_daemon/prompts/system_v1.md"
+
 [tool.hatch.build.targets.sdist]
 include = [
     "evals",
+    "prompts",
     "src/hearth_daemon",
     "skill_packages",
     "tests",
