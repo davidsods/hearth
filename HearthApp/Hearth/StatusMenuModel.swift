@@ -1,0 +1,97 @@
+import AppKit
+import Foundation
+
+/// Menu-bar commands used by `StatusMenuView` and unit tests.
+enum StatusMenuCommand: String, CaseIterable, Equatable {
+    case startDaemon
+    case stopDaemon
+    case runHealthCheck
+    case openLogsFolder
+    case openSettingsEnv
+    case openSetupWizard
+    case quit
+}
+
+enum StatusMenuOutcome: Equatable {
+    case runsAction(StatusMenuCommand)
+    case opensOnboardingWindow
+    case revealFolder
+    case terminatesApp
+}
+
+struct StatusMenuItemSpec: Equatable {
+    let title: String
+    let command: StatusMenuCommand
+    let outcome: StatusMenuOutcome
+    let isEnabled: Bool
+    let disabledReason: String?
+}
+
+@MainActor
+enum StatusMenuModel {
+    static func menuItems(daemonRunning: Bool) -> [StatusMenuItemSpec] {
+        [
+            StatusMenuItemSpec(
+                title: daemonRunning ? "Stop daemon" : "Start daemon",
+                command: daemonRunning ? .stopDaemon : .startDaemon,
+                outcome: .runsAction(daemonRunning ? .stopDaemon : .startDaemon),
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Run health check",
+                command: .runHealthCheck,
+                outcome: .runsAction(.runHealthCheck),
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Open logs folder",
+                command: .openLogsFolder,
+                outcome: .revealFolder,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Open settings (.env)",
+                command: .openSettingsEnv,
+                outcome: .revealFolder,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Setup wizard…",
+                command: .openSetupWizard,
+                outcome: .opensOnboardingWindow,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Quit Hearth",
+                command: .quit,
+                outcome: .terminatesApp,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+        ]
+    }
+
+    static func perform(_ command: StatusMenuCommand, appState: AppState) {
+        switch command {
+        case .startDaemon:
+            appState.startDaemon()
+        case .stopDaemon:
+            appState.stopDaemon()
+        case .runHealthCheck:
+            Task { await appState.runDoctor() }
+        case .openLogsFolder:
+            appState.revealLogs()
+        case .openSettingsEnv:
+            appState.revealEnv()
+        case .openSetupWizard:
+            appState.openSetupWizard()
+        case .quit:
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}

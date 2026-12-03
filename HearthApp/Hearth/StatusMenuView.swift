@@ -47,27 +47,34 @@ struct StatusMenuView: View {
 
             Divider()
 
-            if appState.daemonRunning {
-                Button("Stop daemon") { appState.stopDaemon() }
-            } else {
-                Button("Start daemon") { appState.startDaemon() }
-            }
-            Button("Run health check") {
-                Task { await appState.runDoctor() }
-            }
-            Button("Open logs folder") { appState.revealLogs() }
-            Button("Open settings (.env)") { appState.revealEnv() }
-            Button("Setup wizard…") {
-                NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
+            let menuItems = StatusMenuModel.menuItems(daemonRunning: appState.daemonRunning)
+            let primaryItems = menuItems.filter { $0.command != .quit }
+            ForEach(primaryItems, id: \.command) { item in
+                statusMenuButton(for: item)
             }
 
-            Divider()
-            Button("Quit Hearth") { NSApplication.shared.terminate(nil) }
+            if let quitItem = menuItems.first(where: { $0.command == .quit }) {
+                Divider()
+                statusMenuButton(for: quitItem)
+            }
         }
         .padding(12)
         .frame(width: 280)
         .onAppear {
             appState.refreshStatus()
+        }
+    }
+
+    @ViewBuilder
+    private func statusMenuButton(for item: StatusMenuItemSpec) -> some View {
+        if let reason = item.disabledReason, !item.isEnabled {
+            Button(item.title) { }
+                .disabled(true)
+                .help(reason)
+        } else {
+            Button(item.title) {
+                StatusMenuModel.perform(item.command, appState: appState)
+            }
         }
     }
 }

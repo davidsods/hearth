@@ -33,6 +33,8 @@
 		E10000000000000000000034 /* InstallStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000038 /* InstallStateTests.swift */; };
 		E1000000000000000000005A /* HearthStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005C /* HearthStatus.swift */; };
 		E1000000000000000000005B /* HearthStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005D /* HearthStatusTests.swift */; };
+		E1000000000000000000003B /* StatusMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003A /* StatusMenuModel.swift */; };
+		E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003C /* StatusMenuModelTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -66,6 +68,8 @@
 		E10000000000000000000038 /* InstallStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallStateTests.swift; sourceTree = "<group>"; };
 		E1000000000000000000005C /* HearthStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatus.swift; sourceTree = "<group>"; };
 		E1000000000000000000005D /* HearthStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatusTests.swift; sourceTree = "<group>"; };
+		E1000000000000000000003A /* StatusMenuModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModel.swift; sourceTree = "<group>"; };
+		E1000000000000000000003C /* StatusMenuModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModelTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -110,6 +114,7 @@
 				E10000000000000000000037 /* TelegramTokenStore.swift */,
 				E10000000000000000000018 /* OnboardingView.swift */,
 				E10000000000000000000019 /* StatusMenuView.swift */,
+				E1000000000000000000003A /* StatusMenuModel.swift */,
 				E1000000000000000000001D /* AutoUpdateController.swift */,
 				E1000000000000000000001E /* IMessagePermissionChecker.swift */,
 				E1000000000000000000001F /* IMessageOnboardingStepView.swift */,
@@ -135,6 +140,7 @@
 				E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */,
 				E10000000000000000000038 /* InstallStateTests.swift */,
 				E1000000000000000000005D /* HearthStatusTests.swift */,
+				E1000000000000000000003C /* StatusMenuModelTests.swift */,
 			);
 			path = HearthTests;
 			sourceTree = "<group>";
@@ -277,6 +283,7 @@
 				E10000000000000000000039 /* TelegramTokenStore.swift in Sources */,
 				E10000000000000000000008 /* OnboardingView.swift in Sources */,
 				E10000000000000000000009 /* StatusMenuView.swift in Sources */,
+				E1000000000000000000003B /* StatusMenuModel.swift in Sources */,
 				E1000000000000000000000B /* AutoUpdateController.swift in Sources */,
 				E1000000000000000000000C /* IMessagePermissionChecker.swift in Sources */,
 				E1000000000000000000000D /* IMessageOnboardingStepView.swift in Sources */,
@@ -290,6 +297,7 @@
 				E1000000000000000000000E /* IMessagePermissionCheckerTests.swift in Sources */,
 				E10000000000000000000034 /* InstallStateTests.swift in Sources */,
 				E1000000000000000000005B /* HearthStatusTests.swift in Sources */,
+				E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -60,10 +60,12 @@ def test_onboarding_window_dismisses_when_complete():
     )
     assert "dismissWindow" in coordinator
     assert "onChange(of: appState.showOnboarding)" in coordinator
-    assert "guard appState.showOnboarding" in coordinator
+    # Setup wizard must present Welcome even when onboarding was already completed (HEA-37).
+    assert "guard appState.showOnboarding else { return }" not in coordinator
 
     app_state = (ROOT / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
     assert "closeOnboardingWindowsIfPresent" in app_state
+    assert "func openSetupWizard()" in app_state
     assert re.search(
         r"showOnboarding\s*=\s*false",
         app_state,
@@ -107,3 +109,39 @@ def test_present_onboarding_skips_when_already_complete():
     delegate = (ROOT / "HearthApp/Hearth/HearthAppDelegate.swift").read_text(encoding="utf-8")
     assert "presentOnboarding()" in delegate
     assert "OnboardingStore.completedKey" in delegate.split("presentOnboarding")[1][:400]
+
+
+def test_status_menu_model_covers_every_action():
+    model = (ROOT / "HearthApp/Hearth/StatusMenuModel.swift").read_text(encoding="utf-8")
+    menu_view = (ROOT / "HearthApp/Hearth/StatusMenuView.swift").read_text(encoding="utf-8")
+    assert "enum StatusMenuCommand" in model
+    for command in (
+        "startDaemon",
+        "stopDaemon",
+        "runHealthCheck",
+        "openLogsFolder",
+        "openSettingsEnv",
+        "openSetupWizard",
+        "quit",
+    ):
+        assert command in model
+    assert "opensOnboardingWindow" in model
+    assert "StatusMenuModel.menuItems" in menu_view
+    assert "openSetupWizard" in model
+    assert "showOnboarding = true" in (ROOT / "HearthApp/Hearth/AppState.swift").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_setup_wizard_menu_uses_open_setup_wizard_not_raw_notification():
+    menu = (ROOT / "HearthApp/Hearth/StatusMenuView.swift").read_text(encoding="utf-8")
+    assert "NotificationCenter.default.post(name: .hearthOpenOnboarding" not in menu
+    assert "StatusMenuModel.perform" in menu
+
+
+def test_primary_fix_setup_wizard_calls_open_setup_wizard():
+    app_state = APP_STATE.read_text(encoding="utf-8")
+    fix_block = app_state.split("func applyPrimaryFix()")[1].split("func bootstrapAndStart")[0]
+    assert 'case "setup_wizard"' in fix_block
+    assert "openSetupWizard()" in fix_block
+    assert "NotificationCenter.default.post(name: .hearthOpenOnboarding" not in fix_block

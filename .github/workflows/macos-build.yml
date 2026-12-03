@@ -42,6 +42,21 @@ jobs:
           bash scripts/lib/build-tg-tools.sh
       - name: Select Xcode 16.4 (macOS 15 SDK on Intel image)
         run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+      - name: Unit tests (HearthTests)
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project "$XCODE_PROJECT" \
+            -scheme "$XCODE_SCHEME" \
+            -configuration Debug \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            ONLY_ACTIVE_ARCH=NO
       - name: Build
         run: |
           set -euo pipefail
