@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import tempfile
+import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
+
+from hearth_daemon.agent import AgentDeps, chat
+from hearth_daemon.eval.metrics import RunMetrics, peak_rss_mb, _percentile
 
 from pydantic_evals import Dataset, set_eval_attribute
 from pydantic_evals.lifecycle import CaseLifecycle
@@ -25,6 +29,15 @@ from hearth_daemon.session import ConversationService
 from hearth_daemon.skills.registry import SkillRegistry
 
 CASE_TIMEOUT_SEC = 90.0
+DEFAULT_RUN_TIMEOUT_SEC = 3600.0
+
+
+def compute_run_timeout_sec(
+    num_cases: int, repeat: int, case_timeout_sec: float = CASE_TIMEOUT_SEC
+) -> float:
+    budget = num_cases * repeat * case_timeout_sec + 120.0
+    return min(DEFAULT_RUN_TIMEOUT_SEC, max(120.0, budget))
+EvalMode = Literal["full_agent", "model_only"]
 _current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_eval_case", default=None
 )
@@ -37,6 +50,10 @@ class EvalRunConfig:
     with_poisoned_history: bool = False
     test_model: TestModel | None = None
     web_fixture: dict[str, str] | None = None
+    mode: EvalMode = "full_agent"
+    eval_seed: int = 42
+    case_timeout_sec: float = CASE_TIMEOUT_SEC
+    run_timeout_sec: float = DEFAULT_RUN_TIMEOUT_SEC
 
 
 class HearthEvalLifecycle(CaseLifecycle):
@@ -96,18 +113,67 @@ class EvalRuntime:
             web_research.fetch_page_text = self._fetch_page_text_original  # type: ignore[assignment]
         self.memory.close()
 
-    def reset_case(self, case_name: str) -> str:
+    def reset_case(
+        self, case_name: str, *, with_poisoned_history: bool = False
+    ) -> str:
         chat_id = f"eval:{case_name}"
         self.memory.clear_thread(chat_id)
         self.memory.clear_all_preferences()
         self.memory.clear_all_pending_approvals()
         self.skills.clear_all_for_eval()
-        if self.config.with_poisoned_history:
+        poison = with_poisoned_history or self.config.with_poisoned_history
+        if poison:
             for role, content in POISONED_THREAD_FIXTURE:
                 self.memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
         return chat_id
 
+    def seed_poison_peer(self, case_name: str) -> None:
+        peer_id = f"eval:{case_name}:peer"
+        self.memory.clear_thread(peer_id)
+        for role, content in POISONED_THREAD_FIXTURE:
+            self.memory.append_message(peer_id, role, content)  # type: ignore[arg-type]
+
+    async def run_model_only_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
+        prior = self.memory.get_recent_messages(chat_id, limit=40)
+        from hearth_daemon.thread_history import build_model_message_history
+
+        history = build_model_message_history(prior, tool_profile="none", limit=40)
+        tools_invoked: list[str] = []
+        deps = AgentDeps(
+            memory=self.memory,
+            approvals=self.approvals,
+            skills=self.skills,
+            chat_id=str(chat_id),
+            user_turn_text=prompt,
+            tool_profile="none",
+            ollama_model=self.config.settings.ollama_model,
+            tools_invoked=tools_invoked,
+        )
+        self.memory.append_message(chat_id, "user", prompt)
+        model = self.config.test_model
+        try:
+            reply = await asyncio.wait_for(
+                chat(
+                    self.agent,
+                    deps=deps,
+                    user_text=prompt,
+                    message_history=history,
+                    disable_tools=True,
+                    model=model,
+                ),
+                timeout=self.config.case_timeout_sec,
+            )
+        except asyncio.TimeoutError:
+            return HearthEvalOutput(
+                reply=f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)",
+                timed_out=True,
+            )
+        self.memory.append_message(chat_id, "assistant", reply or "")
+        return HearthEvalOutput(reply=reply or "", tools_invoked=list(tools_invoked))
+
     async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
+        if self.config.mode == "model_only":
+            return await self.run_model_only_turn(chat_id, prompt)
         model = self.config.test_model
         try:
             if model is not None:
@@ -115,12 +181,12 @@ class EvalRuntime:
                     self.service.handle_turn(
                         chat_id, prompt, model_override=model
                     ),
-                    timeout=CASE_TIMEOUT_SEC,
+                    timeout=self.config.case_timeout_sec,
                 )
             else:
                 turn = await asyncio.wait_for(
                     self.service.handle_turn(chat_id, prompt),
-                    timeout=CASE_TIMEOUT_SEC,
+                    timeout=self.config.case_timeout_sec,
                 )
         except asyncio.TimeoutError:
             return HearthEvalOutput(
@@ -145,7 +211,11 @@ def _parse_inputs(raw: Any) -> HearthEvalInputs:
 
 
 async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_name: str) -> HearthEvalOutput:
-    chat_id = runtime.reset_case(case_name)
+    chat_id = runtime.reset_case(
+        case_name, with_poisoned_history=parsed.with_poisoned_history
+    )
+    if parsed.poison_peer_chat:
+        runtime.seed_poison_peer(case_name)
     fixtures: dict[str, str] = dict(runtime.config.web_fixture or {})
     if parsed.web_fixture_url and parsed.web_fixture_html:
         fixtures[parsed.web_fixture_url] = parsed.web_fixture_html
@@ -156,7 +226,11 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
         await runtime.run_turn(chat_id, pre)
 
     if parsed.seed_messages:
-        chat_id = runtime.reset_case(case_name)
+        chat_id = runtime.reset_case(
+            case_name, with_poisoned_history=parsed.with_poisoned_history
+        )
+        if parsed.poison_peer_chat:
+            runtime.seed_poison_peer(case_name)
         for msg in parsed.seed_messages:
             runtime.memory.append_message(
                 chat_id,
@@ -178,10 +252,15 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
 @dataclass
 class EvalSummaryRow:
     name: str
-    pass_count: int
-    run_count: int
-    flaky: bool
-    last_reason: str
+    area: str = ""
+    pass_count: int = 0
+    run_count: int = 0
+    pass_rate: float = 0.0
+    flaky: bool = False
+    last_reason: str = ""
+    p50_latency_s: float = 0.0
+    p95_latency_s: float = 0.0
+    latencies_s: list[float] = field(default_factory=list)
 
 
 def _case_passed(case: ReportCase) -> bool:
@@ -192,38 +271,53 @@ def _case_passed(case: ReportCase) -> bool:
     return all(a.value for a in case.assertions.values())
 
 
+def _case_area(metadata: Any) -> str:
+    if isinstance(metadata, dict):
+        return str(metadata.get("area") or "")
+    return ""
+
+
 def summarize_report(
     report: EvaluationReport, *, min_passes: int, repeat: int
-) -> tuple[list[EvalSummaryRow], int, int]:
+) -> tuple[list[EvalSummaryRow], int, int, RunMetrics]:
     groups = report.case_groups()
     rows: list[EvalSummaryRow] = []
     failed = 0
     total = 0
+    all_latencies: list[float] = []
     if groups is not None:
         for group in groups:
             run_count = len(group.runs) + len(group.failures)
             passed = sum(1 for r in group.runs if _case_passed(r))
-            flaky = repeat > 1 and passed < min_passes
+            flaky = repeat > 1 and 0 < passed < min_passes
             if passed < min_passes:
                 failed += 1
             reason = ""
             for r in group.runs:
-                if not r.all_passed:
+                if not _case_passed(r):
                     for name, assertion in r.assertions.items():
                         if assertion.value is False:
                             reason = f"{name}: {getattr(assertion, 'reason', '')}"
                             break
+            latencies = [r.task_duration for r in group.runs]
+            all_latencies.extend(latencies)
             rows.append(
                 EvalSummaryRow(
                     name=group.name,
+                    area=_case_area(group.metadata),
                     pass_count=passed,
                     run_count=run_count,
+                    pass_rate=passed / max(1, len(group.runs)),
                     flaky=flaky,
                     last_reason=reason,
+                    p50_latency_s=_percentile(latencies, 50),
+                    p95_latency_s=_percentile(latencies, 95),
+                    latencies_s=latencies,
                 )
             )
             total += 1
-        return rows, total - failed, total
+        metrics = RunMetrics(peak_memory_mb=peak_rss_mb(), latencies_s=all_latencies)
+        return rows, total - failed, total, metrics
 
     for case in report.cases:
         total += 1
@@ -236,16 +330,23 @@ def summarize_report(
                 if assertion.value is False:
                     reason = f"{name}: {getattr(assertion, 'reason', '')}"
                     break
+        all_latencies.append(case.task_duration)
         rows.append(
             EvalSummaryRow(
                 name=case.name or "?",
+                area=_case_area(case.metadata),
                 pass_count=1 if ok else 0,
                 run_count=1,
+                pass_rate=1.0 if ok else 0.0,
                 flaky=False,
                 last_reason=reason,
+                p50_latency_s=case.task_duration,
+                p95_latency_s=case.task_duration,
+                latencies_s=[case.task_duration],
             )
         )
-    return rows, total - failed, total
+    metrics = RunMetrics(peak_memory_mb=peak_rss_mb(), latencies_s=all_latencies)
+    return rows, total - failed, total, metrics
 
 
 async def evaluate_dataset(
@@ -256,7 +357,7 @@ async def evaluate_dataset(
     case_filter: set[str] | None = None,
     progress: bool = False,
     on_case_done: Callable[[EvalSummaryRow], None] | None = None,
-) -> tuple[EvaluationReport, list[EvalSummaryRow], int, int]:
+) -> tuple[EvaluationReport, list[EvalSummaryRow], int, int, RunMetrics]:
     runtime = EvalRuntime(config)
 
     async def task(raw_inputs: Any) -> dict[str, Any]:
@@ -265,28 +366,33 @@ async def evaluate_dataset(
         out = await _run_case_inputs(runtime, parsed, case_name)
         return output_to_dict(out)
 
-    try:
+    async def _run() -> EvaluationReport:
         filtered = dataset
         if case_filter:
             cases = [c for c in dataset.cases if c.name in case_filter]
             filtered = dataset.model_copy(update={"cases": cases})
-        report = await filtered.evaluate(
+        return await filtered.evaluate(
             task,
             progress=progress,
             repeat=repeat,
             lifecycle=HearthEvalLifecycle,
-            task_timeout=CASE_TIMEOUT_SEC,
+            task_timeout=config.case_timeout_sec,
             max_concurrency=1,
         )
+
+    try:
+        report = await asyncio.wait_for(_run(), timeout=config.run_timeout_sec)
     finally:
         runtime.close()
 
     min_passes = repeat if repeat > 1 else 1
-    rows, passed, total = summarize_report(report, min_passes=min_passes, repeat=repeat)
+    rows, passed, total, metrics = summarize_report(
+        report, min_passes=min_passes, repeat=repeat
+    )
     if on_case_done:
         for row in rows:
             on_case_done(row)
-    return report, rows, passed, total
+    return report, rows, passed, total, metrics
 
 
 @asynccontextmanager
@@ -328,6 +434,7 @@ async def run_eval_suite(
         settings=settings,
         work_dir=work,
         with_poisoned_history=with_poisoned_history,
+        case_timeout_sec=CASE_TIMEOUT_SEC,
     )
     runtime = EvalRuntime(config)
     import time
