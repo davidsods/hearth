@@ -12,6 +12,7 @@ def test_mac_verify_script_tree_exists() -> None:
         "scripts/post-merge-verify.sh",
         "scripts/com.hearth.post-merge-verify.plist.template",
         "scripts/hearth-mac-verify.sh",
+        "scripts/hearth-first-run-check.sh",
         "scripts/mac-verify-preflight.sh",
         "scripts/hearth-sync-launch-agent.sh",
         "scripts/hearth-telegram-e2e.sh",
