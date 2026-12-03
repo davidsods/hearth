@@ -10,6 +10,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hearth-python.sh disable=SC1091
+source "${SCRIPT_DIR}/lib/hearth-python.sh"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 LOG_FILE="${HEARTH_FIRST_RUN_LOG:-${HOME}/.hearth/first-run-check.log}"
 APP_PATH="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
@@ -215,16 +217,14 @@ run_daemon_module_preflight() {
     step_skip "would run python -m hearth_daemon --preflight"
     return 0
   fi
-  local py
-  py="$(command -v python3 || true)"
-  [[ -n "${py}" ]] || {
-    step_fail "python3 not found"
+  if ! hearth_resolve_python; then
+    step_fail "$(hearth_python_missing_message)"
     return 0
-  }
+  fi
   set +e
   local out rc
   out="$(
-  env PYTHONPATH="${REPO_ROOT}/src" "${py}" -m hearth_daemon --preflight 2>&1
+    "${HEARTH_PYTHON}" -m hearth_daemon --preflight 2>&1
   )"
   rc=$?
   set -e

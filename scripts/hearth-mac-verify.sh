@@ -18,9 +18,10 @@ CAFF_PID=""
 VERIFY_CAFF_PID=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hearth-python.sh disable=SC1091
+source "$SCRIPT_DIR/lib/hearth-python.sh"
 REPO="${HEARTH_REPO:-$HOME/hearth}"
-SUP="$HOME/Library/Application Support/Hearth"
-PY="$SUP/venv/bin/python"
+SUP="$(hearth_default_app_support)"
 ERRLOG="$SUP/logs/hearth-daemon.stderr.log"
 D="gui/$(id -u)/com.hearth.daemon"
 EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-llama3.2}"
@@ -141,7 +142,8 @@ echo "    HEAD=$HEAD_SHORT"
 # ----- step 3: daemon + Ollama -----
 echo ""
 echo "[3] LaunchAgent sync + daemon kickstart + Ollama"
-[ -x "$PY" ] || fail 30 "venv python missing: $PY"
+hearth_resolve_python || fail 30 "$(hearth_python_missing_message)"
+PY="${HEARTH_PYTHON}"
 if ! bash "$SCRIPT_DIR/hearth-sync-launch-agent.sh"; then
   fail 30 "LaunchAgent sync failed (see launch-agent-sync output)"
 fi

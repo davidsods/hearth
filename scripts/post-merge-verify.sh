@@ -62,6 +62,7 @@ remote_ref="${GIT_REMOTE}/${GIT_BRANCH}"
 remote_sha="$(git -C "$REPO" rev-parse "$remote_ref")"
 
 if [ "$local_sha" = "$remote_sha" ]; then
+  append_log "UPTODATE $(ts_utc) $local_sha"
   exit 0
 fi
 

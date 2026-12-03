@@ -33,7 +33,7 @@ if [[ "${PREFLIGHT_DRY_RUN}" == "1" ]] && [[ "$(uname -s)" != "Darwin" ]]; then
   pass_check "locked" "dry-run"
   pass_check "display" "dry-run"
   pass_check "permission" "dry-run"
-  pass_check "telegram" "dry-run (would open -a Telegram and retry probe if window off-screen)"
+  pass_check "telegram" "dry-run (would open -a Telegram, raise window, and retry probe if off-screen)"
   printf 'PREFLIGHT summary: PASS (dry-run)\n'
   exit 0
 fi
@@ -127,16 +127,38 @@ tg_probe_output_summary() {
 tg_probe_wants_front_retry() {
   local out_lower
   out_lower="$(printf '%s' "$TG_OUT" | tr '[:upper:]' '[:lower:]')"
-  if [[ "${TG_RC}" -eq 12 || "${TG_RC}" -eq 21 ]]; then
+  if [[ "${TG_RC}" -eq 10 ]]; then
     return 0
   fi
-  if [[ "${out_lower}" == *"ocr-empty"* || "${out_lower}" == *"window-not-onscreen"* ]]; then
+  if [[ "${TG_RC}" -eq 20 ]]; then
+    return 0
+  fi
+  return 1
+}
+
+tg_probe_needs_raise() {
+  local out_lower
+  out_lower="$(printf '%s' "$TG_OUT" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${TG_RC}" -eq 21 ]]; then
+    return 0
+  fi
+  if [[ "${out_lower}" == *"capture-all-black"* || "${out_lower}" == *"ocr-empty-offscreen"* ]]; then
     return 0
   fi
   if [[ "${out_lower}" == *"onscreen=false"* && "${out_lower}" != *"verdict=ok"* ]]; then
     return 0
   fi
   return 1
+}
+
+raise_telegram_window_for_probe() {
+  osascript -e 'tell application "Telegram" to activate' 2>/dev/null || true
+  if [[ -x "$TG_DRIVE" ]]; then
+    set +e
+    "$TG_DRIVE" raise 2>&1 | redact | grep -E '^(cg_window |ERR )' || true
+    set -e
+  fi
+  sleep 1.5
 }
 
 classify_tg_probe_failure() {
@@ -159,6 +181,12 @@ tg_probe_output_summary
 if tg_probe_wants_front_retry; then
   open -a Telegram
   sleep 2
+  run_tg_probe
+  tg_probe_output_summary
+fi
+
+if tg_probe_needs_raise; then
+  raise_telegram_window_for_probe
   run_tg_probe
   tg_probe_output_summary
 fi
