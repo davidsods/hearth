@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from hearth_daemon.user_memory_store import init_user_memory_schema, install_user_memory_api
+
 Role = Literal["user", "assistant", "system"]
 
 
@@ -53,6 +55,7 @@ class MemoryStore:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
+        install_user_memory_api(self)
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -83,6 +86,7 @@ class MemoryStore:
                 );
                 """
             )
+            init_user_memory_schema(self._conn)
             self._conn.commit()
 
     def close(self) -> None:
@@ -177,12 +181,19 @@ class MemoryStore:
                 (cleaned_key, cleaned_value, source, updated),
             )
             self._conn.commit()
-        return PreferenceFact(
+        fact = PreferenceFact(
             key=cleaned_key,
             value=cleaned_value,
             source=source,
             updated_at=updated,
         )
+        if hasattr(self, "sync_preference_to_user_memory"):
+            self.sync_preference_to_user_memory(  # type: ignore[attr-defined]
+                key=cleaned_key,
+                value=cleaned_value,
+                topic="preferences",
+            )
+        return fact
 
     def get_preference(self, key: str) -> PreferenceFact | None:
         cleaned_key = key.strip().lower().replace(" ", "_")

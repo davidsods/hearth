@@ -47,8 +47,10 @@ SYSTEM_PROMPT_BASE = (
     "say in one plain sentence that you cannot do that yet, and mention file search, "
     "preferences, web lookup, or skills if helpful. Never claim you did those actions.\n\n"
     "Memory:\n"
-    "- Call save_preference when the user clearly asked you to remember something durable.\n"
-    "- Known preferences are listed below.\n\n"
+    "- Call save_preference or save_user_memory when the user clearly asked you to remember "
+    "something durable (values must come from their words).\n"
+    "- Known preferences and recalled memories are listed below; use them naturally when relevant "
+    "without reciting unrelated facts.\n\n"
     "Safety:\n"
     "- Never claim you sent, deleted, or spent anything unless a tool result confirms it.\n"
     "- Do not invent tool results.\n\n"
@@ -70,7 +72,9 @@ class AgentDeps:
     ollama_model: str = ""
     tools_invoked: list[str] = field(default_factory=list)
     preference_saved_by_tool: tuple[str, str] | None = None
+    memory_saved_by_tool: tuple[str, str] | None = None
     allowed_research_urls: set[str] = field(default_factory=set)
+    memory_recall_block: str = ""
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -91,6 +95,13 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     @agent.system_prompt
     def _dynamic_prefs(ctx: RunContext[AgentDeps]) -> str:
         return f"Known preferences (durable):\n{ctx.deps.memory.format_preferences_block()}"
+
+    @agent.system_prompt
+    def _dynamic_memory_recall(ctx: RunContext[AgentDeps]) -> str:
+        block = (ctx.deps.memory_recall_block or "").strip()
+        if not block:
+            return ""
+        return block
 
     @agent.system_prompt
     def _dynamic_skills(ctx: RunContext[AgentDeps]) -> str:
@@ -132,6 +143,33 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         if not prefs:
             return "No preferences stored yet."
         return "\n".join(f"{p.key}: {p.value}" for p in prefs)
+
+    @agent.tool
+    def save_user_memory(
+        ctx: RunContext[AgentDeps], memory_key: str, value: str, topic: str = "general"
+    ) -> str:
+        """Save a durable personal memory (must match the user's words this turn)."""
+        from hearth_daemon.user_memory_store import save_user_memory as persist
+
+        mem, err = persist(
+            ctx.deps.memory,
+            memory_key=memory_key,
+            value=value,
+            topic=topic,
+            user_turn_text=ctx.deps.user_turn_text,
+        )
+        if err:
+            return f"TOOL_ERROR: {err} Do not claim the memory was saved."
+        if mem is None:
+            return "TOOL_ERROR: could not save memory."
+        ctx.deps.tools_invoked.append("save_user_memory")
+        ctx.deps.memory_saved_by_tool = (mem.memory_key, mem.value)
+        return f"Saved memory {mem.memory_key}={mem.value}"
+
+    @agent.tool
+    def list_user_memories(ctx: RunContext[AgentDeps]) -> str:
+        """List active personal memories grouped for the user."""
+        return ctx.deps.memory.format_memories_for_user()
 
     @agent.tool
     def send_outbound_message(ctx: RunContext[AgentDeps], recipient: str, body: str) -> str:

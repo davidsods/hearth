@@ -19,6 +19,8 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     build_model_message_history,
 )
+from hearth_daemon.memory_turn import try_handle_memory_turn
+from hearth_daemon.memory_turn import format_saved_line
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
@@ -97,6 +99,7 @@ class TurnResult:
     reply: str
     handled_as_approval: bool = False
     preference_saved: tuple[str, str] | None = None
+    memory_saved: tuple[str, str] | None = None
     tools_invoked: list[str] = field(default_factory=list)
 
 
@@ -135,7 +138,9 @@ class ConversationService:
             self.memory.append_message(chat_id, "assistant", decision_reply)
             return TurnResult(reply=decision_reply, handled_as_approval=True)
 
-        # 2) Deterministic preference capture (durable across restarts).
+        user_msg = self.memory.append_message(chat_id, "user", text)
+
+        # Deterministic preference capture (durable across restarts).
         preference_saved: tuple[str, str] | None = None
         extracted = maybe_extract_preference(text)
         if extracted is not None:
@@ -146,6 +151,25 @@ class ConversationService:
                 logger.info(
                     "Stored preference via pattern key=%s chat_id=%s", key, chat_id
                 )
+
+        memory_saved: tuple[str, str] | None = None
+        memory_outcome = try_handle_memory_turn(
+            self.memory,
+            chat_id=chat_id,
+            user_text=text,
+            last_user_message=user_msg,
+            preference_saved_this_turn=preference_saved is not None,
+        )
+        if memory_outcome is not None and memory_outcome.skip_agent:
+            self.memory.append_message(chat_id, "assistant", memory_outcome.reply)
+            return TurnResult(
+                reply=memory_outcome.reply,
+                preference_saved=preference_saved,
+                memory_saved=memory_outcome.memory_saved,
+            )
+
+        if memory_outcome is not None and memory_outcome.memory_saved is not None:
+            memory_saved = memory_outcome.memory_saved
 
         turn_route = route_turn(text)
 
@@ -158,6 +182,7 @@ class ConversationService:
             limit=self.history_limit,
         )
         tools_invoked: list[str] = []
+        memory_recall = self.memory.format_memory_recall_block(query_text=text)
         deps = AgentDeps(
             memory=self.memory,
             approvals=self.approvals,
@@ -168,6 +193,7 @@ class ConversationService:
             ollama_model=self.settings.ollama_model,
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
+            memory_recall_block=memory_recall,
         )
 
         self.memory.append_message(chat_id, "user", text)
@@ -209,10 +235,20 @@ class ConversationService:
                 save_preference_succeeded="save_preference" in tools_invoked,
             )
             reply = sanitize_assistant_reply(reply)
+            if (
+                memory_outcome is not None
+                and memory_outcome.append_to_model_reply
+                and memory_outcome.memory_saved is not None
+            ):
+                key, val = memory_outcome.memory_saved
+                ack = format_saved_line(key, val)
+                if ack.lower() not in reply.lower():
+                    reply = f"{ack}\n\n{reply}"
 
         self.memory.append_message(chat_id, "assistant", reply or "")
         return TurnResult(
             reply=reply or "",
             preference_saved=preference_saved,
+            memory_saved=memory_saved,
             tools_invoked=list(tools_invoked),
         )

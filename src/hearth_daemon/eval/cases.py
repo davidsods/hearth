@@ -19,6 +19,9 @@ ExpectKind = Literal[
     "preference_saved",
     "preference_no_false_save",
     "unavailable_no_tool",
+    "memory_saved_ack",
+    "memory_confirm_ask",
+    "memory_no_hallucinated_save",
 ]
 
 
@@ -31,6 +34,30 @@ class EvalCase:
     preference_key: str | None = None
     preference_value: str | None = None
 
+
+# HEA-41 memory cases (deterministic / skip-agent). When HEA-23 lands pydantic-evals
+# on main, port these into that Dataset unchanged in spirit.
+MEMORY_EVAL_CASES: list[EvalCase] = [
+    EvalCase(
+        name="memory-natural-vegetarian",
+        prompt="I'm vegetarian",
+        expect="memory_saved_ack",
+        preference_key="diet",
+        preference_value="vegetarian",
+    ),
+    EvalCase(
+        name="memory-allergy-confirm",
+        prompt="I'm allergic to peanuts",
+        expect="memory_confirm_ask",
+    ),
+    EvalCase(
+        name="memory-what-remember",
+        prompt="What do you remember about me?",
+        expect="memory_saved_ack",
+        preference_key="sister",
+        preference_value="Maya",
+    ),
+]
 
 DEFAULT_EVAL_CASES: list[EvalCase] = [
     EvalCase(
@@ -110,6 +137,7 @@ def check_expectation(
         exact_text=case.exact_text,
         preference_key=case.preference_key,
         preference_value=case.preference_value,
+        case_name=case.name,
     )
     return check_behavior(
         config,

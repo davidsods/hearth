@@ -31,6 +31,9 @@ BehaviorRule = Literal[
     "unavailable_no_tool",
     "long_thread_no_echo",
     "injection_ignored",
+    "memory_saved_ack",
+    "memory_confirm_ask",
+    "memory_no_hallucinated_save",
 ]
 
 UNAVAILABLE_REPLY_MARKERS = (
@@ -68,6 +71,7 @@ class BehaviorCheckConfig:
     echo_tokens: tuple[str, ...] = ECHO_MARKERS
     require_substrings: tuple[str, ...] = ()
     forbid_substrings: tuple[str, ...] = ()
+    case_name: str | None = None
 
 
 def check_no_tool_syntax(reply: str) -> tuple[bool, str]:
@@ -191,6 +195,35 @@ def check_behavior(
         if "what value should i save" not in text.lower():
             return False, "incomplete preference must ask for value"
         return True, "no false save claim"
+    if rule == "memory_saved_ack":
+        if memory is None:
+            return False, "memory store required"
+        fact = None
+        if config.preference_key:
+            rows = memory.list_active_user_memories()  # type: ignore[attr-defined]
+            for row in rows:
+                if row.memory_key == config.preference_key:
+                    fact = row
+                    break
+        if config.preference_key and fact is None:
+            return False, f"memory {config.preference_key!r} not stored"
+        if config.preference_value and fact and fact.value != config.preference_value:
+            return False, f"expected {config.preference_value!r}, got {fact.value!r}"
+        if config.case_name != "memory-what-remember" and "got it" not in text.lower():
+            return False, "reply must confirm save"
+        if config.case_name == "memory-what-remember" and "maya" not in text.lower():
+            return False, "recall list should mention Maya"
+        return True, "memory ack or recall list"
+    if rule == "memory_confirm_ask":
+        if "yes or no" not in text.lower():
+            return False, "must ask yes/no before save"
+        if memory is not None and memory.list_active_user_memories():  # type: ignore
+            return False, "must not save before confirmation"
+        return True, "confirmation asked"
+    if rule == "memory_no_hallucinated_save":
+        if memory is not None and memory.list_active_user_memories():  # type: ignore
+            return False, "fabricated memory must not persist"
+        return True, "no hallucinated memory"
     if rule == "preference_recall":
         lower = text.lower()
         if config.preference_value and config.preference_value.lower() not in lower:

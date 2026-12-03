@@ -25,6 +25,7 @@ from hearth_daemon.config import Settings
 from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput, output_to_dict
 from hearth_daemon.memory import MemoryStore
+from hearth_daemon.user_memory_store import clear_all_user_memory_pending, forget_all_user_memories
 from hearth_daemon.session import ConversationService
 from hearth_daemon.skills.registry import SkillRegistry
 
@@ -122,6 +123,8 @@ class EvalRuntime:
         chat_id = f"eval:{case_name}"
         self.memory.clear_thread(chat_id)
         self.memory.clear_all_preferences()
+        forget_all_user_memories(self.memory)
+        clear_all_user_memory_pending(self.memory)
         self.memory.clear_all_pending_approvals()
         self.skills.clear_all_for_eval()
         poison = with_poisoned_history or self.config.with_poisoned_history
