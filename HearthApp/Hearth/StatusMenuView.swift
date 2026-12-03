@@ -2,29 +2,46 @@ import SwiftUI
 
 struct StatusMenuView: View {
     @EnvironmentObject private var appState: AppState
+
+    private var statusColor: Color {
+        switch appState.hearthStatus.state {
+        case .working: return .green
+        case .starting: return .yellow
+        case .needsAttention: return .orange
+        case .off: return .gray
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Hearth")
                 .font(.headline)
             HStack {
                 Circle()
-                    .fill(appState.daemonRunning ? Color.green : Color.orange)
+                    .fill(statusColor)
                     .frame(width: 8, height: 8)
-                Text(appState.daemonRunning ? "Daemon running" : "Daemon stopped")
+                Text(appState.hearthStatus.titleLine)
                     .font(.subheadline)
             }
-            Text(appState.doctorSummary)
+            Text(appState.hearthStatus.summary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .lineLimit(2)
+                .lineLimit(3)
 
-            if !appState.daemonRunning || appState.doctorSummary.contains("not running")
-                || appState.doctorSummary.contains("failed") {
-                if let err = appState.lastError, !err.isEmpty {
-                    Text(err)
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                        .lineLimit(5)
+            if appState.hearthStatus.state == .needsAttention,
+               let err = appState.lastError,
+               !err.isEmpty,
+               err != appState.hearthStatus.summary {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .lineLimit(5)
+            }
+
+            if appState.hearthStatus.state == .needsAttention,
+               !appState.hearthStatus.fixLabel.isEmpty {
+                Button(appState.hearthStatus.fixLabel) {
+                    appState.applyPrimaryFix()
                 }
             }
 

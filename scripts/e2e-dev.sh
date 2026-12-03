@@ -165,10 +165,10 @@ ok "pid $P2 stable, runs=$R2"
 step "Menu bar status matches reality"
 osascript -e 'tell application "System Events" to tell process "Hearth" to click menu bar item 1 of menu bar 2' >/dev/null 2>&1; sleep 1
 MENU=$(ax_texts '*'); osascript -e 'tell application "System Events" to key code 53' >/dev/null 2>&1
-echo "$MENU" | grep -q "Daemon running" || fail "menu shows: $(echo "$MENU" | tr '\n' ' ')"
+echo "$MENU" | grep -qiE 'Working|Starting' || fail "menu shows: $(echo "$MENU" | tr '\n' ' ')"
 P_NOW=$(lp pid)
-{ [ -n "$P_NOW" ] && [ "$P_NOW" -gt 0 ] 2>/dev/null; } || fail "menu says running but launchctl pid='$P_NOW'"
-ok "$(echo "$MENU" | grep -E 'Daemon|check' | tr '\n' ' ') (pid $P_NOW)"
+{ [ -n "$P_NOW" ] && [ "$P_NOW" -gt 0 ] 2>/dev/null; } || fail "menu says working but launchctl pid='$P_NOW'"
+ok "$(echo "$MENU" | grep -Ei 'Working|Starting|attention' | tr '\n' ' ') (pid $P_NOW)"
 
 step "Telegram getMe"
 tg getMe | grep -q '"ok": *true' || fail "getMe: $(tg getMe)"

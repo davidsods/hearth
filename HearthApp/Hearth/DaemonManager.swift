@@ -237,6 +237,23 @@ final class DaemonManager {
         )
     }
 
+    func runStatus() async throws -> String {
+        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
+            throw DaemonManagerError.bootstrapFailed("venv not installed")
+        }
+        EnvConfigStore.shared.loadIntoProcessEnvironment()
+        return try await runProcessCapture(
+            executable: paths.venvPython.path,
+            arguments: ["-m", "hearth_daemon", "--status"],
+            environment: processEnvironmentWithEnvFile(),
+            workingDirectory: paths.appSupportDirectory
+        )
+    }
+
+    func launchAgentSnapshot() -> LaunchAgentSnapshot {
+        readLaunchAgentSnapshot()
+    }
+
     /// Wait until the LaunchAgent PID stays stable with no new stderr tracebacks.
     func waitForStableDaemon(
         minStableSeconds: TimeInterval = 10,

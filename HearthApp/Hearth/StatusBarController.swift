@@ -22,7 +22,7 @@ final class StatusBarController: NSObject {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        appState.$daemonRunning
+        appState.$hearthStatus
             .combineLatest(appState.$showOnboarding)
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in

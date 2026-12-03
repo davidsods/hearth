@@ -42,7 +42,7 @@ Native **menu bar** supervisor for `hearth-daemon`: guided onboarding, LaunchAge
 | `~/Library/Application Support/Hearth/logs/` | LaunchAgent stdout/stderr |
 | `~/Library/LaunchAgents/com.hearth.daemon.plist` | User LaunchAgent (no root) |
 
-The app runs **`hearth-daemon --doctor`** before starting the agent to surface Ollama/Telegram issues in the UI.
+The menu bar polls **`hearth-daemon --status`** (and can still run **`--doctor`**) to show working / starting / needs attention / off with a plain summary.
 
 ## Manual LaunchAgent (without the app)
 
@@ -78,6 +78,7 @@ Stub `Hearth.entitlements` is minimal. Before shipping Mail/Calendar/Reminders b
 | Hook | Purpose |
 |------|---------|
 | `hearth-daemon --doctor` | JSON health report for the Mac app |
+| `hearth-daemon --status` | Aggregated menu-bar state (launchd + Ollama + Telegram + heartbeat) |
 | `hearth-daemon --version` | Bundle compatibility checks |
 | `scripts/hearth-daemon-bootstrap.sh` | Create venv + editable install into Application Support |
 
