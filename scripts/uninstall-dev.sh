@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Remove Hearth dev-test install using install-receipt.json (safe, idempotent).
 # Does not remove Homebrew, gh, or Xcode CLT.
+#
+# Default uninstall keeps Telegram secrets and any Ollama model Hearth pulled (fast reinstall).
+# Pass --purge or HEARTH_UNINSTALL_PURGE=1 to wipe secrets and run `ollama rm` on the receipt model.
 set -euo pipefail
 
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
@@ -219,6 +222,10 @@ remove_clone() {
 
 remove_ollama_model() {
   [[ "${MODEL_PULLED_BY_HEARTH}" == "1" && -n "${OLLAMA_MODEL}" ]] || return 0
+  if [[ "${HEARTH_UNINSTALL_PURGE}" != "1" ]]; then
+    note "Kept local model ${OLLAMA_MODEL} (remove with --purge)"
+    return 0
+  fi
   has_cmd ollama || return 0
   log "Removing Ollama model pulled by installer: ${OLLAMA_MODEL}"
   ollama rm "${OLLAMA_MODEL}" 2>/dev/null || warn "Could not remove model ${OLLAMA_MODEL}"
@@ -280,11 +287,27 @@ Hearth uninstall finished
 Receipt: $([[ "${HAS_RECEIPT}" == "1" ]] && echo "used $(hearth_receipt_path)" || echo "none — conservative defaults")
 
 Homebrew, gh, and Xcode CLT were not touched.
-Reinstall (Telegram token kept automatically unless you used --purge):
+Reinstall (Telegram token + Ollama model kept unless you used --purge):
   gh api repos/${REPO_SLUG}/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
+
+Full wipe (Telegram vault + Ollama model from receipt):
+  …/uninstall-dev.sh --purge   (or HEARTH_UNINSTALL_PURGE=1)
 
 Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
 ────────────────────────────────────────
+EOF
+}
+
+print_uninstall_help() {
+  cat <<EOF
+Hearth uninstall (receipt-driven, idempotent)
+
+  uninstall-dev.sh [--purge] [--help]
+
+  --purge   Remove Telegram secrets and the Ollama model Hearth pulled (if tracked in receipt).
+            Default: keep both for a faster reinstall.
+
+  Env: HEARTH_UNINSTALL_PURGE=1, HEARTH_UNINSTALL_REMOVE_CLONE=1, HEARTH_UNINSTALL_DRY_RUN=1
 EOF
 }
 
@@ -293,6 +316,10 @@ parse_uninstall_args() {
   for arg in "$@"; do
     case "${arg}" in
       --purge) HEARTH_UNINSTALL_PURGE=1 ;;
+      --help|-h)
+        print_uninstall_help
+        exit 0
+        ;;
     esac
   done
 }

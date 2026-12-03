@@ -62,8 +62,8 @@ Removes **only what the install receipt says Hearth added**:
 
 | Usually removed | Usually left alone |
 |-----------------|-------------------|
-| Hearth.app, Application Support, LaunchAgent, app prefs/caches | **Homebrew**, **`gh`**, **Xcode CLT** |
-| Ollama + model **if the installer added them** | Ollama you had **before** install |
+| Hearth.app, Application Support (logs/venv — not Telegram `secrets/`), LaunchAgent, app prefs/caches | **Homebrew**, **`gh`**, **Xcode CLT** |
+| Ollama **formula** **if the installer added it** | Ollama you had **before** install; **local model** Hearth pulled (e.g. `llama3.2` — kept for fast reinstall) |
 | Installer clone `~/hearth` (if `.hearth-installer-managed`) | Custom `~/hearth` checkouts without the marker (warns) |
 | `python@3.12` **if** installer added it for the venv | Your system `python3` |
 
@@ -74,11 +74,11 @@ The script prints a short **removed / left in place** summary.
 **Override flags** (rare):
 
 - `HEARTH_UNINSTALL_REMOVE_CLONE=1` — delete `~/hearth` even with uncommitted work (dangerous)
-- `HEARTH_UNINSTALL_PURGE=1` or **`--purge`** — remove Application Support **including** the Telegram token (`~/Library/Application Support/Hearth/secrets/telegram-bot-token`)
+- `HEARTH_UNINSTALL_PURGE=1` or **`--purge`** — remove Application Support **including** the Telegram token, and run **`ollama rm`** on the model from the install receipt (frees ~2 GB)
 
 ### Reinstall
 
-Run **uninstall**, then **install** again (same two commands). By default the Telegram bot token is **kept** in Application Support `secrets/` (mode `0600`) across uninstall → install; install prints **`Telegram: kept existing connection`** when it finds it (never prints the token).
+Run **uninstall**, then **install** again (same two commands). By default the Telegram bot token is **kept** in Application Support `secrets/` (mode `0600`) and the **Ollama model stays on disk** — install skips `ollama pull` when `ollama list` already shows the model (uninstall prints **`Kept local model … (remove with --purge)`**).
 
 ---
 
