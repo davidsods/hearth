@@ -49,8 +49,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           ACTOR: ${{ github.actor }}
-          PR_USER: ${{ github.event.pull_request.user.login }}
-          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_USER: ${{ github.event.pull_request.user.login || '' }}
+          PR_LABELS: ${{ github.event_name == 'pull_request' && toJSON(github.event.pull_request.labels.*.name) || '[]' }}
           PATHS_MACOS: ${{ steps.filter.outputs.macos }}
         run: |
           set -euo pipefail
