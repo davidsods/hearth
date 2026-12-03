@@ -159,6 +159,7 @@ class ConversationService:
             tool_profile=turn_route.tool_profile,
             omit_history=turn_route.omit_model_history,
             limit=self.history_limit,
+            current_user_text=text,
         )
         tools_invoked: list[str] = []
         deps = AgentDeps(
