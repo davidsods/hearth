@@ -124,26 +124,16 @@ def user_message_requests_preference_list(text: str) -> bool:
     return any(cue in lowered for cue in list_cues)
 
 
-def user_message_explicit_url_fetch_only(text: str) -> bool:
-    """True when the user gave a URL to fetch (not open-ended web search)."""
+def user_message_contains_https_url(text: str) -> bool:
+    """True when the user message embeds at least one https/http URL."""
     from hearth_daemon.research_url_policy import urls_from_user_text
 
-    if not urls_from_user_text(text):
-        return False
-    lowered = text.lower()
-    open_search_markers = (
-        "search the web",
-        "search online",
-        "look on the web",
-        "use the web",
-        "google ",
-    )
-    if any(m in lowered for m in open_search_markers):
-        return False
-    return bool(
-        re.search(r"\b(?:fetch|get|read|retrieve|download)\b", lowered)
-        or lowered.strip().startswith("fetch ")
-    )
+    return bool(urls_from_user_text(text))
+
+
+def user_message_explicit_url_fetch_only(text: str) -> bool:
+    """True when routing should offer research_web_page (URL in message)."""
+    return user_message_contains_https_url(text)
 
 
 def user_message_requests_preference_save(text: str) -> bool:

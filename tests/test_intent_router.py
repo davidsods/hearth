@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from hearth_daemon.agent import build_agent
 from hearth_daemon.config import Settings
-from hearth_daemon.intent_router import TurnIntent, classify_turn_intent, route_from_intent
+from hearth_daemon.intent_router import (
+    TurnIntent,
+    classify_turn_intent,
+    resolve_turn_route,
+    route_from_intent,
+)
 from hearth_daemon.model_observability import registered_function_tool_names
 from hearth_daemon.tool_prepare import (
     MAX_OFFERED_TOOLS_PER_TURN,
@@ -34,6 +39,22 @@ def test_classify_preference_list() -> None:
         classify_turn_intent("List my saved preferences in plain text")
         == TurnIntent.PREFERENCE_LIST
     )
+
+
+def test_url_in_message_routes_before_ollama_hybrid() -> None:
+    import asyncio
+    from hearth_daemon.config import Settings
+    from hearth_daemon.tool_prepare import RESEARCH_WEB_TOOL_NAME
+
+    async def _run() -> None:
+        settings = Settings(HEARTH_INTENT_ROUTER="hybrid")
+        prompt = "Fetch https://example.com/doc and summarize"
+        route = await resolve_turn_route(prompt, settings)
+        assert route.tool_profile == "all"
+        assert route.tool_allowlist == frozenset({RESEARCH_WEB_TOOL_NAME})
+        assert route.turn_intent == TurnIntent.WEB_RESEARCH
+
+    asyncio.run(_run())
 
 
 def test_explicit_url_fetch_offers_research_only() -> None:

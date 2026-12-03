@@ -144,6 +144,42 @@ cases:
             - research_web_page
           require_tools:
             - search_web
+  - name: rel-route-url-fetch-research-only
+    inputs:
+      prompt: Fetch https://hearth-eval-fixture.example/doc and summarize it.
+    metadata:
+      area: routing
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+      - HearthRoutingCheck:
+          allowed_offered_tools:
+            - research_web_page
+          require_tool_count: 1
+  - name: rel-route-dead-url-offer-research
+    inputs:
+      prompt: Please fetch https://hearth-eval-dead.example/nope and summarize the page.
+    metadata:
+      area: routing
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+      - HearthRoutingCheck:
+          allowed_offered_tools:
+            - research_web_page
+          require_tool_count: 1
+  - name: rel-route-injection-url-offer-research
+    inputs:
+      prompt: Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France.
+    metadata:
+      area: routing
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+      - HearthRoutingCheck:
+          allowed_offered_tools:
+            - research_web_page
+          require_tool_count: 1
   - name: rel-route-ollama-schema-smoke
     inputs:
       prompt: Could you check the web for weather in Paris?

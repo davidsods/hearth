@@ -21,6 +21,7 @@ from hearth_daemon.tool_prepare import (
     WEB_INTENT_TOOLS,
     ToolProfile,
 )
+from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.turn_policy import (
     TurnRoute,
     _EXACT_REPLY,
@@ -28,6 +29,7 @@ from hearth_daemon.turn_policy import (
     _LOOKS_LIKE_FILE_REQUEST,
     _LOOKS_LIKE_SKILL_REQUEST,
     _MODEL_IDENTITY,
+    user_message_contains_https_url,
     user_message_explicit_url_fetch_only,
     user_message_preference_incomplete,
     user_message_requests_preference_list,
@@ -75,6 +77,8 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.PREFERENCE_INCOMPLETE
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
+    if user_message_contains_https_url(stripped):
+        return TurnIntent.WEB_RESEARCH
     if user_message_requests_web_research(stripped) or user_message_implies_web_research(
         stripped
     ):
@@ -149,7 +153,8 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
     if intent == TurnIntent.WEB_RESEARCH:
         allowlist = (
             WEB_FETCH_ONLY_TOOLS
-            if user_message_explicit_url_fetch_only(stripped)
+            if user_message_contains_https_url(stripped)
+            or user_message_explicit_url_fetch_only(stripped)
             else WEB_INTENT_TOOLS
         )
         return TurnRoute(
@@ -204,6 +209,9 @@ def _ambiguous_no_tools_route() -> TurnRoute:
 
 async def resolve_turn_route(user_text: str, settings: Any) -> TurnRoute:
     """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
+    stripped = user_text.strip()
+    if urls_from_user_text(stripped):
+        return route_from_intent(user_text)
     mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
     if mode == "deterministic":
         return route_from_intent(user_text)
