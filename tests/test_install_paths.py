@@ -57,13 +57,15 @@ def test_install_writes_receipt_keys():
     assert "hearth.devTestInstall" in text
 
 
-def test_install_ollama_brew_and_incremental_receipt():
+def test_install_ollama_brew_without_mid_install_receipt():
     text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
     assert "hearth_brew_install ollama" in text
     assert "brew services start ollama" in text
     assert "/api/version" in text
     ollama_block = text.split("install_ollama()")[1].split("ollama_api_ready()")[0]
-    assert "sync_install_receipt" in ollama_block
+    assert "sync_install_receipt" not in ollama_block
+    preflight_block = text.split("run_mac_preflight()")[1].split("python_version_triple()")[0]
+    assert "sync_install_receipt" not in preflight_block
 
 
 def test_uninstall_stops_ollama_brew_service():

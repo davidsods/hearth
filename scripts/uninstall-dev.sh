@@ -180,8 +180,12 @@ remove_prefs_caches() {
 clone_safe_to_remove() {
   [[ -d "${CLONE_DIR}" ]] || return 1
   local marker="${CLONE_DIR}/${HEARTH_INSTALLER_MARKER}"
-  if [[ ! -f "${marker}" && "${CLONE_MANAGED}" != "1" ]]; then
-    warn "Clone ${CLONE_DIR} has no installer marker — not removing (set HEARTH_UNINSTALL_REMOVE_CLONE=1 to override)."
+  if [[ "${CLONE_MANAGED}" != "1" ]]; then
+    if [[ -f "${marker}" ]]; then
+      warn "Clone ${CLONE_DIR} has an old installer marker but the receipt says it is not Hearth-managed — not removing."
+    else
+      warn "Clone ${CLONE_DIR} is not Hearth-managed — not removing (set HEARTH_UNINSTALL_REMOVE_CLONE=1 to override)."
+    fi
     return 1
   fi
   if has_cmd git && [[ -d "${CLONE_DIR}/.git" ]]; then

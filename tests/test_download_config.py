@@ -34,4 +34,4 @@ def test_shell_defaults_match_python(monkeypatch):
     monkeypatch.delenv("HEARTH_DOWNLOAD_BASE", raising=False)
     monkeypatch.setenv("HEARTH_DOWNLOAD_BASE", "https://cdn.example.test/hearth")
     monkeypatch.setenv("HEARTH_RELEASE_TAG", "hearth-v9.9.9")
-    assert release_asset_url() == "https://cdn.example.test/hearth/hearth-v9.9.9/Hearth-0.7.8.zip"
+    assert release_asset_url() == "https://cdn.example.test/hearth/hearth-v9.9.9/Hearth-0.7.10.zip"

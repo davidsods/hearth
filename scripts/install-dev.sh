@@ -171,7 +171,6 @@ if hint:
 '
   MODEL="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(json.load(sys.stdin)["chosen_model"])')"
   export MODEL
-  sync_install_receipt 2>/dev/null || true
   local can
   can="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print("1" if json.load(sys.stdin).get("can_proceed") else "0")')"
   if [[ "${can}" != "1" ]]; then
@@ -220,7 +219,6 @@ select_python_for_venv() {
     if python_supports_hearth_venv "${py}"; then
       RECEIPT_PYTHON_FOR_VENV="${py}"
       log "Using Python ${ver} for hearth-daemon venv"
-      sync_install_receipt
       return 0
     fi
     warn "Python ${ver} failed venv/pydantic-ai smoke test"
@@ -234,10 +232,8 @@ select_python_for_venv() {
     brew_py="$(brew --prefix python@3.12)/bin/python3"
     if python_supports_hearth_venv "${brew_py}"; then
       RECEIPT_PYTHON_FOR_VENV="${brew_py}"
-      sync_install_receipt
       return 0
     fi
-    sync_install_receipt
   fi
   die "No working Python 3.11+ found for hearth-daemon venv. Install Xcode CLT or: brew install python@3.12"
 }
@@ -328,7 +324,6 @@ install_ollama() {
   if has_cmd ollama; then
     log "Ollama already installed ($(command -v ollama))"
     RECEIPT_OLLAMA_PREEXISTING=1
-    sync_install_receipt
     return 0
   fi
   if has_cmd brew; then
@@ -336,7 +331,6 @@ install_ollama() {
     hearth_brew_install ollama
     RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
     RECEIPT_OLLAMA_METHOD="brew"
-    sync_install_receipt
     return 0
   fi
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
@@ -357,7 +351,6 @@ EOF
   hdiutil detach "$(hdiutil info | grep -m1 '/Volumes/Ollama' | awk '{print $1}')" -quiet 2>/dev/null || true
   RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
   RECEIPT_OLLAMA_METHOD="dmg"
-  sync_install_receipt
   log "Open Ollama from Applications once if the menu bar icon does not appear."
 }
 
@@ -406,7 +399,6 @@ pull_model() {
   log "Pulling model: ${MODEL}"
   ollama pull "${MODEL}"
   RECEIPT_MODEL_PULLED_BY_HEARTH=1
-  sync_install_receipt
 }
 
 marker_clone_managed() {
@@ -423,7 +415,6 @@ clone_repo() {
     else
       warn "Existing clone without installer marker — uninstall will not remove this directory automatically."
     fi
-    sync_install_receipt
     return 0
   fi
   if gh_authenticated; then
@@ -441,7 +432,6 @@ clone_repo() {
   fi
   CLONE_CREATED=1
   marker_clone_managed
-  sync_install_receipt
 }
 
 release_zip_asset_url_from_json() {
@@ -494,12 +484,12 @@ download_release_zip_public() {
   if declare -F hearth_release_asset_url >/dev/null 2>&1; then
     url="$(hearth_release_asset_url)"
   else
-    url="${HEARTH_DOWNLOAD_BASE%/}/${HEARTH_RELEASE_TAG:-hearth-v0.7.8}/Hearth-0.7.8.zip"
+    url="$(hearth_release_asset_url_from_defaults)"
   fi
   zip="${dest_dir}/Hearth-release.zip"
   log "Downloading Hearth.app from release archive (no GitHub login)"
   if curl -fsSL -o "${zip}" "${url}"; then
-    RECEIPT_RELEASE_TAG="${HEARTH_RELEASE_TAG:-${HEARTH_DEFAULT_RELEASE_TAG:-hearth-v0.7.8}}"
+    RECEIPT_RELEASE_TAG="${HEARTH_RELEASE_TAG:-${HEARTH_DEFAULT_RELEASE_TAG}}"
     return 0
   fi
   return 1
@@ -596,7 +586,6 @@ install_hearth_app() {
   fi
 
   install_hearth_app_from_zip "${zip}"
-  sync_install_receipt
 }
 
 write_python_hint_for_bootstrap() {
@@ -697,7 +686,7 @@ run_install_dry_run() {
   RECEIPT_OLLAMA_METHOD="brew"
   sync_install_receipt
   if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ollama_installed_by_hearth") else 1)' "$(hearth_receipt_path)"; then
-    log "Dry run: incremental receipt records ollama_installed_by_hearth"
+    log "Dry run: install receipt records ollama_installed_by_hearth"
   else
     die "Dry run: receipt missing ollama_installed_by_hearth"
   fi
