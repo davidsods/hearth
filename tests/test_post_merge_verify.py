@@ -60,7 +60,9 @@ def test_post_merge_verify_noop_when_already_at_origin_main(tmp_path: Path) -> N
     log = state / "post-merge-verify.log"
     proc = _run(repo=work, state_dir=state)
     assert proc.returncode == 0, proc.stderr or proc.stdout
-    assert not log.exists() or log.read_text(encoding="utf-8") == ""
+    text = log.read_text(encoding="utf-8")
+    assert "UPTODATE" in text
+    assert "verify_exit=" not in text
 
 
 def test_post_merge_verify_ignores_installer_marker_untracked(tmp_path: Path) -> None:

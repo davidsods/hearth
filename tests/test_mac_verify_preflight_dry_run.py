@@ -27,4 +27,6 @@ def test_mac_verify_preflight_dry_run_linux_passes() -> None:
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "PREFLIGHT summary: PASS (dry-run)" in proc.stdout
-    assert "open -a Telegram" in PREFLIGHT.read_text(encoding="utf-8")
+    text = PREFLIGHT.read_text(encoding="utf-8")
+    assert "open -a Telegram" in text
+    assert "raise" in text

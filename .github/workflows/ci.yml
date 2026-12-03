@@ -46,6 +46,7 @@ jobs:
           bash -n scripts/lib/hearth-script-bootstrap.sh
           bash -n scripts/lib/hearth-uninstall-lib.sh
           bash -n scripts/lib/hearth-download-defaults.sh
+          bash -n scripts/lib/hearth-python.sh
           bash -n scripts/hearth-daemon-bootstrap-bundled.sh
           bash -n scripts/package-bundled-daemon.sh
           bash -n scripts/ci-bundled-daemon-smoke.sh
