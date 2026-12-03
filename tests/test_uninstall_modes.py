@@ -111,6 +111,23 @@ def test_plan_only_prints_paths_without_deleting():
         assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
 
 
+def test_remove_everything_plan_ignores_orphan_clone_marker():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        clone = home / "hearth"
+        clone.mkdir(parents=True)
+        (clone / ".hearth-installer-managed").write_text("2020-01-01T00:00:00Z\n", encoding="utf-8")
+        proc = _run_uninstall(
+            {"HOME": str(home)},
+            "--remove-everything",
+            "--plan",
+            "--yes",
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "Installer clone" not in proc.stdout
+
+
 def test_uninstall_script_shellcheck_regression():
     text = UNINSTALL.read_text(encoding="utf-8")
     assert "hearth-uninstall-lib.sh" in text

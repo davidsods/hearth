@@ -50,8 +50,8 @@ def test_install_scripts_purge_legacy_telegram_defaults_key():
 
 def test_info_plist_marketing_and_build_versions():
     plist = (ROOT / "HearthApp/Hearth/Info.plist").read_text(encoding="utf-8")
-    assert "<string>0.7.8</string>" in plist
-    assert re.search(r"<key>CFBundleVersion</key>\s*<string>5</string>", plist)
+    assert "<string>0.7.10</string>" in plist
+    assert re.search(r"<key>CFBundleVersion</key>\s*<string>6</string>", plist)
 
 
 def test_onboarding_window_dismisses_when_complete():

@@ -106,7 +106,7 @@ hearth_uninstall_print_plan() {
   hearth_uninstall_note "${HOME}/Library/Saved Application State/${APP_BUNDLE_ID:-com.hearth.app}.savedState"
   hearth_uninstall_note "Legacy ~/.hearth token file (if any)"
   hearth_uninstall_note "Hearth-related Keychain items (best-effort, no secrets printed)"
-  if [[ "${CLONE_MANAGED:-0}" == "1" || -f "${CLONE_DIR:-}/.hearth-installer-managed" ]]; then
+  if [[ "${CLONE_MANAGED:-0}" == "1" ]]; then
     hearth_uninstall_note "Installer clone ${CLONE_DIR:-${HOME}/hearth} (when safe)"
   fi
   if [[ "${OLLAMA_INSTALLED_BY_HEARTH:-0}" == "1" ]]; then
