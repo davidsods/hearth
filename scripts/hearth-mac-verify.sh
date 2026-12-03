@@ -128,7 +128,7 @@ if ! bash "$SCRIPT_DIR/hearth-sync-launch-agent.sh"; then
   fail 30 "LaunchAgent sync failed (see launch-agent-sync output)"
 fi
 WRAPPER="$SUP/bin/hearth-daemon-launch"
-LA_PROG="$(launchctl print "$D" 2>/dev/null | awk -F' = ' '$1=="program" {print $2; exit}')"
+LA_PROG="$(launchctl print "$D" 2>/dev/null | awk -F' = ' '{k=$1; gsub(/^[ \t]+/, "", k)} k=="program" {print $2; exit}')"
 if [ -z "$LA_PROG" ] || [ "$LA_PROG" != "$WRAPPER" ]; then
   fail 30 "LaunchAgent program must be hearth-daemon-launch (got: ${LA_PROG:-missing})"
 fi
