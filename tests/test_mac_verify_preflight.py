@@ -74,14 +74,18 @@ def test_hearth_preflight_swift_uses_classifier_concepts() -> None:
     assert "isBackgroundItemsInformational" in swift
 
 
-def test_mac_verify_script_continues_on_background_warn() -> None:
+def test_mac_verify_uses_preflight_script() -> None:
     from pathlib import Path
 
     verify = (Path(__file__).resolve().parents[1] / "scripts/hearth-mac-verify.sh").read_text(
         encoding="utf-8"
     )
-    assert "Background Items notice visible" in verify
-    assert "verify continues" in verify
+    assert "mac-verify-preflight.sh" in verify
+    preflight = (Path(__file__).resolve().parents[1] / "scripts/mac-verify-preflight.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "Background Items notice visible" in preflight
+    assert "verify continues" in preflight
 
 
 def test_launch_agent_plist_associates_hearth_app() -> None:
@@ -92,3 +96,9 @@ def test_launch_agent_plist_associates_hearth_app() -> None:
     )
     assert "AssociatedBundleIdentifiers" in swift
     assert "com.hearth.app" in swift
+    assert "daemonLaunchWrapper" in swift
+    assert "launchctlJobRegistered" in swift
+    paths = (Path(__file__).resolve().parents[1] / "HearthApp/Hearth/HearthPaths.swift").read_text(
+        encoding="utf-8"
+    )
+    assert "hearth-daemon-launch" in paths

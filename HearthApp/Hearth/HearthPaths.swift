@@ -9,6 +9,7 @@ struct HearthPaths {
     let logsDirectory: URL
     let venvDirectory: URL
     let venvPython: URL
+    let daemonLaunchWrapper: URL
     let launchAgentPlist: URL
     let launchAgentLabel = "com.hearth.daemon"
 
@@ -21,6 +22,7 @@ struct HearthPaths {
         logsDirectory = base.appendingPathComponent("logs", isDirectory: true)
         venvDirectory = base.appendingPathComponent("venv", isDirectory: true)
         venvPython = venvDirectory.appendingPathComponent("bin/python")
+        daemonLaunchWrapper = base.appendingPathComponent("bin/hearth-daemon-launch", isDirectory: false)
         launchAgentPlist = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
     }

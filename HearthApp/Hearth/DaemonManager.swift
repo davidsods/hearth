@@ -41,20 +41,40 @@ final class DaemonManager {
         )
     }
 
-    func writeLaunchAgentPlist() throws {
+    /// Stable shell entrypoint so LaunchAgent `ProgramArguments` stays identical across reinstalls
+    /// (Background Items / BTM treats a new argv path as a new background item).
+    private func ensureDaemonLaunchWrapper() throws {
+        try paths.ensureDirectories()
+        let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let script = """
+        #!/bin/bash
+        set -euo pipefail
+        SUP="$(cd "$(dirname "$0")/.." && pwd)"
+        exec "${SUP}/venv/bin/python" -m hearth_daemon
+        """
+        let data = Data(script.utf8)
+        let url = paths.daemonLaunchWrapper
+        if let existing = try? Data(contentsOf: url), existing == data,
+           FileManager.default.isExecutableFile(atPath: url.path) {
+            return
+        }
+        try data.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+
+    private func launchAgentPlistData() throws -> Data {
         guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
             throw DaemonManagerError.bootstrapFailed("venv python missing — run onboarding first")
         }
-        try paths.ensureDirectories()
+        try ensureDaemonLaunchWrapper()
         let stdout = paths.logsDirectory.appendingPathComponent("hearth-daemon.stdout.log").path
         let stderr = paths.logsDirectory.appendingPathComponent("hearth-daemon.stderr.log").path
 
         let plist: [String: Any] = [
             "Label": paths.launchAgentLabel,
             "ProgramArguments": [
-                paths.venvPython.path,
-                "-m",
-                "hearth_daemon",
+                paths.daemonLaunchWrapper.path,
             ],
             "AssociatedBundleIdentifiers": [
                 Bundle.main.bundleIdentifier ?? "com.hearth.app",
@@ -69,20 +89,51 @@ final class DaemonManager {
             "StandardErrorPath": stderr,
         ]
 
-        let data = try PropertyListSerialization.data(
+        return try PropertyListSerialization.data(
             fromPropertyList: plist,
             format: .xml,
             options: 0
         )
+    }
+
+    func writeLaunchAgentPlist() throws {
+        let data = try launchAgentPlistData()
         try FileManager.default.createDirectory(
             at: paths.launchAgentPlist.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
+        if let existing = try? Data(contentsOf: paths.launchAgentPlist), existing == data {
+            return
+        }
         try data.write(to: paths.launchAgentPlist)
+    }
+
+    private func launchctlJobRegistered() -> Bool {
+        do {
+            _ = try runProcessCaptureSync(
+                executable: "/bin/launchctl",
+                arguments: ["print", launchAgentServiceName()]
+            )
+            return true
+        } catch {
+            return false
+        }
     }
 
     func loadLaunchAgent() throws {
         EnvConfigStore.shared.loadIntoProcessEnvironment()
+        let data = try launchAgentPlistData()
+        let prior = try? Data(contentsOf: paths.launchAgentPlist)
+        if prior != data {
+            try FileManager.default.createDirectory(
+                at: paths.launchAgentPlist.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: paths.launchAgentPlist)
+        }
+        if prior == data && launchctlJobRegistered() {
+            return
+        }
         try runLaunchctl(arguments: ["load", "-w", paths.launchAgentPlist.path])
     }
 

@@ -10,6 +10,7 @@ REPO = Path(__file__).resolve().parents[1]
 def test_mac_verify_script_tree_exists() -> None:
     required = [
         "scripts/hearth-mac-verify.sh",
+        "scripts/mac-verify-preflight.sh",
         "scripts/hearth-telegram-e2e.sh",
         "scripts/hearth-eval.sh",
         "scripts/lib/build-tg-tools.sh",
