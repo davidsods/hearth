@@ -68,6 +68,15 @@ Hermetic reliability suites live in separate files from live-web fixes (HEA-65):
 - `evals/reliability-memory.yaml`
 - `evals/reliability-tools.yaml`
 
+## Latency and keep-alive (HEA-74)
+
+- Fixed `HEARTH_OLLAMA_KEEP_ALIVE` on every turn (not model-decided).
+- `./scripts/hearth-latency-benchmark.sh --repeat 5` records cold vs warm **chat** and **tool** turn p50/p95; commit results in `evals/baselines/latency-warm.json` on Mac.
+- Warm p95 must not regress more than `warm_p95_regression_margin_s` in that baseline when comparing after changes.
+- Multi-model latency: reuse `./scripts/hearth-model-bakeoff.sh` (HEA-46) — same p50/p95 columns.
+
+See [`docs/latency-and-keep-alive.md`](latency-and-keep-alive.md).
+
 ## Model bake-off
 
 `scripts/hearth-model-bakeoff.sh` runs **default**, **poisoned-history**, and **tool-call-accuracy** with the same repeat/consistency metrics. **`llama3.2`** stays the baseline.

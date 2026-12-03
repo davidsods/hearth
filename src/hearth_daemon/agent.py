@@ -23,6 +23,7 @@ from hearth_daemon.model_observability import (
 )
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
+from hearth_daemon.ollama_runtime import merge_openai_model_settings
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
@@ -224,6 +225,7 @@ async def chat(
     disable_tools: bool = False,
     history_dropped: int = 0,
     model: Any | None = None,
+    settings: Settings | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
     # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
@@ -242,7 +244,14 @@ async def chat(
         history_dropped=history_dropped,
         agent=agent,
     )
-    model_settings = {"tool_choice": "none"} if disable_tools else None
+    base_ms: dict[str, Any] | None = (
+        {"tool_choice": "none"} if disable_tools else None
+    )
+    model_settings = (
+        merge_openai_model_settings(base_ms, settings=settings)
+        if settings is not None
+        else base_ms
+    )
     run_kwargs: dict[str, Any] = {
         "deps": deps,
         "message_history": history,

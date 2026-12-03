@@ -229,6 +229,7 @@ class EvalRuntime:
                     message_history=history,
                     disable_tools=True,
                     model=model,
+                    settings=self.config.settings,
                 ),
                 timeout=self.config.case_timeout_sec,
             )

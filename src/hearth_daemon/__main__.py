@@ -21,6 +21,7 @@ from hearth_daemon.crash_reporting import (
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.ollama_client import OllamaUnavailableError, check_ollama
+from hearth_daemon.ollama_runtime import preload_ollama_model
 from hearth_daemon.session import ConversationService
 from hearth_daemon.skills.registry import SkillRegistry
 
@@ -124,6 +125,10 @@ async def _async_main(settings: Settings) -> None:
     )
     await check_ollama(settings)
 
+    preload = await preload_ollama_model(settings)
+    if settings.ollama_preload_on_startup and not preload.ok:
+        logger.warning("%s", preload.detail)
+
     db_path = settings.sqlite_path()
     memory = MemoryStore(db_path)
     logger.info("SQLite memory at %s", db_path)
@@ -175,7 +180,14 @@ async def _async_main(settings: Settings) -> None:
                 continue
 
     heartbeat_task = asyncio.create_task(_heartbeat_loop())
-    write_working_heartbeat(settings.data_dir)
+    heartbeat_extra: dict[str, object] | None = None
+    if settings.ollama_preload_on_startup:
+        heartbeat_extra = {
+            "model_preload_ok": preload.ok,
+            "model_preload_detail": preload.detail,
+            "ollama_keep_alive": settings.ollama_keep_alive,
+        }
+    write_working_heartbeat(settings.data_dir, extra=heartbeat_extra)
 
     try:
         await hub.run_until_stopped(stop_event)

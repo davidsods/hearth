@@ -205,6 +205,7 @@ class ConversationService:
                 disable_tools=turn_route.disable_tools,
                 model=model_override,
                 history_dropped=dropped,
+                settings=self.settings,
             )
         )
         try:
