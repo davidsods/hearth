@@ -140,8 +140,9 @@ final class DaemonManager {
         }
         if launchctlJobRegistered() {
             bootoutLaunchAgentIfLoaded()
+            waitForLaunchAgentGone()
         }
-        try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", paths.launchAgentPlist.path])
+        try? bootstrapLaunchAgentWithRetry()
         guard let loaded = readLaunchAgentProgram(),
               pathsMatch(loaded, wrapperPath) else {
             let seen = readLaunchAgentProgram() ?? "(missing)"
@@ -180,6 +181,36 @@ final class DaemonManager {
             executable: "/bin/launchctl",
             arguments: ["bootout", launchAgentServiceName()]
         )
+    }
+
+    private func waitForLaunchAgentGone(timeout: TimeInterval = 10) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !launchctlJobRegistered() { return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+    }
+
+    private func bootstrapLaunchAgentWithRetry() throws {
+        let backoffs: [TimeInterval] = [1.0, 2.0]
+        var lastMsg: String?
+        for attempt in 0..<3 {
+            do {
+                try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", paths.launchAgentPlist.path])
+                return
+            } catch DaemonManagerError.launchctlFailed(let msg) {
+                lastMsg = msg
+                let lower = msg.lowercased()
+                let ioError = lower.contains("bootstrap failed: 5") || lower.contains("input/output error")
+                if !ioError || attempt >= 2 {
+                    throw DaemonManagerError.launchctlFailed(msg)
+                }
+                Thread.sleep(forTimeInterval: backoffs[min(attempt, backoffs.count - 1)])
+            }
+        }
+        if let lastMsg {
+            throw DaemonManagerError.launchctlFailed(lastMsg)
+        }
     }
 
     /// True only when launchd reports a live PID (not `-` during a KeepAlive crash loop).

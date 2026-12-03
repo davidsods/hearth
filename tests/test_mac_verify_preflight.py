@@ -122,6 +122,8 @@ def test_launch_agent_plist_associates_hearth_app() -> None:
     assert "launchctlJobRegistered" in swift
     assert "bootstrap" in swift
     assert "bootout" in swift
+    assert "waitForLaunchAgentGone" in swift
+    assert "bootstrapLaunchAgentWithRetry" in swift
     paths = (Path(__file__).resolve().parents[1] / "HearthApp/Hearth/HearthPaths.swift").read_text(
         encoding="utf-8"
     )

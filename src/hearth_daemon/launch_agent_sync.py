@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+BOOTOUT_GONE_TIMEOUT_SEC = 10.0
+BOOTOUT_GONE_POLL_SEC = 0.2
+BOOTSTRAP_MAX_ATTEMPTS = 3
+BOOTSTRAP_BACKOFF_SEC = (1.0, 2.0)
 
 LABEL = "com.hearth.daemon"
 BUNDLE_ID = "com.hearth.app"
@@ -119,6 +126,57 @@ def bootstrap_launch_agent(plist: Path, uid: int | None = None) -> None:
     )
 
 
+def _bootstrap_io_error(exc: subprocess.CalledProcessError) -> bool:
+    if exc.returncode == 5:
+        return True
+    err = (exc.stderr or exc.stdout or "").lower()
+    return "bootstrap failed: 5" in err or "input/output error" in err
+
+
+def wait_for_job_gone(uid: int | None = None, timeout_sec: float = BOOTOUT_GONE_TIMEOUT_SEC) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not launchctl_job_registered(uid):
+            return True
+        time.sleep(BOOTOUT_GONE_POLL_SEC)
+    return not launchctl_job_registered(uid)
+
+
+def bootstrap_launch_agent_with_retry(
+    plist: Path,
+    uid: int | None = None,
+    *,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> subprocess.CalledProcessError | None:
+    """Bootstrap; retry launchctl I/O error 5 up to 3 times. Returns last error if all fail."""
+    sleep = sleep_fn or time.sleep
+    last_exc: subprocess.CalledProcessError | None = None
+    for attempt in range(BOOTSTRAP_MAX_ATTEMPTS):
+        try:
+            bootstrap_launch_agent(plist, uid)
+            return None
+        except subprocess.CalledProcessError as exc:
+            last_exc = exc
+            if not _bootstrap_io_error(exc) or attempt + 1 >= BOOTSTRAP_MAX_ATTEMPTS:
+                return exc
+            sleep(BOOTSTRAP_BACKOFF_SEC[min(attempt, len(BOOTSTRAP_BACKOFF_SEC) - 1)])
+    return last_exc
+
+
+def reload_launch_agent_job(
+    plist: Path,
+    wrapper: Path,
+    *,
+    uid: int | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
+) -> subprocess.CalledProcessError | None:
+    uid = uid if uid is not None else os.getuid()
+    if launchctl_job_registered(uid):
+        bootout_launch_agent(uid)
+        wait_for_job_gone(uid)
+    return bootstrap_launch_agent_with_retry(plist, uid, sleep_fn=sleep_fn)
+
+
 def program_is_wrapper(program: str | None, wrapper: Path) -> bool:
     if not program:
         return False
@@ -166,12 +224,16 @@ def sync_launch_agent(
             )
 
             if not already_ok:
-                if registered:
-                    bootout_launch_agent(uid)
-                bootstrap_launch_agent(plist, uid)
-
-            loaded_program = launchctl_program_path(uid)
-            if not program_is_wrapper(loaded_program, wrapper):
+                bootstrap_err = reload_launch_agent_job(plist, wrapper, uid=uid)
+                loaded_program = launchctl_program_path(uid)
+                if program_is_wrapper(loaded_program, wrapper):
+                    return "ok", plist_changed
+                if bootstrap_err is not None:
+                    err = bootstrap_err.stderr or bootstrap_err.stdout or ""
+                    if isinstance(err, bytes):
+                        err = err.decode("utf-8", errors="replace")
+                    detail = err.strip()
+                    return f"error:launchctl:{bootstrap_err.returncode}:{detail}", plist_changed
                 return (
                     f"error:program_mismatch:expected={wrapper}:got={loaded_program!r}",
                     plist_changed,
@@ -180,12 +242,6 @@ def sync_launch_agent(
         return "ok", plist_changed
     except OSError as exc:
         return f"error:{exc}", plist_changed
-    except subprocess.CalledProcessError as exc:
-        err = exc.stderr or exc.stdout or ""
-        if isinstance(err, bytes):
-            err = err.decode("utf-8", errors="replace")
-        detail = err.strip()
-        return f"error:launchctl:{exc.returncode}:{detail}", plist_changed
 
 
 def main(argv: list[str] | None = None) -> int:
