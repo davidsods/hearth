@@ -77,7 +77,7 @@ async def run_web_search(
     try:
         urls = await web_search_mod.search_web_urls(q, max_results=capped)
     except (WebResearchError, Exception) as exc:  # backends are best-effort
-        logger.warning("search_web failed query=%r err=%s", q, exc)
+        logger.warning("search_web failed query=%r err=%s", q, repr(exc))
         deps.research_tool_error = True
         result = f"{SEARCH_FAILED_PREFIX} ({type(exc).__name__}). Do not invent URLs or results."
         cache[key] = result
