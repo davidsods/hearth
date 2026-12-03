@@ -24,7 +24,14 @@ REPO="${HEARTH_REPO:-$HOME/hearth}"
 SUP="$(hearth_default_app_support)"
 ERRLOG="$SUP/logs/hearth-daemon.stderr.log"
 D="gui/$(id -u)/com.hearth.daemon"
-EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-llama3.2}"
+ENV_FILE="$SUP/.env"
+if [ -f "$ENV_FILE" ]; then
+  ENV_MODEL="$(grep -E '^HEARTH_OLLAMA_MODEL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+  ENV_CTX="$(grep -E '^HEARTH_OLLAMA_NUM_CTX=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+else
+  ENV_MODEL=""; ENV_CTX=""
+fi
+EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-${ENV_MODEL:-hearth-llama3.2}}"
 
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
@@ -170,6 +177,32 @@ for _ in $(seq 1 15); do
 done
 [ "$OLLAMA_OK" -eq 1 ] || fail 30 "Ollama /api/tags not healthy on 127.0.0.1:11434"
 echo "    Ollama /api/tags OK"
+OLLAMA_CTX=""
+if command -v ollama >/dev/null 2>&1; then
+  OLLAMA_CTX="$(ollama show "$EXPECT_MODEL" --modelfile 2>/dev/null | awk '/^[Pp][Aa][Rr][Aa][Mm][Ee][Tt][Ee][Rr] num_ctx/{print $3; exit}' || true)"
+fi
+if [ -z "$OLLAMA_CTX" ] && [ -n "${ENV_CTX:-}" ]; then
+  OLLAMA_CTX="$ENV_CTX"
+fi
+MEM_GB=0
+if [ "$(uname -s)" = "Darwin" ]; then
+  MEM_GB="$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1024/1024/1024)}' || echo 0)"
+fi
+echo "    Ollama model=$EXPECT_MODEL modelfile_num_ctx=${OLLAMA_CTX:-unknown} ram_gib=${MEM_GB}"
+if [ -n "$OLLAMA_CTX" ]; then
+  if [ "$MEM_GB" -ge 16 ] && [ "$OLLAMA_CTX" -le 4096 ]; then
+    fail 30 "Ollama num_ctx is still 4096 on a ${MEM_GB}GiB Mac (expected tier >4096). Re-run install or: python -m hearth_daemon.ollama_context ensure"
+  fi
+fi
+if command -v ollama >/dev/null 2>&1; then
+  O_PS="$(ollama ps 2>/dev/null | tail -n +2 || true)"
+  if [ -n "$O_PS" ]; then
+    echo "    ollama ps:"
+    echo "$O_PS" | sed 's/^/      /'
+  else
+    echo "    ollama ps: (no loaded models — context applies on next chat)"
+  fi
+fi
 
 if [ "$CHECKS_ONLY" -eq 1 ]; then
   WALL=$(( $(date +%s) - VERIFY_START ))

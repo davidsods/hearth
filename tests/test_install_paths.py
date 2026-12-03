@@ -93,9 +93,16 @@ def test_uninstall_remove_everything_purges_secrets():
 
 def test_install_skips_ollama_pull_when_model_present():
     text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
-    pull = text.split("pull_model()")[1].split("marker_clone_managed()")[0]
+    pull = text.split("pull_base_model()")[1].split("hearth_ollama_context_py()")[0]
     assert "already present" in pull
-    assert 'grep -qx "${MODEL}"' in pull
+    assert "ollama pull" in pull
+
+
+def test_install_creates_hearth_ollama_variant():
+    text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "ensure_hearth_ollama_variant" in text
+    assert "hearth_daemon.ollama_context" in text
+    assert "HEARTH_OLLAMA_NUM_CTX" in text
 
 
 def test_install_dev_mac_preflight_before_ollama_install():
