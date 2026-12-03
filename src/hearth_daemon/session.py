@@ -109,14 +109,45 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
     return None
 
 
+_SOURCES_TAIL_RE = re.compile(r"\n+Sources:\s*.+\Z", re.IGNORECASE | re.DOTALL)
+
+_NOT_FOUND_REPLY_MARKERS = (
+    "could not find",
+    "couldn't find",
+    "couldn’t find",
+    "no reliable answer",
+    "do not contain the answer",
+    "don't have a summary",
+    "do not have a summary",
+    "couldn't complete that web lookup",
+    "could not fetch",
+    "couldn't fetch",
+    "couldn’t fetch",
+)
+
+
+def _reply_denies_reliable_answer(reply: str) -> bool:
+    lower = (reply or "").lower()
+    return any(m in lower for m in _NOT_FOUND_REPLY_MARKERS)
+
+
+def _strip_sources_line(reply: str) -> str:
+    return _SOURCES_TAIL_RE.sub("", (reply or "").rstrip()).rstrip()
+
+
 def ensure_web_sources_cited(
     reply: str, *, sources: list[str], research_tool_error: bool
 ) -> str:
     """Web answers always name where they came from (HEA-65/66).
 
     The model writes the answer; if it forgot to cite, append the pages it was given.
+    Not-found replies must not carry a Sources line.
     """
-    if research_tool_error or not sources or not (reply or "").strip():
+    if not (reply or "").strip():
+        return reply
+    if _reply_denies_reliable_answer(reply):
+        return _strip_sources_line(reply)
+    if research_tool_error or not sources:
         return reply
     lower = reply.lower()
     hosts = [urlsplit(u).netloc.lower().removeprefix("www.") for u in sources]

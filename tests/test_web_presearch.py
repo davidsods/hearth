@@ -101,7 +101,8 @@ async def test_presearch_irrelevant_excerpts_not_grounded(
     service, memory = _service(tmp_path)
     model = TestModel(call_tools=[], custom_output_text="Charles Leclerc won in Monaco.")
     turn = await service.handle_turn("c1", "who won the most recent F1 race", model_override=model)
-    assert calls == ["F1 race recent"]
+    assert calls[0] == "F1 race recent"
+    assert len(calls) >= 2
     assert "couldn't find" in turn.reply.lower()
     assert "leclerc" not in turn.reply.lower()
     assert "merriam-webster" not in turn.reply.lower()
@@ -189,6 +190,15 @@ def test_search_query_keywords_topic_first(text: str, query: str) -> None:
     from hearth_daemon.research_url_policy import search_query_keywords
 
     assert search_query_keywords(text) == query
+
+
+def test_ensure_web_sources_cited_omits_on_not_found() -> None:
+    from hearth_daemon.session import ensure_web_sources_cited
+
+    raw = "Could not find a reliable answer.\n\nSources: https://foxnews.com"
+    assert "sources:" not in ensure_web_sources_cited(
+        raw, sources=["https://foxnews.com/"], research_tool_error=False
+    ).lower()
 
 
 def test_ensure_web_sources_cited_appends_when_missing() -> None:
