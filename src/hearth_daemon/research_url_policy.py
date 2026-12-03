@@ -69,3 +69,34 @@ def web_search_query_from_user_text(text: str) -> str:
     if " on the web" in lowered:
         return stripped[: lowered.index(" on the web")].strip(" .?!")
     return stripped[:240]
+
+# Free HTML search (Bing scrape) weights the first words heavily and IP-localizes filler
+# phrasing ("weather in Chicago today" returned Dewey, AZ). Keyword queries with the topic
+# first ("Chicago weather", "NASA news") return the right pages (PIP-54).
+_QUERY_FILLER = frozenset(
+    "the a an about in on of for at to from is are was were be do does did what whats what's "
+    "who whom how when where which tell me find show latest top current currently today "
+    "tonight now right last night please can you could would will i my with sources source "
+    "won win give get any some".split()
+)
+_QUERY_GENERIC = frozenset(
+    "news headlines weather forecast score scores game games match price prices stock "
+    "result results standings schedule best update updates".split()
+)
+
+
+def search_query_keywords(text: str) -> str:
+    """Compact a natural request into a topic-first keyword query for web search."""
+    base = web_search_query_from_user_text(text)
+    if urls_from_user_text(base):
+        return base
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'&.+-]*", base)
+    salient: list[str] = []
+    generic: list[str] = []
+    for word in words:
+        low = word.lower().strip(".'")
+        if low in _QUERY_FILLER:
+            continue
+        (generic if low in _QUERY_GENERIC else salient).append(word.strip("."))
+    keywords = " ".join(salient + generic).strip()
+    return keywords if len(keywords) >= 2 else base

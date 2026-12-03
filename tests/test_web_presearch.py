@@ -59,7 +59,7 @@ async def test_implicit_web_turn_presearches_even_if_model_calls_no_tool(
     service, memory = _service(tmp_path)
     model = TestModel(call_tools=[], custom_output_text="Bears won 27-24 (scores.example).")
     turn = await service.handle_turn("c1", "can you find the bears game score", model_override=model)
-    assert calls == ["the bears game score"]
+    assert calls == ["bears game score"]
     assert "search_web" in turn.tools_invoked
     # Model saw the real results; history stores only the user's own text.
     rows = memory.get_recent_messages("c1", limit=5)
@@ -77,7 +77,7 @@ async def test_model_search_call_after_presearch_is_idempotent(
     model = TestModel(call_tools=["search_web"], custom_output_text="Done.")
     await service.handle_turn("c1", "Search the web for the bears game score", model_override=model)
     # TestModel passes its own arg for query; presearch ran once for the user query.
-    assert calls.count("the bears game score") == 1
+    assert calls.count("bears game score") == 1
     memory.close()
 
 
@@ -136,3 +136,20 @@ async def test_run_web_search_caches_same_query(
     assert "Bears 27" in first and "Source: https://scores.example/bears" in first
     assert deps.tools_invoked == ["search_web"]
     memory.close()
+
+
+@pytest.mark.parametrize(
+    ("text", "query"),
+    [
+        ("can you find the bears game score", "bears game score"),
+        ("What's the weather in Chicago today?", "Chicago weather"),
+        ("What is the latest news about NASA?", "NASA news"),
+        ("who won the lakers game last night", "lakers game"),
+        ("Search the web and tell me the top news about the Chicago Bears with sources", "Chicago Bears news"),
+        ("What's the price of bitcoin right now?", "bitcoin price"),
+    ],
+)
+def test_search_query_keywords_topic_first(text: str, query: str) -> None:
+    from hearth_daemon.research_url_policy import search_query_keywords
+
+    assert search_query_keywords(text) == query

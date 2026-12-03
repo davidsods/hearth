@@ -115,10 +115,14 @@ async def fetch_search_excerpts(
             for u in targets
         )
     )
-    out: list[tuple[str, str]] = []
-    for url, excerpt in zip(targets, results):
-        if excerpt:
-            out.append((url, excerpt))
-        if len(out) >= max_pages:
-            break
-    return out
+    terms = _query_terms(query)
+    found = [(u, e) for u, e in zip(targets, results) if e]
+
+    def coverage(item: tuple[str, str]) -> int:
+        hay = f"{item[0]} {item[1]}".lower()
+        return sum(1 for t in terms if t in hay)
+
+    # Most on-topic pages first (search order breaks ties): drops off-topic results
+    # such as IP-localized weather pages for another city.
+    found.sort(key=coverage, reverse=True)
+    return found[:max_pages]

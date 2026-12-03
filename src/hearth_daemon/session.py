@@ -36,7 +36,7 @@ from hearth_daemon.turn_policy import (
     user_message_preference_incomplete,
     user_message_requests_web_research,
 )
-from hearth_daemon.research_url_policy import web_search_query_from_user_text
+from hearth_daemon.research_url_policy import search_query_keywords
 from hearth_daemon.tools.web_search_turn import run_web_search
 
 logger = logging.getLogger(__name__)
@@ -144,7 +144,7 @@ class ConversationService:
             return text
         if not user_message_requests_web_research(text) or urls_from_user_text(text):
             return text
-        query = web_search_query_from_user_text(text)
+        query = search_query_keywords(text)
         try:
             result = await asyncio.wait_for(
                 run_web_search(deps, query, max_bytes=self.settings.web_research_max_bytes),
