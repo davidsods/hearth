@@ -70,7 +70,7 @@ if front == "com.apple.loginwindow" {
     exit(10)
 }
 
-if CGDisplayIsAsleep(CGMainDisplayID()) {
+if CGDisplayIsAsleep(CGMainDisplayID()) != 0 {
     out("FAIL: display is asleep — wake the Mac and re-run verify.")
     exit(12)
 }

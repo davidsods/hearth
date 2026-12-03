@@ -39,6 +39,17 @@ If a blocking permission sheet appears (not the informational Background Items b
 - Dismiss **Background Items / App Background Activity** notices when convenient (informational; verify continues).
 - Keep another chat or app from covering Telegram at verify start.
 
+## LaunchAgent wrapper
+
+Onboarding from **Hearth.app v0.7.8** (and earlier) still writes `venv/bin/python -m hearth_daemon` into the plist.
+After onboarding (or any time before verify), sync from the repo on `main`:
+
+```bash
+~/hearth/scripts/hearth-sync-launch-agent.sh
+```
+
+`hearth-mac-verify.sh` runs this automatically in step 3. A new **Hearth.app** release (**hearth-v0.7.9**+) bakes the same logic into the app; cut the tag with `macos-app-release.yml` when the app changes land.
+
 ## Run verify
 
 ```bash

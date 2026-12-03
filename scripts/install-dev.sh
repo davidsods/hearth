@@ -517,6 +517,21 @@ write_python_hint_for_bootstrap() {
   fi
 }
 
+sync_launch_agent_if_ready() {
+  local sync="${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
+  if [[ ! -x "${sync}" ]]; then
+    warn "LaunchAgent sync script missing under ${CLONE_DIR} (skip until repo is on main with HEA-22)"
+    return 0
+  fi
+  if [[ ! -x "${HOME}/Library/Application Support/Hearth/venv/bin/python" ]]; then
+    log "LaunchAgent sync deferred until Hearth.app onboarding creates the venv"
+    log "After Install & start, run: ${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
+    return 0
+  fi
+  log "Syncing LaunchAgent plist to hearth-daemon-launch wrapper"
+  HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync}" || warn "LaunchAgent sync failed (non-fatal)"
+}
+
 launch_hearth() {
   [[ "${OPEN_APP}" != "1" ]] && return 0
   log "Launching fresh Hearth.app (use Right-click → Open on first launch if Gatekeeper warns)"
@@ -600,6 +615,7 @@ main() {
   hearth_write_install_state
   log "Wrote install state to $(hearth_install_state_path)"
   launch_hearth
+  sync_launch_agent_if_ready
   print_next_steps
 }
 

@@ -64,6 +64,15 @@ def test_warn_message_constant() -> None:
     assert "WARN:" in BACKGROUND_ITEMS_WARN
 
 
+def test_hearth_preflight_display_asleep_uses_int_compare() -> None:
+    from pathlib import Path
+
+    swift = (Path(__file__).resolve().parents[1] / "scripts/tg/hearth-preflight.swift").read_text(
+        encoding="utf-8"
+    )
+    assert "CGDisplayIsAsleep(CGMainDisplayID()) != 0" in swift
+
+
 def test_hearth_preflight_swift_uses_classifier_concepts() -> None:
     from pathlib import Path
 
@@ -72,6 +81,18 @@ def test_hearth_preflight_swift_uses_classifier_concepts() -> None:
     )
     assert BACKGROUND_ITEMS_WARN in swift
     assert "isBackgroundItemsInformational" in swift
+
+
+def test_mac_verify_tg_build_and_caffeinate_scope() -> None:
+    from pathlib import Path
+
+    verify = (Path(__file__).resolve().parents[1] / "scripts/hearth-mac-verify.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "preflight tg-tool build failed" in verify
+    assert "exit 16" in verify or "fail 16" in verify
+    assert "pid ${pid}(caffeinate)" in verify or "pid ${CAFF_PID}(caffeinate)" in verify
+    assert "hearth-sync-launch-agent.sh" in verify
 
 
 def test_mac_verify_uses_preflight_script() -> None:
