@@ -40,7 +40,8 @@ from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
-from hearth_daemon.intent_router import resolve_turn_route
+from hearth_daemon.capabilities_help import build_capabilities_help_reply
+from hearth_daemon.intent_router import TurnIntent, resolve_turn_route
 from hearth_daemon.turn_policy import (
     user_message_preference_incomplete,
     user_message_requests_web_research,
@@ -349,6 +350,19 @@ class ConversationService:
                 )
 
         turn_route = await resolve_turn_route(text, self.settings)
+
+        if turn_route.turn_intent == TurnIntent.CAPABILITIES_HELP:
+            reply = build_capabilities_help_reply(
+                web_research_enabled=self.settings.web_research_enabled,
+            )
+            logger.info(
+                "Capabilities help turn tool_profile=none turn_intent=capabilities_help "
+                "tools=0 prompt_chars=%d",
+                len(text),
+            )
+            self.memory.append_message(chat_id, "user", text)
+            self.memory.append_message(chat_id, "assistant", reply)
+            return TurnResult(reply=reply, tools_invoked=[])
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
