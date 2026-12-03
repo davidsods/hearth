@@ -148,7 +148,7 @@ final class AppState: ObservableObject {
         case "open_logs":
             revealLogs()
         case "setup_wizard":
-            NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
+            openSetupWizard()
         default:
             Task { await runDoctor() }
         }
@@ -237,5 +237,12 @@ final class AppState: ObservableObject {
 
     func revealEnv() {
         NSWorkspace.shared.open(paths.appSupportDirectory)
+    }
+
+    /// Opens the Welcome onboarding window from the menu bar, even after setup has completed.
+    func openSetupWizard() {
+        HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: true)
+        showOnboarding = true
+        NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
     }
 }

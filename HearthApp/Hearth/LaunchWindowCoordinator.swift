@@ -17,7 +17,6 @@ struct LaunchWindowCoordinator: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .hearthOpenOnboarding)) { _ in
-                guard appState.showOnboarding else { return }
                 presentOnboardingWindow()
             }
     }
