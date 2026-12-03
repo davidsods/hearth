@@ -243,7 +243,11 @@ hearth_warn_if_release_app_behind_main() {
 }
 
 hearth_write_install_state() {
-  export HEARTH_STATE_REPO="${CLONE_DIR:-${HOME}/hearth}"
+  if [[ "${HEARTH_INSTALL_MODE:-bundled}" == "bundled" && -n "${BUNDLED_DAEMON_ROOT:-}" ]]; then
+    export HEARTH_STATE_REPO="${BUNDLED_DAEMON_ROOT}"
+  else
+    export HEARTH_STATE_REPO="${CLONE_DIR:-${HOME}/hearth}"
+  fi
   export HEARTH_STATE_MODEL="${MODEL:-llama3.2}"
   export HEARTH_STATE_VERSION="${HEARTH_INSTALL_STATE_VERSION}"
   export HEARTH_STATE_TOKEN_PRESENT=0

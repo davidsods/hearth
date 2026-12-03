@@ -59,13 +59,22 @@ struct OnboardingView: View {
 
     private var repoSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            let bundled = HearthPaths.shared.usesBundledDaemon()
+            let detail: String = {
+                if detection.repoReady {
+                    return bundled ? "Daemon bundled inside Hearth.app" : config.repoRootURL.path
+                }
+                return bundled
+                    ? "Bundled daemon payload missing — reinstall Hearth.app"
+                    : "Path to hearth sources (git checkout)"
+            }()
             onboardingCheckRow(
-                title: "Hearth repo",
-                detail: detection.repoReady ? config.repoRootURL.path : "Path to git checkout with src/hearth_daemon",
+                title: "Hearth daemon",
+                detail: detail,
                 complete: detection.repoReady,
                 editAction: { editRepo.toggle() }
             )
-            if editRepo || !detection.repoReady {
+            if !bundled && (editRepo || !detection.repoReady) {
                 TextField("Path to hearth git checkout", text: repoPathBinding)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: config.repoRootURL) { _, _ in

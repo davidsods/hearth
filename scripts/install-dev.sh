@@ -54,9 +54,22 @@ hearth_load_install_libs() {
 }
 
 hearth_load_install_libs "${_hearth_script_self}"
+if [[ -n "${SCRIPT_DIR:-}" ]] && [[ -f "${SCRIPT_DIR}/lib/hearth-download-defaults.sh" ]]; then
+  # shellcheck source=lib/hearth-download-defaults.sh
+  source "${SCRIPT_DIR}/lib/hearth-download-defaults.sh"
+fi
+HEARTH_DOWNLOAD_BASE="${HEARTH_DOWNLOAD_BASE:-${HEARTH_DOWNLOAD_BASE_DEFAULT:-https://github.com/davidsods/hearth/releases/download}}"
+HEARTH_INSTALL_MODE="${HEARTH_INSTALL_MODE:-bundled}"
+if [[ "${HEARTH_DEVELOPER_INSTALL:-0}" == "1" ]]; then
+  HEARTH_INSTALL_MODE="developer"
+fi
+export HEARTH_INSTALL_MODE
+RECEIPT_INSTALL_MODE="${HEARTH_INSTALL_MODE}"
+
 REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
+BUNDLED_DAEMON_ROOT="${APP_INSTALL}/Contents/Resources/hearth-daemon"
 MODEL="${HEARTH_OLLAMA_MODEL:-llama3.2}"
 SKIP_OLLAMA_PULL="${HEARTH_SKIP_OLLAMA_PULL:-0}"
 SKIP_RELEASE="${HEARTH_SKIP_RELEASE_DOWNLOAD:-0}"
@@ -181,7 +194,7 @@ import json, os
 from datetime import datetime, timezone
 print(json.dumps({
     "receipt_version": 1,
-    "install_mode": "dev-test",
+    "install_mode": os.environ.get("RECEIPT_INSTALL_MODE", "bundled"),
     "installed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "repo_slug": os.environ["REPO_SLUG"],
     "app_path": os.environ["APP_INSTALL"],
@@ -205,9 +218,10 @@ print(json.dumps({
 }
 
 export_receipt_env() {
-  export REPO_SLUG APP_INSTALL CLONE_DIR MODEL RECEIPT_CLONE_MANAGED CLONE_CREATED
+  export REPO_SLUG APP_INSTALL BUNDLED_DAEMON_ROOT CLONE_DIR MODEL RECEIPT_CLONE_MANAGED CLONE_CREATED
   export RECEIPT_OLLAMA_PREEXISTING RECEIPT_OLLAMA_INSTALLED_BY_HEARTH RECEIPT_OLLAMA_METHOD
   export RECEIPT_MODEL_PULLED_BY_HEARTH RECEIPT_BREW_PYTHON RECEIPT_PYTHON_FOR_VENV RECEIPT_RELEASE_TAG
+  export RECEIPT_INSTALL_MODE
 }
 
 sync_install_receipt() {
@@ -253,10 +267,16 @@ gh_authenticated() {
 }
 
 missing_github_auth_die() {
-  die "Cannot download from private repo ${REPO_SLUG} without GitHub auth.
+  die "Cannot download Hearth.app as a developer without GitHub auth for ${REPO_SLUG}.
 Install and log in:  brew install gh && gh auth login
 Or set GITHUB_TOKEN with repo read access, then re-run.
-Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md"
+Developer path only — default install uses HEARTH_DOWNLOAD_BASE (no gh)."
+}
+
+bundled_download_failed_die() {
+  die "Could not download Hearth.app from the configured release archive.
+Adjust HEARTH_DOWNLOAD_BASE or HEARTH_RELEASE_TAG if your host moved the build.
+Ask whoever invited you for the install link if the download keeps failing."
 }
 
 install_ollama() {
@@ -274,15 +294,14 @@ install_ollama() {
     sync_install_receipt
     return 0
   fi
-  log "Homebrew not found (brew is recommended for gh and private-repo access)"
-  cat <<'EOF' >&2
-  Optional — install Homebrew, then GitHub CLI:
+  if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
+    log "Homebrew not found (optional for developer installs)"
+    cat <<'EOF' >&2
+  Optional — install Homebrew for Ollama or GitHub CLI (developer path only):
     /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    brew install gh && gh auth login
-
-  Continuing with the official Ollama installer (no Homebrew required).
 EOF
-  log "Installing Ollama via official installer"
+  fi
+  log "Installing Ollama via official installer (no Homebrew required)"
   local tmp
   tmp="$(mktemp -d)"
   trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
@@ -424,6 +443,23 @@ hearth_log_release_metadata() {
   fi
 }
 
+download_release_zip_public() {
+  local dest_dir="$1"
+  local zip url
+  if declare -F hearth_release_asset_url >/dev/null 2>&1; then
+    url="$(hearth_release_asset_url)"
+  else
+    url="${HEARTH_DOWNLOAD_BASE%/}/${HEARTH_RELEASE_TAG:-hearth-v0.7.8}/Hearth-0.7.8.zip"
+  fi
+  zip="${dest_dir}/Hearth-release.zip"
+  log "Downloading Hearth.app from release archive (no GitHub login)"
+  if curl -fsSL -o "${zip}" "${url}"; then
+    RECEIPT_RELEASE_TAG="${HEARTH_RELEASE_TAG:-${HEARTH_DEFAULT_RELEASE_TAG:-hearth-v0.7.8}}"
+    return 0
+  fi
+  return 1
+}
+
 download_release_zip_gh() {
   local dest_dir="$1"
   local tag_args=()
@@ -475,7 +511,12 @@ install_hearth_app() {
   tmp="$(mktemp -d)"
   trap 'rm -rf "${tmp}"; trap - RETURN' RETURN
 
-  if gh_authenticated; then
+  if download_release_zip_public "${tmp}"; then
+    zip="${tmp}/Hearth-release.zip"
+    [[ -f "${zip}" ]] && downloaded=1
+  fi
+
+  if [[ "${downloaded}" != "1" && "${HEARTH_INSTALL_MODE}" == "developer" ]] && gh_authenticated; then
     log "Downloading latest release via gh (${REPO_SLUG})"
     if download_release_zip_gh "${tmp}"; then
       zip="$(find "${tmp}" -maxdepth 1 -name 'Hearth-*.zip' -print -quit)"
@@ -483,7 +524,7 @@ install_hearth_app() {
     fi
   fi
 
-  if [[ "${downloaded}" != "1" && -n "${GITHUB_TOKEN:-}" ]]; then
+  if [[ "${downloaded}" != "1" && "${HEARTH_INSTALL_MODE}" == "developer" && -n "${GITHUB_TOKEN:-}" ]]; then
     local asset_api
     asset_api="$(latest_release_zip_via_api)" || true
     if [[ -n "${asset_api:-}" ]]; then
@@ -499,10 +540,13 @@ install_hearth_app() {
   fi
 
   if [[ "${downloaded}" != "1" ]]; then
+    if [[ "${HEARTH_INSTALL_MODE}" == "bundled" ]]; then
+      bundled_download_failed_die
+    fi
     missing_github_auth_die
   fi
 
-  if [[ -n "${RECEIPT_RELEASE_TAG:-}" ]]; then
+  if [[ -n "${RECEIPT_RELEASE_TAG:-}" && "${HEARTH_INSTALL_MODE}" == "developer" && -d "${CLONE_DIR}/.git" ]]; then
     hearth_warn_if_release_app_behind_main "${RECEIPT_RELEASE_TAG}" "${CLONE_DIR}" "${REPO_SLUG}"
   fi
 
@@ -541,6 +585,31 @@ launch_hearth() {
 }
 
 print_next_steps() {
+  if [[ "${HEARTH_INSTALL_MODE}" == "bundled" ]]; then
+    cat <<EOF
+
+────────────────────────────────────────
+Hearth install finished
+
+  • Hearth.app:     ${APP_INSTALL}
+  • Daemon:         bundled inside the app (no git checkout)
+  • Ollama model:   ${MODEL}
+  • Receipt:        $(hearth_receipt_path)
+
+Next in the Hearth window (installer pre-fills completed steps when possible):
+  • Ollama model "${MODEL}" and preserved Telegram token load from install-state
+  • Tap **Install & start** when prompted (may run automatically)
+
+  • $(hearth_telegram_install_status)
+
+Uninstall: remove Hearth.app and run uninstall-dev.sh from a Hearth folder when available
+  (Telegram token kept unless you pass --purge).
+
+Logs: ~/Library/Application Support/Hearth/logs/
+────────────────────────────────────────
+EOF
+    return 0
+  fi
   cat <<EOF
 
 ────────────────────────────────────────
@@ -598,17 +667,25 @@ main() {
   require_macos
   check_arch
   check_macos_version
-  check_xcode_cli
-  ram_hint
-  select_python_for_venv
+  if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
+    check_xcode_cli
+    select_python_for_venv
+  else
+    ram_hint
+    RECEIPT_PYTHON_FOR_VENV="bundled-in-app"
+  fi
 
-  log "Prerequisites"
+  log "Prerequisites (install mode: ${HEARTH_INSTALL_MODE})"
   install_ollama
   ensure_ollama_running
   pull_model
-  clone_repo
+  if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
+    clone_repo
+  fi
   install_hearth_app
-  write_python_hint_for_bootstrap
+  if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
+    write_python_hint_for_bootstrap
+  fi
   configure_dev_test_app_defaults
   ensure_telegram_token_preserved
   sync_install_receipt

@@ -63,6 +63,14 @@ def repo_layout_valid(repo_path: Path) -> bool:
     return (repo_path / "src" / "hearth_daemon").is_dir()
 
 
+def bundled_layout_valid(root: Path) -> bool:
+    return (root / "manifest.json").is_file() and (root / "wheels").is_dir()
+
+
+def daemon_layout_valid(root: Path) -> bool:
+    return repo_layout_valid(root) or bundled_layout_valid(root)
+
+
 def telegram_masked_suffix(token: str) -> str:
     """Public status line only — never return the full token."""
     cleaned = token.strip()

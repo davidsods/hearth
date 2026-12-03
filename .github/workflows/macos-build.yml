@@ -72,6 +72,12 @@ jobs:
             CODE_SIGNING_ALLOWED=YES \
             ONLY_ACTIVE_ARCH=NO \
             build
+      - name: Bundle hearth-daemon into Hearth.app
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          bash scripts/package-bundled-daemon.sh "$APP"
+          test -f "$APP/Contents/Resources/hearth-daemon/manifest.json"
       - name: Zip Hearth.app (adhoc)
         run: |
           set -euo pipefail
