@@ -1,3 +1,4 @@
+# Paid macOS only on: push main (app paths), workflow_dispatch, PR label build-mac.
 name: macOS build (Hearth.app)
 
 on:
