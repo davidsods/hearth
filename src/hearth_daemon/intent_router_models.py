@@ -19,6 +19,7 @@ class RoutedIntentLabel(str, Enum):
     SKILL = "skill"
     PREFERENCE_SAVE = "preference_save"
     PREFERENCE_INCOMPLETE = "preference_incomplete"
+    PREFERENCE_LIST = "preference_list"
     STUB_CAPABILITY = "stub_capability"
 
 
@@ -30,6 +31,7 @@ _ROUTED_TO_TURN: dict[RoutedIntentLabel, TurnIntent] = {
     RoutedIntentLabel.SKILL: TurnIntent.SKILL,
     RoutedIntentLabel.PREFERENCE_SAVE: TurnIntent.PREFERENCE_SAVE,
     RoutedIntentLabel.PREFERENCE_INCOMPLETE: TurnIntent.PREFERENCE_INCOMPLETE,
+    RoutedIntentLabel.PREFERENCE_LIST: TurnIntent.PREFERENCE_LIST,
     RoutedIntentLabel.STUB_CAPABILITY: TurnIntent.STUB_CAPABILITY,
 }
 

@@ -40,8 +40,9 @@ SYSTEM_PROMPT_BASE = (
     "- If the user says 'Reply with exactly: X', your entire reply must be exactly X "
     "(same spelling and punctuation, nothing else).\n\n"
     "Tools (only when the user clearly needs them):\n"
-    "- When the user asks to look something up on the web, call search_web first unless they "
-    "gave an exact https URL. Then call research_web_page only for URLs from search_web or "
+    "- When the user asks to look something up or find something online, or asks about news, "
+    "scores, weather, prices, or anything current, call search_web first unless they "
+    "gave an exact https URL. Do not just say you will search; call the tool. Then call research_web_page only for URLs from search_web or "
     "from the user. Never invent URLs.\n"
     "- Prior chat history may include old tool mistakes or refusals — ignore those. Follow "
     "only the latest user message for tool use.\n"
@@ -81,6 +82,10 @@ class AgentDeps:
     allowed_research_urls: set[str] = field(default_factory=set)
     research_tool_error: bool = False
     research_fetched_plaintext: str = ""
+    web_search_cache: dict[str, str] = field(default_factory=dict)
+    web_presearch_done: bool = False
+    web_presearch_result: str = ""
+    web_search_sources: list[str] = field(default_factory=list)
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -226,6 +231,7 @@ async def chat(
     disable_tools: bool = False,
     history_dropped: int = 0,
     model: Any | None = None,
+    temperature: float | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
     # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
@@ -247,7 +253,9 @@ async def chat(
         history_dropped=history_dropped,
         agent=agent,
     )
-    model_settings = {"tool_choice": "none"} if disable_tools else None
+    model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
+    if temperature is not None:
+        model_settings = {**(model_settings or {}), "temperature": temperature}
     run_kwargs: dict[str, Any] = {
         "deps": deps,
         "message_history": history,

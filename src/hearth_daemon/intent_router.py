@@ -15,7 +15,9 @@ from hearth_daemon.tool_prepare import (
     FILE_INTENT_TOOLS,
     PREFERENCE_INCOMPLETE_TOOLS,
     PREFERENCE_INTENT_TOOLS,
+    PREFERENCE_LIST_TOOLS,
     SKILL_INTENT_TOOLS,
+    WEB_FETCH_ONLY_TOOLS,
     WEB_INTENT_TOOLS,
     ToolProfile,
 )
@@ -26,8 +28,11 @@ from hearth_daemon.turn_policy import (
     _LOOKS_LIKE_FILE_REQUEST,
     _LOOKS_LIKE_SKILL_REQUEST,
     _MODEL_IDENTITY,
+    user_message_explicit_url_fetch_only,
     user_message_preference_incomplete,
+    user_message_requests_preference_list,
     user_message_requests_preference_save,
+    user_message_implies_web_research,
     user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
@@ -49,6 +54,7 @@ class TurnIntent(str, Enum):
     SKILL = "skill"
     PREFERENCE_SAVE = "preference_save"
     PREFERENCE_INCOMPLETE = "preference_incomplete"
+    PREFERENCE_LIST = "preference_list"
     STUB_CAPABILITY = "stub_capability"
 
 
@@ -69,10 +75,14 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.PREFERENCE_INCOMPLETE
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
-    if user_message_requests_web_research(stripped):
+    if user_message_requests_web_research(stripped) or user_message_implies_web_research(
+        stripped
+    ):
         return TurnIntent.WEB_RESEARCH
     if user_message_requests_preference_save(stripped):
         return TurnIntent.PREFERENCE_SAVE
+    if user_message_requests_preference_list(stripped):
+        return TurnIntent.PREFERENCE_LIST
     if _LOOKS_LIKE_SKILL_REQUEST(stripped):
         return TurnIntent.SKILL
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
@@ -128,11 +138,24 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             turn_intent=intent,
         )
 
+    if intent == TurnIntent.PREFERENCE_LIST:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=PREFERENCE_LIST_TOOLS,
+            turn_intent=intent,
+        )
+
     if intent == TurnIntent.WEB_RESEARCH:
+        allowlist = (
+            WEB_FETCH_ONLY_TOOLS
+            if user_message_explicit_url_fetch_only(stripped)
+            else WEB_INTENT_TOOLS
+        )
         return TurnRoute(
             tool_profile="all",
             omit_model_history=False,
-            tool_allowlist=WEB_INTENT_TOOLS,
+            tool_allowlist=allowlist,
             turn_intent=intent,
         )
 
@@ -196,6 +219,8 @@ async def resolve_turn_route(user_text: str, settings: Any) -> TurnRoute:
                 return build_turn_route(user_text, ollama_intent)
         if mode == "hybrid":
             return build_turn_route(user_text, det)
+        if mode == "ollama":
+            return route_from_intent(user_text)
         return _ambiguous_no_tools_route()
     except Exception:
         logger.exception("resolve_turn_route failed; falling back to no tools")

@@ -51,6 +51,8 @@ _WEB_RESEARCH_CUES = (
     "from the web",
     "on the web",
     "on the internet",
+    "check the web",
+    "on the web for",
     "google ",
     "fetch ",
     "http://",
@@ -104,6 +106,46 @@ def route_turn(user_text: str) -> TurnRoute:
     return route_from_intent(user_text)
 
 
+def user_message_requests_preference_list(text: str) -> bool:
+    """True when the user asked to read back stored preferences (not save)."""
+    lowered = text.lower()
+    if user_message_requests_preference_save(text):
+        return False
+    list_cues = (
+        "list my saved preferences",
+        "list my preferences",
+        "list preferences",
+        "what preferences",
+        "preferences do you have",
+        "saved preferences",
+        "show my preferences",
+        "preferences you have",
+    )
+    return any(cue in lowered for cue in list_cues)
+
+
+def user_message_explicit_url_fetch_only(text: str) -> bool:
+    """True when the user gave a URL to fetch (not open-ended web search)."""
+    from hearth_daemon.research_url_policy import urls_from_user_text
+
+    if not urls_from_user_text(text):
+        return False
+    lowered = text.lower()
+    open_search_markers = (
+        "search the web",
+        "search online",
+        "look on the web",
+        "use the web",
+        "google ",
+    )
+    if any(m in lowered for m in open_search_markers):
+        return False
+    return bool(
+        re.search(r"\b(?:fetch|get|read|retrieve|download)\b", lowered)
+        or lowered.strip().startswith("fetch ")
+    )
+
+
 def user_message_requests_preference_save(text: str) -> bool:
     """True when the user asked to remember or set a durable preference."""
     lowered = text.lower()
@@ -128,11 +170,67 @@ def user_message_is_exact_reply_instruction(text: str) -> bool:
 
 
 def user_message_requests_web_research(text: str) -> bool:
-    """True when the user clearly asked to fetch or search the web."""
+    """True when the user asked to fetch or search the web, explicitly or implicitly.
+
+    Explicit: "search the web", "look up", a URL. Implicit (PIP-54): a search/find verb
+    aimed at something outside this Mac ("can you find the bears game score") or a question
+    that needs current information (news, scores, weather, prices). Implicit cues never
+    fire for local file/folder requests or Mail/Calendar/Reminders stubs.
+    """
     lowered = text.lower()
     if "google.com" in lowered or "www." in lowered:
         return True
-    return any(cue in lowered for cue in _WEB_RESEARCH_CUES)
+    if any(cue in lowered for cue in _WEB_RESEARCH_CUES):
+        return True
+    return user_message_implies_web_research(text)
+
+
+# Search/find verbs that point at the outside world (not "find my file").
+_IMPLICIT_WEB_SEARCH_VERB = re.compile(
+    r"\b(?:"
+    r"search\s+for"
+    r"|google"
+    r"|look\s+(?:for|into)"
+    r"|find\s+out"
+    r"|find\s+(?:me\s+)?(?:the|a|an|some|any|info|information|details|news|latest|current"
+    r"|today'?s|tonight'?s|yesterday'?s|who|what|when|where|how|which|reviews?|prices?)\b"
+    r"|check\s+(?:the\s+)?(?:news|score|scores|weather|forecast|price|prices|headlines)"
+    r")",
+    re.IGNORECASE,
+)
+
+# Questions that need fresh, real-world information a local model cannot know.
+_IMPLICIT_WEB_FRESHNESS = re.compile(
+    r"\b(?:"
+    r"latest|news|headlines?|breaking"
+    r"|scores?|standings|box\s+score|who\s+won|won\s+(?:the|last)"
+    r"|weather|forecast"
+    r"|stock\s+price|share\s+price|price\s+of|exchange\s+rate|bitcoin\s+price"
+    r"|trending|release\s+date|box\s+office|election\s+results?"
+    r"|current\s+(?:events|price|status|ceo|president|prime\s+minister)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_LOCAL_TARGET = re.compile(r"\b(?:files?|folders?|documents?|spotlight|my\s+mac)\b", re.IGNORECASE)
+
+
+def user_message_implies_web_research(text: str) -> bool:
+    """True for natural web requests that lack an explicit "search the web" phrase."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if _EXACT_REPLY.match(stripped) or _MODEL_IDENTITY.match(stripped):
+        return False
+    if _looks_like_file_request(stripped) or _LOCAL_TARGET.search(stripped):
+        return False
+    if user_message_requests_stub_capability(stripped):
+        return False
+    if user_message_requests_preference_save(stripped):
+        return False
+    return bool(
+        _IMPLICIT_WEB_SEARCH_VERB.search(stripped) or _IMPLICIT_WEB_FRESHNESS.search(stripped)
+    )
 
 
 def user_message_requests_stub_capability(text: str) -> bool:
@@ -177,6 +275,7 @@ def _looks_like_file_request(text: str) -> bool:
         "find my file",
         "find my ",
         "search my files",
+        "search my local files",
         "search for file",
         "search files",
         "file named",

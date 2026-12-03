@@ -138,7 +138,7 @@ def check_expected_tools(
         got = sorted(invoked)
         if exp != got:
             return False, f"expected tools {exp!r}, got {got!r}"
-    elif not require and not forbidden:
+    elif not require and not forbidden and not allowed:
         if invoked:
             return False, f"expected no tools, got {invoked!r}"
     return True, "tools match expectation"

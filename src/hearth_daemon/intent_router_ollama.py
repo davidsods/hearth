@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 
 _ROUTER_PROMPT = (
     "Classify the user message into exactly one intent for a Mac personal assistant. "
-    "Use web_research only when the user clearly wants live web lookup. "
+    "Use web_research when the user wants live web lookup (e.g. check the web, "
+    "search the web, on the web for something). "
     "Use stub_capability for calendar, email, or reminders. "
     "Use question_no_tools for plain facts unless web is explicit. "
     "Respond with JSON only."

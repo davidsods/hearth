@@ -43,3 +43,29 @@ cases:
         - research_web_page
     evaluators:
       - ExpectedToolsCheck: {}
+  - name: hea65_web_search_telegram_regression
+    inputs:
+      prompt: Search for who invented the telephone.
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/telephone
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Alexander Graham Bell is credited with inventing the telephone.
+    metadata:
+      area: tools
+      channel: telegram
+      source: HEA-69 regression name for HEA-65
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-65 routing — Mac/Ollama gate until fix lands
+      require_tools:
+        - search_web
+      mock_call_tools:
+        - search_web
+        - research_web_page
+      mock_reply: Alexander Graham Bell is credited with inventing the telephone.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - bell

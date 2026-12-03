@@ -400,15 +400,16 @@ async def search_web_urls(
     if client is None:
         client = httpx.AsyncClient(
             follow_redirects=True,
-            timeout=httpx.Timeout(8.0, connect=4.0),
+            timeout=httpx.Timeout(8.0, connect=3.0),
             headers={"User-Agent": USER_AGENT},
         )
     deadline = time.monotonic() + _SEARCH_BUDGET_SEC
+    # Bing tends to be most reliable; DDG HTML often 202/403 or connect timeouts.
     backends: tuple[_Backend, ...] = (
+        _search_bing_html,
+        _search_brave_html,
         _search_duckduckgo_html,
         _search_duckduckgo_lite,
-        _search_brave_html,
-        _search_bing_html,
     )
     outcomes: list[str] = []
     seen: set[str] = set()
@@ -426,13 +427,13 @@ async def search_web_urls(
                     seen=seen,
                     deadline=deadline,
                 )
-            except WebResearchError as exc:
-                outcomes.append(f"{backend.__name__}: {exc}")
+            except (WebResearchError, httpx.HTTPError, httpx.TimeoutException, OSError) as exc:
+                outcomes.append(f"{backend.__name__}: {type(exc).__name__}: {exc!r}")
                 logger.warning(
                     "Web search backend %s failed query=%r: %s",
                     backend.__name__,
                     q,
-                    exc,
+                    repr(exc),
                 )
                 continue
             if urls:

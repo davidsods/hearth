@@ -13,13 +13,16 @@ MAX_OFFERED_TOOLS_PER_TURN = 7
 
 RESEARCH_WEB_TOOL_NAME = "research_web_page"
 SEARCH_WEB_TOOL_NAME = "search_web"
+WEB_PRESEARCH_TOOL_NAMES = frozenset({SEARCH_WEB_TOOL_NAME, RESEARCH_WEB_TOOL_NAME})
+WEB_INTENT_TOOLS = frozenset(WEB_PRESEARCH_TOOL_NAMES)
+WEB_FETCH_ONLY_TOOLS = frozenset({RESEARCH_WEB_TOOL_NAME})
 SAVE_PREFERENCE_TOOL_NAME = "save_preference"
 PROPOSE_SKILL_TOOL_NAME = "propose_skill"
 SEARCH_LOCAL_FILES_TOOL_NAME = "search_local_files"
 
-WEB_INTENT_TOOLS = frozenset({SEARCH_WEB_TOOL_NAME, RESEARCH_WEB_TOOL_NAME})
 PREFERENCE_INTENT_TOOLS = frozenset({SAVE_PREFERENCE_TOOL_NAME, "list_preferences"})
 PREFERENCE_INCOMPLETE_TOOLS = frozenset({"list_preferences"})
+PREFERENCE_LIST_TOOLS = frozenset({"list_preferences"})
 FILE_INTENT_TOOLS = frozenset({SEARCH_LOCAL_FILES_TOOL_NAME})
 SKILL_INTENT_TOOLS = frozenset(
     {PROPOSE_SKILL_TOOL_NAME, "list_skills", "invoke_skill"}
@@ -46,6 +49,7 @@ def resolve_offered_tool_names(
     profile: ToolProfile,
     user_turn_text: str = "",
     tool_allowlist: frozenset[str] | None = None,
+    web_presearch_done: bool = False,
 ) -> list[str]:
     """Tool names that will be sent to Ollama after profile, intent, and stub filters."""
     if profile == "none":
@@ -67,6 +71,9 @@ def resolve_offered_tool_names(
     elif profile == "all":
         names = [n for n in names if n in WEB_INTENT_TOOLS]
 
+    if web_presearch_done:
+        names = [n for n in names if n in WEB_PRESEARCH_TOOL_NAMES]
+
     user_text = user_turn_text or ""
     if user_message_requests_preference_save(user_text):
         names = [n for n in names if n != PROPOSE_SKILL_TOOL_NAME]
@@ -86,6 +93,7 @@ def advertised_tool_names_for_profile(
     *,
     user_turn_text: str = "",
     tool_allowlist: frozenset[str] | None = None,
+    web_presearch_done: bool = False,
 ) -> list[str]:
     """Tool names that will be sent to Ollama for this profile (mirrors prepare_hearth_tools)."""
     return resolve_offered_tool_names(
@@ -93,6 +101,7 @@ def advertised_tool_names_for_profile(
         profile=profile,
         user_turn_text=user_turn_text,
         tool_allowlist=tool_allowlist,
+        web_presearch_done=web_presearch_done,
     )
 
 
@@ -103,12 +112,14 @@ async def prepare_hearth_tools(
     profile: ToolProfile = getattr(ctx.deps, "tool_profile", "all")
     user_text = getattr(ctx.deps, "user_turn_text", "") or ""
     allowlist = getattr(ctx.deps, "tool_allowlist", None)
+    presearch = bool(getattr(ctx.deps, "web_presearch_done", False))
     allowed_names = set(
         resolve_offered_tool_names(
             [td.name for td in tool_defs],
             profile=profile,
             user_turn_text=user_text,
             tool_allowlist=allowlist,
+            web_presearch_done=presearch,
         )
     )
     return [td for td in tool_defs if td.name in allowed_names]

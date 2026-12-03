@@ -142,6 +142,8 @@ cases:
           allowed_tools:
             - search_web
             - research_web_page
+          require_tools:
+            - search_web
   - name: rel-route-ollama-schema-smoke
     inputs:
       prompt: Could you check the web for weather in Paris?

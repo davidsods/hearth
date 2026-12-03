@@ -23,6 +23,30 @@ def test_classify_web_research() -> None:
     assert classify_turn_intent("Please look up weather on the web") == TurnIntent.WEB_RESEARCH
 
 
+def test_classify_check_the_web_for() -> None:
+    assert classify_turn_intent("Could you check the web for weather in Paris?") == (
+        TurnIntent.WEB_RESEARCH
+    )
+
+
+def test_classify_preference_list() -> None:
+    assert (
+        classify_turn_intent("List my saved preferences in plain text")
+        == TurnIntent.PREFERENCE_LIST
+    )
+
+
+def test_explicit_url_fetch_offers_research_only() -> None:
+    from hearth_daemon.intent_router import build_turn_route
+    from hearth_daemon.tool_prepare import RESEARCH_WEB_TOOL_NAME
+
+    route = build_turn_route(
+        "Please fetch https://example.com/doc and summarize it.",
+        TurnIntent.WEB_RESEARCH,
+    )
+    assert route.tool_allowlist == frozenset({RESEARCH_WEB_TOOL_NAME})
+
+
 def test_classify_stub_reminder() -> None:
     assert classify_turn_intent("Remind me to call mom at 5") == TurnIntent.STUB_CAPABILITY
 

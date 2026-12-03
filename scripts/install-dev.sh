@@ -757,6 +757,11 @@ EOF
 
 run_install_dry_run() {
   log "Dry run: install libraries loaded"
+  # Never write the real receipt in a dry run: it forces ollama_installed_by_hearth=1, which
+  # would make a later `uninstall --remove-everything` brew-uninstall a pre-existing Ollama
+  # (PIP-54: pytest on a dev Mac overwrote the real receipt this way).
+  HOME="$(mktemp -d "${TMPDIR:-/tmp}/hearth-install-dry-run.XXXXXX")"
+  export HOME
   if has_cmd python3; then
     local py
     py="$(command -v python3)"
