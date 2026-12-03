@@ -9,6 +9,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_mac_verify_script_tree_exists() -> None:
     required = [
+        "scripts/post-merge-verify.sh",
+        "scripts/com.hearth.post-merge-verify.plist.template",
         "scripts/hearth-mac-verify.sh",
         "scripts/mac-verify-preflight.sh",
         "scripts/hearth-sync-launch-agent.sh",

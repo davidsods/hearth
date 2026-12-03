@@ -34,6 +34,7 @@ jobs:
           bash -n scripts/e2e-dev.sh
           bash -n scripts/hearth-eval.sh
           bash -n scripts/hearth-mac-verify.sh
+          bash -n scripts/post-merge-verify.sh
           bash -n scripts/mac-verify-preflight.sh
           bash -n scripts/hearth-sync-launch-agent.sh
           bash -n scripts/hearth-telegram-e2e.sh
@@ -61,7 +62,7 @@ jobs:
             scripts/ci-bundled-daemon-smoke.sh \
             scripts/lib/build-tg-tools.sh scripts/lib/hearth-app-lifecycle.sh \
             scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-mac-verify.sh \
-            scripts/hearth-telegram-e2e.sh
+            scripts/post-merge-verify.sh scripts/hearth-telegram-e2e.sh
       - name: Install script dry run (checkout path)
         run: HEARTH_INSTALL_DRY_RUN=1 bash scripts/install-dev.sh
       - name: Uninstall script dry run (checkout path)
