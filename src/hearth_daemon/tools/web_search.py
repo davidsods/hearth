@@ -1,12 +1,14 @@
-"""Lightweight web search (DuckDuckGo HTML) to discover real URLs."""
+"""Lightweight web search (HTML scrapers, no API keys) to discover real URLs."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
+import time
 from html.parser import HTMLParser
-from urllib.parse import quote_plus
+from typing import Awaitable, Callable
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 
@@ -15,16 +17,17 @@ from hearth_daemon.tools.web_research import USER_AGENT, WebResearchError
 
 logger = logging.getLogger(__name__)
 
+_SEARCH_BUDGET_SEC = 6.0
 _DDG_HTML = "https://html.duckduckgo.com/html/"
+_DDG_LITE = "https://lite.duckduckgo.com/lite/"
+_BRAVE_HTML = "https://search.brave.com/search"
+_BING_HTML = "https://www.bing.com/search"
 _DDG_RETRYABLE_STATUS = frozenset({202, 429, 502, 503})
-_DDG_MAX_ATTEMPTS = 4
-_DDG_BACKOFF_SEC = (0.4, 1.0, 2.0)
 
 
 class _ResultLinkParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
-        self._in_result_link = False
         self.urls: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: object) -> None:
@@ -35,15 +38,249 @@ class _ResultLinkParser(HTMLParser):
         if "result__a" in cls:
             href = attrs_dict.get("href", "")
             if href.startswith("http"):
-                self._in_result_link = True
                 try:
                     self.urls.append(normalize_research_url(href))
                 except ValueError:
                     pass
 
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "a":
-            self._in_result_link = False
+
+def _collect_unique_urls(
+    candidates: list[str],
+    *,
+    max_results: int,
+    seen: set[str],
+    skip_hosts: frozenset[str] = frozenset(),
+) -> list[str]:
+    out: list[str] = []
+    for href in candidates:
+        if href in seen:
+            continue
+        if any(host in href for host in skip_hosts):
+            continue
+        try:
+            url = normalize_research_url(href)
+        except ValueError:
+            continue
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+        if len(out) >= max_results:
+            break
+    return out
+
+
+def _href_links(html: str, *, class_hint: str | None = None) -> list[str]:
+    if class_hint:
+        pattern = rf'<a[^>]+class="[^"]*{re.escape(class_hint)}[^"]*"[^>]+href="(https?://[^"]+)"'
+    else:
+        pattern = r'href="(https?://[^"]+)"'
+    return re.findall(pattern, html, flags=re.IGNORECASE)
+
+
+async def _post_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    data: dict[str, str],
+    deadline: float,
+    max_attempts: int,
+    backoff_sec: tuple[float, ...],
+) -> httpx.Response:
+    resp: httpx.Response | None = None
+    for attempt in range(max_attempts):
+        if time.monotonic() >= deadline:
+            break
+        resp = await client.post(
+            url,
+            data=data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        if resp.status_code in _DDG_RETRYABLE_STATUS:
+            wait = backoff_sec[min(attempt, len(backoff_sec) - 1)]
+            logger.warning(
+                "Web search HTTP %s from %s; retry %s/%s in %.1fs",
+                resp.status_code,
+                urlparse(url).netloc,
+                attempt + 1,
+                max_attempts,
+                wait,
+            )
+            await asyncio.sleep(wait)
+            continue
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise WebResearchError(
+                f"Web search HTTP {exc.response.status_code} from {urlparse(url).netloc}."
+            ) from exc
+        return resp
+    code = resp.status_code if resp is not None else "unknown"
+    raise WebResearchError(
+        f"Web search failed after {max_attempts} attempts (last HTTP {code})."
+    )
+
+
+async def _get_with_status(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: dict[str, str],
+    deadline: float,
+) -> httpx.Response:
+    if time.monotonic() >= deadline:
+        raise WebResearchError("Web search time budget exhausted.")
+    resp = await client.get(url, params=params)
+    if resp.status_code in _DDG_RETRYABLE_STATUS:
+        raise WebResearchError(f"Web search HTTP {resp.status_code} from {urlparse(url).netloc}.")
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise WebResearchError(
+            f"Web search HTTP {exc.response.status_code} from {urlparse(url).netloc}."
+        ) from exc
+    return resp
+
+
+async def _search_duckduckgo_html(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    max_results: int,
+    seen: set[str],
+    deadline: float,
+) -> list[str]:
+    resp = await _post_with_retry(
+        client,
+        _DDG_HTML,
+        data={"q": query},
+        deadline=deadline,
+        max_attempts=2,
+        backoff_sec=(0.35, 0.75),
+    )
+    parser = _ResultLinkParser()
+    parser.feed(resp.text)
+    urls = _collect_unique_urls(
+        parser.urls,
+        max_results=max_results,
+        seen=seen,
+        skip_hosts=frozenset({"duckduckgo.com"}),
+    )
+    if not urls:
+        urls = _collect_unique_urls(
+            _href_links(resp.text),
+            max_results=max_results,
+            seen=seen,
+            skip_hosts=frozenset({"duckduckgo.com"}),
+        )
+    return urls
+
+
+async def _search_duckduckgo_lite(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    max_results: int,
+    seen: set[str],
+    deadline: float,
+) -> list[str]:
+    resp = await _get_with_status(
+        client,
+        _DDG_LITE,
+        params={"q": query},
+        deadline=deadline,
+    )
+    links = _href_links(resp.text, class_hint="result-link")
+    if not links:
+        links = _href_links(resp.text)
+    return _collect_unique_urls(
+        links,
+        max_results=max_results,
+        seen=seen,
+        skip_hosts=frozenset({"duckduckgo.com"}),
+    )
+
+
+async def _search_brave_html(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    max_results: int,
+    seen: set[str],
+    deadline: float,
+) -> list[str]:
+    resp = await _get_with_status(
+        client,
+        _BRAVE_HTML,
+        params={"q": query, "source": "web"},
+        deadline=deadline,
+    )
+    links = _href_links(resp.text, class_hint="result-header")
+    if not links:
+        links = [
+            m.group(1)
+            for m in re.finditer(
+                r'data-url="(https?://[^"]+)"',
+                resp.text,
+                flags=re.IGNORECASE,
+            )
+        ]
+    return _collect_unique_urls(
+        links,
+        max_results=max_results,
+        seen=seen,
+        skip_hosts=frozenset({"search.brave.com", "brave.com"}),
+    )
+
+
+async def _search_bing_html(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    max_results: int,
+    seen: set[str],
+    deadline: float,
+) -> list[str]:
+    resp = await _get_with_status(
+        client,
+        _BING_HTML,
+        params={"q": query},
+        deadline=deadline,
+    )
+    links = [
+        m.group(1)
+        for m in re.finditer(
+            r'<li class="b_algo"[^>]*>.*?<a href="(https?://[^"]+)"',
+            resp.text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+    ]
+    if not links:
+        links = _href_links(resp.text, class_hint="tilk")
+    return _collect_unique_urls(
+        links,
+        max_results=max_results,
+        seen=seen,
+        skip_hosts=frozenset({"bing.com", "microsoft.com"}),
+    )
+
+
+_Backend = Callable[
+    [httpx.AsyncClient, str],
+    Awaitable[list[str]],
+]
+
+
+async def _run_backend(
+    backend: _Backend,
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    max_results: int,
+    seen: set[str],
+    deadline: float,
+) -> list[str]:
+    return await backend(client, query, max_results=max_results, seen=seen, deadline=deadline)
 
 
 async def search_web_urls(
@@ -59,66 +296,45 @@ async def search_web_urls(
     if client is None:
         client = httpx.AsyncClient(
             follow_redirects=True,
-            timeout=15.0,
+            timeout=httpx.Timeout(8.0, connect=4.0),
             headers={"User-Agent": USER_AGENT},
         )
+    deadline = time.monotonic() + _SEARCH_BUDGET_SEC
+    backends: tuple[_Backend, ...] = (
+        _search_duckduckgo_html,
+        _search_duckduckgo_lite,
+        _search_brave_html,
+        _search_bing_html,
+    )
+    last_error: WebResearchError | None = None
+    seen: set[str] = set()
     try:
-        resp: httpx.Response | None = None
-        for attempt in range(_DDG_MAX_ATTEMPTS):
-            resp = await client.post(
-                _DDG_HTML,
-                data={"q": q},
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-            if resp.status_code in _DDG_RETRYABLE_STATUS:
-                wait = _DDG_BACKOFF_SEC[min(attempt, len(_DDG_BACKOFF_SEC) - 1)]
-                logger.warning(
-                    "DuckDuckGo HTML search HTTP %s for query=%r; retry %s/%s in %.1fs",
-                    resp.status_code,
-                    q,
-                    attempt + 1,
-                    _DDG_MAX_ATTEMPTS,
-                    wait,
-                )
-                await asyncio.sleep(wait)
-                continue
-            try:
-                resp.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                raise WebResearchError(
-                    f"Web search HTTP {exc.response.status_code} from DuckDuckGo."
-                ) from exc
-            break
-        else:
-            code = resp.status_code if resp is not None else "unknown"
-            raise WebResearchError(
-                f"Web search failed after {_DDG_MAX_ATTEMPTS} attempts (last HTTP {code})."
-            )
-        parser = _ResultLinkParser()
-        parser.feed(resp.text)
-        urls: list[str] = []
-        seen: set[str] = set()
-        for url in parser.urls:
-            if url in seen:
-                continue
-            seen.add(url)
-            urls.append(url)
-            if len(urls) >= max_results:
+        for backend in backends:
+            if time.monotonic() >= deadline:
                 break
-        if not urls:
-            # Fallback: extract http(s) links from page (rare DDG layout change).
-            for match in re.finditer(r'href="(https?://[^"]+)"', resp.text):
-                try:
-                    url = normalize_research_url(match.group(1))
-                except ValueError:
-                    continue
-                if url in seen or "duckduckgo.com" in url:
-                    continue
-                seen.add(url)
-                urls.append(url)
-                if len(urls) >= max_results:
-                    break
-        return urls
+            try:
+                urls = await _run_backend(
+                    backend,
+                    client,
+                    q,
+                    max_results=max_results,
+                    seen=seen,
+                    deadline=deadline,
+                )
+            except WebResearchError as exc:
+                last_error = exc
+                logger.warning(
+                    "Web search backend %s failed query=%r: %s",
+                    backend.__name__,
+                    q,
+                    exc,
+                )
+                continue
+            if urls:
+                return urls[:max_results]
+        if last_error is not None:
+            raise last_error
+        raise WebResearchError("Web search returned no results.")
     finally:
         if owns_client:
             await client.aclose()

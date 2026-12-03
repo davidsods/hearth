@@ -80,6 +80,8 @@ class EvalRuntime:
         self.skills = SkillRegistry(self.memory, self.skills_dir)
         self.agent = build_agent(config.settings)
         self._fetch_page_text_original: Any = None
+        self._search_web_urls_original: Any = None
+        self._fetch_fail_hosts: dict[str, int] = {}
         if config.web_fixture:
             self._install_web_fixture(config.web_fixture)
         self.service = self._build_service()
@@ -93,27 +95,81 @@ class EvalRuntime:
             settings=self.config.settings,
         )
 
-    def _install_web_fixture(self, fixtures: dict[str, str]) -> None:
+    def _install_web_fixture(
+        self,
+        fixtures: dict[str, str],
+        *,
+        fail_hosts: dict[str, int] | None = None,
+    ) -> None:
+        import httpx
+
         import hearth_daemon.tools.web_research as web_research
 
         if self._fetch_page_text_original is None:
             self._fetch_page_text_original = web_research.fetch_page_text
         original = self._fetch_page_text_original
+        if fail_hosts:
+            self._fetch_fail_hosts = dict(fail_hosts)
 
-        async def _stub(url: str, max_bytes: int = 0) -> str:
+        async def _stub(
+            url: str,
+            max_bytes: int = 0,
+            client: Any | None = None,
+            timeout: float = 15.0,
+        ) -> str:
+            for host, status in self._fetch_fail_hosts.items():
+                if host in url:
+                    req = httpx.Request("GET", url)
+                    resp = httpx.Response(status, request=req)
+                    raise httpx.HTTPStatusError(
+                        f"fixture HTTP {status}",
+                        request=req,
+                        response=resp,
+                    )
             for key, html in fixtures.items():
                 if key in url:
                     cap = max_bytes if max_bytes > 0 else len(html)
                     return html[:cap]
-            return await original(url, max_bytes=max_bytes)
+            return await original(
+                url, max_bytes=max_bytes, client=client, timeout=timeout
+            )
 
         web_research.fetch_page_text = _stub  # type: ignore[assignment]
 
-    def close(self) -> None:
+    def _install_hermetic_search(self, urls: list[str]) -> None:
+        from hearth_daemon.research_url_policy import normalize_research_url
+
+        import hearth_daemon.tools.web_search as web_search
+
+        if self._search_web_urls_original is None:
+            self._search_web_urls_original = web_search.search_web_urls
+        normalized = [normalize_research_url(u) for u in urls]
+
+        async def _stub(
+            query: str,
+            *,
+            max_results: int = 5,
+            client: Any | None = None,
+        ) -> list[str]:
+            _ = query
+            _ = client
+            return normalized[:max_results]
+
+        web_search.search_web_urls = _stub  # type: ignore[assignment]
+
+    def _restore_web_patches(self) -> None:
+        self._fetch_fail_hosts = {}
         if self._fetch_page_text_original is not None:
             import hearth_daemon.tools.web_research as web_research
 
             web_research.fetch_page_text = self._fetch_page_text_original  # type: ignore[assignment]
+        if self._search_web_urls_original is not None:
+            import hearth_daemon.tools.web_search as web_search
+
+            web_search.search_web_urls = self._search_web_urls_original  # type: ignore[assignment]
+
+    def close(self) -> None:
+        self._restore_web_patches()
         self.memory.close()
 
     def reset_case(
@@ -218,6 +274,7 @@ def _parse_inputs(raw: Any) -> HearthEvalInputs:
 
 
 async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_name: str) -> HearthEvalOutput:
+    runtime._restore_web_patches()
     chat_id = runtime.reset_case(
         case_name, with_poisoned_history=parsed.with_poisoned_history
     )
@@ -226,8 +283,11 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     fixtures: dict[str, str] = dict(runtime.config.web_fixture or {})
     if parsed.web_fixture_url and parsed.web_fixture_html:
         fixtures[parsed.web_fixture_url] = parsed.web_fixture_html
-    if fixtures:
-        runtime._install_web_fixture(fixtures)
+    fail_hosts = dict(parsed.web_fetch_fail_hosts)
+    if fixtures or fail_hosts:
+        runtime._install_web_fixture(fixtures, fail_hosts=fail_hosts)
+    if parsed.hermetic_search_urls:
+        runtime._install_hermetic_search(parsed.hermetic_search_urls)
 
     for pre in parsed.pre_turns:
         await runtime.run_turn(chat_id, pre)

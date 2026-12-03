@@ -73,6 +73,14 @@ def test_user_message_requests_web_research_negative() -> None:
 def test_user_message_requests_web_research_positive() -> None:
     assert user_message_requests_web_research("Please look up the weather on the web") is True
     assert user_message_requests_web_research("Fetch https://example.com/page") is True
+    assert user_message_requests_web_research(
+        "Use the web to find who wrote Pride and Prejudice."
+    ) is True
+
+
+def test_use_the_web_prompt_uses_tool_profile_all() -> None:
+    route = route_turn("Use the web to find who wrote Pride and Prejudice.")
+    assert route.tool_profile == "all"
 
 
 @pytest.mark.asyncio

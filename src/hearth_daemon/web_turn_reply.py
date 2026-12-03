@@ -31,11 +31,16 @@ def finalize_web_turn_reply(
 ) -> str:
     if not research_tool_error:
         return model_reply
-    if "research_web_page" not in tools_invoked:
+    if "research_web_page" not in tools_invoked and "search_web" not in tools_invoked:
         return model_reply
     lower = (model_reply or "").lower()
     if any(m in lower for m in _FETCH_FAILURE_MARKERS):
         return model_reply
-    if user_message_requests_web_research(user_text) and urls_from_user_text(user_text):
+    if urls_from_user_text(user_text):
         return _PLAIN_FETCH_FAILURE
+    if user_message_requests_web_research(user_text):
+        return (
+            "I couldn't complete that web lookup right now, so I don't have "
+            "reliable sources to share."
+        )
     return model_reply
