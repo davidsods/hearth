@@ -21,6 +21,7 @@ from hearth_daemon.thread_history import (
 )
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
 from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
+from hearth_daemon.tools.research_fetch import fetch_deterministic_user_url_plaintext
 from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
@@ -203,6 +204,20 @@ class ConversationService:
             reply = _AGENT_TURN_FAILURE_REPLY
 
         if reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
+            if self.settings.web_research_enabled:
+                (
+                    deps.research_fetched_plaintext,
+                    fetch_err,
+                    deps.allowed_research_urls,
+                ) = await fetch_deterministic_user_url_plaintext(
+                    text,
+                    tools_invoked=tools_invoked,
+                    allowed_urls=deps.allowed_research_urls,
+                    max_bytes=self.settings.web_research_max_bytes,
+                    existing_plaintext=deps.research_fetched_plaintext,
+                )
+                if fetch_err:
+                    deps.research_tool_error = True
             reply = finalize_preference_turn_reply(
                 text,
                 reply,
