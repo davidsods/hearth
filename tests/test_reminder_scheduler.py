@@ -136,6 +136,7 @@ def _scheduler_for(
     sender: FakeSender | None = None,
     memory: FakeMemory | None = None,
     quiet: QuietHours | None = None,
+    now_fn=utc_now,
 ) -> ReminderScheduler:
     return ReminderScheduler(
         store=store,
@@ -144,6 +145,7 @@ def _scheduler_for(
         allowlist=AllowList({ALLOWED_CHAT}),
         quiet_hours=quiet,
         misfire_grace_seconds=86_400,
+        now_fn=now_fn,
     )
 
 
@@ -234,10 +236,13 @@ def test_dst_zoneinfo_has_abbreviation() -> None:
 async def test_quiet_hours_defers_proactive_send() -> None:
     tz = ZoneInfo("America/Chicago")
     quiet = QuietHours(start=time(22, 0), end=time(7, 0), tz=tz)
+    # 2026-06-02 04:00 UTC == 2026-06-01 23:00 CDT, inside 22:00–07:00 quiet hours.
+    # Freeze the scheduler clock here so start()/list_due()/quiet-hours checks do
+    # not depend on the real wall clock (a June due date is overdue in December).
     due = datetime(2026, 6, 2, 4, 0, tzinfo=timezone.utc)
     store = FakeReminderStore({"r1": _reminder(due=due, tz="America/Chicago")})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender, quiet=quiet)
+    sched = _scheduler_for(store, sender=sender, quiet=quiet, now_fn=lambda: due)
     await sched.start()
     await asyncio.sleep(0.25)
     await sched.shutdown()

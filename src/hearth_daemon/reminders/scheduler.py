@@ -7,7 +7,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
-from typing import Literal, Protocol, runtime_checkable
+from typing import Callable, Literal, Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -271,6 +271,7 @@ class ReminderScheduler:
     allowlist: ChatAllowlist
     quiet_hours: QuietHours | None = None
     misfire_grace_seconds: int = DEFAULT_MISFIRE_GRACE_SECONDS
+    now_fn: Callable[[], datetime] = utc_now
     _scheduler: AsyncIOScheduler | None = None
     _fired_job_guard: asyncio.Lock | None = None
     _last_fired_by_chat: dict[str, str] | None = None
@@ -304,7 +305,7 @@ class ReminderScheduler:
     async def rebuild_jobs(self, *, fire_overdue: bool = False) -> None:
         """Re-register in-memory APScheduler jobs from pending reminder rows."""
         assert self._scheduler is not None
-        now = utc_now()
+        now = self.now_fn()
         if fire_overdue:
             for reminder in self.store.list_due(now):
                 if reminder.status not in ("pending", "snoozed"):
@@ -370,7 +371,7 @@ class ReminderScheduler:
                 )
                 return
 
-            now = utc_now()
+            now = self.now_fn()
             if self.quiet_hours is not None:
                 defer = self.quiet_hours.defer_until(now)
                 if defer is not None and defer > now:
@@ -428,7 +429,7 @@ class ReminderScheduler:
         """
         if parse_complete_reply(text):
             return self._complete_latest_fired(chat_id)
-        delta = parse_snooze_reply(text)
+        delta = parse_snooze_reply(text, now_utc=self.now_fn())
         if delta is None:
             return False
         return await self._snooze_latest_fired(chat_id, delta)
@@ -454,7 +455,7 @@ class ReminderScheduler:
         reminder = self.store.get(rid)
         if reminder is None or reminder.status != "fired":
             return False
-        until = utc_now() + delta
+        until = self.now_fn() + delta
         self.store.snooze(rid, _utc_iso(until))
         assert self._scheduler is not None
         self._reschedule_snooze(rid, until)
