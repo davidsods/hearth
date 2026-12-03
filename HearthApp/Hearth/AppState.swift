@@ -184,7 +184,11 @@ final class AppState: ObservableObject {
             guard hearthStatus.state == .working || hearthStatus.state == .starting else {
                 return
             }
-            completeOnboarding()
+            if config.skipTelegramForNow
+                || (config.devTestInstall && config.allowUnrestricted)
+                || TelegramAllowlistStore.isAllowlistConfigured(config: config) {
+                completeOnboarding()
+            }
         } catch {
             lastError = error.localizedDescription
             if lastError == nil || lastError?.isEmpty == true {

@@ -1,5 +1,16 @@
 import Foundation
 
+enum TelegramTokenStoreError: LocalizedError {
+    case emptyToken
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyToken:
+            return "Paste a BotFather token first."
+        }
+    }
+}
+
 /// Load Telegram token from disk without logging or displaying it.
 enum TelegramTokenStore {
     private static let preserveRelative = ".hearth/telegram-bot-token"
@@ -14,7 +25,22 @@ enum TelegramTokenStore {
             .appendingPathComponent("secrets/telegram-bot-token")
     }
 
+    static func saveToken(_ token: String) throws {
+        let cleaned = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw TelegramTokenStoreError.emptyToken }
+        let dest = vaultTokenURL()
+        let dir = dest.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try (cleaned + "\n").write(to: dest, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dest.path)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        _ = TelegramTokenKeychain.save(cleaned)
+    }
+
     static func loadToken() -> String? {
+        if let fromKeychain = TelegramTokenKeychain.load() {
+            return fromKeychain
+        }
         if let fromVault = readTokenFile(vaultTokenURL()) {
             return fromVault
         }

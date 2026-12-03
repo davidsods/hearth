@@ -8,6 +8,7 @@ struct OnboardingView: View {
         ollamaReachable: false,
         modelReady: false,
         telegramReady: false,
+        telegramTokenReady: false,
         venvReady: false,
         daemonHealthy: false,
         envFileReady: false
@@ -15,6 +16,7 @@ struct OnboardingView: View {
     @State private var editRepo = false
     @State private var editOllama = false
     @State private var editTelegram = false
+    @State private var telegramAllowlistReady = false
     @State private var busy = false
     @State private var didRunBootstrap = false
     @State private var preflight: MacPreflightReport?
@@ -167,8 +169,12 @@ struct OnboardingView: View {
 
     private var telegramSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            let masked = TelegramTokenStore.connectedStatusLine()
-            let detail = masked ?? "BotFather token for Telegram channel"
+            let detail: String = {
+                if detection.telegramReady {
+                    return TelegramTokenStore.connectedStatusLine() ?? "Telegram linked"
+                }
+                return "Create a bot with BotFather and link your chat"
+            }()
             onboardingCheckRow(
                 title: "Telegram",
                 detail: detail,
@@ -176,19 +182,34 @@ struct OnboardingView: View {
                 editAction: { editTelegram.toggle() }
             )
             if editTelegram || !detection.telegramReady {
-                if config.devTestInstall {
-                    Text("Paste only if you do not have a preserved token.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            TelegramOnboardingStepView(
+                token: $config.telegramToken,
+                skipTelegram: $config.skipTelegramForNow,
+                pairingCode: $config.telegramPairingCode,
+                allowlistReady: $telegramAllowlistReady,
+                allowUnrestricted: $config.allowUnrestricted,
+                devTestInstall: config.devTestInstall
+            )
+            .onChange(of: config.telegramToken) { _, _ in
+                Task { await refreshDetection() }
+            }
+            .onChange(of: config.skipTelegramForNow) { _, _ in
+                Task { await refreshDetection() }
+            }
+            .onChange(of: telegramAllowlistReady) { _, _ in
+                let envAllow = TelegramAllowlistStore.loadAllowedChatIdsFromEnv()
+                if !envAllow.isEmpty {
+                    config.allowedChatIds = envAllow
                 }
-                SecureField("BotFather token", text: $config.telegramToken)
-                    .textFieldStyle(.roundedBorder)
-                    .onChange(of: config.telegramToken) { _, _ in
+                Task { await refreshDetection() }
+            }
+            if config.devTestInstall {
+                Toggle("Allow any chat (local dogfooding only)", isOn: $config.allowUnrestricted)
+                    .font(.caption)
+                    .onChange(of: config.allowUnrestricted) { _, _ in
                         Task { await refreshDetection() }
                     }
-                TextField("Allowed chat IDs (comma-separated)", text: $config.allowedChatIds)
-                    .textFieldStyle(.roundedBorder)
-                Toggle("Allow any chat (local dogfooding only)", isOn: $config.allowUnrestricted)
+            }
             }
         }
     }
@@ -318,6 +339,7 @@ struct OnboardingView: View {
 
     private func finishIfDaemonHealthy() async {
         guard detection.readyToFinish else { return }
+        guard detection.telegramReady else { return }
         await appState.runDoctor()
         if appState.hearthStatus.state == .working {
             appState.completeOnboarding()

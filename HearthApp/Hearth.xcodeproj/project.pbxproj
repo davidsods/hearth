@@ -36,6 +36,12 @@
 		E1000000000000000000003B /* StatusMenuModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003A /* StatusMenuModel.swift */; };
 		E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003C /* StatusMenuModelTests.swift */; };
 		E1000000000000000000003F /* MacPreflightService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003E /* MacPreflightService.swift */; };
+		E10000000000000000000070 /* TelegramOnboardingStepView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000071 /* TelegramOnboardingStepView.swift */; };
+		E10000000000000000000072 /* TelegramBotFatherLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000073 /* TelegramBotFatherLink.swift */; };
+		E10000000000000000000074 /* TelegramGetMeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000075 /* TelegramGetMeClient.swift */; };
+		E10000000000000000000076 /* TelegramPairingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000077 /* TelegramPairingStore.swift */; };
+		E10000000000000000000078 /* TelegramAllowlistStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000079 /* TelegramAllowlistStore.swift */; };
+		E1000000000000000000007A /* TelegramTokenKeychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000007B /* TelegramTokenKeychain.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -72,6 +78,12 @@
 		E1000000000000000000003A /* StatusMenuModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModel.swift; sourceTree = "<group>"; };
 		E1000000000000000000003C /* StatusMenuModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModelTests.swift; sourceTree = "<group>"; };
 		E1000000000000000000003E /* MacPreflightService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreflightService.swift; sourceTree = "<group>"; };
+		E10000000000000000000071 /* TelegramOnboardingStepView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramOnboardingStepView.swift; sourceTree = "<group>"; };
+		E10000000000000000000073 /* TelegramBotFatherLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramBotFatherLink.swift; sourceTree = "<group>"; };
+		E10000000000000000000075 /* TelegramGetMeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramGetMeClient.swift; sourceTree = "<group>"; };
+		E10000000000000000000077 /* TelegramPairingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramPairingStore.swift; sourceTree = "<group>"; };
+		E10000000000000000000079 /* TelegramAllowlistStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramAllowlistStore.swift; sourceTree = "<group>"; };
+		E1000000000000000000007B /* TelegramTokenKeychain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramTokenKeychain.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -115,6 +127,12 @@
 				E10000000000000000000035 /* InstallState.swift */,
 				E10000000000000000000036 /* OnboardingDetection.swift */,
 				E10000000000000000000037 /* TelegramTokenStore.swift */,
+				E1000000000000000000007B /* TelegramTokenKeychain.swift */,
+				E10000000000000000000073 /* TelegramBotFatherLink.swift */,
+				E10000000000000000000075 /* TelegramGetMeClient.swift */,
+				E10000000000000000000077 /* TelegramPairingStore.swift */,
+				E10000000000000000000079 /* TelegramAllowlistStore.swift */,
+				E10000000000000000000071 /* TelegramOnboardingStepView.swift */,
 				E10000000000000000000018 /* OnboardingView.swift */,
 				E10000000000000000000019 /* StatusMenuView.swift */,
 				E1000000000000000000003A /* StatusMenuModel.swift */,
@@ -291,6 +309,12 @@
 				E1000000000000000000000B /* AutoUpdateController.swift in Sources */,
 				E1000000000000000000000C /* IMessagePermissionChecker.swift in Sources */,
 				E1000000000000000000000D /* IMessageOnboardingStepView.swift in Sources */,
+				E10000000000000000000070 /* TelegramOnboardingStepView.swift in Sources */,
+				E10000000000000000000072 /* TelegramBotFatherLink.swift in Sources */,
+				E10000000000000000000074 /* TelegramGetMeClient.swift in Sources */,
+				E10000000000000000000076 /* TelegramPairingStore.swift in Sources */,
+				E10000000000000000000078 /* TelegramAllowlistStore.swift in Sources */,
+				E1000000000000000000007A /* TelegramTokenKeychain.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

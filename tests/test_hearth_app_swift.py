@@ -98,6 +98,24 @@ def test_onboarding_finish_uses_working_state():
     assert "doctorSummary" not in onboarding
 
 
+def test_telegram_onboarding_step_guided_botfather():
+    step = (ROOT / "HearthApp/Hearth/TelegramOnboardingStepView.swift").read_text(encoding="utf-8")
+    assert "TelegramOnboardingStepView" in step
+    assert "Open BotFather in Telegram" in step
+    assert "Paste from clipboard" in step
+    assert "Verify token" in step
+    assert "/start" in step
+    link = (ROOT / "HearthApp/Hearth/TelegramBotFatherLink.swift").read_text(encoding="utf-8")
+    assert "tg://resolve?domain=BotFather" in link
+    assert "https://t.me/BotFather" in link
+    assert "TelegramOnboardingStepView" in (ROOT / "HearthApp/Hearth/OnboardingView.swift").read_text(
+        encoding="utf-8"
+    )
+    token_store = (ROOT / "HearthApp/Hearth/TelegramTokenStore.swift").read_text(encoding="utf-8")
+    assert "func saveToken" in token_store
+    assert "TelegramTokenKeychain" in token_store
+
+
 def test_status_menu_view_shows_plain_state_labels():
     menu = (ROOT / "HearthApp/Hearth/StatusMenuView.swift").read_text(encoding="utf-8")
     assert "hearthStatus.titleLine" in menu

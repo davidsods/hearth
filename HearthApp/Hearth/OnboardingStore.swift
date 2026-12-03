@@ -11,6 +11,7 @@ struct OnboardingStore {
     var skipTelegramForNow: Bool
     var skipIMessageForNow: Bool
     var imessageAllowUnrestricted: Bool
+    var telegramPairingCode: String
 
     var devTestInstall: Bool
 
@@ -28,9 +29,14 @@ struct OnboardingStore {
             skipTelegramForNow: false,
             skipIMessageForNow: devTest,
             imessageAllowUnrestricted: true,
+            telegramPairingCode: TelegramPairingStore.generateCode(),
             devTestInstall: devTest
         )
         OnboardingDetection.applyInstallState(&store)
+        let envAllow = TelegramAllowlistStore.loadAllowedChatIdsFromEnv()
+        if !envAllow.isEmpty {
+            store.allowedChatIds = envAllow
+        }
         if store.telegramToken.isEmpty, let token = TelegramTokenStore.loadToken() {
             store.telegramToken = token
             store.skipTelegramForNow = false
