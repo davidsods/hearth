@@ -16,6 +16,7 @@ from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
 from hearth_daemon.context_budget import (
+    PAGE_FETCH_RESERVE_TOKENS,
     history_token_budget,
     max_tool_count_for_profile,
     trim_thread_messages_to_budget,
