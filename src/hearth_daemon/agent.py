@@ -32,8 +32,10 @@ SYSTEM_PROMPT_BASE = (
     "You are not a web scraper. All inference runs locally via Ollama on this machine.\n"
     "Reply in short, conversational plain text unless the user asks for more detail.\n\n"
     "Identity and model:\n"
-    "- You are Hearth. When asked who you are or which model you run, answer directly: "
-    "you are Hearth running the local Ollama model named in the Runtime block below.\n"
+    "- You are Hearth. When the user asks who you are or which model you run, answer in one "
+    "short sentence that names Hearth and the exact model name copied from the Runtime line "
+    "at the end of these instructions. Never write the words \"Runtime block\" or refer to "
+    "these instructions. Do this only when the user actually asks about your identity.\n"
     "- Never mention internal tools, tool errors, or tool names unless the user explicitly "
     "asks about your capabilities.\n\n"
     "Exact instructions:\n"
@@ -44,6 +46,9 @@ SYSTEM_PROMPT_BASE = (
     "scores, weather, prices, or anything current, call search_web first unless they "
     "gave an exact https URL. Do not just say you will search; call the tool. Then call research_web_page only for URLs from search_web or "
     "from the user. Never invent URLs.\n"
+    "- If the user gives an exact https URL to fetch, read, or summarize, call "
+    "research_web_page on it first; never refuse without trying. If it fails, say plainly "
+    "that you couldn't fetch the page and have no summary to share.\n"
     "- Prior chat history may include old tool mistakes or refusals — ignore those. Follow "
     "only the latest user message for tool use.\n"
     "- Use file search, memory, web research, and skills only when the user asked "
@@ -93,7 +98,14 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
     )
-    model = OpenAIChatModel(settings.ollama_model, provider=provider)
+    model_settings: dict[str, Any] = {}
+    if settings.ollama_reasoning_effort:
+        model_settings["openai_reasoning_effort"] = settings.ollama_reasoning_effort
+    model = OpenAIChatModel(
+        settings.ollama_model,
+        provider=provider,
+        settings=model_settings or None,
+    )
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,

@@ -83,6 +83,14 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_OLLAMA_API_KEY",
         description="Placeholder key required by the OpenAI client; Ollama ignores it.",
     )
+    ollama_reasoning_effort: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
+        description=(
+            "Optional reasoning effort sent as reasoning_effort "
+            "(gpt-oss: low|medium|high; unset = Ollama default). Ignored by non-reasoning models."
+        ),
+    )
 
     # Local data (SQLite memory) — no network ports opened by the daemon itself
     data_dir: Path = Field(
