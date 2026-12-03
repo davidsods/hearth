@@ -32,7 +32,10 @@ async def fetch_research_page_with_fallback(
     query = web_search_query_from_user_text(user_text)
 
     async def _search_more() -> list[str]:
-        found = await search_web_urls(query, max_results=5)
+        try:
+            found = await search_web_urls(query, max_results=5)
+        except WebResearchError:
+            return []
         for item in found:
             allowed.add(item)
         return found

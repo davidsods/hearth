@@ -16,6 +16,17 @@ def test_replaces_invented_summary_after_fetch_error() -> None:
     assert "quantum" not in reply.lower()
 
 
+def test_replaces_invented_summary_after_search_error() -> None:
+    reply = finalize_web_turn_reply(
+        "Use the web to find who wrote Pride and Prejudice.",
+        "Jane Austen definitely wrote it according to my memory.",
+        tools_invoked=["search_web"],
+        research_tool_error=True,
+    )
+    assert "web lookup" in reply.lower()
+    assert "memory" not in reply.lower()
+
+
 def test_keeps_honest_model_failure_wording() -> None:
     original = "I could not fetch that URL — it looks dead."
     assert (

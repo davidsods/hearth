@@ -25,6 +25,7 @@ from hearth_daemon.tools.reminders_adapter import (
 from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
+from hearth_daemon.tools.web_research import WebResearchError
 from hearth_daemon.tools.web_search import search_web_urls
 
 logger = logging.getLogger(__name__)
@@ -74,8 +75,13 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
         capped = max(1, min(8, limit))
         try:
             urls = await search_web_urls(query.strip() or ctx.deps.user_turn_text, max_results=capped)
+        except WebResearchError as exc:
+            logger.warning("search_web failed query=%r err=%s", query, exc)
+            ctx.deps.research_tool_error = True
+            return f"TOOL_ERROR: Web search failed ({exc}). Do not invent URLs."
         except Exception as exc:
             logger.warning("search_web failed query=%r err=%s", query, exc)
+            ctx.deps.research_tool_error = True
             return f"TOOL_ERROR: Web search failed ({exc}). Do not invent URLs."
         if not urls:
             return "TOOL_ERROR: No search results. Do not invent URLs."
