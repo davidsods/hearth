@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Remove Hearth dev-test install using install-receipt.json (safe, idempotent).
-# Does not remove Homebrew, gh, or Xcode CLT.
+# Does not remove Homebrew, gh, or Xcode CLT unless remove-everything mode tracks them.
 #
-# Default uninstall keeps Telegram secrets and any Ollama model Hearth pulled (fast reinstall).
-# Pass --purge or HEARTH_UNINSTALL_PURGE=1 to wipe secrets and run `ollama rm` on the receipt model.
+# Modes (HEA-35):
+#   --keep-data            Uninstall app + LaunchAgent; keep hearth.db, prefs, Telegram, logs.
+#   --remove-everything    Full wipe (alias: --purge, HEARTH_UNINSTALL_PURGE=1).
+#   Interactive menu when run from a TTY with no mode flag.
+#   --yes                  Skip confirmation (required for scripts / CI non-interactive).
+#   --remove-ollama-models Explicitly delete receipt-tracked Ollama model (remove-everything only).
 set -euo pipefail
 
 REPO_SLUG="${HEARTH_GITHUB_REPO:-davidsods/hearth}"
+_hearth_script_self="${BASH_SOURCE[0]:-}"
 _HEARTH_PIPE_LIB_TMP=""
 
 hearth_fetch_script_raw() {
@@ -38,8 +43,6 @@ hearth_fetch_script_raw() {
   return 1
 }
 
-_hearth_script_self="${BASH_SOURCE[0]:-}"
-
 hearth_load_install_libs() {
   local script_self="${1:-}"
   if [[ -n "${script_self}" ]] && [[ "${script_self}" == *uninstall-dev.sh ]] && [[ -f "${script_self}" ]]; then
@@ -47,13 +50,18 @@ hearth_load_install_libs() {
     # shellcheck source=lib/hearth-script-bootstrap.sh
     source "${SCRIPT_DIR}/lib/hearth-script-bootstrap.sh"
     hearth_source_install_receipt_from_checkout
+    # shellcheck source=lib/hearth-uninstall-lib.sh
+    source "${SCRIPT_DIR}/lib/hearth-uninstall-lib.sh"
     return 0
   fi
   _HEARTH_PIPE_LIB_TMP="$(mktemp -d)"
   hearth_fetch_script_raw "scripts/lib/hearth-script-bootstrap.sh" "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
+  hearth_fetch_script_raw "scripts/lib/hearth-uninstall-lib.sh" "${_HEARTH_PIPE_LIB_TMP}/hearth-uninstall-lib.sh"
   # shellcheck source=/dev/null
   source "${_HEARTH_PIPE_LIB_TMP}/hearth-script-bootstrap.sh"
   hearth_source_install_receipt_piped "${_HEARTH_PIPE_LIB_TMP}"
+  # shellcheck source=/dev/null
+  source "${_HEARTH_PIPE_LIB_TMP}/hearth-uninstall-lib.sh"
 }
 
 hearth_load_install_libs "${_hearth_script_self}"
@@ -135,36 +143,14 @@ stop_launch_agent() {
   fi
 }
 
-remove_app_support() {
+remove_app_support_purge() {
   if [[ ! -d "${DEFAULT_APP_SUPPORT}" ]]; then
     return 0
   fi
-  if [[ "${HEARTH_UNINSTALL_PURGE}" == "1" ]]; then
-    log "Removing Application Support (purge — includes Telegram token)"
-    hearth_telegram_vault_py purge >/dev/null 2>&1 || true
-    rm -rf "${DEFAULT_APP_SUPPORT}"
-    removed "${DEFAULT_APP_SUPPORT} (purged)"
-    return 0
-  fi
-  log "Removing Application Support (keeping Telegram token in secrets/)"
-  hearth_telegram_vault_py migrate >/dev/null 2>&1 || true
-  local entry base
-  shopt -s dotglob nullglob
-  for entry in "${DEFAULT_APP_SUPPORT}"/*; do
-    [[ -e "${entry}" ]] || continue
-    base="$(basename "${entry}")"
-    if [[ "${base}" == "secrets" ]]; then
-      continue
-    fi
-    rm -rf "${entry}"
-    removed "${entry}"
-  done
-  shopt -u dotglob nullglob
-  if [[ ! -d "${DEFAULT_APP_SUPPORT}/secrets" ]]; then
-    note "no Telegram secrets to keep"
-  else
-    note "${DEFAULT_APP_SUPPORT}/secrets (Telegram token — 0600)"
-  fi
+  log "Removing Application Support (purge — includes Telegram token)"
+  hearth_telegram_vault_py purge >/dev/null 2>&1 || true
+  rm -rf "${DEFAULT_APP_SUPPORT}"
+  removed "${DEFAULT_APP_SUPPORT} (purged)"
 }
 
 remove_app() {
@@ -222,8 +208,8 @@ remove_clone() {
 
 remove_ollama_model() {
   [[ "${MODEL_PULLED_BY_HEARTH}" == "1" && -n "${OLLAMA_MODEL}" ]] || return 0
-  if [[ "${HEARTH_UNINSTALL_PURGE}" != "1" ]]; then
-    note "Kept local model ${OLLAMA_MODEL} (remove with --purge)"
+  if [[ "${HEARTH_UNINSTALL_REMOVE_OLLAMA_MODELS}" != "1" ]]; then
+    note "Kept local model ${OLLAMA_MODEL} (pass --remove-ollama-models to delete)"
     return 0
   fi
   has_cmd ollama || return 0
@@ -259,39 +245,52 @@ remove_brew_python_if_installed() {
 }
 
 remove_legacy_token_files() {
-  if [[ "${HEARTH_UNINSTALL_PURGE}" == "1" ]]; then
-    hearth_telegram_vault_py purge >/dev/null 2>&1 || true
-    if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
-      rm -f "${HEARTH_TOKEN_PRESERVE_PATH}"
-      removed "${HEARTH_TOKEN_PRESERVE_PATH}"
-    fi
-    return 0
-  fi
-  # Vault is canonical; drop legacy ~/.hearth copy after migrate.
-  hearth_telegram_vault_py migrate >/dev/null 2>&1 || true
+  hearth_telegram_vault_py purge >/dev/null 2>&1 || true
   if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
     rm -f "${HEARTH_TOKEN_PRESERVE_PATH}"
-    removed "${HEARTH_TOKEN_PRESERVE_PATH} (migrated to Application Support secrets)"
+    removed "${HEARTH_TOKEN_PRESERVE_PATH}"
   fi
   if [[ -d "${HOME}/.hearth" ]] && [[ -z "$(ls -A "${HOME}/.hearth" 2>/dev/null || true)" ]]; then
     rmdir "${HOME}/.hearth" 2>/dev/null || true
   fi
 }
 
+run_keep_data() {
+  quit_hearth_app
+  stop_launch_agent
+  remove_app
+}
+
+run_remove_everything() {
+  HEARTH_UNINSTALL_PURGE=1
+  quit_hearth_app
+  stop_launch_agent
+  remove_app_support_purge
+  remove_app
+  remove_prefs_caches
+  remove_clone
+  remove_ollama_model
+  remove_ollama_if_installed_by_hearth
+  remove_brew_python_if_installed
+  remove_legacy_token_files
+  hearth_uninstall_purge_keychain_items
+}
+
 print_summary() {
   cat <<EOF
 
 ────────────────────────────────────────
-Hearth uninstall finished
+Hearth uninstall finished (${HEARTH_UNINSTALL_MODE})
 
 Receipt: $([[ "${HAS_RECEIPT}" == "1" ]] && echo "used $(hearth_receipt_path)" || echo "none — conservative defaults")
 
-Homebrew, gh, and Xcode CLT were not touched.
-Reinstall (Telegram token + Ollama model kept unless you used --purge):
+Homebrew, gh, and Xcode CLT were not touched (except formulas the installer added in remove-everything mode).
+Reinstall (data kept after --keep-data, or fresh after --remove-everything):
   gh api repos/${REPO_SLUG}/contents/scripts/install-dev.sh -H 'Accept: application/vnd.github.raw' | bash
 
-Full wipe (Telegram vault + Ollama model from receipt):
-  …/uninstall-dev.sh --purge   (or HEARTH_UNINSTALL_PURGE=1)
+Modes:
+  …/uninstall-dev.sh --keep-data [--yes]
+  …/uninstall-dev.sh --remove-everything [--yes] [--remove-ollama-models]
 
 Guide: https://github.com/${REPO_SLUG}/blob/main/docs/test-on-your-mac.md
 ────────────────────────────────────────
@@ -300,14 +299,19 @@ EOF
 
 print_uninstall_help() {
   cat <<EOF
-Hearth uninstall (receipt-driven, idempotent)
+Hearth uninstall / reset (receipt-driven, idempotent)
 
-  uninstall-dev.sh [--purge] [--help]
+  uninstall-dev.sh [--keep-data | --remove-everything] [--yes] [--plan] [--help]
 
-  --purge   Remove Telegram secrets and the Ollama model Hearth pulled (if tracked in receipt).
-            Default: keep both for a faster reinstall.
+  --keep-data              Remove Hearth.app + LaunchAgent only; keep data & Telegram.
+  --remove-everything      Full wipe (same as --purge).
+  --purge                  Alias for --remove-everything (HEA-21 compat).
+  --remove-ollama-models   With remove-everything: delete receipt-tracked model.
+  --yes                    Skip confirmation (required for piped/non-TTY runs).
+  --plan                   Print plan only (no changes).
 
-  Env: HEARTH_UNINSTALL_PURGE=1, HEARTH_UNINSTALL_REMOVE_CLONE=1, HEARTH_UNINSTALL_DRY_RUN=1
+  Env: HEARTH_UNINSTALL_PURGE=1, HEARTH_UNINSTALL_MODE=keep-data|remove-everything,
+       HEARTH_UNINSTALL_YES=1, HEARTH_UNINSTALL_REMOVE_CLONE=1, HEARTH_UNINSTALL_DRY_RUN=1
 EOF
 }
 
@@ -315,13 +319,35 @@ parse_uninstall_args() {
   local arg
   for arg in "$@"; do
     case "${arg}" in
-      --purge) HEARTH_UNINSTALL_PURGE=1 ;;
+      --keep-data) HEARTH_UNINSTALL_MODE="keep-data" ;;
+      --remove-everything|--purge)
+        HEARTH_UNINSTALL_MODE="remove-everything"
+        HEARTH_UNINSTALL_PURGE=1
+        ;;
+      --yes|-y) HEARTH_UNINSTALL_YES=1 ;;
+      --plan) HEARTH_UNINSTALL_PLAN_ONLY=1 ;;
+      --remove-ollama-models) HEARTH_UNINSTALL_REMOVE_OLLAMA_MODELS=1 ;;
       --help|-h)
         print_uninstall_help
         exit 0
         ;;
     esac
   done
+  if [[ -n "${HEARTH_UNINSTALL_MODE:-}" ]]; then
+    export HEARTH_UNINSTALL_MODE
+  fi
+}
+
+resolve_mode_for_run() {
+  if hearth_uninstall_resolve_mode; then
+    return 0
+  fi
+  if hearth_uninstall_interactive_choose_mode; then
+    export HEARTH_UNINSTALL_MODE
+    return 0
+  fi
+  print_uninstall_help >&2
+  return 1
 }
 
 main() {
@@ -334,16 +360,21 @@ main() {
   require_macos
   check_arch
   load_receipt_or_defaults
-  quit_hearth_app
-  stop_launch_agent
-  remove_app_support
-  remove_app
-  remove_prefs_caches
-  remove_clone
-  remove_ollama_model
-  remove_ollama_if_installed_by_hearth
-  remove_brew_python_if_installed
-  remove_legacy_token_files
+  resolve_mode_for_run
+  hearth_uninstall_prompt_ollama_models
+  hearth_uninstall_confirm "${HEARTH_UNINSTALL_MODE}" || exit 1
+  if [[ "${HEARTH_UNINSTALL_PLAN_ONLY}" == "1" ]]; then
+    exit 0
+  fi
+  case "${HEARTH_UNINSTALL_MODE}" in
+    keep-data) run_keep_data ;;
+    remove-everything) run_remove_everything ;;
+    *)
+      warn "Unknown mode ${HEARTH_UNINSTALL_MODE}"
+      exit 1
+      ;;
+  esac
+  hearth_uninstall_verify_results "${HEARTH_UNINSTALL_MODE}" || exit 1
   print_summary
 }
 

@@ -132,12 +132,18 @@ def test_status_menu_model_covers_every_action():
         "openLogsFolder",
         "openSettingsEnv",
         "openSetupWizard",
+        "uninstallKeepData",
+        "removeEverything",
         "quit",
     ):
         assert command in model
     assert "opensOnboardingWindow" in model
     assert "StatusMenuModel.menuItems" in menu_view
     assert "openSetupWizard" in model
+    uninstall = (ROOT / "HearthApp/Hearth/HearthUninstallService.swift").read_text(encoding="utf-8")
+    assert "uninstall-dev.sh" in uninstall
+    assert "uninstallScriptURL" in uninstall
+    assert "never log" in uninstall.lower()
     assert "showOnboarding = true" in (ROOT / "HearthApp/Hearth/AppState.swift").read_text(
         encoding="utf-8"
     )

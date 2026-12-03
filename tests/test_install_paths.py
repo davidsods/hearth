@@ -28,6 +28,7 @@ SCRIPT_FILES = [
     "scripts/uninstall-dev.sh",
     "scripts/lib/install-receipt.sh",
     "scripts/lib/hearth-script-bootstrap.sh",
+    "scripts/lib/hearth-uninstall-lib.sh",
     "scripts/hearth-daemon-bootstrap.sh",
 ]
 
@@ -70,19 +71,21 @@ def test_uninstall_stops_ollama_brew_service():
     assert "brew services stop ollama" in text
 
 
-def test_uninstall_default_keeps_telegram_secrets():
+def test_uninstall_keep_data_mode_documented():
     text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
-    assert "secrets" in text
-    assert "--purge" in text
-    assert "hearth_telegram_vault_py migrate" in text
+    lib = (REPO_ROOT / "scripts/lib/hearth-uninstall-lib.sh").read_text(encoding="utf-8")
+    assert "--keep-data" in text
+    assert "run_keep_data" in text
+    assert "hearth.db" in lib
 
 
-def test_uninstall_default_keeps_ollama_model_unless_purge():
+def test_uninstall_remove_everything_purges_secrets():
     text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
-    assert "Kept local model" in text
-    assert "remove with --purge" in text
+    assert "--remove-everything" in text
+    assert "remove_app_support_purge" in text
+    assert "hearth_telegram_vault_py purge" in text
     block = text.split("remove_ollama_model()")[1].split("remove_ollama_if_installed")[0]
-    assert "HEARTH_UNINSTALL_PURGE" in block
+    assert "HEARTH_UNINSTALL_REMOVE_OLLAMA_MODELS" in block
     assert 'ollama rm "${OLLAMA_MODEL}"' in block
 
 

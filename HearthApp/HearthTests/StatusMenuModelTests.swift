@@ -6,7 +6,7 @@ import XCTest
 final class StatusMenuModelTests: XCTestCase {
     func testMenuItemsDaemonStopped() {
         let items = StatusMenuModel.menuItems(daemonRunning: false)
-        XCTAssertEqual(items.count, 6)
+        XCTAssertEqual(items.count, 8)
         XCTAssertEqual(items[0].title, "Start daemon")
         XCTAssertEqual(items[0].command, .startDaemon)
         XCTAssertEqual(items[0].outcome, .runsAction(.startDaemon))
@@ -41,6 +41,10 @@ final class StatusMenuModelTests: XCTestCase {
                 XCTAssertEqual(item.outcome, .revealFolder)
             case .openSetupWizard:
                 XCTAssertEqual(item.outcome, .opensOnboardingWindow)
+            case .uninstallKeepData:
+                XCTAssertEqual(item.outcome, .uninstallKeepData)
+            case .removeEverything:
+                XCTAssertEqual(item.outcome, .removeEverything)
             case .quit:
                 XCTAssertEqual(item.outcome, .terminatesApp)
             }
