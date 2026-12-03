@@ -8,6 +8,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/install-receipt.sh disable=SC1091
+source "$SCRIPT_DIR/lib/install-receipt.sh"
 REPO="${HEARTH_REPO:-$HOME/hearth}"
 STATE_DIR="${HEARTH_STATE_DIR:-$HOME/.hearth}"
 LOG_FILE="${HEARTH_POST_MERGE_LOG:-$STATE_DIR/post-merge-verify.log}"
@@ -25,12 +27,27 @@ append_log() {
 
 ts_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# Ignore installer-written untracked marker; real tracked or other untracked changes stay dirty.
+repo_has_blocking_local_changes() {
+  local line status path
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    status="${line:0:2}"
+    path="${line:3}"
+    if [ "$status" = "??" ] && [ "$path" = "$HEARTH_INSTALLER_MARKER" ]; then
+      continue
+    fi
+    return 0
+  done < <(git -C "$REPO" status --porcelain)
+  return 1
+}
+
 if [ ! -d "$REPO/.git" ]; then
   append_log "ERROR $(ts_utc) repo missing or not a git checkout: $REPO"
   exit 1
 fi
 
-if [ -n "$(git -C "$REPO" status --porcelain)" ]; then
+if repo_has_blocking_local_changes; then
   append_log "DIRTY $(ts_utc) local changes present; skipping fetch, pull, and verify"
   exit 2
 fi
