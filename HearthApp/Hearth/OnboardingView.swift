@@ -225,7 +225,7 @@ struct OnboardingView: View {
     private func finishIfDaemonHealthy() async {
         guard detection.readyToFinish else { return }
         await appState.runDoctor()
-        if appState.daemonRunning && appState.doctorSummary == "All checks passed" {
+        if appState.hearthStatus.state == .working {
             appState.completeOnboarding()
         }
     }

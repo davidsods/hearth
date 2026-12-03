@@ -84,6 +84,18 @@ def test_app_state_uses_hearth_status_not_stale_doctor_string():
     assert "All checks passed" not in app_state
 
 
+def test_status_bar_controller_observes_hearth_status():
+    bar = (ROOT / "HearthApp/Hearth/StatusBarController.swift").read_text(encoding="utf-8")
+    assert "$hearthStatus" in bar
+    assert "$daemonRunning" not in bar
+
+
+def test_onboarding_finish_uses_working_state():
+    onboarding = (ROOT / "HearthApp/Hearth/OnboardingView.swift").read_text(encoding="utf-8")
+    assert "hearthStatus.state == .working" in onboarding
+    assert "doctorSummary" not in onboarding
+
+
 def test_status_menu_view_shows_plain_state_labels():
     menu = (ROOT / "HearthApp/Hearth/StatusMenuView.swift").read_text(encoding="utf-8")
     assert "hearthStatus.titleLine" in menu
