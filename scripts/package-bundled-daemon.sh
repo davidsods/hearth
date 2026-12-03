@@ -39,16 +39,21 @@ fetch_standalone_python "aarch64" "python-arm64"
 fetch_standalone_python "x86_64" "python-x86_64"
 
 HOST_PY="$(command -v python3)"
-log "Building wheelhouse with ${HOST_PY}"
-"${HOST_PY}" -m pip install -q wheel
-"${HOST_PY}" -m pip wheel -w "${BUNDLE}/wheels" "${REPO_ROOT}"
+BUILD_STAGING="$(mktemp -d)"
+trap 'rm -rf "${BUILD_STAGING}"' RETURN
+"${HOST_PY}" -m venv "${BUILD_STAGING}/build-venv"
+PIP="${BUILD_STAGING}/build-venv/bin/pip"
+PY_BUILD="${BUILD_STAGING}/build-venv/bin/python"
+log "Building wheelhouse with isolated venv (${PY_BUILD})"
+"${PIP}" install -q wheel
+"${PIP}" wheel -w "${BUNDLE}/wheels" "${REPO_ROOT}"
 for platform in macosx_12_0_arm64 macosx_12_0_x86_64; do
-  "${HOST_PY}" -m pip download -q -d "${BUNDLE}/wheels" \
+  "${PIP}" download -q -d "${BUNDLE}/wheels" \
     --only-binary=:all: \
     --platform "${platform}" \
     --python-version 3.12 \
     --implementation cp \
-    -r <("${HOST_PY}" -c "
+    -r <("${PY_BUILD}" -c "
 import tomllib
 from pathlib import Path
 data = tomllib.loads(Path('${REPO_ROOT}/pyproject.toml').read_text())
@@ -61,20 +66,20 @@ cp "${REPO_ROOT}/scripts/hearth-daemon-bootstrap-bundled.sh" "${BUNDLE}/scripts/
 chmod +x "${BUNDLE}/scripts/hearth-daemon-bootstrap-bundled.sh"
 
 PLIST="${REPO_ROOT}/HearthApp/Hearth/Info.plist"
-MARKETING="$("${HOST_PY}" -c "
+MARKETING="$("${PY_BUILD}" -c "
 import plistlib
 with open('${PLIST}', 'rb') as f:
     p = plistlib.load(f)
 print(p['CFBundleShortVersionString'])
 ")"
-BUILD="$("${HOST_PY}" -c "
+BUILD="$("${PY_BUILD}" -c "
 import plistlib
 with open('${PLIST}', 'rb') as f:
     p = plistlib.load(f)
 print(p['CFBundleVersion'])
 ")"
 
-"${HOST_PY}" -c "
+"${PY_BUILD}" -c "
 import json
 from pathlib import Path
 payload = {
