@@ -63,6 +63,29 @@ def test_post_merge_verify_noop_when_already_at_origin_main(tmp_path: Path) -> N
     assert not log.exists() or log.read_text(encoding="utf-8") == ""
 
 
+def test_post_merge_verify_ignores_installer_marker_untracked(tmp_path: Path) -> None:
+    _, work = _init_tracked_clone(tmp_path)
+    (work / ".hearth-installer-managed").write_text("managed\n", encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+    proc = _run(repo=work, state_dir=state)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    log = state / "post-merge-verify.log"
+    assert not log.exists() or "DIRTY" not in log.read_text(encoding="utf-8")
+
+
+def test_post_merge_verify_still_dirty_with_marker_plus_other_change(tmp_path: Path) -> None:
+    _, work = _init_tracked_clone(tmp_path)
+    (work / ".hearth-installer-managed").write_text("managed\n", encoding="utf-8")
+    (work / "other-untracked.txt").write_text("dirty\n", encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+    proc = _run(repo=work, state_dir=state)
+    assert proc.returncode == 2, proc.stderr or proc.stdout
+    log = (state / "post-merge-verify.log").read_text(encoding="utf-8")
+    assert "DIRTY" in log
+
+
 def test_post_merge_verify_stops_on_dirty_tree(tmp_path: Path) -> None:
     _, work = _init_tracked_clone(tmp_path)
     (work / "local-only.txt").write_text("dirty\n", encoding="utf-8")
@@ -81,3 +104,5 @@ def test_post_merge_verify_script_present() -> None:
     assert "git pull --ff-only" in text
     assert "git reset --hard" not in text
     assert ".env" not in text or "Never reads or writes .env" in text
+    assert "HEARTH_INSTALLER_MARKER" in text
+    assert "repo_has_blocking_local_changes" in text

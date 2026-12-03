@@ -46,3 +46,18 @@ def test_tg_probe_not_hearth_chat() -> None:
 def test_tg_probe_ok() -> None:
     out = "VERDICT=OK\nhearth_in_header=true\nax_trusted=true"
     assert check_tg_probe(out, exit_code=0) is None
+
+
+def test_tg_probe_offscreen_window_message() -> None:
+    out = "cg_window id=42 onscreen=false rect=...\nERR ocr-empty\nVERDICT=NOT_HEARTH_CHAT"
+    fail = check_tg_probe(out, exit_code=12)
+    assert fail is not None
+    assert "on screen" in fail.reason.lower() or "off-screen" in fail.reason.lower()
+
+
+def test_tg_probe_window_not_onscreen_exit() -> None:
+    out = "ERR window-not-onscreen"
+    fail = check_tg_probe(out, exit_code=21)
+    assert fail is not None
+    assert fail.exit_code == 15
+    assert "dock" in fail.reason.lower()

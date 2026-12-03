@@ -36,6 +36,9 @@ Icon?
 .vscode/
 *.code-workspace
 
+# Installer marker (written under repo by install-dev.sh; not source)
+.hearth-installer-managed
+
 # Local secrets / runtime
 *.pem
 *.key

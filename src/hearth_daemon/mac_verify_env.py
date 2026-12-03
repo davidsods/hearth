@@ -75,12 +75,6 @@ def check_tg_probe(
     lower = out.lower()
     if exit_code == 0 and "verdict=ok" in lower:
         return None
-    if "verdict=not_hearth_chat" in lower or exit_code == 4:
-        return PreflightFailure(
-            exit_code=14,
-            check="telegram",
-            reason="Telegram open but Hearth bot chat not active (open bot chat, header must show Hearth)",
-        )
     if exit_code == 10 or "no-telegram-process" in lower:
         return PreflightFailure(
             exit_code=14,
@@ -93,11 +87,47 @@ def check_tg_probe(
             check="telegram",
             reason="Telegram not frontmost",
         )
+    if exit_code == 21 or "window-not-onscreen" in lower:
+        return PreflightFailure(
+            exit_code=15,
+            check="telegram",
+            reason=(
+                "Telegram is running but its chat window is off-screen — open Telegram "
+                "from the Dock and make sure the Hearth bot chat is visible"
+            ),
+        )
+    if "onscreen=false" in lower and "verdict=ok" not in lower:
+        return PreflightFailure(
+            exit_code=15,
+            check="telegram",
+            reason=(
+                "Telegram's window was not on screen, so verify could not read the chat — "
+                "bring Telegram to the front and open the Hearth bot chat"
+            ),
+        )
     if "ocr-empty" in lower or exit_code == 12:
+        if "onscreen=false" in lower:
+            return PreflightFailure(
+                exit_code=14,
+                check="telegram",
+                reason=(
+                    "Telegram's window is off-screen, so verify could not read the chat header — "
+                    "open Telegram from the Dock and focus the Hearth bot chat"
+                ),
+            )
         return PreflightFailure(
             exit_code=14,
             check="telegram",
-            reason="Telegram window OCR failed (grant Screen Recording for terminal or tg-drive)",
+            reason=(
+                "Could not read the Telegram chat window — grant Screen Recording for Terminal "
+                "or tg-drive, and keep the Hearth bot chat visible"
+            ),
+        )
+    if "verdict=not_hearth_chat" in lower or exit_code == 4:
+        return PreflightFailure(
+            exit_code=14,
+            check="telegram",
+            reason="Telegram open but Hearth bot chat not active (open bot chat, header must show Hearth)",
         )
     if exit_code != 0:
         return PreflightFailure(
