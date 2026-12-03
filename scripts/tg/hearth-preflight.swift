@@ -4,6 +4,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Quartz
 import Vision
 
 func out(_ s: String) { print(s); fflush(stdout) }
@@ -67,6 +68,11 @@ out("frontmost_bundle=\(front)")
 if front == "com.apple.loginwindow" {
     out("FAIL: Mac appears locked (loginwindow is frontmost). Unlock and log in, then re-run verify.")
     exit(10)
+}
+
+if CGDisplayIsAsleep(CGMainDisplayID()) {
+    out("FAIL: display is asleep — wake the Mac and re-run verify.")
+    exit(12)
 }
 
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []

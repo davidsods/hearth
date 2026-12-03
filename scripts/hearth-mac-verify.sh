@@ -2,14 +2,18 @@
 # hearth-mac-verify.sh — one-shot post-merge Mac verification (eval + Telegram E2E).
 #
 # Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull]
-# Exit codes: 10 locked, 11 permission UI, 20 git, 30 daemon/ollama, 40 eval,
+# Exit codes: 10 locked, 11 permission UI, 12 display asleep, 13 battery low,
+#   14 telegram chat, 15 telegram focus, 20 git, 30 daemon/ollama, 40 eval,
 #   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
 #
 # Never prints the Telegram bot token. Does not call getUpdates or open System Settings.
 set -euo pipefail
 
+VERIFY_PID=$$
 VERIFY_START=$(date +%s)
 NO_PULL=0
+CAFF_PID=""
+
 if [ "${1:-}" = "--no-pull" ]; then
   NO_PULL=1
 fi
@@ -21,13 +25,44 @@ PY="$SUP/venv/bin/python"
 ERRLOG="$SUP/logs/hearth-daemon.stderr.log"
 D="gui/$(id -u)/com.hearth.daemon"
 EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-llama3.2}"
-PREFLIGHT="$HOME/.hearth/hearth-preflight"
 
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
 lp() { launchctl print "$D" 2>/dev/null | awk -v k="$1" '$1==k && $2=="=" {print $3; exit}'; }
 
 is_macos() { [ "$(uname -s)" = "Darwin" ]; }
+
+stop_keep_awake() {
+  if [ -n "${CAFF_PID}" ]; then
+    kill "$CAFF_PID" 2>/dev/null || true
+    wait "$CAFF_PID" 2>/dev/null || true
+    CAFF_PID=""
+  fi
+}
+
+assert_caffeinate_cleared() {
+  if pmset -g assertions 2>/dev/null | grep -q caffeinate; then
+  echo "WARN: caffeinate assertion still listed after verify (expected none)" >&2
+    pmset -g assertions 2>/dev/null | grep caffeinate | sed 's/^/    /' >&2 || true
+  else
+    echo "    keep-awake: caffeinate assertion cleared"
+  fi
+}
+
+on_verify_exit() {
+  stop_keep_awake
+  assert_caffeinate_cleared
+}
+trap on_verify_exit EXIT
+
+start_keep_awake() {
+  caffeinate -u -d -i -w "$VERIFY_PID" &
+  CAFF_PID=$!
+  sleep 0.3
+  echo "    keep-awake: caffeinate -u -d -i -w $VERIFY_PID (helper pid $CAFF_PID)"
+  echo "    pmset caffeinate assertions (during verify):"
+  pmset -g assertions 2>/dev/null | grep caffeinate | sed 's/^/      /' || echo "      (no caffeinate line yet)"
+}
 
 echo "=== hearth-mac-verify ==="
 echo "started: $(date '+%Y-%m-%d %H:%M:%S %Z')"
@@ -39,25 +74,20 @@ else
   fail 1 "hearth-mac-verify requires macOS (Darwin)"
 fi
 
+start_keep_awake
+
 # ----- step 1: preflight -----
 echo ""
-echo "[1] preflight (frontmost app / permission dialogs)"
+echo "[1] preflight (locked / display / battery / permissions / Telegram probe — no send)"
 PREC=0
-PREF_OUT=$("$PREFLIGHT" 2>&1) || PREC=$?
-echo "$PREF_OUT" | redact
-case "$PREC" in
-  0)
-    if echo "$PREF_OUT" | grep -q 'WARN: macOS Background Items notice visible'; then
-      echo "$PREF_OUT" | grep 'WARN: macOS Background Items notice visible' | sed 's/^/    /'
-      echo "    verify continues (tg-drive still enforces the Hearth bot chat)"
-    else
-      echo "    PREFLIGHT=OK"
-    fi
-    ;;
-  10) fail 10 "Mac locked (loginwindow frontmost)" ;;
-  11) fail 11 "macOS permission dialog visible — resolve manually" ;;
-  *) fail 1 "preflight exited $PREC" ;;
-esac
+set +e
+bash "$SCRIPT_DIR/mac-verify-preflight.sh" 2>&1 | redact
+PREC=${PIPESTATUS[0]}
+set -e
+if [ "$PREC" -ne 0 ]; then
+  fail "$PREC" "preflight failed (exit $PREC); see PREFLIGHT lines above"
+fi
+echo "    PREFLIGHT=OK"
 
 # ----- step 2: git pull -----
 echo ""

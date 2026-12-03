@@ -40,7 +40,7 @@ build_if_stale() {
 hearth_build_all_tg_tools() {
   build_if_stale tg-drive AppKit ApplicationServices Vision CoreGraphics
   build_if_stale tg-ax AppKit ApplicationServices
-  build_if_stale hearth-preflight AppKit ApplicationServices Vision CoreGraphics
+  build_if_stale hearth-preflight AppKit ApplicationServices Vision CoreGraphics Quartz
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
