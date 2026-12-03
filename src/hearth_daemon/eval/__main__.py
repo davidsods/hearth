@@ -127,7 +127,14 @@ def _resolve_dataset(args: argparse.Namespace) -> Path:
 
 def _format_row(row: EvalSummaryRow, *, repeat: int) -> str:
     min_pass = repeat if repeat > 1 else 1
-    status = "PASS" if row.pass_count >= min_pass else ("FLAKY" if row.flaky else "FAIL")
+    if row.skipped:
+        status = "SKIP"
+    elif row.pass_count >= min_pass:
+        status = "PASS"
+    elif row.flaky:
+        status = "FLAKY"
+    else:
+        status = "FAIL"
     tally = f"{row.pass_count}/{row.run_count}"
     rate = f"{row.pass_rate * 100:.0f}%"
     lat = f"p50={row.p50_latency_s:.2f}s p95={row.p95_latency_s:.2f}s"

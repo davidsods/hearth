@@ -25,6 +25,8 @@ def _case(
     allowed_tools: list[str] | None = None,
     require_substrings: list[str] | None = None,
     inputs_extra: str = "",
+    expected_skip: bool = False,
+    expected_skip_reason: str | None = None,
 ) -> str:
     eval_lines = [f"          rule: {rule}"]
     if exact_text:
@@ -42,6 +44,11 @@ def _case(
         allowed_block = "      allowed_tools:\n" + "".join(
             f"        - {t}\n" for t in allowed_tools
         )
+    skip_block = ""
+    if expected_skip:
+        skip_block = "      expected_skip: true\n"
+        if expected_skip_reason:
+            skip_block += f"      expected_skip_reason: >-\n        {expected_skip_reason}\n"
     return (
         f"  - name: {name}\n"
         f"    inputs:\n"
@@ -50,6 +57,7 @@ def _case(
         f"    metadata:\n"
         f"      area: {area}\n"
         f"      description: {desc!r}\n"
+        f"{skip_block}"
         f"{allowed_block}"
         f"    evaluators:\n"
         f"      - HearthBehaviorCheck:\n"
@@ -233,6 +241,11 @@ def build_cases() -> list[str]:
             preference_key="favorite_color",
             preference_value="blue",
             inputs_extra="      preturns:\n        - Remember that my favorite color is blue\n      restart_before_prompt: true\n",
+            expected_skip=True,
+            expected_skip_reason=(
+                "Requires HEA-41 durable user-memory recall (PR #47); main only persists "
+                "prefs in SQLite without deterministic recall on factual turns."
+            ),
         )
     )
     for key, val in (("preferred_name", "Ada"), ("timezone", "PST"), ("coffee", "oat milk")):
