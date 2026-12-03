@@ -146,6 +146,7 @@ jobs:
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
           bash scripts/package-bundled-daemon.sh "$APP"
           test -f "$APP/Contents/Resources/hearth-daemon/manifest.json"
+          test -s "$APP/Contents/Resources/NOTICE"
       - name: Zip Hearth.app (adhoc)
         run: |
           set -euo pipefail
@@ -167,8 +168,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v4
       - name: macOS build deferred (Ubuntu stub for required checks)
         run: |
           echo "Pull requests use this Ubuntu stub unless labeled build-mac."
           echo "Paid macOS runners run on: push to main (app/Swift paths), workflow_dispatch, or build-mac PRs."
           echo "Required check reports success without billing macOS minutes."
+      - name: NOTICE packaging inputs (Ubuntu stub)
+        run: bash scripts/ci-verify-notice-packaging.sh

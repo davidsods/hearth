@@ -2,6 +2,14 @@
 
 Hearth (`davidsods/hearth`) is **proprietary / closed source** — see [`LICENSE`](../LICENSE). This document lists **runtime** third-party components shipped with or required to run the distributed product, with licenses verified from package metadata or upstream license files as of **2026-12-03**. Anything not directly verified is marked **needs check**.
 
+**Automated CI check** (direct + transitive runtime install, `pip-licenses` + policy):
+
+```bash
+bash scripts/license-check.sh
+```
+
+Disallowed unless listed in [`license-exceptions.yml`](license-exceptions.yml): AGPL, GPL (not LGPL), SSPL, unknown/missing license strings.
+
 **Regenerate Python wheelhouse metadata** (same versions as [`pyproject.toml`](../pyproject.toml)):
 
 ```bash
