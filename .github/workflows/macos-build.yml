@@ -19,6 +19,10 @@ concurrency:
   group: macos-build-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  pull-requests: read
+
 env:
   XCODE_PROJECT: HearthApp/Hearth.xcodeproj
   XCODE_SCHEME: Hearth
@@ -37,6 +41,7 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          list-files: git
           filters: |
             macos:
               - "HearthApp/**"
