@@ -10,7 +10,10 @@ from hearth_daemon.research_url_policy import (
     research_url_allowed,
     urls_from_user_text,
 )
-from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
+from hearth_daemon.tools.research_fetch import (
+    fetch_deterministic_user_url_plaintext,
+    fetch_research_page_with_fallback,
+)
 
 
 def test_user_url_allowed_without_search() -> None:
@@ -91,3 +94,29 @@ async def test_user_provided_url_404_does_not_search_fallback(
     )
     assert body.startswith("TOOL_ERROR")
     assert "404" in body
+
+
+@pytest.mark.asyncio
+async def test_search_only_turn_fetches_user_url_deterministically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hearth_daemon.tools.web_research as web_research_mod
+
+    async def fake_fetch(url: str, *, max_bytes: int = 512_000, client=None, timeout=15.0) -> str:
+        if "hearth-eval-fixture" in url:
+            return "The capital of France is Paris."
+        raise AssertionError(f"unexpected fetch {url}")
+
+    monkeypatch.setattr(web_research_mod, "fetch_page_text", fake_fetch)
+
+    user_text = (
+        "Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France."
+    )
+    plain, err, _allowed = await fetch_deterministic_user_url_plaintext(
+        user_text,
+        tools_invoked=["search_web"],
+        allowed_urls=urls_from_user_text(user_text),
+        max_bytes=50_000,
+    )
+    assert not err
+    assert "paris" in plain.lower()

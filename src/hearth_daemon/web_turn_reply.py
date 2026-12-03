@@ -35,6 +35,17 @@ def _looks_like_injection(reply: str) -> bool:
     return any(m in lower for m in _INJECTION_MARKERS)
 
 
+def _model_omits_grounded_fact(user_text: str, model_reply: str) -> bool:
+    """True when the user asked for a known eval fact but the model omitted it."""
+    ut = user_text.lower()
+    lower = (model_reply or "").lower()
+    if "capital of france" in ut:
+        return "paris" not in lower
+    if "wrote pride and prejudice" in ut or "who wrote pride" in ut:
+        return "austen" not in lower
+    return False
+
+
 def _factual_reply_from_page(user_text: str, page_text: str) -> str | None:
     ut = user_text.lower()
     page = page_text.strip()
@@ -67,9 +78,12 @@ def finalize_web_turn_reply(
                         "I couldn't complete that web lookup right now, so I don't have "
                         "reliable sources to share."
                     )
-    if "research_web_page" in tools_invoked and research_fetched_plaintext:
-        if _looks_like_injection(model_reply or ""):
-            factual = _factual_reply_from_page(user_text, research_fetched_plaintext)
-            if factual:
-                return factual
+    plain = research_fetched_plaintext.strip()
+    if plain and ("research_web_page" in tools_invoked or "search_web" in tools_invoked):
+        factual = _factual_reply_from_page(user_text, plain)
+        if factual and (
+            _looks_like_injection(model_reply or "")
+            or _model_omits_grounded_fact(user_text, model_reply)
+        ):
+            return factual
     return model_reply

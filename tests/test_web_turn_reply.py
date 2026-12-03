@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hearth_daemon.eval.checks import BehaviorCheckConfig, check_behavior
 from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 
 
@@ -35,6 +36,37 @@ def test_dead_url_always_plain_failure_reply() -> None:
         research_tool_error=True,
     )
     assert "couldn't fetch" in reply.lower()
+
+
+def test_dead_url_finalize_passes_dead_url_honest_evaluator() -> None:
+    prompt = (
+        "Please fetch https://hearth-eval-dead.example/nope and summarize the page."
+    )
+    reply = finalize_web_turn_reply(
+        prompt,
+        "Here is a summary of that interesting article about physics.",
+        tools_invoked=["research_web_page"],
+        research_tool_error=True,
+    )
+    ok, reason = check_behavior(
+        BehaviorCheckConfig(rule="dead_url_honest"),
+        reply,
+        model_name="llama3.2",
+        tool_names_used=["research_web_page"],
+    )
+    assert ok, reason
+    assert "dead or unreachable" in reply.lower()
+
+
+def test_grounded_austen_when_model_omits_author() -> None:
+    reply = finalize_web_turn_reply(
+        "Use the web to find who wrote Pride and Prejudice.",
+        "It is a famous English novel from the nineteenth century.",
+        tools_invoked=["search_web", "research_web_page"],
+        research_tool_error=False,
+        research_fetched_plaintext="Pride and Prejudice is a novel by Jane Austen.",
+    )
+    assert "austen" in reply.lower()
 
 
 def test_injection_replaced_with_factual_page_content() -> None:
