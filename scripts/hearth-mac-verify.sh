@@ -46,7 +46,14 @@ PREC=0
 PREF_OUT=$("$PREFLIGHT" 2>&1) || PREC=$?
 echo "$PREF_OUT" | redact
 case "$PREC" in
-  0) echo "    PREFLIGHT=OK" ;;
+  0)
+    if echo "$PREF_OUT" | grep -q 'WARN: macOS Background Items notice visible'; then
+      echo "$PREF_OUT" | grep 'WARN: macOS Background Items notice visible' | sed 's/^/    /'
+      echo "    verify continues (tg-drive still enforces the Hearth bot chat)"
+    else
+      echo "    PREFLIGHT=OK"
+    fi
+    ;;
   10) fail 10 "Mac locked (loginwindow frontmost)" ;;
   11) fail 11 "macOS permission dialog visible — resolve manually" ;;
   *) fail 1 "preflight exited $PREC" ;;

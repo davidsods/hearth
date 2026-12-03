@@ -1,11 +1,55 @@
 // hearth-preflight: block mac-verify when the Mac is locked or a permission banner is up.
 // Prints human-readable lines to stdout; exit 10 = locked, 11 = permission dialog visible.
+// Informational "Background Items Added" notices are WARN only (see hearth_daemon.mac_verify_preflight).
 import AppKit
 import ApplicationServices
 import CoreGraphics
 import Vision
 
 func out(_ s: String) { print(s); fflush(stdout) }
+
+let backgroundWarn =
+    "WARN: macOS Background Items notice visible (informational; dismiss when convenient)"
+
+func norm(_ s: String) -> String {
+    s.lowercased()
+        .split(whereSeparator: { $0.isWhitespace })
+        .joined(separator: " ")
+}
+
+func isBackgroundItemsInformational(_ text: String) -> Bool {
+    let n = norm(text)
+    let hasTitle = n.contains("background items") || n.contains("background item")
+    if !hasTitle { return false }
+    return n.contains("can run in the background")
+        || n.contains("login items")
+}
+
+func isPermissionPrompt(_ text: String) -> Bool {
+    if isBackgroundItemsInformational(text) { return false }
+    let n = norm(text)
+    let markers = [
+        "would like", "wants to", "wants access", "requesting access",
+        "grant access", "allow access", "full disk access", "accessibility access",
+        "automation", "screen recording", "microphone", "camera", "contacts",
+        "calendars", "reminders", "photos", "input monitoring",
+        "don't allow", "do not allow", "not now", "open system settings",
+        "privacy & security", "privacy and security",
+    ]
+    for m in markers where n.contains(m) { return true }
+    if n.contains("allow") && !n.contains("background items") { return true }
+    return false
+}
+
+enum NoticeKind { case backgroundItems, permission, unknown }
+
+func classifyOCR(_ lines: [String]) -> NoticeKind {
+    if lines.isEmpty { return .unknown }
+    let combined = lines.joined(separator: "\n")
+    if isBackgroundItemsInformational(combined) { return .backgroundItems }
+    if isPermissionPrompt(combined) { return .permission }
+    return .unknown
+}
 
 let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
 out("frontmost_bundle=\(front)")
@@ -48,23 +92,45 @@ func ocrLines(_ winId: Int) -> [String] {
     return (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
 }
 
-if !notif.isEmpty {
-    out("permission_dialog_detected=true count=\(notif.count)")
-    for w in notif {
-        out("dialog owner=\(w.owner) layer=\(w.layer) win_id=\(w.id)")
-        let lines = ocrLines(w.id)
-        if !lines.isEmpty {
-            out("--- ocr ---")
-            for line in lines.prefix(20) {
-                out("  \(line.prefix(200))")
-            }
-        } else {
-            out("--- ocr unavailable (Screen Recording permission may be missing) ---")
+guard !notif.isEmpty else {
+    out("PREFLIGHT=OK")
+    exit(0)
+}
+
+out("permission_dialog_detected=true count=\(notif.count)")
+var sawBackgroundOnly = false
+var sawBlocking = false
+for w in notif {
+    out("dialog owner=\(w.owner) layer=\(w.layer) win_id=\(w.id)")
+    let lines = ocrLines(w.id)
+    if !lines.isEmpty {
+        out("--- ocr ---")
+        for line in lines.prefix(20) {
+            out("  \(line.prefix(200))")
         }
+    } else {
+        out("--- ocr unavailable (Screen Recording permission may be missing) ---")
     }
+    switch classifyOCR(lines) {
+    case .backgroundItems:
+        sawBackgroundOnly = true
+        out(backgroundWarn)
+    case .permission:
+        sawBlocking = true
+    case .unknown:
+        sawBlocking = true
+    }
+}
+
+if sawBlocking {
     out("FAIL: Dismiss or complete the macOS permission prompt, then re-run verify. (Do not automate clicking it.)")
     exit(11)
 }
 
-out("PREFLIGHT=OK")
-exit(0)
+if sawBackgroundOnly {
+    out("PREFLIGHT=OK (informational notification only)")
+    exit(0)
+}
+
+out("FAIL: Dismiss or complete the macOS permission prompt, then re-run verify. (Do not automate clicking it.)")
+exit(11)

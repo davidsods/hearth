@@ -16,7 +16,7 @@ Skip `git pull` when the tree is already at the target commit:
 
 ### What it checks (in order)
 
-1. **Preflight** — Mac not locked (`loginwindow`); no blocking macOS permission banner (OCR; does not click it).
+1. **Preflight** — Mac not locked (`loginwindow`); no blocking macOS permission banner (OCR; does not click it). The informational **Background Items Added** notice (e.g. after reinstall) is a **WARN** only; real TCC prompts still fail the run.
 2. **`git pull --ff-only`** on `~/hearth` and prints short `HEAD`.
 3. **`launchctl kickstart`** for `com.hearth.daemon`, daemon stability, Ollama `GET /api/tags`.
 4. **`hearth-eval.sh`** and **`hearth-eval.sh --with-history-from-fixture`** via the installed venv Python (throwaway DB only).
