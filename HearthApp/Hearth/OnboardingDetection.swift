@@ -29,9 +29,20 @@ enum OnboardingDetection {
         return FileManager.default.fileExists(atPath: daemonSrc.path)
     }
 
+    static func bundledLayoutValid(at url: URL) -> Bool {
+        let manifest = url.appendingPathComponent("manifest.json")
+        let wheels = url.appendingPathComponent("wheels", isDirectory: true)
+        return FileManager.default.fileExists(atPath: manifest.path)
+            && FileManager.default.fileExists(atPath: wheels.path)
+    }
+
+    static func daemonLayoutValid(at url: URL) -> Bool {
+        repoLayoutValid(at: url) || bundledLayoutValid(at: url)
+    }
+
     static func evaluate(config: OnboardingStore) async -> OnboardingDetectionResult {
         let paths = HearthPaths.shared
-        let repoOK = repoLayoutValid(at: config.repoRootURL)
+        let repoOK = daemonLayoutValid(at: config.repoRootURL)
         let reachable = await OllamaService.isReachable()
         let modelOK: Bool
         if reachable {
@@ -60,9 +71,12 @@ enum OnboardingDetection {
     }
 
     static func applyInstallState(_ config: inout OnboardingStore) {
-        guard let state = InstallState.load(from: HearthPaths.shared.appSupportDirectory) else { return }
-        if OnboardingDetection.repoLayoutValid(at: URL(fileURLWithPath: state.repoPath, isDirectory: true)) {
+        let paths = HearthPaths.shared
+        guard let state = InstallState.load(from: paths.appSupportDirectory) else { return }
+        if OnboardingDetection.daemonLayoutValid(at: URL(fileURLWithPath: state.repoPath, isDirectory: true)) {
             config.repoRootURL = URL(fileURLWithPath: state.repoPath, isDirectory: true)
+        } else if let bundled = paths.bundledDaemonRoot() {
+            config.repoRootURL = bundled
         }
         if !state.ollamaModel.isEmpty {
             config.ollamaModel = state.ollamaModel

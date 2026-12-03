@@ -30,5 +30,7 @@
 	<string>Hearth manages reminders you request locally.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Hearth needs to control Messages so it can send iMessage replies you approve.</string>
+	<key>HearthDownloadBase</key>
+	<string>https://github.com/davidsods/hearth/releases/download</string>
 </dict>
 </plist>

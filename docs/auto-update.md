@@ -90,7 +90,7 @@ When David has a **Developer ID Application** certificate:
 
 ## Manual updates (now)
 
-Private beta testers can install from **GitHub Releases** or rebuild from Xcode (**Sign to Run Locally**). Daemon code still updates via editable install until wheels are bundled in `.app` ([RISKS.md](./RISKS.md) #16).
+Private beta testers can install from **GitHub Releases** or rebuild from Xcode (**Sign to Run Locally**). Release builds bundle **hearth-daemon** (wheels + python-build-standalone) inside `Hearth.app`; default `install-dev.sh` uses **`HEARTH_DOWNLOAD_BASE`** without `gh`. See [build-vs-buy.md](./build-vs-buy.md).
 
 ## Risks
 

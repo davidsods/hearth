@@ -32,6 +32,10 @@ jobs:
           bash -n scripts/lib/hearth-app-lifecycle.sh
           bash -n scripts/lib/install-receipt.sh
           bash -n scripts/lib/hearth-script-bootstrap.sh
+          bash -n scripts/lib/hearth-download-defaults.sh
+          bash -n scripts/hearth-daemon-bootstrap-bundled.sh
+          bash -n scripts/package-bundled-daemon.sh
+          bash -n scripts/ci-bundled-daemon-smoke.sh
           bash -n tests/bash/return_trap_regression.sh
       - name: Shellcheck
         run: |
@@ -39,6 +43,8 @@ jobs:
           sudo apt-get install -y -qq shellcheck
           shellcheck --severity=error -x scripts/install-dev.sh scripts/uninstall-dev.sh \
             scripts/lib/install-receipt.sh scripts/lib/hearth-script-bootstrap.sh \
+            scripts/lib/hearth-download-defaults.sh scripts/hearth-daemon-bootstrap-bundled.sh \
+            scripts/ci-bundled-daemon-smoke.sh \
             scripts/lib/build-tg-tools.sh scripts/lib/hearth-app-lifecycle.sh \
             scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-mac-verify.sh \
             scripts/hearth-telegram-e2e.sh
@@ -71,6 +77,8 @@ jobs:
           cache: pip
       - name: Install package
         run: pip install -e ".[dev]"
+      - name: Bundled daemon install smoke (no gh, no clone)
+        run: bash scripts/ci-bundled-daemon-smoke.sh
       - name: Pytest
         env:
           GITHUB_TOKEN: ${{ github.token }}

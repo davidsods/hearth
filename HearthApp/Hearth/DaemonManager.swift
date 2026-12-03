@@ -30,6 +30,20 @@ final class DaemonManager {
 
     func bootstrapEnvironment(repoRoot: URL) async throws {
         try paths.ensureDirectories()
+        if OnboardingDetection.bundledLayoutValid(at: repoRoot)
+            || paths.bundledDaemonRoot()?.path == repoRoot.path
+        {
+            let bundleRoot = paths.bundledDaemonRoot() ?? repoRoot
+            let script = bundleRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap-bundled.sh")
+            if !FileManager.default.isExecutableFile(atPath: script.path) {
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            }
+            try await runProcess(
+                executable: "/bin/bash",
+                arguments: [script.path, bundleRoot.path, paths.appSupportDirectory.path]
+            )
+            return
+        }
         let script = repoRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap.sh")
         if !FileManager.default.isExecutableFile(atPath: script.path) {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)

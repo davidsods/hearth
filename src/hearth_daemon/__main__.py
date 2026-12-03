@@ -36,6 +36,12 @@ def _run(argv: list[str] | None = None) -> int:
     from hearth_daemon.doctor import run_doctor
 
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("-h", "--help", "help"):
+        print(
+            "usage: hearth-daemon [--doctor] [--version]\n"
+            "       python -m hearth_daemon [--doctor] [--version]"
+        )
+        return 0
     if args and args[0] in ("--doctor", "doctor"):
         return run_doctor(Settings())
     if args and args[0] in ("--version", "-V", "version"):
