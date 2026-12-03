@@ -19,7 +19,7 @@ Runs per-model:
   - evals/tool-call-accuracy.yaml (expected_tools scoring)
 
 Options (forwarded to python -m hearth_daemon.eval.bakeoff):
-  --repeat N       Per-case repeats (default 3)
+  --repeat N       Per-case repeats (default 5; reliability standard)
   --seed N         Eval seed (default 42)
   --output-dir DIR Write summary.md/json and per-case JSON (default bakeoff-results)
   --baseline-model Comparison baseline (default llama3.2)
@@ -30,7 +30,7 @@ Model selection uses HEARTH_OLLAMA_MODEL only for eval child processes.
 Never reads or writes Telegram tokens or production .env in Application Support.
 
 Example (Mac):
-  ./scripts/hearth-model-bakeoff.sh --models llama3.2,mistral:7b --repeat 3
+  ./scripts/hearth-model-bakeoff.sh --models llama3.2,mistral:7b --repeat 5
 EOF
 }
 

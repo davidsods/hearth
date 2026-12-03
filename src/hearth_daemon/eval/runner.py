@@ -14,6 +14,13 @@ from typing import Any, Callable, Literal
 
 from hearth_daemon.agent import AgentDeps, chat
 from hearth_daemon.eval.metrics import RunMetrics, peak_rss_mb, _percentile
+from hearth_daemon.eval.reliability import (
+    DEFAULT_PER_CASE_MIN_PASS_RATE,
+    min_passes_for_repeat,
+    outcome_consistent,
+    tool_sequence_variance,
+    tools_from_run,
+)
 
 from pydantic_evals import Dataset, set_eval_attribute
 from pydantic_evals.lifecycle import CaseLifecycle
@@ -347,6 +354,9 @@ class EvalSummaryRow:
     run_count: int = 0
     pass_rate: float = 0.0
     flaky: bool = False
+    outcome_consistent: bool = True
+    tool_sequence_variance: float = 0.0
+    tool_sequences: list[list[str]] = field(default_factory=list)
     skipped: bool = False
     last_reason: str = ""
     p50_latency_s: float = 0.0
@@ -369,8 +379,14 @@ def _case_area(metadata: Any) -> str:
 
 
 def summarize_report(
-    report: EvaluationReport, *, min_passes: int, repeat: int
+    report: EvaluationReport,
+    *,
+    min_passes: int | None = None,
+    repeat: int,
+    min_pass_rate: float = DEFAULT_PER_CASE_MIN_PASS_RATE,
 ) -> tuple[list[EvalSummaryRow], int, int, RunMetrics]:
+    if min_passes is None:
+        min_passes = min_passes_for_repeat(repeat, min_pass_rate=min_pass_rate)
     groups = report.case_groups()
     rows: list[EvalSummaryRow] = []
     failed = 0
@@ -379,8 +395,12 @@ def summarize_report(
     if groups is not None:
         for group in groups:
             run_count = len(group.runs) + len(group.failures)
-            passed = sum(1 for r in group.runs if _case_passed(r))
-            flaky = repeat > 1 and 0 < passed < min_passes
+            pass_flags = [_case_passed(r) for r in group.runs]
+            passed = sum(1 for ok in pass_flags if ok)
+            oc = outcome_consistent(pass_flags)
+            flaky = repeat > 1 and not oc
+            sequences = [tuple(tools_from_run(r)) for r in group.runs]
+            seq_var = tool_sequence_variance(sequences)
             if passed < min_passes:
                 failed += 1
             reason = ""
@@ -400,6 +420,9 @@ def summarize_report(
                     run_count=run_count,
                     pass_rate=passed / max(1, len(group.runs)),
                     flaky=flaky,
+                    outcome_consistent=oc,
+                    tool_sequence_variance=seq_var,
+                    tool_sequences=[list(s) for s in sequences],
                     last_reason=reason,
                     p50_latency_s=_percentile(latencies, 50),
                     p95_latency_s=_percentile(latencies, 95),
@@ -422,6 +445,7 @@ def summarize_report(
                     reason = f"{name}: {getattr(assertion, 'reason', '')}"
                     break
         all_latencies.append(case.task_duration)
+        tools = tools_from_run(case)
         rows.append(
             EvalSummaryRow(
                 name=case.name or "?",
@@ -430,6 +454,9 @@ def summarize_report(
                 run_count=1,
                 pass_rate=1.0 if ok else 0.0,
                 flaky=False,
+                outcome_consistent=True,
+                tool_sequence_variance=0.0,
+                tool_sequences=[tools],
                 last_reason=reason,
                 p50_latency_s=case.task_duration,
                 p95_latency_s=case.task_duration,
@@ -499,10 +526,7 @@ async def evaluate_dataset(
     finally:
         runtime.close()
 
-    min_passes = repeat if repeat > 1 else 1
-    rows, passed, total, metrics = summarize_report(
-        report, min_passes=min_passes, repeat=repeat
-    )
+    rows, passed, total, metrics = summarize_report(report, repeat=repeat)
     if skip_rows:
         rows = skip_rows + rows
         passed += len(skip_rows)
