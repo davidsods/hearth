@@ -7,6 +7,7 @@ HEARTH_RECEIPT_VERSION=1
 HEARTH_RECEIPT_REL="${HEARTH_RECEIPT_REL:-Library/Application Support/Hearth/install-receipt.json}"
 HEARTH_INSTALLER_MARKER=".hearth-installer-managed"
 HEARTH_TOKEN_PRESERVE_PATH="${HEARTH_TELEGRAM_TOKEN_FILE:-${HOME}/.hearth/telegram-bot-token}"
+HEARTH_TELEGRAM_VAULT_PATH="${HOME}/Library/Application Support/Hearth/secrets/telegram-bot-token"
 HEARTH_INSTALL_STATE_REL="${HEARTH_INSTALL_STATE_REL:-Library/Application Support/Hearth/install-state.json}"
 HEARTH_INSTALL_STATE_VERSION=1
 
@@ -52,7 +53,120 @@ hearth_install_state_path() {
   printf '%s/%s' "${HOME}" "${HEARTH_INSTALL_STATE_REL}"
 }
 
+hearth_telegram_vault_repo_src() {
+  printf '%s' "${HEARTH_VAULT_REPO:-${CLONE_DIR:-${HOME}/hearth}}"
+}
+
+hearth_telegram_vault_inline() {
+  local subcmd="$1"
+  python3 - "${subcmd}" <<'PY'
+import os, stat, sys
+from pathlib import Path
+
+cmd = sys.argv[1]
+home = Path.home()
+app = home / "Library/Application Support/Hearth"
+vault = app / "secrets" / "telegram-bot-token"
+legacy = home / ".hearth" / "telegram-bot-token"
+env_path = app / ".env"
+
+
+def read_token(path: Path):
+    if not path.is_file():
+        return None
+    t = path.read_text(encoding="utf-8").strip()
+    return t or None
+
+
+def from_env():
+    if not env_path.is_file():
+        return None
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("HEARTH_TELEGRAM_BOT_TOKEN="):
+            val = line.split("=", 1)[1].strip()
+            return val or None
+    return None
+
+
+def save(tok: str) -> None:
+    vault.parent.mkdir(parents=True, exist_ok=True)
+    vault.write_text(tok.strip() + "\n", encoding="utf-8")
+    vault.parent.chmod(stat.S_IRWXU)
+    vault.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+def configured() -> bool:
+    return bool(read_token(vault) or read_token(legacy) or from_env())
+
+
+if cmd == "migrate":
+    if read_token(vault):
+        raise SystemExit(0)
+    tok = read_token(vault) or read_token(legacy) or from_env()
+    if tok:
+        save(tok)
+elif cmd == "restore-env":
+    tok = read_token(vault)
+    if not tok:
+        raise SystemExit(0)
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+    out, seen = [], False
+    for line in lines:
+        if line.strip().startswith("HEARTH_TELEGRAM_BOT_TOKEN="):
+            out.append(f"HEARTH_TELEGRAM_BOT_TOKEN={tok}")
+            seen = True
+        else:
+            out.append(line)
+    if not seen:
+        if out and out[-1].strip():
+            out.append("")
+        out.append(f"HEARTH_TELEGRAM_BOT_TOKEN={tok}")
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    env_path.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+    os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
+elif cmd == "purge":
+    if vault.is_file():
+        vault.unlink()
+    if vault.parent.is_dir() and not any(vault.parent.iterdir()):
+        vault.parent.rmdir()
+    if legacy.is_file():
+        legacy.unlink()
+elif cmd == "present":
+    raise SystemExit(0 if configured() else 1)
+elif cmd == "status-line":
+    print(
+        "Telegram: kept existing connection"
+        if configured()
+        else "Telegram: not configured yet (paste token in Welcome)"
+    )
+else:
+    raise SystemExit(2)
+PY
+}
+
+hearth_telegram_vault_py() {
+  local subcmd="$1"
+  local repo_src rc=0
+  repo_src="$(hearth_telegram_vault_repo_src)"
+  if [[ -d "${repo_src}/src/hearth_daemon" ]]; then
+    PYTHONPATH="${repo_src}/src${PYTHONPATH:+:${PYTHONPATH}}" \
+      python3 -m hearth_daemon.telegram_token_vault "${subcmd}" && return 0
+  fi
+  if python3 -m hearth_daemon.telegram_token_vault "${subcmd}" 2>/dev/null; then
+    return 0
+  fi
+  hearth_telegram_vault_inline "${subcmd}"
+}
+
 hearth_telegram_token_present() {
+  if [[ -f "${HEARTH_TELEGRAM_VAULT_PATH}" ]]; then
+    local token
+    token="$(tr -d '[:space:]' < "${HEARTH_TELEGRAM_VAULT_PATH}")"
+    if [[ -n "${token}" ]]; then
+      return 0
+    fi
+  fi
   if [[ -f "${HEARTH_TOKEN_PRESERVE_PATH}" ]]; then
     local token
     token="$(tr -d '[:space:]' < "${HEARTH_TOKEN_PRESERVE_PATH}")"
@@ -73,6 +187,15 @@ for line in open(path, encoding="utf-8"):
             raise SystemExit(0)
 raise SystemExit(1)
 PY
+}
+
+hearth_telegram_migrate_and_restore() {
+  hearth_telegram_vault_py migrate || true
+  hearth_telegram_vault_py restore-env >/dev/null 2>&1 || true
+}
+
+hearth_telegram_install_status() {
+  hearth_telegram_vault_py status-line 2>/dev/null || printf '%s\n' "Telegram: not configured yet (paste token in Welcome)"
 }
 
 hearth_git_release_commit_sha() {

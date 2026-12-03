@@ -74,11 +74,11 @@ The script prints a short **removed / left in place** summary.
 **Override flags** (rare):
 
 - `HEARTH_UNINSTALL_REMOVE_CLONE=1` — delete `~/hearth` even with uncommitted work (dangerous)
-- `HEARTH_UNINSTALL_KEEP_TELEGRAM_TOKEN=1` — keep `~/.hearth/telegram-bot-token` on disk
+- `HEARTH_UNINSTALL_PURGE=1` or **`--purge`** — remove Application Support **including** the Telegram token (`~/Library/Application Support/Hearth/secrets/telegram-bot-token`)
 
 ### Reinstall
 
-Run **uninstall**, then **install** again (same two commands).
+Run **uninstall**, then **install** again (same two commands). By default the Telegram bot token is **kept** in Application Support `secrets/` (mode `0600`) across uninstall → install; install prints **`Telegram: kept existing connection`** when it finds it (never prints the token).
 
 ---
 
@@ -94,19 +94,7 @@ After install, Hearth opens to onboarding. Manual steps after install:
 
 If the bot does not reply: menu bar **flame** → confirm running → **Open logs**.
 
-### Optional: keep bot token across reinstall
-
-**Default uninstall wipes everything**, including `.env` and the token.
-
-To preserve the token for the next install:
-
-```bash
-mkdir -p ~/.hearth
-grep '^HEARTH_TELEGRAM_BOT_TOKEN=' ~/Library/Application\ Support/Hearth/.env \
-  | cut -d= -f2- > ~/.hearth/telegram-bot-token
-```
-
-On the next **install**, the script writes `install-state.json` and the app loads a preserved token from `~/.hearth/telegram-bot-token` (masked in the UI — no paste unless you tap **Edit**).
+**Token storage:** The installer copies any existing token from `.env` or legacy `~/.hearth/telegram-bot-token` into `~/Library/Application Support/Hearth/secrets/telegram-bot-token` before wiping logs/venv. The app and daemon load from that vault, `.env`, or legacy file (in that order). Tokens are **not** stored in `defaults` or install-state JSON.
 
 ---
 

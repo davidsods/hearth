@@ -11,6 +11,7 @@ INSTALLER_PATHS = [
     "~/Library/Application Support/Hearth/install-state.json",
     "~/Library/Application Support/Hearth/.python-for-venv",
     "~/Library/Application Support/Hearth/.env",
+    "~/Library/Application Support/Hearth/secrets/telegram-bot-token",
     "~/Library/Application Support/Hearth/venv",
     "~/Library/Application Support/Hearth/data",
     "~/Library/Application Support/Hearth/logs",
@@ -67,6 +68,13 @@ def test_install_ollama_brew_and_incremental_receipt():
 def test_uninstall_stops_ollama_brew_service():
     text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
     assert "brew services stop ollama" in text
+
+
+def test_uninstall_default_keeps_telegram_secrets():
+    text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
+    assert "secrets" in text
+    assert "--purge" in text
+    assert "hearth_telegram_vault_py migrate" in text
 
 
 def test_onboarding_store_dev_test_keys():
