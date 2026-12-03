@@ -59,5 +59,5 @@ Use this list when inviting a trusted tester to run Hearth on a spare Mac mini (
 ## Known blockers (David only)
 
 - Production **Developer ID signing & notarization**
-- GitHub **Pages** toggle for Sparkle appcast + `SPARKLE_EDDSA_*` Action secrets (`docs/auto-update.md`)
+- `RELEASES_REPO_TOKEN` + `SPARKLE_EDDSA_*` Action secrets; public appcast on `davidsods/hearth-releases` (`docs/auto-update.md`)
 - WhatsApp **Meta** credentials and webhook tunnel in production

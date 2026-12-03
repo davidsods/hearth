@@ -58,7 +58,7 @@ if [[ -n "${SCRIPT_DIR:-}" ]] && [[ -f "${SCRIPT_DIR}/lib/hearth-download-defaul
   # shellcheck source=lib/hearth-download-defaults.sh
   source "${SCRIPT_DIR}/lib/hearth-download-defaults.sh"
 fi
-HEARTH_DOWNLOAD_BASE="${HEARTH_DOWNLOAD_BASE:-${HEARTH_DOWNLOAD_BASE_DEFAULT:-https://github.com/davidsods/hearth/releases/download}}"
+HEARTH_DOWNLOAD_BASE="${HEARTH_DOWNLOAD_BASE:-${HEARTH_DOWNLOAD_BASE_DEFAULT:-https://github.com/davidsods/hearth-releases/releases/download}}"
 HEARTH_INSTALL_MODE="${HEARTH_INSTALL_MODE:-bundled}"
 if [[ "${HEARTH_DEVELOPER_INSTALL:-0}" == "1" ]]; then
   HEARTH_INSTALL_MODE="developer"
@@ -319,9 +319,9 @@ Developer path only — default install uses HEARTH_DOWNLOAD_BASE (no gh)."
 }
 
 bundled_download_failed_die() {
-  die "Could not download Hearth.app from the configured release archive.
-Adjust HEARTH_DOWNLOAD_BASE or HEARTH_RELEASE_TAG if your host moved the build.
-Ask whoever invited you for the install link if the download keeps failing."
+  die "Could not download Hearth.app from the public release (no GitHub login required).
+The file may be missing (404) — check HEARTH_RELEASE_TAG or try HEARTH_RELEASE_TAG=latest.
+Default host: davidsods/hearth-releases on GitHub. Ask your installer for an updated link if this persists."
 }
 
 install_ollama() {
@@ -490,17 +490,35 @@ hearth_log_release_metadata() {
 
 download_release_zip_public() {
   local dest_dir="$1"
-  local zip url
+  local zip url tag resolved_tag
+  tag="${HEARTH_RELEASE_TAG:-}"
+  if [[ -z "${tag}" || "${tag}" == "latest" ]]; then
+    if declare -F hearth_public_latest_release_tag >/dev/null 2>&1; then
+      resolved_tag="$(hearth_public_latest_release_tag)" || true
+    fi
+    if [[ -n "${resolved_tag:-}" ]]; then
+      HEARTH_RELEASE_TAG="${resolved_tag}"
+      export HEARTH_RELEASE_TAG
+      log "Using latest public release tag: ${resolved_tag}"
+    fi
+  fi
   if declare -F hearth_release_asset_url >/dev/null 2>&1; then
     url="$(hearth_release_asset_url)"
+  elif declare -F hearth_resolve_public_download_url >/dev/null 2>&1; then
+    url="$(hearth_resolve_public_download_url)"
   else
     url="${HEARTH_DOWNLOAD_BASE%/}/${HEARTH_RELEASE_TAG:-hearth-v0.7.8}/Hearth-0.7.8.zip"
   fi
   zip="${dest_dir}/Hearth-release.zip"
-  log "Downloading Hearth.app from release archive (no GitHub login)"
-  if curl -fsSL -o "${zip}" "${url}"; then
+  log "Downloading Hearth.app from public release archive (plain curl, no GitHub login)"
+  local curl_rc=0
+  curl -fsSL -o "${zip}" "${url}" || curl_rc=$?
+  if [[ "${curl_rc}" -eq 0 ]]; then
     RECEIPT_RELEASE_TAG="${HEARTH_RELEASE_TAG:-${HEARTH_DEFAULT_RELEASE_TAG:-hearth-v0.7.8}}"
     return 0
+  fi
+  if [[ "${curl_rc}" -eq 22 ]]; then
+    warn "Release download returned HTTP error (often 404) for: ${url}"
   fi
   return 1
 }

@@ -34,6 +34,11 @@ def test_macos_release_dispatch_only() -> None:
     assert "workflow_dispatch:" in text
     assert "hearth-v*" not in text
     assert "    tags:" not in text
+    assert "RELEASES_REPO_TOKEN" in text
+    assert "davidsods/hearth-releases" in text
+    assert "Missing GitHub Actions secret RELEASES_REPO_TOKEN" in text or (
+        "RELEASES_REPO_TOKEN is not set" in text
+    )
 
 
 def test_ci_pytest_includes_hermetic_e2e_on_push() -> None:

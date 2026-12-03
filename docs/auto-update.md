@@ -6,33 +6,33 @@ Production Hearth installs should update with **signed archives** and no Termina
 
 | Piece | Status |
 |-------|--------|
-| `HearthApp/Hearth/AutoUpdateController.swift` | **Stub** — `isEnabled = false`, no Sparkle SPM yet; **feed URL wired** to GitHub Pages |
-| `docs/appcast.xml` | Seed channel; release workflow appends `<item>` entries |
-| `.github/workflows/macos-app-release.yml` | **macOS** — dev-signed build, GitHub Release ZIP, signed appcast |
+| `HearthApp/Hearth/AutoUpdateController.swift` | **Stub** — `isEnabled = false`, no Sparkle SPM yet; **feed URL wired** to public releases repo |
+| `docs/appcast.xml` | Working copy in private repo; **canonical feed** lives on `davidsods/hearth-releases` |
+| `.github/workflows/macos-app-release.yml` | **macOS** — dev-signed build, private + **public** GitHub Releases, signed appcast |
 | `.github/workflows/macos-build.yml` | **macOS** — compile-only on `HearthApp/` changes |
 | Apple notarization / Developer ID | **Not in CI** — David-only when ready ([RISKS.md](./RISKS.md) #15) |
 
-## Appcast URLs (free hosting)
+## Appcast URLs (public, no auth)
 
 | Role | URL |
 |------|-----|
-| **Sparkle feed (canonical)** | `https://davidsods.github.io/hearth/appcast.xml` |
-| **Source in repo** | [`docs/appcast.xml`](./appcast.xml) |
-| **Release binaries** | `https://github.com/davidsods/hearth/releases` |
-| **Enclosure pattern** | `https://github.com/davidsods/hearth/releases/download/<tag>/Hearth-<version>.zip` |
+| **Sparkle feed (canonical)** | `https://raw.githubusercontent.com/davidsods/hearth-releases/main/appcast.xml` |
+| **Working copy (private repo)** | [`docs/appcast.xml`](./appcast.xml) |
+| **Release binaries (public)** | `https://github.com/davidsods/hearth-releases/releases` |
+| **Enclosure pattern** | `https://github.com/davidsods/hearth-releases/releases/download/<tag>/Hearth-<version>.zip` |
 
-**One-time (David):** GitHub → **Settings → Pages** → Build from branch **`main`**, folder **`/docs`**.  
-`docs/.nojekyll` is committed so `appcast.xml` is served as static XML.
+The public **`davidsods/hearth-releases`** repository holds **only** release ZIPs, `appcast.xml`, and a README — never application source, `.env`, or tokens.
 
 Constants for CI/tests: `src/hearth_daemon/release_config.py`.
 
 ## Cut a dev-signed release
 
 1. Ensure `HearthApp/Hearth/Info.plist` `CFBundleShortVersionString` / `CFBundleVersion` match the release you want.
-2. Run workflow [**macOS app release (Sparkle)**](../.github/workflows/macos-app-release.yml):
+2. Add **`RELEASES_REPO_TOKEN`** to private-repo Actions secrets (fine-grained PAT, **Contents: Read and write** on `davidsods/hearth-releases` only). The release job fails with a plain error if this secret is missing.
+3. Run workflow [**macOS app release (Sparkle)**](../.github/workflows/macos-app-release.yml):
    - **workflow_dispatch** with tag `hearth-v0.7.0`, **or**
    - `git tag hearth-v0.7.0 && git push origin hearth-v0.7.0`
-3. Workflow builds with adhoc signing (`CODE_SIGN_IDENTITY=-`), uploads `Hearth-<version>.zip`, updates `docs/appcast.xml`, publishes the release, and pushes the appcast commit to `main`.
+4. Workflow builds with adhoc signing (`CODE_SIGN_IDENTITY=-`), uploads `Hearth-<version>.zip` to **both** the private repo release (optional mirror for team) and **`hearth-releases`**, updates `docs/appcast.xml`, pushes appcast to **`hearth-releases` `main`**, and commits a copy to private `main`.
 
 ## Sparkle EdDSA keys (GitHub Actions secrets)
 
@@ -61,12 +61,13 @@ find /path/to/Sparkle-* -name generate_keys -exec {} -x /tmp/hearth-sparkle-priv
 find /path/to/Sparkle-* -name generate_keys -exec {} -p \;
 ```
 
-### GitHub repository secrets
+### GitHub repository secrets (private `davidsods/hearth` repo)
 
 | Secret name | Value |
 |-------------|--------|
 | `SPARKLE_EDDSA_PRIVATE_KEY` | Full text of the exported **private** key file (multiline OK) |
 | `SPARKLE_EDDSA_PUBLIC_KEY` | Public key string from `generate_keys -p` (for `SUPublicEDKey` when Sparkle SPM lands) |
+| `RELEASES_REPO_TOKEN` | Fine-grained PAT with **Contents: Read and write** on **`davidsods/hearth-releases`** only |
 
 Repo → **Settings → Secrets and variables → Actions → New repository secret**.
 
@@ -90,9 +91,10 @@ When David has a **Developer ID Application** certificate:
 
 ## Manual updates (now)
 
-Private beta testers can install from **GitHub Releases** or rebuild from Xcode (**Sign to Run Locally**). Release builds bundle **hearth-daemon** (wheels + python-build-standalone) inside `Hearth.app`; default `install-dev.sh` uses **`HEARTH_DOWNLOAD_BASE`** without `gh`. See [build-vs-buy.md](./build-vs-buy.md).
+Beta testers install from the **public** `davidsods/hearth-releases` assets (no GitHub login). `install-dev.sh` uses plain `curl` against `HEARTH_DOWNLOAD_BASE`; `gh` stays optional for developers. See [build-vs-buy.md](./build-vs-buy.md).
 
 ## Risks
 
 - Dev-signed / adhoc builds are not for wide distribution; Gatekeeper will block or warn ([RISKS.md](./RISKS.md) #15).
 - Unsigned appcast enclosures are rejected by Sparkle’s secure updater — configure EdDSA before enabling Sparkle in the app.
+- The public releases repo must **never** contain source trees, secrets, or LICENSE material beyond what is required to describe the binary — see [RISKS.md](./RISKS.md) #59.

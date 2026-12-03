@@ -1,6 +1,7 @@
 name: macOS app release (Sparkle)
 
-# Dev-signed Hearth.app → GitHub Release + docs/appcast.xml (GitHub Pages feed).
+# Dev-signed Hearth.app → private-repo GitHub Release + mirror to public davidsods/hearth-releases.
+# Sparkle feed: raw.githubusercontent.com/davidsods/hearth-releases/main/appcast.xml
 # Does not run notarytool or Developer ID signing.
 
 # install-dev.sh uses `gh release download` / GET /releases/latest → latest *published*
@@ -161,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
-          ENCLOSURE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${{ env.ZIP_NAME }}"
+          ENCLOSURE_URL="https://github.com/davidsods/hearth-releases/releases/download/${TAG}/${{ env.ZIP_NAME }}"
           pip install -q -e ".[dev]"
           python scripts/sparkle_update_appcast.py \
             --archive "$ZIP_PATH" \
@@ -179,7 +180,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push appcast to main (GitHub Pages)
+      - name: Push appcast to main (private repo copy; optional GitHub Pages)
         run: |
           set -euo pipefail
           cp docs/appcast.xml "$RUNNER_TEMP/appcast.xml"
@@ -192,6 +193,51 @@ jobs:
           git add docs/appcast.xml
           if git diff --staged --quiet; then
             echo "No appcast changes to commit"
+            exit 0
+          fi
+          git commit -m "chore(release): update appcast for ${{ steps.meta.outputs.tag }}"
+          git push origin main
+
+      - name: Publish GitHub Release on davidsods/hearth-releases (public)
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASES_REPO_TOKEN:-}" ]; then
+            echo "::error::GitHub Actions secret RELEASES_REPO_TOKEN is not set." >&2
+            echo "Add a fine-grained PAT with Contents: Read and write on davidsods/hearth-releases only." >&2
+            exit 1
+          fi
+          TAG="${{ steps.meta.outputs.tag }}"
+          PUB_REPO="davidsods/hearth-releases"
+          export GH_TOKEN="${RELEASES_REPO_TOKEN}"
+          if gh release view "$TAG" --repo "$PUB_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$PUB_REPO" "${ZIP_PATH}" docs/appcast.xml --clobber
+          else
+            gh release create "$TAG" --repo "$PUB_REPO" \
+              --title "Hearth ${{ steps.plist.outputs.marketing_version }}" \
+              "${ZIP_PATH}" docs/appcast.xml
+          fi
+
+      - name: Update appcast on hearth-releases main (public Sparkle feed)
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASES_REPO_TOKEN:-}" ]; then
+            echo "::error::GitHub Actions secret RELEASES_REPO_TOKEN is not set." >&2
+            exit 1
+          fi
+          WORK="${RUNNER_TEMP}/hearth-releases-checkout"
+          rm -rf "${WORK}"
+          git clone --depth 1 "https://x-access-token:${RELEASES_REPO_TOKEN}@github.com/davidsods/hearth-releases.git" "${WORK}"
+          cp docs/appcast.xml "${WORK}/appcast.xml"
+          cd "${WORK}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add appcast.xml
+          if git diff --staged --quiet; then
+            echo "No appcast changes on hearth-releases main"
             exit 0
           fi
           git commit -m "chore(release): update appcast for ${{ steps.meta.outputs.tag }}"

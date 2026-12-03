@@ -9,7 +9,7 @@ enum AutoUpdateController {
     static let isEnabled = false
 
     /// Canonical feed — must match `hearth_daemon.release_config.SPARKLE_APPCAST_FEED_URL`.
-    static let feedURL = "https://davidsods.github.io/hearth/appcast.xml"
+    static let feedURL = "https://raw.githubusercontent.com/davidsods/hearth-releases/main/appcast.xml"
 
     /// No-op today. Future: Sparkle 2.x `SPUUpdater` with `feedURL` above.
     static func checkForUpdatesIfNeeded() {

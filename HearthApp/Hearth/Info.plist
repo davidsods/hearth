@@ -31,6 +31,6 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Hearth needs to control Messages so it can send iMessage replies you approve.</string>
 	<key>HearthDownloadBase</key>
-	<string>https://github.com/davidsods/hearth/releases/download</string>
+	<string>https://github.com/davidsods/hearth-releases/releases/download</string>
 </dict>
 </plist>

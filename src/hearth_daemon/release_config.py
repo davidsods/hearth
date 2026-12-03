@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+# Private application source (never publish source trees to the releases repo).
 GITHUB_REPO = "davidsods/hearth"
 
-# GitHub Pages when enabled: Settings → Pages → Branch main, folder /docs
-SPARKLE_APPCAST_FEED_URL = f"https://davidsods.github.io/{GITHUB_REPO.split('/')[-1]}/appcast.xml"
+# Public releases-only repository (ZIP + appcast assets; README only — no source).
+GITHUB_RELEASES_REPO = "davidsods/hearth-releases"
 
-# Committed appcast copy (also attached to each GitHub Release)
+# Raw appcast on the public releases repo main branch (no GitHub Pages required).
+SPARKLE_APPCAST_FEED_URL = (
+    f"https://raw.githubusercontent.com/{GITHUB_RELEASES_REPO}/main/appcast.xml"
+)
+
+# Committed appcast copy in the private repo (CI working copy; mirrored to hearth-releases).
 SPARKLE_APPCAST_REPO_PATH = "docs/appcast.xml"
 
 # Release ZIP name pattern: Hearth-{marketing_version}.zip
