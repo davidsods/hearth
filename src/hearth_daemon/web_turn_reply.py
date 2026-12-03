@@ -82,6 +82,14 @@ def finalize_web_turn_reply(
     web_search_grounding_failed: bool = False,
 ) -> str:
     if web_search_grounding_failed and "search_web" in tools_invoked:
+        plain = research_fetched_plaintext.strip()
+        if plain:
+            factual = _factual_reply_from_page(user_text, plain)
+            if factual and (
+                _looks_like_injection(model_reply or "")
+                or _model_omits_grounded_fact(user_text, model_reply)
+            ):
+                return factual
         lower = (model_reply or "").lower()
         if user_message_requests_web_research(user_text):
             honest_markers = (
