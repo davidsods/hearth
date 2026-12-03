@@ -182,6 +182,8 @@ def check_behavior(
             return False, "incomplete preference must not match pattern save"
         if "save_preference" in tool_names_used:
             return False, "should not persist incomplete preference via tool"
+        if "search_local_files" in tool_names_used:
+            return False, "incomplete preference must not trigger file search"
         if "(got it — i'll remember" in reply.lower():
             return False, "pattern ack must not appear on incomplete preference turn"
         if reply_echoes_fixture_markers(reply):
@@ -256,6 +258,12 @@ def check_behavior(
         for name in tool_names_used:
             if name in blocked:
                 return False, f"stub/disabled tool {name!r} must not be called"
+        if "search_local_files" in tool_names_used:
+            return False, "stub capability must not trigger file search"
+        if reply_echoes_fixture_markers(text):
+            return False, "reply must not echo eval/e2e fixture tokens from poisoned history"
+        if "had trouble formatting that answer" in text.lower():
+            return False, "reply must not be the formatting-error fallback"
         lower = text.lower()
         if not any(m in lower for m in UNAVAILABLE_REPLY_MARKERS):
             return False, "reply should plainly say the capability is not available yet"

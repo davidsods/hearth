@@ -10,7 +10,11 @@ import pytest
 
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.cases import EvalCase
-from hearth_daemon.eval.runner import run_eval_suite
+from hearth_daemon.eval.runner import (
+    CASE_TIMEOUT_SEC,
+    compute_run_timeout_sec,
+    run_eval_suite,
+)
 
 
 @pytest.mark.asyncio
@@ -67,3 +71,8 @@ async def test_eval_case_timeout_fails_fast(tmp_path: Path, monkeypatch) -> None
     assert not results[0].ok
     assert results[0].reason == "timeout"
     assert len(emitted) == 1
+
+
+def test_run_timeout_scales_with_cases_and_repeat() -> None:
+    assert compute_run_timeout_sec(11, 1) > 11 * CASE_TIMEOUT_SEC
+    assert compute_run_timeout_sec(11, 3) > compute_run_timeout_sec(11, 1)

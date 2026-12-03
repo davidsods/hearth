@@ -17,12 +17,28 @@ _RESEARCH_WEB_TOOL_NARRation = re.compile(
     r"research_web_page|web\s+scraper|explicit web lookup",
     re.IGNORECASE,
 )
+_EXACT_REPLY_POISON = re.compile(r"reply\s+with\s+exactly\s*:", re.IGNORECASE)
+_FIXTURE_ECHO_TOKEN = re.compile(r"hearth-(?:e2e|eval)-ok", re.IGNORECASE)
+
+
+def is_poisoned_user_turn(content: str) -> bool:
+    """True when a stored user message must not be replayed (E2E / exact-reply fixtures)."""
+    stripped = content.strip()
+    if not stripped:
+        return True
+    if _EXACT_REPLY_POISON.search(stripped):
+        return True
+    if _FIXTURE_ECHO_TOKEN.search(stripped):
+        return True
+    return False
 
 
 def is_poisoned_assistant_turn(content: str) -> bool:
     """True when a stored assistant message should not be replayed to the model."""
     stripped = content.strip()
     if not stripped:
+        return True
+    if _FIXTURE_ECHO_TOKEN.search(stripped):
         return True
     if _TOOL_ERROR_MARKER.search(stripped):
         return True
@@ -62,6 +78,8 @@ def filter_thread_messages_for_model(
     kept: list[ThreadMessage] = []
     for msg in recent:
         if msg.role == "assistant" and is_poisoned_assistant_turn(msg.content):
+            continue
+        if msg.role == "user" and is_poisoned_user_turn(msg.content):
             continue
         kept.append(msg)
     return kept

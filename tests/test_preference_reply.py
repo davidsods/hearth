@@ -14,10 +14,10 @@ from hearth_daemon.turn_policy import (
 )
 
 
-def test_remember_phrase_routes_no_web_not_none() -> None:
+def test_remember_phrase_routes_none_when_incomplete() -> None:
     route = route_turn("Remember my preference: favorite_color is")
-    assert route.tool_profile == "no_web"
-    assert not route.disable_tools
+    assert route.tool_profile == "none"
+    assert route.disable_tools
 
 
 def test_factual_question_still_none() -> None:

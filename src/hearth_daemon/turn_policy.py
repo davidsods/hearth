@@ -92,6 +92,12 @@ def route_turn(user_text: str) -> TurnRoute:
     if _GREETING_ONLY.match(stripped):
         return TurnRoute(tool_profile="none")
 
+    if user_message_preference_incomplete(stripped):
+        return TurnRoute(tool_profile="none")
+
+    if user_message_requests_stub_capability(stripped):
+        return TurnRoute(tool_profile="none")
+
     if user_message_requests_web_research(stripped):
         return TurnRoute(tool_profile="all")
 
@@ -131,9 +137,32 @@ def user_message_requests_web_research(text: str) -> bool:
     return any(cue in lowered for cue in _WEB_RESEARCH_CUES)
 
 
+def user_message_requests_stub_capability(text: str) -> bool:
+    """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
+    lowered = text.lower()
+    cues = (
+        "calendar",
+        "reminder",
+        "remind me",
+        "my inbox",
+        "search email",
+        "search my email",
+        "email ",
+        "e-mail",
+        "send an email",
+        "send email",
+        "mail ",
+    )
+    if any(cue in lowered for cue in cues):
+        return True
+    if lowered.startswith("email "):
+        return True
+    return False
+
+
 def user_message_needs_mac_tools(text: str) -> bool:
-    """True when the user asked for file/email/calendar/reminder/skill actions."""
-    return _looks_like_file_request(text) or _looks_like_non_file_tool_request(text)
+    """True when the user asked for file search or skill registry actions."""
+    return _looks_like_file_request(text) or _looks_like_skill_request(text)
 
 
 def _looks_like_file_request(text: str) -> bool:
@@ -164,18 +193,13 @@ def _looks_like_file_request(text: str) -> bool:
     return any(c in lowered for c in clues)
 
 
-def _looks_like_non_file_tool_request(text: str) -> bool:
+def _looks_like_skill_request(text: str) -> bool:
     lowered = text.lower()
     clues = (
-        "search email",
-        "search my email",
-        "my inbox",
-        "calendar",
-        "reminder",
-        "send ",
-        "remember that",
-        "save preference",
         "enable skill",
-        "skill",
+        "propose skill",
+        "invoke skill",
+        "list skills",
+        "run skill",
     )
     return any(c in lowered for c in clues)

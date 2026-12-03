@@ -17,6 +17,7 @@ from hearth_daemon.approvals import (
 )
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
+from hearth_daemon.preference_reply import incomplete_preference_reply
 from hearth_daemon.session import ConversationService, maybe_extract_preference
 from hearth_daemon.skills.registry import SkillRegistry
 
@@ -47,6 +48,39 @@ def test_maybe_extract_preference() -> None:
     )
     assert maybe_extract_preference("what's the weather?") is None
     assert maybe_extract_preference("Remember my preference: favorite_color is") is None
+
+
+@pytest.mark.asyncio
+async def test_incomplete_preference_skips_model(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+
+    import hearth_daemon.session as session_mod
+
+    chat_mock = AsyncMock(return_value="should not run")
+    original = session_mod.chat
+    session_mod.chat = chat_mock  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn(
+            "chat-inc",
+            "Remember my preference: favorite_color is",
+        )
+        assert result.reply == incomplete_preference_reply()
+        assert result.tools_invoked == []
+        chat_mock.assert_not_called()
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
 
 
 @pytest.mark.asyncio

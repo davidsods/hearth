@@ -14,6 +14,8 @@ from hearth_daemon.turn_policy import (
     RESEARCH_WEB_PAGE_DENIED,
     research_web_page_denied,
     route_turn,
+    user_message_preference_incomplete,
+    user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
@@ -41,6 +43,19 @@ def test_factual_question_uses_tool_profile_none() -> None:
 def test_file_question_uses_no_web_profile() -> None:
     route = route_turn("Find my budget spreadsheet on this Mac")
     assert route.tool_profile == "no_web"
+
+
+def test_stub_calendar_route_uses_none() -> None:
+    route = route_turn("What is on my calendar tomorrow?")
+    assert route.tool_profile == "none"
+    assert user_message_requests_stub_capability("What is on my calendar tomorrow?")
+
+
+def test_incomplete_preference_route_uses_none() -> None:
+    text = "Remember my preference: favorite_color is"
+    assert user_message_preference_incomplete(text)
+    route = route_turn(text)
+    assert route.tool_profile == "none"
 
 
 def test_research_web_denied_for_exact_reply_and_model_question() -> None:

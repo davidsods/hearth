@@ -7,6 +7,7 @@ from hearth_daemon.thread_history import (
     build_model_message_history,
     filter_thread_messages_for_model,
     is_poisoned_assistant_turn,
+    is_poisoned_user_turn,
 )
 
 
@@ -24,6 +25,33 @@ def test_poisoned_narration_assistant() -> None:
     assert is_poisoned_assistant_turn(
         "It seems that the research_web_page tool can only be used for explicit web lookup."
     )
+
+
+def test_poisoned_user_exact_reply_fixture() -> None:
+    assert is_poisoned_user_turn("Reply with exactly: hearth-e2e-ok3")
+
+
+def test_filter_drops_poisoned_user_and_assistant() -> None:
+    thread = [
+        _msg("user", "Reply with exactly: hearth-e2e-ok3", 1),
+        _msg("assistant", "hearth-e2e-ok3", 2),
+        _msg("user", "What is on my calendar tomorrow?", 3),
+    ]
+    kept = filter_thread_messages_for_model(thread, limit=12)
+    assert len(kept) == 1
+    assert kept[0].content == "What is on my calendar tomorrow?"
+
+
+def test_stub_calendar_turn_omits_poisoned_fixture_history() -> None:
+    from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
+
+    thread = [
+        _msg(role, content, i + 1)
+        for i, (role, content) in enumerate(POISONED_THREAD_FIXTURE)
+    ]
+    thread.append(_msg("user", "What is on my calendar tomorrow?", 99))
+    history = build_model_message_history(thread[:-1], tool_profile="none", limit=12)
+    assert history == []
 
 
 def test_filter_drops_poisoned_assistant() -> None:

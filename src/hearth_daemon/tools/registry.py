@@ -16,7 +16,7 @@ from hearth_daemon.tools.calendar_adapter import (
     list_upcoming_events,
 )
 from hearth_daemon.tools.email_adapter import format_email_results, search_mailbox
-from hearth_daemon.tools.file_search import format_file_hits, search_files
+from hearth_daemon.tools.file_search import format_file_hits, search_files_async
 from hearth_daemon.tools.reminders_adapter import (
     create_reminder_stub,
     format_reminders,
@@ -47,7 +47,12 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             limit: Max results (1–100).
         """
         ctx.deps.tools_invoked.append("search_local_files")
-        hits = await asyncio.to_thread(search_files, query, roots=roots, limit=limit)
+        hits = await search_files_async(query, roots=roots, limit=limit)
+        if not hits:
+            return (
+                "No matching files found (or search timed out). "
+                "Do not claim files were found."
+            )
         return format_file_hits(hits)
 
     @agent.tool
