@@ -36,6 +36,30 @@ def _query_terms(query: str) -> set[str]:
     }
 
 
+def search_key_terms(query: str) -> set[str]:
+    """Distinctive terms used to judge whether fetched excerpts match the query."""
+    terms = _query_terms(query)
+    keys: set[str] = set()
+    for term in terms:
+        if len(term) >= 4:
+            keys.add(term)
+        elif term in ("f1", "f2", "nba", "nfl", "mlb", "nhl", "ai", "ios", "macos"):
+            keys.add(term)
+    return keys or terms
+
+
+def excerpts_ground_search(query: str, excerpts: list[tuple[str, str]]) -> bool:
+    """True when at least one excerpt shares a key query term (URL or body)."""
+    keys = search_key_terms(query)
+    if not keys or not excerpts:
+        return False
+    for url, body in excerpts:
+        hay = f"{url} {body}".lower()
+        if any(term in hay for term in keys):
+            return True
+    return False
+
+
 _BOILERPLATE = re.compile(
     r"©|copyright|do not sell|privacy|cookie|terms of (?:use|service)|sign (?:in|up)|"
     r"subscribe|newsletter|advertis|all rights reserved|chevron",

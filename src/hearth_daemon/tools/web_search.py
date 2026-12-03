@@ -151,13 +151,7 @@ def parse_bing_result_urls(html: str, *, max_results: int) -> list[str]:
         ):
             links.append(html_module.unescape(match.group(1)))
             break
-    if not links:
-        for match in re.finditer(
-            r'href="(https://www\.bing\.com/ck/a[^"]+)"',
-            html,
-            flags=re.IGNORECASE,
-        ):
-            links.append(html_module.unescape(match.group(1)))
+    # Do not fall back to every /ck/a link in the page (related searches, ads, tiles).
     out: list[str] = []
     seen: set[str] = set()
     for href in links:

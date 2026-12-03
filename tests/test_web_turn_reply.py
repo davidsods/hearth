@@ -17,6 +17,18 @@ def test_replaces_invented_summary_after_fetch_error() -> None:
     assert "quantum" not in reply.lower()
 
 
+def test_replaces_hallucination_when_search_not_grounded() -> None:
+    reply = finalize_web_turn_reply(
+        "who won the most recent F1 race",
+        "Charles Leclerc won the 2023 Monaco Grand Prix.",
+        tools_invoked=["search_web"],
+        research_tool_error=False,
+        web_search_grounding_failed=True,
+    )
+    assert "couldn't find" in reply.lower()
+    assert "leclerc" not in reply.lower()
+
+
 def test_replaces_invented_summary_after_search_error() -> None:
     reply = finalize_web_turn_reply(
         "Use the web to find who wrote Pride and Prejudice.",

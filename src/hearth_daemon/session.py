@@ -191,10 +191,19 @@ class ConversationService:
                 "answering. If that fails, share the most relevant links and say you could "
                 "not read them. Do not answer from memory.]"
             )
+        elif getattr(deps, "web_search_grounding_failed", False) or result.startswith(
+            "Web search returned pages that do not match"
+        ):
+            note = (
+                "[Hearth searched the web but the page excerpts do not answer the question. "
+                "Reply in 1-2 sentences that you could not find a reliable answer. Do not "
+                "invent facts or list unrelated Sources.]"
+            )
         else:
             note = (
-                "[Hearth already searched the web for the user's message below. Answer it "
-                "directly from these results in 1-3 sentences and name the source site. "
+                "[Hearth already searched the web for the user's message below. Answer only "
+                "from the excerpts above in 1-3 sentences and name the source site you used. "
+                "If the excerpts lack the answer, say you could not find a reliable answer. "
                 "Do not say you will search.]"
             )
         # Question last: small models follow the final instruction most reliably.
@@ -330,6 +339,7 @@ class ConversationService:
                 tools_invoked=tools_invoked,
                 research_tool_error=deps.research_tool_error,
                 research_fetched_plaintext=deps.research_fetched_plaintext,
+                web_search_grounding_failed=deps.web_search_grounding_failed,
             )
             reply = sanitize_assistant_reply(reply)
             reply = ensure_web_sources_cited(
