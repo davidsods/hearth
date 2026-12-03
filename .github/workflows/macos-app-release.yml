@@ -13,9 +13,6 @@ on:
         description: "Git tag for the release (e.g. hearth-v0.7.6)"
         required: true
         type: string
-  push:
-    tags:
-      - "hearth-v*"
 
 permissions:
   contents: write

@@ -1,5 +1,9 @@
 # Testing Hearth
 
+## Continuous integration (GitHub Actions)
+
+**pytest** and **shellcheck** run on **ubuntu-latest** for non-draft PRs that touch code (not docs-only). **Xcode** runs on **macos-15-intel** on **push to `main`** (app/Swift paths), **workflow_dispatch**, or PRs labeled **`build-mac`**; ordinary PRs get a cheap Ubuntu stub with the same check name. Draft PRs, docs-only paths, and **`cursor[bot]`** PRs never bill macOS unless **`build-mac`**. See **[ci-minutes.md](./ci-minutes.md)**.
+
 ## Mac post-merge verification (`hearth-mac-verify.sh`)
 
 After each merge to `main`, run one command on David's signed-in Mac:
