@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.search_excerpts import fetch_search_excerpts
@@ -97,7 +98,10 @@ async def run_web_search(
     else:
         if not getattr(deps, "research_fetched_plaintext", ""):
             deps.research_fetched_plaintext = excerpts[0][1]
-        blocks = "\n\n".join(f"Source: {u}\n{text}" for u, text in excerpts)
+        blocks = "\n\n".join(
+            f"Source: {urlsplit(u).netloc.removeprefix('www.')} ({u})\n{text}"
+            for u, text in excerpts
+        )
         result = (
             "Web search results with page excerpts (answer from these and name the source "
             "site; if they do not contain the answer, say so):\n\n"

@@ -36,8 +36,17 @@ def _query_terms(query: str) -> set[str]:
     }
 
 
+_BOILERPLATE = re.compile(
+    r"©|copyright|do not sell|privacy|cookie|terms of (?:use|service)|sign (?:in|up)|"
+    r"subscribe|newsletter|advertis|all rights reserved|chevron",
+    re.IGNORECASE,
+)
+
+
 def _line_score(line: str, terms: set[str]) -> float:
     lower = line.lower()
+    if _BOILERPLATE.search(line):
+        return -5.0
     words = line.split()
     hits = sum(1 for t in terms if t in lower)
     score = hits * 2.0
@@ -108,7 +117,7 @@ async def fetch_search_excerpts(
     max_chars: int = DEFAULT_EXCERPT_CHARS,
 ) -> list[tuple[str, str]]:
     """Return (url, excerpt) for up to max_pages of the first URLs that yield text."""
-    targets = urls[: max(0, max_pages) + 2]  # spares: news sites often block fetches
+    targets = urls[: max(0, max_pages) + 3]  # spares: many sites block fetches or are JS-only
     results = await asyncio.gather(
         *(
             _one_excerpt(u, query, max_bytes=max_bytes, timeout=timeout, max_chars=max_chars)
@@ -118,11 +127,19 @@ async def fetch_search_excerpts(
     terms = _query_terms(query)
     found = [(u, e) for u, e in zip(targets, results) if e]
 
-    def coverage(item: tuple[str, str]) -> int:
+    def usefulness(item: tuple[str, str]) -> int:
         hay = f"{item[0]} {item[1]}".lower()
-        return sum(1 for t in terms if t in hay)
+        coverage = sum(1 for t in terms if t in hay)
+        # Pages whose excerpt carries facts (numbers in real sentences) beat JS shells
+        # that only expose navigation (weather.com, many score pages).
+        facts = sum(
+            1
+            for part in item[1].split(" | ")
+            if any(ch.isdigit() for ch in part) and len(part.split()) >= 5
+        )
+        return coverage * 2 + min(facts, 6)
 
-    # Most on-topic pages first (search order breaks ties): drops off-topic results
-    # such as IP-localized weather pages for another city.
-    found.sort(key=coverage, reverse=True)
+    # Most on-topic, fact-bearing pages first (search order breaks ties): drops
+    # off-topic results such as IP-localized weather pages for another city.
+    found.sort(key=usefulness, reverse=True)
     return found[:max_pages]

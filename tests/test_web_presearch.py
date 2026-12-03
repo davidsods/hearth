@@ -133,7 +133,7 @@ async def test_run_web_search_caches_same_query(
     second = await run_web_search(deps, " bears  score ")
     assert first == second
     assert len(calls) == 1
-    assert "Bears 27" in first and "Source: https://scores.example/bears" in first
+    assert "Bears 27" in first and "Source: scores.example (https://scores.example/bears)" in first
     assert deps.tools_invoked == ["search_web"]
     memory.close()
 
