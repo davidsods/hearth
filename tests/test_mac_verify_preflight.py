@@ -93,6 +93,7 @@ def test_mac_verify_tg_build_and_caffeinate_scope() -> None:
     assert "exit 16" in verify or "fail 16" in verify
     assert "pid ${pid}(caffeinate)" in verify or "pid ${CAFF_PID}(caffeinate)" in verify
     assert "hearth-sync-launch-agent.sh" in verify
+    assert "hearth-daemon-launch" in verify
 
 
 def test_mac_verify_uses_preflight_script() -> None:
@@ -119,6 +120,8 @@ def test_launch_agent_plist_associates_hearth_app() -> None:
     assert "com.hearth.app" in swift
     assert "daemonLaunchWrapper" in swift
     assert "launchctlJobRegistered" in swift
+    assert "bootstrap" in swift
+    assert "bootout" in swift
     paths = (Path(__file__).resolve().parents[1] / "HearthApp/Hearth/HearthPaths.swift").read_text(
         encoding="utf-8"
     )
