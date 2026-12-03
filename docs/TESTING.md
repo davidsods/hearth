@@ -44,6 +44,16 @@ Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when so
 
 CI on GitHub runs **pytest**, **shellcheck** on scripts, and **macOS Xcode build** — it does not run `hearth-mac-verify` (requires a live Mac, Telegram, and Screen Recording).
 
+After merge, confirm the commit’s Actions runs (requires `gh auth login`):
+
+```bash
+~/hearth/scripts/ci-check-sha.sh <merge-sha>
+# or wait up to 20 minutes:
+~/hearth/scripts/ci-check-sha.sh --wait 20 <merge-sha>
+```
+
+Exit **0** = `CI: PASS`, **2** = still running, **1** = missing/failed/cancelled/stuck queue.
+
 ## Onboarding skip after install (HEA-7)
 
 `scripts/install-dev.sh` writes **`~/Library/Application Support/Hearth/install-state.json`** (no secrets: `repo_path`, `ollama_model`, `token_present`, `daemon_launchagent_installed`). Hearth.app reads it and shows **green checkmarks** for repo, Ollama model, and preserved Telegram (`~/.hearth/telegram-bot-token` or existing `.env`). **Install & start** may run automatically when prerequisites are met; if the daemon is already healthy, onboarding completes without extra prompts.

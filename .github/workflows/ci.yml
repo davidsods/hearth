@@ -14,6 +14,7 @@ jobs:
   install-dev-script:
     name: install/uninstall scripts (bash -n, shellcheck)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Bash syntax check
@@ -24,6 +25,7 @@ jobs:
           bash -n scripts/hearth-eval.sh
           bash -n scripts/hearth-mac-verify.sh
           bash -n scripts/hearth-telegram-e2e.sh
+          bash -n scripts/ci-check-sha.sh
           bash -n scripts/lib/build-tg-tools.sh
           bash -n scripts/lib/hearth-app-lifecycle.sh
           bash -n scripts/lib/install-receipt.sh
@@ -58,6 +60,7 @@ jobs:
   pytest:
     name: Python tests (pytest)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
