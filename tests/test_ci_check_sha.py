@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from hearth_daemon.ci_check_sha import (
     REQUIRED_JOBS,
     CiShaReport,
+    _normalize_repo_slug,
     evaluate_ci_runs,
 )
 
@@ -190,6 +191,93 @@ def test_recent_queued_still_running_exit_2() -> None:
     report = evaluate_ci_runs(runs=runs, jobs_by_run_id=jobs, now=now)
     assert report.exit_code == 2
     assert report.summary == "CI: RUNNING"
+
+
+def test_gh_workflow_names_match_required_jobs() -> None:
+    """Reproduce real ``gh run list`` workflowName values from David's Mac."""
+    now = _now()
+    runs = [
+        {
+            "databaseId": 47005133056,
+            "workflowName": "CI",
+            "status": "in_progress",
+            "createdAt": "2026-12-03T00:39:57Z",
+            "updatedAt": "2026-12-03T00:40:00Z",
+        },
+        {
+            "databaseId": 47005132990,
+            "workflowName": "macOS build (Hearth.app)",
+            "status": "in_progress",
+            "createdAt": "2026-12-03T00:39:57Z",
+            "updatedAt": "2026-12-03T00:40:01Z",
+        },
+    ]
+    jobs = {
+        47005133056: [
+            {
+                "name": "install/uninstall scripts (bash -n, shellcheck)",
+                "status": "completed",
+                "conclusion": "success",
+            },
+            {
+                "name": "Python tests (pytest)",
+                "status": "in_progress",
+                "conclusion": None,
+            },
+        ],
+        47005132990: [
+            {
+                "name": "Xcode Release build (adhoc)",
+                "status": "queued",
+                "conclusion": None,
+                "startedAt": "2026-12-03T00:39:58Z",
+            }
+        ],
+    }
+    report = evaluate_ci_runs(
+        runs=runs,
+        jobs_by_run_id=jobs,
+        now=now,
+        repo="davidsods/hearth",
+        sha="be32637bf2ce24c37f8f62c7db428536cbc97f8f",
+    )
+    assert report.exit_code == 2
+    assert report.repo == "davidsods/hearth"
+    shell = next(ln for ln in report.lines if "shellcheck" in ln.job)
+    assert shell.status == "PASS"
+    pytest_ln = next(ln for ln in report.lines if "pytest" in ln.job)
+    assert pytest_ln.status == "RUNNING"
+
+
+def test_missing_workflow_within_grace_is_running_not_not_done() -> None:
+    now = _now()
+    commit_time = now - timedelta(minutes=2)
+    report = evaluate_ci_runs(
+        runs=[],
+        jobs_by_run_id={},
+        now=now,
+        commit_time=commit_time,
+    )
+    assert report.exit_code == 2
+    assert all(ln.status == "RUNNING" for ln in report.lines)
+    assert "awaiting workflow run" in report.lines[0].detail
+
+
+def test_missing_workflow_after_grace_not_done() -> None:
+    now = _now()
+    commit_time = now - timedelta(minutes=30)
+    report = evaluate_ci_runs(
+        runs=[],
+        jobs_by_run_id={},
+        now=now,
+        commit_time=commit_time,
+    )
+    assert report.exit_code == 1
+
+
+def test_normalize_repo_from_ssh_remote() -> None:
+    assert _normalize_repo_slug("git@github.com:davidsods/hearth.git") == "davidsods/hearth"
+    assert _normalize_repo_slug("https://github.com/davidsods/hearth") == "davidsods/hearth"
 
 
 def test_ci_check_sha_script_exists() -> None:

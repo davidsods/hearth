@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 STUCK_QUEUE_MINUTES = 15
+MISSING_RUN_GRACE_MINUTES = 5
 
 REQUIRED_JOBS: tuple[tuple[str, str], ...] = (
     ("CI", "install/uninstall scripts (bash -n, shellcheck)"),
@@ -53,8 +54,12 @@ class CiShaReport:
     lines: tuple[JobLine, ...]
     exit_code: int
     summary: str
+    repo: str = ""
+    sha: str = ""
 
     def print_report(self) -> None:
+        if self.repo and self.sha:
+            print(f"CI check: {self.repo} @ {self.sha}")
         for line in self.lines:
             print(line.format_line())
         print(self.summary)
@@ -80,18 +85,38 @@ def _pick_latest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return by_workflow
 
 
+def _missing_workflow_detail(
+    *,
+    now: datetime,
+    commit_time: datetime | None,
+    grace_minutes: int,
+) -> tuple[str, str]:
+    if commit_time is not None:
+        age = _age_minutes(commit_time, now)
+        if age is not None and age < grace_minutes:
+            return "RUNNING", f"awaiting workflow run ({age:.0f}m since commit)"
+    return "NOT DONE", "missing workflow run"
+
+
 def _job_state(
     job: dict[str, Any] | None,
     run: dict[str, Any] | None,
     *,
     now: datetime,
+    commit_time: datetime | None = None,
     stuck_minutes: int = STUCK_QUEUE_MINUTES,
+    missing_grace_minutes: int = MISSING_RUN_GRACE_MINUTES,
 ) -> tuple[str, str]:
     """Return (status_label, detail) for one required job slot."""
     if run is None:
-        return "NOT DONE", "missing workflow run"
+        return _missing_workflow_detail(
+            now=now, commit_time=commit_time, grace_minutes=missing_grace_minutes
+        )
     run_id = run.get("databaseId") or run.get("id")
+    run_status = str(run.get("status") or "")
     if job is None:
+        if run_status in ("queued", "in_progress", "waiting", "pending", "requested"):
+            return "RUNNING", f"awaiting job (run {run_id})"
         return "NOT DONE", f"missing job (run {run_id})"
 
     conclusion = str(job.get("conclusion") or "")
@@ -136,8 +161,12 @@ def evaluate_ci_runs(
     runs: list[dict[str, Any]],
     jobs_by_run_id: dict[int, list[dict[str, Any]]],
     now: datetime | None = None,
+    commit_time: datetime | None = None,
     required: tuple[tuple[str, str], ...] = REQUIRED_JOBS,
     stuck_minutes: int = STUCK_QUEUE_MINUTES,
+    missing_grace_minutes: int = MISSING_RUN_GRACE_MINUTES,
+    repo: str = "",
+    sha: str = "",
 ) -> CiShaReport:
     now = now or datetime.now(timezone.utc)
     latest = _pick_latest_runs(runs)
@@ -155,7 +184,14 @@ def evaluate_ci_runs(
             elif isinstance(rid, str) and rid.isdigit():
                 jobs = jobs_by_run_id.get(int(rid), [])
         job = next((j for j in jobs if str(j.get("name")) == job_name), None)
-        label, detail = _job_state(job, run, now=now, stuck_minutes=stuck_minutes)
+        label, detail = _job_state(
+            job,
+            run,
+            now=now,
+            commit_time=commit_time,
+            stuck_minutes=stuck_minutes,
+            missing_grace_minutes=missing_grace_minutes,
+        )
         lines.append(JobLine(workflow, job_name, label, detail))
         if label == "NOT DONE":
             any_not_done = True
@@ -169,10 +205,12 @@ def evaluate_ci_runs(
             tuple(lines),
             1,
             f"CI: NOT DONE ({reason})",
+            repo=repo,
+            sha=sha,
         )
     if any_running:
-        return CiShaReport(tuple(lines), 2, "CI: RUNNING")
-    return CiShaReport(tuple(lines), 0, "CI: PASS")
+        return CiShaReport(tuple(lines), 2, "CI: RUNNING", repo=repo, sha=sha)
+    return CiShaReport(tuple(lines), 0, "CI: PASS", repo=repo, sha=sha)
 
 
 def default_gh_fetch(repo: str, sha: str) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
@@ -216,6 +254,71 @@ def default_gh_fetch(repo: str, sha: str) -> tuple[list[dict[str, Any]], dict[in
     return runs, jobs_by_run
 
 
+def _normalize_repo_slug(repo: str) -> str:
+    text = repo.strip()
+    if text.endswith(".git"):
+        text = text[:-4]
+    if text.startswith("git@"):
+        text = text.removeprefix("git@")
+    if "github.com:" in text:
+        return text.split("github.com:")[-1].strip("/")
+    if "github.com/" in text:
+        return text.split("github.com/")[-1].strip("/")
+    return text
+
+
+def resolve_full_sha(sha: str, repo: str) -> str:
+    """Expand short SHAs — ``gh run list --commit`` requires a full hash."""
+    candidate = sha.strip()
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{candidate}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        full = (proc.stdout or "").strip()
+        if full:
+            return full
+    api = subprocess.run(
+        ["gh", "api", f"repos/{repo}/commits/{candidate}", "--jq", ".sha"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if api.returncode == 0:
+        full = (api.stdout or "").strip()
+        if full:
+            return full
+    return candidate
+
+
+def commit_time_utc(full_sha: str, repo: str) -> datetime | None:
+    proc = subprocess.run(
+        ["git", "show", "-s", "--format=%cI", full_sha],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return _parse_github_time((proc.stdout or "").strip())
+    api = subprocess.run(
+        [
+            "gh",
+            "api",
+            f"repos/{repo}/commits/{full_sha}",
+            "--jq",
+            ".commit.committer.date",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if api.returncode == 0:
+        return _parse_github_time((api.stdout or "").strip())
+    return None
+
+
 def check_sha(
     sha: str,
     *,
@@ -224,9 +327,21 @@ def check_sha(
         [str, str], tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]
     ],
     now: datetime | None = None,
+    commit_time: datetime | None = None,
 ) -> CiShaReport:
-    runs, jobs_by_run = fetch(repo, sha)
-    return evaluate_ci_runs(runs=runs, jobs_by_run_id=jobs_by_run, now=now)
+    slug = _normalize_repo_slug(repo)
+    full_sha = resolve_full_sha(sha, slug)
+    if commit_time is None:
+        commit_time = commit_time_utc(full_sha, slug)
+    runs, jobs_by_run = fetch(slug, full_sha)
+    return evaluate_ci_runs(
+        runs=runs,
+        jobs_by_run_id=jobs_by_run,
+        now=now,
+        commit_time=commit_time,
+        repo=slug,
+        sha=full_sha,
+    )
 
 
 def _default_repo() -> str:
@@ -240,12 +355,8 @@ def _default_repo() -> str:
         check=False,
     )
     url = (proc.stdout or "").strip()
-    if url.endswith(".git"):
-        url = url[:-4]
-    if "github.com:" in url:
-        return url.split("github.com:")[-1]
-    if "github.com/" in url:
-        return url.split("github.com/")[-1]
+    if url:
+        return _normalize_repo_slug(url)
     return "davidsods/hearth"
 
 
@@ -273,17 +384,29 @@ def main(argv: list[str] | None = None) -> int:
         help="Seconds between polls when --wait is set",
     )
     args = parser.parse_args(argv)
-    repo = args.repo or _default_repo()
+    repo = _normalize_repo_slug(args.repo or _default_repo())
     deadline = time.monotonic() + args.wait * 60 if args.wait else None
 
     while True:
         try:
             report = check_sha(args.sha, repo=repo, fetch=default_gh_fetch)
         except RuntimeError as exc:
+            print(f"CI check: {repo} @ {args.sha}", file=sys.stderr)
             print(f"CI: NOT DONE ({exc})", file=sys.stderr)
             return 1
         report.print_report()
-        if report.exit_code != 2 or deadline is None:
+
+        def _keep_waiting(rep: CiShaReport) -> bool:
+            if rep.exit_code == 2:
+                return True
+            if rep.exit_code == 1:
+                return any(
+                    ln.status == "RUNNING" or "awaiting" in ln.detail.lower()
+                    for ln in rep.lines
+                )
+            return False
+
+        if deadline is None or not _keep_waiting(report):
             return report.exit_code
         if time.monotonic() >= deadline:
             return report.exit_code
