@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import signal
 import sys
@@ -34,10 +35,13 @@ def main(argv: list[str] | None = None) -> None:
 def _run(argv: list[str] | None = None) -> int:
     """Return a process exit code (used by tests and `python -m`)."""
     from hearth_daemon.doctor import run_doctor
+    from hearth_daemon.status_cli import run_status
 
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] in ("--doctor", "doctor"):
         return run_doctor(Settings())
+    if args and args[0] in ("--status", "status"):
+        return run_status(Settings())
     if args and args[0] in ("--version", "-V", "version"):
         print(__version__)
         return 0
@@ -45,6 +49,9 @@ def _run(argv: list[str] | None = None) -> int:
     settings: Settings | None = None
     settings = Settings()
     configure_logging(settings.log_level)
+    from hearth_daemon.startup_guard import maybe_backoff_on_startup
+
+    maybe_backoff_on_startup(settings.data_dir)
     install_unhandled_exception_hook(
         settings.data_dir,
         enabled=settings.crash_reporting_enabled,
@@ -70,12 +77,23 @@ def _run(argv: list[str] | None = None) -> int:
         return 0
     except MissingConfigError as exc:
         logger.error("%s", exc)
+        if settings is not None:
+            from hearth_daemon.runtime_status import write_failure_status
+
+            write_failure_status(settings.data_dir, str(exc))
         return 1
     except OllamaUnavailableError as exc:
         logger.error("%s", exc)
+        if settings is not None:
+            from hearth_daemon.runtime_status import write_failure_status
+
+            write_failure_status(settings.data_dir, str(exc))
         return 1
     except Exception as exc:
         if settings is not None:
+            from hearth_daemon.runtime_status import write_failure_status
+
+            write_failure_status(settings.data_dir, str(exc))
             record_error(
                 settings.data_dir,
                 exc,
@@ -136,7 +154,25 @@ async def _async_main(settings: Settings) -> None:
         settings.ollama_model,
     )
 
-    await hub.run_until_stopped(stop_event)
+    from hearth_daemon.runtime_status import write_working_heartbeat
+
+    async def _heartbeat_loop() -> None:
+        while not stop_event.is_set():
+            write_working_heartbeat(settings.data_dir)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=30.0)
+            except TimeoutError:
+                continue
+
+    heartbeat_task = asyncio.create_task(_heartbeat_loop())
+    write_working_heartbeat(settings.data_dir)
+
+    try:
+        await hub.run_until_stopped(stop_event)
+    finally:
+        heartbeat_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
     memory.close()
     logger.info("%s stopped.", PRODUCT_NAME)
 

@@ -77,6 +77,20 @@ def test_onboarding_window_dismisses_when_complete():
     assert "OnboardingStore.completedKey" in complete.group(1)
 
 
+def test_app_state_uses_hearth_status_not_stale_doctor_string():
+    app_state = APP_STATE.read_text(encoding="utf-8")
+    assert "hearthStatus" in app_state
+    assert "runStatus" in app_state
+    assert "All checks passed" not in app_state
+
+
+def test_status_menu_view_shows_plain_state_labels():
+    menu = (ROOT / "HearthApp/Hearth/StatusMenuView.swift").read_text(encoding="utf-8")
+    assert "hearthStatus.titleLine" in menu
+    assert "hearthStatus.summary" in menu
+    assert "Daemon running" not in menu
+
+
 def test_present_onboarding_skips_when_already_complete():
     delegate = (ROOT / "HearthApp/Hearth/HearthAppDelegate.swift").read_text(encoding="utf-8")
     assert "presentOnboarding()" in delegate

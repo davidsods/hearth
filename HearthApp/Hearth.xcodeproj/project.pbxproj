@@ -31,6 +31,8 @@
 		E1000000000000000000002F /* OnboardingDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000036 /* OnboardingDetection.swift */; };
 		E10000000000000000000039 /* TelegramTokenStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000037 /* TelegramTokenStore.swift */; };
 		E10000000000000000000034 /* InstallStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000038 /* InstallStateTests.swift */; };
+		E1000000000000000000005A /* HearthStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005C /* HearthStatus.swift */; };
+		E1000000000000000000005B /* HearthStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000005D /* HearthStatusTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -62,6 +64,8 @@
 		E10000000000000000000036 /* OnboardingDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingDetection.swift; sourceTree = "<group>"; };
 		E10000000000000000000037 /* TelegramTokenStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TelegramTokenStore.swift; sourceTree = "<group>"; };
 		E10000000000000000000038 /* InstallStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstallStateTests.swift; sourceTree = "<group>"; };
+		E1000000000000000000005C /* HearthStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatus.swift; sourceTree = "<group>"; };
+		E1000000000000000000005D /* HearthStatusTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthStatusTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -95,6 +99,7 @@
 				E10000000000000000000027 /* LaunchWindowCoordinator.swift */,
 				E1000000000000000000002D /* InvisibleLifecycleHost.swift */,
 				E10000000000000000000012 /* AppState.swift */,
+				E1000000000000000000005C /* HearthStatus.swift */,
 				E10000000000000000000013 /* HearthPaths.swift */,
 				E10000000000000000000014 /* EnvConfigStore.swift */,
 				E10000000000000000000015 /* DaemonManager.swift */,
@@ -129,6 +134,7 @@
 			children = (
 				E10000000000000000000021 /* IMessagePermissionCheckerTests.swift */,
 				E10000000000000000000038 /* InstallStateTests.swift */,
+				E1000000000000000000005D /* HearthStatusTests.swift */,
 			);
 			path = HearthTests;
 			sourceTree = "<group>";
@@ -260,6 +266,7 @@
 				E10000000000000000000026 /* LaunchWindowCoordinator.swift in Sources */,
 				E1000000000000000000002C /* InvisibleLifecycleHost.swift in Sources */,
 				E10000000000000000000002 /* AppState.swift in Sources */,
+				E1000000000000000000005A /* HearthStatus.swift in Sources */,
 				E10000000000000000000003 /* HearthPaths.swift in Sources */,
 				E10000000000000000000004 /* EnvConfigStore.swift in Sources */,
 				E10000000000000000000005 /* DaemonManager.swift in Sources */,
@@ -282,6 +289,7 @@
 			files = (
 				E1000000000000000000000E /* IMessagePermissionCheckerTests.swift in Sources */,
 				E10000000000000000000034 /* InstallStateTests.swift in Sources */,
+				E1000000000000000000005B /* HearthStatusTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

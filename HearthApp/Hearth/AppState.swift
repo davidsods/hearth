@@ -3,33 +3,40 @@ import SwiftUI
 
 @MainActor
 final class AppState: ObservableObject {
-    @Published var daemonRunning = false
     @Published var lastError: String?
-    @Published var doctorSummary: String = "Not checked yet"
     @Published var showOnboarding: Bool
+    @Published var hearthStatus: HearthStatusSnapshot = .unknown
 
     private let daemon = DaemonManager.shared
     private let paths = HearthPaths.shared
     private var refreshTimer: Timer?
+    private var statusRefreshInFlight = false
+    private var didOfferSelfHeal = false
 
     init() {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
-        // Regular vs accessory activation is applied in applicationDidFinishLaunching (not here).
         if completed {
             refreshStatus()
             startPolling()
         }
     }
 
+    var daemonRunning: Bool {
+        daemon.isDaemonProcessRunning()
+    }
+
     var statusIcon: String {
-        if daemonRunning {
+        switch hearthStatus.state {
+        case .working:
             return "flame.fill"
-        }
-        if showOnboarding {
+        case .starting:
             return "flame"
+        case .needsAttention:
+            return "exclamationmark.triangle.fill"
+        case .off:
+            return showOnboarding ? "flame" : "flame.circle"
         }
-        return "flame.circle"
     }
 
     func startPolling() {
@@ -42,16 +49,11 @@ final class AppState: ObservableObject {
     }
 
     func refreshStatus() {
-        daemonRunning = daemon.isDaemonProcessRunning()
-        if daemonRunning {
-            if doctorSummary.hasPrefix("Config OK but daemon") {
-                doctorSummary = "Not checked yet"
-            }
-            return
-        }
-        let tail = daemon.readRecentStderrTail()
-        if let tail, !tail.isEmpty {
-            lastError = tail
+        guard !statusRefreshInFlight else { return }
+        statusRefreshInFlight = true
+        Task { @MainActor in
+            defer { statusRefreshInFlight = false }
+            await runStatus(refreshOnly: true)
         }
     }
 
@@ -65,54 +67,121 @@ final class AppState: ObservableObject {
     }
 
     func runDoctor() async {
-        refreshStatus()
+        await runStatus(refreshOnly: false)
+    }
+
+    private func runStatus(refreshOnly: Bool) async {
+        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
+            hearthStatus = HearthStatusSnapshot(
+                state: daemonRunning ? .starting : .off,
+                summary: "Hearth environment is not installed yet.",
+                fixAction: "setup_wizard",
+                fixLabel: "Open setup wizard",
+                crashLoop: false
+            )
+            return
+        }
         do {
-            let output = try await daemon.runDoctor()
-            let daemonUp = daemon.isDaemonProcessRunning()
+            let output = try await daemon.runStatus()
             if let data = output.data(using: .utf8),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let ok = json["ok"] as? Bool {
-                if ok && daemonUp {
-                    doctorSummary = "All checks passed"
+               let parsed = HearthStatusSnapshot.parse(jsonData: data) {
+                hearthStatus = parsed
+                if parsed.state == .working {
                     lastError = nil
-                } else if ok && !daemonUp {
-                    doctorSummary = "Config OK but daemon is not running"
-                    lastError = daemon.humanDaemonFailureMessage()
-                } else {
-                    doctorSummary = "Some checks failed — see logs"
-                    if !daemonUp {
-                        lastError = daemon.humanDaemonFailureMessage()
-                    }
+                } else if parsed.state == .needsAttention {
+                    lastError = parsed.summary
                 }
+                if !refreshOnly {
+                    didOfferSelfHeal = false
+                }
+                maybeSelfHealOnce()
             } else {
-                doctorSummary = String(output.prefix(240))
+                hearthStatus = HearthStatusSnapshot(
+                    state: .needsAttention,
+                    summary: String(output.prefix(240)),
+                    fixAction: "open_logs",
+                    fixLabel: "Open logs",
+                    crashLoop: false
+                )
             }
         } catch {
-            doctorSummary = error.localizedDescription
-            if !daemon.isDaemonProcessRunning() {
-                lastError = daemon.humanDaemonFailureMessage()
+            hearthStatus = HearthStatusSnapshot(
+                state: daemonRunning ? .needsAttention : .off,
+                summary: error.localizedDescription,
+                fixAction: "open_logs",
+                fixLabel: "Open logs",
+                crashLoop: false
+            )
+            lastError = daemon.humanDaemonFailureMessage()
+        }
+    }
+
+    private func maybeSelfHealOnce() {
+        guard !didOfferSelfHeal else { return }
+        guard hearthStatus.state == .needsAttention else { return }
+        switch hearthStatus.fixAction {
+        case "start_ollama":
+            didOfferSelfHeal = true
+            HearthSelfHeal.startOllamaOnce()
+            hearthStatus = HearthStatusSnapshot(
+                state: hearthStatus.state,
+                summary: "Starting Ollama once — rechecking in a few seconds.",
+                fixAction: hearthStatus.fixAction,
+                fixLabel: hearthStatus.fixLabel,
+                crashLoop: hearthStatus.crashLoop
+            )
+        default:
+            break
+        }
+    }
+
+    func applyPrimaryFix() {
+        switch hearthStatus.fixAction {
+        case "start_ollama":
+            HearthSelfHeal.startOllamaOnce()
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                await runStatus(refreshOnly: true)
             }
+        case "restart_daemon":
+            restartDaemon()
+        case "open_logs":
+            revealLogs()
+        case "setup_wizard":
+            NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
+        default:
+            Task { await runDoctor() }
         }
     }
 
     func bootstrapAndStart(config: OnboardingStore) async {
         lastError = nil
-        doctorSummary = "Installing…"
+        hearthStatus = HearthStatusSnapshot(
+            state: .starting,
+            summary: "Installing…",
+            fixAction: "none",
+            fixLabel: "",
+            crashLoop: false
+        )
         do {
             try await daemon.bootstrapEnvironment(repoRoot: config.repoRootURL)
             try EnvConfigStore.shared.write(config: config)
             try daemon.writeLaunchAgentPlist()
             try daemon.loadLaunchAgent()
             try await daemon.waitForStableDaemon()
-            await runDoctor()
+            await runStatus(refreshOnly: false)
             guard daemon.isDaemonProcessRunning() else {
                 lastError = daemon.humanDaemonFailureMessage()
-                doctorSummary = "Install finished but daemon is not running"
-                refreshStatus()
+                hearthStatus = HearthStatusSnapshot(
+                    state: .needsAttention,
+                    summary: "Install finished but daemon is not running.",
+                    fixAction: "open_logs",
+                    fixLabel: "Open logs",
+                    crashLoop: false
+                )
                 return
             }
-            guard doctorSummary == "All checks passed" else {
-                refreshStatus()
+            guard hearthStatus.state == .working || hearthStatus.state == .starting else {
                 return
             }
             completeOnboarding()
@@ -121,9 +190,14 @@ final class AppState: ObservableObject {
             if lastError == nil || lastError?.isEmpty == true {
                 lastError = daemon.humanDaemonFailureMessage()
             }
-            doctorSummary = "Install did not complete"
+            hearthStatus = HearthStatusSnapshot(
+                state: .needsAttention,
+                summary: "Install did not complete.",
+                fixAction: "open_logs",
+                fixLabel: "Open logs",
+                crashLoop: false
+            )
         }
-        refreshStatus()
     }
 
     func stopDaemon() {
@@ -132,7 +206,7 @@ final class AppState: ObservableObject {
         } catch {
             lastError = error.localizedDescription
         }
-        refreshStatus()
+        Task { await runStatus(refreshOnly: true) }
     }
 
     func startDaemon() {
@@ -141,7 +215,20 @@ final class AppState: ObservableObject {
         } catch {
             lastError = error.localizedDescription
         }
-        refreshStatus()
+        Task { await runStatus(refreshOnly: true) }
+    }
+
+    private func restartDaemon() {
+        do {
+            try daemon.unloadLaunchAgent()
+            try daemon.loadLaunchAgent()
+        } catch {
+            lastError = error.localizedDescription
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await runStatus(refreshOnly: true)
+        }
     }
 
     func revealLogs() {
