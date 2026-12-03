@@ -42,7 +42,7 @@ async def run_eval_suite(
     cases = cases or list(DEFAULT_EVAL_CASES)
     results: list[EvalCaseResult] = []
 
-    work = temp_dir or Path(tempfile.mkdtemp(prefix="hearth-eval-"))
+    work = (temp_dir or Path(tempfile.mkdtemp(prefix="hearth-eval-"))).resolve()
     work.mkdir(parents=True, exist_ok=True)
     db_path = work / "eval-hearth.db"
     skills_dir = work / "skills"
@@ -70,6 +70,8 @@ async def run_eval_suite(
             chat_id = f"eval:{case.name}"
             memory.clear_thread(chat_id)
             memory.clear_all_preferences()
+            memory.clear_all_pending_approvals()
+            skills.clear_all_for_eval()
             if with_poisoned_history:
                 for role, content in POISONED_THREAD_FIXTURE:
                     memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
