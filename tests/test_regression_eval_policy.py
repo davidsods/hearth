@@ -44,9 +44,10 @@ def test_hea_ticket_naming_pattern() -> None:
 
 def test_ci_bugfix_hint_script_runs() -> None:
     import subprocess
+    import sys
 
     proc = subprocess.run(
-        ["python3", str(REPO / "scripts/ci-check-bugfix-regression-eval.py")],
+        [sys.executable, str(REPO / "scripts/ci-check-bugfix-regression-eval.py")],
         cwd=REPO,
         capture_output=True,
         text=True,

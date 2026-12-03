@@ -36,11 +36,19 @@ def test_effective_test_model_merges_per_case_overrides() -> None:
 
 @pytest.mark.asyncio
 async def test_telegram_tools_gate_mock_smoke() -> None:
+    import os
     import subprocess
+    import sys
+
+    repo = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(repo / "src") + (
+        f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+    )
 
     proc = subprocess.run(
         [
-            "python3",
+            sys.executable,
             "-m",
             "hearth_daemon.eval",
             "--dataset",
@@ -52,8 +60,8 @@ async def test_telegram_tools_gate_mock_smoke() -> None:
             "42",
             "--gate",
         ],
-        cwd=Path(__file__).resolve().parents[1],
-        env={"PYTHONPATH": "src"},
+        cwd=repo,
+        env=env,
         capture_output=True,
         text=True,
         check=False,

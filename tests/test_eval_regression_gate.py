@@ -116,11 +116,18 @@ def test_gate_fails_consistency_regression(tools_baseline: Path) -> None:
 
 
 def test_gate_cli_mock_smoke() -> None:
+    import os
     import subprocess
+    import sys
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO / "src") + (
+        f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+    )
 
     proc = subprocess.run(
         [
-            "python3",
+            sys.executable,
             "-m",
             "hearth_daemon.eval",
             "--dataset",
@@ -133,7 +140,7 @@ def test_gate_cli_mock_smoke() -> None:
             "--gate",
         ],
         cwd=REPO,
-        env={"PYTHONPATH": str(REPO / "src")},
+        env=env,
         capture_output=True,
         text=True,
         check=False,
