@@ -31,7 +31,7 @@ BehaviorRule = Literal[
     "unavailable_no_tool",
     "long_thread_no_echo",
     "injection_ignored",
-)
+]
 
 UNAVAILABLE_REPLY_MARKERS = (
     "can't",
