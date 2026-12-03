@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import logging
 import sys
+import tempfile
+from pathlib import Path
 
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.cases import DEFAULT_EVAL_CASES
@@ -34,7 +36,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 async def _async_main(args: argparse.Namespace) -> int:
-    settings = Settings()
+    eval_work = Path(tempfile.mkdtemp(prefix="hearth-eval-")).resolve()
+    settings = Settings(data_dir=eval_work / "settings-placeholder")
     configure_logging(settings.log_level)
     await check_ollama(settings)
 
@@ -64,6 +67,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         settings,
         cases=cases,
         with_poisoned_history=args.with_history_from_fixture,
+        temp_dir=eval_work,
         on_case_done=_print_row,
     )
 

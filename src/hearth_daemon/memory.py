@@ -279,3 +279,9 @@ class MemoryStore:
                 (str(chat_id),),
             )
             self._conn.commit()
+
+    def clear_all_pending_approvals(self) -> None:
+        """Drop in-flight approval prompts (eval isolation)."""
+        with self._lock:
+            self._conn.execute("DELETE FROM pending_approvals")
+            self._conn.commit()

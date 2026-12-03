@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -124,6 +125,16 @@ class SkillRegistry:
 
     def list_enabled(self) -> list[SkillRecord]:
         return self.list_all(status=SkillStatus.ENABLED)
+
+    def clear_all_for_eval(self) -> None:
+        """Remove every skill row and on-disk packages (eval / test isolation)."""
+        with self._lock():
+            self._conn().execute("DELETE FROM skills")
+            self._conn().commit()
+        if self.skills_root.is_dir():
+            for child in self.skills_root.iterdir():
+                if child.is_dir():
+                    shutil.rmtree(child)
 
     def create_draft(
         self,

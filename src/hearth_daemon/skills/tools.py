@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from pydantic_ai import Agent, RunContext
+from pydantic_ai.exceptions import ToolFailed
 
 from hearth_daemon.agent import AgentDeps
 from hearth_daemon.approvals import ImpactTag
 from hearth_daemon.config import Settings
+from hearth_daemon.skills.package import slugify_skill_id
+from hearth_daemon.skills.registry import SkillStatus
 
 
 def register_skill_tools(agent: Agent[AgentDeps, str], settings: Settings) -> None:
@@ -27,12 +30,29 @@ def register_skill_tools(agent: Agent[AgentDeps, str], settings: Settings) -> No
             description: One-line what the skill does.
             instructions: Markdown steps the agent should follow when the skill runs.
         """
-        record = ctx.deps.skills.create_draft(
-            name=name,
-            description=description,
-            instructions_md=instructions,
-            proposed_by="agent",
-        )
+        skill_id = slugify_skill_id(name)
+        existing = ctx.deps.skills.get(skill_id)
+        if existing is not None:
+            ctx.deps.tools_invoked.append("propose_skill")
+            if existing.status == SkillStatus.DRAFT:
+                return (
+                    f"A draft named {existing.name!r} ({existing.skill_id}) already exists "
+                    "and is waiting for approval."
+                )
+            raise ToolFailed(
+                f"Skill {existing.skill_id!r} already exists with status "
+                f"{existing.status.value}; use list_skills or invoke_skill."
+            )
+        try:
+            record = ctx.deps.skills.create_draft(
+                name=name,
+                description=description,
+                instructions_md=instructions,
+                proposed_by="agent",
+                skill_id=skill_id,
+            )
+        except ValueError as exc:
+            raise ToolFailed(str(exc)) from exc
         summary = (
             f"Enable skill {record.name!r} ({record.skill_id}): {record.description}"
         )
