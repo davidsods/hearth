@@ -56,6 +56,9 @@ final class DaemonManager {
                 "-m",
                 "hearth_daemon",
             ],
+            "AssociatedBundleIdentifiers": [
+                Bundle.main.bundleIdentifier ?? "com.hearth.app",
+            ],
             "WorkingDirectory": paths.appSupportDirectory.path,
             "EnvironmentVariables": [
                 "PYTHONUNBUFFERED": "1",

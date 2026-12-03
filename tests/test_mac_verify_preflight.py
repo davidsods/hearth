@@ -1,0 +1,80 @@
+"""Tests for macOS verify preflight notice classification."""
+
+from __future__ import annotations
+
+from hearth_daemon.mac_verify_preflight import (
+    BACKGROUND_ITEMS_WARN,
+    classify_notification_ocr,
+    is_background_items_informational,
+    is_permission_prompt,
+)
+
+
+def test_background_items_sample_from_mac_verify() -> None:
+    ocr = [
+        "Background Items Added",
+        '"python" can run in the background. You can manage background activity in Login Items & Extensions.',
+    ]
+    assert classify_notification_ocr(ocr) == "background_items_informational"
+    assert is_permission_prompt("\n".join(ocr)) is False
+
+
+def test_accessibility_prompt_is_permission() -> None:
+    ocr = [
+        '"Hearth" would like to control this computer using accessibility features.',
+        "Don't Allow",
+        "Allow",
+    ]
+    assert classify_notification_ocr(ocr) == "permission_prompt"
+
+
+def test_automation_prompt_is_permission() -> None:
+    ocr = [
+        'Hearth would like to control Telegram using automation.',
+        "OK",
+        "Don't Allow",
+    ]
+    assert classify_notification_ocr(ocr) == "permission_prompt"
+
+
+def test_unknown_notification_stays_unknown() -> None:
+    assert classify_notification_ocr(["Something unexpected happened"]) == "unknown"
+
+
+def test_empty_ocr_unknown() -> None:
+    assert classify_notification_ocr([]) == "unknown"
+
+
+def test_warn_message_constant() -> None:
+    assert "Background Items" in BACKGROUND_ITEMS_WARN
+    assert "WARN:" in BACKGROUND_ITEMS_WARN
+
+
+def test_hearth_preflight_swift_uses_classifier_concepts() -> None:
+    from pathlib import Path
+
+    swift = (Path(__file__).resolve().parents[1] / "scripts/tg/hearth-preflight.swift").read_text(
+        encoding="utf-8"
+    )
+    assert BACKGROUND_ITEMS_WARN in swift
+    assert "isBackgroundItemsInformational" in swift
+
+
+def test_mac_verify_script_continues_on_background_warn() -> None:
+    from pathlib import Path
+
+    verify = (Path(__file__).resolve().parents[1] / "scripts/hearth-mac-verify.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "Background Items notice visible" in verify
+    assert "verify continues" in verify
+
+
+def test_launch_agent_plist_associates_hearth_app() -> None:
+    from pathlib import Path
+
+    swift = (Path(__file__).resolve().parents[1] / "HearthApp/Hearth/DaemonManager.swift").read_text(
+        encoding="utf-8"
+    )
+    assert "AssociatedBundleIdentifiers" in swift
+    assert "com.hearth.app" in swift
