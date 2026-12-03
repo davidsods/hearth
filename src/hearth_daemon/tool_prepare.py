@@ -21,9 +21,13 @@ def advertised_tool_names_for_profile(
     """Tool names that will be sent to Ollama for this profile (mirrors prepare_hearth_tools)."""
     if profile == "none":
         return []
+    from hearth_daemon.tools.catalog import tool_name_offered_to_model
+
     if profile == "no_web":
-        return [n for n in all_tool_names if n != RESEARCH_WEB_TOOL_NAME]
-    return list(all_tool_names)
+        names = [n for n in all_tool_names if n != RESEARCH_WEB_TOOL_NAME]
+    else:
+        names = list(all_tool_names)
+    return [n for n in names if tool_name_offered_to_model(n)]
 
 
 async def prepare_hearth_tools(
@@ -36,10 +40,13 @@ async def prepare_hearth_tools(
     filtered = tool_defs
     if profile == "no_web":
         filtered = [td for td in filtered if td.name != RESEARCH_WEB_TOOL_NAME]
+    from hearth_daemon.tools.catalog import tool_name_offered_to_model
     from hearth_daemon.turn_policy import (
         user_message_preference_incomplete,
         user_message_requests_preference_save,
     )
+
+    filtered = [td for td in filtered if tool_name_offered_to_model(td.name)]
 
     user_text = getattr(ctx.deps, "user_turn_text", "") or ""
     if user_message_requests_preference_save(user_text):

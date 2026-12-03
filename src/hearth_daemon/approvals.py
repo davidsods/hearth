@@ -197,15 +197,17 @@ def outbound_stub_log() -> list[dict[str, Any]]:
 
 
 def execute_outbound_send(payload: dict[str, Any]) -> str:
-    """Minimal outbound send path — records the send; no real network delivery."""
+    """Outbound send is disabled for beta — no stub delivery or fake confirmation."""
     recipient = str(payload.get("recipient", "")).strip()
-    body = str(payload.get("body", "")).strip()
-    if not recipient or not body:
-        raise ValueError("Outbound send requires recipient and body")
-    record = {"recipient": recipient, "body": body}
-    _SENT_LOG.append(record)
-    logger.info("Outbound stub send → %s (%d chars)", recipient, len(body))
-    return f"Sent message to {recipient}: {body}"
+    logger.info(
+        "Outbound send blocked (beta; stub path disabled) recipient=%r",
+        recipient,
+    )
+    who = f" to {recipient!r}" if recipient else ""
+    return (
+        "I cannot send messages to other people yet — nothing was sent"
+        f"{who}."
+    )
 
 
 def register_default_executors(
@@ -217,6 +219,7 @@ def register_default_executors(
     from hearth_daemon.tools.calendar_adapter import execute_calendar_create
     from hearth_daemon.tools.email_adapter import execute_email_send
 
+    # outbound_send kept registered so pending rows fail closed; executor refuses stub send.
     gate.register_executor("outbound_send", execute_outbound_send)
     gate.register_executor("email_send", execute_email_send)
     gate.register_executor("calendar_create", execute_calendar_create)

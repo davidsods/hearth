@@ -175,7 +175,8 @@ async def test_pending_approval_blocks_agent_and_denial_skips_send(
         )
         approved = await service.handle_turn("1", "yes")
         assert approved.handled_as_approval is True
-        assert outbound_stub_log() == [{"recipient": "Ada", "body": "Hello"}]
+        assert outbound_stub_log() == []
+        assert "cannot send" in approved.reply.lower() or "not" in approved.reply.lower()
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

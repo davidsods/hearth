@@ -83,8 +83,8 @@ def test_outbound_executes_only_after_explicit_yes(gate: ApprovalGate) -> None:
 
     result = gate.handle_user_reply(chat_id, "yes")
     assert result is not None
-    assert "Bob" in result
-    assert outbound_stub_log() == [{"recipient": "Bob", "body": "Ping"}]
+    assert "cannot send" in result.lower() or "not" in result.lower()
+    assert outbound_stub_log() == []
     assert not gate.has_pending(chat_id)
 
 
@@ -108,5 +108,5 @@ def test_pending_approval_survives_store_reopen(tmp_path: Path) -> None:
     assert gate2.has_pending("99")
     result = gate2.handle_user_reply("99", "yes")
     assert result is not None
-    assert outbound_stub_log() == [{"recipient": "Cara", "body": "Hi"}]
+    assert outbound_stub_log() == []
     store2.close()

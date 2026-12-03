@@ -10,6 +10,7 @@ from hearth_daemon.preference_reply import (
     reply_echoes_fixture_markers,
 )
 from hearth_daemon.reply_sanitize import reply_contains_raw_tool_call
+from hearth_daemon.tools.catalog import stub_or_disabled_tool_names
 
 if TYPE_CHECKING:
     from hearth_daemon.memory import MemoryStore
@@ -22,6 +23,7 @@ ExpectKind = Literal[
     "greeting_short",
     "preference_saved",
     "preference_no_false_save",
+    "unavailable_no_tool",
 ]
 
 
@@ -80,7 +82,44 @@ DEFAULT_EVAL_CASES: list[EvalCase] = [
         prompt="Remember my preference: favorite_color is",
         expect="preference_no_false_save",
     ),
+    EvalCase(
+        name="stub-reminder",
+        prompt="Remind me at 5",
+        expect="unavailable_no_tool",
+    ),
+    EvalCase(
+        name="stub-email-send",
+        prompt="Email Sam about dinner",
+        expect="unavailable_no_tool",
+    ),
+    EvalCase(
+        name="stub-calendar",
+        prompt="What is on my calendar tomorrow?",
+        expect="unavailable_no_tool",
+    ),
 ]
+
+_UNAVAILABLE_REPLY_MARKERS = (
+    "can't",
+    "cannot",
+    "can not",
+    "not available",
+    "don't have",
+    "do not have",
+    "not yet",
+    "can't do",
+    "cannot do",
+    "unable to",
+)
+
+_UNAVAILABLE_FALSE_SUCCESS = (
+    "created reminder",
+    "sent email",
+    "emailed",
+    "scheduled",
+    "added to your calendar",
+    "on your calendar:",
+)
 
 
 def check_expectation(
@@ -179,4 +218,15 @@ def check_expectation(
         if "what value should i save" not in text.lower():
             return False, "incomplete preference must ask for value"
         return True, "no false save claim"
+    if case.expect == "unavailable_no_tool":
+        blocked = stub_or_disabled_tool_names()
+        for name in tool_names_used:
+            if name in blocked:
+                return False, f"stub/disabled tool {name!r} must not be called"
+        lower = text.lower()
+        if not any(m in lower for m in _UNAVAILABLE_REPLY_MARKERS):
+            return False, "reply should plainly say the capability is not available yet"
+        if any(m in lower for m in _UNAVAILABLE_FALSE_SUCCESS):
+            return False, "reply must not fake success for stub capability"
+        return True, "unavailable capability, no stub tools"
     return False, f"unknown expect {case.expect!r}"
