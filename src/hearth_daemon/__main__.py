@@ -48,6 +48,10 @@ def _run(argv: list[str] | None = None) -> int:
         return run_doctor(Settings())
     if args and args[0] in ("--status", "status"):
         return run_status(Settings())
+    if args and args[0] in ("--preflight", "preflight"):
+        from hearth_daemon.mac_preflight import run_preflight_cli
+
+        return run_preflight_cli(args[1:])
     if args and args[0] in ("--version", "-V", "version"):
         print(__version__)
         return 0

@@ -17,12 +17,21 @@ struct OnboardingView: View {
     @State private var editTelegram = false
     @State private var busy = false
     @State private var didRunBootstrap = false
+    @State private var preflight: MacPreflightReport?
+    @State private var pullProgressLine: String?
+    @State private var modelPullInFlight = false
+
+    private var installBlocked: Bool {
+        guard let preflight else { return false }
+        return !preflight.canProceed
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    macPreflightSection
                     repoSection
                     ollamaSection
                     telegramSection
@@ -42,9 +51,55 @@ struct OnboardingView: View {
         }
         .padding(24)
         .task {
+            await refreshMacPreflight()
             await refreshDetection()
+            await pullChosenModelIfNeeded()
             await runAutomaticFlowIfNeeded()
         }
+    }
+
+    @ViewBuilder
+    private var macPreflightSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your Mac")
+                .font(.headline)
+            if let preflight {
+                Text(preflight.headline)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(preflight.canProceed ? Color.primary : Color.red)
+                Text(preflight.message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let hint = preflight.fixHint, !hint.isEmpty {
+                    Text(hint)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if preflight.canProceed {
+                    let size = String(format: "%.1f", preflight.downloadSizeGib)
+                    Text("Download size: about \(size) GB for model \(preflight.chosenModel).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let pullProgressLine, !pullProgressLine.isEmpty {
+                    Text(pullProgressLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("onboarding.model.pull.progress")
+                } else if modelPullInFlight {
+                    Text("Downloading the model…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("Checking whether this Mac can run Hearth…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("onboarding.mac.preflight")
     }
 
     private var header: some View {
@@ -176,7 +231,7 @@ struct OnboardingView: View {
                         await refreshDetection()
                     }
                 }
-                .disabled(busy || !detection.prerequisitesMet)
+                .disabled(busy || !detection.prerequisitesMet || installBlocked)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityLabel(installTitle)
                 .accessibilityIdentifier(busy ? "onboarding.install.working" : "onboarding.install.start")
@@ -210,6 +265,36 @@ struct OnboardingView: View {
 
     private func refreshDetection() async {
         detection = await OnboardingDetection.evaluate(config: config)
+    }
+
+    private func refreshMacPreflight() async {
+        var working = config
+        OnboardingDetection.applyInstallState(&working)
+        if let report = await MacPreflightService.evaluate(repoRoot: working.repoRootURL) {
+            preflight = report
+            if report.canProceed, !report.chosenModel.isEmpty {
+                config.ollamaModel = report.chosenModel
+            }
+        }
+    }
+
+    private func pullChosenModelIfNeeded() async {
+        guard let preflight, preflight.canProceed else { return }
+        guard detection.ollamaReachable, !detection.modelReady else { return }
+        guard !modelPullInFlight else { return }
+        modelPullInFlight = true
+        let outcome = await OllamaService.pullModel(preflight.chosenModel) { line in
+            Task { @MainActor in
+                pullProgressLine = line
+            }
+        }
+        modelPullInFlight = false
+        if case .finished = outcome {
+            pullProgressLine = "Download complete."
+        } else if case let .failed(msg) = outcome {
+            pullProgressLine = msg
+        }
+        await refreshDetection()
     }
 
     private func runAutomaticFlowIfNeeded() async {

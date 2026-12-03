@@ -13,6 +13,8 @@ def test_install_script_default_bundled_mode():
     assert 'HEARTH_INSTALL_MODE="${HEARTH_INSTALL_MODE:-bundled}"' in text
     assert "download_release_zip_public" in text
     assert "bundled_download_failed_die" in text
+    assert "run_mac_preflight" in text
+    assert "hearth-daemon-preflight" in text
 
 
 def test_default_install_output_avoids_gh_auth():

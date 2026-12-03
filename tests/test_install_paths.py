@@ -93,6 +93,12 @@ def test_install_skips_ollama_pull_when_model_present():
     assert 'grep -qx "${MODEL}"' in pull
 
 
+def test_install_dev_mac_preflight_before_ollama_install():
+    text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    main_body = text.split("main() {", 1)[1]
+    assert main_body.index("run_mac_preflight") < main_body.index("install_ollama")
+
+
 def test_onboarding_store_dev_test_keys():
     store = REPO_ROOT / "HearthApp/Hearth/OnboardingStore.swift"
     content = store.read_text(encoding="utf-8")

@@ -108,19 +108,74 @@ require_macos() {
   on_macos || die "This script must run on macOS (Apple Silicon M-series MacBook/Mac)."
 }
 
-check_arch() {
-  local arch
-  arch="$(uname -m)"
-  if [[ "${arch}" != "arm64" ]]; then
-    warn "Expected Apple Silicon (arm64); found ${arch}. Hearth beta targets M-series Macs."
+hearth_preflight_pythonpath() {
+  if [[ -n "${SCRIPT_DIR:-}" ]]; then
+    local checkout_src
+    checkout_src="$(cd "${SCRIPT_DIR}/.." && pwd)/src"
+    if [[ -f "${checkout_src}/hearth_daemon/mac_preflight.py" ]]; then
+      printf '%s' "${checkout_src}"
+      return 0
+    fi
+    local lib="${SCRIPT_DIR}/lib/hearth-daemon-preflight"
+    if [[ -f "${lib}/hearth_daemon/mac_preflight.py" ]]; then
+      printf '%s' "${lib}"
+      return 0
+    fi
   fi
+  if [[ -d "${CLONE_DIR}/src/hearth_daemon" ]]; then
+    printf '%s' "${CLONE_DIR}/src"
+    return 0
+  fi
+  local pkg
+  pkg="${_HEARTH_PIPE_LIB_TMP:-}"
+  if [[ -z "${pkg}" ]]; then
+    pkg="$(mktemp -d)"
+    _HEARTH_PIPE_LIB_TMP="${pkg}"
+  fi
+  local mod="${pkg}/hearth_daemon"
+  mkdir -p "${mod}"
+  if [[ ! -f "${mod}/mac_preflight.py" ]]; then
+    if [[ "${HEARTH_INSTALL_MODE}" == "bundled" ]]; then
+      die "Mac preflight could not find its helper files. Run install-dev.sh from the Hearth release folder (with scripts/lib), not a trimmed copy."
+    fi
+    hearth_fetch_script_raw "src/hearth_daemon/__init__.py" "${mod}/__init__.py"
+    hearth_fetch_script_raw "src/hearth_daemon/mac_preflight.py" "${mod}/mac_preflight.py"
+  fi
+  printf '%s' "${pkg}"
 }
 
-check_macos_version() {
-  local major
-  major="$(sw_vers -productVersion | cut -d. -f1)"
-  if [[ "${major}" -lt 14 ]]; then
-    warn "macOS 14 (Sonoma) or newer is recommended; you have $(sw_vers -productVersion)."
+run_mac_preflight() {
+  has_cmd python3 || die "python3 is required to check whether this Mac can run Hearth."
+  local py pypath report rc
+  py="$(command -v python3)"
+  pypath="$(hearth_preflight_pythonpath)"
+  set +e
+  report="$(
+    PYTHONPATH="${pypath}" "${py}" -m hearth_daemon.mac_preflight 2>/dev/null
+  )"
+  rc=$?
+  set -e
+  if [[ "${rc}" -ne 0 && "${rc}" -ne 1 ]]; then
+    die "Mac preflight failed to run. ${report}"
+  fi
+  printf '%s\n' "${report}" | "${py}" -c '
+import json, sys
+data = json.load(sys.stdin)
+print(data.get("headline", ""))
+print()
+print(data.get("message", ""))
+hint = data.get("fix_hint")
+if hint:
+    print()
+    print(hint)
+'
+  MODEL="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(json.load(sys.stdin)["chosen_model"])')"
+  export MODEL
+  sync_install_receipt 2>/dev/null || true
+  local can
+  can="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print("1" if json.load(sys.stdin).get("can_proceed") else "0")')"
+  if [[ "${can}" != "1" ]]; then
+    die "Hearth cannot run on this Mac."
   fi
 }
 
@@ -251,16 +306,6 @@ check_xcode_cli() {
   fi
 }
 
-ram_hint() {
-  local mem_bytes
-  mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
-  local mem_gb=$((mem_bytes / 1024 / 1024 / 1024))
-  if [[ "${mem_gb}" -gt 0 && "${mem_gb}" -le 8 ]]; then
-    warn "About ${mem_gb} GB RAM detected. For 8 GB MacBooks use HEARTH_OLLAMA_MODEL=llama3.2:1b (~1.3 GB download)."
-  elif [[ "${mem_gb}" -ge 32 ]]; then
-    log "About ${mem_gb} GB RAM — default model ${MODEL} is appropriate."
-  fi
-}
 
 gh_authenticated() {
   has_cmd gh && gh auth status >/dev/null 2>&1
@@ -665,17 +710,16 @@ main() {
     exit 0
   fi
   require_macos
-  check_arch
-  check_macos_version
+  run_mac_preflight
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     check_xcode_cli
     select_python_for_venv
   else
-    ram_hint
     RECEIPT_PYTHON_FOR_VENV="bundled-in-app"
   fi
 
   log "Prerequisites (install mode: ${HEARTH_INSTALL_MODE})"
+  log "Selected Ollama model: ${MODEL}"
   install_ollama
   ensure_ollama_running
   pull_model
