@@ -77,6 +77,22 @@ def test_uninstall_default_keeps_telegram_secrets():
     assert "hearth_telegram_vault_py migrate" in text
 
 
+def test_uninstall_default_keeps_ollama_model_unless_purge():
+    text = (REPO_ROOT / "scripts/uninstall-dev.sh").read_text(encoding="utf-8")
+    assert "Kept local model" in text
+    assert "remove with --purge" in text
+    block = text.split("remove_ollama_model()")[1].split("remove_ollama_if_installed")[0]
+    assert "HEARTH_UNINSTALL_PURGE" in block
+    assert 'ollama rm "${OLLAMA_MODEL}"' in block
+
+
+def test_install_skips_ollama_pull_when_model_present():
+    text = (REPO_ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    pull = text.split("pull_model()")[1].split("marker_clone_managed()")[0]
+    assert "already present" in pull
+    assert 'grep -qx "${MODEL}"' in pull
+
+
 def test_onboarding_store_dev_test_keys():
     store = REPO_ROOT / "HearthApp/Hearth/OnboardingStore.swift"
     content = store.read_text(encoding="utf-8")
