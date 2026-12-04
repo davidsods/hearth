@@ -122,13 +122,13 @@ async def test_tool_error_is_recorded(tmp_path, monkeypatch):
     settings = _settings(tmp_path)
     svc = _service(settings)
 
-    from hearth_daemon.memory import MemoryStore as _MS
+    import hearth_daemon.agent as agent_mod
 
-    def _boom(self):
+    def _boom(*_a, **_k):
         raise RuntimeError("db exploded")
 
-    monkeypatch.setattr(_MS, "list_preferences", _boom)
-    model = TestModel(call_tools=["list_preferences"], custom_output_text="x")
+    monkeypatch.setattr(agent_mod, "save_preference_tool_result", _boom)
+    model = TestModel(call_tools=["save_preference"], custom_output_text="x")
     result = await svc.handle_turn(str(CHAT_ID), "remember my favorite color is blue", model_override=model)
     trace = _store(settings).full_trace(result.trace_id)
     assert trace is not None
@@ -242,10 +242,13 @@ def test_tracing_module_imports_no_network_exporters():
     assert "set_tracer_provider(" not in src
 
 
-def test_tool_cap_unchanged(tmp_path):
-    from hearth_daemon.context_budget import max_tool_count_for_profile
+def test_tracing_adds_no_tools(tmp_path, monkeypatch):
+    from hearth_daemon.model_observability import registered_function_tool_names
 
-    assert max_tool_count_for_profile("all") <= 7
+    on = registered_function_tool_names(build_agent(_settings(tmp_path)))
+    monkeypatch.setenv("HEARTH_TRACING", "0")
+    off = registered_function_tool_names(build_agent(_settings(tmp_path / "off")))
+    assert on == off
 
 
 # --------------------------------------------------------------------------- viewers
@@ -328,7 +331,7 @@ async def test_eval_rows_link_trace_ids(tmp_path):
     from hearth_daemon.eval.loader import load_dataset
     from hearth_daemon.eval.runner import EvalRunConfig, evaluate_dataset
 
-    ds_path = Path(__file__).resolve().parents[1] / "evals" / "reliability-routing.yaml"
+    ds_path = Path(__file__).resolve().parents[1] / "evals" / "default.yaml"
     if not ds_path.is_file():
         pytest.skip("routing dataset missing")
     dataset = load_dataset(ds_path)

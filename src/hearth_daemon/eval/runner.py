@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import os
 import tempfile
@@ -291,34 +292,39 @@ class EvalRuntime:
             return await self.run_model_only_turn(chat_id, prompt)
         model = _effective_test_model(self.config.test_model)
         label = _current_case.get() or ""
-        if model is not None:
-            turn_task = asyncio.create_task(
-                self.service.handle_turn(
-                    chat_id, prompt, model_override=model, trace_source="eval", trace_label=label
+        # HEA-77: open the trace here so the id survives timeouts; handle_turn joins it.
+        opener = getattr(self.service, "turn_trace", None)
+        trace_cm = (
+            opener(chat_id=chat_id, user_text=prompt, source="eval", label=label)
+            if callable(opener)
+            else contextlib.nullcontext(None)
+        )
+        with trace_cm as tt:
+            if model is not None:
+                turn_task = asyncio.create_task(
+                    self.service.handle_turn(chat_id, prompt, model_override=model)
                 )
-            )
-        else:
-            turn_task = asyncio.create_task(
-                self.service.handle_turn(
-                    chat_id, prompt, trace_source="eval", trace_label=label
-                )
-            )
-        try:
-            turn = await asyncio.wait_for(
-                turn_task, timeout=self.config.case_timeout_sec
-            )
-        except asyncio.TimeoutError:
-            turn_task.cancel()
+            else:
+                turn_task = asyncio.create_task(self.service.handle_turn(chat_id, prompt))
             try:
-                await turn_task
-            except asyncio.CancelledError:
-                pass
-            return HearthEvalOutput(
-                reply=(
-                    f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
-                ),
-                timed_out=True,
-            )
+                turn = await asyncio.wait_for(
+                    turn_task, timeout=self.config.case_timeout_sec
+                )
+            except asyncio.TimeoutError:
+                turn_task.cancel()
+                try:
+                    await turn_task
+                except asyncio.CancelledError:
+                    pass
+                if tt is not None:
+                    tt.status = "timeout"
+                return HearthEvalOutput(
+                    reply=(
+                        f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
+                    ),
+                    timed_out=True,
+                    trace_id=getattr(tt, "trace_id", "") or "",
+                )
         pref = None
         if turn.preference_saved:
             pref = turn.preference_saved
@@ -329,7 +335,7 @@ class EvalRuntime:
             preference_key=pref[0] if pref else None,
             preference_value=pref[1] if pref else None,
             pending_approval=self.approvals.has_pending(chat_id),
-            trace_id=getattr(turn, "trace_id", "") or "",
+            trace_id=(getattr(tt, "trace_id", "") or getattr(turn, "trace_id", "") or ""),
         )
 
 
