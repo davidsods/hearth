@@ -83,6 +83,14 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_OLLAMA_API_KEY",
         description="Placeholder key required by the OpenAI client; Ollama ignores it.",
     )
+    intent_router_mode: str = Field(
+        default="hybrid",
+        validation_alias="HEARTH_INTENT_ROUTER",
+        description=(
+            "Intent routing: deterministic (keywords only), ollama (JSON schema), "
+            "or hybrid (deterministic when confident, else Ollama)."
+        ),
+    )
     ollama_reasoning_effort: str | None = Field(
         default=None,
         validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
@@ -105,6 +113,23 @@ class Settings(BaseSettings):
         default=None,
         validation_alias="HEARTH_MCP_CONFIG_PATH",
         description="Optional path to MCP allow-list JSON/TOML (default: Application Support).",
+    )
+
+    # HEA-77 — local-only per-turn tracing (on by default; never leaves the Mac)
+    tracing_enabled: bool = Field(
+        default=True,
+        validation_alias="HEARTH_TRACING",
+        description="Record a local trace per turn in HEARTH_DATA_DIR/traces.db (0 = off).",
+    )
+    tracing_max_turns: int = Field(
+        default=500,
+        validation_alias="HEARTH_TRACING_MAX_TURNS",
+        description="Keep at most this many traced turns.",
+    )
+    tracing_max_mb: float = Field(
+        default=50.0,
+        validation_alias="HEARTH_TRACING_MAX_MB",
+        description="Size cap for traces.db; oldest half is dropped when exceeded.",
     )
 
     # M7 — local-only crash reports (opt-in; no network upload)

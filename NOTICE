@@ -21,6 +21,7 @@ Python direct dependencies (pyproject.toml)
   - python-telegram-bot 22.5 — LGPL-3.0-only (PyPI)
   - APScheduler 3.11.3 — MIT (PyPI)
   - dateparser 1.2.2 — BSD-3-Clause (PyPI)
+  - opentelemetry-sdk 1.45.3 — Apache-2.0 (PyPI; local-only turn tracing, HEA-77)
 
 Bundled Python wheelhouse (transitive packages installed with the above)
   - See docs/LICENSES.md for the complete list and regeneration steps.

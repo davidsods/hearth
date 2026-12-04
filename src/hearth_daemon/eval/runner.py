@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import os
 import tempfile
@@ -260,6 +261,21 @@ class EvalRuntime:
         )
         self.memory.append_message(chat_id, "user", prompt)
         model = _effective_test_model(self.config.test_model)
+        with self.service.turn_trace(
+            chat_id=chat_id, user_text=prompt, source="eval", label=_current_case.get() or ""
+        ) as tt:
+            tt.intent = "model_only"
+            out = await self._model_only_inner(chat_id, prompt, history, deps, model, tools_invoked)
+            tt.final_reply = out.reply
+            tt.tools_invoked = list(out.tools_invoked)
+            if out.timed_out:
+                tt.status = "timeout"
+            out.trace_id = tt.trace_id
+        return out
+
+    async def _model_only_inner(
+        self, chat_id: str, prompt: str, history: Any, deps: Any, model: Any, tools_invoked: list[str]
+    ) -> HearthEvalOutput:
         try:
             reply = await asyncio.wait_for(
                 chat(
@@ -292,28 +308,40 @@ class EvalRuntime:
         if mock_call_tools:
             _current_mock_call_tools.set(tuple(mock_call_tools))
         model = _effective_test_model(self.config.test_model)
-        if model is not None:
-            turn_task = asyncio.create_task(
-                self.service.handle_turn(chat_id, prompt, model_override=model)
-            )
-        else:
-            turn_task = asyncio.create_task(self.service.handle_turn(chat_id, prompt))
-        try:
-            turn = await asyncio.wait_for(
-                turn_task, timeout=self.config.case_timeout_sec
-            )
-        except asyncio.TimeoutError:
-            turn_task.cancel()
+        label = _current_case.get() or ""
+        # HEA-77: open the trace here so the id survives timeouts; handle_turn joins it.
+        opener = getattr(self.service, "turn_trace", None)
+        trace_cm = (
+            opener(chat_id=chat_id, user_text=prompt, source="eval", label=label)
+            if callable(opener)
+            else contextlib.nullcontext(None)
+        )
+        with trace_cm as tt:
+            if model is not None:
+                turn_task = asyncio.create_task(
+                    self.service.handle_turn(chat_id, prompt, model_override=model)
+                )
+            else:
+                turn_task = asyncio.create_task(self.service.handle_turn(chat_id, prompt))
             try:
-                await turn_task
-            except asyncio.CancelledError:
-                pass
-            return HearthEvalOutput(
-                reply=(
-                    f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
-                ),
-                timed_out=True,
-            )
+                turn = await asyncio.wait_for(
+                    turn_task, timeout=self.config.case_timeout_sec
+                )
+            except asyncio.TimeoutError:
+                turn_task.cancel()
+                try:
+                    await turn_task
+                except asyncio.CancelledError:
+                    pass
+                if tt is not None:
+                    tt.status = "timeout"
+                return HearthEvalOutput(
+                    reply=(
+                        f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
+                    ),
+                    timed_out=True,
+                    trace_id=getattr(tt, "trace_id", "") or "",
+                )
         pref = None
         if turn.preference_saved:
             pref = turn.preference_saved
@@ -324,6 +352,7 @@ class EvalRuntime:
             preference_key=pref[0] if pref else None,
             preference_value=pref[1] if pref else None,
             pending_approval=self.approvals.has_pending(chat_id),
+            trace_id=(getattr(tt, "trace_id", "") or getattr(turn, "trace_id", "") or ""),
         )
 
 
@@ -392,6 +421,8 @@ def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
     )
     if hermetic and metadata.get("requires_live_web"):
         return True, "requires_live_web skipped (hermetic eval)"
+    if hermetic and metadata.get("requires_ollama_intent_router"):
+        return True, "requires_ollama_intent_router skipped (hermetic eval)"
     if hermetic and metadata.get("ci_skip_hermetic"):
         reason = str(
             metadata.get("expected_skip_reason") or "ci_skip_hermetic (Mac/Ollama only)"
@@ -419,6 +450,15 @@ class EvalSummaryRow:
     p50_latency_s: float = 0.0
     p95_latency_s: float = 0.0
     latencies_s: list[float] = field(default_factory=list)
+    trace_ids: list[str] = field(default_factory=list)
+    """Local trace id per run (HEA-77); `hearth-daemon traces --db <TRACES_DB> --id <id>`."""
+
+
+def _trace_id_of(case: ReportCase) -> str:
+    out = case.output
+    if isinstance(out, dict):
+        return str(out.get("trace_id") or "")
+    return str(getattr(out, "trace_id", "") or "")
 
 
 def _case_passed(case: ReportCase) -> bool:
@@ -484,6 +524,7 @@ def summarize_report(
                     p50_latency_s=_percentile(latencies, 50),
                     p95_latency_s=_percentile(latencies, 95),
                     latencies_s=latencies,
+                    trace_ids=[_trace_id_of(r) for r in group.runs],
                 )
             )
             total += 1
@@ -518,6 +559,7 @@ def summarize_report(
                 p50_latency_s=case.task_duration,
                 p95_latency_s=case.task_duration,
                 latencies_s=[case.task_duration],
+                trace_ids=[_trace_id_of(case)],
             )
         )
     metrics = RunMetrics(peak_memory_mb=peak_rss_mb(), latencies_s=all_latencies)

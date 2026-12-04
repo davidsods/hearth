@@ -163,7 +163,10 @@ def _format_row(row: EvalSummaryRow, *, repeat: int, min_pass: int) -> str:
     )
     reason = f"\t{row.last_reason}" if row.last_reason else ""
     extra = f"\t{consist}" if consist else ""
-    return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{extra}{reason}"
+    # HEA-77: failing / flaky rows link to their local traces (appended last; grading unchanged).
+    ids = [t for t in getattr(row, "trace_ids", []) if t]
+    traces = f"\ttraces={','.join(t[:16] for t in ids)}" if ids and status in ("FAIL", "FLAKY") else ""
+    return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{extra}{reason}{traces}"
 
 
 async def _async_main(args: argparse.Namespace) -> int:
@@ -176,6 +179,8 @@ async def _async_main(args: argparse.Namespace) -> int:
     if args.gate:
         args.check_baseline = True
         os.environ.setdefault("HEARTH_EVAL_HERMETIC_ONLY", "1")
+    if args.mock or args.gate:
+        os.environ.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
 
     repeat = args.repeat
     if repeat is None:
@@ -284,6 +289,16 @@ async def _async_main(args: argparse.Namespace) -> int:
             ", ".join(consistency.tool_sequence_flaky_cases),
         )
 
+    from hearth_daemon.tracing import traces_db_path
+
+    traces_db = traces_db_path(settings)
+    if traces_db.is_file():
+        print(f"TRACES_DB: {traces_db}")
+        print(
+            "  view a case: PYTHONPATH=src python -m hearth_daemon traces "
+            f"--db {traces_db} --id <trace id>"
+        )
+
     case_rates = {r.name: r.pass_rate for r in rows if not r.skipped}
 
     if args.gate:
@@ -323,6 +338,10 @@ async def _async_main(args: argparse.Namespace) -> int:
         "pass_rate": round(overall_rate, 4),
         "seed": args.seed,
         "repeat": repeat,
+        "traces_db": str(traces_db) if traces_db.is_file() else None,
+        "case_traces": {
+            r.name: [t for t in getattr(r, "trace_ids", []) if t] for r in rows if not r.skipped
+        },
     }
     (eval_work / "run-summary.json").write_text(
         json.dumps(run_summary, indent=2) + "\n",

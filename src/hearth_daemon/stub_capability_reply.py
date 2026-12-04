@@ -33,12 +33,19 @@ def unavailable_reply_for(user_text: str) -> str | None:
     lowered = user_text.lower()
     if "remind" in lowered:
         return (
-            "I can't set reminders yet — Reminders integration isn't wired up on this Mac."
+            "I can't set reminders yet — Reminders aren't wired up. "
+            "I can remember things you tell me to save as preferences."
         )
     if "email" in lowered or "e-mail" in lowered or lowered.startswith("email "):
-        return "I can't send email yet — Mail isn't available in this beta."
+        return (
+            "I can't send or search email yet — Mail isn't available in this beta. "
+            "I can search files on your Mac or look things up on the web."
+        )
     if "calendar" in lowered:
-        return "I can't read your calendar yet — Calendar integration isn't wired up."
+        return (
+            "I can't read your calendar yet — Calendar integration isn't wired up. "
+            "I can remember preferences or search the web if that helps."
+        )
     return "I can't do that yet — that capability isn't available in this beta."
 
 

@@ -79,6 +79,8 @@ class AgentDeps:
     chat_id: str
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
+    tool_allowlist: frozenset[str] | None = None
+    turn_intent: str | None = None
     ollama_model: str = ""
     ollama_num_ctx: int = 4096
     tools_invoked: list[str] = field(default_factory=list)
@@ -89,6 +91,10 @@ class AgentDeps:
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False
     web_presearch_result: str = ""
+    url_prefetch_done: bool = False
+    """True when Hearth fetched the user's explicit URL in code before the model ran."""
+    url_prefetch_url: str = ""
+    url_prefetch_body: str = ""
     web_search_sources: list[str] = field(default_factory=list)
     web_search_grounding_failed: bool = False
 
@@ -119,12 +125,26 @@ def build_agent(
         provider=provider,
         settings=model_settings or None,
     )
+    capabilities: list[Any] = [PrepareTools(prepare_hearth_tools)]
+    # HEA-77: PydanticAI's OpenTelemetry instrumentation bound to a private, local-only
+    # TracerProvider (spans land in HEARTH_DATA_DIR/traces.db; nothing leaves the Mac).
+    from hearth_daemon.tracing import get_tracing
+
+    tracing_rt = get_tracing(settings)
+    if tracing_rt is not None:
+        try:
+            cap = tracing_rt.instrumentation_capability()
+        except Exception:
+            logger.warning("Tracing instrumentation unavailable; continuing", exc_info=True)
+            cap = None
+        if cap is not None:
+            capabilities.append(cap)
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
         output_type=str,
         system_prompt=SYSTEM_PROMPT_BASE,
-        capabilities=[PrepareTools(prepare_hearth_tools)],
+        capabilities=capabilities,
         toolsets=list(mcp.toolsets) if mcp and mcp.toolsets else None,
         tool_timeout=tool_timeout,
     )
@@ -270,8 +290,11 @@ async def chat(
     model_name = deps.ollama_model or "unknown"
     context_size = deps.ollama_num_ctx
     history_chars = model_history_char_count(history)
-    log_ollama_turn_context(
+    wire_names = log_ollama_turn_context(
         tool_profile=deps.tool_profile,
+        tool_allowlist=deps.tool_allowlist,
+        user_turn_text=deps.user_turn_text,
+        turn_intent=deps.turn_intent,
         model_name=model_name,
         context_size=context_size,
         history=history,
@@ -279,6 +302,14 @@ async def chat(
         history_chars=history_chars,
         history_dropped=history_dropped,
         agent=agent,
+    )
+    from hearth_daemon.tracing import update_turn
+
+    update_turn(
+        tools_offered=[] if disable_tools else list(wire_names or []),
+        model=model_name,
+        num_ctx=context_size,
+        tool_profile=deps.tool_profile,
     )
     model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
     if temperature is not None:
