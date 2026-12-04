@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
-from typing import Literal
+from typing import Callable, Literal
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -149,6 +149,13 @@ def _scheduler_for(
     )
 
 
+
+def _frozen_clock(at: datetime | None = None) -> tuple[datetime, Callable[[], datetime]]:
+    """Fixed instant plus a now_fn that always reports it (does not track wall time)."""
+    frozen = at or utc_now()
+    return frozen, lambda: frozen
+
+
 async def _wait_for_messages(sender: FakeSender, count: int, *, timeout: float = 2.0) -> None:
     deadline = asyncio.get_event_loop().time() + timeout
     while len(sender.messages) < count:
@@ -159,11 +166,12 @@ async def _wait_for_messages(sender: FakeSender, count: int, *, timeout: float =
 
 @pytest.mark.asyncio
 async def test_fires_near_due_time() -> None:
-    due = utc_now() + timedelta(seconds=1)
+    frozen, now_fn = _frozen_clock()
+    due = frozen + timedelta(seconds=1)
     store = FakeReminderStore({"r1": _reminder(due=due)})
     sender = FakeSender()
     memory = FakeMemory()
-    sched = _scheduler_for(store, sender=sender, memory=memory)
+    sched = _scheduler_for(store, sender=sender, memory=memory, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1)
     await sched.shutdown()
@@ -176,15 +184,16 @@ async def test_fires_near_due_time() -> None:
 
 @pytest.mark.asyncio
 async def test_rebuild_after_restart_no_duplicate() -> None:
-    due = utc_now() + timedelta(seconds=1)
+    frozen, now_fn = _frozen_clock()
+    due = frozen + timedelta(seconds=1)
     store = FakeReminderStore({"r1": _reminder(due=due)})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1)
     await sched.shutdown()
     # Simulate restart before status flushed — mark_fired already ran.
-    sched2 = _scheduler_for(store, sender=sender)
+    sched2 = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched2.start()
     await asyncio.sleep(0.2)
     await sched2.shutdown()
@@ -193,10 +202,11 @@ async def test_rebuild_after_restart_no_duplicate() -> None:
 
 @pytest.mark.asyncio
 async def test_late_fire_shows_original_due_time() -> None:
-    due = utc_now() - timedelta(hours=2)
+    frozen, now_fn = _frozen_clock()
+    due = frozen - timedelta(hours=2)
     store = FakeReminderStore({"r1": _reminder(due=due)})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1, timeout=0.5)
     body = sender.messages[0][1]
@@ -206,10 +216,11 @@ async def test_late_fire_shows_original_due_time() -> None:
 
 @pytest.mark.asyncio
 async def test_overdue_on_start_fires_once() -> None:
-    due = utc_now() - timedelta(minutes=30)
+    frozen, now_fn = _frozen_clock()
+    due = frozen - timedelta(minutes=30)
     store = FakeReminderStore({"r1": _reminder(due=due)})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1, timeout=0.5)
     await sched._fire_reminder("r1", expected_misfire=True)
@@ -253,10 +264,11 @@ async def test_quiet_hours_defers_proactive_send() -> None:
 async def test_quiet_hours_ignored_flag() -> None:
     tz = ZoneInfo("UTC")
     quiet = QuietHours(start=time(0, 0), end=time(23, 59), tz=tz, ignored=True)
-    due = utc_now() + timedelta(milliseconds=120)
+    frozen, now_fn = _frozen_clock()
+    due = frozen + timedelta(milliseconds=120)
     store = FakeReminderStore({"r1": _reminder(due=due)})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender, quiet=quiet)
+    sched = _scheduler_for(store, sender=sender, quiet=quiet, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1)
     await sched.shutdown()
@@ -265,12 +277,13 @@ async def test_quiet_hours_ignored_flag() -> None:
 
 @pytest.mark.asyncio
 async def test_snooze_and_complete_reply() -> None:
-    due = utc_now() - timedelta(minutes=1)
+    frozen, now_fn = _frozen_clock()
+    due = frozen - timedelta(minutes=1)
     store = FakeReminderStore(
         {"r1": _reminder(due=due, status="fired", fired_at=due.isoformat())}
     )
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     sched._last_fired_by_chat = {ALLOWED_CHAT: "r1"}
     assert await sched.handle_reply(ALLOWED_CHAT, "snooze 5m") is True
@@ -290,12 +303,13 @@ def test_parse_complete_and_snooze_helpers() -> None:
 
 @pytest.mark.asyncio
 async def test_unsupported_recurrence_refusal_message() -> None:
-    due = utc_now() + timedelta(milliseconds=100)
+    frozen, now_fn = _frozen_clock()
+    due = frozen + timedelta(milliseconds=100)
     store = FakeReminderStore(
         {"r1": _reminder(due=due, recurrence="every full moon")}
     )
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1)
     await sched.shutdown()
@@ -304,10 +318,11 @@ async def test_unsupported_recurrence_refusal_message() -> None:
 
 @pytest.mark.asyncio
 async def test_never_sends_to_blocked_chat() -> None:
-    due = utc_now() + timedelta(milliseconds=100)
+    frozen, now_fn = _frozen_clock()
+    due = frozen + timedelta(milliseconds=100)
     store = FakeReminderStore({"r1": _reminder(due=due, chat_id=BLOCKED_CHAT)})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     await asyncio.sleep(0.25)
     await sched.shutdown()
@@ -323,10 +338,11 @@ def test_late_message_format() -> None:
 @pytest.mark.parametrize("jitter_ms", [50, 75, 100, 125, 150])
 @pytest.mark.asyncio
 async def test_randomized_due_jitter_fires_once(jitter_ms: int) -> None:
-    due = utc_now() + timedelta(seconds=1, milliseconds=jitter_ms)
+    frozen, now_fn = _frozen_clock()
+    due = frozen + timedelta(seconds=1, milliseconds=jitter_ms)
     store = FakeReminderStore({f"r-{jitter_ms}": _reminder(due=due, rid=f"r-{jitter_ms}")})
     sender = FakeSender()
-    sched = _scheduler_for(store, sender=sender)
+    sched = _scheduler_for(store, sender=sender, now_fn=now_fn)
     await sched.start()
     await _wait_for_messages(sender, 1)
     await sched.shutdown()
