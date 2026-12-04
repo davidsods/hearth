@@ -27,7 +27,10 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     thread_to_model_messages,
 )
-from hearth_daemon.preference_reply import finalize_preference_turn_reply
+from hearth_daemon.preference_reply import (
+    finalize_preference_turn_reply,
+    format_preference_recall_reply,
+)
 from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_daemon.tools.research_fetch import (
     fetch_deterministic_user_url_plaintext,
@@ -44,6 +47,7 @@ from hearth_daemon.reply_sanitize import sanitize_assistant_reply
 from hearth_daemon.capabilities_help import build_capabilities_help_reply
 from hearth_daemon.intent_router import TurnIntent, resolve_turn_route
 from hearth_daemon.turn_policy import (
+    preference_recall_key,
     user_message_preference_incomplete,
     user_message_requests_web_research,
 )
@@ -441,6 +445,22 @@ class ConversationService:
             self.memory.append_message(chat_id, "user", text)
             self.memory.append_message(chat_id, "assistant", reply)
             return TurnResult(reply=reply, tools_invoked=[])
+
+        # 2b) Deterministic recall from durable memory. Factual turns omit thread
+        # history, and small models do not reliably read the system-prompt block,
+        # so "what is my favorite color?" must be answered from SQLite (HEA-81).
+        # A missing row falls through so a wiped memory cannot be papered over.
+        recall_key = preference_recall_key(text)
+        if recall_key is not None:
+            fact = self.memory.get_preference(recall_key)
+            if fact is not None and fact.value.strip():
+                reply = format_preference_recall_reply(fact.key, fact.value)
+                self.memory.append_message(chat_id, "user", text)
+                self.memory.append_message(chat_id, "assistant", reply)
+                logger.info(
+                    "Recalled stored preference key=%s chat_id=%s", fact.key, chat_id
+                )
+                return TurnResult(reply=reply)
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)

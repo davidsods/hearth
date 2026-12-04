@@ -136,6 +136,33 @@ def user_message_explicit_url_fetch_only(text: str) -> bool:
     return user_message_contains_https_url(text)
 
 
+# "What is my favorite color?" / "What's my preferred name?"
+_PREFERENCE_RECALL = re.compile(
+    r"^\s*what(?:'s| is|s)\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def preference_recall_key(text: str) -> str | None:
+    """Preference key for a 'what is my <fact>?' question, or None."""
+    match = _PREFERENCE_RECALL.match(text.strip())
+    if match is None:
+        return None
+    phrase = match.group(1).strip().strip(".").strip()
+    if not phrase:
+        return None
+    key = phrase.lower().replace(" ", "_").replace("-", "_")
+    key = re.sub(r"_+", "_", key).strip("_")
+    if not key or not re.fullmatch(r"[a-z0-9_]+", key):
+        return None
+    return key
+
+
+def user_message_requests_preference_recall(text: str) -> bool:
+    """True when the user is asking for one stored preference by name."""
+    return preference_recall_key(text) is not None
+
+
 def user_message_requests_preference_save(text: str) -> bool:
     """True when the user asked to remember or set a durable preference."""
     lowered = text.lower()

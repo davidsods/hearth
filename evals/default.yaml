@@ -97,8 +97,8 @@ cases:
       description: Recalls preference after service rebuild with same SQLite DB
       expected_skip: true
       expected_skip_reason: >-
-        Requires HEA-41 durable user-memory recall (PR #47); main only persists
-        prefs in SQLite without deterministic recall on factual turns.
+        Duplicate of rel-recall-after-preturn (evals/reliability-memory.yaml, HEA-81).
+        Kept skipped in this suite; that case is the live recall gate.
     evaluators:
       - HearthBehaviorCheck:
           rule: preference_recall
