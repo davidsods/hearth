@@ -84,6 +84,16 @@ def resolve_offered_tool_names(
     ):
         names = [n for n in names if n != SEARCH_LOCAL_FILES_TOOL_NAME]
 
+    from hearth_daemon.tools.catalog import runtime_mcp_tool_names
+
+    mcp_pool = runtime_mcp_tool_names()
+    if profile != "none" and mcp_pool:
+        seen = set(names)
+        for n in all_tool_names:
+            if n in mcp_pool and n not in seen and tool_name_offered_to_model(n):
+                names.append(n)
+                seen.add(n)
+
     return cap_offered_tools(names)
 
 
