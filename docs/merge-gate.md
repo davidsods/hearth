@@ -1,0 +1,99 @@
+# Merge gate
+
+Rules for merging pull requests into `main`. Agents and humans follow the same gate.
+
+## Merge rules
+
+### (a) Tooling, test, docs, and CI PRs
+
+Merge on **green CI at the exact head SHA** on the PR. No Mac eval or Telegram round trip unless the change is user-facing agent behavior (see below).
+
+### (b) Features behind flags
+
+Ship new product behavior **behind default-off feature flags**. A flag turns **on** only after:
+
+1. A **Mac eval** with `--gate` passes for the relevant dataset(s), and  
+2. At least **one Telegram round trip** passes via the Telethon harness (`make roundtrip`).
+
+### (c) Failed evals
+
+When a Mac eval or gate fails for a merge candidate, **open a fix ticket in Linear within one hour** (link the PR SHA and eval log). Do not merge until the gate passes or the change is reverted.
+
+### (d) Unflagged user-facing changes
+
+Changes that alter agent behavior, prompts, tools, or channels **without** a feature flag require:
+
+1. Mac eval with `--gate`, and  
+2. **Three** successful Telegram round trips (batched per merge train; see [Verification](#verification)).
+
+### (e) Stacked PRs
+
+Stacking PRs is OK when it **reduces rebase churn**. Keep each stack layer mergeable independently; restack when the parent moves.
+
+### (f) Merge record
+
+Each merge gets one **record line** (PR comment, Linear note, or `~/.hearth/merge-log`):
+
+```text
+PR | sha | CI | eval | flag | ticket | model+fast
+```
+
+| Field | Meaning |
+|--------|---------|
+| `PR` | PR number and title |
+| `sha` | Merged commit SHA |
+| `CI` | `green` / `skipped-docs` / `n/a` |
+| `eval` | Dataset + pass/fail + `--gate` repeat count |
+| `flag` | Flag name and on/off at merge |
+| `ticket` | Linear id for verifying work or fix |
+| `model+fast` | Ollama model id and keep-alive / fast path notes |
+
+### (g) Hot-file concurrency
+
+At most **five open PRs** may touch [**hot files**](../AGENTS.md#hot-files) at once. Queue or split work if the limit is hit.
+
+## Required checks on `main`
+
+Branch protection (and `scripts/ci-check-sha.sh`) expect these **CI** workflow jobs on the merge commit:
+
+1. **`Python tests (pytest)`** — package install, license checks, eval regression fixtures, full pytest suite.  
+2. **`install/uninstall scripts (bash -n, shellcheck)`** — shell syntax, shellcheck, install/uninstall dry runs.
+
+The **macOS build (Hearth.app)** workflow also reports **`Xcode Release build (adhoc)`** (real macOS or the Ubuntu stub). See [ci-notes.md](./ci-notes.md).
+
+Docs-only PRs that touch only `paths-ignore` paths may skip workflows by design; record `CI: skipped (docs-only)` on the PR.
+
+## Verification
+
+### Eval datasets
+
+- Run each affected eval dataset **once per PR** with **`--gate`** (`repeat >= 5`, hermetic-only in CI where applicable).
+- Do **not** immediately re-run the same `--gate` suite on the same SHA “to confirm”; fix flakes with a new commit instead.
+- Never pass **`--write-baseline-metrics`** from automation, CI, or cloud agents (see `hearth_daemon.eval.queue`).
+
+### Telegram round trips
+
+- Use the **Telethon harness only**: `make roundtrip CASES=…` / `scripts/telegram_roundtrip.py run` (see [telegram-roundtrip.md](./telegram-roundtrip.md)).
+- Target the **dedicated test bot** and a **separate test daemon** (`com.hearth.daemon-test` LaunchAgent label), not the production user bot or `com.hearth.daemon`.
+- **Batch** round trips per merge train; **at most one daemon restart** in that batch.
+- **Warm the model** (Ollama loaded) before the batch.
+- Ubuntu CI covers harness logic via `tests/test_telegram_roundtrip.py`; live sends stay on the Mac.
+
+### Mac eval
+
+Run on David’s Mac or via the eval queue (`docs/TESTING.md` — HEA-84). Publish jobs with `hearth eval enqueue`; the worker never passes `--write-baseline-metrics`.
+
+## Linear workflow
+
+| PR type | Linear status |
+|---------|----------------|
+| **Flagged feature** | **`Merged - verifying`** after merge, with a [merge record](#f-merge-record) comment → **`Done`** after Mac eval **and** one round trip pass. |
+| **Tooling / test / docs / CI** | Straight to **`Done`** when CI is green (and any exempt notes are recorded). |
+
+## See also
+
+- [AGENTS.md](../AGENTS.md) — agent orientation and hot files  
+- [ci-notes.md](./ci-notes.md) — what each CI job does  
+- [RELIABILITY.md](./RELIABILITY.md) — `--gate` and baselines  
+- [REGRESSION-EVAL-POLICY.md](./REGRESSION-EVAL-POLICY.md) — bug-fix eval cases  
+- [AFTER-EVERY-TASK.md](./AFTER-EVERY-TASK.md) — post-merge checklist
