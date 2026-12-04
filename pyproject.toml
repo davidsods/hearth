@@ -22,6 +22,8 @@ dependencies = [
     "dateparser==1.5.1",
     "ddgs==9.16.1",
     "trafilatura==2.4.0",
+    "simpleeval==1.0.8",
+    "Pint==0.24.4",
     "opentelemetry-sdk==1.45.3",
 ]
 

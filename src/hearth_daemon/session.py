@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -12,6 +13,7 @@ from pydantic_ai import Agent
 
 from hearth_daemon import tracing
 from hearth_daemon.agent import AgentDeps, chat
+from hearth_daemon.everyday import local_zone_for, resolve_everyday
 from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
@@ -26,7 +28,10 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     thread_to_model_messages,
 )
-from hearth_daemon.preference_reply import finalize_preference_turn_reply
+from hearth_daemon.preference_reply import (
+    finalize_preference_turn_reply,
+    format_preference_recall_reply,
+)
 from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_daemon.tools.research_fetch import (
     adopt_fetch_body,
@@ -43,8 +48,10 @@ from hearth_daemon.web_citations import (
 from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
-from hearth_daemon.intent_router import resolve_turn_route
+from hearth_daemon.capabilities_help import build_capabilities_help_reply
+from hearth_daemon.intent_router import TurnIntent, resolve_turn_route
 from hearth_daemon.turn_policy import (
+    preference_recall_key,
     user_message_preference_incomplete,
     user_message_requests_web_research,
 )
@@ -433,6 +440,26 @@ class ConversationService:
                     "Stored preference via pattern key=%s chat_id=%s", key, chat_id
                 )
 
+        # 2b) Everyday math, units, dates, and time zones are computed in code.
+        # The model is not called, so it cannot invent a number (HEA-79).
+        everyday_now = datetime.now(local_zone_for(self.memory))
+        everyday = resolve_everyday(text, now=everyday_now)
+        if everyday is not None:
+            log = logger.warning if not everyday.ok else logger.info
+            log(
+                "everyday compute kind=%s ok=%s reason=%s model_temperature=n/a path=code",
+                everyday.kind,
+                everyday.ok,
+                everyday.reason,
+            )
+            self.memory.append_message(chat_id, "user", text)
+            self.memory.append_message(chat_id, "assistant", everyday.reply)
+            return TurnResult(
+                reply=everyday.reply,
+                preference_saved=preference_saved,
+                tools_invoked=["everyday"],
+            )
+
         turn_route = await resolve_turn_route(text, self.settings)
         intent = getattr(turn_route, "turn_intent", None)
         tracing.update_turn(
@@ -443,6 +470,35 @@ class ConversationService:
         )
         if preference_saved is not None:
             tracing.trace_event("preference.pattern_saved", key=preference_saved[0])
+
+        if turn_route.turn_intent == TurnIntent.CAPABILITIES_HELP:
+            reply = build_capabilities_help_reply(
+                web_research_enabled=self.settings.web_research_enabled,
+            )
+            logger.info(
+                "Capabilities help turn tool_profile=none turn_intent=capabilities_help "
+                "tools=0 prompt_chars=%d",
+                len(text),
+            )
+            self.memory.append_message(chat_id, "user", text)
+            self.memory.append_message(chat_id, "assistant", reply)
+            return TurnResult(reply=reply, tools_invoked=[])
+
+        # 2b) Deterministic recall from durable memory. Factual turns omit thread
+        # history, and small models do not reliably read the system-prompt block,
+        # so "what is my favorite color?" must be answered from SQLite (HEA-81).
+        # A missing row falls through so a wiped memory cannot be papered over.
+        recall_key = preference_recall_key(text)
+        if recall_key is not None:
+            fact = self.memory.get_preference(recall_key)
+            if fact is not None and fact.value.strip():
+                reply = format_preference_recall_reply(fact.key, fact.value)
+                self.memory.append_message(chat_id, "user", text)
+                self.memory.append_message(chat_id, "assistant", reply)
+                logger.info(
+                    "Recalled stored preference key=%s chat_id=%s", fact.key, chat_id
+                )
+                return TurnResult(reply=reply)
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)

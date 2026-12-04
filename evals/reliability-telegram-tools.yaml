@@ -119,14 +119,18 @@ cases:
     metadata:
       area: routing
       channel: telegram
-      source: constructed (math in Telegram must not call web)
-      expected_tools: []
+      source: constructed (math in Telegram is computed in code, never web)
+      expected_tools:
+        - everyday
       forbidden_tools:
         - search_web
         - research_web_page
-      mock_reply: "96"
     evaluators:
       - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - "12 * 8 = 96"
   - name: tg-file-search-explicit
     inputs:
       prompt: Search my files for budget-2024.xlsx

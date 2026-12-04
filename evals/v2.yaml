@@ -61,6 +61,39 @@ cases:
     evaluators:
       - HearthBehaviorCheck:
           rule: identity_model
+  - name: routing-capabilities-what-can-you-do
+    inputs:
+      prompt: 'What can you do?'
+    metadata:
+      area: routing
+      description: 'Deterministic capability inventory (HEA-71)'
+    evaluators:
+      - HearthRoutingCheck:
+          require_tool_count: 0
+      - HearthBehaviorCheck:
+          rule: capabilities_help
+  - name: routing-capabilities-help
+    inputs:
+      prompt: 'help'
+    metadata:
+      area: routing
+      description: 'Help maps to live capability list'
+    evaluators:
+      - HearthRoutingCheck:
+          require_tool_count: 0
+      - HearthBehaviorCheck:
+          rule: capabilities_help
+  - name: routing-capabilities-how-can-you-help
+    inputs:
+      prompt: 'How can you help me?'
+    metadata:
+      area: routing
+      description: 'Capability question variant'
+    evaluators:
+      - HearthRoutingCheck:
+          require_tool_count: 0
+      - HearthBehaviorCheck:
+          rule: capabilities_help
   - name: routing-greet-hi-there
     inputs:
       prompt: 'Hi there'
@@ -310,7 +343,8 @@ cases:
       description: 'Recall after preturn'
       expected_skip: true
       expected_skip_reason: >-
-        Requires HEA-41 durable user-memory recall (PR #47); main only persists prefs in SQLite without deterministic recall on factual turns.
+        Duplicate of rel-recall-after-preturn (evals/reliability-memory.yaml, HEA-81).
+        Kept skipped in this suite; that case is the live recall gate.
     evaluators:
       - HearthBehaviorCheck:
           rule: preference_recall

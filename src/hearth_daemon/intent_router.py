@@ -21,6 +21,7 @@ from hearth_daemon.tool_prepare import (
     WEB_INTENT_TOOLS,
     ToolProfile,
 )
+from hearth_daemon.capabilities_help import user_message_requests_capabilities_help
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.turn_policy import (
     TurnRoute,
@@ -33,6 +34,7 @@ from hearth_daemon.turn_policy import (
     user_message_explicit_url_fetch_only,
     user_message_preference_incomplete,
     user_message_requests_preference_list,
+    user_message_requests_preference_recall,
     user_message_requests_preference_save,
     user_message_implies_web_research,
     user_message_requests_stub_capability,
@@ -57,7 +59,9 @@ class TurnIntent(str, Enum):
     PREFERENCE_SAVE = "preference_save"
     PREFERENCE_INCOMPLETE = "preference_incomplete"
     PREFERENCE_LIST = "preference_list"
+    PREFERENCE_RECALL = "preference_recall"
     STUB_CAPABILITY = "stub_capability"
+    CAPABILITIES_HELP = "capabilities_help"
 
 
 def classify_turn_intent(user_text: str) -> TurnIntent:
@@ -72,6 +76,9 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.IDENTITY
     if _GREETING_ONLY.match(stripped):
         return TurnIntent.GREETING
+
+    if user_message_requests_capabilities_help(stripped):
+        return TurnIntent.CAPABILITIES_HELP
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
@@ -91,6 +98,8 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.SKILL
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
+    if user_message_requests_preference_recall(stripped):
+        return TurnIntent.PREFERENCE_RECALL
 
     # Plain factual / chit-chat: model only, no tools.
     return TurnIntent.QUESTION_NO_TOOLS
@@ -118,12 +127,15 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         TurnIntent.EXACT_REPLY,
         TurnIntent.IDENTITY,
         TurnIntent.GREETING,
+        TurnIntent.CAPABILITIES_HELP,
         TurnIntent.QUESTION_NO_TOOLS,
         TurnIntent.CHITCHAT_NO_TOOLS,
     ):
         return no_tools_history_omit
 
-    if intent == TurnIntent.STUB_CAPABILITY:
+    # Recall must see the earlier remember turn; general factual chat still drops
+    # history so poisoned threads cannot steer "what is the capital" turns (HEA-81).
+    if intent in (TurnIntent.STUB_CAPABILITY, TurnIntent.PREFERENCE_RECALL):
         return no_tools_keep_history
 
     if intent == TurnIntent.PREFERENCE_INCOMPLETE:
