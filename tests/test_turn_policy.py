@@ -218,7 +218,7 @@ def test_log_line_redaction_keeps_timestamp_and_sender() -> None:
     assert "2026-12-02T17:25:30" in redacted
     assert "sender=7123456789" in redacted
     assert "AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx" not in redacted
-    assert "bot<REDACTED>" in redacted
+    assert "bot123456789:[REDACTED]" in redacted
 
 # PIP-54: natural web requests without "search the web" were routed to tool_profile=none,
 # so the model said "I'll search the web" with zero tools. These must offer web tools.
