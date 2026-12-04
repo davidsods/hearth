@@ -60,6 +60,7 @@ class MacHardwareFacts:
     ollama_cli_installed: bool
     ollama_api_running: bool
     preferred_base_model: str = DEFAULT_BASE_MODEL
+    ollama_model_installed: bool = False
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,23 @@ def _ollama_status_sentence(facts: MacHardwareFacts) -> str:
     if facts.ollama_cli_installed:
         return "Ollama is installed but not running yet. Setup will start it for you."
     return "Ollama is not installed yet. Setup will add it for you."
+
+
+def _model_download_sentence(facts: MacHardwareFacts, tier: OllamaModelTier) -> str:
+    if facts.ollama_model_installed and facts.preferred_base_model == tier.name:
+        return (
+            f"The assistant model {tier.label} is already on this Mac. "
+            "Setup will use it when the assistant starts."
+        )
+    if facts.ollama_model_installed:
+        return (
+            f"Setup will use {tier.label} "
+            f"(about {_format_gib(tier.download_gib)} GB download if it is not already present)."
+        )
+    return (
+        f"We will download {tier.label} (about {_format_gib(tier.download_gib)} GB) "
+        f"before the assistant starts."
+    )
 
 
 def _macos_sentence(facts: MacHardwareFacts) -> str:
@@ -213,13 +231,13 @@ def evaluate_preflight(facts: MacHardwareFacts) -> PreflightResult:
     disk_line = f"Free storage: about {_format_gib(facts.free_disk_gib)} GB."
     ollama_line = _ollama_status_sentence(facts)
 
+    model_line = _model_download_sentence(facts, tier)
+
     if outcome == "ready":
         headline = "This Mac is ready for Hearth"
         message = (
             f"{_macos_sentence(facts)} You have {cpu}. {ram_line} {disk_line} "
-            f"{ollama_line} "
-            f"We will download {tier.label} (about {_format_gib(tier.download_gib)} GB) "
-            f"before the assistant starts."
+            f"{ollama_line} {model_line}"
         )
     else:
         headline = "This Mac can run Hearth with a smaller model"
@@ -227,7 +245,8 @@ def evaluate_preflight(facts: MacHardwareFacts) -> PreflightResult:
             f"{_macos_sentence(facts)} You have {cpu}. {ram_line} {disk_line} "
             f"{ollama_line} "
             f"With the memory on this Mac, we recommend {tier.label} "
-            f"(about {_format_gib(tier.download_gib)} GB download) instead of the larger default. "
+            f"instead of the larger default. "
+            f"{model_line} "
             "Replies may be a bit less capable, but Hearth will still run privately on your Mac."
         )
 
@@ -298,6 +317,30 @@ def detect_ollama_api_running(timeout: float = 2.0) -> bool:
         return False
 
 
+def detect_ollama_model_installed(model_name: str) -> bool:
+    """True when ``ollama list`` shows the model tag (local CLI only)."""
+    if not model_name.strip() or shutil.which("ollama") is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["ollama", "list"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    target = model_name.strip()
+    for line in proc.stdout.splitlines()[1:]:
+        parts = line.split()
+        if parts and parts[0] == target:
+            return True
+    return False
+
+
 def gather_local_facts(
     *,
     preferred_base_model: str = DEFAULT_BASE_MODEL,
@@ -311,6 +354,8 @@ def gather_local_facts(
     disk = detect_free_disk_gib(home)
     cli = detect_ollama_cli()
     api = detect_ollama_api_running() if is_darwin else False
+    preferred = preferred_base_model.strip() or DEFAULT_BASE_MODEL
+    model_installed = detect_ollama_model_installed(preferred) if is_darwin else False
     return MacHardwareFacts(
         is_darwin=is_darwin,
         cpu_arch=arch,
@@ -320,7 +365,8 @@ def gather_local_facts(
         free_disk_gib=disk,
         ollama_cli_installed=cli,
         ollama_api_running=api,
-        preferred_base_model=preferred_base_model.strip() or DEFAULT_BASE_MODEL,
+        preferred_base_model=preferred,
+        ollama_model_installed=model_installed,
     )
 
 

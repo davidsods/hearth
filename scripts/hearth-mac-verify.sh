@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # hearth-mac-verify.sh — one-shot post-merge Mac verification (eval + Telegram E2E).
 #
-# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N]
+# Usage: ~/hearth/scripts/hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only]
 # Exit codes: 10 locked, 11 permission UI, 12 display asleep, 13 battery low,
 #   14 telegram chat, 15 telegram focus, 16 tg-tool build, 20 git, 30 daemon/ollama, 40 eval,
 #   41 eval fixture, 50 telegram, 51 telegram log policy, 52 telegram model turn.
@@ -13,16 +13,25 @@ VERIFY_PID=$$
 VERIFY_START=$(date +%s)
 NO_PULL=0
 EVAL_REPEAT=1
+CHECKS_ONLY=0
 CAFF_PID=""
 VERIFY_CAFF_PID=""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hearth-python.sh disable=SC1091
+source "$SCRIPT_DIR/lib/hearth-python.sh"
 REPO="${HEARTH_REPO:-$HOME/hearth}"
-SUP="$HOME/Library/Application Support/Hearth"
-PY="$SUP/venv/bin/python"
+SUP="$(hearth_default_app_support)"
 ERRLOG="$SUP/logs/hearth-daemon.stderr.log"
 D="gui/$(id -u)/com.hearth.daemon"
-EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-llama3.2}"
+ENV_FILE="$SUP/.env"
+if [ -f "$ENV_FILE" ]; then
+  ENV_MODEL="$(grep -E '^HEARTH_OLLAMA_MODEL=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+  ENV_CTX="$(grep -E '^HEARTH_OLLAMA_NUM_CTX=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+else
+  ENV_MODEL=""; ENV_CTX=""
+fi
+EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-${ENV_MODEL:-hearth-llama3.2}}"
 
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }
@@ -33,13 +42,19 @@ is_macos() { [ "$(uname -s)" = "Darwin" ]; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-pull) NO_PULL=1 ;;
+    --checks-only) CHECKS_ONLY=1 ;;
     --repeat)
       shift
       EVAL_REPEAT="${1:-}"
       [[ "$EVAL_REPEAT" =~ ^[0-9]+$ ]] && [ "$EVAL_REPEAT" -ge 1 ] \
         || fail 1 "usage: --repeat N (positive integer)"
       ;;
-    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N])" ;;
+    --help|-h)
+      echo "usage: hearth-mac-verify.sh [--no-pull] [--repeat N] [--checks-only]"
+      echo "  --checks-only  preflight + git sync + daemon/Ollama (no eval, no Telegram send)"
+      exit 0
+      ;;
+    *) fail 1 "unknown arg: $1 (usage: [--no-pull] [--repeat N] [--checks-only])" ;;
   esac
   shift
 done
@@ -134,7 +149,8 @@ echo "    HEAD=$HEAD_SHORT"
 # ----- step 3: daemon + Ollama -----
 echo ""
 echo "[3] LaunchAgent sync + daemon kickstart + Ollama"
-[ -x "$PY" ] || fail 30 "venv python missing: $PY"
+hearth_resolve_python || fail 30 "$(hearth_python_missing_message)"
+PY="${HEARTH_PYTHON}"
 if ! bash "$SCRIPT_DIR/hearth-sync-launch-agent.sh"; then
   fail 30 "LaunchAgent sync failed (see launch-agent-sync output)"
 fi
@@ -161,6 +177,43 @@ for _ in $(seq 1 15); do
 done
 [ "$OLLAMA_OK" -eq 1 ] || fail 30 "Ollama /api/tags not healthy on 127.0.0.1:11434"
 echo "    Ollama /api/tags OK"
+OLLAMA_CTX=""
+if command -v ollama >/dev/null 2>&1; then
+  OLLAMA_CTX="$(ollama show "$EXPECT_MODEL" --modelfile 2>/dev/null | awk '/^[Pp][Aa][Rr][Aa][Mm][Ee][Tt][Ee][Rr] num_ctx/{print $3; exit}' || true)"
+fi
+if [ -z "$OLLAMA_CTX" ] && [ -n "${ENV_CTX:-}" ]; then
+  OLLAMA_CTX="$ENV_CTX"
+fi
+MEM_GB=0
+if [ "$(uname -s)" = "Darwin" ]; then
+  MEM_GB="$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1024/1024/1024)}' || echo 0)"
+fi
+echo "    Ollama model=$EXPECT_MODEL modelfile_num_ctx=${OLLAMA_CTX:-unknown} ram_gib=${MEM_GB}"
+if [ -n "$OLLAMA_CTX" ]; then
+  if [ "$MEM_GB" -ge 16 ] && [ "$OLLAMA_CTX" -le 4096 ]; then
+    fail 30 "Ollama num_ctx is still 4096 on a ${MEM_GB}GiB Mac (expected tier >4096). Re-run install or: python -m hearth_daemon.ollama_context ensure"
+  fi
+fi
+if command -v ollama >/dev/null 2>&1; then
+  O_PS="$(ollama ps 2>/dev/null | tail -n +2 || true)"
+  if [ -n "$O_PS" ]; then
+    echo "    ollama ps:"
+    echo "$O_PS" | sed 's/^/      /'
+  else
+    echo "    ollama ps: (no loaded models — context applies on next chat)"
+  fi
+fi
+
+if [ "$CHECKS_ONLY" -eq 1 ]; then
+  WALL=$(( $(date +%s) - VERIFY_START ))
+  echo ""
+  echo "=== hearth-mac-verify SUMMARY (checks-only) ==="
+  echo "HEAD=$HEAD_SHORT"
+  echo "preflight: PASS | daemon: PASS | ollama: PASS"
+  echo "wall_seconds=$WALL"
+  echo "RESULT: PASS"
+  exit 0
+fi
 
 # ----- step 4: eval -----
 echo ""

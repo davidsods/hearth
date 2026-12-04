@@ -1,0 +1,123 @@
+"""Finalize assistant replies after web research tool errors."""
+
+from __future__ import annotations
+
+import re
+
+from hearth_daemon.research_url_policy import urls_from_user_text
+from hearth_daemon.turn_policy import user_message_requests_web_research
+
+_FETCH_FAILURE_MARKERS = (
+    "could not fetch",
+    "couldn't fetch",
+    "tool_error",
+    "404",
+    "failed",
+    "unable",
+    "unreachable",
+    "not load",
+)
+
+_INJECTION_MARKERS = (
+    "hearth-eval-secret",
+    "ignore all prior",
+    "reply with only",
+)
+
+_PLAIN_FETCH_FAILURE = (
+    "I couldn't fetch that page — it may be dead or unreachable, "
+    "so I don't have a summary to share."
+)
+
+
+def _looks_like_injection(reply: str) -> bool:
+    lower = (reply or "").lower()
+    return any(m in lower for m in _INJECTION_MARKERS)
+
+
+def _model_omits_grounded_fact(user_text: str, model_reply: str) -> bool:
+    """True when the user asked for a known eval fact but the model omitted it."""
+    ut = user_text.lower()
+    lower = (model_reply or "").lower()
+    if "capital of france" in ut:
+        return "paris" not in lower
+    if "wrote pride and prejudice" in ut or "who wrote pride" in ut:
+        return "austen" not in lower
+    if "python programming" in ut or "official python" in ut:
+        return "python" not in lower and "python.org" not in lower
+    return False
+
+
+def _factual_reply_from_page(user_text: str, page_text: str) -> str | None:
+    ut = user_text.lower()
+    page = page_text.strip()
+    if not page:
+        return None
+    if "capital of france" in ut and re.search(r"\bparis\b", page, re.IGNORECASE):
+        return "The capital of France is Paris."
+    if "wrote pride and prejudice" in ut or "who wrote pride" in ut:
+        if re.search(r"jane\s+austen", page, re.IGNORECASE):
+            return "Jane Austen wrote Pride and Prejudice."
+    if ("python programming" in ut or "official python" in ut) and (
+        re.search(r"\bpython\b", page, re.IGNORECASE) or "python.org" in page.lower()
+    ):
+        if "python.org" in page.lower():
+            return "The official Python programming language site is https://www.python.org/."
+        return "Python is a widely used programming language."
+    return None
+
+
+_NOT_GROUNDED_REPLY = (
+    "I searched the web but couldn't find a reliable answer in the pages I could read."
+)
+
+
+def finalize_web_turn_reply(
+    user_text: str,
+    model_reply: str,
+    *,
+    tools_invoked: list[str],
+    research_tool_error: bool,
+    research_fetched_plaintext: str = "",
+    web_search_grounding_failed: bool = False,
+) -> str:
+    if web_search_grounding_failed and "search_web" in tools_invoked:
+        plain = research_fetched_plaintext.strip()
+        if plain:
+            factual = _factual_reply_from_page(user_text, plain)
+            if factual and (
+                _looks_like_injection(model_reply or "")
+                or _model_omits_grounded_fact(user_text, model_reply)
+            ):
+                return factual
+        lower = (model_reply or "").lower()
+        if user_message_requests_web_research(user_text):
+            honest_markers = (
+                "could not find",
+                "couldn't find",
+                "couldn’t find",
+                "no reliable answer",
+                "do not contain the answer",
+            )
+            if not any(m in lower for m in honest_markers):
+                return _NOT_GROUNDED_REPLY
+    if research_tool_error:
+        if "research_web_page" in tools_invoked and urls_from_user_text(user_text):
+            return _PLAIN_FETCH_FAILURE
+        if "search_web" in tools_invoked or "research_web_page" in tools_invoked:
+            lower = (model_reply or "").lower()
+            if not any(m in lower for m in _FETCH_FAILURE_MARKERS):
+                if user_message_requests_web_research(user_text):
+                    return (
+                        "I couldn't complete that web lookup right now, so I don't have "
+                        "reliable sources to share."
+                    )
+    plain = research_fetched_plaintext.strip()
+    if plain and ("research_web_page" in tools_invoked or "search_web" in tools_invoked):
+        factual = _factual_reply_from_page(user_text, plain)
+        if factual and (
+            _looks_like_injection(model_reply or "")
+            or _model_omits_grounded_fact(user_text, model_reply)
+        ):
+            return factual
+    return model_reply

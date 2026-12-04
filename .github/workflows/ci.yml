@@ -33,7 +33,10 @@ jobs:
           bash -n scripts/uninstall-dev.sh
           bash -n scripts/e2e-dev.sh
           bash -n scripts/hearth-eval.sh
+          bash -n scripts/hearth-model-bakeoff.sh
           bash -n scripts/hearth-mac-verify.sh
+          bash -n scripts/hearth-first-run-check.sh
+          bash -n scripts/post-merge-verify.sh
           bash -n scripts/mac-verify-preflight.sh
           bash -n scripts/hearth-sync-launch-agent.sh
           bash -n scripts/hearth-telegram-e2e.sh
@@ -45,9 +48,12 @@ jobs:
           bash -n scripts/lib/hearth-script-bootstrap.sh
           bash -n scripts/lib/hearth-uninstall-lib.sh
           bash -n scripts/lib/hearth-download-defaults.sh
+          bash -n scripts/lib/hearth-python.sh
           bash -n scripts/hearth-daemon-bootstrap-bundled.sh
           bash -n scripts/package-bundled-daemon.sh
           bash -n scripts/ci-bundled-daemon-smoke.sh
+          bash -n scripts/license-check.sh
+          bash -n scripts/ci-verify-notice-packaging.sh
           bash -n tests/bash/return_trap_regression.sh
       - name: Shellcheck
         run: |
@@ -59,7 +65,9 @@ jobs:
             scripts/lib/hearth-download-defaults.sh scripts/hearth-daemon-bootstrap-bundled.sh \
             scripts/ci-bundled-daemon-smoke.sh \
             scripts/lib/build-tg-tools.sh scripts/lib/hearth-app-lifecycle.sh \
-            scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-mac-verify.sh \
+            scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-model-bakeoff.sh \
+            scripts/hearth-mac-verify.sh \
+            scripts/hearth-first-run-check.sh scripts/post-merge-verify.sh \
             scripts/hearth-telegram-e2e.sh
       - name: Install script dry run (checkout path)
         run: HEARTH_INSTALL_DRY_RUN=1 bash scripts/install-dev.sh
@@ -93,6 +101,17 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Bundled daemon install smoke (no gh, no clone)
         run: bash scripts/ci-bundled-daemon-smoke.sh
+      - name: Python dependency license check (HEA-61)
+        run: bash scripts/license-check.sh
+      - name: NOTICE packaging inputs (Ubuntu)
+        run: bash scripts/ci-verify-notice-packaging.sh
+      - name: Eval regression gate (fixtures, no Ollama)
+        run: |
+          python -m pytest tests/test_eval_regression_gate.py tests/test_eval_reliability_metrics.py tests/test_regression_eval_policy.py tests/test_eval_mock_per_case.py -q
+      - name: Bug-fix regression eval hint (HEA-69)
+        env:
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: python3 scripts/ci-check-bugfix-regression-eval.py
       - name: Pytest
         env:
           GITHUB_TOKEN: ${{ github.token }}

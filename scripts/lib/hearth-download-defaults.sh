@@ -2,11 +2,11 @@
 # Install download defaults — keep in sync with src/hearth_daemon/download_config.py (tests enforce).
 # shellcheck shell=bash
 HEARTH_DOWNLOAD_BASE_DEFAULT="https://github.com/davidsods/hearth/releases/download"
-HEARTH_DEFAULT_RELEASE_TAG="hearth-v0.7.8"
-HEARTH_APP_MARKETING_VERSION="0.7.8"
+HEARTH_DEFAULT_RELEASE_TAG="hearth-v0.7.10"
+HEARTH_APP_MARKETING_VERSION="0.7.10"
 
 hearth_release_zip_name() {
-  printf 'Hearth-%s.zip' "${HEARTH_APP_MARKETING_VERSION:-0.7.8}"
+  printf 'Hearth-%s.zip' "${HEARTH_APP_MARKETING_VERSION:-0.7.10}"
 }
 
 hearth_release_asset_url_from_defaults() {

@@ -1,0 +1,19 @@
+# Reviewed exceptions for scripts/license-check.sh (HEA-61).
+# Each entry must include a single-line reason (owner-reviewed or needs check).
+packages:
+  python-telegram-bot:
+    reason: "LGPL-3.0-only in wheelhouse; owner reviewed bundled .app layout — users may swap to another Telegram channel implementation and rebuild wheels without this library."
+  certifi:
+    reason: "MPL-2.0 transitive CA bundle; unmodified wheel redistribution reviewed — needs check if certifi files are modified."
+  regex:
+    reason: "Apache-2.0 AND CNRI-Python; CNRI notice obligations on redistribution — include upstream notices in release artifacts."
+  cryptography:
+    reason: "Apache-2.0 OR BSD-3-Clause dual license; comply with chosen license notices — needs check on bundled wheel text."
+  exceptiongroup:
+    reason: "needs check — confirm MIT classifier matches upstream LICENSE (was ambiguous in manual METADATA audit)."
+  markdown-it-py:
+    reason: "needs check — confirm MIT classifier matches upstream LICENSE (was ambiguous in manual METADATA audit)."
+  mdurl:
+    reason: "needs check — confirm upstream license file matches PyPI classifiers."
+  prompt_toolkit:
+    reason: "needs check — confirm BSD license text in upstream repo for bundled wheels."

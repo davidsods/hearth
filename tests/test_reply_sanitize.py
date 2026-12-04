@@ -22,3 +22,8 @@ def test_sanitize_failed_fetch_not_published() -> None:
     out = sanitize_assistant_reply("Could not fetch page: 404")
     assert "404" not in out
     assert "couldn't load" in out.lower()
+
+
+def test_sanitize_normalizes_typographic_apostrophe() -> None:
+    out = sanitize_assistant_reply("I can\u2019t fetch that URL right now.")
+    assert out == "I can't fetch that URL right now."
