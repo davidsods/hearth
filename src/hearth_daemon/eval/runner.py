@@ -372,6 +372,8 @@ def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
     )
     if hermetic and metadata.get("requires_live_web"):
         return True, "requires_live_web skipped (hermetic eval)"
+    if hermetic and metadata.get("requires_ollama_intent_router"):
+        return True, "requires_ollama_intent_router skipped (hermetic eval)"
     if hermetic and metadata.get("ci_skip_hermetic"):
         reason = str(
             metadata.get("expected_skip_reason") or "ci_skip_hermetic (Mac/Ollama only)"

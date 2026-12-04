@@ -98,6 +98,14 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_OLLAMA_PRELOAD_ON_STARTUP",
         description="When true, warm-load the model at daemon startup via Ollama preload API.",
     )
+    intent_router_mode: str = Field(
+        default="hybrid",
+        validation_alias="HEARTH_INTENT_ROUTER",
+        description=(
+            "Intent routing: deterministic (keywords only), ollama (JSON schema), "
+            "or hybrid (deterministic when confident, else Ollama)."
+        ),
+    )
     ollama_reasoning_effort: str | None = Field(
         default=None,
         validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
