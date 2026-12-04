@@ -103,12 +103,55 @@ def _first_clean_sentence(page: str) -> str:
     return sentence
 
 
+# Words that appear in both a wrong memory answer and the page ("macOS release")
+# must not count as "the reply used the source". The distinctive token is the
+# one the fixture actually asserts (Sequoia, NASA, a city, a winner).
+_GENERIC_SHARE_TERMS = frozenset(
+    {
+        "macos",
+        "apple",
+        "release",
+        "version",
+        "current",
+        "latest",
+        "news",
+        "headline",
+        "headlines",
+        "today",
+        "official",
+        "update",
+        "updates",
+        "page",
+        "home",
+        "website",
+    }
+)
+
+
 def _reply_shares_page(reply: str, page: str) -> bool:
     from hearth_daemon.tools.search_excerpts import search_key_terms
 
     keys = search_key_terms(page[:800])
+    distinctive = {term for term in keys if term not in _GENERIC_SHARE_TERMS}
+    use = distinctive or keys
     lower = (reply or "").lower()
-    return any(term in lower for term in keys)
+    return any(term in lower for term in use)
+
+
+def _grounded_sentence(user_text: str, page: str) -> str:
+    """Prefer a sentence that carries a proper noun from the question (NASA)."""
+    text = " ".join((page or "").split())
+    if not text or text == "(empty page)":
+        return ""
+    parts = re.split(r"(?<=[.!?])\s+|\s+\|\s+", text)
+    for token in re.findall(r"\b[A-Z]{3,}\b", user_text or ""):
+        for part in parts:
+            cleaned = " ".join(part.split())
+            if token.lower() in cleaned.lower() and len(cleaned.split()) >= 5:
+                sentence = _first_clean_sentence(cleaned)
+                if sentence:
+                    return sentence
+    return _first_clean_sentence(page)
 
 
 def _reply_is_honest_failure(reply: str) -> bool:
@@ -179,7 +222,7 @@ def finalize_web_turn_reply(
                 or not _reply_shares_page(model_reply, plain)
             )
         ):
-            sentence = _first_clean_sentence(plain)
+            sentence = _grounded_sentence(user_text, plain)
             if sentence:
                 return sentence
     return model_reply

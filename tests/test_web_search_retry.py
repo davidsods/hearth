@@ -14,6 +14,13 @@ from hearth_daemon.tools import web_search_retry as retry_mod
 from hearth_daemon.tools.web_search_turn import run_web_search
 
 
+def test_news_retry_query_keeps_the_subject() -> None:
+    queries = retry_mod.search_attempt_queries("What is the latest news about NASA?")
+    assert queries
+    assert "nasa" in queries[-1].lower()
+    assert "news" in queries[-1].lower()
+
+
 def test_search_attempt_queries_f1_and_macos() -> None:
     f1 = retry_mod.search_attempt_queries("who won the most recent F1 race")
     assert f1[0] == "F1 race recent"

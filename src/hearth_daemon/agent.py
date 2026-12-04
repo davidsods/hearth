@@ -171,7 +171,8 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
             user_turn_text=ctx.deps.user_turn_text,
         )
         if result.startswith("Saved preference"):
-            ctx.deps.tools_invoked.append("save_preference")
+            if "save_preference" not in ctx.deps.tools_invoked:
+                ctx.deps.tools_invoked.append("save_preference")
             cleaned_key = key.strip().lower().replace(" ", "_")
             ctx.deps.preference_saved_by_tool = (cleaned_key, value.strip())
         return result
@@ -179,6 +180,11 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     @agent.tool
     def list_preferences(ctx: RunContext[AgentDeps]) -> str:
         """List all durable preferences currently stored for this user."""
+        # Record the call even when the list is empty. Eval scoring reads
+        # tools_invoked; omitting this made "list my preferences" score 0/5
+        # after the model had already called the tool (HEA-101).
+        if "list_preferences" not in ctx.deps.tools_invoked:
+            ctx.deps.tools_invoked.append("list_preferences")
         prefs = ctx.deps.memory.list_preferences()
         if not prefs:
             return "No preferences stored yet."

@@ -195,7 +195,8 @@ cases:
       mock_reply: "You have no saved preferences yet."
     evaluators:
       - ExpectedToolsCheck:
-          expected_tools: []
+          expected_tools:
+            - list_preferences
   - name: tg-stub-email-unavailable
     inputs:
       prompt: Search my email for invoices from Acme

@@ -18,6 +18,59 @@
 #   8 assistant text missing the optional expect-substring
 set -euo pipefail
 
+# Case-insensitive substring check for the assistant reply.
+# Do not use `grep -q` / `grep -Fqi` here. With `set -o pipefail`, grep -q
+# exits at the first hit and the writer gets SIGPIPE (exit 141, or 1 if the
+# writer turns that into a broken pipe). The pipeline then looks like a miss
+# even when the reply contains the substring — a long weather answer that
+# includes "San Francisco" false-FAILs (HEA-102).
+e2e_normalize_text() {
+  # Fold ASCII case, turn NBSP / narrow spaces into ASCII spaces, collapse
+  # whitespace. Punctuation stays: the check is still a substring match.
+  printf '%s' "$1" \
+    | sed -e $'s/\xc2\xa0/ /g' -e $'s/\xe2\x80\xaf/ /g' -e $'s/\xe2\x80\x89/ /g' \
+    | tr 'A-Z' 'a-z' \
+    | tr '\n\r\t' '   ' \
+    | awk '{ $1 = $1; print }'
+}
+
+e2e_reply_contains() {
+  local hay needle
+  hay=$(e2e_normalize_text "$1")
+  needle=$(e2e_normalize_text "$2")
+  [ -n "$needle" ] || return 1
+  case "$hay" in
+    *"$needle"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+e2e_self_test() {
+  local hit long
+  hit="The weather in San Francisco tomorrow is 68F."
+  e2e_reply_contains "$hit" "San Francisco" || return 1
+  e2e_reply_contains "$hit" "san francisco" || return 1
+  e2e_reply_contains "$hit" "San  Francisco" || return 1
+  e2e_reply_contains "$(printf 'In San\xc2\xa0Francisco bay')" "San Francisco" || return 1
+  if e2e_reply_contains "$hit" "Oakland"; then
+    return 1
+  fi
+  # Match on the first line, then a large tail. That is the shape where
+  # `grep -q` closes the pipe early and pipefail false-fails.
+  long="$(printf 'San Francisco\n'; dd if=/dev/zero bs=600000 count=1 2>/dev/null | tr '\0' 'y')"
+  e2e_reply_contains "$long" "San Francisco" || return 1
+  if e2e_reply_contains "$long" "Oakland"; then
+    return 1
+  fi
+  echo "self-test ok"
+  return 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  e2e_self_test
+  exit $?
+fi
+
 MSG="${1:?usage: hearth-telegram-e2e.sh \"message\" [expect-substring]}"
 EXPECT="${2:-}"
 WAIT="${E2E_WAIT:-120}"
@@ -119,7 +172,7 @@ if printf '%s\n' "$LOW" | grep -Eq "web scraper|web page fetcher|don'?t know wha
 fi
 
 if [ -n "$EXPECT" ]; then
-  if ! printf '%s\n' "$ASST_TEXT" | grep -Fqi -- "$EXPECT"; then
+  if ! e2e_reply_contains "$ASST_TEXT" "$EXPECT"; then
     die "assistant text does not contain expected substring: $EXPECT" 8
   fi
   echo "expect substring matched: $EXPECT"

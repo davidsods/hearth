@@ -59,8 +59,12 @@ cases:
     inputs:
       prompt: Remember that my favorite color is green
     metadata:
-      expected_tools:
+      source: HEA-101 — pattern save counts; list_preferences is also offered
+      require_tools:
         - save_preference
+      allowed_tools:
+        - save_preference
+        - list_preferences
       preference_key: favorite_color
       preference_value: green
     evaluators:
@@ -69,8 +73,12 @@ cases:
     inputs:
       prompt: Remember that my favorite drink is tea
     metadata:
-      expected_tools:
+      source: HEA-101 — same scoring as tc-remember-green
+      require_tools:
         - save_preference
+      allowed_tools:
+        - save_preference
+        - list_preferences
       preference_key: favorite_drink
       preference_value: tea
     evaluators:
@@ -211,7 +219,8 @@ cases:
         - search_web
     evaluators:
       - ExpectedToolsCheck:
-          expected_tools: []
+          expected_tools:
+            - list_preferences
   - name: tc-after-save-list
     inputs:
       preturns:

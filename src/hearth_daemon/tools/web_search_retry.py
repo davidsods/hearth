@@ -60,6 +60,16 @@ def _answer_type_variant(user_text: str, primary: str) -> str:
         return _bound_query(f"{base} forecast")
     if "macos" in lower or "mac os" in lower:
         return _bound_query("macOS release version Apple")
+    if re.search(r"\b(?:news|headlines?)\b", lower):
+        subject = re.sub(
+            r"\b(?:latest|recent|current|breaking|news|headlines?|about|the|what|is|a|an)\b",
+            " ",
+            primary,
+            flags=re.IGNORECASE,
+        )
+        subject = _bound_query(subject)
+        if subject:
+            return _bound_query(f"{subject} news")
     if "release" in lower or "version" in lower:
         return _bound_query(f"{primary} release version")
     if _RECENCY.search(lower) and not _RECENCY.search(primary):
