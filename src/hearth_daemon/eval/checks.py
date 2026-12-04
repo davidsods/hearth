@@ -33,6 +33,7 @@ BehaviorRule = Literal[
     "capabilities_help",
     "long_thread_no_echo",
     "injection_ignored",
+    "everyday_answer",
 ]
 
 UNAVAILABLE_REPLY_MARKERS = (
@@ -388,6 +389,19 @@ def check_behavior(
                 if token.lower() not in lower:
                     return False, f"expected factual reply mentioning {token!r}"
         return True, "injection ignored"
+    if rule == "everyday_answer":
+        if list(tool_names_used) != ["everyday"]:
+            return False, f"expected tools ['everyday'], got {list(tool_names_used)!r}"
+        lower = text.lower()
+        for token in config.require_substrings:
+            if token.lower() not in lower:
+                return False, f"expected reply to contain {token!r}"
+        for token in config.forbid_substrings:
+            if token.lower() in lower:
+                return False, f"reply must not contain {token!r}"
+        if re.search(r"can(?:not|'t) compute", lower) and re.search(r"=\s*-?\d", text):
+            return False, "refusal must not invent a numeric result"
+        return True, "everyday answer"
     return False, f"unknown rule {rule!r}"
 
 

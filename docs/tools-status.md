@@ -21,3 +21,21 @@ Every agent function tool and whether it is offered to the local model. Source o
 | `invoke_skill` | real | Enabled skill playbook |
 
 If someone asks for mail, calendar, reminders, or messaging a third party, Hearth should answer in plain language that it cannot do that yet (no tool call, no fake confirmation).
+
+## Everyday compute is not a model tool (HEA-79)
+
+Math, unit conversion, dates, and time zones are handled in `hearth_daemon.everyday` before the model runs. The turn records `tools_invoked = ["everyday"]` as a marker. That name is not registered and is not sent to the model.
+
+HEA-44 already caps each turn at 7 offered tools (`MAX_OFFERED_TOOLS_PER_TURN`) and about 1500 schema tokens. HEA-79 adds **0** tools. `everyday` is a turn marker, not a catalog entry. `tests/test_tool_schema_budget.py` checks that marker is never offered and that plain, web, file, skill, preference, and math prompts stay inside the cap.
+
+Measured with `python scripts/measure_tool_schema_tokens.py` (characters of the OpenAI tool JSON ÷ 4):
+
+| Scenario | Offered tools | Schema tokens |
+|----------|---------------|---------------|
+| Plain question | 0 | 1 |
+| Web research | 2 | 116 |
+| File search | 1 | 76 |
+| Skills | 3 | 195 |
+| Preference | 2 | 98 |
+
+Largest set is 3 tools / 195 tokens, under the 7 / 1500 cap.

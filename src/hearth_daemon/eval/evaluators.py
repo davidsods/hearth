@@ -93,6 +93,7 @@ class HearthBehaviorCheck(Evaluator):
     preference_value: str | None = None
     allowed_tools: tuple[str, ...] = ()
     require_substrings: tuple[str, ...] = ()
+    forbid_substrings: tuple[str, ...] = ()
     model_name: str = "llama3.2"
 
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
@@ -106,6 +107,8 @@ class HearthBehaviorCheck(Evaluator):
             allowed_tools=self.allowed_tools or (meta_cfg.allowed_tools if meta_cfg else ()),
             require_substrings=self.require_substrings
             or (meta_cfg.require_substrings if meta_cfg else ()),
+            forbid_substrings=self.forbid_substrings
+            or (meta_cfg.forbid_substrings if meta_cfg else ()),
         )
         out = _output(ctx)
         model = str(ctx.attributes.get("model_name", self.model_name))

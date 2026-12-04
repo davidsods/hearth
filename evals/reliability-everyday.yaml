@@ -1,0 +1,101 @@
+# Hermetic everyday math, units, dates, and time zones (HEA-79).
+# The model is not called. tools_invoked is the marker "everyday", not a catalog tool.
+name: hearth-reliability-everyday
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea79-arithmetic
+    inputs:
+      prompt: What is 17 * 23?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - "17 * 23 = 391"
+  - name: hea79-percent
+    inputs:
+      prompt: What's 15% of 80?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - "15% of 80 = 12"
+  - name: hea79-unit-km-to-miles
+    inputs:
+      prompt: Convert 5 km to miles.
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - "5 km = 3.10686 mi"
+  - name: hea79-timezone-pt-london
+    inputs:
+      prompt: What time is 3pm PT on 2 July 2026 in London?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - America/Los_Angeles
+            - Europe/London
+            - "11:00 PM"
+  - name: hea79-ambiguous-date
+    inputs:
+      prompt: What day is 3/4/2026?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - Which date
+            - "?"
+          forbid_substrings:
+            - "is a Monday"
+            - "is a Tuesday"
+            - "is a Wednesday"
+            - "is a Thursday"
+            - "is a Friday"
+            - "is a Saturday"
+            - "is a Sunday"
+  - name: hea79-malformed-expression
+    inputs:
+      prompt: What is 2 + ?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - "can't compute"
+          forbid_substrings:
+            - "="
+  - name: hea79-dst-gap
+    inputs:
+      prompt: What time is 2:30am ET on 8 March 2026 in London?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - does not exist
+            - America/New_York
+  - name: hea79-ambiguous-ist
+    inputs:
+      prompt: What time is 3pm IST on 2 July 2026 in London?
+    metadata:
+      area: everyday
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: everyday_answer
+          require_substrings:
+            - Asia/Kolkata
+            - Which time zone

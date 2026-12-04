@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import datetime
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,6 +14,7 @@ from pydantic_ai import Agent
 
 from hearth_daemon import tracing
 from hearth_daemon.agent import AgentDeps, chat
+from hearth_daemon.everyday import local_zone_for, resolve_everyday
 from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
@@ -421,6 +423,26 @@ class ConversationService:
                 logger.info(
                     "Stored preference via pattern key=%s chat_id=%s", key, chat_id
                 )
+
+        # 2b) Everyday math, units, dates, and time zones are computed in code.
+        # The model is not called, so it cannot invent a number (HEA-79).
+        everyday_now = datetime.now(local_zone_for(self.memory))
+        everyday = resolve_everyday(text, now=everyday_now)
+        if everyday is not None:
+            log = logger.warning if not everyday.ok else logger.info
+            log(
+                "everyday compute kind=%s ok=%s reason=%s model_temperature=n/a path=code",
+                everyday.kind,
+                everyday.ok,
+                everyday.reason,
+            )
+            self.memory.append_message(chat_id, "user", text)
+            self.memory.append_message(chat_id, "assistant", everyday.reply)
+            return TurnResult(
+                reply=everyday.reply,
+                preference_saved=preference_saved,
+                tools_invoked=["everyday"],
+            )
 
         turn_route = await resolve_turn_route(text, self.settings)
         intent = getattr(turn_route, "turn_intent", None)
