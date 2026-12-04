@@ -80,14 +80,21 @@ def telegram_traces_reply(settings: Any, chat_id: int, arg_text: str) -> str | N
     if store is None:
         return "No traces recorded yet."
     arg = (arg_text or "").strip().split()[0] if (arg_text or "").strip() else ""
-    if arg and not arg.isdigit():
+    wants_last_n = (
+        not arg
+        or (
+            arg.isdigit()
+            and 1 <= int(arg) <= TELEGRAM_MAX_LAST
+            and len(arg) <= len(str(TELEGRAM_MAX_LAST))
+        )
+    )
+    if wants_last_n:
+        n = int(arg) if arg else TELEGRAM_DEFAULT_LAST
+        text = tracing.format_trace_list(store.recent_turns(n))
+        text += "\n\n/traces <id> for one turn in detail."
+    else:
         trace = store.full_trace(arg)
         if trace is None:
             return f"No trace matching {arg!r}."
         text = tracing.format_trace_detail(trace, max_field=300)
-    else:
-        n = int(arg) if arg else TELEGRAM_DEFAULT_LAST
-        n = max(1, min(TELEGRAM_MAX_LAST, n))
-        text = tracing.format_trace_list(store.recent_turns(n))
-        text += "\n\n/traces <id> for one turn in detail."
     return tracing.truncate(text, TELEGRAM_MAX_CHARS)
