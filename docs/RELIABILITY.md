@@ -47,7 +47,7 @@ Exit codes: `5` = gate failure (see `GATE_FAIL:` lines on stderr).
 |------|-------------|
 | Common intents | Prefer **fixed code paths** or **constrained schemas** (evaluators encode expected behavior). |
 | Tool calls | Validated with `ExpectedToolsCheck` / `HearthBehaviorCheck`; one schema retry (`tool_retries=1`); at most **7** tools offered (`MAX_OFFERED_TOOLS_PER_TURN`) and at most **7** model tool calls (`tool_calls_limit`); graceful failure copy when a tool cannot run. |
-| Action claims | After the turn, `verify_claimed_actions` reads PydanticAI tool results (and `hearth.db` for saves). A reply cannot confirm a save, send, reminder, calendar write, or lookup that no successful result backs (HEA-68). |
+| Action claims | After the turn, `verify_claimed_actions` reads PydanticAI tool results (and `hearth.db` for saves). A reply cannot confirm a save, send, reminder, calendar write, or lookup that no successful result backs (HEA-68). When the capability is still a stub, that replacement is one fixed sentence: it is not available yet, and nothing was done (HEA-114). |
 | Side effects | **Idempotent** actions (prefs, approvals, skills) — eval resets DB/prefs per case. |
 | Telegram | Real round-trip tested **three times** (`hearth-telegram-e2e.sh` / Mac verify). |
 

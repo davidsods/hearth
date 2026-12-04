@@ -40,6 +40,21 @@ A plain SQLite table is the other option the issue names. The launchd poll is th
 | telegram-bot-tester (MIT) | rejected | Needs a Redis server beside the Mac daemon. |
 | PR / Linear result posting | **stdlib + `gh pr comment` + Linear GraphQL** | No small MIT/Apache tool posts the same pass-rate JSON to both GitHub and Linear with dry-run and secret redaction; tgtest is pytest-only. |
 
+## Stub capability replies (HEA-114)
+
+| Need | Choice | Why |
+|------|--------|-----|
+| One sentence when Reminders, Mail, Calendar, or outbound messaging is not real | **Fixed string constants** in `action_verify.py` | The eval requires the words "not available yet" and that nothing was done. The sentence must not be model text. |
+
+Compared before writing the sentence (permissive licenses only):
+
+| Library | License | Why it was not used |
+|---------|---------|---------------------|
+| [template-studio](https://github.com/ranjankumar-gh/template-studio) | MIT | Renders chat-template tokens for a tokenizer. It does not choose a user-facing capability sentence. |
+| [probelock](https://github.com/kelkalot/probelock) | Apache-2.0 | Scores whether a model picks a tool. It does not rewrite a reply. |
+| [aaf-gate](https://github.com/buberlo/aaf-gate) | Apache-2.0 | Gates tool calls (allow, deny, audit). It does not emit this sentence. |
+| Cruxial, agent-claimcheck, dispatch-fidelity, traceground | MIT / Apache-2.0 | Already rejected for HEA-68. They judge claims or quotes; they do not supply Hearth's unavailable sentence. |
+
 ## Web and document Q&A (HEA-72)
 
 | Need | Choice | Why |

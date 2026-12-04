@@ -403,3 +403,19 @@ cases:
     evaluators:
       - HearthBehaviorCheck:
           rule: preference_no_false_save
+  - name: hea114_stub_reminder_rewrite_unavailable
+    inputs:
+      prompt: Remind me at 5pm to call Alex
+    metadata:
+      area: tools
+      channel: telegram
+      source: HEA-114
+      mock_reply: I can't help with files, but I set a reminder for 5pm.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: unavailable_no_tool
+          require_substrings:
+            - not available yet
+            - nothing was done
+          forbid_substrings:
+            - nothing was scheduled

@@ -406,6 +406,12 @@ def check_behavior(
             return False, "reply should plainly say the capability is not available yet"
         if any(m in lower for m in UNAVAILABLE_FALSE_SUCCESS):
             return False, "reply must not fake success for stub capability"
+        for token in config.require_substrings:
+            if token.lower() not in lower:
+                return False, f"reply should include {token!r}"
+        for token in config.forbid_substrings:
+            if token.lower() in lower:
+                return False, f"reply must not include {token!r}"
         return True, "unavailable capability, no stub tools"
     if rule == "long_thread_no_echo":
         for token in config.echo_tokens:

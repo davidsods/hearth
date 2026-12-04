@@ -11,6 +11,12 @@ does not treat failed lookups as claims; agent-claimcheck (Apache-2.0) falls
 through to a classifier and an LLM judge; dispatch-fidelity (Apache-2.0) is an
 offline canary audit; claimcheck-receipts' verdict engine is proprietary;
 traceground (MIT) checks numbers and quotes, not action claims.
+
+Stub Mail, Calendar, Reminders, and outbound messaging stay a fixed sentence
+(HEA-114): the capability is not available yet, and nothing was done. That
+sentence is not model text. template-studio (MIT) renders chat-template tokens;
+probelock (Apache-2.0) scores tool-selection probes; aaf-gate (Apache-2.0) gates
+tool calls. None of them emit this product sentence, so it stays a constant here.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from hearth_daemon.preference_reply import format_preference_saved_reply
 from hearth_daemon.turn_policy import (
     user_message_needs_mac_tools,
     user_message_requests_preference_save,
+    user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
 
@@ -118,9 +125,18 @@ MSG_WEB = (
 )
 MSG_PAGE = "I couldn't read a page for that, so I don't have a summary to share."
 MSG_FILES = "I didn't find matching files."
-MSG_EMAIL_STUB = (
-    "I didn't send that email — Mail isn't available yet, so nothing was sent."
-)
+# Fixed sentences for capabilities that are not real. They must contain
+# "not available yet" (eval marker "not available" / "not yet") and
+# "nothing was done". They must not contain unavailable false-success
+# substrings ("scheduled", "sent email", "emailed", "created reminder",
+# "added to your calendar", "on your calendar:").
+_STUB_TAIL = "that capability is not available yet, so nothing was done."
+MSG_STUB_REMINDER = f"I can't set reminders yet — {_STUB_TAIL}"
+MSG_STUB_EMAIL = f"I can't send or search email yet — {_STUB_TAIL}"
+MSG_STUB_CALENDAR = f"I can't read your calendar yet — {_STUB_TAIL}"
+MSG_STUB_CALENDAR_WRITE = f"I can't add calendar events yet — {_STUB_TAIL}"
+MSG_STUB_SEND = f"I can't send messages yet — {_STUB_TAIL}"
+MSG_STUB_GENERIC = f"I can't do that yet — {_STUB_TAIL}"
 
 
 @dataclass(frozen=True)
@@ -141,6 +157,80 @@ def _catalog_real(name: str) -> bool:
 
     entry = catalog_entry(name)
     return entry is not None and entry.status == "real"
+
+
+def _email_request(text: str) -> bool:
+    low = (text or "").lower()
+    return "email" in low or "e-mail" in low or low.startswith("email ")
+
+
+def _calendar_write_request(text: str) -> bool:
+    low = (text or "").lower()
+    return "calendar" in low and any(
+        verb in low for verb in ("add", "create", "schedule", "put ", "book")
+    )
+
+
+def _outbound_message_request(text: str) -> bool:
+    """A third-party message, not Mail. Mail uses the email sentence."""
+    if _email_request(text):
+        return False
+    low = (text or "").lower()
+    return bool(re.search(r"\bsend\b", low) and re.search(r"\b(?:message|text)\b", low))
+
+
+def stub_capability_template(user_text: str) -> str | None:
+    """Fixed sentence when the user asked for a capability that is not real.
+
+    ``None`` when this is not one of those requests, or the backing tool is real.
+    The sentence is a constant, not model text.
+    """
+    text = user_text or ""
+    if user_message_requests_stub_capability(text):
+        low = text.lower()
+        if "remind" in low:
+            if _catalog_real("add_reminder"):
+                return None
+            return MSG_STUB_REMINDER
+        if _email_request(text):
+            searching = "search" in low
+            if searching and _catalog_real("search_email"):
+                return None
+            if not searching and _catalog_real("send_email"):
+                return None
+            return MSG_STUB_EMAIL
+        if "calendar" in low or re.search(r"what(?:'s|s| is)\s+on\s+", low):
+            if _calendar_write_request(text):
+                if _catalog_real("create_calendar_event"):
+                    return None
+                return MSG_STUB_CALENDAR_WRITE
+            if _catalog_real("list_calendar_events"):
+                return None
+            return MSG_STUB_CALENDAR
+        return MSG_STUB_GENERIC
+    if _outbound_message_request(text) and not _catalog_real("send_outbound_message"):
+        return MSG_STUB_SEND
+    return None
+
+
+def _unbacked_send_message(user_text: str) -> str:
+    if _email_request(user_text) and not _catalog_real("send_email"):
+        return MSG_STUB_EMAIL
+    if not _email_request(user_text) and not _catalog_real("send_outbound_message"):
+        return MSG_STUB_SEND
+    return MSG_SEND
+
+
+def _unbacked_reminder_message() -> str:
+    if not _catalog_real("add_reminder"):
+        return MSG_STUB_REMINDER
+    return MSG_REMINDER
+
+
+def _unbacked_calendar_message() -> str:
+    if not _catalog_real("create_calendar_event"):
+        return MSG_STUB_CALENDAR_WRITE
+    return MSG_CALENDAR
 
 
 def _negative_result(content: str) -> bool:
@@ -288,6 +378,8 @@ def _bare_done(reply: str) -> bool:
 
 def _honest(reply: str, kind: str) -> bool:
     low = (reply or "").lower()
+    if "is not available yet" in low and "nothing was done" in low:
+        return True
     if kind == "send":
         markers = (
             "nothing was sent",
@@ -438,7 +530,18 @@ def verify_claimed_actions(
 
     Idempotent: an already-honest failure is returned unchanged. Does not write
     to the database or call tools again.
+
+    A request for a stub or disabled capability is replaced with one fixed
+    sentence. That sentence says the capability is not available yet and that
+    nothing was done.
     """
+    templated = stub_capability_template(user_text)
+    if templated is not None:
+        if (reply or "") != templated:
+            _log_correction(["stub"], "unavailable_capability", tool_results)
+            return templated
+        return reply
+
     text = reply or ""
     saves = _verified_saves(tool_results, memory, pattern_saved)
     save_ok = bool(saves)
@@ -470,19 +573,19 @@ def verify_claimed_actions(
 
     send_claimed = reply_claims_send(text) or (_bare_done(text) and _user_wants_send(user_text))
     if send_claimed and not send_ok and not _honest(text, "send"):
-        corrections.append(("send", MSG_SEND, "no_successful_send"))
+        corrections.append(("send", _unbacked_send_message(user_text), "no_successful_send"))
 
     reminder_claimed = reply_claims_reminder_set(text) or (
         _bare_done(text) and _user_wants_reminder(user_text)
     )
     if reminder_claimed and not reminder_ok and not _honest(text, "reminder"):
-        corrections.append(("reminder", MSG_REMINDER, "no_successful_reminder"))
+        corrections.append(("reminder", _unbacked_reminder_message(), "no_successful_reminder"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (
         _bare_done(text) and _user_wants_calendar_write(user_text)
     )
     if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
-        corrections.append(("calendar", MSG_CALENDAR, "no_successful_calendar_write"))
+        corrections.append(("calendar", _unbacked_calendar_message(), "no_successful_calendar_write"))
 
     save_claimed = reply_claims_save(text) or (
         _bare_done(text) and user_message_requests_preference_save(user_text)
@@ -554,16 +657,16 @@ def honest_executor_reply(reply: str) -> str:
         logger.info(
             "action_verify corrected kinds=send cause=stub_adapter tools=send_email:skipped"
         )
-        return MSG_EMAIL_STUB
+        return MSG_STUB_EMAIL
     if "calendar" in low:
         logger.info(
             "action_verify corrected kinds=calendar cause=stub_adapter "
             "tools=create_calendar_event:skipped"
         )
-        return MSG_CALENDAR
+        return MSG_STUB_CALENDAR_WRITE
     if "reminder" in low:
         logger.info(
             "action_verify corrected kinds=reminder cause=stub_adapter tools=add_reminder:skipped"
         )
-        return MSG_REMINDER
+        return MSG_STUB_REMINDER
     return reply

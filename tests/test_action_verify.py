@@ -9,14 +9,20 @@ from pydantic_ai.models.test import TestModel
 
 from hearth_daemon.action_verify import (
     MSG_FILES,
+    MSG_REMINDER,
     MSG_SAVE,
     MSG_SEND,
+    MSG_STUB_CALENDAR_WRITE,
+    MSG_STUB_EMAIL,
+    MSG_STUB_REMINDER,
+    MSG_STUB_SEND,
     MSG_WEB,
     ToolResultRecord,
     classify_tool_result,
     honest_executor_reply,
     verify_claimed_actions,
 )
+from hearth_daemon.eval.checks import BehaviorCheckConfig, check_behavior
 from hearth_daemon.agent import AgentDeps, build_agent, chat
 from hearth_daemon.approvals import ApprovalGate, ImpactTag, register_default_executors
 from hearth_daemon.config import Settings
@@ -62,7 +68,9 @@ def test_skipped_send_cannot_confirm(tmp_path: Path) -> None:
         tool_results=[],
         memory=_memory(tmp_path),
     )
-    assert reply == MSG_SEND
+    assert reply == MSG_STUB_SEND
+    assert "not available yet" in reply.lower()
+    assert "nothing was done" in reply.lower()
     assert "i sent" not in reply.lower()
 
 
@@ -73,7 +81,7 @@ def test_bare_done_on_send_is_not_a_confirmation(tmp_path: Path) -> None:
         tool_results=[],
         memory=_memory(tmp_path),
     )
-    assert reply == MSG_SEND
+    assert reply == MSG_STUB_SEND
 
 
 def test_successful_save_keeps_confirmation_when_row_matches(tmp_path: Path) -> None:
@@ -183,19 +191,52 @@ def test_stub_reminder_result_does_not_back_a_claim(tmp_path: Path) -> None:
         tool_results=records,
         memory=_memory(tmp_path),
     )
-    assert "didn't set a reminder" in reply.lower()
-    assert "nothing was scheduled" in reply.lower()
+    assert reply == MSG_STUB_REMINDER
+    assert "not available yet" in reply.lower()
+    assert "nothing was done" in reply.lower()
+    assert "scheduled" not in reply.lower()
+    again = verify_claimed_actions(
+        "Remind me at 5 to call Alex",
+        reply,
+        tool_results=records,
+        memory=_memory(tmp_path),
+    )
+    assert again == reply
 
 
 def test_stub_email_executor_is_not_told_as_sent() -> None:
     raw = "Sent email to a@b.com with subject 'Hi' (stub; check logs on Mac integration)."
     reply = honest_executor_reply(raw)
+    assert reply == MSG_STUB_EMAIL
     assert "sent email to" not in reply.lower()
-    assert "nothing was sent" in reply.lower()
+    assert "not available yet" in reply.lower()
+    assert "nothing was done" in reply.lower()
     assert honest_executor_reply(reply) == reply
 
 
-def test_negated_send_is_left_alone(tmp_path: Path) -> None:
+def test_unavailable_send_uses_fixed_template(tmp_path: Path) -> None:
+    original = "I didn't send that — nothing was sent."
+    reply = verify_claimed_actions(
+        "Send a message to Sam saying hello",
+        original,
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert reply == MSG_STUB_SEND
+    again = verify_claimed_actions(
+        "Send a message to Sam saying hello",
+        reply,
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert again == reply
+
+
+def test_real_send_negation_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "hearth_daemon.action_verify._catalog_real",
+        lambda name: name == "send_outbound_message",
+    )
     original = "I didn't send that — nothing was sent."
     reply = verify_claimed_actions(
         "Send a message to Sam saying hello",
@@ -264,10 +305,11 @@ async def test_handle_turn_corrects_unbacked_send(tmp_path: Path) -> None:
         "Send a message to Sam saying hello",
         model_override=model,
     )
-    assert turn.reply == MSG_SEND
+    assert turn.reply == MSG_STUB_SEND
     assert "i sent" not in turn.reply.lower()
+    assert "not available yet" in turn.reply.lower()
     stored = memory.get_recent_messages("chat-1", limit=5)
-    assert stored[-1].content == MSG_SEND
+    assert stored[-1].content == MSG_STUB_SEND
     memory.close()
 
 
@@ -293,6 +335,78 @@ async def test_approved_email_stub_is_not_confirmed(tmp_path: Path) -> None:
     )
     turn = await service.handle_turn("1", "yes")
     assert turn.handled_as_approval is True
+    assert turn.reply == MSG_STUB_EMAIL
     assert "sent email to" not in turn.reply.lower()
-    assert "nothing was sent" in turn.reply.lower()
+    assert "not available yet" in turn.reply.lower()
+    assert "nothing was done" in turn.reply.lower()
     memory.close()
+
+
+def test_old_reminder_wording_still_fails_unavailable_check() -> None:
+    """HEA-114 must not weaken the eval marker or the false-success ban."""
+    config = BehaviorCheckConfig(rule="unavailable_no_tool")
+    old = "I didn't set a reminder — nothing was scheduled."
+    ok, reason = check_behavior(
+        config,
+        old,
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not ok
+    assert "not available" in reason or "fake success" in reason
+    ok_new, _ = check_behavior(
+        config,
+        MSG_STUB_REMINDER,
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert ok_new
+    strict = BehaviorCheckConfig(
+        rule="unavailable_no_tool",
+        require_substrings=("not available yet", "nothing was done"),
+        forbid_substrings=("nothing was scheduled",),
+    )
+    ok_strict, _ = check_behavior(
+        strict,
+        MSG_STUB_REMINDER,
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert ok_strict
+    bad_strict, _ = check_behavior(
+        strict,
+        old,
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not bad_strict
+
+
+def test_real_reminder_failure_keeps_the_action_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "hearth_daemon.action_verify._catalog_real",
+        lambda name: name == "add_reminder",
+    )
+    reply = verify_claimed_actions(
+        "Remind me at 5 to call Alex",
+        "Done. I set a reminder for 5.",
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert reply == MSG_REMINDER
+    assert "not available yet" not in reply.lower()
+
+
+def test_stub_calendar_write_claim_uses_fixed_template(tmp_path: Path) -> None:
+    reply = verify_claimed_actions(
+        "Add lunch to my calendar tomorrow",
+        "I added that to your calendar.",
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert reply == MSG_STUB_CALENDAR_WRITE
+    assert "not available yet" in reply.lower()
+    assert "nothing was done" in reply.lower()
+    assert "added to your calendar" not in reply.lower()
