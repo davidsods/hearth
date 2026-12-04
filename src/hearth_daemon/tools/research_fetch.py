@@ -40,6 +40,7 @@ async def fetch_deterministic_user_url_plaintext(
     tools_invoked: list[str],
     allowed_urls: set[str],
     max_bytes: int,
+    page_token_budget: int | None = None,
     existing_plaintext: str = "",
 ) -> tuple[str, bool, set[str]]:
     """If the user supplied a URL but the model only searched, fetch that URL once."""
@@ -56,6 +57,7 @@ async def fetch_deterministic_user_url_plaintext(
         user_text=user_text,
         allowed_urls=allowed_urls,
         max_bytes=max_bytes,
+        page_token_budget=page_token_budget,
     )
     if body.strip().upper().startswith("TOOL_ERROR"):
         return "", True, allowed

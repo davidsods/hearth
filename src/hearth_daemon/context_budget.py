@@ -78,7 +78,12 @@ def page_fetch_token_budget(num_ctx: int) -> int:
 
 
 def fetched_page_was_truncated(text: str) -> bool:
-    return "content shortened to fit the context budget" in (text or "").lower()
+    lower = (text or "").lower()
+    return (
+        "content shortened to fit the context budget" in lower
+        or "… [truncated]" in (text or "")
+        or lower.rstrip().endswith("[truncated]")
+    )
 
 
 def cap_fetched_page_text(text: str, *, max_tokens: int) -> str:

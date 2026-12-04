@@ -41,6 +41,13 @@ def test_page_cap_appends_note() -> None:
     assert "context budget" in capped.lower()
 
 
+def test_fetch_truncation_marker_detected() -> None:
+    from hearth_daemon.context_budget import fetched_page_was_truncated
+
+    assert fetched_page_was_truncated("hello\n… [truncated]")
+    assert fetched_page_was_truncated("tail [truncated]")
+
+
 def test_history_budget_positive_on_48k() -> None:
     budget = history_token_budget(32768, tool_count=15)
     assert budget > 5000

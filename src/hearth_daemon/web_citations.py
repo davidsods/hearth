@@ -18,6 +18,35 @@ PAGE_READ_NOTE = (
     "I only read the beginning of this page (shortened to fit the context budget)."
 )
 
+_TRUNCATION_DISCLOSURE_MARKERS = (
+    "shortened",
+    "context budget",
+    "only read the beginning",
+    "truncated",
+)
+
+
+def reply_discloses_page_truncation(reply: str) -> bool:
+    lower = (reply or "").lower()
+    return any(marker in lower for marker in _TRUNCATION_DISCLOSURE_MARKERS)
+
+
+def ensure_truncation_disclosed(reply: str, *, page_truncated: bool) -> str:
+    """Append a fixed note when a fetched page was cut to the turn budget.
+
+    Called from code after the model runs so disclosure does not depend on the model.
+    """
+    if not page_truncated or not (reply or "").strip():
+        return reply
+    if reply_discloses_page_truncation(reply):
+        return reply
+    text = reply.rstrip()
+    sources_tail = re.search(r"\n+Sources:\s", text, re.IGNORECASE)
+    if sources_tail is not None:
+        idx = sources_tail.start()
+        return text[:idx].rstrip() + "\n\n" + PAGE_READ_NOTE + text[idx:]
+    return text + "\n\n" + PAGE_READ_NOTE
+
 _TITLE_LINE = re.compile(r"^title:\s*(.+)$", re.IGNORECASE)
 _HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _titles: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(

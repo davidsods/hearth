@@ -9,7 +9,12 @@ import pytest
 
 from hearth_daemon.session import ensure_web_sources_cited
 from hearth_daemon.tools.research_fetch import adopt_fetch_body, read_pasted_url_for_turn
-from hearth_daemon.web_citations import PAGE_READ_NOTE, format_sources_block
+from hearth_daemon.action_verify import classify_tool_result, verify_claimed_actions
+from hearth_daemon.web_citations import (
+    PAGE_READ_NOTE,
+    ensure_truncation_disclosed,
+    format_sources_block,
+)
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 
 
@@ -39,6 +44,35 @@ def test_sources_block_names_title_and_url() -> None:
     assert block.startswith("Sources:")
     assert "ESPN game recap" in block
     assert "https://www.espn.com/x" in block
+
+
+def test_truncation_disclosure_when_research_error_flagged() -> None:
+    """search_web can set research_tool_error while URL prefetch still truncated the page."""
+    from hearth_daemon.session import ensure_web_sources_cited
+
+    out = ensure_web_sources_cited(
+        "LONGPAGESTART opens the report.",
+        sources=[],
+        research_tool_error=True,
+        page_truncated=True,
+    )
+    assert PAGE_READ_NOTE in out
+
+
+def test_truncation_disclosure_survives_action_verify() -> None:
+    user = "Summarize https://hearth-eval-long.example/report"
+    body = "Content from https://hearth-eval-long.example/report:\n\nLONGPAGESTART " + "x " * 50
+    tool_results = [
+        classify_tool_result("search_web", "TOOL_ERROR: rate limited", source="tool"),
+        classify_tool_result("research_web_page", body, source="url_prefetch"),
+    ]
+    reply = ensure_truncation_disclosed(
+        "LONGPAGESTART opens the report.", page_truncated=True
+    )
+    final = verify_claimed_actions(user, reply, tool_results=tool_results)
+    assert PAGE_READ_NOTE in ensure_truncation_disclosed(
+        final, page_truncated=True
+    )
 
 
 def test_truncation_note_is_before_sources() -> None:

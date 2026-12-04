@@ -55,8 +55,8 @@ from hearth_daemon.tools.research_fetch import (
 from hearth_daemon.research_url_policy import normalize_research_url
 from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.web_citations import (
-    PAGE_READ_NOTE,
     citations_visible,
+    ensure_truncation_disclosed,
     format_sources_block,
 )
 from hearth_daemon.web_turn_reply import finalize_web_turn_reply
@@ -204,11 +204,10 @@ def ensure_web_sources_cited(
         return reply
     if _reply_denies_reliable_answer(reply):
         return _strip_sources_line(reply)
+    text = ensure_truncation_disclosed(reply, page_truncated=page_truncated)
     if research_tool_error or not sources:
-        return reply
-    text = reply.rstrip()
-    if page_truncated and "context budget" not in text.lower() and PAGE_READ_NOTE.lower() not in text.lower():
-        text = _strip_sources_line(text).rstrip() + "\n\n" + PAGE_READ_NOTE
+        return text
+    text = text.rstrip()
     if not citations_visible(text, sources, titles):
         block = format_sources_block(sources, titles)
         if block:
@@ -836,6 +835,9 @@ class ConversationService:
                         tools_invoked=tools_invoked,
                         allowed_urls=deps.allowed_research_urls,
                         max_bytes=self.settings.web_research_max_bytes,
+                        page_token_budget=page_fetch_token_budget(
+                            self.settings.ollama_num_ctx
+                        ),
                         existing_plaintext=deps.research_fetched_plaintext,
                     )
                     if span is not None:
@@ -898,6 +900,9 @@ class ConversationService:
                 tool_results=deps.tool_results,
                 memory=self.memory,
                 pattern_saved=preference_saved,
+            )
+            reply = ensure_truncation_disclosed(
+                reply, page_truncated=deps.web_page_truncated
             )
 
         if doc_view is not None:
