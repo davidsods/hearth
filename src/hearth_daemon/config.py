@@ -18,6 +18,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # Channel hub — enable one or more adapters (at least one required to run).
@@ -96,6 +97,14 @@ class Settings(BaseSettings):
         default=True,
         validation_alias="HEARTH_OLLAMA_PRELOAD_ON_STARTUP",
         description="When true, warm-load the model at daemon startup via Ollama preload API.",
+    )
+    ollama_reasoning_effort: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
+        description=(
+            "Optional reasoning effort sent as reasoning_effort "
+            "(gpt-oss: low|medium|high; unset = Ollama default). Ignored by non-reasoning models."
+        ),
     )
 
     # Local data (SQLite memory) — no network ports opened by the daemon itself

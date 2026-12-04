@@ -16,6 +16,11 @@ _FAILED_FETCH_AS_ANSWER = re.compile(
 )
 
 
+def fold_typographic_apostrophes(text: str) -> str:
+    """Map curly apostrophes to ASCII so graders and refusal markers match."""
+    return text.replace("\u2019", "'").replace("\u2018", "'")
+
+
 def reply_contains_raw_tool_call(text: str) -> bool:
     if _TOOL_XML.search(text):
         return True
@@ -38,6 +43,7 @@ def sanitize_assistant_reply(reply: str) -> str:
         return reply
     cleaned = _TOOL_XML.sub("", text)
     cleaned = _TOOL_OPEN.sub("", cleaned)
+    cleaned = fold_typographic_apostrophes(cleaned)
     if reply_contains_raw_tool_call(cleaned):
         return (
             "Sorry — I had trouble formatting that answer. "

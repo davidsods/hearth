@@ -41,6 +41,10 @@ PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
 
 Commit updated `evals/baseline.json` after reviewing pass rates.
 
+## Regression eval policy
+
+Bug fixes that change agent behavior need a named case in `evals/` (see [`docs/REGRESSION-EVAL-POLICY.md`](REGRESSION-EVAL-POLICY.md)). Telegram/tool failures live in `evals/reliability-telegram-tools.yaml`.
+
 ## Legacy smoke
 
 `evals/default.yaml` / `poisoned-history.yaml` remain for `hearth-mac-verify.sh` (no `--v2`).

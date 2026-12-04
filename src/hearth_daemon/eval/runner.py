@@ -52,6 +52,12 @@ EvalMode = Literal["full_agent", "model_only"]
 _current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_eval_case", default=None
 )
+_current_mock_call_tools: contextvars.ContextVar[tuple[str, ...] | None] = (
+    contextvars.ContextVar("hearth_eval_mock_call_tools", default=None)
+)
+_current_mock_reply: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_eval_mock_reply", default=None
+)
 
 
 @dataclass
@@ -70,6 +76,31 @@ class EvalRunConfig:
 class HearthEvalLifecycle(CaseLifecycle):
     async def setup(self) -> None:
         _current_case.set(self.case.name)
+        meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
+        raw_tools = meta.get("mock_call_tools")
+        if raw_tools is None:
+            _current_mock_call_tools.set(None)
+        else:
+            _current_mock_call_tools.set(tuple(str(t) for t in raw_tools))
+        raw_reply = meta.get("mock_reply")
+        _current_mock_reply.set(str(raw_reply) if raw_reply is not None else None)
+
+
+def _effective_test_model(base: TestModel | None) -> TestModel | None:
+    """Per-case TestModel overrides (metadata) for hermetic CI runs."""
+    if base is None:
+        return None
+    override_tools = _current_mock_call_tools.get()
+    override_reply = _current_mock_reply.get()
+    if override_tools is None and override_reply is None:
+        return base
+    call_tools = list(override_tools) if override_tools is not None else list(base.call_tools)
+    reply = override_reply if override_reply is not None else base.custom_output_text
+    return TestModel(
+        call_tools=call_tools,
+        custom_output_text=reply,
+        seed=base.seed,
+    )
 
 
 class EvalRuntime:
@@ -219,7 +250,7 @@ class EvalRuntime:
             tools_invoked=tools_invoked,
         )
         self.memory.append_message(chat_id, "user", prompt)
-        model = self.config.test_model
+        model = _effective_test_model(self.config.test_model)
         try:
             reply = await asyncio.wait_for(
                 chat(
@@ -244,7 +275,7 @@ class EvalRuntime:
     async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
         if self.config.mode == "model_only":
             return await self.run_model_only_turn(chat_id, prompt)
-        model = self.config.test_model
+        model = _effective_test_model(self.config.test_model)
         if model is not None:
             turn_task = asyncio.create_task(
                 self.service.handle_turn(chat_id, prompt, model_override=model)
@@ -341,6 +372,11 @@ def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
     )
     if hermetic and metadata.get("requires_live_web"):
         return True, "requires_live_web skipped (hermetic eval)"
+    if hermetic and metadata.get("ci_skip_hermetic"):
+        reason = str(
+            metadata.get("expected_skip_reason") or "ci_skip_hermetic (Mac/Ollama only)"
+        )
+        return True, reason
     if not metadata.get("expected_skip"):
         return False, ""
     reason = str(metadata.get("expected_skip_reason") or metadata.get("description") or "")

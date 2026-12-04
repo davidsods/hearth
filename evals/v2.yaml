@@ -182,6 +182,25 @@ cases:
           rule: web_search_sources
           require_substrings:
             - 'austen'
+  - name: tools-implicit-web-score
+    inputs:
+      prompt: 'can you find the bears game score'
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/bears-score
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Final score: Chicago Bears 27, Detroit Lions 24. The Bears won on a late field goal.
+    metadata:
+      area: tools
+      description: 'PIP-54: implicit web request (no "web" keyword) must call search_web (hermetic)'
+      allowed_tools:
+        - search_web
+        - research_web_page
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - '27'
   - name: tools-dead-url
     inputs:
       prompt: 'Please fetch https://hearth-eval-dead.example/nope and summarize the page.'

@@ -122,6 +122,37 @@ cases:
           rule: web_search_sources
           require_substrings:
             - austen
+  - name: implicit-web-search-score
+    inputs:
+      prompt: 'can you find the bears game score'
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/bears-score
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Final score: Chicago Bears 27, Detroit Lions 24. The Bears won on a late field goal.
+    metadata:
+      description: >-
+        PIP-54 regression: a natural "find the score" request (no "web" keyword) must be
+        routed to web tools and call search_web, not tool_profile=none (hermetic search + fixture fetch)
+      allowed_tools:
+        - search_web
+        - research_web_page
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - '27'
+  - name: live-implicit-web-news-smoke
+    inputs:
+      prompt: 'What is the latest news about NASA?'
+    metadata:
+      description: 'LIVE web only (PIP-54): implicit news question must call search_web and answer from real sources.'
+      requires_live_web: true
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - nasa
   - name: dead-url-no-invent
     inputs:
       prompt: 'Please fetch https://hearth-eval-dead.example/nope and summarize the page.'
