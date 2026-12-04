@@ -31,6 +31,15 @@ def test_require_tools_without_exact() -> None:
     assert ok
 
 
+def test_allowed_only_permits_invoked_subset() -> None:
+    ok, reason = check_expected_tools(
+        ["search_web"],
+        expected=None,
+        allowed=("search_web", "research_web_page"),
+    )
+    assert ok, reason
+
+
 def test_allowed_rejects_extra() -> None:
     ok, reason = check_expected_tools(
         ["send_email"],

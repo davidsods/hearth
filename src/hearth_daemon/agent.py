@@ -78,6 +78,8 @@ class AgentDeps:
     chat_id: str
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
+    tool_allowlist: frozenset[str] | None = None
+    turn_intent: str | None = None
     ollama_model: str = ""
     ollama_num_ctx: int = 4096
     tools_invoked: list[str] = field(default_factory=list)
@@ -88,6 +90,10 @@ class AgentDeps:
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False
     web_presearch_result: str = ""
+    url_prefetch_done: bool = False
+    """True when Hearth fetched the user's explicit URL in code before the model ran."""
+    url_prefetch_url: str = ""
+    url_prefetch_body: str = ""
     web_search_sources: list[str] = field(default_factory=list)
     web_search_grounding_failed: bool = False
 
@@ -253,6 +259,9 @@ async def chat(
     history_chars = model_history_char_count(history)
     log_ollama_turn_context(
         tool_profile=deps.tool_profile,
+        tool_allowlist=deps.tool_allowlist,
+        user_turn_text=deps.user_turn_text,
+        turn_intent=deps.turn_intent,
         model_name=model_name,
         context_size=context_size,
         history=history,
