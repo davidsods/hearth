@@ -47,7 +47,7 @@ EXIT_TRANSPORT = 4
 
 KEYCHAIN_SERVICE = "hearth.telegram-roundtrip"
 JOB_TYPE = "telegram-roundtrip"
-REPORT_SCHEMA = 1
+REPORT_SCHEMA = 2
 
 _BOT_TOKEN = re.compile(r"\b\d{8,}:[A-Za-z0-9_-]{20,}\b")
 _CASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -114,8 +114,11 @@ class TelethonMissing(Exception):
 
 
 class ReplyTimeout(Exception):
-    def __init__(self, timeout_s: float) -> None:
+    def __init__(
+        self, timeout_s: float, *, last_bot_message_id: int | None = None
+    ) -> None:
         self.timeout_s = timeout_s
+        self.last_bot_message_id = last_bot_message_id
         super().__init__(f"no reply within {timeout_s:g}s")
 
 
@@ -141,10 +144,28 @@ class RoundtripCase:
     required_tool: str | None = None
     expect_no_tools: bool = False
     require_trace: bool = False
+    document_path: Path | None = None
+    caption: str | None = None
+    timeout_s: float | None = None
 
     @property
     def needs_trace(self) -> bool:
         return bool(self.require_trace or self.required_tool or self.expect_no_tools)
+
+    @property
+    def trace_message(self) -> str:
+        """User text stored in HEA-77 traces for this turn."""
+        if self.caption and self.caption.strip():
+            return self.caption.strip()
+        return self.message.strip()
+
+    @property
+    def reply_timeout_s(self) -> float:
+        return float(self.timeout_s if self.timeout_s is not None else self.max_latency_s)
+
+    @property
+    def sends_document(self) -> bool:
+        return self.document_path is not None
 
 
 @dataclass(frozen=True)
@@ -153,6 +174,7 @@ class RoundtripSuite:
     path: Path
     cases: list[RoundtripCase]
     bot: str | None = None
+    repeats: int | None = None
 
 
 @dataclass(frozen=True)
@@ -171,6 +193,10 @@ class AttemptResult:
     trace_id: str | None
     reply_excerpt: str
     model: str | None = None
+    first_token_s: float | None = None
+    model_time_s: float | None = None
+    overhead_s: float | None = None
+    last_bot_message_id: int | None = None
 
 
 @dataclass
@@ -334,11 +360,20 @@ def load_suite(path: Path) -> RoundtripSuite:
     bot = data.get("bot")
     if bot is not None and not isinstance(bot, str):
         raise RoundtripUsage(f"{path.name} bot must be a string @username when set.")
+    suite_repeats: int | None = None
+    if "repeats" in data and data["repeats"] is not None:
+        try:
+            suite_repeats = int(data["repeats"])
+        except (TypeError, ValueError) as exc:
+            raise RoundtripUsage(f"{path.name} repeats must be an integer.") from exc
+        if suite_repeats < 1:
+            raise RoundtripUsage(f"{path.name} repeats must be at least 1.")
     return RoundtripSuite(
         name=str(data.get("name") or path.stem),
         path=path,
         cases=cases,
         bot=bot.strip() if isinstance(bot, str) and bot.strip() else None,
+        repeats=suite_repeats,
     )
 
 
@@ -351,9 +386,43 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
     if name in seen:
         raise RoundtripUsage(f"Duplicate case name {name!r}.")
     seen.add(name)
+    document_raw = raw.get("document")
+    document_path: Path | None = None
+    if document_raw is not None:
+        if not isinstance(document_raw, str) or not document_raw.strip():
+            raise RoundtripUsage(f"Case {name} document must be a path string.")
+        document_path = Path(document_raw.strip())
+        if not document_path.is_absolute():
+            document_path = repo_root() / document_path
+    caption_raw = raw.get("caption")
+    caption: str | None = None
+    if caption_raw is not None:
+        if not isinstance(caption_raw, str):
+            raise RoundtripUsage(f"Case {name} caption must be a string.")
+        caption = caption_raw.strip() or None
     message = raw.get("message")
-    if not isinstance(message, str) or not message.strip():
-        raise RoundtripUsage(f"Case {name} needs a message.")
+    if document_path is None:
+        if not isinstance(message, str) or not message.strip():
+            raise RoundtripUsage(f"Case {name} needs a message or a document.")
+        message = message.strip()
+    else:
+        if not document_path.is_file():
+            raise RoundtripUsage(
+                f"Case {name} document not found: {document_path} (paths are relative to the repo root)."
+            )
+        message = str(message or "").strip()
+        if not message and not caption:
+            raise RoundtripUsage(
+                f"Case {name} needs a caption (and optional message) when sending a document."
+            )
+    timeout_s: float | None = None
+    if raw.get("timeout_s") is not None:
+        try:
+            timeout_s = float(raw.get("timeout_s"))
+        except (TypeError, ValueError) as exc:
+            raise RoundtripUsage(f"Case {name} timeout_s must be numeric.") from exc
+        if timeout_s <= 0:
+            raise RoundtripUsage(f"Case {name} timeout_s must be positive.")
     pattern = raw.get("expect_regex")
     if not isinstance(pattern, str) or not pattern:
         raise RoundtripUsage(f"Case {name} needs expect_regex.")
@@ -377,12 +446,15 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
         raise RoundtripUsage(f"Case {name} cannot both require a tool and expect no tools.")
     return RoundtripCase(
         name=name,
-        message=message.strip(),
+        message=message,
         expect_regex=pattern,
         max_latency_s=latency,
         required_tool=tool,
         expect_no_tools=expect_no_tools,
         require_trace=bool(raw.get("require_trace") or False),
+        document_path=document_path,
+        caption=caption,
+        timeout_s=timeout_s,
     )
 
 
@@ -486,8 +558,45 @@ def grade_attempt(
     return [public_text(item) for item in failures]
 
 
+def trace_model_timing(trace: dict[str, Any] | None) -> tuple[float | None, float | None]:
+    """Return (total model span seconds, first model span seconds) from a HEA-77 trace."""
+    if not trace:
+        return None, None
+    spans = [span for span in (trace.get("spans") or []) if isinstance(span, dict)]
+    model_spans = [span for span in spans if str(span.get("kind") or "") == "model"]
+    if not model_spans:
+        agent_spans = [
+            span
+            for span in spans
+            if str(span.get("kind") or "") == "agent" or str(span.get("name") or "") == "agent run"
+        ]
+        if not agent_spans:
+            return None, None
+        total_ms = sum(float(span.get("duration_ms") or 0) for span in agent_spans)
+        first_ms = float(min(agent_spans, key=lambda s: float(s.get("started_at") or 0)).get("duration_ms") or 0)
+        return round(total_ms / 1000.0, 3), round(first_ms / 1000.0, 3)
+    total_ms = sum(float(span.get("duration_ms") or 0) for span in model_spans)
+    first_span = min(model_spans, key=lambda s: float(s.get("started_at") or 0))
+    first_ms = float(first_span.get("duration_ms") or 0)
+    return round(total_ms / 1000.0, 3), round(first_ms / 1000.0, 3)
+
+
+def attempt_overhead_s(reply_latency_s: float, model_time_s: float | None) -> float | None:
+    if model_time_s is None:
+        return round(reply_latency_s, 3)
+    return round(max(0.0, reply_latency_s - model_time_s), 3)
+
+
+def _percentile(values: Sequence[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, int(round(pct * (len(ordered) - 1)))))
+    return round(ordered[index], 3)
+
+
 def format_pass_rate_table(cases: Sequence[CaseResult], *, min_rate: float) -> str:
-    headers = ("case", "passes", "rate", "result", "detail")
+    headers = ("case", "passes", "rate", "result", "overhead", "detail")
     rows: list[tuple[str, str, str, str, str]] = []
     for case in cases:
         if case.meets(min_rate):
@@ -498,15 +607,18 @@ def format_pass_rate_table(cases: Sequence[CaseResult], *, min_rate: float) -> s
         for attempt in case.attempts:
             if attempt.failures:
                 detail = " ".join(attempt.failures[0].split())
-                if len(detail) > 140:
-                    detail = detail[:137] + "..."
+                if len(detail) > 120:
+                    detail = detail[:117] + "..."
                 break
+        overhead_values = [a.overhead_s for a in case.attempts if a.overhead_s is not None]
+        overhead_cell = f"{_percentile(overhead_values, 0.5):g}s" if overhead_values else ""
         rows.append(
             (
                 case.name,
                 f"{case.passes}/{case.repeats}",
                 f"{case.pass_rate * 100:.0f}%",
                 result,
+                overhead_cell,
                 detail,
             )
         )
@@ -556,11 +668,25 @@ def build_report(
     exit_code: int,
     error: str | None = None,
     secrets: Sequence[str] = (),
+    warm: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     finished = datetime.now(timezone.utc)
+    duration_s = max(0.0, (finished - started_at.astimezone(timezone.utc)).total_seconds())
     total_pass = sum(case.passes for case in case_results)
     total = sum(case.repeats for case in case_results)
     below = [case.name for case in case_results if not case.meets(min_rate)]
+    first_token_values = [
+        float(attempt.first_token_s)
+        for case in case_results
+        for attempt in case.attempts
+        if attempt.first_token_s is not None
+    ]
+    overhead_values = [
+        float(attempt.overhead_s)
+        for case in case_results
+        for attempt in case.attempts
+        if attempt.overhead_s is not None
+    ]
     model = next(
         (
             attempt.model
@@ -583,9 +709,17 @@ def build_report(
         "model": model,
         "started_at": started_at.astimezone(timezone.utc).isoformat(),
         "finished_at": finished.isoformat(),
+        "duration_s": round(duration_s, 3),
         "passed": exit_code == EXIT_OK,
         "exit_code": exit_code,
         "error": error,
+        "warm": warm,
+        "timing": {
+            "first_token_p50_s": _percentile(first_token_values, 0.5),
+            "first_token_max_s": round(max(first_token_values), 3) if first_token_values else None,
+            "overhead_p50_s": _percentile(overhead_values, 0.5),
+            "overhead_max_s": round(max(overhead_values), 3) if overhead_values else None,
+        },
         "summary": {
             "cases": len(case_results),
             "repeats": repeats,
@@ -614,6 +748,10 @@ def build_report(
                         "trace_id": attempt.trace_id,
                         "reply_excerpt": attempt.reply_excerpt,
                         "model": attempt.model,
+                        "first_token_s": attempt.first_token_s,
+                        "model_time_s": attempt.model_time_s,
+                        "overhead_s": attempt.overhead_s,
+                        "last_bot_message_id": attempt.last_bot_message_id,
                     }
                     for attempt in case.attempts
                 ],
@@ -884,16 +1022,24 @@ class TelethonRoundTripClient:
         with contextlib.suppress(Exception):
             await disconnect()
 
-    async def send_and_wait(self, bot: str, text: str, timeout_s: float) -> InboundReply:
-        entity = await self._raw.get_entity(bot)
-        before = await self._raw.get_messages(entity, limit=5)
-        baseline = 0
-        for msg in before or []:
-            baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
-        sent_at = time.time()
-        started = time.perf_counter()
-        await self._raw.send_message(entity, text)
+    @staticmethod
+    def _message_body(msg: Any) -> str:
+        body = getattr(msg, "message", None)
+        if body is None:
+            body = getattr(msg, "text", None)
+        return str(body or "")
+
+    async def _poll_reply(
+        self,
+        entity: Any,
+        *,
+        baseline: int,
+        started: float,
+        sent_at: float,
+        timeout_s: float,
+    ) -> InboundReply:
         deadline = time.monotonic() + max(0.0, timeout_s)
+        last_incoming_id = 0
         while True:
             msgs = await self._raw.get_messages(entity, limit=15)
             incoming: list[tuple[int, str]] = []
@@ -903,12 +1049,11 @@ class TelethonRoundTripClient:
                 mid = int(getattr(msg, "id", 0) or 0)
                 if mid <= baseline:
                     continue
-                body = getattr(msg, "message", None)
-                if body is None:
-                    body = getattr(msg, "text", None)
-                if not str(body or "").strip():
+                body = self._message_body(msg)
+                if not body.strip():
+                    last_incoming_id = max(last_incoming_id, mid)
                     continue
-                incoming.append((mid, str(body)))
+                incoming.append((mid, body))
             if incoming:
                 incoming.sort()
                 return InboundReply(
@@ -917,8 +1062,66 @@ class TelethonRoundTripClient:
                     sent_at=sent_at,
                 )
             if time.monotonic() >= deadline:
-                raise ReplyTimeout(timeout_s)
+                raise ReplyTimeout(
+                    timeout_s,
+                    last_bot_message_id=last_incoming_id or None,
+                )
             await asyncio.sleep(self._poll_s)
+
+    async def send_and_wait(self, bot: str, text: str, timeout_s: float) -> InboundReply:
+        entity = await self._raw.get_entity(bot)
+        before = await self._raw.get_messages(entity, limit=5)
+        baseline = 0
+        for msg in before or []:
+            baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
+        sent_at = time.time()
+        started = time.perf_counter()
+        await self._raw.send_message(entity, text)
+        return await self._poll_reply(
+            entity,
+            baseline=baseline,
+            started=started,
+            sent_at=sent_at,
+            timeout_s=timeout_s,
+        )
+
+    async def send_file_and_wait(
+        self,
+        bot: str,
+        path: Path,
+        *,
+        caption: str | None,
+        timeout_s: float,
+    ) -> InboundReply:
+        entity = await self._raw.get_entity(bot)
+        before = await self._raw.get_messages(entity, limit=5)
+        baseline = 0
+        for msg in before or []:
+            baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
+        sent_at = time.time()
+        started = time.perf_counter()
+        send_file = getattr(self._raw, "send_file", None)
+        if send_file is None:
+            raise RoundtripUsage("Telethon client does not support send_file.")
+        await send_file(entity, str(path), caption=caption or "")
+        return await self._poll_reply(
+            entity,
+            baseline=baseline,
+            started=started,
+            sent_at=sent_at,
+            timeout_s=timeout_s,
+        )
+
+    async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
+        timeout_s = case.reply_timeout_s
+        if case.sends_document and case.document_path is not None:
+            return await self.send_file_and_wait(
+                bot,
+                case.document_path,
+                caption=case.caption,
+                timeout_s=timeout_s,
+            )
+        return await self.send_and_wait(bot, case.trace_message or case.message, timeout_s)
 
 
 def build_raw_telethon(creds: Credentials) -> Any:
@@ -963,6 +1166,119 @@ async def interactive_login(api_id: int, api_hash: str) -> str:
         with contextlib.suppress(Exception):
             await client.disconnect()
     return _validate_session(str(saved or ""))
+
+
+# --------------------------------------------------------------------------- Ollama warm
+
+
+@dataclass(frozen=True)
+class OllamaWarmResult:
+    ok: bool
+    skipped: bool
+    model: str | None
+    keep_alive: str | None
+    first_token_s: float | None
+    detail: str
+
+
+async def ollama_reachable(settings: Any, *, timeout: float = 2.0) -> bool:
+    from hearth_daemon.ollama_client import _ollama_root
+
+    root = _ollama_root(settings.ollama_base_url)
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.get(f"{root}/api/tags")
+            return response.status_code < 400
+    except Exception:
+        return False
+
+
+async def warm_ollama_model(
+    settings: Any,
+    *,
+    keep_alive: str = "30m",
+    prompt: str = " ",
+    timeout: float = 120.0,
+    http_post: Any | None = None,
+) -> OllamaWarmResult:
+    """One tiny ``/api/generate`` request so the model stays loaded for later cases."""
+    from hearth_daemon.ollama_client import _ollama_root
+    from hearth_daemon.ollama_keep_alive import validate_keep_alive
+
+    model = str(settings.ollama_model)
+    ka = validate_keep_alive(keep_alive)
+    root = _ollama_root(settings.ollama_base_url)
+    url = f"{root}/api/generate"
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": True,
+        "keep_alive": ka,
+    }
+    started = time.perf_counter()
+    first_token_s: float | None = None
+    try:
+        if http_post is not None:
+            lines = await http_post(url, payload, timeout)
+            for line in lines:
+                if line:
+                    first_token_s = time.perf_counter() - started
+                    break
+        else:
+            import httpx
+
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream("POST", url, json=payload) as response:
+                    if response.status_code >= 400:
+                        body = (await response.aread()).decode("utf-8", errors="replace").strip()
+                        return OllamaWarmResult(
+                            ok=False,
+                            skipped=False,
+                            model=model,
+                            keep_alive=ka,
+                            first_token_s=None,
+                            detail=body or f"HTTP {response.status_code}",
+                        )
+                    async for line in response.aiter_lines():
+                        if line:
+                            first_token_s = time.perf_counter() - started
+                            break
+    except Exception as exc:
+        return OllamaWarmResult(
+            ok=False,
+            skipped=False,
+            model=model,
+            keep_alive=ka,
+            first_token_s=None,
+            detail=public_text(str(exc)),
+        )
+    if first_token_s is None:
+        return OllamaWarmResult(
+            ok=False,
+            skipped=False,
+            model=model,
+            keep_alive=ka,
+            first_token_s=None,
+            detail="Ollama warm generate returned no streamed chunks",
+        )
+    return OllamaWarmResult(
+        ok=True,
+        skipped=False,
+        model=model,
+        keep_alive=ka,
+        first_token_s=round(first_token_s, 3),
+        detail="ok",
+    )
+
+
+def load_roundtrip_settings() -> Any:
+    from hearth_daemon.config import Settings
+
+    return Settings()
 
 
 # --------------------------------------------------------------------------- runner
@@ -1052,16 +1368,26 @@ async def _one_attempt(
     secrets: Sequence[str],
     sleep: Callable[..., Any],
 ) -> AttemptResult:
+    send_and_wait = getattr(client, "send_case_and_wait", None)
     try:
-        reply = await client.send_and_wait(bot, case.message, case.max_latency_s)
+        if send_and_wait is not None:
+            reply = await send_and_wait(bot, case)
+        else:
+            reply = await client.send_and_wait(
+                bot, case.trace_message or case.message, case.reply_timeout_s
+            )
     except ReplyTimeout as exc:
+        suffix = ""
+        if exc.last_bot_message_id:
+            suffix = f"; last bot message id {exc.last_bot_message_id}"
         return AttemptResult(
             repeat=repeat,
             ok=False,
             latency_s=None,
-            failures=[f"no reply from the bot within {exc.timeout_s:g}s (max latency)"],
+            failures=[f"no reply{suffix}"],
             trace_id=None,
             reply_excerpt="",
+            last_bot_message_id=exc.last_bot_message_id,
         )
     except Exception as exc:
         return AttemptResult(
@@ -1075,7 +1401,7 @@ async def _one_attempt(
     trace = None
     if case.needs_trace and trace_source is not None:
         trace = await _poll_trace(
-            trace_source, case.message, reply.sent_at, trace_wait_s, sleep
+            trace_source, case.trace_message, reply.sent_at, trace_wait_s, sleep
         )
     failures = grade_attempt(
         case,
@@ -1086,10 +1412,14 @@ async def _one_attempt(
     )
     model = None
     trace_id = None
+    model_time_s: float | None = None
+    first_token_s: float | None = None
     if isinstance(trace, dict):
         trace_id = str(trace.get("trace_id") or "") or None
         raw_model = trace.get("model")
         model = str(raw_model) if raw_model else None
+        model_time_s, first_token_s = trace_model_timing(trace)
+    overhead_s = attempt_overhead_s(reply.latency_s, model_time_s)
     return AttemptResult(
         repeat=repeat,
         ok=not failures,
@@ -1098,6 +1428,9 @@ async def _one_attempt(
         trace_id=trace_id,
         reply_excerpt=_excerpt(reply.text, secrets),
         model=model,
+        first_token_s=first_token_s,
+        model_time_s=model_time_s,
+        overhead_s=overhead_s,
     )
 
 
@@ -1152,13 +1485,33 @@ def _parser() -> _Parser:
     sub = parser.add_subparsers(dest="command")
     run = sub.add_parser("run", help="Grade a YAML suite against the live bot")
     run.add_argument("--cases", default="smoke", help="Suite name under evals/roundtrip or a YAML path")
-    run.add_argument("--repeats", type=int, default=5, help="Repeats per case (default 5)")
+    run.add_argument(
+        "--repeats",
+        type=int,
+        default=None,
+        help="Repeats per case (default: suite repeats, else 5)",
+    )
     run.add_argument("--report", default="", help="JSON report path (default ~/.hearth/roundtrip-report.json)")
     run.add_argument("--bot", default="", help="Hearth bot @username (or HEARTH_ROUNDTRIP_BOT)")
     run.add_argument("--traces-db", default="", help="HEA-77 traces.db (default from HEARTH_DATA_DIR)")
     run.add_argument("--min-pass-rate", type=float, default=0.95, dest="min_pass_rate")
     run.add_argument("--pause", type=float, default=1.0, help="Seconds between attempts")
     run.add_argument("--trace-wait", type=float, default=5.0, dest="trace_wait", help="Seconds to wait for a trace row")
+    warm = run.add_mutually_exclusive_group()
+    warm.add_argument(
+        "--warm",
+        dest="warm",
+        action="store_true",
+        default=None,
+        help="Warm Ollama before cases (default when Ollama is reachable)",
+    )
+    warm.add_argument("--no-warm", dest="warm", action="store_false", help="Skip the Ollama warm request")
+    run.add_argument(
+        "--warm-keep-alive",
+        default="30m",
+        dest="warm_keep_alive",
+        help="keep_alive for the warm /api/generate request (default 30m)",
+    )
     sub.add_parser("login", help="One-time Telethon user login; saves a session on this Mac")
     return parser
 
@@ -1183,6 +1536,14 @@ def _resolve_report(explicit: str) -> Path:
     if _inside_repo(path):
         raise RoundtripUsage(f"Refusing to write the JSON report inside the repo ({path}).")
     return path
+
+
+def _resolve_repeats(explicit: int | None, suite: RoundtripSuite) -> int:
+    if explicit is not None:
+        return explicit
+    if suite.repeats is not None:
+        return suite.repeats
+    return 5
 
 
 async def _cmd_login(store: MergedCredentialStore, login_fn: Callable[..., Any]) -> int:
@@ -1225,8 +1586,10 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
     del login_fn
     try:
         suite = load_suite(resolve_cases_path(args.cases))
-        if args.repeats < 1:
+        repeats = _resolve_repeats(args.repeats, suite)
+        if repeats < 1:
             raise RoundtripUsage("--repeats must be at least 1.")
+        args.repeats = repeats
         if not 0 <= args.min_pass_rate <= 1:
             raise RoundtripUsage("--min-pass-rate must be between 0 and 1.")
         bot = _resolve_bot(args.bot, suite)
@@ -1283,6 +1646,40 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
 
     source = trace_source if trace_source is not None else SqliteTraceSource(traces_path)
     started = datetime.now(timezone.utc)
+    warm_payload: dict[str, Any] | None = None
+    try:
+        settings = load_roundtrip_settings()
+        reachable = await ollama_reachable(settings)
+        should_warm = args.warm if args.warm is not None else reachable
+        if args.warm is False:
+            warm_payload = {"skipped": True, "reason": "--no-warm"}
+        elif should_warm:
+            if not reachable:
+                warm_payload = {
+                    "ok": False,
+                    "skipped": False,
+                    "detail": "Ollama API not reachable; warm skipped",
+                }
+            else:
+                warm_result = await warm_ollama_model(
+                    settings, keep_alive=str(args.warm_keep_alive or "30m")
+                )
+                warm_payload = {
+                    "ok": warm_result.ok,
+                    "skipped": warm_result.skipped,
+                    "model": warm_result.model,
+                    "keep_alive": warm_result.keep_alive,
+                    "first_token_s": warm_result.first_token_s,
+                    "detail": warm_result.detail,
+                }
+        else:
+            warm_payload = {"skipped": True, "reason": "ollama_unreachable"}
+    except Exception as exc:
+        warm_payload = {
+            "ok": False,
+            "skipped": False,
+            "detail": public_text(str(exc)),
+        }
     try:
         await client.connect()
     except SessionNotAuthorized as exc:
@@ -1328,12 +1725,25 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
         started_at=started,
         exit_code=exit_code,
         secrets=secrets,
+        warm=warm_payload,
     )
+    timing = payload.get("timing") or {}
+    timing_bits: list[str] = []
+    if payload.get("duration_s") is not None:
+        timing_bits.append(f"duration={payload['duration_s']}s")
+    if timing.get("first_token_p50_s") is not None:
+        timing_bits.append(f"first_token_p50={timing['first_token_p50_s']}s")
+    if timing.get("first_token_max_s") is not None:
+        timing_bits.append(f"first_token_max={timing['first_token_max_s']}s")
+    if timing.get("overhead_p50_s") is not None:
+        timing_bits.append(f"overhead_p50={timing['overhead_p50_s']}s")
+    timing_line = "timing: " + " ".join(timing_bits) if timing_bits else ""
     table = "\n".join(
         [
             f"suite={suite.name} cases={len(case_results)} repeats={args.repeats} bot={bot}",
             f"threshold: {args.min_pass_rate:.0%} per case",
             format_pass_rate_table(case_results, min_rate=args.min_pass_rate),
+            *([timing_line] if timing_line else []),
             _result_line(exit_code),
         ]
     )

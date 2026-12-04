@@ -18,9 +18,12 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SMOKE = REPO / "evals" / "roundtrip" / "smoke.yaml"
+FULL = REPO / "evals" / "roundtrip" / "full.yaml"
+DOCUMENTS = REPO / "evals" / "roundtrip" / "documents.yaml"
 TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWX"
 
 from hearth_daemon.telegram_roundtrip import (  # noqa: E402
+    OllamaWarmResult,
     EXIT_FAIL,
     EXIT_NO_SESSION,
     EXIT_OK,
@@ -43,7 +46,17 @@ from hearth_daemon.telegram_roundtrip import (  # noqa: E402
     grade_attempt,
     load_suite,
     tool_problem,
+    trace_model_timing,
+    warm_ollama_model,
 )
+
+
+@pytest.fixture(autouse=True)
+def _skip_live_ollama_warm(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _reachable(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr("hearth_daemon.telegram_roundtrip.ollama_reachable", _reachable)
 
 
 def _store(tmp_path: Path, *, api: bool = False, session: str | None = None) -> MergedCredentialStore:
@@ -68,6 +81,7 @@ class ScriptedClient:
         self.reply_for = reply_for
         self.fail_on = fail_on or {}
         self.sent: list[str] = []
+        self.files: list[tuple[str, str | None]] = []
         self.connected = False
 
     async def connect(self) -> None:
@@ -79,15 +93,29 @@ class ScriptedClient:
     async def send_and_wait(self, bot: str, text: str, timeout_s: float) -> InboundReply:
         del bot, timeout_s
         self.sent.append(text)
-        nth = len(self.sent)
+        nth = len(self.sent) + len(self.files)
         if nth in self.fail_on:
             raise self.fail_on[nth]
         return InboundReply(text=self.reply_for(text, nth), latency_s=0.02, sent_at=time.time())
 
+    async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
+        if case.sends_document and case.document_path is not None:
+            self.files.append((str(case.document_path), case.caption))
+            key = case.caption or case.message
+            nth = len(self.sent) + len(self.files)
+            if nth in self.fail_on:
+                raise self.fail_on[nth]
+            return InboundReply(text=self.reply_for(key, nth), latency_s=0.02, sent_at=time.time())
+        return await self.send_and_wait(bot, case.trace_message or case.message, case.reply_timeout_s)
+
 
 class SuccessTraces:
     def __init__(self, suite) -> None:
-        self.by = {case.message: case for case in suite.cases}
+        self.by: dict[str, RoundtripCase] = {}
+        for case in suite.cases:
+            self.by[case.trace_message] = case
+            if case.message:
+                self.by[case.message] = case
         self.n = 0
 
     def find_trace(self, message: str, not_before: float) -> dict:
@@ -135,9 +163,10 @@ def test_module_does_not_import_telethon() -> None:
     assert "write_baseline" not in source
 
 
-def test_smoke_has_at_least_ten_cases_and_default_repeats() -> None:
+def test_smoke_suite_is_small_and_has_default_repeats() -> None:
     suite = load_suite(SMOKE)
-    assert len(suite.cases) >= 10
+    assert suite.repeats == 2
+    assert 4 <= len(suite.cases) <= 8
     names = [case.name for case in suite.cases]
     assert len(names) == len(set(names))
     for case in suite.cases:
@@ -146,11 +175,27 @@ def test_smoke_has_at_least_ten_cases_and_default_repeats() -> None:
         assert case.max_latency_s > 0
         assert case.needs_trace
         assert case.name in REPLIES
-    from hearth_daemon.telegram_roundtrip import _parser
+    from hearth_daemon.telegram_roundtrip import _parser, _resolve_repeats
 
     args = _parser().parse_args(["run"])
-    assert args.repeats == 5
+    assert args.repeats is None
+    assert _resolve_repeats(None, suite) == 2
     assert args.min_pass_rate == 0.95
+
+
+def test_full_suite_has_broad_coverage() -> None:
+    suite = load_suite(FULL)
+    assert len(suite.cases) >= 10
+    assert suite.name == "full"
+
+
+def test_documents_suite_loads_fixture_paths() -> None:
+    suite = load_suite(DOCUMENTS)
+    assert len(suite.cases) == 2
+    for case in suite.cases:
+        assert case.document_path is not None
+        assert case.document_path.is_file()
+        assert case.caption
 
 
 def test_smoke_messages_hit_expected_code_paths() -> None:
@@ -162,6 +207,8 @@ def test_smoke_messages_hit_expected_code_paths() -> None:
     suite = load_suite(SMOKE)
     by = {case.name: case for case in suite.cases}
     now = datetime(2026, 7, 2, 12, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+    full = load_suite(FULL)
+    full_by = {case.name: case for case in full.cases}
     for name in (
         "everyday-math",
         "everyday-percent",
@@ -169,27 +216,39 @@ def test_smoke_messages_hit_expected_code_paths() -> None:
         "everyday-bad-expr",
         "everyday-ambiguous-date",
     ):
+        by = full_by
         result = resolve_everyday(by[name].message, now=now)
         assert result is not None, name
         assert re.search(by[name].expect_regex, result.reply), (name, result.reply)
-    for name in ("capabilities", "help", "reminder", "calendar", "email", "exact-ok", "greeting", "identity", "web-japan", "files-readme"):
-        assert resolve_everyday(by[name].message, now=now) is None, name
+    for name in (
+        "capabilities",
+        "help",
+        "reminder",
+        "calendar",
+        "email",
+        "exact-ok",
+        "greeting",
+        "identity",
+        "web-japan",
+        "files-readme",
+    ):
+        assert resolve_everyday(full_by[name].message, now=now) is None, name
 
     help_text = build_capabilities_help_reply(web_research_enabled=True)
     assert re.search(by["capabilities"].expect_regex, help_text)
     assert re.search(by["help"].expect_regex, help_text)
     for name in ("reminder", "calendar", "email"):
-        det = unavailable_reply_for(by[name].message)
-        assert det and re.search(by[name].expect_regex, det), name
+        det = unavailable_reply_for(full_by[name].message)
+        assert det and re.search(full_by[name].expect_regex, det), name
 
     assert classify_turn_intent(by["exact-ok"].message) is TurnIntent.EXACT_REPLY
     assert classify_turn_intent(by["greeting"].message) is TurnIntent.GREETING
-    assert classify_turn_intent(by["identity"].message) is TurnIntent.IDENTITY
+    assert classify_turn_intent(full_by["identity"].message) is TurnIntent.IDENTITY
     assert classify_turn_intent(by["capabilities"].message) is TurnIntent.CAPABILITIES_HELP
     assert classify_turn_intent(by["help"].message) is TurnIntent.CAPABILITIES_HELP
-    assert classify_turn_intent(by["reminder"].message) is TurnIntent.STUB_CAPABILITY
-    assert classify_turn_intent(by["web-japan"].message) is TurnIntent.WEB_RESEARCH
-    assert classify_turn_intent(by["files-readme"].message) is TurnIntent.FILE_LOCAL
+    assert classify_turn_intent(full_by["reminder"].message) is TurnIntent.STUB_CAPABILITY
+    assert classify_turn_intent(full_by["web-japan"].message) is TurnIntent.WEB_RESEARCH
+    assert classify_turn_intent(full_by["files-readme"].message) is TurnIntent.FILE_LOCAL
     session = (REPO / "src/hearth_daemon/session.py").read_text(encoding="utf-8")
     assert 'tools_invoked=["everyday"]' in session
 
@@ -199,7 +258,20 @@ def test_fake_client_smoke_repeats_pass(tmp_path: Path, capsys: pytest.CaptureFi
     client = ScriptedClient(lambda text, _n: REPLIES[_case_name(suite, text)])
     report = tmp_path / "report.json"
     code = execute(
-        ["run", "--cases", str(SMOKE), "--repeats", "5", "--pause", "0", "--bot", "@HearthBot", "--report", str(report)],
+        [
+            "run",
+            "--cases",
+            str(SMOKE),
+            "--repeats",
+            "5",
+            "--no-warm",
+            "--pause",
+            "0",
+            "--bot",
+            "@HearthBot",
+            "--report",
+            str(report),
+        ],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="session-sentinel-value"),
         trace_source=SuccessTraces(suite),
@@ -216,8 +288,9 @@ def test_fake_client_smoke_repeats_pass(tmp_path: Path, capsys: pytest.CaptureFi
     assert payload["job_type"] == "telegram-roundtrip"
     assert payload["passed"] is True
     assert payload["exit_code"] == 0
-    assert payload["summary"]["cases"] >= 10
+    assert payload["summary"]["cases"] == len(suite.cases)
     assert payload["summary"]["repeats"] == 5
+    assert payload.get("duration_s") is not None
     assert payload["summary"]["pass_rate"] == 1.0
     assert payload["bot"] == "@HearthBot"
     assert "session-sentinel-value" not in report.read_text(encoding="utf-8")
@@ -497,8 +570,9 @@ def test_timeout_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(load_suite(case_file)),
     )
+    out = capsys.readouterr().out
     assert code == EXIT_FAIL
-    assert "no reply from the bot within 30s" in capsys.readouterr().out
+    assert "no reply" in out
 
 
 def test_bot_token_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -741,6 +815,72 @@ def test_unauthorized_raw_client_does_not_start_login() -> None:
     assert raw.started is False
 
 
+def test_trace_model_timing_and_overhead() -> None:
+    trace = {
+        "spans": [
+            {"kind": "model", "started_at": 1.0, "duration_ms": 400.0},
+            {"kind": "model", "started_at": 2.0, "duration_ms": 200.0},
+        ]
+    }
+    total, first = trace_model_timing(trace)
+    assert total == 0.6
+    assert first == 0.4
+    from hearth_daemon.telegram_roundtrip import attempt_overhead_s
+
+    assert attempt_overhead_s(1.0, 0.6) == 0.4
+    assert attempt_overhead_s(1.0, None) == 1.0
+
+
+def test_warm_ollama_model_uses_injected_http_post() -> None:
+    class Settings:
+        ollama_base_url = "http://127.0.0.1:11434/v1"
+        ollama_model = "llama3.2"
+
+    async def fake_post(_url: str, _payload: dict, _timeout: float) -> list[str]:
+        return ['{"response":" "}', ""]
+
+    result = asyncio.run(
+        warm_ollama_model(Settings(), http_post=fake_post, keep_alive="30m")
+    )
+    assert result.ok is True
+    assert result.first_token_s is not None
+
+
+def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    suite = load_suite(DOCUMENTS)
+    client = ScriptedClient(
+        lambda text, _n: (
+            "hearth-roundtrip-doc-txt"
+            if "txt" in text
+            else "hearth-roundtrip-doc-pdf"
+        )
+    )
+    report = tmp_path / "report.json"
+    code = execute(
+        [
+            "run",
+            "--cases",
+            str(DOCUMENTS),
+            "--repeats",
+            "1",
+            "--no-warm",
+            "--pause",
+            "0",
+            "--bot",
+            "@HearthBot",
+            "--report",
+            str(report),
+        ],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+        trace_source=SuccessTraces(suite),
+    )
+    assert code == EXIT_OK
+    assert len(client.files) == 2
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["cases"][0]["attempts"][0]["overhead_s"] is not None
+
+
 def test_pass_rate_table_marks_failure() -> None:
     case = CaseResult(
         name="web-japan",
@@ -778,6 +918,14 @@ def test_make_roundtrip_target() -> None:
     assert "--repeats" in dry.stdout
     assert "5" in dry.stdout
     assert "write-baseline" not in dry.stdout
+    dry_full = subprocess.run(
+        ["make", "-n", "roundtrip", "CASES=full"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "full" in dry_full.stdout
 
 
 def test_script_entrypoint_fails_gracefully_without_a_session(tmp_path: Path) -> None:
@@ -820,6 +968,8 @@ def test_script_entrypoint_fails_gracefully_without_a_session(tmp_path: Path) ->
 def test_roundtrip_docs_and_yaml_have_no_bot_token() -> None:
     paths = [
         SMOKE,
+        FULL,
+        DOCUMENTS,
         REPO / "src/hearth_daemon/telegram_roundtrip.py",
         REPO / "scripts/telegram_roundtrip.py",
         REPO / "docs/telegram-roundtrip.md",

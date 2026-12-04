@@ -38,6 +38,7 @@ A plain SQLite table is the other option the issue names. The launchd poll is th
 | [tgtest](https://pypi.org/project/tgtest/) (MIT) | rejected as the runner | YAML + Telethon E2E, but the runner is pytest, it does not read HEA-77 `traces.db`, and it does not emit the pass-rate JSON / exit codes a queue job needs. |
 | [teletest-api](https://github.com/dexoon/teletest-api) (Apache-2.0) | rejected | Extra HTTP service; session string is an environment variable, which is easy to leak into logs. |
 | telegram-bot-tester (MIT) | rejected | Needs a Redis server beside the Mac daemon. |
+| PR / Linear result posting | **stdlib + `gh pr comment` + Linear GraphQL** | No small MIT/Apache tool posts the same pass-rate JSON to both GitHub and Linear with dry-run and secret redaction; tgtest is pytest-only. |
 
 ## Web and document Q&A (HEA-72)
 

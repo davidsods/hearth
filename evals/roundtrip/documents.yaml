@@ -1,0 +1,17 @@
+# Document send round trips (HEA-94). Harness sends files via Telethon send_file.
+name: documents
+cases:
+  - name: doc-txt-caption
+    document: tests/fixtures/roundtrip/hearth-roundtrip-sample.txt
+    caption: "Reply with exactly: hearth-roundtrip-doc-txt"
+    expect_regex: "hearth-roundtrip-doc-txt"
+    max_latency_s: 90
+    expect_no_tools: true
+    require_trace: true
+  - name: doc-pdf-caption
+    document: tests/fixtures/roundtrip/hearth-roundtrip-sample.pdf
+    caption: "Reply with exactly: hearth-roundtrip-doc-pdf"
+    expect_regex: "hearth-roundtrip-doc-pdf"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true

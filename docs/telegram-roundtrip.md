@@ -1,8 +1,8 @@
 # Telegram round-trip harness (HEA-94)
 
 `make roundtrip CASES=smoke` logs in as a **dedicated Telegram user** (not the Hearth bot),
-sends the cases in [`evals/roundtrip/smoke.yaml`](../evals/roundtrip/smoke.yaml), waits for
-each reply, and checks:
+sends the cases in [`evals/roundtrip/smoke.yaml`](../evals/roundtrip/smoke.yaml) (fast smoke,
+about two minutes on an M-series Mac), waits for each reply, and checks:
 
 * the reply matches `expect_regex`
 * the reply arrived within `max_latency_s`
@@ -10,10 +10,24 @@ each reply, and checks:
   and the trace does not record a failure (`status: error`, `ok: false`, or `TOOL_ERROR`)
 * when the case sets `expect_no_tools`, the trace's `tools_invoked` list is empty
 
-Default is **5 repeats** per case. Stdout is a pass-rate table plus `REPORT: <path>` and
+**Repeats** come from `--repeats`, then the suite YAML `repeats` field, then **5**.
+[`smoke.yaml`](../evals/roundtrip/smoke.yaml) sets `repeats: 2`. Override with
+`make roundtrip CASES=smoke REPEATS=3`.
+
+Nightly coverage: [`evals/roundtrip/full.yaml`](../evals/roundtrip/full.yaml) (`CASES=full`).
+Document sends (Telethon `send_file` + optional caption):
+[`evals/roundtrip/documents.yaml`](../evals/roundtrip/documents.yaml).
+
+Before the first case, when Ollama is reachable, the harness sends one tiny
+`/api/generate` warm request (`--warm`, default on; `--no-warm` to skip) with
+`--warm-keep-alive` (default `30m`). The JSON report records run `duration_s`,
+per-attempt `overhead_s` (reply wall time minus traced model time when known),
+and first-token p50/max from HEA-77 model spans.
+
+Stdout is a pass-rate table (with per-case overhead) plus `REPORT: <path>` and
 `RESULT: PASS` or `RESULT: FAIL`. The JSON report is mode `0600` under
-`~/.hearth/roundtrip-report.json` unless `--report` is set. With five repeats, the default
-95% bar means **5/5** for every case.
+`~/.hearth/roundtrip-report.json` unless `--report` is set. The default
+95% pass threshold is per case (exit **1** below threshold).
 
 The user client is **[Telethon](https://pypi.org/project/Telethon/) 1.46.0 (MIT)**. It is an
 optional extra and is **not** installed into `Hearth.app`. Pyrogram and Hydrogram are
@@ -88,8 +102,16 @@ echo $?
 # stdout ends with REPORT: <absolute path>
 ```
 
-`--cases smoke` loads `evals/roundtrip/smoke.yaml`. A path to another YAML file works the
-same way. The harness does not update eval baselines.
+`--cases smoke` loads `evals/roundtrip/smoke.yaml`. `--cases full` loads the nightly suite.
+A path to another YAML file works the same way. The harness does not update eval baselines.
+
+Post results to GitHub and/or Linear (never prints `LINEAR_API_KEY`):
+
+```bash
+./scripts/post-verify-results.sh \
+  --report "$HOME/.hearth/roundtrip-report.json" \
+  --pr 110 --linear-issue HEA-94 --dry-run
+```
 
 ## What a broken tool looks like
 
