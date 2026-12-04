@@ -4,7 +4,7 @@ Every **agent behavior bug fix** must leave behind at least one **named eval cas
 
 ## Required for bug-fix PRs
 
-1. Add or extend a case in `evals/*.yaml` (prefer **`evals/reliability-telegram-tools.yaml`** for Telegram/tool routing) named after the Linear ticket, e.g. `hea65_web_search_telegram_casual`.
+1. Add or extend a case in `evals/*.yaml` (prefer **`evals/reliability-telegram-tools.yaml`** for Telegram/tool routing, and **`evals/reliability-telegram-documents.yaml`** for inbound files) named after the Linear ticket, e.g. `hea65_web_search_telegram_casual`.
 2. Document **`metadata.source`** (ticket id, Telegram repro, or `constructed`).
 3. Use **hermetic fixtures** where possible (`hermetic_search_urls`, `web_fixture_*`) — no live network in CI.
 4. Run **`./scripts/hearth-eval.sh --dataset evals/reliability-telegram-tools.yaml --repeat 5 --seed 42 --gate`** on Mac after the fix, or **`--mock --gate`** in CI when cases include `mock_call_tools` / `mock_reply`.

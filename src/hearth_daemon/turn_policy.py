@@ -99,6 +99,18 @@ def research_web_page_denied(user_turn_text: str) -> str | None:
     return None
 
 
+def user_message_is_standalone(text: str) -> bool:
+    """Exact reply, identity, and greeting turns stay free of document context."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    return bool(
+        _EXACT_REPLY.match(stripped)
+        or _MODEL_IDENTITY.match(stripped)
+        or _GREETING_ONLY.match(stripped)
+    )
+
+
 def route_turn(user_text: str) -> TurnRoute:
     """Choose tool gating for this inbound message (never skips the model)."""
     from hearth_daemon.intent_router import route_from_intent

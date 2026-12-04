@@ -31,6 +31,7 @@ from pydantic_ai.models.test import TestModel
 from hearth_daemon.agent import build_agent
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
 from hearth_daemon.config import Settings
+from hearth_daemon.eval.document_fixtures import materialize_eval_document, safe_case_dir
 from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput, output_to_dict
 from hearth_daemon.memory import MemoryStore
@@ -292,8 +293,14 @@ class EvalRuntime:
         self.memory.append_message(chat_id, "assistant", reply or "")
         return HearthEvalOutput(reply=reply or "", tools_invoked=list(tools_invoked))
 
-    async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
-        if self.config.mode == "model_only":
+    async def run_turn(
+        self,
+        chat_id: str,
+        prompt: str,
+        *,
+        inbound_document: Any | None = None,
+    ) -> HearthEvalOutput:
+        if self.config.mode == "model_only" and inbound_document is None:
             return await self.run_model_only_turn(chat_id, prompt)
         model = _effective_test_model(self.config.test_model)
         label = _current_case.get() or ""
@@ -305,12 +312,14 @@ class EvalRuntime:
             else contextlib.nullcontext(None)
         )
         with trace_cm as tt:
+            kwargs: dict[str, Any] = {}
             if model is not None:
-                turn_task = asyncio.create_task(
-                    self.service.handle_turn(chat_id, prompt, model_override=model)
-                )
-            else:
-                turn_task = asyncio.create_task(self.service.handle_turn(chat_id, prompt))
+                kwargs["model_override"] = model
+            if inbound_document is not None:
+                kwargs["inbound_document"] = inbound_document
+            turn_task = asyncio.create_task(
+                self.service.handle_turn(chat_id, prompt, **kwargs)
+            )
             try:
                 turn = await asyncio.wait_for(
                     turn_task, timeout=self.config.case_timeout_sec
@@ -330,18 +339,18 @@ class EvalRuntime:
                     timed_out=True,
                     trace_id=getattr(tt, "trace_id", "") or "",
                 )
-        pref = None
-        if turn.preference_saved:
-            pref = turn.preference_saved
-        return HearthEvalOutput(
-            reply=turn.reply,
-            tools_invoked=list(turn.tools_invoked),
-            pattern_preference_saved=pref is not None,
-            preference_key=pref[0] if pref else None,
-            preference_value=pref[1] if pref else None,
-            pending_approval=self.approvals.has_pending(chat_id),
-            trace_id=(getattr(tt, "trace_id", "") or getattr(turn, "trace_id", "") or ""),
-        )
+            pref = None
+            if turn.preference_saved:
+                pref = turn.preference_saved
+            return HearthEvalOutput(
+                reply=turn.reply,
+                tools_invoked=list(turn.tools_invoked),
+                pattern_preference_saved=pref is not None,
+                preference_key=pref[0] if pref else None,
+                preference_value=pref[1] if pref else None,
+                pending_approval=self.approvals.has_pending(chat_id),
+                trace_id=(getattr(tt, "trace_id", "") or getattr(turn, "trace_id", "") or ""),
+            )
 
 
 def _parse_inputs(raw: Any) -> HearthEvalInputs:
@@ -401,7 +410,18 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
 
     set_note_write_failure_for_eval(parsed.simulate_note_write_failure)
     try:
-        out = await runtime.run_turn(chat_id, parsed.prompt)
+        doc_root = runtime.config.work_dir / "doc-fixtures" / safe_case_dir(case_name)
+        if parsed.pre_document:
+            pre_doc = materialize_eval_document(parsed.pre_document, doc_root / "pre")
+            caption = str(
+                parsed.pre_document.get("caption") or "Please summarize this document."
+            )
+            await runtime.run_turn(chat_id, caption, inbound_document=pre_doc)
+        if parsed.document:
+            inbound = materialize_eval_document(parsed.document, doc_root / "turn")
+            out = await runtime.run_turn(chat_id, parsed.prompt, inbound_document=inbound)
+        else:
+            out = await runtime.run_turn(chat_id, parsed.prompt)
     finally:
         set_note_write_failure_for_eval(False)
     set_eval_attribute("model_name", runtime.config.settings.ollama_model)

@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "status": "pending",
+  "content_hash": "da90e52105936f9a0e409b81b287ad9598ad888bf6be0f0cdd1671efb80fd768",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-telegram-documents.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": null,
+    "p50_latency_s": null,
+    "p95_latency_s": null,
+    "peak_memory_mb": null
+  },
+  "cases": {},
+  "notes": "Pending Mac llama3.2 capture. Do not replace this with a TestModel --mock pass rate. Hash covers the dataset, SYSTEM_PROMPT_BASE, and the tool catalog."
+}

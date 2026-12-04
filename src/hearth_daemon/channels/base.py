@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hearth_daemon.config import Settings
+from hearth_daemon.documents.types import InboundDocument
 from hearth_daemon.session import ConversationService
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,7 @@ class InboundMessage:
     text: str
     display_name: str | None = None
     raw: dict[str, Any] | None = None
+    document: InboundDocument | None = None
 
 
 class ChannelAdapter(ABC):
@@ -64,6 +66,8 @@ class ChannelAdapter(ABC):
             return
 
         text = message.text.strip()
+        if message.document is not None and not text:
+            text = "Please summarize this document."
         if not text:
             return
 
@@ -80,7 +84,12 @@ class ChannelAdapter(ABC):
             chat_id=thread_id, user_text=text, channel=message.channel, source="daemon"
         ) as tt:
             try:
-                result = await self.conversation.handle_turn(thread_id, text)
+                if message.document is None:
+                    result = await self.conversation.handle_turn(thread_id, text)
+                else:
+                    result = await self.conversation.handle_turn(
+                        thread_id, text, inbound_document=message.document
+                    )
             except Exception as exc:
                 logger.exception(
                     "Agent failed for %s sender_id=%s", message.channel, message.sender_id

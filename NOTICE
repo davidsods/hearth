@@ -26,6 +26,9 @@ Python direct dependencies (pyproject.toml)
   - Pint 0.24.4 — BSD-3-Clause (PyPI). Unit conversion for everyday questions (HEA-79).
     Transitive: flexparser BSD-3-Clause, flexcache BSD, platformdirs MIT.
     Loaded with cache_folder=None so a conversion does not write a disk cache.
+  - pypdf 7.2.0 — BSD-3-Clause (PyPI License-Expression; PDF text, HEA-73)
+  - python-docx 1.2.0 — MIT (PyPI License-Expression; Word text, HEA-73)
+    Transitive: lxml BSD-3-Clause, typing_extensions PSF-2.0
   - opentelemetry-sdk 1.45.3 — Apache-2.0 (PyPI; local-only turn tracing, HEA-77)
 
 Bundled Python wheelhouse (transitive packages installed with the above)
