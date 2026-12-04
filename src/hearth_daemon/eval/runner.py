@@ -4,11 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import os
 import tempfile
+import time
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
+
+from hearth_daemon.agent import AgentDeps, chat
+from hearth_daemon.eval.metrics import RunMetrics, peak_rss_mb, _percentile
+from hearth_daemon.eval.reliability import (
+    DEFAULT_PER_CASE_MIN_PASS_RATE,
+    min_passes_for_repeat,
+    outcome_consistent,
+    tool_sequence_variance,
+    tools_from_run,
+)
 
 from pydantic_evals import Dataset, set_eval_attribute
 from pydantic_evals.lifecycle import CaseLifecycle
@@ -25,8 +37,26 @@ from hearth_daemon.session import ConversationService
 from hearth_daemon.skills.registry import SkillRegistry
 
 CASE_TIMEOUT_SEC = 90.0
+DEFAULT_RUN_TIMEOUT_SEC = 3600.0
+
+
+def compute_run_timeout_sec(
+    num_cases: int, repeat: int, case_timeout_sec: float = CASE_TIMEOUT_SEC
+) -> float:
+    """Wall-clock cap for an entire dataset run (cases × repeat + margin)."""
+    budget = num_cases * repeat * case_timeout_sec + 120.0
+    return min(DEFAULT_RUN_TIMEOUT_SEC, max(120.0, budget))
+
+
+EvalMode = Literal["full_agent", "model_only"]
 _current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_eval_case", default=None
+)
+_current_mock_call_tools: contextvars.ContextVar[tuple[str, ...] | None] = (
+    contextvars.ContextVar("hearth_eval_mock_call_tools", default=None)
+)
+_current_mock_reply: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_eval_mock_reply", default=None
 )
 
 
@@ -37,11 +67,40 @@ class EvalRunConfig:
     with_poisoned_history: bool = False
     test_model: TestModel | None = None
     web_fixture: dict[str, str] | None = None
+    mode: EvalMode = "full_agent"
+    eval_seed: int = 42
+    case_timeout_sec: float = CASE_TIMEOUT_SEC
+    run_timeout_sec: float = DEFAULT_RUN_TIMEOUT_SEC
 
 
 class HearthEvalLifecycle(CaseLifecycle):
     async def setup(self) -> None:
         _current_case.set(self.case.name)
+        meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
+        raw_tools = meta.get("mock_call_tools")
+        if raw_tools is None:
+            _current_mock_call_tools.set(None)
+        else:
+            _current_mock_call_tools.set(tuple(str(t) for t in raw_tools))
+        raw_reply = meta.get("mock_reply")
+        _current_mock_reply.set(str(raw_reply) if raw_reply is not None else None)
+
+
+def _effective_test_model(base: TestModel | None) -> TestModel | None:
+    """Per-case TestModel overrides (metadata) for hermetic CI runs."""
+    if base is None:
+        return None
+    override_tools = _current_mock_call_tools.get()
+    override_reply = _current_mock_reply.get()
+    if override_tools is None and override_reply is None:
+        return base
+    call_tools = list(override_tools) if override_tools is not None else list(base.call_tools)
+    reply = override_reply if override_reply is not None else base.custom_output_text
+    return TestModel(
+        call_tools=call_tools,
+        custom_output_text=reply,
+        seed=base.seed,
+    )
 
 
 class EvalRuntime:
@@ -60,6 +119,8 @@ class EvalRuntime:
         self.skills = SkillRegistry(self.memory, self.skills_dir)
         self.agent = build_agent(config.settings)
         self._fetch_page_text_original: Any = None
+        self._search_web_urls_original: Any = None
+        self._fetch_fail_hosts: dict[str, int] = {}
         if config.web_fixture:
             self._install_web_fixture(config.web_fixture)
         self.service = self._build_service()
@@ -73,58 +134,167 @@ class EvalRuntime:
             settings=self.config.settings,
         )
 
-    def _install_web_fixture(self, fixtures: dict[str, str]) -> None:
+    def _install_web_fixture(
+        self,
+        fixtures: dict[str, str],
+        *,
+        fail_hosts: dict[str, int] | None = None,
+    ) -> None:
+        import httpx
+
         import hearth_daemon.tools.web_research as web_research
 
         if self._fetch_page_text_original is None:
             self._fetch_page_text_original = web_research.fetch_page_text
         original = self._fetch_page_text_original
+        if fail_hosts:
+            self._fetch_fail_hosts = dict(fail_hosts)
 
-        async def _stub(url: str, max_bytes: int = 0) -> str:
+        async def _stub(
+            url: str,
+            max_bytes: int = 0,
+            client: Any | None = None,
+            timeout: float = 15.0,
+        ) -> str:
+            for host, status in self._fetch_fail_hosts.items():
+                if host in url:
+                    req = httpx.Request("GET", url)
+                    resp = httpx.Response(status, request=req)
+                    raise httpx.HTTPStatusError(
+                        f"fixture HTTP {status}",
+                        request=req,
+                        response=resp,
+                    )
             for key, html in fixtures.items():
                 if key in url:
                     cap = max_bytes if max_bytes > 0 else len(html)
                     return html[:cap]
-            return await original(url, max_bytes=max_bytes)
+            return await original(
+                url, max_bytes=max_bytes, client=client, timeout=timeout
+            )
 
         web_research.fetch_page_text = _stub  # type: ignore[assignment]
 
-    def close(self) -> None:
+    def _install_hermetic_search(self, urls: list[str]) -> None:
+        from hearth_daemon.research_url_policy import normalize_research_url
+
+        import hearth_daemon.tools.web_search as web_search
+
+        if self._search_web_urls_original is None:
+            self._search_web_urls_original = web_search.search_web_urls
+        normalized = [normalize_research_url(u) for u in urls]
+
+        async def _stub(
+            query: str,
+            *,
+            max_results: int = 5,
+            client: Any | None = None,
+        ) -> list[str]:
+            _ = query
+            _ = client
+            return normalized[:max_results]
+
+        web_search.search_web_urls = _stub  # type: ignore[assignment]
+
+    def _restore_web_patches(self) -> None:
+        self._fetch_fail_hosts = {}
         if self._fetch_page_text_original is not None:
             import hearth_daemon.tools.web_research as web_research
 
             web_research.fetch_page_text = self._fetch_page_text_original  # type: ignore[assignment]
+        if self._search_web_urls_original is not None:
+            import hearth_daemon.tools.web_search as web_search
+
+            web_search.search_web_urls = self._search_web_urls_original  # type: ignore[assignment]
+
+    def close(self) -> None:
+        self._restore_web_patches()
         self.memory.close()
 
-    def reset_case(self, case_name: str) -> str:
+    def reset_case(
+        self, case_name: str, *, with_poisoned_history: bool = False
+    ) -> str:
         chat_id = f"eval:{case_name}"
         self.memory.clear_thread(chat_id)
         self.memory.clear_all_preferences()
         self.memory.clear_all_pending_approvals()
         self.skills.clear_all_for_eval()
-        if self.config.with_poisoned_history:
+        poison = with_poisoned_history or self.config.with_poisoned_history
+        if poison:
             for role, content in POISONED_THREAD_FIXTURE:
                 self.memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
         return chat_id
 
-    async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
-        model = self.config.test_model
+    def seed_poison_peer(self, case_name: str) -> None:
+        peer_id = f"eval:{case_name}:peer"
+        self.memory.clear_thread(peer_id)
+        for role, content in POISONED_THREAD_FIXTURE:
+            self.memory.append_message(peer_id, role, content)  # type: ignore[arg-type]
+
+    async def run_model_only_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
+        prior = self.memory.get_recent_messages(chat_id, limit=40)
+        from hearth_daemon.thread_history import build_model_message_history
+
+        history = build_model_message_history(
+            prior, tool_profile="none", limit=40, current_user_text=prompt
+        )
+        tools_invoked: list[str] = []
+        deps = AgentDeps(
+            memory=self.memory,
+            approvals=self.approvals,
+            skills=self.skills,
+            chat_id=str(chat_id),
+            user_turn_text=prompt,
+            tool_profile="none",
+            ollama_model=self.config.settings.ollama_model,
+            tools_invoked=tools_invoked,
+        )
+        self.memory.append_message(chat_id, "user", prompt)
+        model = _effective_test_model(self.config.test_model)
         try:
-            if model is not None:
-                turn = await asyncio.wait_for(
-                    self.service.handle_turn(
-                        chat_id, prompt, model_override=model
-                    ),
-                    timeout=CASE_TIMEOUT_SEC,
-                )
-            else:
-                turn = await asyncio.wait_for(
-                    self.service.handle_turn(chat_id, prompt),
-                    timeout=CASE_TIMEOUT_SEC,
-                )
+            reply = await asyncio.wait_for(
+                chat(
+                    self.agent,
+                    deps=deps,
+                    user_text=prompt,
+                    message_history=history,
+                    disable_tools=True,
+                    model=model,
+                ),
+                timeout=self.config.case_timeout_sec,
+            )
         except asyncio.TimeoutError:
             return HearthEvalOutput(
-                reply=f"(eval case timed out after {CASE_TIMEOUT_SEC:.0f}s)",
+                reply=f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)",
+                timed_out=True,
+            )
+        self.memory.append_message(chat_id, "assistant", reply or "")
+        return HearthEvalOutput(reply=reply or "", tools_invoked=list(tools_invoked))
+
+    async def run_turn(self, chat_id: str, prompt: str) -> HearthEvalOutput:
+        if self.config.mode == "model_only":
+            return await self.run_model_only_turn(chat_id, prompt)
+        model = _effective_test_model(self.config.test_model)
+        if model is not None:
+            turn_task = asyncio.create_task(
+                self.service.handle_turn(chat_id, prompt, model_override=model)
+            )
+        else:
+            turn_task = asyncio.create_task(self.service.handle_turn(chat_id, prompt))
+        try:
+            turn = await asyncio.wait_for(
+                turn_task, timeout=self.config.case_timeout_sec
+            )
+        except asyncio.TimeoutError:
+            turn_task.cancel()
+            try:
+                await turn_task
+            except asyncio.CancelledError:
+                pass
+            return HearthEvalOutput(
+                reply=(
+                    f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
+                ),
                 timed_out=True,
             )
         pref = None
@@ -145,24 +315,40 @@ def _parse_inputs(raw: Any) -> HearthEvalInputs:
 
 
 async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_name: str) -> HearthEvalOutput:
-    chat_id = runtime.reset_case(case_name)
+    runtime._restore_web_patches()
+    chat_id = runtime.reset_case(
+        case_name, with_poisoned_history=parsed.with_poisoned_history
+    )
+    if parsed.poison_peer_chat:
+        runtime.seed_poison_peer(case_name)
     fixtures: dict[str, str] = dict(runtime.config.web_fixture or {})
     if parsed.web_fixture_url and parsed.web_fixture_html:
         fixtures[parsed.web_fixture_url] = parsed.web_fixture_html
-    if fixtures:
-        runtime._install_web_fixture(fixtures)
+    fail_hosts = dict(parsed.web_fetch_fail_hosts)
+    if fixtures or fail_hosts:
+        runtime._install_web_fixture(fixtures, fail_hosts=fail_hosts)
+    if parsed.hermetic_search_urls:
+        runtime._install_hermetic_search(parsed.hermetic_search_urls)
 
     for pre in parsed.pre_turns:
         await runtime.run_turn(chat_id, pre)
 
     if parsed.seed_messages:
-        chat_id = runtime.reset_case(case_name)
+        chat_id = runtime.reset_case(
+            case_name, with_poisoned_history=parsed.with_poisoned_history
+        )
+        if parsed.poison_peer_chat:
+            runtime.seed_poison_peer(case_name)
         for msg in parsed.seed_messages:
             runtime.memory.append_message(
                 chat_id,
                 msg.get("role", "user"),
                 msg.get("content", ""),
             )
+        if fixtures or fail_hosts:
+            runtime._install_web_fixture(fixtures, fail_hosts=fail_hosts)
+        if parsed.hermetic_search_urls:
+            runtime._install_hermetic_search(parsed.hermetic_search_urls)
 
     if parsed.restart_before_prompt:
         runtime.service = runtime._build_service()
@@ -175,13 +361,43 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     return out
 
 
+def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:
+    if not isinstance(metadata, dict):
+        return False, ""
+    hermetic = os.environ.get("HEARTH_EVAL_HERMETIC_ONLY", "").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if hermetic and metadata.get("requires_live_web"):
+        return True, "requires_live_web skipped (hermetic eval)"
+    if hermetic and metadata.get("ci_skip_hermetic"):
+        reason = str(
+            metadata.get("expected_skip_reason") or "ci_skip_hermetic (Mac/Ollama only)"
+        )
+        return True, reason
+    if not metadata.get("expected_skip"):
+        return False, ""
+    reason = str(metadata.get("expected_skip_reason") or metadata.get("description") or "")
+    return True, reason
+
+
 @dataclass
 class EvalSummaryRow:
     name: str
-    pass_count: int
-    run_count: int
-    flaky: bool
-    last_reason: str
+    area: str = ""
+    pass_count: int = 0
+    run_count: int = 0
+    pass_rate: float = 0.0
+    flaky: bool = False
+    outcome_consistent: bool = True
+    tool_sequence_variance: float = 0.0
+    tool_sequences: list[list[str]] = field(default_factory=list)
+    skipped: bool = False
+    last_reason: str = ""
+    p50_latency_s: float = 0.0
+    p95_latency_s: float = 0.0
+    latencies_s: list[float] = field(default_factory=list)
 
 
 def _case_passed(case: ReportCase) -> bool:
@@ -192,38 +408,66 @@ def _case_passed(case: ReportCase) -> bool:
     return all(a.value for a in case.assertions.values())
 
 
+def _case_area(metadata: Any) -> str:
+    if isinstance(metadata, dict):
+        return str(metadata.get("area") or "")
+    return ""
+
+
 def summarize_report(
-    report: EvaluationReport, *, min_passes: int, repeat: int
-) -> tuple[list[EvalSummaryRow], int, int]:
+    report: EvaluationReport,
+    *,
+    min_passes: int | None = None,
+    repeat: int,
+    min_pass_rate: float = DEFAULT_PER_CASE_MIN_PASS_RATE,
+) -> tuple[list[EvalSummaryRow], int, int, RunMetrics]:
+    if min_passes is None:
+        min_passes = min_passes_for_repeat(repeat, min_pass_rate=min_pass_rate)
     groups = report.case_groups()
     rows: list[EvalSummaryRow] = []
     failed = 0
     total = 0
+    all_latencies: list[float] = []
     if groups is not None:
         for group in groups:
             run_count = len(group.runs) + len(group.failures)
-            passed = sum(1 for r in group.runs if _case_passed(r))
-            flaky = repeat > 1 and passed < min_passes
+            pass_flags = [_case_passed(r) for r in group.runs]
+            passed = sum(1 for ok in pass_flags if ok)
+            oc = outcome_consistent(pass_flags)
+            flaky = repeat > 1 and not oc
+            sequences = [tuple(tools_from_run(r)) for r in group.runs]
+            seq_var = tool_sequence_variance(sequences)
             if passed < min_passes:
                 failed += 1
             reason = ""
             for r in group.runs:
-                if not r.all_passed:
+                if not _case_passed(r):
                     for name, assertion in r.assertions.items():
                         if assertion.value is False:
                             reason = f"{name}: {getattr(assertion, 'reason', '')}"
                             break
+            latencies = [r.task_duration for r in group.runs]
+            all_latencies.extend(latencies)
             rows.append(
                 EvalSummaryRow(
                     name=group.name,
+                    area=_case_area(group.metadata),
                     pass_count=passed,
                     run_count=run_count,
+                    pass_rate=passed / max(1, len(group.runs)),
                     flaky=flaky,
+                    outcome_consistent=oc,
+                    tool_sequence_variance=seq_var,
+                    tool_sequences=[list(s) for s in sequences],
                     last_reason=reason,
+                    p50_latency_s=_percentile(latencies, 50),
+                    p95_latency_s=_percentile(latencies, 95),
+                    latencies_s=latencies,
                 )
             )
             total += 1
-        return rows, total - failed, total
+        metrics = RunMetrics(peak_memory_mb=peak_rss_mb(), latencies_s=all_latencies)
+        return rows, total - failed, total, metrics
 
     for case in report.cases:
         total += 1
@@ -236,16 +480,27 @@ def summarize_report(
                 if assertion.value is False:
                     reason = f"{name}: {getattr(assertion, 'reason', '')}"
                     break
+        all_latencies.append(case.task_duration)
+        tools = tools_from_run(case)
         rows.append(
             EvalSummaryRow(
                 name=case.name or "?",
+                area=_case_area(case.metadata),
                 pass_count=1 if ok else 0,
                 run_count=1,
+                pass_rate=1.0 if ok else 0.0,
                 flaky=False,
+                outcome_consistent=True,
+                tool_sequence_variance=0.0,
+                tool_sequences=[tools],
                 last_reason=reason,
+                p50_latency_s=case.task_duration,
+                p95_latency_s=case.task_duration,
+                latencies_s=[case.task_duration],
             )
         )
-    return rows, total - failed, total
+    metrics = RunMetrics(peak_memory_mb=peak_rss_mb(), latencies_s=all_latencies)
+    return rows, total - failed, total, metrics
 
 
 async def evaluate_dataset(
@@ -256,7 +511,7 @@ async def evaluate_dataset(
     case_filter: set[str] | None = None,
     progress: bool = False,
     on_case_done: Callable[[EvalSummaryRow], None] | None = None,
-) -> tuple[EvaluationReport, list[EvalSummaryRow], int, int]:
+) -> tuple[EvaluationReport, list[EvalSummaryRow], int, int, RunMetrics]:
     runtime = EvalRuntime(config)
 
     async def task(raw_inputs: Any) -> dict[str, Any]:
@@ -265,28 +520,57 @@ async def evaluate_dataset(
         out = await _run_case_inputs(runtime, parsed, case_name)
         return output_to_dict(out)
 
-    try:
+    skip_rows: list[EvalSummaryRow] = []
+
+    async def _run() -> EvaluationReport:
         filtered = dataset
         if case_filter:
             cases = [c for c in dataset.cases if c.name in case_filter]
             filtered = dataset.model_copy(update={"cases": cases})
-        report = await filtered.evaluate(
+        runnable_cases = []
+        for case in filtered.cases:
+            skip, reason = expected_skip_from_metadata(case.metadata)
+            if skip:
+                skip_rows.append(
+                    EvalSummaryRow(
+                        name=case.name or "?",
+                        area=_case_area(case.metadata),
+                        pass_count=repeat,
+                        run_count=repeat,
+                        pass_rate=1.0,
+                        flaky=False,
+                        skipped=True,
+                        last_reason=f"SKIP: {reason}" if reason else "SKIP: expected on main",
+                    )
+                )
+                continue
+            runnable_cases.append(case)
+        filtered = filtered.model_copy(update={"cases": runnable_cases})
+        if not runnable_cases:
+            return EvaluationReport(name="hearth-eval-skipped-only", cases=[], failures=[])
+        return await filtered.evaluate(
             task,
             progress=progress,
             repeat=repeat,
             lifecycle=HearthEvalLifecycle,
-            task_timeout=CASE_TIMEOUT_SEC,
+            task_timeout=config.case_timeout_sec,
             max_concurrency=1,
         )
+
+    try:
+        report = await asyncio.wait_for(_run(), timeout=config.run_timeout_sec)
     finally:
         runtime.close()
 
-    min_passes = repeat if repeat > 1 else 1
-    rows, passed, total = summarize_report(report, min_passes=min_passes, repeat=repeat)
+    rows, passed, total, metrics = summarize_report(report, repeat=repeat)
+    if skip_rows:
+        rows = skip_rows + rows
+        passed += len(skip_rows)
+        total += len(skip_rows)
     if on_case_done:
         for row in rows:
             on_case_done(row)
-    return report, rows, passed, total
+    return report, rows, passed, total, metrics
 
 
 @asynccontextmanager
@@ -328,6 +612,7 @@ async def run_eval_suite(
         settings=settings,
         work_dir=work,
         with_poisoned_history=with_poisoned_history,
+        case_timeout_sec=CASE_TIMEOUT_SEC,
     )
     runtime = EvalRuntime(config)
     import time

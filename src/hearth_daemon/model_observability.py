@@ -32,9 +32,11 @@ def log_ollama_turn_context(
     *,
     tool_profile: ToolProfile,
     model_name: str,
+    context_size: int,
     history: Sequence[ModelMessage],
     user_prompt_chars: int,
     history_chars: int,
+    history_dropped: int,
     agent: Any,
     memory: Any | None = None,
     skills: Any | None = None,
@@ -53,14 +55,16 @@ def log_ollama_turn_context(
         system_prompt_chars + tool_schema_chars
     )
     logger.info(
-        "Ollama turn prompt_version=%s tool_profile=%s model=%s history_msgs=%d "
-        "tools=%d tool_names=%s user_prompt_chars=%d history_chars=%d "
-        "system_prompt_chars=%d system_prompt_tokens_est=%d "
-        "tool_schema_chars=%d combined_tokens_est=%d",
+        "Ollama turn prompt_version=%s tool_profile=%s model=%s context_size=%d "
+        "history_msgs=%d history_dropped=%d tools=%d tool_names=%s "
+        "user_prompt_chars=%d history_chars=%d system_prompt_chars=%d "
+        "system_prompt_tokens_est=%d tool_schema_chars=%d combined_tokens_est=%d",
         PROMPT_VERSION,
         tool_profile,
         model_name,
+        context_size,
         len(history),
+        history_dropped,
         len(wire_names),
         ",".join(wire_names) if wire_names else "-",
         user_prompt_chars,
@@ -71,3 +75,20 @@ def log_ollama_turn_context(
         combined_tokens_est,
     )
     return wire_names
+
+
+def log_ollama_turn_usage(
+    *,
+    model_name: str,
+    context_size: int,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+) -> None:
+    """Emit token usage from the model response (no message bodies)."""
+    logger.info(
+        "Ollama turn usage model=%s context_size=%d prompt_tokens=%s completion_tokens=%s",
+        model_name,
+        context_size,
+        prompt_tokens if prompt_tokens is not None else "-",
+        completion_tokens if completion_tokens is not None else "-",
+    )

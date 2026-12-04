@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -244,5 +245,26 @@ final class AppState: ObservableObject {
         HearthAppDelegate.applyActivationPolicy(onboardingIncomplete: true)
         showOnboarding = true
         NotificationCenter.default.post(name: .hearthOpenOnboarding, object: nil)
+    }
+
+    func runUninstallKeepData() async {
+        if let message = await HearthUninstallService.confirmThenRun(mode: .keepData, removeOllamaModels: false) {
+            lastError = message
+        }
+    }
+
+    func runRemoveEverything() async {
+        let ollamaAlert = NSAlert()
+        ollamaAlert.messageText = "Remove Ollama models?"
+        ollamaAlert.informativeText = "Hearth can delete the installer-pulled model to free disk space. Skip to keep models on disk."
+        ollamaAlert.addButton(withTitle: "Keep models")
+        ollamaAlert.addButton(withTitle: "Remove models")
+        let removeModels = ollamaAlert.runModal() == .alertSecondButtonReturn
+        if let message = await HearthUninstallService.confirmThenRun(
+            mode: .removeEverything,
+            removeOllamaModels: removeModels
+        ) {
+            lastError = message
+        }
     }
 }

@@ -1,5 +1,5 @@
 // tg-drive: drive the Telegram macOS app when its window is invisible to Accessibility.
-// modes: probe | ocr | send "text".  Verifies the open chat is the Hearth bot via OCR before any input.
+// modes: probe | ocr | send "text" | raise.  Verifies the open chat is the Hearth bot via OCR before any input.
 import AppKit
 import ApplicationServices
 import Vision
@@ -17,25 +17,87 @@ let axEl = AXUIElementCreateApplication(pid)
 func tgWindow() -> (id: Int, rect: CGRect, onscreen: Bool)? {
     guard let l = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return nil }
     var best: (Int, CGRect, Bool)? = nil
-    for w in l where (w["kCGWindowOwnerPID"] as? Int32) == pid && (w["kCGWindowLayer"] as? Int) == 0 {
+  for w in l where (w["kCGWindowOwnerPID"] as? Int32) == pid && (w["kCGWindowLayer"] as? Int) == 0 {
         guard let b = w["kCGWindowBounds"] as? [String: Any],
               let x = b["X"] as? CGFloat, let y = b["Y"] as? CGFloat, let ww = b["Width"] as? CGFloat, let hh = b["Height"] as? CGFloat,
               ww > 250, hh > 250 else { continue }
         let on = (w["kCGWindowIsOnscreen"] as? Int ?? 0) == 1
-        if best == nil || (on && !best!.2) { best = (w["kCGWindowNumber"] as! Int, CGRect(x: x, y: y, width: ww, height: hh), on) }
+        let area = ww * hh
+        if let cur = best {
+            let curArea = cur.1.width * cur.1.height
+            let prefer = (on && !cur.2) || (on == cur.2 && area > curArea)
+            if prefer { best = (w["kCGWindowNumber"] as! Int, CGRect(x: x, y: y, width: ww, height: hh), on) }
+        } else {
+            best = (w["kCGWindowNumber"] as! Int, CGRect(x: x, y: y, width: ww, height: hh), on)
+        }
     }
     return best
 }
+
+func raiseTelegramOnCurrentSpace() {
+    app.unhide()
+    app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+    Thread.sleep(forTimeInterval: 0.4)
+    var w: CFTypeRef?
+    if AXUIElementCopyAttributeValue(axEl, "AXWindows" as CFString, &w) == .success, let wins = w as? [AXUIElement] {
+        for win in wins {
+            AXUIElementSetAttributeValue(win, "AXMinimized" as CFString, kCFBooleanFalse)
+            AXUIElementPerformAction(win, "AXRaise" as CFString)
+        }
+    }
+    for _ in 0..<4 {
+        app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        Thread.sleep(forTimeInterval: 0.35)
+    }
+}
+
+if mode == "raise" {
+    raiseTelegramOnCurrentSpace()
+    if let win = tgWindow() {
+        out("cg_window id=\(win.id) onscreen=\(win.onscreen) rect=\(win.rect)")
+        exit(win.onscreen ? 0 : 21)
+    }
+    out("ERR no-cg-window-after-raise")
+    exit(11)
+}
+
 struct Line { let text: String; let x: CGFloat; let y: CGFloat }  // normalized, y from bottom
-func ocrWindow(_ id: Int) -> [Line]? {
+
+func imageMostlyBlack(_ cg: CGImage) -> Bool {
+    let w = cg.width, h = cg.height
+    guard w > 0, h > 0 else { return true }
+    let pts = [(w / 2, h / 2), (w / 8, h / 8), (7 * w / 8, h / 8), (w / 8, 7 * h / 8), (7 * w / 8, 7 * h / 8)]
+    var dark = 0
+    for (x, y) in pts {
+        guard let data = cg.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { continue }
+        let bpr = cg.bytesPerRow
+        let bpp = cg.bitsPerPixel / 8
+        let off = y * bpr + x * bpp
+        guard off + 2 < CFDataGetLength(data) else { continue }
+        let r = Int(ptr[off]), g = Int(ptr[off + 1]), b = Int(ptr[off + 2])
+        if r < 18 && g < 18 && b < 18 { dark += 1 }
+    }
+    return dark >= 4
+}
+
+enum OcrCapture { case noImage, mostlyBlack, lines([Line]) }
+
+func ocrWindow(_ id: Int) -> OcrCapture {
     let path = "/tmp/tg-drive-win.png"; try? FileManager.default.removeItem(atPath: path)
     let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l", String(id), path]
     try? p.run(); p.waitUntilExit()
-    guard let img = NSImage(contentsOfFile: path), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+    guard FileManager.default.fileExists(atPath: path),
+          let img = NSImage(contentsOfFile: path),
+          let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        return .noImage
+    }
+    if imageMostlyBlack(cg) { return .mostlyBlack }
     let req = VNRecognizeTextRequest(); req.recognitionLevel = .accurate; req.usesLanguageCorrection = false
     try? VNImageRequestHandler(cgImage: cg).perform([req])
-    return (req.results ?? []).compactMap { o in o.topCandidates(1).first.map { Line(text: $0.string, x: o.boundingBox.midX, y: o.boundingBox.midY) } }
+    let lines = (req.results ?? []).compactMap { o in o.topCandidates(1).first.map { Line(text: $0.string, x: o.boundingBox.midX, y: o.boundingBox.midY) } }
+    return .lines(lines)
 }
+
 func frontBundle() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?" }
 
 // 1. accessibility exposure
@@ -49,7 +111,29 @@ out("ax_windows err=\(e.rawValue) count=\((v as? [Any])?.count ?? -1)")
 // 2. window + OCR
 guard let win = tgWindow() else { out("ERR no-cg-window"); exit(11) }
 out("cg_window id=\(win.id) onscreen=\(win.onscreen) rect=\(win.rect)")
-guard let lines = ocrWindow(win.id), !lines.isEmpty else { out("ERR ocr-empty (Screen Recording permission missing, or window blank)"); exit(12) }
+if !win.onscreen { out("WARN telegram-window-offscreen") }
+
+let capture = ocrWindow(win.id)
+let lines: [Line]
+switch capture {
+case .noImage:
+    out("ERR capture-no-image (grant Screen Recording for Terminal or tg-drive)")
+    exit(13)
+case .mostlyBlack:
+    out("ERR capture-all-black-offscreen")
+    exit(12)
+case .lines(let lns):
+    guard !lns.isEmpty else {
+        if !win.onscreen {
+            out("ERR ocr-empty-offscreen")
+        } else {
+            out("ERR ocr-empty (chat header not readable — focus the Hearth bot chat)")
+        }
+        exit(12)
+    }
+    lines = lns
+}
+
 let header = lines.filter { $0.y > 0.86 }
 let headerText = header.map { $0.text }.joined(separator: " | ")
 let hearthHeader = headerText.range(of: "hearth", options: .caseInsensitive) != nil
@@ -74,7 +158,9 @@ for _ in 0..<6 { app.activate(options: [.activateAllWindows, .activateIgnoringOt
 guard frontBundle() == TG else { out("ERR cannot-bring-telegram-to-front frontmost=\(frontBundle())"); exit(20) }
 guard let w2 = tgWindow(), w2.onscreen else { out("ERR window-not-onscreen"); exit(21) }
 // confirm again after activation (chat could have changed)
-guard let l2 = ocrWindow(w2.id), l2.filter({ $0.y > 0.86 }).map({ $0.text }).joined().range(of: "hearth", options: .caseInsensitive) != nil,
+let sendCapture = ocrWindow(w2.id)
+guard case .lines(let l2) = sendCapture, !l2.isEmpty,
+      l2.filter({ $0.y > 0.86 }).map({ $0.text }).joined().range(of: "hearth", options: .caseInsensitive) != nil,
       let comp2 = l2.first(where: { $0.text.lowercased().contains("write a message") || $0.text.lowercased().contains("message") && $0.y < 0.12 }) else { out("ERR chat-changed-before-send"); exit(4) }
 _ = comp
 let px = w2.rect.minX + max(comp2.x, 0.3) * w2.rect.width * 0.6 + w2.rect.width * 0.1

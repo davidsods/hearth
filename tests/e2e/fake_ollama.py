@@ -1,0 +1,179 @@
+"""Minimal fake Ollama (native /api/tags + OpenAI /v1/chat/completions)."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
+from typing import Any
+from urllib.parse import urlparse
+
+
+@dataclass
+class ChatScript:
+    """Ordered responses for /v1/chat/completions (cycles on last entry)."""
+
+    replies: list[dict[str, Any]]
+    delay_seconds: float = 0.0
+    status_code: int = 200
+    hang_forever: bool = False
+
+
+@dataclass
+class FakeOllamaState:
+    model_name: str
+    chat_scripts: list[ChatScript] = field(default_factory=list)
+    _script_index: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    chat_requests: list[dict[str, Any]] = field(default_factory=list)
+
+    def set_chat_script(self, script: ChatScript) -> None:
+        with self._lock:
+            self.chat_scripts = [script]
+            self._script_index = 0
+
+    def push_chat_script(self, script: ChatScript) -> None:
+        with self._lock:
+            self.chat_scripts.append(script)
+
+    def _next_script(self) -> ChatScript:
+        with self._lock:
+            if not self.chat_scripts:
+                return ChatScript(replies=[{"content": "hermetic-ok"}])
+            idx = min(self._script_index, len(self.chat_scripts) - 1)
+            script = self.chat_scripts[idx]
+            if self._script_index < len(self.chat_scripts) - 1:
+                self._script_index += 1
+            return script
+
+
+class _ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
+
+class FakeOllamaServer:
+    def __init__(self, *, model_name: str = "hermetic-model") -> None:
+        self.state = FakeOllamaState(model_name=model_name)
+        self._httpd: HTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.base_url = ""
+        self.native_url = ""
+
+    def start(self) -> tuple[str, str]:
+        state = self.state
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A003
+                return
+
+            def _read_json(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length <= 0:
+                    return {}
+                raw = self.rfile.read(length)
+                try:
+                    return json.loads(raw.decode("utf-8"))
+                except json.JSONDecodeError:
+                    return {}
+
+            def _send_json(self, payload: dict[str, Any], *, status: int = 200) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = urlparse(self.path).path
+                if path == "/api/tags":
+                    self._send_json(
+                        {
+                            "models": [
+                                {"name": state.model_name, "model": state.model_name},
+                            ]
+                        }
+                    )
+                    return
+                if path == "/api/version":
+                    self._send_json({"version": "hermetic"})
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = urlparse(self.path).path
+                if path != "/v1/chat/completions":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+
+                body = self._read_json()
+                with state._lock:
+                    state.chat_requests.append(body)
+
+                script = state._next_script()
+                if script.hang_forever:
+                    time.sleep(3600)
+                    return
+
+                if script.delay_seconds > 0:
+                    time.sleep(script.delay_seconds)
+
+                if script.status_code != 200:
+                    self._send_json(
+                        {"error": {"message": "fake ollama failure"}},
+                        status=script.status_code,
+                    )
+                    return
+
+                reply = script.replies[-1] if script.replies else {"content": "hermetic-ok"}
+                message: dict[str, Any] = {"role": "assistant"}
+                if reply.get("tool_calls"):
+                    message["content"] = None
+                    message["tool_calls"] = reply["tool_calls"]
+                else:
+                    message["content"] = reply.get("content", "hermetic-ok")
+
+                self._send_json(
+                    {
+                        "id": "chatcmpl-hermetic",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": state.model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": message,
+                                "finish_reason": "tool_calls"
+                                if message.get("tool_calls")
+                                else "stop",
+                            }
+                        ],
+                    }
+                )
+
+        self._httpd = _ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.allow_reuse_address = True
+        host, port = self._httpd.server_address
+        self.base_url = f"http://{host}:{port}/v1"
+        self.native_url = f"http://{host}:{port}"
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever, name="fake-ollama", daemon=True
+        )
+        self._thread.start()
+        return self.base_url, self.native_url
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+            self._httpd = None
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            self._thread = None

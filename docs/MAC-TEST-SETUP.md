@@ -56,4 +56,4 @@ After onboarding (or any time before verify), sync from the repo on `main`:
 ~/hearth/scripts/hearth-mac-verify.sh
 ```
 
-See [TESTING.md](./TESTING.md) for exit codes and [test-on-your-mac.md](./test-on-your-mac.md) for full dogfooding.
+See [TESTING.md](./TESTING.md) for exit codes, [ci-minutes.md](./ci-minutes.md) for GitHub Actions minute budget, and [test-on-your-mac.md](./test-on-your-mac.md) for full dogfooding.

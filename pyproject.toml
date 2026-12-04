@@ -18,12 +18,15 @@ dependencies = [
     "python-dotenv==1.2.4",
     "httpx==0.28.1",
     "python-telegram-bot==22.5",
+    "APScheduler==3.11.3",
+    "dateparser==1.2.2",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
+    "pip-licenses>=5.0",
 ]
 
 [project.scripts]
@@ -39,6 +42,7 @@ packages = ["src/hearth_daemon"]
 include = [
     "evals",
     "prompts",
+    "scripts/build-eval-v2-yaml.py",
     "src/hearth_daemon",
     "skill_packages",
     "tests",

@@ -70,7 +70,10 @@ REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
 BUNDLED_DAEMON_ROOT="${APP_INSTALL}/Contents/Resources/hearth-daemon"
-MODEL="${HEARTH_OLLAMA_MODEL:-llama3.2}"
+OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-llama3.2}"
+HEARTH_OLLAMA_SKIP_VARIANT="${HEARTH_OLLAMA_SKIP_VARIANT:-0}"
+MODEL="${HEARTH_OLLAMA_MODEL:-}"
+HEARTH_OLLAMA_NUM_CTX="${HEARTH_OLLAMA_NUM_CTX:-}"
 SKIP_OLLAMA_PULL="${HEARTH_SKIP_OLLAMA_PULL:-0}"
 SKIP_RELEASE="${HEARTH_SKIP_RELEASE_DOWNLOAD:-0}"
 OPEN_APP="${HEARTH_OPEN_APP:-1}"
@@ -108,19 +111,73 @@ require_macos() {
   on_macos || die "This script must run on macOS (Apple Silicon M-series MacBook/Mac)."
 }
 
-check_arch() {
-  local arch
-  arch="$(uname -m)"
-  if [[ "${arch}" != "arm64" ]]; then
-    warn "Expected Apple Silicon (arm64); found ${arch}. Hearth beta targets M-series Macs."
+hearth_preflight_pythonpath() {
+  if [[ -n "${SCRIPT_DIR:-}" ]]; then
+    local checkout_src
+    checkout_src="$(cd "${SCRIPT_DIR}/.." && pwd)/src"
+    if [[ -f "${checkout_src}/hearth_daemon/mac_preflight.py" ]]; then
+      printf '%s' "${checkout_src}"
+      return 0
+    fi
+    local lib="${SCRIPT_DIR}/lib/hearth-daemon-preflight"
+    if [[ -f "${lib}/hearth_daemon/mac_preflight.py" ]]; then
+      printf '%s' "${lib}"
+      return 0
+    fi
   fi
+  if [[ -d "${CLONE_DIR}/src/hearth_daemon" ]]; then
+    printf '%s' "${CLONE_DIR}/src"
+    return 0
+  fi
+  local pkg
+  pkg="${_HEARTH_PIPE_LIB_TMP:-}"
+  if [[ -z "${pkg}" ]]; then
+    pkg="$(mktemp -d)"
+    _HEARTH_PIPE_LIB_TMP="${pkg}"
+  fi
+  local mod="${pkg}/hearth_daemon"
+  mkdir -p "${mod}"
+  if [[ ! -f "${mod}/mac_preflight.py" ]]; then
+    if [[ "${HEARTH_INSTALL_MODE}" == "bundled" ]]; then
+      die "Mac preflight could not find its helper files. Run install-dev.sh from the Hearth release folder (with scripts/lib), not a trimmed copy."
+    fi
+    hearth_fetch_script_raw "src/hearth_daemon/__init__.py" "${mod}/__init__.py"
+    hearth_fetch_script_raw "src/hearth_daemon/mac_preflight.py" "${mod}/mac_preflight.py"
+  fi
+  printf '%s' "${pkg}"
 }
 
-check_macos_version() {
-  local major
-  major="$(sw_vers -productVersion | cut -d. -f1)"
-  if [[ "${major}" -lt 14 ]]; then
-    warn "macOS 14 (Sonoma) or newer is recommended; you have $(sw_vers -productVersion)."
+run_mac_preflight() {
+  has_cmd python3 || die "python3 is required to check whether this Mac can run Hearth."
+  local py pypath report rc
+  py="$(command -v python3)"
+  pypath="$(hearth_preflight_pythonpath)"
+  set +e
+  report="$(
+    PYTHONPATH="${pypath}" "${py}" -m hearth_daemon.mac_preflight 2>/dev/null
+  )"
+  rc=$?
+  set -e
+  if [[ "${rc}" -ne 0 && "${rc}" -ne 1 ]]; then
+    die "Mac preflight failed to run. ${report}"
+  fi
+  printf '%s\n' "${report}" | "${py}" -c '
+import json, sys
+data = json.load(sys.stdin)
+print(data.get("headline", ""))
+print()
+print(data.get("message", ""))
+hint = data.get("fix_hint")
+if hint:
+    print()
+    print(hint)
+'
+  MODEL="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(json.load(sys.stdin)["chosen_model"])')"
+  export MODEL
+  local can
+  can="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print("1" if json.load(sys.stdin).get("can_proceed") else "0")')"
+  if [[ "${can}" != "1" ]]; then
+    die "Hearth cannot run on this Mac."
   fi
 }
 
@@ -165,7 +222,6 @@ select_python_for_venv() {
     if python_supports_hearth_venv "${py}"; then
       RECEIPT_PYTHON_FOR_VENV="${py}"
       log "Using Python ${ver} for hearth-daemon venv"
-      sync_install_receipt
       return 0
     fi
     warn "Python ${ver} failed venv/pydantic-ai smoke test"
@@ -179,10 +235,8 @@ select_python_for_venv() {
     brew_py="$(brew --prefix python@3.12)/bin/python3"
     if python_supports_hearth_venv "${brew_py}"; then
       RECEIPT_PYTHON_FOR_VENV="${brew_py}"
-      sync_install_receipt
       return 0
     fi
-    sync_install_receipt
   fi
   die "No working Python 3.11+ found for hearth-daemon venv. Install Xcode CLT or: brew install python@3.12"
 }
@@ -204,13 +258,15 @@ print(json.dumps({
     "ollama_preexisting": os.environ["RECEIPT_OLLAMA_PREEXISTING"] == "1",
     "ollama_installed_by_hearth": os.environ["RECEIPT_OLLAMA_INSTALLED_BY_HEARTH"] == "1",
     "ollama_install_method": os.environ["RECEIPT_OLLAMA_METHOD"],
-    "ollama_model_pulled": os.environ["MODEL"] if os.environ["RECEIPT_MODEL_PULLED_BY_HEARTH"] == "1" else "",
+    "ollama_model_pulled": (os.environ.get("MODEL") or os.environ.get("OLLAMA_BASE", "")) if os.environ["RECEIPT_MODEL_PULLED_BY_HEARTH"] == "1" else "",
     "ollama_model_pulled_by_hearth": os.environ["RECEIPT_MODEL_PULLED_BY_HEARTH"] == "1",
     "python_for_venv": os.environ["RECEIPT_PYTHON_FOR_VENV"],
     "brew_python_installed_by_hearth": os.environ["RECEIPT_BREW_PYTHON"] == "1",
     "release_tag": os.environ["RECEIPT_RELEASE_TAG"],
     "channels": "telegram-only",
-    "model_name": os.environ["MODEL"],
+    "model_name": os.environ.get("MODEL") or os.environ.get("OLLAMA_BASE", "llama3.2"),
+    "ollama_base_model": os.environ.get("OLLAMA_BASE", ""),
+    "ollama_num_ctx": int(os.environ["HEARTH_OLLAMA_NUM_CTX"]) if os.environ.get("HEARTH_OLLAMA_NUM_CTX", "").isdigit() else 0,
 }))
 ' )"
   hearth_write_receipt "${json}"
@@ -218,7 +274,8 @@ print(json.dumps({
 }
 
 export_receipt_env() {
-  export REPO_SLUG APP_INSTALL BUNDLED_DAEMON_ROOT CLONE_DIR MODEL RECEIPT_CLONE_MANAGED CLONE_CREATED
+  export REPO_SLUG APP_INSTALL BUNDLED_DAEMON_ROOT CLONE_DIR MODEL OLLAMA_BASE HEARTH_OLLAMA_NUM_CTX
+  export RECEIPT_CLONE_MANAGED CLONE_CREATED
   export RECEIPT_OLLAMA_PREEXISTING RECEIPT_OLLAMA_INSTALLED_BY_HEARTH RECEIPT_OLLAMA_METHOD
   export RECEIPT_MODEL_PULLED_BY_HEARTH RECEIPT_BREW_PYTHON RECEIPT_PYTHON_FOR_VENV RECEIPT_RELEASE_TAG
   export RECEIPT_INSTALL_MODE
@@ -251,17 +308,6 @@ check_xcode_cli() {
   fi
 }
 
-ram_hint() {
-  local mem_bytes
-  mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
-  local mem_gb=$((mem_bytes / 1024 / 1024 / 1024))
-  if [[ "${mem_gb}" -gt 0 && "${mem_gb}" -le 8 ]]; then
-    warn "About ${mem_gb} GB RAM detected. For 8 GB MacBooks use HEARTH_OLLAMA_MODEL=llama3.2:1b (~1.3 GB download)."
-  elif [[ "${mem_gb}" -ge 32 ]]; then
-    log "About ${mem_gb} GB RAM — default model ${MODEL} is appropriate."
-  fi
-}
-
 gh_authenticated() {
   has_cmd gh && gh auth status >/dev/null 2>&1
 }
@@ -283,7 +329,6 @@ install_ollama() {
   if has_cmd ollama; then
     log "Ollama already installed ($(command -v ollama))"
     RECEIPT_OLLAMA_PREEXISTING=1
-    sync_install_receipt
     return 0
   fi
   if has_cmd brew; then
@@ -291,7 +336,6 @@ install_ollama() {
     hearth_brew_install ollama
     RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
     RECEIPT_OLLAMA_METHOD="brew"
-    sync_install_receipt
     return 0
   fi
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
@@ -312,7 +356,6 @@ EOF
   hdiutil detach "$(hdiutil info | grep -m1 '/Volumes/Ollama' | awk '{print $1}')" -quiet 2>/dev/null || true
   RECEIPT_OLLAMA_INSTALLED_BY_HEARTH=1
   RECEIPT_OLLAMA_METHOD="dmg"
-  sync_install_receipt
   log "Open Ollama from Applications once if the menu bar icon does not appear."
 }
 
@@ -350,17 +393,96 @@ ensure_ollama_running() {
   die "Ollama API not responding (~60s). Homebrew: brew services start ollama — or run: ollama serve"
 }
 
-pull_model() {
+pull_base_model() {
   [[ "${SKIP_OLLAMA_PULL}" == "1" ]] && { log "Skipping model pull (HEARTH_SKIP_OLLAMA_PULL=1)"; return 0; }
   has_cmd ollama || die "ollama CLI missing after install"
   ensure_ollama_running
-  if ollama list 2>/dev/null | awk '{print $1}' | grep -qx "${MODEL}"; then
-    log "Model ${MODEL} already present"
+  local base="${OLLAMA_BASE}"
+  if [[ "${HEARTH_OLLAMA_SKIP_VARIANT}" == "1" ]]; then
+    base="${MODEL:-${OLLAMA_BASE}}"
+  fi
+  if ollama list 2>/dev/null | awk '{print $1}' | grep -qx "${base}"; then
+    log "Ollama base model ${base} already present"
     return 0
   fi
-  log "Pulling model: ${MODEL}"
-  ollama pull "${MODEL}"
+  log "Pulling Ollama base model: ${base}"
+  ollama pull "${base}"
   RECEIPT_MODEL_PULLED_BY_HEARTH=1
+}
+
+hearth_ollama_context_py() {
+  local py="${RECEIPT_PYTHON_FOR_VENV:-python3}"
+  if [[ -d "${CLONE_DIR}/src/hearth_daemon" ]]; then
+    PYTHONPATH="${CLONE_DIR}/src" "${py}" -m hearth_daemon.ollama_context "$@"
+    return
+  fi
+  local pkg mod
+  pkg="$(mktemp -d)"
+  mod="${pkg}/hearth_daemon"
+  mkdir -p "${mod}"
+  hearth_fetch_script_raw "src/hearth_daemon/__init__.py" "${mod}/__init__.py"
+  hearth_fetch_script_raw "src/hearth_daemon/ollama_context.py" "${mod}/ollama_context.py"
+  PYTHONPATH="${pkg}" "${py}" -m hearth_daemon.ollama_context "$@"
+}
+
+hearth_patch_ollama_env() {
+  local env_file="${HOME}/Library/Application Support/Hearth/.env"
+  mkdir -p "$(dirname "${env_file}")"
+  touch "${env_file}"
+  python3 - "${env_file}" "${MODEL}" "${HEARTH_OLLAMA_NUM_CTX}" <<'PY'
+import pathlib, re, sys
+path, model, num_ctx = sys.argv[1:4]
+text = pathlib.Path(path).read_text(encoding="utf-8") if pathlib.Path(path).exists() else ""
+lines = text.splitlines()
+out: list[str] = []
+seen_model = seen_ctx = False
+for line in lines:
+    if line.startswith("HEARTH_OLLAMA_MODEL="):
+        out.append(f"HEARTH_OLLAMA_MODEL={model}")
+        seen_model = True
+    elif line.startswith("HEARTH_OLLAMA_NUM_CTX="):
+        out.append(f"HEARTH_OLLAMA_NUM_CTX={num_ctx}")
+        seen_ctx = True
+    else:
+        out.append(line)
+if not seen_model:
+    out.append(f"HEARTH_OLLAMA_MODEL={model}")
+if not seen_ctx:
+    out.append(f"HEARTH_OLLAMA_NUM_CTX={num_ctx}")
+pathlib.Path(path).write_text("\n".join(out).rstrip() + "\n", encoding="utf-8")
+PY
+}
+
+ensure_hearth_ollama_variant() {
+  [[ "${SKIP_OLLAMA_PULL}" == "1" ]] && {
+    MODEL="${MODEL:-${OLLAMA_BASE}}"
+    HEARTH_OLLAMA_NUM_CTX="${HEARTH_OLLAMA_NUM_CTX:-4096}"
+    return 0
+  }
+  has_cmd ollama || return 0
+  ensure_ollama_running
+  export HEARTH_OLLAMA_BASE_MODEL="${OLLAMA_BASE}"
+  export HEARTH_OLLAMA_SKIP_VARIANT
+  if [[ -n "${HEARTH_OLLAMA_MODEL:-}" ]]; then
+    export HEARTH_OLLAMA_MODEL
+  else
+    unset HEARTH_OLLAMA_MODEL || true
+  fi
+  local mem_gb
+  mem_gb="$(sysctl -n hw.memsize 2>/dev/null | awk '{print int($1/1024/1024/1024)}' || echo 0)"
+  export HEARTH_INSTALL_RAM_GB="${mem_gb}"
+  local out rebuilt
+  out="$(hearth_ollama_context_py ensure)" || die "Ollama context variant setup failed"
+  MODEL="$(printf '%s\n' "${out}" | sed -n '1p')"
+  HEARTH_OLLAMA_NUM_CTX="$(printf '%s\n' "${out}" | sed -n '2p')"
+  rebuilt="$(printf '%s\n' "${out}" | sed -n '3p')"
+  if [[ "${rebuilt}" == "1" ]]; then
+    log "Created/updated Ollama model ${MODEL} (num_ctx=${HEARTH_OLLAMA_NUM_CTX})"
+    RECEIPT_MODEL_PULLED_BY_HEARTH=1
+  else
+    log "Ollama model ${MODEL} already matches tier (num_ctx=${HEARTH_OLLAMA_NUM_CTX})"
+  fi
+  hearth_patch_ollama_env
   sync_install_receipt
 }
 
@@ -378,7 +500,6 @@ clone_repo() {
     else
       warn "Existing clone without installer marker — uninstall will not remove this directory automatically."
     fi
-    sync_install_receipt
     return 0
   fi
   if gh_authenticated; then
@@ -396,7 +517,6 @@ clone_repo() {
   fi
   CLONE_CREATED=1
   marker_clone_managed
-  sync_install_receipt
 }
 
 release_zip_asset_url_from_json() {
@@ -449,12 +569,12 @@ download_release_zip_public() {
   if declare -F hearth_release_asset_url >/dev/null 2>&1; then
     url="$(hearth_release_asset_url)"
   else
-    url="${HEARTH_DOWNLOAD_BASE%/}/${HEARTH_RELEASE_TAG:-hearth-v0.7.8}/Hearth-0.7.8.zip"
+    url="$(hearth_release_asset_url_from_defaults)"
   fi
   zip="${dest_dir}/Hearth-release.zip"
   log "Downloading Hearth.app from release archive (no GitHub login)"
   if curl -fsSL -o "${zip}" "${url}"; then
-    RECEIPT_RELEASE_TAG="${HEARTH_RELEASE_TAG:-${HEARTH_DEFAULT_RELEASE_TAG:-hearth-v0.7.8}}"
+    RECEIPT_RELEASE_TAG="${HEARTH_RELEASE_TAG:-${HEARTH_DEFAULT_RELEASE_TAG}}"
     return 0
   fi
   return 1
@@ -551,7 +671,6 @@ install_hearth_app() {
   fi
 
   install_hearth_app_from_zip "${zip}"
-  sync_install_receipt
 }
 
 write_python_hint_for_bootstrap() {
@@ -638,6 +757,11 @@ EOF
 
 run_install_dry_run() {
   log "Dry run: install libraries loaded"
+  # Never write the real receipt in a dry run: it forces ollama_installed_by_hearth=1, which
+  # would make a later `uninstall --remove-everything` brew-uninstall a pre-existing Ollama
+  # (PIP-54: pytest on a dev Mac overwrote the real receipt this way).
+  HOME="$(mktemp -d "${TMPDIR:-/tmp}/hearth-install-dry-run.XXXXXX")"
+  export HOME
   if has_cmd python3; then
     local py
     py="$(command -v python3)"
@@ -652,7 +776,7 @@ run_install_dry_run() {
   RECEIPT_OLLAMA_METHOD="brew"
   sync_install_receipt
   if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("ollama_installed_by_hearth") else 1)' "$(hearth_receipt_path)"; then
-    log "Dry run: incremental receipt records ollama_installed_by_hearth"
+    log "Dry run: install receipt records ollama_installed_by_hearth"
   else
     die "Dry run: receipt missing ollama_installed_by_hearth"
   fi
@@ -665,24 +789,24 @@ main() {
     exit 0
   fi
   require_macos
-  check_arch
-  check_macos_version
+  run_mac_preflight
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     check_xcode_cli
     select_python_for_venv
   else
-    ram_hint
     RECEIPT_PYTHON_FOR_VENV="bundled-in-app"
   fi
 
   log "Prerequisites (install mode: ${HEARTH_INSTALL_MODE})"
+  log "Selected Ollama model: ${MODEL}"
   install_ollama
   ensure_ollama_running
-  pull_model
+  pull_base_model
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     clone_repo
   fi
   install_hearth_app
+  ensure_hearth_ollama_variant
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     write_python_hint_for_bootstrap
   fi

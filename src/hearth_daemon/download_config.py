@@ -7,8 +7,8 @@ import os
 from hearth_daemon.release_config import GITHUB_REPO, RELEASE_ZIP_BASENAME
 
 # Bump with each published macOS app release (keep in sync with Info.plist + install defaults).
-MARKETING_VERSION = "0.7.8"
-DEFAULT_RELEASE_TAG = "hearth-v0.7.8"
+MARKETING_VERSION = "0.7.10"
+DEFAULT_RELEASE_TAG = "hearth-v0.7.10"
 
 # Default host path segment only; David may point HEARTH_DOWNLOAD_BASE elsewhere (HEA-32).
 DEFAULT_DOWNLOAD_BASE = f"https://github.com/{GITHUB_REPO}/releases/download"

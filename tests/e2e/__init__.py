@@ -1,0 +1,1 @@
+"""Hermetic end-to-end tests (fake Telegram + fake Ollama, no Mac)."""

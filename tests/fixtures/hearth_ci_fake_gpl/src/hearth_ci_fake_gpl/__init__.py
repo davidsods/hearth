@@ -1,0 +1,1 @@
+"""Intentional GPL-tagged fixture for license-check CI (not used at runtime)."""

@@ -1,15 +1,62 @@
-Hearth (`davidsods/hearth`)
-Copyright (c) 2026 David Sotir
+Hearth (davidsods/hearth)
+Copyright (c) 2026 David Sotir. All rights reserved.
 
-This product includes third-party open-source software. Those components remain under
-their respective licenses (for example MIT, Apache-2.0, or BSD as declared by each
-package). Key runtime dependencies declared in pyproject.toml include:
+This product is proprietary closed-source software. See LICENSE.
 
-- pydantic-ai and pydantic-evals 2.77.0 (and transitive packages such as pydantic, httpx)
-- python-telegram-bot
-- pydantic-settings / python-dotenv
+-----------------------------------------------------------------------------
+Third-party software
+-----------------------------------------------------------------------------
 
-Install metadata and exact license texts are available from each package on PyPI and in
-the local virtualenv after `pip install -e .` (typically under site-packages/*LICENSE*).
+The Hearth daemon and bundled runtime include open-source components under
+their own licenses. Unless noted as "needs check", identifiers below were taken
+from PyPI or upstream LICENSE files on 2026-12-03. Full audit: docs/LICENSES.md.
 
-Hearth itself is proprietary; see LICENSE.
+Python direct dependencies (pyproject.toml)
+  - pydantic-ai 2.77.0 — MIT (PyPI)
+  - pydantic-evals 2.77.0 — MIT
+  - pydantic-settings 2.16.3 — MIT
+  - python-dotenv 1.2.4 — BSD-3-Clause
+  - httpx 0.28.1 — BSD-3-Clause
+  - python-telegram-bot 22.5 — LGPL-3.0-only (PyPI)
+  - APScheduler 3.11.3 — MIT (PyPI)
+  - dateparser 1.2.2 — BSD-3-Clause (PyPI)
+
+Bundled Python wheelhouse (transitive packages installed with the above)
+  - See docs/LICENSES.md for the complete list and regeneration steps.
+  - Notable: pydantic, pydantic_core, openai, anthropic, starlette, uvicorn,
+    opentelemetry libraries — mostly MIT / Apache-2.0 / BSD (per wheel METADATA).
+
+Embedded CPython (release builds)
+  - python-build-standalone install-only tarballs (astral-sh) — needs check:
+    include LICENSE files from the exact tarball used in package-bundled-daemon.sh.
+
+Planned / optional macOS components
+  - Sparkle 2.6.4 — MIT (https://github.com/sparkle-project/Sparkle/blob/2.6.4/LICENSE)
+    Includes third-party code (bsdiff, sais-lite, ed25519, etc.) under licenses
+    stated in that file.
+
+End-user inference stack (not shipped inside Hearth.git or the wheelhouse)
+  - Ollama — MIT (https://github.com/ollama/ollama/blob/main/LICENSE)
+  - Default recommended model llama3.2 — Llama 3.2 Community License, Copyright
+    Meta Platforms, Inc. Required notice when distributing Llama Materials (per
+    Meta's license §1.b.iii):
+
+    "Llama 3.2 is licensed under the Llama 3.2 Community License, Copyright
+    (c) Meta Platforms, Inc. All Rights Reserved."
+
+    Full terms: https://www.llama.com/llama3_2/license/
+
+-----------------------------------------------------------------------------
+How to obtain license texts
+-----------------------------------------------------------------------------
+
+After pip install -e ".[dev]" or from release wheels under Hearth.app, license
+files appear under site-packages or wheel METADATA. Upstream sources:
+
+  - PyPI project pages for each dependency
+  - https://github.com/astral-sh/python-build-standalone (standalone Python)
+  - https://github.com/sparkle-project/Sparkle (when SPM is enabled)
+  - https://github.com/ollama/ollama (Ollama application)
+
+No full third-party license texts are reproduced in this NOTICE except the
+Meta Llama attribution string quoted above from Meta's published license.

@@ -17,7 +17,10 @@ from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore, ThreadMessage
 from hearth_daemon.skills.registry import SkillRegistry
-from hearth_daemon.model_observability import log_ollama_turn_context
+from hearth_daemon.model_observability import (
+    log_ollama_turn_context,
+    log_ollama_turn_usage,
+)
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.prompts.loader import (
@@ -44,9 +47,17 @@ class AgentDeps:
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
     ollama_model: str = ""
+    ollama_num_ctx: int = 4096
     tools_invoked: list[str] = field(default_factory=list)
     preference_saved_by_tool: tuple[str, str] | None = None
     allowed_research_urls: set[str] = field(default_factory=set)
+    research_tool_error: bool = False
+    research_fetched_plaintext: str = ""
+    web_search_cache: dict[str, str] = field(default_factory=dict)
+    web_presearch_done: bool = False
+    web_presearch_result: str = ""
+    web_search_sources: list[str] = field(default_factory=list)
+    web_search_grounding_failed: bool = False
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -56,7 +67,14 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
     )
-    model = OpenAIChatModel(settings.ollama_model, provider=provider)
+    model_settings: dict[str, Any] = {}
+    if settings.ollama_reasoning_effort:
+        model_settings["openai_reasoning_effort"] = settings.ollama_reasoning_effort
+    model = OpenAIChatModel(
+        settings.ollama_model,
+        provider=provider,
+        settings=model_settings or None,
+    )
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
@@ -195,26 +213,33 @@ async def chat(
     user_text: str,
     message_history: list[ModelMessage] | None = None,
     disable_tools: bool = False,
+    history_dropped: int = 0,
     model: Any | None = None,
+    temperature: float | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
     # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
     # Ollama/llama3.2 may ignore it. `AgentDeps.tool_profile` + PrepareTools omits tools.
     history = message_history or []
     model_name = deps.ollama_model or "unknown"
+    context_size = deps.ollama_num_ctx
     history_chars = model_history_char_count(history)
     log_ollama_turn_context(
         tool_profile=deps.tool_profile,
         model_name=model_name,
+        context_size=context_size,
         history=history,
         user_prompt_chars=len(user_text.strip()),
         history_chars=history_chars,
+        history_dropped=history_dropped,
         agent=agent,
         memory=deps.memory,
         skills=deps.skills,
         settings=deps.settings,
     )
-    model_settings = {"tool_choice": "none"} if disable_tools else None
+    model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
+    if temperature is not None:
+        model_settings = {**(model_settings or {}), "temperature": temperature}
     run_kwargs: dict[str, Any] = {
         "deps": deps,
         "message_history": history,
@@ -223,4 +248,13 @@ async def chat(
     if model is not None:
         run_kwargs["model"] = model
     result = await agent.run(user_text, **run_kwargs)
+    usage = result.usage
+    prompt_tokens = usage.input_tokens or None
+    completion_tokens = usage.output_tokens or None
+    log_ollama_turn_usage(
+        model_name=model_name,
+        context_size=context_size,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
     return result.output

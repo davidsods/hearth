@@ -99,9 +99,11 @@ def test_log_turn_includes_prompt_version(tmp_path, caplog) -> None:
         log_ollama_turn_context(
             tool_profile=deps.tool_profile,
             model_name=deps.ollama_model,
+            context_size=8192,
             history=[],
             user_prompt_chars=10,
             history_chars=0,
+            history_dropped=0,
             agent=agent,
             memory=deps.memory,
             skills=deps.skills,

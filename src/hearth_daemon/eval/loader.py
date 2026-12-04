@@ -11,6 +11,8 @@ from hearth_daemon.eval.evaluators import CUSTOM_EVALUATOR_TYPES
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATASET = REPO_ROOT / "evals" / "default.yaml"
 POISONED_DATASET = REPO_ROOT / "evals" / "poisoned-history.yaml"
+V2_DATASET = REPO_ROOT / "evals" / "v2.yaml"
+TOOL_CALL_DATASET = REPO_ROOT / "evals" / "tool-call-accuracy.yaml"
 
 
 def dataset_path(*, with_poisoned_history: bool) -> Path:
@@ -28,4 +30,6 @@ def list_dataset_files() -> list[Path]:
     evals_dir = REPO_ROOT / "evals"
     if not evals_dir.is_dir():
         return []
-    return sorted(evals_dir.glob("*.yaml")) + sorted(evals_dir.glob("*.json"))
+    paths = sorted(evals_dir.glob("*.yaml"))
+    paths += [p for p in sorted(evals_dir.glob("*.json")) if p.name != "baseline.json"]
+    return paths

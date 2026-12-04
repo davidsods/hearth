@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,14 +16,29 @@ from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.skills.registry import SkillRegistry
+from hearth_daemon.context_budget import (
+    PAGE_FETCH_RESERVE_TOKENS,
+    history_token_budget,
+    max_tool_count_for_profile,
+    trim_thread_messages_to_budget,
+)
 from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
-    build_model_message_history,
+    thread_to_model_messages,
 )
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
+from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
+from hearth_daemon.tools.research_fetch import fetch_deterministic_user_url_plaintext
+from hearth_daemon.web_turn_reply import finalize_web_turn_reply
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.reply_sanitize import sanitize_assistant_reply
-from hearth_daemon.turn_policy import route_turn, user_message_preference_incomplete
+from hearth_daemon.turn_policy import (
+    route_turn,
+    user_message_preference_incomplete,
+    user_message_requests_web_research,
+)
+from hearth_daemon.research_url_policy import search_query_keywords
+from hearth_daemon.tools.web_search_turn import run_web_search
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +47,9 @@ _AGENT_TURN_FAILURE_REPLY = (
     "check the daemon log or try again."
 )
 _AGENT_TURN_TIMEOUT_SEC = 60.0
+_WEB_PRESEARCH_TIMEOUT_SEC = 25.0
+# Grounded answers from search excerpts: low temperature keeps llama3.2 on the sources.
+_WEB_ANSWER_TEMPERATURE = 0.2
 _AGENT_TURN_TIMEOUT_REPLY = (
     "Sorry — that request took too long. Try a simpler question or try again."
 )
@@ -90,6 +109,53 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
     return None
 
 
+_SOURCES_TAIL_RE = re.compile(r"\n+Sources:\s*.+\Z", re.IGNORECASE | re.DOTALL)
+
+_NOT_FOUND_REPLY_MARKERS = (
+    "could not find",
+    "couldn't find",
+    "couldn’t find",
+    "no reliable answer",
+    "do not contain the answer",
+    "don't have a summary",
+    "do not have a summary",
+    "couldn't complete that web lookup",
+    "could not fetch",
+    "couldn't fetch",
+    "couldn’t fetch",
+)
+
+
+def _reply_denies_reliable_answer(reply: str) -> bool:
+    lower = (reply or "").lower()
+    return any(m in lower for m in _NOT_FOUND_REPLY_MARKERS)
+
+
+def _strip_sources_line(reply: str) -> str:
+    return _SOURCES_TAIL_RE.sub("", (reply or "").rstrip()).rstrip()
+
+
+def ensure_web_sources_cited(
+    reply: str, *, sources: list[str], research_tool_error: bool
+) -> str:
+    """Web answers always name where they came from (HEA-65/66).
+
+    The model writes the answer; if it forgot to cite, append the pages it was given.
+    Not-found replies must not carry a Sources line.
+    """
+    if not (reply or "").strip():
+        return reply
+    if _reply_denies_reliable_answer(reply):
+        return _strip_sources_line(reply)
+    if research_tool_error or not sources:
+        return reply
+    lower = reply.lower()
+    hosts = [urlsplit(u).netloc.lower().removeprefix("www.") for u in sources]
+    if any(h and h in lower for h in hosts):
+        return reply
+    return reply.rstrip() + "\n\nSources: " + ", ".join(sources)
+
+
 @dataclass
 class TurnResult:
     """Outcome of one inbound chat turn."""
@@ -119,6 +185,60 @@ class ConversationService:
         self.agent = agent
         self.settings = settings
         self.history_limit = history_limit
+
+    async def _with_web_presearch(self, text: str, tool_profile: str, deps: AgentDeps) -> str:
+        """Return the model prompt, prefixed with real search results on web-intent turns."""
+        if tool_profile != "all" or not self.settings.web_research_enabled:
+            return text
+        if not user_message_requests_web_research(text) or urls_from_user_text(text):
+            return text
+        query = search_query_keywords(text)
+        try:
+            result = await asyncio.wait_for(
+                run_web_search(deps, query, max_bytes=self.settings.web_research_max_bytes),
+                timeout=_WEB_PRESEARCH_TIMEOUT_SEC,
+            )
+        except asyncio.TimeoutError:
+            deps.research_tool_error = True
+            if "search_web" not in deps.tools_invoked:
+                deps.tools_invoked.append("search_web")
+            result = "TOOL_ERROR: Web search timed out. Do not invent URLs or results."
+        logger.info(
+            "Web pre-search ran query_chars=%d ok=%s",
+            len(query),
+            not deps.research_tool_error,
+        )
+        deps.web_presearch_done = True
+        deps.web_presearch_result = result
+        if deps.research_tool_error:
+            note = (
+                "[Hearth tried a web search for this message and it failed. Tell the user "
+                "briefly that web search is unavailable right now. Do not invent results.]"
+            )
+        elif result.startswith("Search results (use research_web_page"):
+            note = (
+                "[Hearth already searched the web for this message but could not read the "
+                "pages. Call research_web_page on the most relevant URL below before "
+                "answering. If that fails, share the most relevant links and say you could "
+                "not read them. Do not answer from memory.]"
+            )
+        elif getattr(deps, "web_search_grounding_failed", False) or result.startswith(
+            "Web search returned pages that do not match"
+        ):
+            note = (
+                "[Hearth searched the web but the page excerpts do not answer the question. "
+                "Reply in 1-2 sentences that you could not find a reliable answer. Do not "
+                "invent facts or list unrelated Sources.]"
+            )
+        else:
+            note = (
+                "[Hearth already searched the web for the user's message below. Answer only "
+                "from the excerpts above in 1-3 sentences and name the source site you used. "
+                "If the excerpts lack the answer, say you could not find a reliable answer. "
+                "Do not say you will search.]"
+            )
+        # Question last: small models follow the final instruction most reliably.
+        return f"{note}\n{result}\n\nUser's message: {text}"
 
     async def handle_turn(
         self, chat_id: str, user_text: str, *, model_override: Any | None = None
@@ -151,11 +271,26 @@ class ConversationService:
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
-        history = build_model_message_history(
-            prior,
-            tool_profile=turn_route.tool_profile,
-            limit=self.history_limit,
-        )
+        if turn_route.omit_model_history:
+            history = []
+            dropped = 0
+        else:
+            tool_count = max_tool_count_for_profile(turn_route.tool_profile)
+            page_fetch_reserve = (
+                0 if turn_route.tool_profile == "none" else None
+            )
+            hist_budget = history_token_budget(
+                self.settings.ollama_num_ctx,
+                tool_count=tool_count,
+                page_fetch_reserve=page_fetch_reserve,
+            )
+            trimmed, _est_tokens, dropped = trim_thread_messages_to_budget(
+                prior,
+                token_budget=hist_budget,
+                poison_filter_limit=self.history_limit,
+                current_user_text=text,
+            )
+            history = thread_to_model_messages(trimmed)
         tools_invoked: list[str] = []
         deps = AgentDeps(
             memory=self.memory,
@@ -166,25 +301,37 @@ class ConversationService:
             user_turn_text=text,
             tool_profile=turn_route.tool_profile,
             ollama_model=self.settings.ollama_model,
+            ollama_num_ctx=self.settings.ollama_num_ctx,
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
         )
 
         self.memory.append_message(chat_id, "user", text)
 
-        try:
-            reply = await asyncio.wait_for(
-                chat(
-                    self.agent,
-                    deps=deps,
-                    user_text=text,
-                    message_history=history,
-                    disable_tools=turn_route.disable_tools,
-                    model=model_override,
-                ),
-                timeout=_AGENT_TURN_TIMEOUT_SEC,
+        # 3b) Web intent: run the search in code (validated, cached, never raises) so a
+        # "search the web" turn never depends on the small model choosing to call a tool.
+        model_text = await self._with_web_presearch(text, turn_route.tool_profile, deps)
+
+        chat_task = asyncio.create_task(
+            chat(
+                self.agent,
+                deps=deps,
+                user_text=model_text,
+                message_history=history,
+                disable_tools=turn_route.disable_tools,
+                model=model_override,
+                history_dropped=dropped,
+                temperature=_WEB_ANSWER_TEMPERATURE if deps.web_presearch_done else None,
             )
+        )
+        try:
+            reply = await asyncio.wait_for(chat_task, timeout=_AGENT_TURN_TIMEOUT_SEC)
         except asyncio.TimeoutError:
+            chat_task.cancel()
+            try:
+                await chat_task
+            except asyncio.CancelledError:
+                pass
             logger.warning(
                 "Agent turn timed out after %.0fs (chat_id=%s)",
                 _AGENT_TURN_TIMEOUT_SEC,
@@ -196,6 +343,20 @@ class ConversationService:
             reply = _AGENT_TURN_FAILURE_REPLY
 
         if reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
+            if self.settings.web_research_enabled:
+                (
+                    deps.research_fetched_plaintext,
+                    fetch_err,
+                    deps.allowed_research_urls,
+                ) = await fetch_deterministic_user_url_plaintext(
+                    text,
+                    tools_invoked=tools_invoked,
+                    allowed_urls=deps.allowed_research_urls,
+                    max_bytes=self.settings.web_research_max_bytes,
+                    existing_plaintext=deps.research_fetched_plaintext,
+                )
+                if fetch_err:
+                    deps.research_tool_error = True
             reply = finalize_preference_turn_reply(
                 text,
                 reply,
@@ -203,7 +364,21 @@ class ConversationService:
                 tool_saved=deps.preference_saved_by_tool,
                 save_preference_succeeded="save_preference" in tools_invoked,
             )
+            reply = finalize_stub_capability_turn_reply(text, reply)
+            reply = finalize_web_turn_reply(
+                text,
+                reply,
+                tools_invoked=tools_invoked,
+                research_tool_error=deps.research_tool_error,
+                research_fetched_plaintext=deps.research_fetched_plaintext,
+                web_search_grounding_failed=deps.web_search_grounding_failed,
+            )
             reply = sanitize_assistant_reply(reply)
+            reply = ensure_web_sources_cited(
+                reply,
+                sources=deps.web_search_sources if deps.web_presearch_done else [],
+                research_tool_error=deps.research_tool_error,
+            )
 
         self.memory.append_message(chat_id, "assistant", reply or "")
         return TurnResult(

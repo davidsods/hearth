@@ -8,6 +8,7 @@
 | **Mac app (no Terminal)** | [`HearthApp/README.md`](HearthApp/README.md) |
 | **Daemon developers** | [Local development](#local-development-daemon-only) below |
 | **Product / architecture** | [`docs/SPEC.md`](docs/SPEC.md), [`docs/architecture.md`](docs/architecture.md) |
+| **Agents (post-task checklist)** | [`docs/AFTER-EVERY-TASK.md`](docs/AFTER-EVERY-TASK.md) |
 
 **M7 (polish)** adds GitHub Actions pytest CI, opt-in local crash reports, Sparkle appcast + macOS release workflows, beta onboarding docs, and version **0.7.0**. Messaging channels from **M6** (Telegram, iMessage scaffold, WhatsApp Cloud adapter) and the **M5** menu bar app remain the recommended install path.
 
@@ -102,10 +103,10 @@ Covers memory, approvals, channels, skills, tools, doctor, and crash reporting r
 |------|------|
 | `src/hearth_daemon/` | Python daemon |
 | `tests/` | Pytest suite |
-| `docs/` | SPEC, architecture, beta onboarding, RISKS, channels |
+| `docs/` | SPEC, architecture, beta onboarding, RISKS, channels, [`AFTER-EVERY-TASK.md`](docs/AFTER-EVERY-TASK.md), [`LICENSES.md`](docs/LICENSES.md) |
 | `HearthApp/` | macOS menu bar app (M5+) |
 | `.github/workflows/ci.yml` | PR/push pytest (M7) |
 
 ## License
 
-Proprietary — see `LICENSE` and `NOTICE`.
+Proprietary — see `LICENSE`, `NOTICE`, and third-party audit [`docs/LICENSES.md`](docs/LICENSES.md).

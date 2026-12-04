@@ -46,3 +46,34 @@ def test_tg_probe_not_hearth_chat() -> None:
 def test_tg_probe_ok() -> None:
     out = "VERDICT=OK\nhearth_in_header=true\nax_trusted=true"
     assert check_tg_probe(out, exit_code=0) is None
+
+
+def test_tg_probe_offscreen_window_message() -> None:
+    out = "cg_window id=42 onscreen=false rect=...\nERR capture-all-black-offscreen"
+    fail = check_tg_probe(out, exit_code=12)
+    assert fail is not None
+    assert fail.exit_code == 15
+    assert "off-screen" in fail.reason.lower()
+
+
+def test_tg_probe_capture_no_image_screen_recording() -> None:
+    out = "ERR capture-no-image (grant Screen Recording for Terminal or tg-drive)"
+    fail = check_tg_probe(out, exit_code=13)
+    assert fail is not None
+    assert "screen recording" in fail.reason.lower()
+
+
+def test_tg_probe_all_black_not_screen_recording_msg() -> None:
+    out = "cg_window id=42 onscreen=true rect=...\nERR capture-all-black-offscreen"
+    fail = check_tg_probe(out, exit_code=12)
+    assert fail is not None
+    assert "off-screen" in fail.reason.lower()
+    assert "screen recording" not in fail.reason.lower()
+
+
+def test_tg_probe_window_not_onscreen_exit() -> None:
+    out = "ERR window-not-onscreen"
+    fail = check_tg_probe(out, exit_code=21)
+    assert fail is not None
+    assert fail.exit_code == 15
+    assert "dock" in fail.reason.lower()

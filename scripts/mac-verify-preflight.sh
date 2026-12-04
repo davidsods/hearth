@@ -10,6 +10,7 @@ export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
 HEARTH_PREFLIGHT="${HEARTH_PREFLIGHT:-$HOME/.hearth/hearth-preflight}"
 TG_DRIVE="${HEARTH_TG_DRIVE:-$HOME/.hearth/tg-drive}"
 BATTERY_THRESHOLD="${HEARTH_VERIFY_BATTERY_MIN:-30}"
+PREFLIGHT_DRY_RUN="${HEARTH_MAC_VERIFY_PREFLIGHT_DRY_RUN:-0}"
 
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 
@@ -26,6 +27,16 @@ pass_check() {
   local detail="${2:-ok}"
   printf 'PREFLIGHT %s: PASS (%s)\n' "$check" "$detail"
 }
+
+if [[ "${PREFLIGHT_DRY_RUN}" == "1" ]] && [[ "$(uname -s)" != "Darwin" ]]; then
+  pass_check "battery" "dry-run"
+  pass_check "locked" "dry-run"
+  pass_check "display" "dry-run"
+  pass_check "permission" "dry-run"
+  pass_check "telegram" "dry-run (would open -a Telegram, raise window, and retry probe if off-screen)"
+  printf 'PREFLIGHT summary: PASS (dry-run)\n'
+  exit 0
+fi
 
 # --- battery (pmset) ---
 BATT="$(pmset -g batt 2>/dev/null || true)"
@@ -103,20 +114,84 @@ fi
 if [[ ! -x "$TG_DRIVE" ]]; then
   fail_check 14 "telegram" "tg-drive missing (run build-tg-tools.sh)"
 fi
-TG_RC=0
-TG_OUT="$("$TG_DRIVE" probe 2>&1)" || TG_RC=$?
-echo "$TG_OUT" | redact | grep -E '^(VERDICT=|ERR |hearth_in_header=|ax_trusted=)' || true
 
-TG_TMP="$(mktemp)"
-printf '%s' "$TG_OUT" >"$TG_TMP"
-TG_FAIL="$(python3 -c "
+run_tg_probe() {
+  TG_RC=0
+  TG_OUT="$("$TG_DRIVE" probe 2>&1)" || TG_RC=$?
+}
+
+tg_probe_output_summary() {
+  echo "$TG_OUT" | redact | grep -E '^(VERDICT=|ERR |hearth_in_header=|ax_trusted=|cg_window )' || true
+}
+
+tg_probe_wants_front_retry() {
+  local out_lower
+  out_lower="$(printf '%s' "$TG_OUT" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${TG_RC}" -eq 10 ]]; then
+    return 0
+  fi
+  if [[ "${TG_RC}" -eq 20 ]]; then
+    return 0
+  fi
+  return 1
+}
+
+tg_probe_needs_raise() {
+  local out_lower
+  out_lower="$(printf '%s' "$TG_OUT" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${TG_RC}" -eq 21 ]]; then
+    return 0
+  fi
+  if [[ "${out_lower}" == *"capture-all-black"* || "${out_lower}" == *"ocr-empty-offscreen"* ]]; then
+    return 0
+  fi
+  if [[ "${out_lower}" == *"onscreen=false"* && "${out_lower}" != *"verdict=ok"* ]]; then
+    return 0
+  fi
+  return 1
+}
+
+raise_telegram_window_for_probe() {
+  osascript -e 'tell application "Telegram" to activate' 2>/dev/null || true
+  if [[ -x "$TG_DRIVE" ]]; then
+    set +e
+    "$TG_DRIVE" raise 2>&1 | redact | grep -E '^(cg_window |ERR )' || true
+    set -e
+  fi
+  sleep 1.5
+}
+
+classify_tg_probe_failure() {
+  local tg_tmp
+  tg_tmp="$(mktemp)"
+  printf '%s' "$TG_OUT" >"$tg_tmp"
+  python3 -c "
 from pathlib import Path
 from hearth_daemon.mac_verify_env import check_tg_probe
-text = Path('$TG_TMP').read_text(encoding='utf-8')
+text = Path('$tg_tmp').read_text(encoding='utf-8')
 f = check_tg_probe(text, ${TG_RC})
 if f: print(f'{f.exit_code}|{f.reason}')
-")"
-rm -f "$TG_TMP"
+"
+  rm -f "$tg_tmp"
+}
+
+run_tg_probe
+tg_probe_output_summary
+
+if tg_probe_wants_front_retry; then
+  open -a Telegram
+  sleep 2
+  run_tg_probe
+  tg_probe_output_summary
+fi
+
+if tg_probe_needs_raise; then
+  raise_telegram_window_for_probe
+  run_tg_probe
+  tg_probe_output_summary
+fi
+
+TG_FAIL="$(classify_tg_probe_failure || true)"
 
 if [[ -n "${TG_FAIL}" ]]; then
   code="${TG_FAIL%%|*}"

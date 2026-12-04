@@ -60,10 +60,7 @@ class ChannelAdapter(ABC):
                 message.channel,
                 message.sender_id,
             )
-            await self.send_text(
-                message.sender_id,
-                self._deny_message(message.channel),
-            )
+            await self._on_unauthorized_sender(message)
             return
 
         text = message.text.strip()
@@ -97,6 +94,10 @@ class ChannelAdapter(ABC):
     @abstractmethod
     def _sender_allowed(self, message: InboundMessage) -> bool:
         """Deny-by-default policy per channel."""
+
+    async def _on_unauthorized_sender(self, message: InboundMessage) -> None:
+        """Default: tell the sender they are not on the allowlist."""
+        await self.send_text(message.sender_id, self._deny_message(message.channel))
 
     def _deny_message(self, channel: str) -> str:
         return (

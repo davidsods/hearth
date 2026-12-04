@@ -50,8 +50,8 @@ def test_install_scripts_purge_legacy_telegram_defaults_key():
 
 def test_info_plist_marketing_and_build_versions():
     plist = (ROOT / "HearthApp/Hearth/Info.plist").read_text(encoding="utf-8")
-    assert "<string>0.7.8</string>" in plist
-    assert re.search(r"<key>CFBundleVersion</key>\s*<string>5</string>", plist)
+    assert "<string>0.7.10</string>" in plist
+    assert re.search(r"<key>CFBundleVersion</key>\s*<string>6</string>", plist)
 
 
 def test_onboarding_window_dismisses_when_complete():
@@ -105,6 +105,16 @@ def test_status_menu_view_shows_plain_state_labels():
     assert "Daemon running" not in menu
 
 
+def test_onboarding_wires_mac_preflight_section():
+    onboarding = (ROOT / "HearthApp/Hearth/OnboardingView.swift").read_text(encoding="utf-8")
+    assert "macPreflightSection" in onboarding
+    assert "MacPreflightService" in onboarding
+    assert "onboarding.mac.preflight" in onboarding
+    install = (ROOT / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "run_mac_preflight" in install
+    assert "hearth_daemon.mac_preflight" in install
+
+
 def test_present_onboarding_skips_when_already_complete():
     delegate = (ROOT / "HearthApp/Hearth/HearthAppDelegate.swift").read_text(encoding="utf-8")
     assert "presentOnboarding()" in delegate
@@ -122,12 +132,18 @@ def test_status_menu_model_covers_every_action():
         "openLogsFolder",
         "openSettingsEnv",
         "openSetupWizard",
+        "uninstallKeepData",
+        "removeEverything",
         "quit",
     ):
         assert command in model
     assert "opensOnboardingWindow" in model
     assert "StatusMenuModel.menuItems" in menu_view
     assert "openSetupWizard" in model
+    uninstall = (ROOT / "HearthApp/Hearth/HearthUninstallService.swift").read_text(encoding="utf-8")
+    assert "uninstall-dev.sh" in uninstall
+    assert "uninstallScriptURL" in uninstall
+    assert "never log" in uninstall.lower()
     assert "showOnboarding = true" in (ROOT / "HearthApp/Hearth/AppState.swift").read_text(
         encoding="utf-8"
     )

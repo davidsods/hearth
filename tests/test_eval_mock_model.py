@@ -33,7 +33,7 @@ async def test_mock_model_smoke(tmp_path) -> None:
         test_model=TestModel(custom_output_text="Hi there!", call_tools=[]),
     )
 
-    _, rows, passed, total = await evaluate_dataset(tiny, config, progress=False)
+    _, rows, passed, total, _metrics = await evaluate_dataset(tiny, config, progress=False)
     assert total == 1
     assert passed == 1
     assert rows[0].pass_count == 1
