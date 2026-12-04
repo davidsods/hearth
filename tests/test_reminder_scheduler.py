@@ -159,16 +159,21 @@ async def _wait_for_messages(sender: FakeSender, count: int, *, timeout: float =
 
 @pytest.mark.asyncio
 async def test_fires_near_due_time() -> None:
-    due = utc_now() + timedelta(seconds=1)
+    # utc_now() drops microseconds, so "now + 1s" can already be due by the
+    # time start() reads the clock. That path fires with expected_misfire and
+    # the message says "was due" (CI flake on bbfea5f). Freeze now_fn a few
+    # seconds before the due instant so the on-time job is not a late misfire.
+    due = utc_now()
+    frozen = due - timedelta(seconds=5)
     store = FakeReminderStore({"r1": _reminder(due=due)})
     sender = FakeSender()
     memory = FakeMemory()
-    sched = _scheduler_for(store, sender=sender, memory=memory)
+    sched = _scheduler_for(store, sender=sender, memory=memory, now_fn=lambda: frozen)
     await sched.start()
-    await _wait_for_messages(sender, 1)
+    await _wait_for_messages(sender, 1, timeout=3.0)
     await sched.shutdown()
     assert sender.messages[0][0] == ALLOWED_CHAT
-    assert sender.messages[0][1].startswith("Reminder")
+    assert sender.messages[0][1].startswith("Reminder:")
     assert "was due" not in sender.messages[0][1]
     assert len(memory.rows) == 1
     assert store.get("r1").status == "fired"
