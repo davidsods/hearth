@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic_ai import Agent
 
+from hearth_daemon import tracing
 from hearth_daemon.agent import AgentDeps, chat
 from hearth_daemon.everyday import local_zone_for, resolve_everyday
 from hearth_daemon.approvals import ApprovalGate
@@ -174,6 +175,8 @@ class TurnResult:
     handled_as_approval: bool = False
     preference_saved: tuple[str, str] | None = None
     tools_invoked: list[str] = field(default_factory=list)
+    trace_id: str = ""
+    """Local trace id for this turn (HEA-77); empty when tracing is off."""
 
 
 class ConversationService:
@@ -203,16 +206,25 @@ class ConversationService:
         if not user_message_requests_web_research(text) or urls_from_user_text(text):
             return text
         query = search_query_keywords(text)
-        try:
-            result = await asyncio.wait_for(
-                run_web_search(deps, query, max_bytes=self.settings.web_research_max_bytes),
-                timeout=_WEB_PRESEARCH_TIMEOUT_SEC,
-            )
-        except asyncio.TimeoutError:
-            deps.research_tool_error = True
-            if "search_web" not in deps.tools_invoked:
-                deps.tools_invoked.append("search_web")
-            result = "TOOL_ERROR: Web search timed out. Do not invent URLs or results."
+        with tracing.hearth_span("hearth.web_presearch", query=query) as span:
+            try:
+                result = await asyncio.wait_for(
+                    run_web_search(deps, query, max_bytes=self.settings.web_research_max_bytes),
+                    timeout=_WEB_PRESEARCH_TIMEOUT_SEC,
+                )
+            except asyncio.TimeoutError:
+                deps.research_tool_error = True
+                if "search_web" not in deps.tools_invoked:
+                    deps.tools_invoked.append("search_web")
+                result = "TOOL_ERROR: Web search timed out. Do not invent URLs or results."
+            if span is not None:
+                try:
+                    span.set_attribute("ok", not deps.research_tool_error)
+                    span.set_attribute("grounding_failed", bool(deps.web_search_grounding_failed))
+                    span.set_attribute("sources", ", ".join(deps.web_search_sources or []))
+                    span.set_attribute("result", result[:4000])
+                except Exception:
+                    pass
         logger.info(
             "Web pre-search ran query_chars=%d ok=%s",
             len(query),
@@ -268,6 +280,10 @@ class ConversationService:
         if research_web_page_denied(text) is not None:
             return None
         target = sorted(user_urls)[0]
+        with tracing.hearth_span("hearth.url_prefetch", url=target):
+            return await self._url_prefetch_inner(text, deps, target)
+
+    async def _url_prefetch_inner(self, text: str, deps: AgentDeps, target: str) -> str:
         page_tokens = page_fetch_token_budget(self.settings.ollama_num_ctx)
         byte_cap = min(self.settings.web_research_max_bytes, max(8192, page_tokens * 4))
         try:
@@ -323,12 +339,65 @@ class ConversationService:
         # Question last: small models follow the final instruction most reliably.
         return f"{note}\n{sanitized}\n\nUser's message: {text}"
 
+    def turn_trace(
+        self, *, chat_id: str, user_text: str, channel: str = "", source: str = "daemon", label: str = ""
+    ) -> Any:
+        """Context manager for one traced turn (HEA-77; no-op when tracing is off)."""
+        return tracing.turn_trace(
+            self.settings,
+            source=source,
+            channel=channel,
+            chat_id=str(chat_id),
+            user_message=user_text,
+            label=label,
+        )
+
     async def handle_turn(
-        self, chat_id: str, user_text: str, *, model_override: Any | None = None
+        self,
+        chat_id: str,
+        user_text: str,
+        *,
+        model_override: Any | None = None,
+        trace_source: str = "daemon",
+        trace_label: str = "",
     ) -> TurnResult:
         text = user_text.strip()
         if not text:
             return TurnResult(reply="")
+        outer = tracing.current_turn()
+        if outer is not None:
+            return await self._handle_turn_traced(chat_id, text, model_override, outer)
+        with self.turn_trace(
+            chat_id=chat_id, user_text=text, source=trace_source, label=trace_label
+        ) as tt:
+            return await self._handle_turn_traced(chat_id, text, model_override, tt)
+
+    async def _handle_turn_traced(
+        self, chat_id: str, text: str, model_override: Any | None, tt: Any
+    ) -> TurnResult:
+        try:
+            result = await self._handle_turn_inner(chat_id, text, model_override=model_override)
+        except BaseException as exc:
+            tt.status = "error"
+            tt.error = f"{type(exc).__name__}: {exc}"
+            raise
+        try:
+            tt.final_reply = result.reply
+            tt.tools_invoked = list(result.tools_invoked)
+            if result.handled_as_approval:
+                tt.intent = "approval_reply"
+            if result.reply in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
+                tt.status = "timeout" if result.reply == _AGENT_TURN_TIMEOUT_REPLY else "error"
+                if not tt.error:
+                    tt.error = "agent turn timed out" if tt.status == "timeout" else "agent turn failed"
+            result.trace_id = tt.trace_id
+        except Exception:
+            logger.debug("trace bookkeeping failed", exc_info=True)
+        return result
+
+    async def _handle_turn_inner(
+        self, chat_id: str, text: str, *, model_override: Any | None = None
+    ) -> TurnResult:
 
         # 1) Confirmation gate consumes the turn when something high-impact is pending.
         if self.approvals.has_pending(chat_id):
@@ -371,6 +440,15 @@ class ConversationService:
             )
 
         turn_route = await resolve_turn_route(text, self.settings)
+        intent = getattr(turn_route, "turn_intent", None)
+        tracing.update_turn(
+            intent=(intent.value if hasattr(intent, "value") else (str(intent) if intent else turn_route.tool_profile)),
+            tool_profile=turn_route.tool_profile,
+            model=self.settings.ollama_model,
+            num_ctx=self.settings.ollama_num_ctx,
+        )
+        if preference_saved is not None:
+            tracing.trace_event("preference.pattern_saved", key=preference_saved[0])
 
         # 3) Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
@@ -461,17 +539,26 @@ class ConversationService:
 
         if reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
             if self.settings.web_research_enabled:
-                (
-                    deps.research_fetched_plaintext,
-                    fetch_err,
-                    deps.allowed_research_urls,
-                ) = await fetch_deterministic_user_url_plaintext(
-                    text,
-                    tools_invoked=tools_invoked,
-                    allowed_urls=deps.allowed_research_urls,
-                    max_bytes=self.settings.web_research_max_bytes,
-                    existing_plaintext=deps.research_fetched_plaintext,
-                )
+                with tracing.hearth_span("hearth.url_fetch") as span:
+                    (
+                        deps.research_fetched_plaintext,
+                        fetch_err,
+                        deps.allowed_research_urls,
+                    ) = await fetch_deterministic_user_url_plaintext(
+                        text,
+                        tools_invoked=tools_invoked,
+                        allowed_urls=deps.allowed_research_urls,
+                        max_bytes=self.settings.web_research_max_bytes,
+                        existing_plaintext=deps.research_fetched_plaintext,
+                    )
+                    if span is not None:
+                        try:
+                            span.set_attribute("error", bool(fetch_err))
+                            span.set_attribute(
+                                "fetched_chars", len(deps.research_fetched_plaintext or "")
+                            )
+                        except Exception:
+                            pass
                 if fetch_err:
                     deps.research_tool_error = True
             reply = finalize_preference_turn_reply(

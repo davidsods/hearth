@@ -24,6 +24,7 @@ Python direct dependencies (pyproject.toml)
   - Pint 0.24.4 — BSD-3-Clause (PyPI). Unit conversion for everyday questions (HEA-79).
     Transitive: flexparser BSD-3-Clause, flexcache BSD, platformdirs MIT.
     Loaded with cache_folder=None so a conversion does not write a disk cache.
+  - opentelemetry-sdk 1.45.3 — Apache-2.0 (PyPI; local-only turn tracing, HEA-77)
 
 Bundled Python wheelhouse (transitive packages installed with the above)
   - See docs/LICENSES.md for the complete list and regeneration steps.

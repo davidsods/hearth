@@ -112,12 +112,26 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         provider=provider,
         settings=model_settings or None,
     )
+    capabilities: list[Any] = [PrepareTools(prepare_hearth_tools)]
+    # HEA-77: PydanticAI's OpenTelemetry instrumentation bound to a private, local-only
+    # TracerProvider (spans land in HEARTH_DATA_DIR/traces.db; nothing leaves the Mac).
+    from hearth_daemon.tracing import get_tracing
+
+    tracing_rt = get_tracing(settings)
+    if tracing_rt is not None:
+        try:
+            cap = tracing_rt.instrumentation_capability()
+        except Exception:
+            logger.warning("Tracing instrumentation unavailable; continuing", exc_info=True)
+            cap = None
+        if cap is not None:
+            capabilities.append(cap)
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
         output_type=str,
         system_prompt=SYSTEM_PROMPT_BASE,
-        capabilities=[PrepareTools(prepare_hearth_tools)],
+        capabilities=capabilities,
     )
 
     @agent.system_prompt
@@ -257,7 +271,7 @@ async def chat(
     model_name = deps.ollama_model or "unknown"
     context_size = deps.ollama_num_ctx
     history_chars = model_history_char_count(history)
-    log_ollama_turn_context(
+    wire_names = log_ollama_turn_context(
         tool_profile=deps.tool_profile,
         tool_allowlist=deps.tool_allowlist,
         user_turn_text=deps.user_turn_text,
@@ -269,6 +283,14 @@ async def chat(
         history_chars=history_chars,
         history_dropped=history_dropped,
         agent=agent,
+    )
+    from hearth_daemon.tracing import update_turn
+
+    update_turn(
+        tools_offered=[] if disable_tools else list(wire_names or []),
+        model=model_name,
+        num_ctx=context_size,
+        tool_profile=deps.tool_profile,
     )
     model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
     if temperature is not None:
