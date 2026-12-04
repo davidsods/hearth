@@ -28,6 +28,7 @@ from typing import Any, Literal, Sequence
 
 from hearth_daemon.preference_reply import format_preference_saved_reply
 from hearth_daemon.turn_policy import (
+    user_message_is_in_chat_reply_instruction,
     user_message_needs_mac_tools,
     user_message_requests_preference_save,
     user_message_requests_stub_capability,
@@ -173,6 +174,8 @@ def _calendar_write_request(text: str) -> bool:
 
 def _outbound_message_request(text: str) -> bool:
     """A third-party message, not Mail. Mail uses the email sentence."""
+    if user_message_is_in_chat_reply_instruction(text):
+        return False
     if _email_request(text):
         return False
     low = (text or "").lower()
@@ -186,6 +189,8 @@ def stub_capability_template(user_text: str) -> str | None:
     The sentence is a constant, not model text.
     """
     text = user_text or ""
+    if user_message_is_in_chat_reply_instruction(text):
+        return None
     if user_message_requests_stub_capability(text):
         low = text.lower()
         if "remind" in low:
@@ -473,6 +478,8 @@ def _lookup_records(records: Sequence[ToolResultRecord]) -> list[ToolResultRecor
 
 
 def _user_wants_send(text: str) -> bool:
+    if user_message_is_in_chat_reply_instruction(text):
+        return False
     low = (text or "").lower()
     if user_message_requests_web_research(text) or user_message_requests_preference_save(text):
         return False

@@ -40,6 +40,12 @@ A plain SQLite table is the other option the issue names. The launchd poll is th
 | telegram-bot-tester (MIT) | rejected | Needs a Redis server beside the Mac daemon. |
 | PR / Linear result posting | **stdlib + `gh pr comment` + Linear GraphQL** | No small MIT/Apache tool posts the same pass-rate JSON to both GitHub and Linear with dry-run and secret redaction; tgtest is pytest-only. |
 
+## In-chat echo vs outbound send (HEA-117)
+
+| Need | Choice | Why |
+|------|--------|-----|
+| Tell outbound-send stub checks apart from “reply with / say X in this chat” harness text | **Prefix rules in `turn_policy.py`** | No MIT/Apache/BSD library classifies short user imperatives as in-chat echo vs third-party send. template-studio (MIT) is for chat templates; probelock (Apache-2.0) scores tool choice, not user phrasing. |
+
 ## Stub capability replies (HEA-114)
 
 | Need | Choice | Why |

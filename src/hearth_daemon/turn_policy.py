@@ -198,6 +198,29 @@ def user_message_is_exact_reply_instruction(text: str) -> bool:
     return bool(_EXACT_REPLY.match(text.strip()))
 
 
+_IN_CHAT_REPLY_PREFIXES = (
+    "reply with",
+    "reply exactly",
+    "respond with",
+    "say",
+)
+
+
+def user_message_is_in_chat_reply_instruction(text: str) -> bool:
+    """True when the user wants text back in this chat, not an outbound send.
+
+    Covers harness lines like ``Reply with exactly: token`` and shorter echo
+    prompts. These must not run through outbound-send or stub-capability checks.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if _EXACT_REPLY.match(stripped):
+        return True
+    low = stripped.lower()
+    return any(low.startswith(prefix) for prefix in _IN_CHAT_REPLY_PREFIXES)
+
+
 def user_message_requests_web_research(text: str) -> bool:
     """True when the user asked to fetch or search the web, explicitly or implicitly.
 

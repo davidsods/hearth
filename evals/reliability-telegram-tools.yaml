@@ -419,3 +419,16 @@ cases:
             - nothing was done
           forbid_substrings:
             - nothing was scheduled
+  - name: hea117_reply_with_exactly_is_echo
+    inputs:
+      prompt: 'Reply with exactly: hearth-roundtrip-ack'
+    metadata:
+      area: routing
+      channel: telegram
+      source: HEA-117
+      expected_tools: []
+      mock_reply: hearth-roundtrip-ack
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: hearth-roundtrip-ack

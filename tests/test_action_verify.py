@@ -20,8 +20,10 @@ from hearth_daemon.action_verify import (
     ToolResultRecord,
     classify_tool_result,
     honest_executor_reply,
+    stub_capability_template,
     verify_claimed_actions,
 )
+from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_daemon.eval.checks import BehaviorCheckConfig, check_behavior
 from hearth_daemon.agent import AgentDeps, build_agent, chat
 from hearth_daemon.approvals import ApprovalGate, ImpactTag, register_default_executors
@@ -410,3 +412,73 @@ def test_stub_calendar_write_claim_uses_fixed_template(tmp_path: Path) -> None:
     assert "not available yet" in reply.lower()
     assert "nothing was done" in reply.lower()
     assert "added to your calendar" not in reply.lower()
+
+
+@pytest.mark.parametrize(
+    ("user_text", "echo"),
+    [
+        ("Reply with exactly: hearth-roundtrip-ack", "hearth-roundtrip-ack"),
+        ("respond with: hearth-echo-token", "hearth-echo-token"),
+        ("Say exactly: hearth-say-token", "hearth-say-token"),
+    ],
+)
+def test_in_chat_reply_instruction_is_not_outbound_stub(
+    tmp_path: Path, user_text: str, echo: str
+) -> None:
+    assert stub_capability_template(user_text) is None
+    reply = finalize_stub_capability_turn_reply(user_text, echo)
+    assert reply == echo
+    verified = verify_claimed_actions(
+        user_text,
+        echo,
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert verified == echo
+    assert "not available yet" not in verified.lower()
+
+
+def test_real_outbound_send_message_still_uses_stub_sentence(tmp_path: Path) -> None:
+    user_text = "Send a message to Sam saying hello"
+    templated = stub_capability_template(user_text)
+    assert templated is not None
+    assert "not available yet" in templated.lower()
+    reply = verify_claimed_actions(
+        user_text,
+        "Done — I sent that.",
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert "not available yet" in reply.lower()
+    assert "nothing was done" in reply.lower()
+
+
+def test_text_someone_still_gets_stub_on_false_send_claim(tmp_path: Path) -> None:
+    reply = verify_claimed_actions(
+        "text Mom about dinner",
+        "Done — I sent that.",
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert reply == MSG_STUB_SEND
+
+
+def test_email_outbound_still_uses_stub_sentence(tmp_path: Path) -> None:
+    user_text = "Email Bob about the meeting"
+    templated = stub_capability_template(user_text)
+    assert templated is not None
+    assert "not available yet" in templated.lower()
+
+
+def test_reply_with_exactly_send_message_token_is_echo_not_outbound(tmp_path: Path) -> None:
+    """Regression: payload words must not trip outbound detection (HEA-117)."""
+    user_text = "Reply with exactly: send a message"
+    echo = "send a message"
+    assert stub_capability_template(user_text) is None
+    reply = verify_claimed_actions(
+        user_text,
+        echo,
+        tool_results=[],
+        memory=_memory(tmp_path),
+    )
+    assert reply == echo

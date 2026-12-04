@@ -14,6 +14,7 @@ from hearth_daemon.turn_policy import (
     RESEARCH_WEB_PAGE_DENIED,
     research_web_page_denied,
     route_turn,
+    user_message_is_in_chat_reply_instruction,
     user_message_preference_incomplete,
     user_message_requests_stub_capability,
     user_message_requests_web_research,
@@ -27,6 +28,23 @@ def test_exact_reply_route_uses_tool_profile_none() -> None:
     route = route_turn("Reply with exactly: hearth-e2e-ok2")
     assert route.tool_profile == "none"
     assert route.disable_tools is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Reply with exactly: hearth-roundtrip-ack",
+        "reply with: token",
+        "Respond with exactly: ok",
+        "Say exactly: hearth-token",
+    ],
+)
+def test_in_chat_reply_instruction(text: str) -> None:
+    assert user_message_is_in_chat_reply_instruction(text)
+
+
+def test_send_to_someone_is_not_in_chat_reply_instruction() -> None:
+    assert not user_message_is_in_chat_reply_instruction("Send a message to Sam saying hello")
 
 
 def test_model_question_route_uses_tool_profile_none() -> None:
