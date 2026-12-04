@@ -124,8 +124,8 @@ def _estimate_thread_tokens(messages: list[ThreadMessage]) -> int:
 
 
 def max_tool_count_for_profile(tool_profile: str) -> int:
+    from hearth_daemon.tool_prepare import MAX_OFFERED_TOOLS_PER_TURN
+
     if tool_profile == "none":
         return 0
-    if tool_profile == "no_web":
-        return 8
-    return 15
+    return MAX_OFFERED_TOOLS_PER_TURN

@@ -41,10 +41,20 @@ def log_ollama_turn_context(
     memory: Any | None = None,
     skills: Any | None = None,
     settings: Any | None = None,
+    user_turn_text: str = "",
+    tool_allowlist: frozenset[str] | None = None,
+    turn_intent: str | None = None,
+    web_presearch_done: bool = False,
 ) -> list[str]:
     """Emit one INFO line describing the outbound model request shape."""
     all_names = registered_function_tool_names(agent)
-    wire_names = advertised_tool_names_for_profile(all_names, tool_profile)
+    wire_names = advertised_tool_names_for_profile(
+        all_names,
+        tool_profile,
+        user_turn_text=user_turn_text,
+        tool_allowlist=tool_allowlist,
+        web_presearch_done=web_presearch_done,
+    )
     system_prompt_chars = 0
     tool_schema_chars = 0
     if memory is not None and skills is not None and settings is not None:
@@ -54,13 +64,15 @@ def log_ollama_turn_context(
     combined_tokens_est = estimate_token_count(
         system_prompt_chars + tool_schema_chars
     )
+    intent_part = f" turn_intent={turn_intent}" if turn_intent else ""
     logger.info(
-        "Ollama turn prompt_version=%s tool_profile=%s model=%s context_size=%d "
+        "Ollama turn prompt_version=%s tool_profile=%s%s model=%s context_size=%d "
         "history_msgs=%d history_dropped=%d tools=%d tool_names=%s "
         "user_prompt_chars=%d history_chars=%d system_prompt_chars=%d "
         "system_prompt_tokens_est=%d tool_schema_chars=%d combined_tokens_est=%d",
         PROMPT_VERSION,
         tool_profile,
+        intent_part,
         model_name,
         context_size,
         len(history),
