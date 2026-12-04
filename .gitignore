@@ -54,3 +54,9 @@ tests/fixtures/web_search_samples/
 # Logs
 *.log
 logs/
+
+# HEA-94 Telethon test-user session — never commit (also lives under ~/.hearth)
+*.session
+*.session-journal
+telegram-roundtrip-api.json
+telegram-roundtrip.session

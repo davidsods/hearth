@@ -97,6 +97,24 @@ python -m pytest
 
 Covers memory, approvals, channels, skills, tools, doctor, and crash reporting redaction.
 
+### Telegram round trips (Mac)
+
+`make roundtrip CASES=smoke` sends the cases in `evals/roundtrip/` to the live Hearth bot
+as a **dedicated Telegram user** (Telethon, MIT; optional extra, not part of `Hearth.app`)
+and writes a pass-rate table plus a JSON report. Default is 5 repeats per case. The
+Telethon session stays in the macOS keychain or in `~/.hearth/` (mode 0600). It is never
+committed. One-time setup, exit codes, and the queue-style CLI are in
+[`docs/telegram-roundtrip.md`](docs/telegram-roundtrip.md).
+
+```bash
+pip install 'hearth-daemon[roundtrip]'
+python scripts/telegram_roundtrip.py login   # once, on the Mac; you enter the code
+make roundtrip CASES=smoke
+```
+
+If no session is saved, the command prints those steps and exits. It does not ask for or
+print a bot token.
+
 ## Package layout
 
 | Path | Role |

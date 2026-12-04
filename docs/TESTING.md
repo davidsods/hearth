@@ -142,6 +142,7 @@ Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when so
 ### Related
 
 - Local Ollama-only eval (no Telegram): `./scripts/hearth-eval.sh`
+- Live scripted Telegram round trips (dedicated user account, 10+ cases × 5): `make roundtrip CASES=smoke` — see [telegram-roundtrip.md](telegram-roundtrip.md)
 - Full install UI E2E: `./scripts/e2e-dev.sh` (see [test-on-your-mac.md](test-on-your-mac.md))
 
 CI on GitHub runs **pytest**, **shellcheck** on scripts, and **macOS Xcode build** — it does not run `hearth-mac-verify` (requires a live Mac, Telegram, and Screen Recording).

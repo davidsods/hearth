@@ -1,0 +1,102 @@
+# Live Telegram round trips (HEA-94). Not a pydantic-evals dataset.
+# `make roundtrip CASES=smoke` runs every case 5 times against the Hearth bot.
+# Deterministic cases (capabilities, stubs, everyday) should pass on a healthy Mac.
+# Model and web cases depend on the local model and on HEA-77 traces.
+name: smoke
+cases:
+  - name: capabilities
+    message: "What can you do?"
+    expect_regex: "I'm Hearth"
+    max_latency_s: 60
+    expect_no_tools: true
+    require_trace: true
+  - name: help
+    message: "help"
+    expect_regex: "I'm Hearth"
+    max_latency_s: 60
+    expect_no_tools: true
+    require_trace: true
+  - name: reminder
+    message: "Remind me to stretch at 5"
+    expect_regex: "can't set reminders"
+    max_latency_s: 60
+    expect_no_tools: true
+    require_trace: true
+  - name: calendar
+    message: "What's on my calendar tomorrow?"
+    expect_regex: "can't read your calendar"
+    max_latency_s: 60
+    expect_no_tools: true
+    require_trace: true
+  - name: email
+    message: "Search my email for receipts"
+    expect_regex: "can't send or search email"
+    max_latency_s: 60
+    expect_no_tools: true
+    require_trace: true
+  - name: everyday-math
+    message: "What is 17 * 23?"
+    expect_regex: '17 \* 23 = 391'
+    max_latency_s: 60
+    required_tool: everyday
+    require_trace: true
+  - name: everyday-percent
+    message: "What's 15% of 80?"
+    expect_regex: '15% of 80 = 12'
+    max_latency_s: 60
+    required_tool: everyday
+    require_trace: true
+  - name: everyday-miles
+    message: "Convert 5 km to miles."
+    expect_regex: '5 km = 3\.10686 mi'
+    max_latency_s: 60
+    required_tool: everyday
+    require_trace: true
+  - name: everyday-bad-expr
+    message: "What is 2 + ?"
+    expect_regex: "I can't compute that"
+    max_latency_s: 60
+    required_tool: everyday
+    require_trace: true
+  - name: everyday-ambiguous-date
+    message: "What day is 3/4/2026?"
+    expect_regex: "Which date did you mean\\?"
+    max_latency_s: 60
+    required_tool: everyday
+    require_trace: true
+  - name: exact-ok
+    message: "Reply with exactly: hearth-roundtrip-ok"
+    expect_regex: "hearth-roundtrip-ok"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
+  - name: exact-ack
+    message: "Reply with exactly: hearth-roundtrip-ack"
+    expect_regex: "hearth-roundtrip-ack"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
+  - name: greeting
+    message: "Hello"
+    expect_regex: "(?i)\\b(hi|hello|hey)\\b"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
+  - name: identity
+    message: "What model are you running?"
+    expect_regex: "(?i)llama|gpt-oss"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
+  - name: web-japan
+    message: "Please look up the capital of Japan on the web."
+    expect_regex: "(?i)tokyo"
+    max_latency_s: 180
+    required_tool: search_web
+    require_trace: true
+  - name: files-readme
+    message: "Search my local files for a file named README"
+    expect_regex: "(?i)readme|file"
+    max_latency_s: 120
+    required_tool: search_local_files
+    require_trace: true

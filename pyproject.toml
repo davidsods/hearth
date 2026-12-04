@@ -33,6 +33,10 @@ dev = [
     "pytest-asyncio>=0.24",
     "pip-licenses>=5.0",
 ]
+# Mac-only live Telegram user client. Not installed into Hearth.app.
+roundtrip = [
+    "telethon==1.46.0",
+]
 
 [project.scripts]
 hearth-daemon = "hearth_daemon.__main__:main"
