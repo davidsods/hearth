@@ -13,8 +13,8 @@ Set `HEARTH_FILE_SEARCH_ROOTS` to comma-separated paths to scope search (recomme
 
 ## Web research
 
-- `research_web_page` uses HTTPS GET with size limits, no JavaScript, and blocks private/local URLs (SSRF guard).
-- **Network egress:** only this tool (and messaging channels) leave the Mac; **Ollama inference stays on-device**.
+- `research_web_page` uses HTTPS GET with size limits, no JavaScript, and blocks private/local URLs (SSRF guard). Article text is extracted with trafilatura; the page body is untrusted data and is not sent anywhere except the local model.
+- **Network egress:** only this tool (and messaging channels) leave the Mac; **Ollama inference stays on-device**. A long page is shortened to the turn's page budget, and the reply says only the beginning was read.
 - Disable with `HEARTH_WEB_RESEARCH_ENABLED=false`.
 
 ## Email (Mail.app)

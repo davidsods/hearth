@@ -95,6 +95,10 @@ class AgentDeps:
     url_prefetch_url: str = ""
     url_prefetch_body: str = ""
     web_search_sources: list[str] = field(default_factory=list)
+    web_source_titles: dict[str, str] = field(default_factory=dict)
+    web_page_truncated: bool = False
+    web_fetch_cache: dict[str, str] = field(default_factory=dict)
+    research_failure: str = ""
     web_search_grounding_failed: bool = False
 
 

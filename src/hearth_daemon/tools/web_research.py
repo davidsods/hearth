@@ -11,6 +11,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from hearth_daemon.web_citations import note_fetched_title
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_BYTES = 512_000
@@ -100,6 +102,47 @@ def html_to_text(content: str) -> str:
     return parser.text()
 
 
+_HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+
+
+def _html_title(content: str) -> str:
+    match = _HTML_TITLE.search(content or "")
+    if not match:
+        return ""
+    return re.sub(r"\s+", " ", match.group(1)).strip()
+
+
+def extract_article(content: str) -> tuple[str, str]:
+    """Return (title, text) with trafilatura (Apache-2.0) as the only article extractor.
+
+    The stdlib tag stripper runs only when trafilatura returns nothing (tiny or
+    non-article HTML). readability-lxml and newspaper are not added.
+    """
+    title = _html_title(content)
+    text = ""
+    try:
+        from trafilatura import extract
+        from trafilatura.metadata import extract_metadata
+
+        extracted = extract(
+            content,
+            include_comments=False,
+            include_tables=False,
+            favor_recall=True,
+            deduplicate=True,
+        )
+        if extracted and extracted.strip():
+            text = extracted.strip()
+        meta = extract_metadata(content)
+        if meta is not None and getattr(meta, "title", None):
+            title = str(meta.title).strip() or title
+    except Exception:
+        logger.info("trafilatura extract failed; using tag stripper")
+    if not text:
+        text = html_to_text(content)
+    return title, text
+
+
 async def fetch_page_text(
     url: str,
     *,
@@ -141,7 +184,9 @@ async def fetch_page_text(
             ctype = (resp.headers.get("content-type") or "").lower()
             text = raw.decode(resp.encoding or "utf-8", errors="replace")
             if "html" in ctype or text.lstrip().startswith("<"):
-                text = html_to_text(text)
+                title, text = extract_article(text)
+                if title:
+                    note_fetched_title(safe_url, title)
             if len(text) > 12_000:
                 text = text[:12_000] + "\n… [truncated]"
             return text or "(empty page)"

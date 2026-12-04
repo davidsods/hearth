@@ -46,6 +46,10 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | python-dotenv | 1.2.4 | BSD-3-Clause | wheel METADATA | BSD notice |
 | httpx | 0.28.1 | BSD-3-Clause | wheel METADATA | BSD notice |
 | python-telegram-bot | 22.5 | **LGPL-3.0-only** | PyPI `license_expression` | LGPL compliance if redistributing library / derivative of library — **needs check** for bundled `.app` layout |
+| APScheduler | 3.11.3 | MIT | PyPI | MIT notice |
+| dateparser | 1.5.1 | BSD-3-Clause | PyPI | BSD notice. Bumped from 1.2.2 so htmldate (trafilatura) can install. |
+| ddgs | 9.16.1 | MIT | PyPI | MIT notice. Web search backend (HEA-72). |
+| trafilatura | 2.4.0 | Apache-2.0 | PyPI | Apache notice. Only article extractor (HEA-72). |
 
 ---
 
@@ -75,6 +79,13 @@ Release packaging ([`package-bundled-daemon.sh`](../scripts/package-bundled-daem
 | tiktoken | 0.14.0 | MIT (see full text in METADATA) |
 | regex | 2026.12.2 | Apache-2.0 AND CNRI-Python |
 | certifi | 2026.11.20 | MPL-2.0 |
+| courlan | 1.5.0 | Apache-2.0 |
+| htmldate | 1.11.0 | Apache-2.0 |
+| charset-normalizer | 3.5.3 | MIT |
+| urllib3 | 2.8.0 | MIT |
+| lxml | 6.2.1 | BSD-3-Clause |
+| primp | 2.0.2 | MIT |
+| click | 8.5.1 | BSD-3-Clause |
 
 Packages with **needs check** in METADATA (missing `License` field): `exceptiongroup`, `markdown-it-py`, `mdurl`, `prompt_toolkit`, `wcwidth` — confirm from upstream repos before release.
 

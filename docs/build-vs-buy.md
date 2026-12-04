@@ -8,3 +8,12 @@
 | Developer editable install | **Existing `git clone` + `pip install -e`** (`HEARTH_INSTALL_MODE=developer`) | Opt-in; not the default stranger path. |
 
 We do not embed GitHub tokens, private repo URLs with credentials, or a custom CPython build pipeline.
+
+## Web and document Q&A (HEA-72)
+
+| Need | Choice | Why |
+|------|--------|-----|
+| Web search | **ddgs 9.16.1** (MIT) | Issue reuse target. HTML scrapers stay as the fallback when a caller injects an httpx client (hermetic tests) or when ddgs returns nothing. SearXNG is AGPL and is not used. |
+| Article text | **trafilatura 2.4.0** (Apache-2.0) | Only extractor. readability-lxml and newspaper would be a second extractor. The stdlib tag stripper runs only when trafilatura returns nothing. |
+| Dates in extracted pages | **dateparser 1.5.1** (BSD-3-Clause), bumped from 1.2.2 | trafilatura's htmldate 1.11 requires dateparser ≥1.4.3. Reminder parsing uses the same `dateparser.parse` API. |
+| Citations and injection | none | ragcite, piragi, awresearch, and rag-citation cite ids or pull embedding models. unplug-ai redacts incompletely and wraps text in a random id. Hearth appends title + URL in code and drops injection lines. |
