@@ -17,6 +17,7 @@ from hearth_daemon.everyday import local_zone_for, resolve_everyday
 from hearth_daemon.approvals import ApprovalGate
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore
+from hearth_daemon.notebook_turn import try_handle_notebook_turn
 from hearth_daemon.skills.registry import SkillRegistry
 from hearth_daemon.context_budget import (
     history_token_budget,
@@ -428,7 +429,23 @@ class ConversationService:
             self.memory.append_message(chat_id, "assistant", decision_reply)
             return TurnResult(reply=decision_reply, handled_as_approval=True)
 
+        # History is prior turns only. Persist this user row first so notes,
+        # people, and conversation search can cite its id. Notebook turns return
+        # before intent routing so they never wait on the model.
+        prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
+        user_msg = self.memory.append_message(chat_id, "user", text)
+        notebook = try_handle_notebook_turn(
+            self.memory,
+            chat_id=chat_id,
+            user_text=text,
+            source_message_id=user_msg.id,
+        )
+        if notebook is not None and notebook.skip_agent:
+            self.memory.append_message(chat_id, "assistant", notebook.reply)
+            return TurnResult(reply=notebook.reply)
+
         # 2) Deterministic preference capture (durable across restarts).
+        # Notebook turns return first so "my sister is Maya" is a person, not a pref.
         preference_saved: tuple[str, str] | None = None
         extracted = maybe_extract_preference(text)
         if extracted is not None:
@@ -452,7 +469,6 @@ class ConversationService:
                 everyday.ok,
                 everyday.reason,
             )
-            self.memory.append_message(chat_id, "user", text)
             self.memory.append_message(chat_id, "assistant", everyday.reply)
             return TurnResult(
                 reply=everyday.reply,
@@ -480,28 +496,23 @@ class ConversationService:
                 "tools=0 prompt_chars=%d",
                 len(text),
             )
-            self.memory.append_message(chat_id, "user", text)
             self.memory.append_message(chat_id, "assistant", reply)
             return TurnResult(reply=reply, tools_invoked=[])
 
-        # 2b) Deterministic recall from durable memory. Factual turns omit thread
-        # history, and small models do not reliably read the system-prompt block,
-        # so "what is my favorite color?" must be answered from SQLite (HEA-81).
-        # A missing row falls through so a wiped memory cannot be papered over.
+        # 2c) Deterministic recall from durable memory (HEA-81). User row is already
+        # persisted above for conversation search and recall citation.
         recall_key = preference_recall_key(text)
         if recall_key is not None:
             fact = self.memory.get_preference(recall_key)
             if fact is not None and fact.value.strip():
                 reply = format_preference_recall_reply(fact.key, fact.value)
-                self.memory.append_message(chat_id, "user", text)
                 self.memory.append_message(chat_id, "assistant", reply)
                 logger.info(
                     "Recalled stored preference key=%s chat_id=%s", fact.key, chat_id
                 )
                 return TurnResult(reply=reply)
 
-        # 3) Build short-term history (prior turns only), persist this user turn, run agent.
-        prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
+        # 3) Build short-term history (prior turns only) and run the agent.
         if turn_route.omit_model_history:
             history = []
             dropped = 0
@@ -539,8 +550,6 @@ class ConversationService:
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
         )
-
-        self.memory.append_message(chat_id, "user", text)
 
         # 3b) Web intent: run the search in code (validated, cached, never raises) so a
         # "search the web" turn never depends on the small model choosing to call a tool.

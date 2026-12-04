@@ -20,6 +20,8 @@ class HearthEvalInputs:
     web_fetch_fail_hosts: dict[str, int] = field(default_factory=dict)
     with_poisoned_history: bool = False
     poison_peer_chat: bool = False
+    peer_seed_messages: list[dict[str, str]] = field(default_factory=list)
+    simulate_note_write_failure: bool = False
 
     @classmethod
     def parse(cls, raw: Any) -> HearthEvalInputs:
@@ -31,11 +33,14 @@ class HearthEvalInputs:
         # setup turn, so recall cases asked the model with an empty thread.
         pre_turns = list(raw.get("preturns") or [])
         seed = list(raw.get("seed_messages") or [])
+        peer_seed = list(raw.get("peer_seed_messages") or [])
         return cls(
             prompt=str(raw["prompt"]),
             pre_turns=[str(p) for p in pre_turns],
             restart_before_prompt=bool(raw.get("restart_before_prompt")),
             seed_messages=seed,
+            peer_seed_messages=peer_seed,
+            simulate_note_write_failure=bool(raw.get("simulate_note_write_failure")),
             web_fixture_url=raw.get("web_fixture_url"),
             web_fixture_html=raw.get("web_fixture_html"),
             hermetic_search_urls=[

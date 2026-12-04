@@ -217,6 +217,10 @@ class EvalRuntime:
     ) -> str:
         chat_id = f"eval:{case_name}"
         self.memory.clear_thread(chat_id)
+        self.memory.clear_thread(f"{chat_id}:other")
+        from hearth_daemon.notebook_store import clear_notebook_for_eval
+
+        clear_notebook_for_eval(self.memory)
         self.memory.clear_all_preferences()
         self.memory.clear_all_pending_approvals()
         self.skills.clear_all_for_eval()
@@ -380,10 +384,26 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
         if parsed.hermetic_search_urls:
             runtime._install_hermetic_search(parsed.hermetic_search_urls)
 
+    if parsed.peer_seed_messages:
+        peer_id = f"{chat_id}:other"
+        runtime.memory.clear_thread(peer_id)
+        for msg in parsed.peer_seed_messages:
+            runtime.memory.append_message(
+                peer_id,
+                msg.get("role", "user"),  # type: ignore[arg-type]
+                msg.get("content", ""),
+            )
+
     if parsed.restart_before_prompt:
         runtime.service = runtime._build_service()
 
-    out = await runtime.run_turn(chat_id, parsed.prompt)
+    from hearth_daemon.notebook_store import set_note_write_failure_for_eval
+
+    set_note_write_failure_for_eval(parsed.simulate_note_write_failure)
+    try:
+        out = await runtime.run_turn(chat_id, parsed.prompt)
+    finally:
+        set_note_write_failure_for_eval(False)
     set_eval_attribute("model_name", runtime.config.settings.ollama_model)
     set_eval_attribute("tools_invoked", out.tools_invoked)
     set_eval_attribute("memory", runtime.memory)
@@ -473,6 +493,7 @@ def summarize_report(
         for group in groups:
             run_count = len(group.runs) + len(group.failures)
             pass_flags = [_case_passed(r) for r in group.runs]
+            pass_flags.extend([False] * len(group.failures))
             passed = sum(1 for ok in pass_flags if ok)
             oc = outcome_consistent(pass_flags)
             flaky = repeat > 1 and not oc
@@ -487,6 +508,8 @@ def summarize_report(
                         if assertion.value is False:
                             reason = f"{name}: {getattr(assertion, 'reason', '')}"
                             break
+            if not reason and group.failures:
+                reason = group.failures[-1].error_message or "case raised"
             latencies = [r.task_duration for r in group.runs]
             all_latencies.extend(latencies)
             rows.append(
@@ -495,7 +518,7 @@ def summarize_report(
                     area=_case_area(group.metadata),
                     pass_count=passed,
                     run_count=run_count,
-                    pass_rate=passed / max(1, len(group.runs)),
+                    pass_rate=passed / max(1, run_count),
                     flaky=flaky,
                     outcome_consistent=oc,
                     tool_sequence_variance=seq_var,
@@ -511,6 +534,21 @@ def summarize_report(
         metrics = RunMetrics(peak_memory_mb=peak_rss_mb(), latencies_s=all_latencies)
         return rows, total - failed, total, metrics
 
+    for failure in report.failures:
+        total += 1
+        failed += 1
+        rows.append(
+            EvalSummaryRow(
+                name=failure.name or "?",
+                area=_case_area(failure.metadata),
+                pass_count=0,
+                run_count=1,
+                pass_rate=0.0,
+                flaky=False,
+                outcome_consistent=False,
+                last_reason=failure.error_message or "case raised",
+            )
+        )
     for case in report.cases:
         total += 1
         ok = _case_passed(case)

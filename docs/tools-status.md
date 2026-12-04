@@ -39,3 +39,7 @@ Measured with `python scripts/measure_tool_schema_tokens.py` (characters of the 
 | Preference | 2 | 98 |
 
 Largest set is 3 tools / 195 tokens, under the 7 / 1500 cap.
+
+## Local notes, people, and recall (HEA-75/76/78)
+
+Notes, people, and past-conversation recall are deterministic turns, not rows in this catalog. They add **0** model tools. Search uses SQLite FTS5 inside `hearth.db`.
