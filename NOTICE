@@ -18,6 +18,8 @@ Python direct dependencies (pyproject.toml)
   - python-dotenv 1.2.4 — BSD-3-Clause
   - httpx 0.28.1 — BSD-3-Clause
   - python-telegram-bot 22.5 — LGPL-3.0-only (PyPI)
+  - APScheduler 3.11.3 — MIT (PyPI)
+  - dateparser 1.2.2 — BSD-3-Clause (PyPI)
 
 Bundled Python wheelhouse (transitive packages installed with the above)
   - See docs/LICENSES.md for the complete list and regeneration steps.
