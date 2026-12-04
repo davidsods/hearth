@@ -297,6 +297,29 @@ async def test_telegram_traces_command_owner_only(tmp_path):
     assert telegram_traces_reply(unrestricted, CHAT_ID, "") is None
 
 
+def test_telegram_traces_long_decimal_prefix_is_id_lookup(tmp_path):
+    """Regression: /traces 1234567890 must not be parsed as \"last N\" when N looks numeric."""
+    from hearth_daemon.traces_cli import telegram_traces_reply
+
+    settings = _settings(tmp_path)
+    rt = tracing.get_tracing(settings)
+    assert rt is not None
+    trace_id = "1234567890abcdef1234567890abcdef"
+    rt.store.upsert_turn(
+        {
+            "trace_id": trace_id,
+            "started_at": 1.0,
+            "source": "test",
+            "status": "ok",
+            "user_message": "hi",
+        }
+    )
+    reply = telegram_traces_reply(settings, CHAT_ID, "1234567890")
+    assert reply is not None
+    assert trace_id in reply
+    assert "/traces <id> for one turn in detail." not in reply
+
+
 async def test_diagnostics_bundle_includes_traces_and_redacted_logs(tmp_path):
     from hearth_daemon.diagnostics import build_diagnostics_bundle
 
