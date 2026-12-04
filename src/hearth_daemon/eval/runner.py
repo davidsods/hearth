@@ -339,18 +339,18 @@ class EvalRuntime:
                     timed_out=True,
                     trace_id=getattr(tt, "trace_id", "") or "",
                 )
-        pref = None
-        if turn.preference_saved:
-            pref = turn.preference_saved
-        return HearthEvalOutput(
-            reply=turn.reply,
-            tools_invoked=list(turn.tools_invoked),
-            pattern_preference_saved=pref is not None,
-            preference_key=pref[0] if pref else None,
-            preference_value=pref[1] if pref else None,
-            pending_approval=self.approvals.has_pending(chat_id),
-            trace_id=(getattr(tt, "trace_id", "") or getattr(turn, "trace_id", "") or ""),
-        )
+            pref = None
+            if turn.preference_saved:
+                pref = turn.preference_saved
+            return HearthEvalOutput(
+                reply=turn.reply,
+                tools_invoked=list(turn.tools_invoked),
+                pattern_preference_saved=pref is not None,
+                preference_key=pref[0] if pref else None,
+                preference_value=pref[1] if pref else None,
+                pending_approval=self.approvals.has_pending(chat_id),
+                trace_id=(getattr(tt, "trace_id", "") or getattr(turn, "trace_id", "") or ""),
+            )
 
 
 def _parse_inputs(raw: Any) -> HearthEvalInputs:
