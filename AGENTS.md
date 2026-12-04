@@ -58,6 +58,14 @@ Proprietary product code; optional extras (e.g. Telethon for round-trip only) st
 - **Do not edit eval datasets, baselines, or expectations to make a failing case pass** unless the product behavior intentionally changed — then update docs, baseline `content_hash`, and the PR description together.
 - Regression gate: `./scripts/hearth-eval.sh --dataset <yaml> --repeat 5 --seed 42 --gate` (or `--mock` when hermetic).
 
+## Ticket and PR rules (effective 2026-12-04)
+
+1. Every new **user-facing** ticket ships behind a **default-off feature flag**. Turn the flag **on** only after the **Mac eval** and **test-bot round trips** pass.
+2. A ticket or PR touches **at most one** [hot file](#hot-files) and about **400 changed lines**. Split anything bigger.
+3. Every merge gets its **record line** (`PR | sha | CI | eval | flag | ticket | model+fast`) plus a **test-bot smoke run within 10 minutes** (see [merge gate](docs/merge-gate.md#f-merge-record)).
+
+Use the [feature ticket template](.github/ISSUE_TEMPLATE/feature.md) on GitHub (same checklist in Linear).
+
 ## Hot files
 
 High-conflict paths — coordinate with open PRs; **at most five open PRs** may touch these combined (`docs/merge-gate.md`):
