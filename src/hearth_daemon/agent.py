@@ -90,6 +90,10 @@ class AgentDeps:
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False
     web_presearch_result: str = ""
+    url_prefetch_done: bool = False
+    """True when Hearth fetched the user's explicit URL in code before the model ran."""
+    url_prefetch_url: str = ""
+    url_prefetch_body: str = ""
     web_search_sources: list[str] = field(default_factory=list)
     web_search_grounding_failed: bool = False
 

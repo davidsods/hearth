@@ -180,6 +180,45 @@ cases:
           allowed_offered_tools:
             - research_web_page
           require_tool_count: 1
+  - name: rel-url-prefetch-model-silent
+    inputs:
+      prompt: Please fetch https://hearth-eval-fixture.example/doc and summarize it.
+      web_fixture_url: hearth-eval-fixture.example
+      web_fixture_html: |
+        The capital of Italy is Rome.
+    metadata:
+      area: routing
+      description: >-
+        PR #81 regression: a model that never calls tools still gets the user's URL
+        fetched in code (research_web_page recorded).
+      mock_call_tools: []
+      mock_reply: Rome is the capital of Italy.
+      require_tools:
+        - research_web_page
+      allowed_tools:
+        - research_web_page
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+  - name: rel-url-prefetch-dead-url-model-silent
+    inputs:
+      prompt: Please fetch https://hearth-eval-dead.example/nope and summarize the page.
+      web_fetch_fail_hosts:
+        hearth-eval-dead.example: 404
+    metadata:
+      area: routing
+      description: PR #81 regression: dead URL gets a plain failure even if the model calls no tool.
+      mock_call_tools: []
+      mock_reply: Here is a summary of the page about cats.
+      require_tools:
+        - research_web_page
+      allowed_tools:
+        - research_web_page
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
   - name: rel-route-ollama-schema-smoke
     inputs:
       prompt: Could you check the web for weather in Paris?
