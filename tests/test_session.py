@@ -323,3 +323,62 @@ def test_telegram_deny_by_default() -> None:
     )
     assert listed.telegram_chat_allowed(42) is True
     assert listed.telegram_chat_allowed(7) is False
+
+
+@pytest.mark.asyncio
+async def test_pattern_save_counts_as_save_preference(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=_skills(tmp_path, memory),
+        agent=MagicMock(),
+        settings=Settings(),
+    )
+    import hearth_daemon.session as session_mod
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=lambda *_a, **_k: "ok")  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "Remember that my favorite color is green")
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+    assert result.preference_saved == ("favorite_color", "green")
+    assert result.tools_invoked == ["save_preference"]
+
+
+@pytest.mark.asyncio
+async def test_list_preferences_runs_without_a_model_tool_call(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    memory.set_preference("desk_plant", "a fern", source="user")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=_skills(tmp_path, memory),
+        agent=MagicMock(),
+        settings=Settings(),
+    )
+    import hearth_daemon.session as session_mod
+
+    seen: dict[str, object] = {}
+
+    async def _chat(*_a, **kwargs):
+        seen.update(kwargs)
+        return "Your desk plant is a fern."
+
+    original = session_mod.chat
+    session_mod.chat = _chat  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "List my saved preferences in plain text")
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+    assert result.tools_invoked == ["list_preferences"]
+    prompt = str(seen["user_text"])
+    assert "desk_plant" in prompt
+    assert "fern" in prompt

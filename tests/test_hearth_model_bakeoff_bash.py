@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +25,7 @@ def test_bakeoff_dry_run() -> None:
     proc = subprocess.run(
         ["bash", str(SCRIPT), "--models", "llama3.2", "--dry-run"],
         cwd=REPO_ROOT,
+        env={**os.environ, "HEARTH_PYTHON": sys.executable},
         capture_output=True,
         text=True,
         check=False,

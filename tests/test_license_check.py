@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -47,9 +48,11 @@ def test_license_policy_blocks_gpl_json():
     tmp_json = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
     json.dump(payload, tmp_json)
     tmp_json.close()
+    # Use the interpreter running pytest. `python3` on PATH may be system
+    # Python without PyYAML, which exits before the GPL check (HEA-102).
     proc = _run(
         [
-            "python3",
+            sys.executable,
             str(POLICY),
             "--exceptions",
             str(EXCEPTIONS),

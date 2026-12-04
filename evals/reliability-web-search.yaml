@@ -155,16 +155,38 @@ cases:
         macOS Sequoia 15 is the current macOS release from Apple.
     metadata:
       area: tools
+      source: HEA-101 — llama3.2 answers Tahoe; the fixture says Sequoia
       require_tools:
         - search_web
       mock_call_tools: []
-      mock_reply: The latest macOS release is macOS Sequoia 15 (Apple).
+      mock_reply: The latest macOS release is Tahoe.
     evaluators:
       - ExpectedToolsCheck: {}
       - HearthBehaviorCheck:
           rule: web_search_sources
           require_substrings:
             - sequoia
+  - name: hea101-implicit-news-uses-excerpt
+    inputs:
+      prompt: What is the latest news about NASA?
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/nasa-news
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        NASA announced the Artemis II launch window for next spring.
+    metadata:
+      area: tools
+      source: HEA-101 live-implicit-web-news-smoke — model omitted NASA
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: I am not sure what is new this week.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - nasa
   - name: rel-web-f1-retry-winner
     inputs:
       prompt: who won the most recent F1 race

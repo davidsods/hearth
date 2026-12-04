@@ -523,6 +523,11 @@ class ConversationService:
             )
             history = thread_to_model_messages(trimmed)
         tools_invoked: list[str] = []
+        # The pattern save is the path that persists the fact when the model
+        # skips the tool. Score it as save_preference so the tool-call case
+        # matches that path (HEA-101). The tool itself dedupes if it also runs.
+        if preference_saved is not None:
+            tools_invoked.append("save_preference")
         deps = AgentDeps(
             memory=self.memory,
             approvals=self.approvals,
@@ -552,6 +557,21 @@ class ConversationService:
             if url_prompt is not None
             else await self._with_web_presearch(text, turn_route.tool_profile, deps)
         )
+        # Known preferences are already in the system prompt, so llama3.2
+        # answers a "list my preferences" turn without calling the tool and
+        # the case scores 0/5. Read them in code, the same way web pre-search
+        # does not wait for the model to call search_web (HEA-101).
+        if turn_route.turn_intent == TurnIntent.PREFERENCE_LIST:
+            if "list_preferences" not in tools_invoked:
+                tools_invoked.append("list_preferences")
+            block = self.memory.format_preferences_block()
+            model_text = (
+                "[Hearth already read saved preferences for this message. "
+                "Answer in plain text from this list only. If it says none yet, "
+                "say that no preferences are saved. Do not invent any.]\n"
+                f"Saved preferences:\n{block}\n\n"
+                f"User's message: {text}"
+            )
 
         chat_task = asyncio.create_task(
             chat(

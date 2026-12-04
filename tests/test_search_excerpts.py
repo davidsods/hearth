@@ -49,3 +49,11 @@ def test_excerpts_ground_search_requires_key_terms() -> None:
         "F1 race recent",
         [("https://www.formula1.com/", "Max Verstappen won the latest F1 race.")],
     )
+    assert not search_excerpts.excerpts_ground_search(
+        "latest news NASA",
+        [("https://www.foxnews.com/", "Breaking news headlines from around the world.")],
+    )
+    assert search_excerpts.excerpts_ground_search(
+        "latest news NASA",
+        [("https://www.nasa.gov/news/", "NASA announced the Artemis II launch window.")],
+    )

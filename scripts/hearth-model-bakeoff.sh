@@ -7,7 +7,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
-PYTHON="${HEARTH_PYTHON:-python3}"
+
+# Pytest often runs from the project venv while `python3` on PATH is the
+# system interpreter, which cannot import hearth_daemon (HEA-102).
+hearth_bakeoff_python() {
+  if [[ -n "${HEARTH_PYTHON:-}" ]]; then
+    printf '%s\n' "$HEARTH_PYTHON"
+    return
+  fi
+  local candidate
+  for candidate in python3 "${ROOT}/.venv/bin/python" "${ROOT}/venv/bin/python"; do
+    if [[ "$candidate" == "python3" || -x "$candidate" ]]; then
+      if "$candidate" -c "import hearth_daemon.eval.bakeoff" >/dev/null 2>&1; then
+        printf '%s\n' "$candidate"
+        return
+      fi
+    fi
+  done
+  printf '%s\n' python3
+}
 
 usage() {
   cat <<'EOF'
@@ -39,4 +57,5 @@ if [ $# -eq 0 ]; then
   exit 1
 fi
 
+PYTHON="$(hearth_bakeoff_python)"
 exec "$PYTHON" -m hearth_daemon.eval.bakeoff "$@"

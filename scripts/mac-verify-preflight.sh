@@ -28,7 +28,10 @@ pass_check() {
   printf 'PREFLIGHT %s: PASS (%s)\n' "$check" "$detail"
 }
 
-if [[ "${PREFLIGHT_DRY_RUN}" == "1" ]] && [[ "$(uname -s)" != "Darwin" ]]; then
+# Dry-run skips live Mac checks on every OS. Gating this on "not Darwin"
+# made `pytest` on a Mac run pmset / Telegram and fail, while Linux CI passed
+# (HEA-102).
+if [[ "${PREFLIGHT_DRY_RUN}" == "1" ]]; then
   pass_check "battery" "dry-run"
   pass_check "locked" "dry-run"
   pass_check "display" "dry-run"

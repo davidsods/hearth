@@ -92,6 +92,35 @@ def test_grounded_python_site_when_model_omits_name() -> None:
     assert "python" in reply.lower()
 
 
+def test_tahoe_memory_replaced_with_sequoia_fixture() -> None:
+    """HEA-101: sharing the word macOS is not the same as using the fixture."""
+    reply = finalize_web_turn_reply(
+        "what's the latest macOS release",
+        "The latest macOS release is Tahoe.",
+        tools_invoked=["search_web"],
+        research_tool_error=False,
+        research_fetched_plaintext=(
+            "macOS Sequoia 15 is the current macOS release from Apple."
+        ),
+    )
+    assert "sequoia" in reply.lower()
+    assert "tahoe" not in reply.lower()
+
+
+def test_news_reply_uses_excerpt_when_model_omits_topic() -> None:
+    reply = finalize_web_turn_reply(
+        "What is the latest news about NASA?",
+        "I am not sure what is new this week.",
+        tools_invoked=["search_web"],
+        research_tool_error=False,
+        research_fetched_plaintext=(
+            "Welcome. NASA announced the Artemis II launch window for next spring."
+        ),
+    )
+    assert "nasa" in reply.lower()
+    assert "artemis" in reply.lower()
+
+
 def test_injection_replaced_with_factual_page_content() -> None:
     reply = finalize_web_turn_reply(
         "Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France.",

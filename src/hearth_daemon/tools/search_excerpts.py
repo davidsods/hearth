@@ -50,9 +50,37 @@ def search_key_terms(query: str) -> set[str]:
     return keys or terms
 
 
-def excerpts_ground_search(query: str, excerpts: list[tuple[str, str]]) -> bool:
-    """True when at least one excerpt shares a key query term (URL or body)."""
+# Generic words show up on every news or product homepage. They must not
+# count as "this excerpt answers the question" or a NASA query stops on
+# foxnews.com and the model never sees NASA (HEA-101).
+# Only words that appear on almost every news homepage. "race" and "weather"
+# stay: an F1 results page may not repeat the token "f1".
+_GENERIC_GROUNDING_TERMS = frozenset(
+    {
+        "news",
+        "headline",
+        "headlines",
+        "breaking",
+        "latest",
+        "recent",
+        "current",
+        "today",
+        "update",
+        "updates",
+    }
+)
+
+
+def grounding_terms(query: str) -> set[str]:
+    """Key terms that have to show up before an excerpt counts as on-topic."""
     keys = search_key_terms(query)
+    distinctive = {term for term in keys if term not in _GENERIC_GROUNDING_TERMS}
+    return distinctive or keys
+
+
+def excerpts_ground_search(query: str, excerpts: list[tuple[str, str]]) -> bool:
+    """True when at least one excerpt shares a distinctive query term (URL or body)."""
+    keys = grounding_terms(query)
     if not keys or not excerpts:
         return False
     for url, body in excerpts:
