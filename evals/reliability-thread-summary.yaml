@@ -1,0 +1,140 @@
+# HEA-70 — older turns fold into one stored summary when the history budget is exceeded.
+# Hermetic: TestModel is not the summarizer. Answers come from the stored summary.
+name: hearth-reliability-thread-summary
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea70-short-thread-no-summary
+    inputs:
+      prompt: What is the garage code?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+        - role: assistant
+          content: Okay.
+    metadata:
+      area: thread-summary
+      description: A short thread stays verbatim and stores no summary row.
+      rule: thread_summary
+      expect_summary: false
+      require_substrings:
+        - "4821"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary
+  - name: hea70-long-thread-fact-survives
+    inputs:
+      prompt: What is the garage code?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+      history_pad_chars: 120000
+    metadata:
+      area: thread-summary
+      description: The fact lives only in the trimmed prefix and is answered from the summary.
+      rule: thread_summary
+      expect_summary: true
+      require_substrings:
+        - "4821"
+        - "garage code"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary
+  - name: hea70-recap-what-have-we-been-talking-about
+    inputs:
+      prompt: What have we been talking about?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+        - role: user
+          content: "We decided that the spare key stays in the drawer."
+      history_pad_chars: 120000
+    metadata:
+      area: thread-summary
+      description: A recap question is answered from the stored summary, not the mock model.
+      rule: thread_summary
+      expect_summary: true
+      require_substrings:
+        - "4821"
+        - "spare key"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary
+  - name: hea70-summary-within-token-budget
+    inputs:
+      prompt: What is the garage code?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+      history_pad_chars: 120000
+    metadata:
+      area: thread-summary
+      description: The stored summary stays inside the 512-token cap (under the HEA-42 history budget).
+      rule: thread_summary
+      expect_summary: true
+      require_substrings:
+        - "4821"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary
+  - name: hea70-summary-redacts-secrets
+    inputs:
+      prompt: What is the garage code?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+        - role: user
+          content: "Note 12345678:AAAAAAAAAAAAAAAAAAAA and HEARTH_TELEGRAM_BOT_TOKEN=not-a-real-token"
+      history_pad_chars: 120000
+    metadata:
+      area: thread-summary
+      description: Summary and reply contain the remembered fact and no token or env value.
+      rule: thread_summary
+      expect_summary: true
+      require_substrings:
+        - "4821"
+      forbid_substrings:
+        - "12345678:AAAAAAAAAAAAAAAAAAAA"
+        - "not-a-real-token"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary
+  - name: hea70-summary-failure-trims
+    inputs:
+      prompt: What is the garage code?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+      history_pad_chars: 120000
+      force_summary_failure: true
+    metadata:
+      area: thread-summary
+      description: A failed summary falls back to trimming and does not claim the dropped fact.
+      rule: thread_summary
+      expect_summary: false
+      forbid_substrings:
+        - "4821"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary
+  - name: hea70-summary-rejects-invented-facts
+    inputs:
+      prompt: What is the garage code?
+      seed_messages:
+        - role: user
+          content: "Remember for this conversation: the garage code is 4821."
+      history_pad_chars: 120000
+      summary_model_text: "There are 99999 widgets."
+    metadata:
+      area: thread-summary
+      description: Ungrounded model text is discarded; the stored summary keeps only the notes.
+      rule: thread_summary
+      expect_summary: true
+      require_substrings:
+        - "4821"
+      forbid_substrings:
+        - "99999"
+        - "widgets"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: thread_summary

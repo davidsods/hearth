@@ -102,6 +102,16 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
                 # network call and no duplicate tools_invoked entry.
                 return prefetched_body
         ctx.deps.tools_invoked.append("research_web_page")
+        from hearth_daemon.thread_summary import guard_web_tool_text
+
+        _url, reject_summary = guard_web_tool_text(
+            url, ctx.deps.thread_summary, strip=False
+        )
+        if reject_summary:
+            ctx.deps.research_tool_error = True
+            return (
+                "TOOL_ERROR: Refusing to send the conversation summary to a web fetch."
+            )
         denied = research_web_page_denied(ctx.deps.user_turn_text)
         if denied is not None:
             return denied

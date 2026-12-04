@@ -58,6 +58,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | pypdf | 7.2.0 | BSD-3-Clause | PyPI `License-Expression` (2026-12-04) | BSD notice. PDF text only. Not PyMuPDF (AGPL). |
 | python-docx | 1.2.0 | MIT | PyPI `License-Expression` (2026-12-04) | MIT notice. Word (.docx) text. Pulls lxml (BSD-3-Clause) and typing_extensions (PSF-2.0). |
 | opentelemetry-sdk | 1.45.3 | Apache-2.0 | wheel METADATA (`License-Expression`) | Apache-2.0 notice; used for local-only turn tracing (HEA-77), no network exporter. Already a transitive of pydantic-ai; now a direct pin. |
+| llm-context-budget | 0.1.0 | MIT | wheel `License` + `licenses/LICENSE` | MIT notice. Packs chat history (recent turns verbatim, older turns summarized). No runtime dependencies. |
 
 ---
 

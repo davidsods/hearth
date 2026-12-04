@@ -392,6 +392,8 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
             runtime._install_web_fixture(fixtures, fail_hosts=fail_hosts)
         if parsed.hermetic_search_urls:
             runtime._install_hermetic_search(parsed.hermetic_search_urls)
+    if parsed.history_pad_chars > 0:
+        _seed_history_padding(runtime, chat_id, parsed.history_pad_chars)
 
     if parsed.peer_seed_messages:
         peer_id = f"{chat_id}:other"
@@ -405,6 +407,24 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
 
     if parsed.restart_before_prompt:
         runtime.service = runtime._build_service()
+    if (
+        parsed.history_pad_chars > 0
+        or parsed.force_summary_failure
+        or parsed.summary_model_text is not None
+    ):
+        runtime.service.settings = runtime.service.settings.model_copy(
+            update={"thread_summary_enabled": True}
+        )
+    runtime.service.force_summary_failure = parsed.force_summary_failure
+    if parsed.summary_model_text is not None:
+        canned = parsed.summary_model_text
+
+        async def _canned_summary(_notes: str) -> str:
+            return canned
+
+        runtime.service.summary_model_caller = _canned_summary
+    else:
+        runtime.service.summary_model_caller = None
 
     from hearth_daemon.notebook_store import set_note_write_failure_for_eval
 
@@ -428,7 +448,22 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     set_eval_attribute("tools_invoked", out.tools_invoked)
     set_eval_attribute("memory", runtime.memory)
     set_eval_attribute("pending_approval", runtime.approvals.has_pending(chat_id))
+    set_eval_attribute("chat_id", chat_id)
+    set_eval_attribute("thread_summary", runtime.memory.get_thread_summary(chat_id))
     return out
+
+
+def _seed_history_padding(runtime: EvalRuntime, chat_id: str, chars: int) -> None:
+    """Append user turns of the word "padding" so older facts fall outside the window.
+
+    The filler has no " is ", so the extractive summary cannot treat it as a fact.
+    """
+    chunk = "padding " * 40
+    remaining = chars
+    while remaining > 0:
+        piece = chunk[:remaining]
+        runtime.memory.append_message(chat_id, "user", piece)
+        remaining -= len(piece)
 
 
 def expected_skip_from_metadata(metadata: Any) -> tuple[bool, str]:

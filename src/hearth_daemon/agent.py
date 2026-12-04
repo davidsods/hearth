@@ -115,6 +115,7 @@ class AgentDeps:
     research_failure: str = ""
     web_search_grounding_failed: bool = False
     tool_results: list[ToolResultRecord] = field(default_factory=list)
+    thread_summary: str = ""
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
