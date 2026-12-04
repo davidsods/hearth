@@ -51,6 +51,14 @@ Every eval run records its trace id. Failing / flaky rows print `traces=<id,…>
 of the run prints `TRACES_DB: <path>` plus the command to open a trace. `run-summary.json`
 in the eval work dir lists trace ids per case. Grading and baselines are unchanged.
 
+## Round-trip harness
+
+`make roundtrip` (see [telegram-roundtrip.md](telegram-roundtrip.md)) reads this database
+after each live Telegram reply. A case with `required_tool` passes only when that name is
+in the turn's `tools_invoked` list or on a matching tool / pre-search span, and the span
+is not a failure (`status: error`, `ok: false`, or a `TOOL_ERROR` result). A broken tool
+fails that case with one plain sentence. Grading never uploads the trace.
+
 ## Settings
 
 | Env | Default | Meaning |

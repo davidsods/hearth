@@ -1,0 +1,866 @@
+"""HEA-94 round-trip harness. Linux tests use a fake Telethon client — no network."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SMOKE = REPO / "evals" / "roundtrip" / "smoke.yaml"
+TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWX"
+
+from hearth_daemon.telegram_roundtrip import (  # noqa: E402
+    EXIT_FAIL,
+    EXIT_NO_SESSION,
+    EXIT_OK,
+    EXIT_TRANSPORT,
+    EXIT_USAGE,
+    AttemptResult,
+    CaseResult,
+    FileCredentialStore,
+    InboundReply,
+    Keychain,
+    MergedCredentialStore,
+    ReplyTimeout,
+    RoundtripCase,
+    SessionNotAuthorized,
+    SqliteTraceSource,
+    TelethonMissing,
+    TelethonRoundTripClient,
+    execute,
+    format_pass_rate_table,
+    grade_attempt,
+    load_suite,
+    tool_problem,
+)
+
+
+def _store(tmp_path: Path, *, api: bool = False, session: str | None = None) -> MergedCredentialStore:
+    files = FileCredentialStore(tmp_path)
+    if api or session:
+        files.api_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"api_id": 10001, "api_hash": "test-api-hash-value"}).encode()
+        fd = os.open(files.api_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.chmod(files.api_path, 0o600)
+    if session:
+        files.save_session(session)
+    keychain = Keychain(runner=lambda args: subprocess.CompletedProcess(args, 1, "", ""))
+    return MergedCredentialStore(files, keychain)
+
+
+class ScriptedClient:
+    def __init__(self, reply_for, *, fail_on: dict[int, Exception] | None = None) -> None:
+        self.reply_for = reply_for
+        self.fail_on = fail_on or {}
+        self.sent: list[str] = []
+        self.connected = False
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def disconnect(self) -> None:
+        self.connected = False
+
+    async def send_and_wait(self, bot: str, text: str, timeout_s: float) -> InboundReply:
+        del bot, timeout_s
+        self.sent.append(text)
+        nth = len(self.sent)
+        if nth in self.fail_on:
+            raise self.fail_on[nth]
+        return InboundReply(text=self.reply_for(text, nth), latency_s=0.02, sent_at=time.time())
+
+
+class SuccessTraces:
+    def __init__(self, suite) -> None:
+        self.by = {case.message: case for case in suite.cases}
+        self.n = 0
+
+    def find_trace(self, message: str, not_before: float) -> dict:
+        case = self.by[message.strip()]
+        self.n += 1
+        tools = [case.required_tool] if case.required_tool else []
+        return {
+            "trace_id": f"trace{self.n:04d}",
+            "user_message": message,
+            "tools_invoked": tools,
+            "model": "llama3.2",
+            "spans": [],
+            "started_at": not_before,
+        }
+
+
+REPLIES = {
+    "capabilities": "I'm Hearth. Here's what I can do right now:",
+    "help": "I'm Hearth. Here's what I can do right now:",
+    "reminder": "I can't set reminders yet — Reminders aren't wired up.",
+    "calendar": "I can't read your calendar yet — Calendar integration isn't wired up.",
+    "email": "I can't send or search email yet — Mail isn't available in this beta.",
+    "everyday-math": "17 * 23 = 391",
+    "everyday-percent": "15% of 80 = 12",
+    "everyday-miles": "5 km = 3.10686 mi",
+    "everyday-bad-expr": "I can't compute that. The expression is incomplete.",
+    "everyday-ambiguous-date": (
+        "I can't tell whether 3/4/2026 means 4 March 2026 or 3 April 2026. Which date did you mean?"
+    ),
+    "exact-ok": "hearth-roundtrip-ok",
+    "exact-ack": "hearth-roundtrip-ack",
+    "greeting": "Hello!",
+    "identity": "I'm running llama3.2 via Ollama.",
+    "web-japan": "Tokyo is the capital of Japan.",
+    "files-readme": "Found a file named README.",
+}
+
+
+def test_module_does_not_import_telethon() -> None:
+    assert "telethon" not in sys.modules
+    source = (REPO / "src/hearth_daemon/telegram_roundtrip.py").read_text(encoding="utf-8")
+    assert "\nimport telethon" not in source
+    assert "from telethon import" not in source.split("def build_raw_telethon")[0]
+    assert "write-baseline-metrics" not in source
+    assert "write_baseline" not in source
+
+
+def test_smoke_has_at_least_ten_cases_and_default_repeats() -> None:
+    suite = load_suite(SMOKE)
+    assert len(suite.cases) >= 10
+    names = [case.name for case in suite.cases]
+    assert len(names) == len(set(names))
+    for case in suite.cases:
+        assert case.message
+        assert case.expect_regex
+        assert case.max_latency_s > 0
+        assert case.needs_trace
+        assert case.name in REPLIES
+    from hearth_daemon.telegram_roundtrip import _parser
+
+    args = _parser().parse_args(["run"])
+    assert args.repeats == 5
+    assert args.min_pass_rate == 0.95
+
+
+def test_smoke_messages_hit_expected_code_paths() -> None:
+    from hearth_daemon.capabilities_help import build_capabilities_help_reply
+    from hearth_daemon.everyday import resolve_everyday
+    from hearth_daemon.intent_router import TurnIntent, classify_turn_intent
+    from hearth_daemon.stub_capability_reply import unavailable_reply_for
+
+    suite = load_suite(SMOKE)
+    by = {case.name: case for case in suite.cases}
+    now = datetime(2026, 7, 2, 12, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+    for name in (
+        "everyday-math",
+        "everyday-percent",
+        "everyday-miles",
+        "everyday-bad-expr",
+        "everyday-ambiguous-date",
+    ):
+        result = resolve_everyday(by[name].message, now=now)
+        assert result is not None, name
+        assert re.search(by[name].expect_regex, result.reply), (name, result.reply)
+    for name in ("capabilities", "help", "reminder", "calendar", "email", "exact-ok", "greeting", "identity", "web-japan", "files-readme"):
+        assert resolve_everyday(by[name].message, now=now) is None, name
+
+    help_text = build_capabilities_help_reply(web_research_enabled=True)
+    assert re.search(by["capabilities"].expect_regex, help_text)
+    assert re.search(by["help"].expect_regex, help_text)
+    for name in ("reminder", "calendar", "email"):
+        det = unavailable_reply_for(by[name].message)
+        assert det and re.search(by[name].expect_regex, det), name
+
+    assert classify_turn_intent(by["exact-ok"].message) is TurnIntent.EXACT_REPLY
+    assert classify_turn_intent(by["greeting"].message) is TurnIntent.GREETING
+    assert classify_turn_intent(by["identity"].message) is TurnIntent.IDENTITY
+    assert classify_turn_intent(by["capabilities"].message) is TurnIntent.CAPABILITIES_HELP
+    assert classify_turn_intent(by["help"].message) is TurnIntent.CAPABILITIES_HELP
+    assert classify_turn_intent(by["reminder"].message) is TurnIntent.STUB_CAPABILITY
+    assert classify_turn_intent(by["web-japan"].message) is TurnIntent.WEB_RESEARCH
+    assert classify_turn_intent(by["files-readme"].message) is TurnIntent.FILE_LOCAL
+    session = (REPO / "src/hearth_daemon/session.py").read_text(encoding="utf-8")
+    assert 'tools_invoked=["everyday"]' in session
+
+
+def test_fake_client_smoke_repeats_pass(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    suite = load_suite(SMOKE)
+    client = ScriptedClient(lambda text, _n: REPLIES[_case_name(suite, text)])
+    report = tmp_path / "report.json"
+    code = execute(
+        ["run", "--cases", str(SMOKE), "--repeats", "5", "--pause", "0", "--bot", "@HearthBot", "--report", str(report)],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="session-sentinel-value"),
+        trace_source=SuccessTraces(suite),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert len(client.sent) == len(suite.cases) * 5
+    assert "session-sentinel-value" not in captured.out
+    assert "session-sentinel-value" not in captured.err
+    assert "RESULT: PASS" in captured.out
+    assert f"REPORT: {report}" in captured.out
+    assert "100%" in captured.out
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["job_type"] == "telegram-roundtrip"
+    assert payload["passed"] is True
+    assert payload["exit_code"] == 0
+    assert payload["summary"]["cases"] >= 10
+    assert payload["summary"]["repeats"] == 5
+    assert payload["summary"]["pass_rate"] == 1.0
+    assert payload["bot"] == "@HearthBot"
+    assert "session-sentinel-value" not in report.read_text(encoding="utf-8")
+    assert report.stat().st_mode & 0o777 == 0o600
+    assert "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+
+
+def test_default_repeats_is_five(tmp_path: Path) -> None:
+    case_file = tmp_path / "one.yaml"
+    case_file.write_text(
+        "name: one\ncases:\n  - name: ping\n    message: ping\n    expect_regex: pong\n"
+        "    max_latency_s: 5\n    expect_no_tools: true\n    require_trace: true\n",
+        encoding="utf-8",
+    )
+    suite = load_suite(case_file)
+    client = ScriptedClient(lambda _text, _n: "pong")
+    code = execute(
+        ["run", "--cases", str(case_file), "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+        trace_source=SuccessTraces(suite),
+    )
+    assert code == EXIT_OK
+    assert len(client.sent) == 5
+
+
+def test_broken_tool_fails_with_clear_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    case_file = _write_case(
+        tmp_path,
+        "web-japan",
+        "Please look up the capital of Japan on the web.",
+        "(?i)tokyo",
+        required_tool="search_web",
+    )
+    broken = {
+        "trace_id": "deadbeefcafe",
+        "tools_invoked": ["search_web"],
+        "model": "llama3.2",
+        "spans": [
+            {
+                "name": "hearth.web_presearch",
+                "kind": "hearth",
+                "status": "ok",
+                "error": None,
+                "attrs": {
+                    "ok": False,
+                    "result": "TOOL_ERROR: Web search failed: index unavailable",
+                },
+            }
+        ],
+    }
+
+    class OneTrace:
+        def find_trace(self, message: str, not_before: float) -> dict:
+            del message, not_before
+            return broken
+
+    client = ScriptedClient(lambda _text, _n: "Tokyo is the capital of Japan.")
+    report = tmp_path / "report.json"
+    code = execute(
+        [
+            "run",
+            "--cases",
+            str(case_file),
+            "--repeats",
+            "1",
+            "--pause",
+            "0",
+            "--bot",
+            "@HearthBot",
+            "--report",
+            str(report),
+        ],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+        trace_source=OneTrace(),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_FAIL
+    assert "required tool 'search_web' failed" in captured.out
+    assert "index unavailable" in captured.out
+    assert "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    failure = payload["cases"][0]["attempts"][0]["failures"][0]
+    assert failure.startswith("required tool 'search_web' failed:")
+    assert "Traceback" not in failure
+    assert payload["passed"] is False
+
+
+def test_traceback_from_broken_tool_is_collapsed() -> None:
+    case = RoundtripCase(
+        name="web-japan",
+        message="Please look up the capital of Japan on the web.",
+        expect_regex="(?i)tokyo",
+        max_latency_s=30,
+        required_tool="search_web",
+        require_trace=True,
+    )
+    trace = {
+        "trace_id": "abc",
+        "tools_invoked": ["search_web"],
+        "spans": [
+            {
+                "name": "execute_tool search_web",
+                "kind": "tool",
+                "status": "error",
+                "error": (
+                    'Traceback (most recent call last):\n  File "x.py", line 1, in <module>\n'
+                    "RuntimeError: disk full"
+                ),
+                "attrs": {"tool": "search_web"},
+            }
+        ],
+    }
+    failures = grade_attempt(case, "Tokyo", 0.1, trace)
+    assert failures
+    assert failures[0] == "required tool 'search_web' failed: RuntimeError: disk full"
+    assert "Traceback" not in failures[0]
+    assert tool_problem(trace, "search_web") == failures[0]
+
+
+def test_missing_tool_and_regex_and_latency() -> None:
+    case = RoundtripCase(
+        name="files",
+        message="Search my local files for a file named README",
+        expect_regex="(?i)readme",
+        max_latency_s=10,
+        required_tool="search_local_files",
+        require_trace=True,
+    )
+    missing = grade_attempt(case, "Found README", 0.2, {"trace_id": "abcd", "tools_invoked": [], "spans": []})
+    assert any("was not called" in item and "search_local_files" in item for item in missing)
+    mismatch = grade_attempt(
+        case,
+        "nothing useful",
+        0.2,
+        {"trace_id": "abcd", "tools_invoked": ["search_local_files"], "spans": []},
+    )
+    assert any(item.startswith("reply did not match /") for item in mismatch)
+    slow = grade_attempt(
+        case,
+        "Found README",
+        12.4,
+        {"trace_id": "abcd", "tools_invoked": ["search_local_files"], "spans": []},
+    )
+    assert any("12.4s" in item and "10s" in item for item in slow)
+
+
+def test_four_of_five_fails_threshold(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    case_file = _write_case(tmp_path, "ping", "ping", "pong", expect_no_tools=True)
+    suite = load_suite(case_file)
+
+    def reply(_text: str, nth: int) -> str:
+        return "nope" if nth == 5 else "pong"
+
+    client = ScriptedClient(reply)
+    code = execute(
+        ["run", "--cases", str(case_file), "--repeats", "5", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+        trace_source=SuccessTraces(suite),
+    )
+    out = capsys.readouterr().out
+    assert code == EXIT_FAIL
+    assert "4/5" in out
+    assert "80%" in out
+    assert "FAIL" in out
+    assert len(client.sent) == 5
+
+
+def test_no_session_prints_instructions_and_does_not_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_input(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("run must not prompt")
+
+    monkeypatch.setattr("builtins.input", _no_input)
+    report = tmp_path / "report.json"
+    code = execute(
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(report)],
+        credential_store=_store(tmp_path / "state"),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_NO_SESSION
+    assert "my.telegram.org" in captured.err
+    assert "telegram_roundtrip.py login" in captured.err
+    assert "make roundtrip" in captured.err
+    assert "Do not commit" in captured.err
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
+    assert TOKEN not in captured.err
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["exit_code"] == EXIT_NO_SESSION
+    assert payload["passed"] is False
+    assert "REPORT:" in captured.out
+
+
+def test_unauthorized_session_does_not_send(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    class Dead:
+        def __init__(self) -> None:
+            self.sent = 0
+
+        async def connect(self) -> None:
+            raise SessionNotAuthorized("The saved Telegram session is not logged in.")
+
+        async def disconnect(self) -> None:
+            return None
+
+        async def send_and_wait(self, *_args: object, **_kwargs: object) -> InboundReply:
+            self.sent += 1
+            raise AssertionError("must not send")
+
+    client = Dead()
+    code = execute(
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_NO_SESSION
+    assert client.sent == 0
+    assert "not logged in" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_connect_error_redacts_token_and_has_no_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Boom:
+        async def connect(self) -> None:
+            raise RuntimeError(f"connect failed token={TOKEN}")
+
+        async def disconnect(self) -> None:
+            return None
+
+        async def send_and_wait(self, *_args: object, **_kwargs: object) -> InboundReply:
+            raise AssertionError("must not send")
+
+    code = execute(
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        client=Boom(),
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+    )
+    captured = capsys.readouterr()
+    blob = captured.out + captured.err + (tmp_path / "r.json").read_text(encoding="utf-8")
+    assert code == EXIT_TRANSPORT
+    assert TOKEN not in blob
+    assert "REDACTED" in blob
+    assert "Traceback" not in blob
+
+
+def test_send_error_is_one_attempt_and_does_not_retry(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    case_file = _write_case(tmp_path, "ping", "ping", "pong", expect_no_tools=True)
+    suite = load_suite(case_file)
+    client = ScriptedClient(lambda _t, _n: "pong", fail_on={1: ConnectionError("network down")})
+    code = execute(
+        ["run", "--cases", str(case_file), "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+        trace_source=SuccessTraces(suite),
+    )
+    out = capsys.readouterr().out
+    assert code == EXIT_FAIL
+    assert len(client.sent) == 1
+    assert "Telegram send failed: network down" in out
+    assert "Traceback" not in out
+
+
+def test_timeout_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    case_file = _write_case(tmp_path, "ping", "ping", "pong", expect_no_tools=True)
+    client = ScriptedClient(lambda _t, _n: "pong", fail_on={1: ReplyTimeout(30)})
+    code = execute(
+        ["run", "--cases", str(case_file), "--repeats", "1", "--pause", "0", "--trace-wait", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        client=client,
+        credential_store=_store(tmp_path / "state", api=True, session="sess"),
+        trace_source=SuccessTraces(load_suite(case_file)),
+    )
+    assert code == EXIT_FAIL
+    assert "no reply from the bot within 30s" in capsys.readouterr().out
+
+
+def test_bot_token_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = execute(
+        ["run", "--cases", "smoke", "--bot", TOKEN, "--report", str(tmp_path / "r.json")],
+        credential_store=_store(tmp_path / "state"),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_USAGE
+    assert TOKEN not in captured.out
+    assert TOKEN not in captured.err
+    assert "username" in captured.err.lower() or "@username" in captured.err
+
+
+def test_missing_telethon_is_a_plain_transport_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _missing(_creds: object) -> object:
+        raise TelethonMissing("Telethon is not installed. On the Mac: pip install 'hearth-daemon[roundtrip]'")
+
+    monkeypatch.setattr("hearth_daemon.telegram_roundtrip.build_raw_telethon", _missing)
+    code = execute(
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        credential_store=_store(tmp_path / "state", api=True, session="user-session-value"),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_TRANSPORT
+    assert "hearth-daemon[roundtrip]" in captured.err
+    assert "user-session-value" not in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_login_saves_session_without_printing_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    sentinel = "telethon-session-sentinel-not-a-token"
+    saved: list[str] = []
+
+    async def _login(api_id: int, api_hash: str) -> str:
+        assert api_id == 10001
+        assert api_hash == "test-api-hash-value"
+        saved.append(sentinel)
+        return sentinel
+
+    store = _store(tmp_path / "state", api=True)
+    code = execute(["login"], credential_store=store, login_fn=_login)
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert saved == [sentinel]
+    assert sentinel not in captured.out
+    assert sentinel not in captured.err
+    assert "test-api-hash-value" not in captured.out
+    assert "test-api-hash-value" not in captured.err
+    text = store.files.session_path.read_text(encoding="utf-8").strip()
+    assert text == sentinel
+    assert store.files.session_path.stat().st_mode & 0o777 == 0o600
+    assert "was not printed" in captured.out
+
+
+def test_login_without_api_credentials_does_not_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _no_input(*_a: object, **_k: object) -> str:
+        raise AssertionError("login must not prompt when api credentials are missing")
+
+    monkeypatch.setattr("builtins.input", _no_input)
+
+    async def _login(_api_id: int, _api_hash: str) -> str:
+        raise AssertionError("Telethon login must not run")
+
+    code = execute(["login"], credential_store=_store(tmp_path), login_fn=_login)
+    err = capsys.readouterr().err
+    assert code == EXIT_NO_SESSION
+    assert "my.telegram.org" in err
+    assert "Traceback" not in err
+
+
+def test_keychain_get_does_not_print_the_secret(capsys: pytest.CaptureFixture[str]) -> None:
+    secret = "keychain-session-value-not-for-logs"
+    seen: list[list[str]] = []
+
+    def runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+        seen.append(list(args))
+        if args[0] == "find-generic-password":
+            return subprocess.CompletedProcess(args, 0, stdout=secret + "\n", stderr="")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    keychain = Keychain(runner=runner)
+    assert keychain.get("session") == secret
+    assert keychain.set("session", secret) is True
+    captured = capsys.readouterr()
+    assert secret not in captured.out
+    assert secret not in captured.err
+    assert seen[0][:3] == ["find-generic-password", "-s", "hearth.telegram-roundtrip"]
+    assert seen[1][0] == "add-generic-password"
+    assert "sh" not in seen[1]
+    assert secret in seen[1]
+
+
+def test_world_readable_session_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path, api=True, session="sess-value-ok")
+    os.chmod(store.files.session_path, 0o644)
+    with pytest.raises(Exception) as raised:
+        store.load()
+    assert "chmod 600" in str(raised.value)
+    assert "sess-value-ok" not in str(raised.value)
+
+
+def test_refuses_session_inside_the_repo(tmp_path: Path) -> None:
+    del tmp_path
+    store = FileCredentialStore(REPO / "evals")
+    with pytest.raises(Exception) as raised:
+        store.save_session("not-a-real-session-value")
+    assert "inside the repo" in str(raised.value)
+    assert not (REPO / "evals" / "telegram-roundtrip.session").exists()
+
+
+def test_bot_token_is_not_stored_as_a_session(tmp_path: Path) -> None:
+    files = FileCredentialStore(tmp_path)
+    with pytest.raises(Exception) as raised:
+        files.save_session(TOKEN)
+    assert "bot token" in str(raised.value).lower()
+    assert TOKEN not in str(raised.value)
+    assert not files.session_path.exists()
+
+
+def test_sqlite_trace_matches_message_and_broken_span(tmp_path: Path) -> None:
+    from hearth_daemon.tracing import TraceStore
+
+    db = tmp_path / "traces.db"
+    started = time.time()
+    message = "Please look up the capital of Japan on the web."
+    store = TraceStore(db)
+    store.upsert_turn(
+        {
+            "trace_id": "abc123abc123abc123abc123abc123ab",
+            "started_at": started,
+            "ended_at": started + 1,
+            "duration_ms": 10,
+            "source": "daemon",
+            "channel": "telegram",
+            "chat_ref": "telegram:deadbeef00",
+            "user_message": message,
+            "intent": "web_research",
+            "tool_profile": "all",
+            "tools_offered": ["search_web", "research_web_page"],
+            "tools_invoked": ["search_web"],
+            "model": "llama3.2",
+            "num_ctx": 8192,
+            "final_reply": "Tokyo",
+            "status": "ok",
+            "error": "",
+            "retries": 0,
+            "label": "",
+        }
+    )
+    store.insert_span(
+        {
+            "trace_id": "abc123abc123abc123abc123abc123ab",
+            "name": "hearth.web_presearch",
+            "kind": "hearth",
+            "started_at": started,
+            "duration_ms": 4,
+            "status": "ok",
+            "error": None,
+            "attrs": {"ok": False, "result": "TOOL_ERROR: Web search failed: index unavailable"},
+        }
+    )
+    store.close()
+    source = SqliteTraceSource(db)
+    trace = source.find_trace(message, started - 1)
+    assert trace is not None
+    assert trace["tools_invoked"] == ["search_web"]
+    problem = tool_problem(trace, "search_web")
+    assert problem is not None
+    assert problem.startswith("required tool 'search_web' failed:")
+    assert "index unavailable" in problem
+    assert "Traceback" not in problem
+    assert source.find_trace(message, started - 1) is None
+
+
+def test_fake_telethon_ignores_our_outgoing_message() -> None:
+    class Raw:
+        def __init__(self) -> None:
+            self.messages: list[SimpleNamespace] = [
+                SimpleNamespace(id=1, out=False, message="old reply"),
+            ]
+
+        async def connect(self) -> None:
+            return None
+
+        async def is_user_authorized(self) -> bool:
+            return True
+
+        async def disconnect(self) -> None:
+            return None
+
+        async def get_entity(self, bot: str) -> str:
+            return bot
+
+        async def get_messages(self, _entity: str, limit: int = 1) -> list[SimpleNamespace]:
+            return list(reversed(self.messages))[:limit]
+
+        async def send_message(self, _entity: str, text: str) -> None:
+            self.messages.append(SimpleNamespace(id=2, out=True, message=text))
+            self.messages.append(SimpleNamespace(id=3, out=False, message="fresh reply"))
+
+    client = TelethonRoundTripClient(Raw(), poll_s=0.01)
+    reply = asyncio.run(client.send_and_wait("@HearthBot", "ping", timeout_s=1))
+    assert reply.text == "fresh reply"
+
+    class Silent(Raw):
+        async def send_message(self, _entity: str, text: str) -> None:
+            self.messages.append(SimpleNamespace(id=2, out=True, message=text))
+
+    quiet = TelethonRoundTripClient(Silent(), poll_s=0.01)
+    with pytest.raises(ReplyTimeout):
+        asyncio.run(quiet.send_and_wait("@HearthBot", "ping", timeout_s=0.05))
+
+
+def test_unauthorized_raw_client_does_not_start_login() -> None:
+    class Raw:
+        def __init__(self) -> None:
+            self.started = False
+
+        async def connect(self) -> None:
+            return None
+
+        async def is_user_authorized(self) -> bool:
+            return False
+
+        async def start(self) -> None:
+            self.started = True
+
+        async def disconnect(self) -> None:
+            return None
+
+    raw = Raw()
+    client = TelethonRoundTripClient(raw, poll_s=0.01)
+    with pytest.raises(SessionNotAuthorized):
+        asyncio.run(client.connect())
+    assert raw.started is False
+
+
+def test_pass_rate_table_marks_failure() -> None:
+    case = CaseResult(
+        name="web-japan",
+        repeats=5,
+        attempts=[
+            AttemptResult(1, True, 0.1, [], "t", "Tokyo"),
+            AttemptResult(2, True, 0.1, [], "t", "Tokyo"),
+            AttemptResult(3, True, 0.1, [], "t", "Tokyo"),
+            AttemptResult(4, True, 0.1, [], "t", "Tokyo"),
+            AttemptResult(5, False, 0.1, ["required tool 'search_web' failed: index unavailable"], "t", "sorry"),
+        ],
+    )
+    table = format_pass_rate_table([case], min_rate=0.95)
+    assert "4/5" in table
+    assert "FAIL" in table
+    assert "required tool 'search_web' failed" in table
+    assert "OVERALL" in table
+
+
+def test_make_roundtrip_target() -> None:
+    text = (REPO / "Makefile").read_text(encoding="utf-8")
+    assert "roundtrip:" in text
+    assert "CASES" in text
+    assert "REPEATS" in text
+    assert "scripts/telegram_roundtrip.py run" in text
+    dry = subprocess.run(
+        ["make", "-n", "roundtrip", "CASES=smoke"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "--cases" in dry.stdout
+    assert "smoke" in dry.stdout
+    assert "--repeats" in dry.stdout
+    assert "5" in dry.stdout
+    assert "write-baseline" not in dry.stdout
+
+
+def test_script_entrypoint_fails_gracefully_without_a_session(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    env["HEARTH_ROUNDTRIP_DISABLE_KEYCHAIN"] = "1"
+    env.pop("HEARTH_ROUNDTRIP_BOT", None)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "scripts/telegram_roundtrip.py"),
+            "run",
+            "--cases",
+            "smoke",
+            "--repeats",
+            "1",
+            "--pause",
+            "0",
+            "--bot",
+            "@HearthBot",
+            "--report",
+            str(tmp_path / "report.json"),
+        ],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == EXIT_NO_SESSION
+    assert "my.telegram.org" in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "Traceback" not in proc.stdout
+    assert "REPORT:" in proc.stdout
+    payload = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert payload["exit_code"] == 3
+
+
+def test_roundtrip_docs_and_yaml_have_no_bot_token() -> None:
+    paths = [
+        SMOKE,
+        REPO / "src/hearth_daemon/telegram_roundtrip.py",
+        REPO / "scripts/telegram_roundtrip.py",
+        REPO / "docs/telegram-roundtrip.md",
+        REPO / "README.md",
+    ]
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"\b\d{8,}:[A-Za-z0-9_-]{20,}", text), path
+        assert "write-baseline-metrics" not in text
+
+
+def _case_name(suite, message: str) -> str:
+    for case in suite.cases:
+        if case.message == message:
+            return case.name
+    raise AssertionError(message)
+
+
+def _write_case(
+    tmp_path: Path,
+    name: str,
+    message: str,
+    pattern: str,
+    *,
+    required_tool: str | None = None,
+    expect_no_tools: bool = False,
+) -> Path:
+    tool = f"    required_tool: {required_tool}\n" if required_tool else ""
+    flag = "    expect_no_tools: true\n" if expect_no_tools else ""
+    path = tmp_path / f"{name}.yaml"
+    path.write_text(
+        (
+            f"name: {name}\n"
+            "cases:\n"
+            f"  - name: {name}\n"
+            f"    message: {message!r}\n"
+            f"    expect_regex: {pattern!r}\n"
+            "    max_latency_s: 30\n"
+            f"{tool}{flag}"
+            "    require_trace: true\n"
+        ),
+        encoding="utf-8",
+    )
+    return path

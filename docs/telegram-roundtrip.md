@@ -1,0 +1,109 @@
+# Telegram round-trip harness (HEA-94)
+
+`make roundtrip CASES=smoke` logs in as a **dedicated Telegram user** (not the Hearth bot),
+sends the cases in [`evals/roundtrip/smoke.yaml`](../evals/roundtrip/smoke.yaml), waits for
+each reply, and checks:
+
+* the reply matches `expect_regex`
+* the reply arrived within `max_latency_s`
+* when the case sets `required_tool`, that tool ran in the local [HEA-77 trace](tracing.md)
+  and the trace does not record a failure (`status: error`, `ok: false`, or `TOOL_ERROR`)
+* when the case sets `expect_no_tools`, the trace's `tools_invoked` list is empty
+
+Default is **5 repeats** per case. Stdout is a pass-rate table plus `REPORT: <path>` and
+`RESULT: PASS` or `RESULT: FAIL`. The JSON report is mode `0600` under
+`~/.hearth/roundtrip-report.json` unless `--report` is set. With five repeats, the default
+95% bar means **5/5** for every case.
+
+The user client is **[Telethon](https://pypi.org/project/Telethon/) 1.46.0 (MIT)**. It is an
+optional extra and is **not** installed into `Hearth.app`. Pyrogram and Hydrogram are
+LGPL-3.0 and are not used. See [Build vs buy](build-vs-buy.md).
+
+## One-time test-account setup
+
+Do this **once, on the Mac, yourself**. The agent and CI cannot log in. `make roundtrip`
+never asks for a phone number, a login code, or a bot token. If no session is saved it
+prints these steps and exits **3**.
+
+1. Create a dedicated Telegram **user** for round trips. Do not reuse the Hearth bot.
+2. At <https://my.telegram.org> create an application. Keep `api_id` and `api_hash` on
+   this Mac. Store them in the login keychain (placeholders only — type your own values,
+   do not commit them):
+
+   ```bash
+   security add-generic-password -U -A -s hearth.telegram-roundtrip -a api_id -w '<api_id>'
+   security add-generic-password -U -A -s hearth.telegram-roundtrip -a api_hash -w '<api_hash>'
+   ```
+
+   Or write `~/.hearth/telegram-roundtrip-api.json` with mode `0600` (outside the repo)
+   containing `api_id` and `api_hash`.
+
+3. Install the extra into the interpreter you will use to run the harness, then log in
+   once. Telethon asks for the phone number and the code Telegram sends:
+
+   ```bash
+   pip install 'hearth-daemon[roundtrip]'
+   python scripts/telegram_roundtrip.py login
+   ```
+
+   The session is saved to `~/.hearth/telegram-roundtrip.session` (mode `0600`) and, when
+   `security` is available, to keychain service `hearth.telegram-roundtrip` account
+   `session`. The value is not printed.
+
+4. Set `HEARTH_ROUNDTRIP_BOT` to the Hearth bot's **@username**. That is not a bot token.
+5. With the daemon running and `HEARTH_TRACING` left on (the default):
+
+   ```bash
+   make roundtrip CASES=smoke
+   ```
+
+   `make` uses `.venv/bin/python` when that exists, otherwise the installed app
+   venv (`~/Library/Application Support/Hearth/venv`), otherwise `python3`.
+   Install the extra into that same interpreter. Override with `make roundtrip PYTHON=...`.
+
+Nothing from steps 2–3 belongs in git, Linear, CI logs, or a pull request. `*.session` and
+`telegram-roundtrip-api.json` are gitignored. A session file that is group- or
+world-readable is refused until you `chmod 600` it.
+
+## Exit codes
+
+A Mac eval queue (HEA-84) can enqueue this as one job. The contract is the CLI, not a
+library call:
+
+| Code | Meaning |
+|------|---------|
+| 0 | Every case met `--min-pass-rate` (default 0.95) |
+| 1 | Graded failure. The JSON report is still written |
+| 2 | Bad arguments or case file |
+| 3 | No saved user session. Instructions on stderr. No prompt |
+| 4 | Telethon is missing, or the client could not connect |
+
+```bash
+python scripts/telegram_roundtrip.py run \
+  --cases smoke \
+  --repeats 5 \
+  --bot '@YourHearthBot' \
+  --report "$HOME/.hearth/roundtrip-report.json"
+echo $?
+# stdout ends with REPORT: <absolute path>
+```
+
+`--cases smoke` loads `evals/roundtrip/smoke.yaml`. A path to another YAML file works the
+same way. The harness does not update eval baselines.
+
+## What a broken tool looks like
+
+If the trace shows `search_web` ran and the pre-search span has `ok: false` or a
+`TOOL_ERROR` result, the matching case fails with one plain line, for example:
+
+```text
+required tool 'search_web' failed: TOOL_ERROR: Web search failed: index unavailable
+```
+
+That line is the whole message. There is no traceback in the table or the JSON report.
+
+## Linux tests
+
+`tests/test_telegram_roundtrip.py` runs on Ubuntu with a fake client that implements the
+same async methods the harness calls (`connect`, `send_message`, `get_messages`). It does
+not import Telethon and does not read the login keychain.

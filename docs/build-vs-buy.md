@@ -29,6 +29,16 @@ Compared before writing the queue (permissive licenses only):
 
 A plain SQLite table is the other option the issue names. The launchd poll is the only wake-up. Restart survival, "mark the crashed job failed", and `hearth eval queue` are rows in that table.
 
+## Live Telegram round trips (HEA-94)
+
+| Need | Choice | Why |
+|------|--------|-----|
+| MTProto **user** client (a bot cannot read another bot's replies) | **[Telethon](https://pypi.org/project/Telethon/) 1.46.0 (MIT)** | Issue reuse target. Pure Python. Session string can live in the keychain or a mode-0600 file outside the repo. Optional extra; not in the app bundle. **pyaes** MIT, **rsa** Apache-2.0. **cryptg** is left out. |
+| Pyrogram, Hydrogram | rejected | LGPL-3.0 user clients. |
+| [tgtest](https://pypi.org/project/tgtest/) (MIT) | rejected as the runner | YAML + Telethon E2E, but the runner is pytest, it does not read HEA-77 `traces.db`, and it does not emit the pass-rate JSON / exit codes a queue job needs. |
+| [teletest-api](https://github.com/dexoon/teletest-api) (Apache-2.0) | rejected | Extra HTTP service; session string is an environment variable, which is easy to leak into logs. |
+| telegram-bot-tester (MIT) | rejected | Needs a Redis server beside the Mac daemon. |
+
 ## Web and document Q&A (HEA-72)
 
 | Need | Choice | Why |

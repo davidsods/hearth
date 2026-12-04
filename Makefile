@@ -1,0 +1,19 @@
+# HEA-94 live Telegram round trips. CASES selects evals/roundtrip/<name>.yaml.
+# REPEATS defaults to 5. The report is outside the repo (mode 0600).
+# Does not update eval baselines.
+
+# Use the interpreter that has the roundtrip extra. Prefer the checkout venv,
+# then the installed app venv, unless PYTHON is set.
+ifeq ($(origin PYTHON), undefined)
+PYTHON := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [ -x "$$HOME/Library/Application Support/Hearth/venv/bin/python" ]; then printf '%s\n' "$$HOME/Library/Application Support/Hearth/venv/bin/python"; else echo python3; fi)
+endif
+CASES ?= smoke
+REPEATS ?= 5
+REPORT ?= $(HOME)/.hearth/roundtrip-report.json
+
+.PHONY: roundtrip
+roundtrip:
+	PYTHONPATH=src "$(PYTHON)" scripts/telegram_roundtrip.py run \
+		--cases "$(CASES)" \
+		--repeats "$(REPEATS)" \
+		--report "$(REPORT)"
