@@ -38,4 +38,5 @@ At least one channel must be enabled to start `hearth-daemon`.
 ## Further reading
 
 - `docs/imessage.md` — Mac entitlements & bridge scaffold
+- `docs/telegram-documents.md` — PDF, text, and Word files sent in Telegram (HEA-73)
 - `docs/whatsapp-setup.md` — Meta Business onboarding (David)

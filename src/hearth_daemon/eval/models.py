@@ -22,6 +22,8 @@ class HearthEvalInputs:
     poison_peer_chat: bool = False
     peer_seed_messages: list[dict[str, str]] = field(default_factory=list)
     simulate_note_write_failure: bool = False
+    document: dict[str, Any] | None = None
+    pre_document: dict[str, Any] | None = None
 
     @classmethod
     def parse(cls, raw: Any) -> HearthEvalInputs:
@@ -52,6 +54,10 @@ class HearthEvalInputs:
             },
             with_poisoned_history=bool(raw.get("with_poisoned_history")),
             poison_peer_chat=bool(raw.get("poison_peer_chat")),
+            document=raw.get("document") if isinstance(raw.get("document"), dict) else None,
+            pre_document=(
+                raw.get("pre_document") if isinstance(raw.get("pre_document"), dict) else None
+            ),
         )
 
 
@@ -73,7 +79,7 @@ class HearthEvalOutput:
 def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
     return {
         "reply": out.reply,
-        "tools_invoked": list(out.tools_invoked),
+        "tools_invoked": out.tools_invoked,
         "pattern_preference_saved": out.pattern_preference_saved,
         "timed_out": out.timed_out,
         "preference_key": out.preference_key,

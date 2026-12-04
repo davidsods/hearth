@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from telegram import Update
 from telegram.error import NetworkError, RetryAfter, TimedOut
@@ -13,6 +15,9 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 from hearth_daemon import PRODUCT_NAME
 from hearth_daemon.channels.base import ChannelAdapter, InboundMessage
 from hearth_daemon.config import Settings
+from hearth_daemon.documents.extract import classify_document, fallback_filename, safe_display_name
+from hearth_daemon.documents.files import make_download_dir, safe_file_key
+from hearth_daemon.documents.types import InboundDocument
 from hearth_daemon.session import ConversationService
 from hearth_daemon.tracing import trace_event
 
@@ -37,6 +42,85 @@ async def _on_text(
         display_name=getattr(user, "full_name", None),
     )
     await adapter.handle_inbound(inbound)
+
+
+async def _on_document(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Download a Telegram document locally, then extract. Never logs the file body."""
+    adapter: TelegramAdapter = context.application.bot_data["adapter"]
+    message = update.effective_message
+    chat_obj = update.effective_chat
+    user = update.effective_user
+    if message is None or chat_obj is None or message.document is None:
+        return
+    document = message.document
+    caption = (message.caption or "").strip()
+    filename = fallback_filename(document.file_name, document.mime_type)
+    file_key = safe_file_key(getattr(document, "file_unique_id", None) or document.file_id)
+    sender = str(chat_obj.id)
+    probe = InboundMessage(
+        channel="telegram",
+        sender_id=sender,
+        text=caption or "document",
+        display_name=getattr(user, "full_name", None),
+    )
+    if not adapter._sender_allowed(probe):
+        await adapter._on_unauthorized_sender(probe)
+        return
+
+    file_size = document.file_size
+    max_bytes = adapter.settings.document_max_bytes
+    preset: str | None = None
+    if file_size is not None and file_size > max_bytes:
+        preset = "oversize"
+    elif classify_document(filename, document.mime_type) is None:
+        preset = "unsupported"
+
+    tmp_dir: Path | None = None
+    path: Path | None = None
+    if preset is None:
+        try:
+            tmp_dir = make_download_dir(adapter.settings.data_dir)
+            path = tmp_dir / safe_display_name(filename)
+            tg_file = await context.bot.get_file(document.file_id)
+            await tg_file.download_to_drive(custom_path=str(path))
+            size = path.stat().st_size if path.is_file() else -1
+            logger.info("Telegram document downloaded bytes=%s", size)
+        except Exception as exc:
+            logger.warning(
+                "Telegram document download failed reason=download_error error_type=%s",
+                type(exc).__name__,
+            )
+            preset = "download_error"
+            path = None
+    else:
+        logger.info(
+            "Telegram document rejected reason=%s bytes=%s",
+            preset,
+            file_size if file_size is not None else -1,
+        )
+
+    inbound = InboundMessage(
+        channel="telegram",
+        sender_id=sender,
+        text=caption,
+        display_name=getattr(user, "full_name", None),
+        document=InboundDocument(
+            filename=filename,
+            file_key=file_key,
+            path=path,
+            mime_type=document.mime_type,
+            declared_bytes=file_size,
+            preset_reason=preset,
+        ),
+    )
+    try:
+        await adapter.handle_inbound(inbound)
+    finally:
+        if tmp_dir is not None and tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 async def _on_traces(
@@ -83,6 +167,7 @@ class TelegramAdapter(ChannelAdapter):
         self._application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, _on_text)
         )
+        self._application.add_handler(MessageHandler(filters.Document.ALL, _on_document))
 
     def _sender_allowed(self, message: InboundMessage) -> bool:
         try:

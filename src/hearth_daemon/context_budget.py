@@ -133,3 +133,24 @@ def max_tool_count_for_profile(tool_profile: str) -> int:
     if tool_profile == "none":
         return 0
     return MAX_OFFERED_TOOLS_PER_TURN
+
+
+# Document turns advertise no tools, so this reserve does not include tool schemas.
+DOCUMENT_EXCERPT_MAX_TOKENS = 1500
+
+
+def document_excerpt_token_budget(num_ctx: int) -> int:
+    """Max tokens for one inbound-document excerpt on a tool-free turn."""
+    turn_budget = effective_turn_budget_tokens(num_ctx)
+    fixed = (
+        SYSTEM_PROMPT_RESERVE_TOKENS
+        + MEMORY_RESERVE_TOKENS
+        + HEADROOM_RESERVE_TOKENS
+        + USER_TURN_RESERVE_TOKENS
+    )
+    room = max(256, turn_budget - fixed)
+    return min(DOCUMENT_EXCERPT_MAX_TOKENS, room)
+
+
+def document_excerpt_char_budget(num_ctx: int) -> int:
+    return estimated_tokens_to_chars(document_excerpt_token_budget(num_ctx))

@@ -37,6 +37,10 @@ These are **planning reserves** used before the model runs. Where noted, numbers
 - Fixed reserves (approx.): 1200 + 2700 + 300 + 150 + 2500 + 200 ≈ 7,050  
 - History budget: ≈ **19,164 tokens** (trim oldest messages if estimate exceeds this)
 
+## Inbound document excerpt (HEA-73)
+
+A turn that is answering an attached file advertises **no tools**. The file is not placed in thread history. `document_excerpt_token_budget` uses the same system, memory, user, and headroom reserves and then caps the excerpt at **1500 tokens**. At the default `num_ctx` of 4096 that leaves **1426 tokens** (about 5704 characters). Text is stored in 4000-character segments. The reply names the part that was included (`the full text`, `part 1 of 5`, or a page range).
+
 ## Logging
 
 Per turn the daemon logs (no message content):

@@ -57,14 +57,35 @@ from hearth_daemon.reply_sanitize import sanitize_assistant_reply
 from hearth_daemon.capabilities_help import build_capabilities_help_reply
 from hearth_daemon.intent_router import TurnIntent, resolve_turn_route
 from hearth_daemon.turn_policy import (
+    TurnRoute,
     preference_recall_key,
+    route_turn,
     user_message_preference_incomplete,
     user_message_requests_web_research,
 )
 from hearth_daemon.research_url_policy import search_query_keywords
 from hearth_daemon.tools.web_search_turn import run_web_search
+from hearth_daemon.documents.files import dispose_download
+from hearth_daemon.documents.ingest import ingest_inbound_document
+from hearth_daemon.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
+from hearth_daemon.documents.prompt import (
+    compose_document_reply,
+    prepare_document_view,
+    should_attach_stored_document,
+)
+from hearth_daemon.documents.types import InboundDocument, IngestOutcome
 
 logger = logging.getLogger(__name__)
+
+
+def _document_route(route: TurnRoute) -> TurnRoute:
+    """Document turns answer from the extract. No tools are advertised."""
+    return TurnRoute(
+        tool_profile="none",
+        omit_model_history=route.omit_model_history,
+        tool_allowlist=None,
+        turn_intent=route.turn_intent,
+    )
 
 _AGENT_TURN_FAILURE_REPLY = (
     "Sorry — I hit an error finishing that request. Your message was saved; "
@@ -391,25 +412,51 @@ class ConversationService:
         user_text: str,
         *,
         model_override: Any | None = None,
+        inbound_document: InboundDocument | None = None,
         trace_source: str = "daemon",
         trace_label: str = "",
     ) -> TurnResult:
         text = user_text.strip()
+        if inbound_document is not None and not text:
+            text = "Please summarize this document."
         if not text:
             return TurnResult(reply="")
         outer = tracing.current_turn()
         if outer is not None:
-            return await self._handle_turn_traced(chat_id, text, model_override, outer)
+            return await self._handle_turn_traced(
+                chat_id,
+                text,
+                model_override,
+                outer,
+                inbound_document=inbound_document,
+            )
         with self.turn_trace(
             chat_id=chat_id, user_text=text, source=trace_source, label=trace_label
         ) as tt:
-            return await self._handle_turn_traced(chat_id, text, model_override, tt)
+            return await self._handle_turn_traced(
+                chat_id,
+                text,
+                model_override,
+                tt,
+                inbound_document=inbound_document,
+            )
 
     async def _handle_turn_traced(
-        self, chat_id: str, text: str, model_override: Any | None, tt: Any
+        self,
+        chat_id: str,
+        text: str,
+        model_override: Any | None,
+        tt: Any,
+        *,
+        inbound_document: InboundDocument | None = None,
     ) -> TurnResult:
         try:
-            result = await self._handle_turn_inner(chat_id, text, model_override=model_override)
+            result = await self._handle_turn_inner(
+                chat_id,
+                text,
+                model_override=model_override,
+                inbound_document=inbound_document,
+            )
         except BaseException as exc:
             tt.status = "error"
             tt.error = f"{type(exc).__name__}: {exc}"
@@ -429,11 +476,26 @@ class ConversationService:
         return result
 
     async def _handle_turn_inner(
-        self, chat_id: str, text: str, *, model_override: Any | None = None
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        model_override: Any | None = None,
+        inbound_document: InboundDocument | None = None,
     ) -> TurnResult:
 
         # 1) Confirmation gate consumes the turn when something high-impact is pending.
         if self.approvals.has_pending(chat_id):
+            if inbound_document is not None:
+                dispose_download(
+                    inbound_document.path,
+                    keep=False,
+                    data_dir=self.settings.data_dir,
+                    file_key=inbound_document.file_key,
+                    filename=inbound_document.filename,
+                )
+            if not text:
+                return TurnResult(reply="")
             decision_reply = self.approvals.handle_user_reply(chat_id, text)
             assert decision_reply is not None
             decision_reply = honest_executor_reply(decision_reply)
@@ -488,7 +550,36 @@ class ConversationService:
                 tools_invoked=["everyday"],
             )
 
-        turn_route = await resolve_turn_route(text, self.settings)
+        ingested: IngestOutcome | None = None
+        if inbound_document is not None:
+            ingested = await ingest_inbound_document(
+                self.settings, self.memory, chat_id, text, inbound_document
+            )
+            if not ingested.ok:
+                self.memory.append_message(chat_id, "user", text)
+                self.memory.append_message(chat_id, "assistant", ingested.user_message)
+                return TurnResult(reply=ingested.user_message)
+
+        # Document answers stay on the keyword router. The optional Ollama
+        # intent call is for ambiguous chit-chat, not for text we already extracted.
+        just_ingested = ingested is not None and ingested.ok
+        answering_document = just_ingested or (
+            self.memory.get_thread_document(chat_id) is not None
+            and should_attach_stored_document(text, just_ingested=False)
+        )
+        if answering_document:
+            turn_route = route_turn(text)
+        else:
+            turn_route = await resolve_turn_route(text, self.settings)
+        doc_view = prepare_document_view(
+            self.memory,
+            chat_id,
+            text,
+            num_ctx=self.settings.ollama_num_ctx,
+            just_ingested=just_ingested,
+        )
+        if doc_view is not None:
+            turn_route = _document_route(turn_route)
         intent = getattr(turn_route, "turn_intent", None)
         tracing.update_turn(
             intent=(intent.value if hasattr(intent, "value") else (str(intent) if intent else turn_route.tool_profile)),
@@ -499,7 +590,7 @@ class ConversationService:
         if preference_saved is not None:
             tracing.trace_event("preference.pattern_saved", key=preference_saved[0])
 
-        if turn_route.turn_intent == TurnIntent.CAPABILITIES_HELP:
+        if doc_view is None and turn_route.turn_intent == TurnIntent.CAPABILITIES_HELP:
             reply = build_capabilities_help_reply(
                 web_research_enabled=self.settings.web_research_enabled,
             )
@@ -579,29 +670,35 @@ class ConversationService:
 
         # 3b) Web intent: run the search in code (validated, cached, never raises) so a
         # "search the web" turn never depends on the small model choosing to call a tool.
+        # An inbound document always takes the extract-then-answer path instead.
         # 3a) Explicit URL: fetch the user's page in code so the turn never depends on
         # the small model choosing research_web_page (HEA-47 regression fix).
-        url_prompt = await self._with_url_prefetch(text, turn_route.tool_profile, deps)
-        model_text = (
-            url_prompt
-            if url_prompt is not None
-            else await self._with_web_presearch(text, turn_route.tool_profile, deps)
-        )
-        # Known preferences are already in the system prompt, so llama3.2
-        # answers a "list my preferences" turn without calling the tool and
-        # the case scores 0/5. Read them in code, the same way web pre-search
-        # does not wait for the model to call search_web (HEA-101).
-        if turn_route.turn_intent == TurnIntent.PREFERENCE_LIST:
-            if "list_preferences" not in tools_invoked:
-                tools_invoked.append("list_preferences")
-            block = self.memory.format_preferences_block()
-            model_text = (
-                "[Hearth already read saved preferences for this message. "
-                "Answer in plain text from this list only. If it says none yet, "
-                "say that no preferences are saved. Do not invent any.]\n"
-                f"Saved preferences:\n{block}\n\n"
-                f"User's message: {text}"
+        if doc_view is not None:
+            model_text = doc_view.model_text
+            logger.info(
+                "Document answer temperature=%.1f window=%d-%d",
+                DOCUMENT_ANSWER_TEMPERATURE,
+                doc_view.start_segment,
+                doc_view.end_segment,
             )
+        else:
+            url_prompt = await self._with_url_prefetch(text, turn_route.tool_profile, deps)
+            model_text = (
+                url_prompt
+                if url_prompt is not None
+                else await self._with_web_presearch(text, turn_route.tool_profile, deps)
+            )
+            if turn_route.turn_intent == TurnIntent.PREFERENCE_LIST:
+                if "list_preferences" not in tools_invoked:
+                    tools_invoked.append("list_preferences")
+                block = self.memory.format_preferences_block()
+                model_text = (
+                    "[Hearth already read saved preferences for this message. "
+                    "Answer in plain text from this list only. If it says none yet, "
+                    "say that no preferences are saved. Do not invent any.]\n"
+                    f"Saved preferences:\n{block}\n\n"
+                    f"User's message: {text}"
+                )
 
         chat_task = asyncio.create_task(
             chat(
@@ -614,7 +711,11 @@ class ConversationService:
                 history_dropped=dropped,
                 settings=self.settings,
                 temperature=(
-                    _TOOL_TURN_TEMPERATURE if not turn_route.disable_tools else None
+                    DOCUMENT_ANSWER_TEMPERATURE
+                    if doc_view is not None
+                    else (
+                        _TOOL_TURN_TEMPERATURE if not turn_route.disable_tools else None
+                    )
                 ),
             )
         )
@@ -711,6 +812,15 @@ class ConversationService:
                 tool_results=deps.tool_results,
                 memory=self.memory,
                 pattern_saved=preference_saved,
+            )
+
+        if doc_view is not None:
+            reply = compose_document_reply(
+                filename=doc_view.filename,
+                part_label_text=doc_view.part_label,
+                model_reply=reply or "",
+                kept=bool(ingested is not None and ingested.kept),
+                at_end=doc_view.at_end,
             )
 
         self.memory.append_message(chat_id, "assistant", reply or "")

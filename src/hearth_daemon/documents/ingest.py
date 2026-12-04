@@ -1,0 +1,135 @@
+"""Download-agnostic ingest: validate, extract, store one copy, delete the temp file."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from hearth_daemon.config import Settings
+from hearth_daemon.documents.extract import extract_local_document, safe_display_name
+from hearth_daemon.documents.files import dispose_download, safe_file_key
+from hearth_daemon.documents.limits import (
+    DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT,
+    user_message_for_reason,
+)
+from hearth_daemon.documents.prompt import user_asked_to_keep
+from hearth_daemon.documents.types import ExtractResult, InboundDocument, IngestOutcome
+from hearth_daemon.memory import MemoryStore
+
+logger = logging.getLogger(__name__)
+
+
+def _failure(reason: str, filename: str, *, max_bytes: int, error_type: str = "") -> ExtractResult:
+    return ExtractResult(
+        ok=False,
+        kind="",
+        filename=filename,
+        segments=(),
+        chars_total=0,
+        pages_total=0,
+        reason=reason,
+        user_message=user_message_for_reason(reason, max_bytes=max_bytes),
+        error_type=error_type,
+    )
+
+
+async def ingest_inbound_document(
+    settings: Settings,
+    memory: MemoryStore,
+    chat_id: str,
+    caption: str,
+    document: InboundDocument,
+) -> IngestOutcome:
+    """Extract one local file into the thread. Idempotent per chat (one stored copy)."""
+    filename = safe_display_name(document.filename)
+    file_key = safe_file_key(document.file_key)
+    max_bytes = settings.document_max_bytes if settings.document_max_bytes > 0 else 1
+    max_pages = settings.document_max_pages if settings.document_max_pages > 0 else 1
+    max_chars = (
+        settings.document_max_stored_chars if settings.document_max_stored_chars > 0 else 1
+    )
+    timeout = settings.document_extract_timeout_sec
+    if timeout <= 0:
+        timeout = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
+
+    byte_count = document.declared_bytes if document.declared_bytes is not None else -1
+    if document.path is not None and document.path.is_file():
+        try:
+            byte_count = document.path.stat().st_size
+        except OSError:
+            byte_count = -1
+
+    result: ExtractResult
+    if document.preset_reason:
+        result = _failure(document.preset_reason, filename, max_bytes=max_bytes)
+    else:
+        try:
+            loop = asyncio.get_running_loop()
+            result = await asyncio.wait_for(
+                loop.run_in_executor(
+                    None,
+                    lambda: extract_local_document(
+                        document.path,
+                        filename=document.filename,
+                        mime_type=document.mime_type,
+                        declared_bytes=document.declared_bytes,
+                        max_bytes=max_bytes,
+                        max_pages=max_pages,
+                        max_stored_chars=max_chars,
+                    ),
+                ),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            result = _failure("timeout", filename, max_bytes=max_bytes, error_type="TimeoutError")
+        except Exception as exc:
+            result = _failure(
+                "corrupt", filename, max_bytes=max_bytes, error_type=type(exc).__name__
+            )
+
+    stored = False
+    if result.ok:
+        try:
+            memory.upsert_thread_document(
+                chat_id,
+                file_key=file_key,
+                filename=result.filename,
+                kind=result.kind,
+                segments=list(result.segments),
+                chars_total=result.chars_total,
+                pages_total=result.pages_total or len(result.segments),
+            )
+            stored = True
+        except Exception as exc:
+            logger.warning(
+                "Document store failed reason=store_error error_type=%s",
+                type(exc).__name__,
+            )
+            result = _failure(
+                "corrupt", filename, max_bytes=max_bytes, error_type=type(exc).__name__
+            )
+
+    kept = dispose_download(
+        document.path,
+        keep=stored and user_asked_to_keep(caption),
+        data_dir=settings.data_dir,
+        file_key=file_key,
+        filename=result.filename or filename,
+    )
+    logger.info(
+        "Document extract reason=%s kind=%s bytes=%s pages=%s segments=%s kept=%s error_type=%s",
+        result.reason,
+        result.kind or "-",
+        byte_count,
+        result.pages_total,
+        len(result.segments),
+        kept,
+        result.error_type or "-",
+    )
+    return IngestOutcome(
+        ok=stored,
+        user_message="" if stored else result.user_message,
+        reason=result.reason,
+        kept=kept,
+        filename=result.filename or filename,
+    )

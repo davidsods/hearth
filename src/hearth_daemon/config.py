@@ -167,6 +167,27 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_WEB_RESEARCH_MAX_BYTES",
     )
 
+    # Inbound documents (Telegram attachments). Files stay on this Mac.
+    document_max_bytes: int = Field(
+        default=8 * 1024 * 1024,
+        validation_alias="HEARTH_DOCUMENT_MAX_BYTES",
+        description="Max inbound document size in bytes (default 8 MiB).",
+    )
+    document_max_pages: int = Field(
+        default=40,
+        validation_alias="HEARTH_DOCUMENT_MAX_PAGES",
+        description="Max PDF pages extracted from one inbound document.",
+    )
+    document_max_stored_chars: int = Field(
+        default=200_000,
+        validation_alias="HEARTH_DOCUMENT_MAX_STORED_CHARS",
+        description="Max extracted characters kept for follow-up questions.",
+    )
+    document_extract_timeout_sec: float = Field(
+        default=20.0,
+        validation_alias="HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC",
+    )
+
     # iMessage (macOS — see docs/imessage.md)
     imessage_inbox_path: Path = Field(
         default=Path("data/imessage-inbox.jsonl"),
