@@ -98,3 +98,4 @@ Run on David’s Mac or via the eval queue (`docs/TESTING.md` — HEA-84). Publi
 - [RELIABILITY.md](./RELIABILITY.md) — `--gate` and baselines  
 - [REGRESSION-EVAL-POLICY.md](./REGRESSION-EVAL-POLICY.md) — bug-fix eval cases  
 - [AFTER-EVERY-TASK.md](./AFTER-EVERY-TASK.md) — post-merge checklist
+- [Ticket and PR rules (2026-12-04)](../AGENTS.md#ticket-and-pr-rules-effective-2026-12-04) and [.github/ISSUE_TEMPLATE/feature.md](../.github/ISSUE_TEMPLATE/feature.md)
