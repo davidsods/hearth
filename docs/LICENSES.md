@@ -15,7 +15,8 @@ Disallowed unless listed in [`license-exceptions.yml`](license-exceptions.yml): 
 ```bash
 pip install --target /tmp/hearth-lic-audit \
   pydantic-ai==2.77.0 pydantic-evals==2.77.0 pydantic-settings==2.16.3 \
-  python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5
+  python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5 \
+  APScheduler==3.11.3 dateparser==1.2.2 simpleeval==1.0.8 Pint==0.24.4
 # Then read License / License-Expression from each *.dist-info/METADATA
 ```
 
@@ -46,6 +47,8 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | python-dotenv | 1.2.4 | BSD-3-Clause | wheel METADATA | BSD notice |
 | httpx | 0.28.1 | BSD-3-Clause | wheel METADATA | BSD notice |
 | python-telegram-bot | 22.5 | **LGPL-3.0-only** | PyPI `license_expression` | LGPL compliance if redistributing library / derivative of library — **needs check** for bundled `.app` layout |
+| simpleeval | 1.0.8 | MIT | PyPI / GitHub `pyproject.toml` | MIT notice. Arithmetic only; no functions or names passed in (HEA-79). |
+| Pint | 0.24.4 | BSD-3-Clause | PyPI / upstream LICENSE | BSD notice. Transitive flexparser (BSD-3-Clause), flexcache (BSD), platformdirs (MIT). |
 
 ---
 

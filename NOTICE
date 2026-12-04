@@ -20,6 +20,10 @@ Python direct dependencies (pyproject.toml)
   - python-telegram-bot 22.5 — LGPL-3.0-only (PyPI)
   - APScheduler 3.11.3 — MIT (PyPI)
   - dateparser 1.2.2 — BSD-3-Clause (PyPI)
+  - simpleeval 1.0.8 — MIT (PyPI). Safe arithmetic for everyday math (HEA-79).
+  - Pint 0.24.4 — BSD-3-Clause (PyPI). Unit conversion for everyday questions (HEA-79).
+    Transitive: flexparser BSD-3-Clause, flexcache BSD, platformdirs MIT.
+    Loaded with cache_folder=None so a conversion does not write a disk cache.
 
 Bundled Python wheelhouse (transitive packages installed with the above)
   - See docs/LICENSES.md for the complete list and regeneration steps.
