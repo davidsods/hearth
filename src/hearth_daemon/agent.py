@@ -8,9 +8,11 @@ from typing import Any
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import PrepareTools
+from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.usage import UsageLimits
 
 from hearth_daemon import PRODUCT_NAME
 from hearth_daemon.approvals import ApprovalGate, ImpactTag
@@ -22,11 +24,22 @@ from hearth_daemon.model_observability import (
     log_ollama_turn_usage,
 )
 from hearth_daemon.thread_history import model_history_char_count
+from hearth_daemon.action_verify import (
+    MAX_TOOL_CALLS_PER_TURN,
+    TOOL_CALL_RETRIES,
+    ToolResultRecord,
+    records_from_model_messages,
+)
 from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.ollama_runtime import merge_openai_model_settings
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
+
+_TOOL_CAP_REPLY = (
+    "I stopped because that request tried to use too many tools. "
+    "Nothing else was finished — try a simpler request."
+)
 
 SYSTEM_PROMPT_BASE = (
     f"You are {PRODUCT_NAME}, a private personal assistant on this Mac. "
@@ -101,6 +114,7 @@ class AgentDeps:
     web_fetch_cache: dict[str, str] = field(default_factory=dict)
     research_failure: str = ""
     web_search_grounding_failed: bool = False
+    tool_results: list[ToolResultRecord] = field(default_factory=list)
 
 
 def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
@@ -321,7 +335,26 @@ async def chat(
     }
     if model is not None:
         run_kwargs["model"] = model
-    result = await agent.run(user_text, **run_kwargs)
+    logged_temp = None if model_settings is None else model_settings.get("temperature")
+    logger.info(
+        "Ollama turn temperature=%s tool_retries=%s tool_cap=%s",
+        logged_temp if logged_temp is not None else "default",
+        TOOL_CALL_RETRIES,
+        MAX_TOOL_CALLS_PER_TURN,
+    )
+    # One automatic retry on schema-invalid tool args, then a plain failure.
+    # The cap stops the next model tool call; it does not start another loop.
+    try:
+        result = await agent.run(
+            user_text,
+            retries=TOOL_CALL_RETRIES,
+            usage_limits=UsageLimits(tool_calls_limit=MAX_TOOL_CALLS_PER_TURN),
+            **run_kwargs,
+        )
+    except UsageLimitExceeded:
+        logger.warning("tool call cap reached limit=%s", MAX_TOOL_CALLS_PER_TURN)
+        return _TOOL_CAP_REPLY
+    deps.tool_results.extend(records_from_model_messages(result.new_messages()))
     usage = result.usage
     prompt_tokens = usage.input_tokens or None
     completion_tokens = usage.output_tokens or None

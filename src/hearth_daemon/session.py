@@ -12,6 +12,11 @@ from typing import Any
 from pydantic_ai import Agent
 
 from hearth_daemon import tracing
+from hearth_daemon.action_verify import (
+    classify_tool_result,
+    honest_executor_reply,
+    verify_claimed_actions,
+)
 from hearth_daemon.agent import AgentDeps, chat
 from hearth_daemon.everyday import local_zone_for, resolve_everyday
 from hearth_daemon.approvals import ApprovalGate
@@ -67,8 +72,8 @@ _AGENT_TURN_FAILURE_REPLY = (
 )
 _AGENT_TURN_TIMEOUT_SEC = 60.0
 _WEB_PRESEARCH_TIMEOUT_SEC = 25.0
-# Grounded answers from search excerpts: low temperature keeps llama3.2 on the sources.
-_WEB_ANSWER_TEMPERATURE = 0.2
+# Tool-using turns: fixed low temperature, logged from chat() (HEA-66 / HEA-68).
+_TOOL_TURN_TEMPERATURE = 0.2
 _AGENT_TURN_TIMEOUT_REPLY = (
     "Sorry — that request took too long. Try a simpler question or try again."
 )
@@ -247,6 +252,9 @@ class ConversationService:
         )
         deps.web_presearch_done = True
         deps.web_presearch_result = result
+        deps.tool_results.append(
+            classify_tool_result("search_web", result, source="presearch")
+        )
         if deps.research_tool_error:
             note = (
                 "[Hearth tried a web search for this message and it failed. Tell the user "
@@ -333,6 +341,9 @@ class ConversationService:
             deps.url_prefetch_url = target
         shown = adopt_fetch_body(deps, deps.url_prefetch_url, body)
         deps.url_prefetch_body = shown
+        deps.tool_results.append(
+            classify_tool_result("research_web_page", shown, source="url_prefetch")
+        )
         failed = shown.strip().upper().startswith("TOOL_ERROR")
         logger.info("URL prefetch ran ok=%s", not failed)
         if deps.research_failure == "empty":
@@ -425,6 +436,7 @@ class ConversationService:
         if self.approvals.has_pending(chat_id):
             decision_reply = self.approvals.handle_user_reply(chat_id, text)
             assert decision_reply is not None
+            decision_reply = honest_executor_reply(decision_reply)
             self.memory.append_message(chat_id, "user", text)
             self.memory.append_message(chat_id, "assistant", decision_reply)
             return TurnResult(reply=decision_reply, handled_as_approval=True)
@@ -555,6 +567,15 @@ class ConversationService:
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
         )
+        if preference_saved is not None:
+            key, value = preference_saved
+            deps.tool_results.append(
+                classify_tool_result(
+                    "save_preference",
+                    f"Saved preference {key}={value}",
+                    source="pattern",
+                )
+            )
 
         # 3b) Web intent: run the search in code (validated, cached, never raises) so a
         # "search the web" turn never depends on the small model choosing to call a tool.
@@ -593,9 +614,7 @@ class ConversationService:
                 history_dropped=dropped,
                 settings=self.settings,
                 temperature=(
-                    _WEB_ANSWER_TEMPERATURE
-                    if (deps.web_presearch_done or deps.url_prefetch_done)
-                    else None
+                    _TOOL_TURN_TEMPERATURE if not turn_route.disable_tools else None
                 ),
             )
         )
@@ -619,6 +638,7 @@ class ConversationService:
 
         if reply not in (_AGENT_TURN_FAILURE_REPLY, _AGENT_TURN_TIMEOUT_REPLY):
             if self.settings.web_research_enabled:
+                had_page_text = bool(deps.research_fetched_plaintext.strip())
                 with tracing.hearth_span("hearth.url_fetch") as span:
                     (
                         deps.research_fetched_plaintext,
@@ -641,6 +661,25 @@ class ConversationService:
                             pass
                 if fetch_err:
                     deps.research_tool_error = True
+                    deps.tool_results.append(
+                        classify_tool_result(
+                            "research_web_page",
+                            "TOOL_ERROR: Could not fetch page. Do not invent content.",
+                            source="deterministic_fetch",
+                        )
+                    )
+                elif (
+                    deps.research_fetched_plaintext.strip()
+                    and not had_page_text
+                    and "research_web_page" not in tools_invoked
+                ):
+                    deps.tool_results.append(
+                        classify_tool_result(
+                            "research_web_page",
+                            deps.research_fetched_plaintext,
+                            source="deterministic_fetch",
+                        )
+                    )
             reply = finalize_preference_turn_reply(
                 text,
                 reply,
@@ -665,6 +704,13 @@ class ConversationService:
                 titles=deps.web_source_titles,
                 research_tool_error=deps.research_tool_error,
                 page_truncated=deps.web_page_truncated,
+            )
+            reply = verify_claimed_actions(
+                text,
+                reply,
+                tool_results=deps.tool_results,
+                memory=self.memory,
+                pattern_saved=preference_saved,
             )
 
         self.memory.append_message(chat_id, "assistant", reply or "")
