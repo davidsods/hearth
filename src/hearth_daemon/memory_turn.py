@@ -13,7 +13,10 @@ from hearth_daemon.memory_policy import (
     must_refuse_memory_save,
 )
 from hearth_daemon.memory import MemoryStore, ThreadMessage
-from hearth_daemon.turn_policy import user_message_requests_preference_save
+from hearth_daemon.turn_policy import (
+    user_message_preference_incomplete,
+    user_message_requests_preference_save,
+)
 from hearth_daemon.user_memory_store import (
     clear_pending_forget_all,
     clear_pending_memory_confirmation,
@@ -170,6 +173,9 @@ def try_handle_memory_turn(
         )
 
     if preference_saved_this_turn:
+        return None
+
+    if user_message_preference_incomplete(text):
         return None
 
     if not get_user_memory_auto_save(store):

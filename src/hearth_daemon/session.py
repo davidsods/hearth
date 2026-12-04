@@ -339,8 +339,6 @@ class ConversationService:
             self.memory.append_message(chat_id, "assistant", decision_reply)
             return TurnResult(reply=decision_reply, handled_as_approval=True)
 
-        user_msg = self.memory.append_message(chat_id, "user", text)
-
         # Deterministic preference capture (durable across restarts).
         preference_saved: tuple[str, str] | None = None
         extracted = maybe_extract_preference(text)
@@ -358,10 +356,11 @@ class ConversationService:
             self.memory,
             chat_id=chat_id,
             user_text=text,
-            last_user_message=user_msg,
+            last_user_message=None,
             preference_saved_this_turn=preference_saved is not None,
         )
         if memory_outcome is not None and memory_outcome.skip_agent:
+            self.memory.append_message(chat_id, "user", text)
             self.memory.append_message(chat_id, "assistant", memory_outcome.reply)
             return TurnResult(
                 reply=memory_outcome.reply,
@@ -374,7 +373,7 @@ class ConversationService:
 
         turn_route = await resolve_turn_route(text, self.settings)
 
-        # 3) Build short-term history (prior turns only), then run agent on this user turn.
+        # Build short-term history (prior turns only), persist this user turn, run agent.
         prior = self.memory.get_recent_messages(chat_id, limit=self.history_limit)
         if turn_route.omit_model_history:
             history = []
@@ -416,7 +415,8 @@ class ConversationService:
             memory_recall_block=memory_recall,
         )
 
-        # User turn already persisted above (before memory routing).
+        self.memory.append_message(chat_id, "user", text)
+
         url_prompt = await self._with_url_prefetch(text, turn_route.tool_profile, deps)
         model_text = (
             url_prompt
