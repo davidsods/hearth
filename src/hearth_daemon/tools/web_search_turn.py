@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from hearth_daemon.research_url_policy import search_query_keywords
+from hearth_daemon.tracing import trace_event
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.search_excerpts import excerpts_ground_search, fetch_search_excerpts
 from hearth_daemon.tools.web_research import WebResearchError
@@ -118,11 +119,26 @@ async def run_web_search(
             found = await web_search_mod.search_web_urls(attempt_q, max_results=capped)
         except (WebResearchError, Exception) as exc:
             last_exc = exc
+            trace_event(
+                "web_search.attempt",
+                attempt=attempt_idx + 1,
+                retry=attempt_idx > 0,
+                query=attempt_q,
+                error=f"{type(exc).__name__}: {exc}",
+            )
             logger.warning("search_web failed query=%r err=%s", attempt_q, repr(exc))
             if not urls:
                 continue
             break
         found = prioritize_search_urls(found, attempt_q)
+        trace_event(
+            "web_search.attempt",
+            attempt=attempt_idx + 1,
+            retry=attempt_idx > 0,
+            query=attempt_q,
+            urls=", ".join(found[:5]),
+            url_count=len(found),
+        )
         if not found:
             continue
         deps.allowed_research_urls.update(found)

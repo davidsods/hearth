@@ -74,22 +74,34 @@ class ChannelAdapter(ABC):
             len(text),
         )
 
-        try:
-            result = await self.conversation.handle_turn(thread_id, text)
-        except Exception:
-            logger.exception(
-                "Agent failed for %s sender_id=%s", message.channel, message.sender_id
-            )
-            await self.send_text(
-                message.sender_id,
-                (
+        from hearth_daemon.tracing import trace_event
+
+        with self.conversation.turn_trace(
+            chat_id=thread_id, user_text=text, channel=message.channel, source="daemon"
+        ) as tt:
+            try:
+                result = await self.conversation.handle_turn(thread_id, text)
+            except Exception as exc:
+                logger.exception(
+                    "Agent failed for %s sender_id=%s", message.channel, message.sender_id
+                )
+                tt.status = "error"
+                tt.error = f"{type(exc).__name__}: {exc}"
+                fallback = (
                     "Hearth hit an error talking to the local model. "
                     "Check that Ollama is running and the configured model is pulled."
-                ),
-            )
-            return
+                )
+                tt.final_reply = fallback
+                await self.send_text(message.sender_id, fallback)
+                return
 
-        await self.send_text(message.sender_id, result.reply or "(empty reply)")
+            try:
+                await self.send_text(message.sender_id, result.reply or "(empty reply)")
+            except Exception as exc:
+                trace_event("reply.send_failed", error=f"{type(exc).__name__}: {exc}")
+                tt.status = "send_failed"
+                raise
+            trace_event("reply.sent", chars=len(result.reply or ""))
 
     @abstractmethod
     def _sender_allowed(self, message: InboundMessage) -> bool:

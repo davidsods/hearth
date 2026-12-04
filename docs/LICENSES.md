@@ -15,7 +15,7 @@ Disallowed unless listed in [`license-exceptions.yml`](license-exceptions.yml): 
 ```bash
 pip install --target /tmp/hearth-lic-audit \
   pydantic-ai==2.77.0 pydantic-evals==2.77.0 pydantic-settings==2.16.3 \
-  python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5
+  python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5 opentelemetry-sdk==1.45.3
 # Then read License / License-Expression from each *.dist-info/METADATA
 ```
 
@@ -50,6 +50,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | dateparser | 1.5.1 | BSD-3-Clause | PyPI | BSD notice. Bumped from 1.2.2 so htmldate (trafilatura) can install. |
 | ddgs | 9.16.1 | MIT | PyPI | MIT notice. Web search backend (HEA-72). |
 | trafilatura | 2.4.0 | Apache-2.0 | PyPI | Apache notice. Only article extractor (HEA-72). |
+| opentelemetry-sdk | 1.45.3 | Apache-2.0 | wheel METADATA (`License-Expression`) | Apache-2.0 notice; used for local-only turn tracing (HEA-77), no network exporter. Already a transitive of pydantic-ai; now a direct pin. |
 
 ---
 
