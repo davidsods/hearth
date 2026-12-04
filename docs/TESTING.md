@@ -23,6 +23,85 @@ sed "s|__HEARTH_REPO__|${REPO}|g; s|__HEARTH_STATE_DIR__|${STATE}|g" \
 
 Runs every **15 minutes** (`StartInterval` 900). Stdout/stderr go to `~/.hearth/logs/post-merge-verify.*.log`. To unload: `launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/com.hearth.post-merge-verify.plist`.
 
+## Mac eval queue (HEA-84)
+
+One SQLite queue on the Mac runs eval jobs **one at a time**. A job names a git ref, a suite, a model, and a repeat count. The queue file is `~/.hearth/eval-queue/queue.sqlite`. Each job writes `~/.hearth/eval-queue/results/<job-id>.json` (pass rate, consistency, model, commit). `hearth eval queue` lists pending, running, and finished jobs.
+
+Cloud agents do **not** SSH. They publish a JSON file to the `eval-inbox` branch. The same `post-merge-verify.sh` launchd job fetches `origin/eval-inbox` and drains the queue. The worker runs `scripts/hearth-eval.sh` only after `pgrep -f hearth-eval` shows nothing else running, and it never passes `--write-baseline-metrics`.
+
+From a cloud agent checkout (pushes to GitHub, not to the Mac):
+
+```bash
+python3 -m hearth_daemon.cli eval enqueue \
+  --git-ref "$SHA" --suite v2 --model llama3.2 --repeat 1 --publish
+```
+
+On the Mac, `post-merge-verify.sh` picks that up on its next run. To drain immediately: `python3 -m hearth_daemon.cli eval work --import-inbox`. `hearth eval queue` is the same listing once `pip install -e` has installed the `hearth` script.
+
+`--runner fake`, `--runner crash`, and `--runner hold` prove queue behavior without Ollama. Omit `--runner` to run `scripts/hearth-eval.sh` for real (still no `--write-baseline-metrics`).
+
+```bash
+cd ~/hearth
+git pull --ff-only
+export HEARTH_REPO="$HOME/hearth"
+export HEARTH_STATE_DIR="$HOME/.hearth/eval-queue-acceptance"
+export PYTHONPATH="$HOME/hearth/src${PYTHONPATH:+:$PYTHONPATH}"
+rm -rf "$HEARTH_STATE_DIR"
+mkdir -p "$HEARTH_STATE_DIR"
+
+# 3 jobs enqueued together, then back to back with no overlap.
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite default --model llama3.2 --repeat 1
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite v2 --model llama3.2 --repeat 1
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite poisoned-history --model llama3.2 --repeat 1
+python3 -m hearth_daemon.cli eval work --runner fake --sleep-ms 200
+python3 -m hearth_daemon.cli eval queue
+python3 - <<'PY'
+import json, os
+from pathlib import Path
+root = Path(os.environ["HEARTH_STATE_DIR"]) / "eval-queue" / "results"
+rows = [json.loads(p.read_text()) for p in sorted(root.glob("*.json"))]
+assert len(rows) == 3
+for row in rows:
+    assert row["status"] == "finished"
+    assert row["model"] == "llama3.2"
+    assert row["commit"] and len(row["commit"]) == 40
+rows.sort(key=lambda r: r["started_at"])
+for prev, nxt in zip(rows, rows[1:]):
+    assert prev["finished_at"] <= nxt["started_at"]
+print("3-job acceptance OK", rows[0]["commit"])
+PY
+
+# A crashed worker is marked failed and the next job starts.
+rm -rf "$HEARTH_STATE_DIR"
+mkdir -p "$HEARTH_STATE_DIR"
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite default --model llama3.2 --repeat 1
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite v2 --model llama3.1 --repeat 1
+set +e
+python3 -m hearth_daemon.cli eval work --runner crash
+echo "crash_exit=$?"
+set -e
+python3 -m hearth_daemon.cli eval work --runner fake
+python3 -m hearth_daemon.cli eval queue
+
+# The queue file is still there after the worker is killed.
+rm -rf "$HEARTH_STATE_DIR"
+mkdir -p "$HEARTH_STATE_DIR"
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite default --model llama3.2 --repeat 1
+python3 -m hearth_daemon.cli eval enqueue --git-ref HEAD --suite default --model llama3.2 --repeat 1
+python3 -m hearth_daemon.cli eval work --runner hold --hold-seconds 60 --ready-file "$HEARTH_STATE_DIR/hold-ready" &
+HPID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -f "$HEARTH_STATE_DIR/hold-ready" ] && break
+  sleep 0.25
+done
+test -f "$HEARTH_STATE_DIR/hold-ready"
+kill -9 "$HPID" || true
+wait "$HPID" || true
+python3 -m hearth_daemon.cli eval queue
+python3 -m hearth_daemon.cli eval work --runner fake
+python3 -m hearth_daemon.cli eval queue
+```
+
 ## Mac post-merge verification (`hearth-mac-verify.sh`)
 
 After each merge to `main`, run one command on David's signed-in Mac (or rely on `post-merge-verify.sh` above):
