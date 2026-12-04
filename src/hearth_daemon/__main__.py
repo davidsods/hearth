@@ -42,11 +42,21 @@ def _run(argv: list[str] | None = None) -> int:
     if args and args[0] in ("-h", "--help", "help"):
         print(
             "usage: hearth-daemon [--doctor] [--version]\n"
+            "       hearth-daemon traces [--last N] [--id TRACE_ID] [--json]\n"
+            "       hearth-daemon diagnostics [--out DIR] [--traces N]\n"
             "       python -m hearth_daemon [--doctor] [--version]"
         )
         return 0
     if args and args[0] in ("--doctor", "doctor"):
         return run_doctor(Settings())
+    if args and args[0] in ("--traces", "traces"):
+        from hearth_daemon.traces_cli import run_traces
+
+        return run_traces(args[1:])
+    if args and args[0] in ("--diagnostics", "diagnostics"):
+        from hearth_daemon.diagnostics import run_diagnostics
+
+        return run_diagnostics(args[1:])
     if args and args[0] in ("--status", "status"):
         return run_status(Settings())
     if args and args[0] in ("--preflight", "preflight"):

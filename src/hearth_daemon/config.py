@@ -124,6 +124,23 @@ class Settings(BaseSettings):
 
     log_level: str = Field(default="INFO", validation_alias="HEARTH_LOG_LEVEL")
 
+    # HEA-77 — local-only per-turn tracing (on by default; never leaves the Mac)
+    tracing_enabled: bool = Field(
+        default=True,
+        validation_alias="HEARTH_TRACING",
+        description="Record a local trace per turn in HEARTH_DATA_DIR/traces.db (0 = off).",
+    )
+    tracing_max_turns: int = Field(
+        default=500,
+        validation_alias="HEARTH_TRACING_MAX_TURNS",
+        description="Keep at most this many traced turns.",
+    )
+    tracing_max_mb: float = Field(
+        default=50.0,
+        validation_alias="HEARTH_TRACING_MAX_MB",
+        description="Size cap for traces.db; oldest half is dropped when exceeded.",
+    )
+
     # M7 — local-only crash reports (opt-in; no network upload)
     crash_reporting_enabled: bool = Field(
         default=False,
