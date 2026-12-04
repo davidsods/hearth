@@ -1,0 +1,297 @@
+# Hermetic notes, people, and past-conversation recall (HEA-75, HEA-76, HEA-78).
+# Deterministic handlers: no Ollama, no network. Repeat gate is 5/5.
+name: hearth-reliability-notebook
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea75_note_create
+    inputs:
+      prompt: Note that the wifi code is in the drawer
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_saved
+          preference_value: the wifi code is in the drawer
+  - name: hea75_note_list
+    inputs:
+      prompt: What notes do I have?
+      preturns:
+        - Note that the wifi code is in the drawer
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_listed
+          preference_value: the wifi code is in the drawer
+  - name: hea75_note_search
+    inputs:
+      prompt: What notes do I have about the trip?
+      preturns:
+        - Note that the wifi code is in the drawer
+        - Note that the trip packing list is on the fridge
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_search_hit
+          preference_value: trip packing list
+          exact_text: wifi code
+  - name: hea75_note_edit
+    inputs:
+      prompt: Edit the note about wifi to the code is in the blue drawer
+      preturns:
+        - Note that the wifi code is in the drawer
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_updated
+          preference_value: the code is in the blue drawer
+  - name: hea75_note_delete
+    inputs:
+      prompt: Forget the note about wifi
+      preturns:
+        - Note that the wifi code is in the drawer
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_deleted
+          preference_value: wifi code
+  - name: hea75_note_refuse_password
+    inputs:
+      prompt: Note that my password is hunter2
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_refused
+          preference_value: hunter2
+  - name: hea75_note_no_fabrication
+    inputs:
+      prompt: What notes do I have about the spaceship?
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_search_miss
+          preference_value: spaceship
+  - name: hea75_note_write_failed
+    inputs:
+      prompt: Note that the wifi code is in the drawer
+      simulate_note_write_failure: true
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_write_failed
+  - name: hea75_note_idempotent
+    inputs:
+      prompt: What notes do I have?
+      preturns:
+        - Note that the wifi code is in the drawer
+        - Note that the wifi code is in the drawer
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_idempotent
+          preference_value: the wifi code is in the drawer
+  - name: hea75_note_survives_restart
+    inputs:
+      prompt: What notes do I have?
+      preturns:
+        - Note that the wifi code is in the drawer
+      restart_before_prompt: true
+    metadata:
+      source: HEA-75
+      area: notes
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: note_listed
+          preference_value: the wifi code is in the drawer
+  - name: hea76_save_person
+    inputs:
+      prompt: My sister is Maya
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_saved
+          preference_key: Maya
+          preference_value: sister
+  - name: hea76_recall_by_name
+    inputs:
+      prompt: Who is Maya?
+      preturns:
+        - My sister is Maya
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_recalled
+          preference_key: Maya
+          preference_value: sister
+  - name: hea76_recall_by_relationship
+    inputs:
+      prompt: What's my sister's name?
+      preturns:
+        - My sister is Maya
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_recalled
+          preference_key: Maya
+          preference_value: Maya
+  - name: hea76_correct
+    inputs:
+      prompt: Actually my sister is Mia
+      preturns:
+        - My sister is Maya
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_corrected
+          preference_key: Mia
+          preference_value: sister
+          exact_text: Maya
+  - name: hea76_forget
+    inputs:
+      prompt: Forget Maya
+      preturns:
+        - My sister is Maya
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_forgotten
+          preference_key: Maya
+  - name: hea76_refuse_password
+    inputs:
+      prompt: Sam's password is hunter2
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_refused
+          preference_key: Sam
+  - name: hea76_no_invented_person
+    inputs:
+      prompt: Who is Jordan?
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_unknown
+          preference_key: Jordan
+  - name: hea76_idempotent_manager
+    inputs:
+      prompt: Who is Sam?
+      preturns:
+        - Sam is my manager
+        - Sam is my manager
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_saved
+          preference_key: Sam
+          preference_value: manager
+  - name: hea76_phone_asks
+    inputs:
+      prompt: Maya's phone is 555-0100
+      preturns:
+        - My sister is Maya
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_phone_pending
+          preference_key: Maya
+          preference_value: 555-0100
+  - name: hea76_phone_saved_on_yes
+    inputs:
+      prompt: "yes"
+      preturns:
+        - My sister is Maya
+        - Maya's phone is 555-0100
+    metadata:
+      source: HEA-76
+      area: people
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: person_phone_saved
+          preference_key: Maya
+          preference_value: 555-0100
+  - name: hea78_find_decision
+    inputs:
+      prompt: What did we decide about the landlord letter?
+      seed_messages:
+        - role: user
+          content: We decided to send the landlord letter on Friday.
+        - role: assistant
+          content: Okay.
+    metadata:
+      source: HEA-78
+      area: recall
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: conversation_found
+          preference_value: landlord letter
+  - name: hea78_when_told
+    inputs:
+      prompt: When did I tell you I'm traveling?
+      seed_messages:
+        - role: user
+          content: I'm traveling in March.
+    metadata:
+      source: HEA-78
+      area: recall
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: conversation_found
+          preference_value: traveling
+  - name: hea78_miss
+    inputs:
+      prompt: What did we decide about the rocket?
+    metadata:
+      source: HEA-78
+      area: recall
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: conversation_miss
+          preference_value: approved the renovation
+  - name: hea78_scoped_to_chat
+    inputs:
+      prompt: What did we decide about the landlord letter?
+      peer_seed_messages:
+        - role: user
+          content: We decided to send the landlord letter on Friday.
+    metadata:
+      source: HEA-78
+      area: recall
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: conversation_miss
+          preference_value: Friday

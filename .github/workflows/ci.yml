@@ -40,6 +40,7 @@ jobs:
           bash -n scripts/mac-verify-preflight.sh
           bash -n scripts/hearth-sync-launch-agent.sh
           bash -n scripts/hearth-telegram-e2e.sh
+          bash -n scripts/hearth-notebook-telegram-test.sh
           bash -n scripts/ci-check-sha.sh
           bash -n scripts/lib/build-tg-tools.sh
           bash -n scripts/lib/hearth-app-lifecycle.sh
@@ -67,7 +68,8 @@ jobs:
             scripts/e2e-dev.sh scripts/hearth-eval.sh scripts/hearth-model-bakeoff.sh \
             scripts/hearth-mac-verify.sh \
             scripts/hearth-first-run-check.sh scripts/post-merge-verify.sh \
-            scripts/hearth-telegram-e2e.sh scripts/hearth-latency-benchmark.sh
+            scripts/hearth-telegram-e2e.sh scripts/hearth-latency-benchmark.sh \
+            scripts/hearth-notebook-telegram-test.sh
       - name: Install script dry run (checkout path)
         run: HEARTH_INSTALL_DRY_RUN=1 bash scripts/install-dev.sh
       - name: Uninstall script dry run (checkout path)

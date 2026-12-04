@@ -17,6 +17,7 @@ from hearth_daemon.eval.baseline import (
     BASELINE_PATH,
     check_content_hash,
     check_pass_rates,
+    fresh_baseline_header,
     load_baseline,
 )
 from hearth_daemon.eval.content_hash import compute_eval_content_hash
@@ -349,9 +350,15 @@ async def _async_main(args: argparse.Namespace) -> int:
     )
 
     if args.write_baseline_metrics and write_path:
-        data = baseline_data or {
-            "content_hash": compute_eval_content_hash(dataset_path=ds_path),
-        }
+        data = baseline_data or fresh_baseline_header(
+            content_hash=compute_eval_content_hash(dataset_path=ds_path)
+        )
+        try:
+            dataset_label = str(ds_path.resolve().relative_to(Path(__file__).resolve().parents[3]))
+        except ValueError:
+            dataset_label = ds_path.name
+        data.setdefault("run_config", {})["dataset"] = dataset_label
+        data.setdefault("run_config", {})["mode"] = args.mode
         data.setdefault("cases", {})
         for row in rows:
             if row.skipped:

@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+from hearth_daemon.notebook_store import init_notebook_schema
+
 Role = Literal["user", "assistant", "system"]
 
 
@@ -83,6 +85,7 @@ class MemoryStore:
                 );
                 """
             )
+            init_notebook_schema(self._conn)
             self._conn.commit()
 
     def close(self) -> None:

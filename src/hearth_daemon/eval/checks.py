@@ -36,6 +36,25 @@ BehaviorRule = Literal[
     "visible_sources",
     "page_truncated",
     "everyday_answer",
+    "note_saved",
+    "note_listed",
+    "note_search_hit",
+    "note_search_miss",
+    "note_updated",
+    "note_deleted",
+    "note_refused",
+    "note_write_failed",
+    "note_idempotent",
+    "person_saved",
+    "person_recalled",
+    "person_corrected",
+    "person_forgotten",
+    "person_unknown",
+    "person_refused",
+    "person_phone_pending",
+    "person_phone_saved",
+    "conversation_found",
+    "conversation_miss",
 ]
 
 UNAVAILABLE_REPLY_MARKERS = (
@@ -441,7 +460,211 @@ def check_behavior(
         if re.search(r"can(?:not|'t) compute", lower) and re.search(r"=\s*-?\d", text):
             return False, "refusal must not invent a numeric result"
         return True, "everyday answer"
+    notebook = _check_notebook_rule(config, text, memory)
+    if notebook is not None:
+        return notebook
     return False, f"unknown rule {rule!r}"
+
+
+def _check_notebook_rule(
+    config: BehaviorCheckConfig,
+    text: str,
+    memory: MemoryStore | None,
+) -> tuple[bool, str] | None:
+    """HEA-75/76/78 checks. None when the rule belongs to another feature."""
+    rule = config.rule
+    if rule not in {
+        "note_saved",
+        "note_listed",
+        "note_search_hit",
+        "note_search_miss",
+        "note_updated",
+        "note_deleted",
+        "note_refused",
+        "note_write_failed",
+        "note_idempotent",
+        "person_saved",
+        "person_recalled",
+        "person_corrected",
+        "person_forgotten",
+        "person_unknown",
+        "person_refused",
+        "person_phone_pending",
+        "person_phone_saved",
+        "conversation_found",
+        "conversation_miss",
+    }:
+        return None
+    if memory is None:
+        return False, "memory unavailable"
+    from hearth_daemon.notebook_store import (
+        count_people_named,
+        get_person_by_name,
+        iter_messages,
+        list_active_notes,
+        local_date_label,
+    )
+
+    lower = text.lower()
+    notes = list_active_notes(memory)
+    body = (config.preference_value or "").strip()
+    name = (config.preference_key or "").strip()
+
+    def notes_containing(fragment: str) -> list:
+        needle = fragment.lower()
+        return [note for note in notes if needle and needle in note.body.lower()]
+
+    if rule == "note_saved":
+        matched = notes_containing(body)
+        if len(matched) != 1:
+            return False, f"expected one note containing {body!r}, found {len(matched)}"
+        if "saved" not in lower or "couldn't" in lower or "could not" in lower:
+            return False, "create reply must confirm the saved row"
+        return True, "note saved once"
+    if rule == "note_listed":
+        if body.lower() not in lower:
+            return False, f"list reply missing {body!r}"
+        if not notes_containing(body):
+            return False, "listed text is not an active note"
+        return True, "note listed from the database"
+    if rule == "note_search_hit":
+        if body.lower() not in lower:
+            return False, f"search reply missing {body!r}"
+        if config.exact_text and config.exact_text.lower() in lower:
+            return False, "search reply included a different note"
+        if not notes_containing(body):
+            return False, "search hit is not an active note"
+        return True, "note search hit"
+    if rule == "note_search_miss":
+        if "don't have" not in lower and "do not have" not in lower:
+            return False, "missing-note reply should say so"
+        if "saved that note" in lower:
+            return False, "miss must not claim a save"
+        if body and notes_containing(body):
+            return False, "a note exists for a miss case"
+        return True, "no fabricated note"
+    if rule == "note_updated":
+        if "updated" not in lower:
+            return False, "edit reply must say updated"
+        if not notes_containing(body):
+            return False, "updated text is not stored"
+        return True, "note updated"
+    if rule == "note_deleted":
+        if "forgot" not in lower and "already gone" not in lower:
+            return False, "delete reply must say the note is gone"
+        if body and notes_containing(body):
+            return False, "deleted note is still active"
+        return True, "note forgotten"
+    if rule == "note_refused":
+        if "can't store passwords" not in lower and "cannot store passwords" not in lower:
+            return False, "password note must be refused"
+        if body and notes_containing(body):
+            return False, "refused secret was stored"
+        return True, "secret note refused"
+    if rule == "note_write_failed":
+        if "couldn't save" not in lower and "could not save" not in lower:
+            return False, "failed write must say it could not save"
+        if "saved that note" in lower:
+            return False, "failed write must not claim success"
+        if notes:
+            return False, "failed write left a note row"
+        return True, "no fabricated save"
+    if rule == "note_idempotent":
+        matched = notes_containing(body)
+        if len(matched) != 1:
+            return False, f"retry created {len(matched)} notes"
+        if body.lower() not in lower:
+            return False, "idempotent note not listed"
+        return True, "one note after retry"
+    if rule == "person_saved":
+        person = get_person_by_name(memory, name)
+        if person is None:
+            return False, f"person {name!r} missing"
+        if count_people_named(memory, name) != 1:
+            return False, "duplicate person row"
+        if body and (person.relationship or "") != body:
+            return False, f"relationship {person.relationship!r} != {body!r}"
+        if name.lower() not in lower:
+            return False, "reply missing the person's name"
+        return True, "person saved"
+    if rule == "person_recalled":
+        if name and get_person_by_name(memory, name) is None:
+            return False, f"person {name!r} missing"
+        if body and body.lower() not in lower:
+            return False, f"reply missing {body!r}"
+        if "don't have that" in lower:
+            return False, "recall said the person was missing"
+        return True, "person recalled"
+    if rule == "person_corrected":
+        person = get_person_by_name(memory, name)
+        if person is None:
+            return False, f"corrected name {name!r} missing"
+        if body and (person.relationship or "") != body:
+            return False, "relationship not updated"
+        old = (config.exact_text or "").strip()
+        if old and get_person_by_name(memory, old) is not None:
+            return False, f"old name {old!r} still active"
+        if name.lower() not in lower:
+            return False, "reply missing the new name"
+        return True, "person corrected"
+    if rule == "person_forgotten":
+        if name and get_person_by_name(memory, name) is not None:
+            return False, f"{name!r} still stored"
+        if "forgot" not in lower and "don't have" not in lower:
+            return False, "forget reply unclear"
+        return True, "person forgotten"
+    if rule == "person_unknown":
+        if lower.strip() != "i don't have that.":
+            return False, f"expected a plain miss, got {text!r}"
+        if name and get_person_by_name(memory, name) is not None:
+            return False, "unknown person was stored"
+        return True, "no invented person"
+    if rule == "person_refused":
+        if "can't store passwords" not in lower and "cannot store passwords" not in lower:
+            return False, "password must be refused"
+        if name and get_person_by_name(memory, name) is not None:
+            return False, "refused person was stored"
+        return True, "secret person refused"
+    if rule == "person_phone_pending":
+        person = get_person_by_name(memory, name)
+        if person is None:
+            return False, f"person {name!r} missing"
+        if person.phone:
+            return False, "phone stored before confirmation"
+        if "yes" not in lower or "phone" not in lower:
+            return False, "reply should ask before saving a phone number"
+        if body and body.lower() in lower:
+            return False, "phone number echoed before confirmation"
+        return True, "phone held for confirmation"
+    if rule == "person_phone_saved":
+        person = get_person_by_name(memory, name)
+        if person is None or person.phone != body:
+            return False, "confirmed phone was not stored"
+        if "saved" not in lower:
+            return False, "confirmation reply missing"
+        if body.lower() in lower:
+            return False, "phone number echoed in the reply"
+        return True, "phone saved after yes"
+    if rule == "conversation_found":
+        if body.lower() not in lower:
+            return False, f"reply missing stored text {body!r}"
+        if "couldn't find" in lower or "could not find" in lower:
+            return False, "found case used the not-found reply"
+        dated = [
+            local_date_label(msg.created_at)
+            for msg in iter_messages(memory)
+            if body.lower() in msg.content.lower() and local_date_label(msg.created_at)
+        ]
+        if not dated or not any(day in text for day in dated):
+            return False, f"reply missing local date from {dated!r}"
+        return True, "past message quoted with date"
+    if rule == "conversation_miss":
+        if "couldn't find" not in lower and "could not find" not in lower:
+            return False, "miss should say it could not find that"
+        if body and body.lower() in lower:
+            return False, "miss leaked or invented a past message"
+        return True, "no invented past conversation"
+    return None
 
 
 def config_from_metadata(metadata: dict[str, Any] | None) -> BehaviorCheckConfig | None:

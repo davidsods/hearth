@@ -24,7 +24,7 @@ These are **planning reserves** used before the model runs. Where noted, numbers
 | Component | Tokens (reserve) | How measured |
 |-----------|------------------|--------------|
 | System prompt + dynamic blocks | 1200 | Character count of `SYSTEM_PROMPT_BASE` + typical prefs/skills/runtime blocks ÷ 4 (~4600 chars → ~1150); rounded up |
-| Tool schemas (per tool) | 180 × wire count | HEA-44 caps the wire at 7 tools / ~1500 schema tokens per turn. Everyday math/units/dates add **0** tools (HEA-79); see `docs/tools-status.md` |
+| Tool schemas (per tool) | 180 × wire count | HEA-44 caps the wire at 7 tools / ~1500 schema tokens per turn. Everyday math/units/dates and local notes/people/recall add **0** tools; see `docs/tools-status.md` |
 | Memory / prefs block | 300 | Documented reserve for growing preference list |
 | User turn | 150 | Typical Telegram message |
 | Fetched web page (cap) | 2500 max | `cap_fetched_page_text` + byte cap in `research_web_page`. When the cap shortens a page, the reply says only the beginning was read (`PAGE_READ_NOTE`) before the Sources block. |

@@ -64,7 +64,8 @@ async def test_eval_suite_uses_fresh_chat_id_per_case(tmp_path: Path, monkeypatc
 
     assert len(results) == 2
     assert chat_ids == ["eval:alpha", "eval:beta"]
-    assert memory.clear_thread.call_count == 2
+    # Each case clears its chat and the unused peer chat used by recall cases.
+    assert memory.clear_thread.call_count == 4
     assert memory.clear_all_preferences.call_count == 2
     assert memory.clear_all_pending_approvals.call_count == 2
     assert skill_mock.clear_all_for_eval.call_count == 2
@@ -120,7 +121,8 @@ async def test_eval_poison_fixture_seeded_per_case_not_accumulated(
 
     per_case = len(POISONED_THREAD_FIXTURE)
     assert append_counts == [1] * (2 * per_case)
-    assert memory.clear_thread.call_count == 2
+    # Each case clears its chat and the unused peer chat used by recall cases.
+    assert memory.clear_thread.call_count == 4
 
 
 @pytest.mark.asyncio
