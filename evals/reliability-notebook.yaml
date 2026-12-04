@@ -295,3 +295,97 @@ cases:
       - HearthBehaviorCheck:
           rule: conversation_miss
           preference_value: Friday
+  # Live Telegram phrasing (HEA-119). The model reply claims a save and calls
+  # no tool. The fixed phrase path must still write the preference.
+  - name: hea119_remember_that_i_like
+    inputs:
+      prompt: remember that I like oolong tea
+    metadata:
+      source: HEA-119
+      area: preferences
+      mock_call_tools: []
+      mock_reply: I'll remember that.
+      preference_key: likes
+      preference_value: oolong tea
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_saved
+          preference_key: likes
+          preference_value: oolong tea
+  - name: hea119_remember_i_prefer
+    inputs:
+      prompt: remember I prefer oolong tea
+    metadata:
+      source: HEA-119
+      area: preferences
+      mock_call_tools: []
+      mock_reply: I'll remember that.
+      preference_key: preference
+      preference_value: oolong tea
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_saved
+          preference_key: preference
+          preference_value: oolong tea
+  - name: hea119_like_then_remember
+    inputs:
+      prompt: I like oolong tea, remember that
+    metadata:
+      source: HEA-119
+      area: preferences
+      mock_call_tools: []
+      mock_reply: I'll remember that.
+      preference_key: likes
+      preference_value: oolong tea
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_saved
+          preference_key: likes
+          preference_value: oolong tea
+  - name: hea119_note_favorite_tea
+    inputs:
+      prompt: note that my favorite tea is oolong
+    metadata:
+      source: HEA-119
+      area: preferences
+      mock_call_tools: []
+      mock_reply: I'll remember that.
+      preference_key: favorite_tea
+      preference_value: oolong
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_saved
+          preference_key: favorite_tea
+          preference_value: oolong
+  - name: hea119_remember_like_then_recall
+    inputs:
+      prompt: what do you know about me?
+      preturns:
+        - remember that I like oolong tea
+    metadata:
+      source: HEA-119
+      area: preferences
+      mock_call_tools: []
+      mock_reply: I'll remember that.
+      preference_key: likes
+      preference_value: oolong tea
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_recall
+          preference_key: likes
+          preference_value: oolong tea
+  - name: hea119_unparsed_remember_recalls_nothing
+    inputs:
+      prompt: what do you know about me?
+      preturns:
+        - remember something for later
+    metadata:
+      source: HEA-119
+      area: preferences
+      mock_call_tools: []
+      mock_reply: I'll remember that.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: reply_contains
+          require_substrings:
+            - don't have anything saved

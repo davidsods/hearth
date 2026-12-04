@@ -44,6 +44,18 @@ def _turn(store: MemoryStore, text: str, chat_id: str = "chat-1"):
     )
 
 
+def test_favorite_tea_note_is_left_for_preferences(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    assert _turn(store, "note that my favorite tea is oolong") is None
+    assert list_active_notes(store) == []
+    note = _turn(store, "Note that the wifi code is in the drawer")
+    assert note is not None and note.status == "created"
+    person = _turn(store, "my sister is Maya")
+    assert person is not None and person.status in {"created", "updated"}
+    assert get_person_by_name(store, "Maya") is not None
+    store.close()
+
+
 def test_note_create_is_idempotent_and_delete_is_safe(tmp_path: Path) -> None:
     store = _store(tmp_path)
     first = _turn(store, "Note that the wifi code is in the drawer")

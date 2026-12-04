@@ -382,3 +382,97 @@ async def test_list_preferences_runs_without_a_model_tool_call(tmp_path: Path) -
     prompt = str(seen["user_text"])
     assert "desk_plant" in prompt
     assert "fern" in prompt
+
+
+@pytest.mark.asyncio
+async def test_like_phrase_saves_when_model_only_claims_it(tmp_path: Path) -> None:
+    """Live miss: llama3.2 said it would remember and never called the tool."""
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=_skills(tmp_path, memory),
+        agent=MagicMock(),
+        settings=Settings(),
+    )
+    import hearth_daemon.session as session_mod
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=lambda *_a, **_k: "I'll remember that.")  # type: ignore[assignment]
+    try:
+        saved = await service.handle_turn("1", "remember that I like oolong tea")
+        assert saved.preference_saved == ("likes", "oolong tea")
+        assert saved.tools_invoked == ["save_preference"]
+        assert saved.reply == "Saved your preference: likes is oolong tea."
+        assert "didn't save" not in saved.reply.lower()
+        fact = memory.get_preference("likes")
+        assert fact is not None and fact.value == "oolong tea"
+
+        recalled = await service.handle_turn("1", "what do you know about me?")
+        assert "oolong tea" in recalled.reply
+        assert recalled.tools_invoked == ["list_preferences"]
+        assert "save_preference" not in recalled.tools_invoked
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_favorite_note_saves_preference_not_a_notebook_note(tmp_path: Path) -> None:
+    from hearth_daemon.notebook_store import list_active_notes
+
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=_skills(tmp_path, memory),
+        agent=MagicMock(),
+        settings=Settings(),
+    )
+    import hearth_daemon.session as session_mod
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=lambda *_a, **_k: "I'll remember that.")  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "note that my favorite tea is oolong")
+        assert result.preference_saved == ("favorite_tea", "oolong")
+        assert result.reply == "Saved your preference: favorite tea is oolong."
+        assert list_active_notes(memory) == []
+        listed = await service.handle_turn("1", "what do you know about me?")
+        assert "oolong" in listed.reply
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_unparsed_remember_does_not_claim_a_save(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=_skills(tmp_path, memory),
+        agent=MagicMock(),
+        settings=Settings(),
+    )
+    import hearth_daemon.session as session_mod
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=lambda *_a, **_k: "I'll remember that.")  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("1", "remember something for later")
+        assert result.preference_saved is None
+        assert memory.list_preferences() == []
+        assert "didn't save" in result.reply.lower()
+        assert "i'll remember" not in result.reply.lower()
+        recalled = await service.handle_turn("1", "what do you know about me?")
+        assert "don't have anything saved" in recalled.reply.lower()
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()

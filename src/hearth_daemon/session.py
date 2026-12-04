@@ -42,6 +42,7 @@ from hearth_daemon.thread_summary import (
     recap_reply,
     remembered_fact,
 )
+from hearth_daemon.preference_intent import match_preference_phrase
 from hearth_daemon.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
@@ -109,59 +110,19 @@ _AGENT_TURN_TIMEOUT_REPLY = (
     "Sorry — that request took too long. Try a simpler question or try again."
 )
 
-# Lightweight preference capture so durable facts land even if the model
-# forgets to call save_preference. Patterns are intentionally narrow.
-_PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (
-        re.compile(
-            r"^\s*(?:please\s+)?remember(?:\s+that)?\s+i\s+prefer\s+(.+?)\s*$",
-            re.IGNORECASE,
-        ),
-        "preference",
-    ),
-    (
-        re.compile(
-            r"^\s*(?:please\s+)?remember(?:\s+that)?\s+my\s+(.+?)\s+is\s+(.+?)\s*$",
-            re.IGNORECASE,
-        ),
-        "keyed",
-    ),
-    (
-        re.compile(
-            r"^\s*my\s+preferred\s+name\s+is\s+(.+?)\s*$",
-            re.IGNORECASE,
-        ),
-        "preferred_name",
-    ),
-]
-
-
 def maybe_extract_preference(text: str) -> tuple[str, str] | None:
-    """Return (key, value) if the user message clearly states a durable preference."""
+    """Return (key, value) when the message is one of the fixed preference phrases.
+
+    The save itself happens in ``ConversationService`` before the model runs.
+    An incomplete remember request ("favorite_color is") returns None so nothing
+    is written and the turn asks for the value instead.
+    """
     if user_message_preference_incomplete(text):
         return None
-    stripped = text.strip()
-    for pattern, kind in _PREF_PATTERNS:
-        match = pattern.match(stripped)
-        if not match:
-            continue
-        if kind == "preference":
-            value = match.group(1).strip().rstrip(".")
-            if not value:
-                continue
-            return "preference", value
-        if kind == "keyed":
-            key = match.group(1).strip().lower().replace(" ", "_")
-            value = match.group(2).strip().rstrip(".")
-            if not value:
-                continue
-            return key, value
-        if kind == "preferred_name":
-            value = match.group(1).strip().rstrip(".")
-            if not value:
-                continue
-            return "preferred_name", value
-    return None
+    hit = match_preference_phrase(text)
+    if hit is None:
+        return None
+    return hit.key, hit.value
 
 
 _SOURCES_TAIL_RE = re.compile(r"\n+Sources:\s*.+\Z", re.IGNORECASE | re.DOTALL)
@@ -533,6 +494,10 @@ class ConversationService:
 
         # 2) Deterministic preference capture (durable across restarts).
         # Notebook turns return first so "my sister is Maya" is a person, not a pref.
+        # HEA-119 phrases ("remember that I like X", "I like X, remember that",
+        # "note that my favorite tea is oolong") match here, before the model
+        # is asked to call save_preference. A later failure must not claim a save
+        # that this block did not write.
         preference_saved: tuple[str, str] | None = None
         extracted = maybe_extract_preference(text)
         if extracted is not None:

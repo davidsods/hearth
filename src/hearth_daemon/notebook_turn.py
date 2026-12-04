@@ -201,6 +201,7 @@ def try_handle_notebook_turn(
     if not text:
         return None
 
+    from hearth_daemon.preference_intent import preference_preempts_notebook
     from hearth_daemon.turn_policy import user_message_requests_memory_about_me
 
     if user_message_requests_memory_about_me(text):
@@ -213,6 +214,12 @@ def try_handle_notebook_turn(
     if _looks_like_secret_save(text):
         logger.info("notebook_turn action=refuse status=refused")
         return NotebookTurnResult(reply=REFUSE_SECRET, action="refuse", status="refused")
+
+    # "note that my favorite tea is oolong" is a preference, not a note.
+    # The session saves it on the fixed path and a later "what do you know
+    # about me?" lists it. Other "note that" lines stay notes.
+    if preference_preempts_notebook(text):
+        return None
 
     note = _handle_note(store, chat_id, text, source_message_id)
     if note is not None:

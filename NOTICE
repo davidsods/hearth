@@ -29,6 +29,7 @@ Python direct dependencies (pyproject.toml)
   - pypdf 7.2.0 — BSD-3-Clause (PyPI License-Expression; PDF text, HEA-73)
   - python-docx 1.2.0 — MIT (PyPI License-Expression; Word text, HEA-73)
     Transitive: lxml BSD-3-Clause, typing_extensions PSF-2.0
+  - parse 1.22.4 — MIT (PyPI). Fixed "remember that I like …" phrases (HEA-119). No dependencies.
   - opentelemetry-sdk 1.45.3 — Apache-2.0 (PyPI; local-only turn tracing, HEA-77)
   - llm-context-budget 0.1.0 — MIT (PyPI; wheel LICENSE)
 

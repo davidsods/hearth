@@ -17,7 +17,7 @@ pip install --target /tmp/hearth-lic-audit \
   pydantic-ai==2.77.0 pydantic-evals==2.77.0 pydantic-settings==2.16.3 \
   python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5 \
   APScheduler==3.11.3 dateparser==1.5.1 ddgs==9.16.1 trafilatura==2.4.0 \
-  simpleeval==1.0.8 Pint==0.24.4 pypdf==7.2.0 python-docx==1.2.0 \
+  simpleeval==1.0.8 Pint==0.24.4 pypdf==7.2.0 python-docx==1.2.0 parse==1.22.4 \
   opentelemetry-sdk==1.45.3
 # Then read License / License-Expression from each *.dist-info/METADATA
 ```
@@ -57,6 +57,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | Pint | 0.24.4 | BSD-3-Clause | PyPI / upstream LICENSE | BSD notice. Transitive flexparser (BSD-3-Clause), flexcache (BSD), platformdirs (MIT). |
 | pypdf | 7.2.0 | BSD-3-Clause | PyPI `License-Expression` (2026-12-04) | BSD notice. PDF text only. Not PyMuPDF (AGPL). |
 | python-docx | 1.2.0 | MIT | PyPI `License-Expression` (2026-12-04) | MIT notice. Word (.docx) text. Pulls lxml (BSD-3-Clause) and typing_extensions (PSF-2.0). |
+| parse | 1.22.4 | MIT | PyPI `License-Expression` | MIT notice. Fixed preference phrases only (HEA-119). No transitive dependencies. |
 | opentelemetry-sdk | 1.45.3 | Apache-2.0 | wheel METADATA (`License-Expression`) | Apache-2.0 notice; used for local-only turn tracing (HEA-77), no network exporter. Already a transitive of pydantic-ai; now a direct pin. |
 | llm-context-budget | 0.1.0 | MIT | wheel `License` + `licenses/LICENSE` | MIT notice. Packs chat history (recent turns verbatim, older turns summarized). No runtime dependencies. |
 

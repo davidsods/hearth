@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "captured",
-  "content_hash": "793e9bb4990ae683492989a16ddbf72c73dae6b4806494ead93ce8d281d9bb9b",
+  "content_hash": "93f77e020bedd97c73059237ef78d1a6330050a35d67c4876701f276bd777153",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,
