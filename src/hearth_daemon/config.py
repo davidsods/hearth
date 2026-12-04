@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, field_validator
+
+from hearth_daemon.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -82,6 +84,19 @@ class Settings(BaseSettings):
         default="ollama",
         validation_alias="HEARTH_OLLAMA_API_KEY",
         description="Placeholder key required by the OpenAI client; Ollama ignores it.",
+    )
+    ollama_keep_alive: str = Field(
+        default=DEFAULT_KEEP_ALIVE,
+        validation_alias="HEARTH_OLLAMA_KEEP_ALIVE",
+        description=(
+            "Ollama keep_alive for inference and preload (e.g. 30m, 1h, -1). "
+            "Keeps the model loaded across normal chat gaps without per-turn guessing."
+        ),
+    )
+    ollama_preload_on_startup: bool = Field(
+        default=True,
+        validation_alias="HEARTH_OLLAMA_PRELOAD_ON_STARTUP",
+        description="When true, warm-load the model at daemon startup via Ollama preload API.",
     )
     intent_router_mode: str = Field(
         default="hybrid",
@@ -220,6 +235,14 @@ class Settings(BaseSettings):
         default="/webhook",
         validation_alias="HEARTH_WHATSAPP_WEBHOOK_PATH",
     )
+
+    @field_validator("ollama_keep_alive", mode="before")
+    @classmethod
+    def _validate_ollama_keep_alive(cls, value: object) -> str:
+        if value is None:
+            return DEFAULT_KEEP_ALIVE
+        text = str(value).strip()
+        return validate_keep_alive(text)
 
     @field_validator("telegram_allowed_chat_ids", mode="before")
     @classmethod

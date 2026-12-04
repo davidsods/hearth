@@ -70,6 +70,14 @@ def _factual_reply_from_page(user_text: str, page_text: str) -> str | None:
     return None
 
 
+# After a failed (e.g. wrong-city) search, small models sometimes answer "I couldn't find it. I'll
+# try again. {"name": "search_web", ...}": a leaked tool call plus a promise Hearth cannot keep.
+_LEAKED_TOOL_CALL = re.compile(
+    r"\{\s*\"name\"\s*:|\"parameters\"\s*:|<tool_call>|\bsearch_web\s*\(|"
+    r"\b(?:i['’]ll|i will|let me|i can)\s+(?:try|search)\s+again\b",
+    re.IGNORECASE,
+)
+
 _NOT_GROUNDED_REPLY = (
     "I searched the web but couldn't find a reliable answer in the pages I could read."
 )
@@ -128,6 +136,8 @@ def finalize_web_turn_reply(
             ):
                 return factual
         lower = (model_reply or "").lower()
+        if _LEAKED_TOOL_CALL.search(model_reply or ""):
+            return _NOT_GROUNDED_REPLY
         if user_message_requests_web_research(user_text):
             honest_markers = (
                 "could not find",

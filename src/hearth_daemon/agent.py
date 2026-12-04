@@ -23,6 +23,7 @@ from hearth_daemon.model_observability import (
 )
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
+from hearth_daemon.ollama_runtime import merge_openai_model_settings
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
@@ -266,6 +267,7 @@ async def chat(
     disable_tools: bool = False,
     history_dropped: int = 0,
     model: Any | None = None,
+    settings: Settings | None = None,
     temperature: float | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
@@ -296,9 +298,16 @@ async def chat(
         num_ctx=context_size,
         tool_profile=deps.tool_profile,
     )
-    model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
+    base_ms: dict[str, Any] | None = (
+        {"tool_choice": "none"} if disable_tools else None
+    )
     if temperature is not None:
-        model_settings = {**(model_settings or {}), "temperature": temperature}
+        base_ms = {**(base_ms or {}), "temperature": temperature}
+    model_settings = (
+        merge_openai_model_settings(base_ms, settings=settings)
+        if settings is not None
+        else base_ms
+    )
     run_kwargs: dict[str, Any] = {
         "deps": deps,
         "message_history": history,

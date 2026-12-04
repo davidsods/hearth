@@ -391,6 +391,11 @@ async def build_menu_status(
         "model": model_check,
         "telegram": telegram_check,
     }
+    if isinstance(saved, dict) and saved.get("model_preload_ok") is False:
+        preload_detail = str(
+            saved.get("model_preload_detail") or "Model preload failed at startup."
+        )
+        checks["model_preload"] = CheckDetail(ok=False, detail=preload_detail)
     if last_reply:
         checks["last_reply"] = CheckDetail(ok=True, detail=f"Last reply at {last_reply}.")
     else:
