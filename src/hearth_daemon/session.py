@@ -730,15 +730,19 @@ class ConversationService:
                 )
                 self.memory.append_message(chat_id, "assistant", reply)
                 return TurnResult(reply=reply, preference_saved=preference_saved)
-            if not prepared_failed:
+            # Preference-recall questions (HEA-81) must use the preferences table only.
+            # Do not answer them from thread-summary facts in the message history.
+            if recall_key is None and not prepared_failed:
                 fact = remembered_fact(text, summary_text, prepared_verbatim)
                 if fact is not None:
                     reply = sanitize_assistant_reply(fact_reply(fact[0], fact[1]))
                     self.memory.append_message(chat_id, "assistant", reply)
                     return TurnResult(reply=reply, preference_saved=preference_saved)
-            elif remembered_fact(text, "", prior) is not None and remembered_fact(
-                text, "", prepared_verbatim
-            ) is None:
+            elif (
+                recall_key is None
+                and remembered_fact(text, "", prior) is not None
+                and remembered_fact(text, "", prepared_verbatim) is None
+            ):
                 # The fact was in the trimmed prefix and the summary did not land.
                 # Do not ask the model to guess it.
                 reply = sanitize_assistant_reply(
