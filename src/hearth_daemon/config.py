@@ -83,6 +83,14 @@ class Settings(BaseSettings):
         validation_alias="HEARTH_OLLAMA_API_KEY",
         description="Placeholder key required by the OpenAI client; Ollama ignores it.",
     )
+    intent_router_mode: str = Field(
+        default="hybrid",
+        validation_alias="HEARTH_INTENT_ROUTER",
+        description=(
+            "Intent routing: deterministic (keywords only), ollama (JSON schema), "
+            "or hybrid (deterministic when confident, else Ollama)."
+        ),
+    )
     ollama_reasoning_effort: str | None = Field(
         default=None,
         validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
