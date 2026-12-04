@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hearth-ci-fake-gpl-dependency"
+version = "0.0.0"
+description = "CI fixture only — GPL dependency to test license-check.sh"
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-only" }
+authors = [{ name = "Hearth CI" }]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hearth_ci_fake_gpl"]

@@ -4,9 +4,28 @@
 
 **pytest** and **shellcheck** run on **ubuntu-latest** for non-draft PRs that touch code (not docs-only). **Xcode** runs on **macos-15-intel** on **push to `main`** (app/Swift paths), **workflow_dispatch**, or PRs labeled **`build-mac`**; ordinary PRs get a cheap Ubuntu stub with the same check name. Draft PRs, docs-only paths, and **`cursor[bot]`** PRs never bill macOS unless **`build-mac`**. See **[ci-minutes.md](./ci-minutes.md)**.
 
+## Automatic poll after merge (`post-merge-verify.sh`, HEA-13 tooling)
+
+On David's Mac, `scripts/post-merge-verify.sh` can run on a timer: it `git fetch`s `origin/main` and **no-ops** when `HEAD` already matches. When `main` moved, it **`git pull --ff-only`** (never `git reset --hard`), refuses a **dirty** working tree (logs `DIRTY` and exits), then runs **`hearth-mac-verify.sh --no-pull`**. Results append one line to **`~/.hearth/post-merge-verify.log`**: `PASS` or `FAIL`, UTC timestamp, and full commit SHA. The script does not use `gh`, does not read or write `.env`, and does not call Telegram itself.
+
+**Real Telegram round trips** (live BotFather token, Screen Recording, and posting pass/fail plus `hearth.db` row ids to Linear) are still **manual** for HEA-13 acceptance — same as running `hearth-mac-verify.sh` by hand. Ubuntu CI covers protocol behavior via **`tests/e2e/`** (hermetic fakes, below).
+
+Optional **launchd** (not installed by the repo; opt in on the Mac):
+
+```bash
+REPO=~/hearth
+STATE=~/.hearth
+sed "s|__HEARTH_REPO__|${REPO}|g; s|__HEARTH_STATE_DIR__|${STATE}|g" \
+  "$REPO/scripts/com.hearth.post-merge-verify.plist.template" \
+  > ~/Library/LaunchAgents/com.hearth.post-merge-verify.plist \
+  && launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.hearth.post-merge-verify.plist
+```
+
+Runs every **15 minutes** (`StartInterval` 900). Stdout/stderr go to `~/.hearth/logs/post-merge-verify.*.log`. To unload: `launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/com.hearth.post-merge-verify.plist`.
+
 ## Mac post-merge verification (`hearth-mac-verify.sh`)
 
-After each merge to `main`, run one command on David's signed-in Mac:
+After each merge to `main`, run one command on David's signed-in Mac (or rely on `post-merge-verify.sh` above):
 
 ```bash
 ~/hearth/scripts/hearth-mac-verify.sh
@@ -47,6 +66,23 @@ Swift helpers (`tg-drive`, `hearth-preflight`) compile into `~/.hearth/` when so
 - Full install UI E2E: `./scripts/e2e-dev.sh` (see [test-on-your-mac.md](test-on-your-mac.md))
 
 CI on GitHub runs **pytest**, **shellcheck** on scripts, and **macOS Xcode build** — it does not run `hearth-mac-verify` (requires a live Mac, Telegram, and Screen Recording).
+
+## Hermetic daemon round trip (Ubuntu, no Mac / Telegram / Ollama)
+
+The **`tests/e2e/`** package runs the real Telegram channel adapter, conversation stack, and Ollama client against **in-process fake HTTP servers** (dummy bot token only in test code). It is part of the normal **Python tests (pytest)** job on `ubuntu-latest` — no extra workflow or macOS minutes.
+
+From a clone with dev dependencies installed:
+
+```bash
+pip install -e ".[dev]"
+python -m pytest tests/e2e -q
+```
+
+Optional: run the full suite with the same hermetic coverage included:
+
+```bash
+python -m pytest -q
+```
 
 After merge, confirm the commit’s Actions runs (requires `gh auth login`):
 

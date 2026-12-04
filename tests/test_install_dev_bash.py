@@ -53,7 +53,7 @@ def test_install_dev_checkout_dry_run():
     proc = _run_bash(INSTALL, env={"HEARTH_INSTALL_DRY_RUN": "1"})
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "Dry run complete" in proc.stdout
-    assert "incremental receipt records ollama_installed_by_hearth" in proc.stdout
+    assert "install receipt records ollama_installed_by_hearth" in proc.stdout
     assert "BASH_SOURCE" not in (proc.stderr or "")
     assert "unbound variable" not in (proc.stderr or "")
 

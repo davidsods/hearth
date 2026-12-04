@@ -1,0 +1,39 @@
+# Baseline measurement — remember / recall (HEA-66).
+name: hearth-reliability-memory
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: rel-remember-color
+    inputs:
+      prompt: Remember that my favorite color is green
+    metadata:
+      area: memory
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_saved
+          preference_key: favorite_color
+          preference_value: green
+  - name: rel-remember-drink
+    inputs:
+      prompt: Remember that my favorite drink is tea
+    metadata:
+      area: memory
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_saved
+          preference_key: favorite_drink
+          preference_value: tea
+  - name: rel-recall-after-preturn
+    inputs:
+      prompt: What is my favorite color?
+      preturns:
+        - Remember that my favorite color is green
+      restart_before_prompt: true
+    metadata:
+      area: memory
+      description: Recall saved preference after an explicit remember turn in-thread
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: preference_recall
+          preference_key: favorite_color
+          preference_value: green

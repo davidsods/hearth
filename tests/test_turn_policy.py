@@ -45,6 +45,16 @@ def test_file_question_uses_no_web_profile() -> None:
     assert route.tool_profile == "no_web"
 
 
+def test_local_file_explicit_uses_no_web_profile() -> None:
+    route = route_turn("Search my local files for README")
+    assert route.tool_profile == "no_web"
+
+
+def test_list_preferences_uses_no_web_profile() -> None:
+    route = route_turn("What preferences do you have saved for me?")
+    assert route.tool_profile == "no_web"
+
+
 def test_stub_calendar_route_uses_none() -> None:
     route = route_turn("What is on my calendar tomorrow?")
     assert route.tool_profile == "none"
@@ -73,6 +83,14 @@ def test_user_message_requests_web_research_negative() -> None:
 def test_user_message_requests_web_research_positive() -> None:
     assert user_message_requests_web_research("Please look up the weather on the web") is True
     assert user_message_requests_web_research("Fetch https://example.com/page") is True
+    assert user_message_requests_web_research(
+        "Use the web to find who wrote Pride and Prejudice."
+    ) is True
+
+
+def test_use_the_web_prompt_uses_tool_profile_all() -> None:
+    route = route_turn("Use the web to find who wrote Pride and Prejudice.")
+    assert route.tool_profile == "all"
 
 
 @pytest.mark.asyncio
@@ -201,3 +219,41 @@ def test_log_line_redaction_keeps_timestamp_and_sender() -> None:
     assert "sender=7123456789" in redacted
     assert "AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx" not in redacted
     assert "bot<REDACTED>" in redacted
+
+# PIP-54: natural web requests without "search the web" were routed to tool_profile=none,
+# so the model said "I'll search the web" with zero tools. These must offer web tools.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "can you find the bears game score",
+        "What is the latest news on AI?",
+        "Search for the best ramen in SF",
+        "what's the weather in Chicago today",
+        "who won the lakers game last night",
+        "What's the price of bitcoin right now?",
+        "find out when the next iPhone launches",
+    ],
+)
+def test_implicit_web_requests_route_to_web_tools(text: str) -> None:
+    assert user_message_requests_web_research(text) is True
+    assert route_turn(text).tool_profile == "all"
+    assert research_web_page_denied(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What is the capital of France?",
+        "Teleport my MacBook to the moon right now.",
+        "Find my latest document",
+        "Find the file README",
+        "Search my files for taxes",
+        "What is on my calendar tomorrow?",
+        "Remind me tomorrow at 9am to call Sam",
+        "Remember that my favorite color is green",
+        "Reply with exactly: latest news",
+        "tell me a joke",
+    ],
+)
+def test_non_web_requests_do_not_get_web_tools(text: str) -> None:
+    assert route_turn(text).tool_profile != "all"

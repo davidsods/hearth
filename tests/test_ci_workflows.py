@@ -34,3 +34,13 @@ def test_macos_release_dispatch_only() -> None:
     assert "workflow_dispatch:" in text
     assert "hearth-v*" not in text
     assert "    tags:" not in text
+
+
+def test_ci_pytest_includes_hermetic_e2e_on_push() -> None:
+    ci = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "push:" in ci
+    assert "branches: [main]" in ci
+    assert "python -m pytest" in ci
+    assert (REPO / "tests/e2e/test_daemon_roundtrip.py").is_file()
+    # paths-ignore applies to docs/markdown only — tests/e2e changes still trigger this job on push to main.
+    assert "docs/**" in ci

@@ -12,6 +12,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_DATASET = REPO_ROOT / "evals" / "default.yaml"
 POISONED_DATASET = REPO_ROOT / "evals" / "poisoned-history.yaml"
 V2_DATASET = REPO_ROOT / "evals" / "v2.yaml"
+TOOL_CALL_DATASET = REPO_ROOT / "evals" / "tool-call-accuracy.yaml"
 
 
 def dataset_path(*, with_poisoned_history: bool) -> Path:

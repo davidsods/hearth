@@ -53,8 +53,29 @@ def _fake_hearth_home(base: Path) -> None:
     (app_support / "install-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 
 
+# A temp HOME does not isolate these: launchctl targets gui/<uid>, osascript/pkill hit the
+# running Hearth.app, defaults/ollama/brew touch real user state. Running this suite on a
+# dev Mac used to boot out the real com.hearth.daemon and quit Hearth.app (PIP-54).
+_HOST_COMMANDS = ("launchctl", "osascript", "pkill", "killall", "ollama", "brew", "defaults")
+
+
+def _stub_host_commands(bin_dir: Path) -> None:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    log = bin_dir / "calls.log"
+    for name in _HOST_COMMANDS:
+        stub = bin_dir / name
+        stub.write_text(
+            f'#!/bin/sh\necho "{name} $*" >> "{log}"\nexit 0\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+
 def _run_uninstall(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
     merged = {**os.environ, **env}
+    stub_root = Path(merged.get("HOME", tempfile.gettempdir())) / ".test-host-stubs"
+    _stub_host_commands(stub_root)
+    merged["PATH"] = f"{stub_root}{os.pathsep}{merged.get('PATH', '')}"
     return subprocess.run(
         ["bash", str(UNINSTALL), *args],
         cwd=REPO_ROOT,
@@ -64,6 +85,15 @@ def _run_uninstall(env: dict[str, str], *args: str) -> subprocess.CompletedProce
         timeout=120,
         check=False,
     )
+
+
+def test_uninstall_never_touches_real_launchd_or_apps() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        _run_uninstall({"HOME": str(home)}, "--keep-data", "--yes")
+        calls = (home / ".test-host-stubs" / "calls.log").read_text(encoding="utf-8")
+        assert "launchctl" in calls  # the stub, not the real launchctl, was used
 
 
 def test_keep_data_removes_app_and_agent_only():
@@ -109,6 +139,23 @@ def test_plan_only_prints_paths_without_deleting():
         assert proc.returncode == 0, proc.stderr or proc.stdout
         assert "Will remove" in proc.stdout
         assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
+
+
+def test_remove_everything_plan_ignores_orphan_clone_marker():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        clone = home / "hearth"
+        clone.mkdir(parents=True)
+        (clone / ".hearth-installer-managed").write_text("2020-01-01T00:00:00Z\n", encoding="utf-8")
+        proc = _run_uninstall(
+            {"HOME": str(home)},
+            "--remove-everything",
+            "--plan",
+            "--yes",
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "Installer clone" not in proc.stdout
 
 
 def test_uninstall_script_shellcheck_regression():

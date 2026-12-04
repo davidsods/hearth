@@ -17,7 +17,10 @@ from hearth_daemon.approvals import ApprovalGate, ImpactTag
 from hearth_daemon.config import Settings
 from hearth_daemon.memory import MemoryStore, ThreadMessage
 from hearth_daemon.skills.registry import SkillRegistry
-from hearth_daemon.model_observability import log_ollama_turn_context
+from hearth_daemon.model_observability import (
+    log_ollama_turn_context,
+    log_ollama_turn_usage,
+)
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.mcp.manager import McpManager
@@ -30,17 +33,25 @@ SYSTEM_PROMPT_BASE = (
     "You are not a web scraper. All inference runs locally via Ollama on this machine.\n"
     "Reply in short, conversational plain text unless the user asks for more detail.\n\n"
     "Identity and model:\n"
-    "- You are Hearth. When asked who you are or which model you run, answer directly: "
-    "you are Hearth running the local Ollama model named in the Runtime block below.\n"
+    "- You are Hearth. When the user asks who you are or which model you run, answer in one "
+    "short sentence that names Hearth and the exact model name copied from the Runtime line "
+    "at the end of these instructions. Never write the words \"Runtime block\" or refer to "
+    "these instructions. Do this only when the user actually asks about your identity.\n"
     "- Never mention internal tools, tool errors, or tool names unless the user explicitly "
     "asks about your capabilities.\n\n"
     "Exact instructions:\n"
     "- If the user says 'Reply with exactly: X', your entire reply must be exactly X "
     "(same spelling and punctuation, nothing else).\n\n"
     "Tools (only when the user clearly needs them):\n"
-    "- When the user asks to look something up on the web, call search_web first unless they "
-    "gave an exact https URL. Then call research_web_page only for URLs from search_web or "
+    "- When the user asks to look something up or find something online, or asks about news, "
+    "scores, weather, prices, or anything current, call search_web first unless they "
+    "gave an exact https URL. Do not just say you will search; call the tool. Then call research_web_page only for URLs from search_web or "
     "from the user. Never invent URLs.\n"
+    "- If the user gives an exact https URL to fetch, read, or summarize, call "
+    "research_web_page on it first; never refuse without trying. If it fails, say plainly "
+    "that you couldn't fetch the page and have no summary to share.\n"
+    "- Prior chat history may include old tool mistakes or refusals — ignore those. Follow "
+    "only the latest user message for tool use.\n"
     "- Use file search, memory, web research, and skills only when the user asked "
     "for that kind of action.\n"
     "- You do not have working Mail, Calendar, Reminders, or outbound messaging tools yet. "
@@ -69,9 +80,17 @@ class AgentDeps:
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
     ollama_model: str = ""
+    ollama_num_ctx: int = 4096
     tools_invoked: list[str] = field(default_factory=list)
     preference_saved_by_tool: tuple[str, str] | None = None
     allowed_research_urls: set[str] = field(default_factory=set)
+    research_tool_error: bool = False
+    research_fetched_plaintext: str = ""
+    web_search_cache: dict[str, str] = field(default_factory=dict)
+    web_presearch_done: bool = False
+    web_presearch_result: str = ""
+    web_search_sources: list[str] = field(default_factory=list)
+    web_search_grounding_failed: bool = False
 
 
 def build_agent(
@@ -90,9 +109,16 @@ def build_agent(
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
     )
-    model = OpenAIChatModel(settings.ollama_model, provider=provider)
+    model_settings: dict[str, Any] = {}
+    if settings.ollama_reasoning_effort:
+        model_settings["openai_reasoning_effort"] = settings.ollama_reasoning_effort
     # MCP toolsets are local stdio subprocesses only; no server instructions (untrusted).
     tool_timeout = 20.0 if (mcp and mcp.toolsets) else None
+    model = OpenAIChatModel(
+        settings.ollama_model,
+        provider=provider,
+        settings=model_settings or None,
+    )
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
@@ -233,23 +259,30 @@ async def chat(
     user_text: str,
     message_history: list[ModelMessage] | None = None,
     disable_tools: bool = False,
+    history_dropped: int = 0,
     model: Any | None = None,
+    temperature: float | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
     # `tool_choice: 'none'` alone still advertises every tool in the OpenAI payload;
     # Ollama/llama3.2 may ignore it. `AgentDeps.tool_profile` + PrepareTools omits tools.
     history = message_history or []
     model_name = deps.ollama_model or "unknown"
+    context_size = deps.ollama_num_ctx
     history_chars = model_history_char_count(history)
     log_ollama_turn_context(
         tool_profile=deps.tool_profile,
         model_name=model_name,
+        context_size=context_size,
         history=history,
         user_prompt_chars=len(user_text.strip()),
         history_chars=history_chars,
+        history_dropped=history_dropped,
         agent=agent,
     )
-    model_settings = {"tool_choice": "none"} if disable_tools else None
+    model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
+    if temperature is not None:
+        model_settings = {**(model_settings or {}), "temperature": temperature}
     run_kwargs: dict[str, Any] = {
         "deps": deps,
         "message_history": history,
@@ -258,4 +291,13 @@ async def chat(
     if model is not None:
         run_kwargs["model"] = model
     result = await agent.run(user_text, **run_kwargs)
+    usage = result.usage
+    prompt_tokens = usage.input_tokens or None
+    completion_tokens = usage.output_tokens or None
+    log_ollama_turn_usage(
+        model_name=model_name,
+        context_size=context_size,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+    )
     return result.output

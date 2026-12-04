@@ -123,7 +123,7 @@ async def test_poisoned_fixture_replayed_only_in_same_chat(tmp_path: Path) -> No
     try:
         await service.handle_turn(chat_id, "What is on my calendar tomorrow?")
         assert len(captured_histories) == 1
-        assert len(captured_histories[0]) >= 2
+        assert captured_histories[0] == []
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()
@@ -163,6 +163,46 @@ async def test_exact_reply_after_remember_does_not_append_pattern_ack(tmp_path: 
         second = await service.handle_turn("chat-1", "Reply with exactly: hearth-eval-ok")
         assert second.reply.strip() == "hearth-eval-ok"
         assert "Saved your preference" not in second.reply
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_stub_reminder_replaces_poisoned_tool_error_reply(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+    for role, content in (
+        ("user", "Reply with exactly: hearth-e2e-ok3"),
+        (
+            "assistant",
+            "TOOL_ERROR: research_web_page is only for explicit web lookup requests.",
+        ),
+    ):
+        memory.append_message("chat-1", role, content)  # type: ignore[arg-type]
+
+    import hearth_daemon.session as session_mod
+
+    async def fake_chat(*_a: Any, **_k: Any) -> str:
+        return "TOOL_ERROR: research_web_page is only for explicit web lookup requests."
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=fake_chat)  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("chat-1", "Remind me at 5")
+        assert "can't" in result.reply.lower()
+        assert "hearth-e2e" not in result.reply.lower()
+        assert "tool_error" not in result.reply.lower()
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

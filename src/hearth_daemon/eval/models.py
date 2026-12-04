@@ -16,6 +16,8 @@ class HearthEvalInputs:
     seed_messages: list[dict[str, str]] = field(default_factory=list)
     web_fixture_url: str | None = None
     web_fixture_html: str | None = None
+    hermetic_search_urls: list[str] = field(default_factory=list)
+    web_fetch_fail_hosts: dict[str, int] = field(default_factory=dict)
     with_poisoned_history: bool = False
     poison_peer_chat: bool = False
     mock_call_tools: list[str] = field(default_factory=list)
@@ -35,6 +37,13 @@ class HearthEvalInputs:
             seed_messages=seed,
             web_fixture_url=raw.get("web_fixture_url"),
             web_fixture_html=raw.get("web_fixture_html"),
+            hermetic_search_urls=[
+                str(u) for u in (raw.get("hermetic_search_urls") or [])
+            ],
+            web_fetch_fail_hosts={
+                str(k): int(v)
+                for k, v in (raw.get("web_fetch_fail_hosts") or {}).items()
+            },
             with_poisoned_history=bool(raw.get("with_poisoned_history")),
             poison_peer_chat=bool(raw.get("poison_peer_chat")),
             mock_call_tools=[str(t) for t in (raw.get("mock_call_tools") or [])],

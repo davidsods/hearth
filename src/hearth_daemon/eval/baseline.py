@@ -12,7 +12,7 @@ from importlib.metadata import version as pkg_version
 from hearth_daemon.eval.content_hash import BASELINE_PATH, compute_eval_content_hash
 
 DEFAULT_MIN_PASS_RATE = 0.95
-DEFAULT_PER_CASE_MIN_PASS_RATE = 0.8
+DEFAULT_PER_CASE_MIN_PASS_RATE = 0.95
 
 
 @dataclass
