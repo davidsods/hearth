@@ -140,3 +140,8 @@ Hearth **does not** vendor model weights in the git repo or `.app`; users downlo
 2. Update [`NOTICE`](../NOTICE) with any new **attribution strings** required by flagged components.
 3. Include **third-party license files** inside release artifacts where required (LGPL, python-build-standalone bundle, Sparkle when linked).
 4. Do **not** paste full license texts here unless copied verbatim from upstream; link to source files instead.
+---
+
+## Considered, not adopted — place-name resolution (HEA-82)
+
+No dependency added. Litecoder 0.3.2 (MIT) and geonamescache 3.0.2 (MIT) were evaluated for expanding city abbreviations in web search and rejected (no bundled data / ~35 MB and no abbreviation aliases). `src/hearth_daemon/place_names.py` is a small first-party alias table.
