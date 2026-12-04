@@ -36,7 +36,10 @@ def _service(tmp_path: Path, memory: MemoryStore, *, flag_on: bool = True) -> Co
         approvals=ApprovalGate(memory),
         skills=SkillRegistry(memory, tmp_path / "skills"),
         agent=MagicMock(),
-        settings=Settings(thread_summary_enabled=flag_on),
+        settings=Settings(
+            thread_summary_enabled=flag_on,
+            intent_router_mode="deterministic",
+        ),
     )
 
 

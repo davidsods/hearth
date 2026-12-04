@@ -147,20 +147,15 @@ def test_conversation_search_is_scoped_and_has_no_side_effects(tmp_path: Path) -
 
 def test_summary_used_only_when_verbatim_misses(tmp_path: Path) -> None:
     store = _store(tmp_path)
-    store._conn.execute(  # noqa: SLF001
-        """
-        CREATE TABLE thread_summaries (
-            chat_id TEXT NOT NULL,
-            summary TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
+    store.upsert_thread_summary(
+        "chat-1",
+        "Talked about the landlord letter timeline.",
+        covered_through_message_id=0,
+        summarized_count=0,
+        source_fingerprint="eval-fixture",
+        token_estimate=12,
+        summarizer_temperature=0.0,
     )
-    store._conn.execute(  # noqa: SLF001
-        "INSERT INTO thread_summaries (chat_id, summary, created_at) VALUES (?, ?, ?)",
-        ("chat-1", "Talked about the landlord letter timeline.", "2026-12-01T00:00:00+00:00"),
-    )
-    store._conn.commit()  # noqa: SLF001
     hits, code = search_conversations(store, chat_id="chat-1", query="landlord letter")
     assert code == "ok" and hits and hits[0].kind == "summary"
     store.append_message("chat-1", "user", "We decided to send the landlord letter on Friday.")

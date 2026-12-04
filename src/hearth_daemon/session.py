@@ -630,19 +630,18 @@ class ConversationService:
         summary_text = ""
         prepared_failed = False
         prepared_verbatim: list[Any] = []
-        if turn_route.omit_model_history:
-            history = []
-            dropped = 0
-        elif self.settings.thread_summary_enabled:
+        history: list[Any] = []
+        dropped = 0
+        tool_count = max_tool_count_for_profile(turn_route.tool_profile)
+        page_fetch_reserve = 0 if turn_route.tool_profile == "none" else None
+        hist_budget = history_token_budget(
+            self.settings.ollama_num_ctx,
+            tool_count=tool_count,
+            page_fetch_reserve=page_fetch_reserve,
+        )
+        if self.settings.thread_summary_enabled:
             prior_for_summary = self.memory.get_recent_messages(
                 chat_id, limit=MAX_THREAD_MESSAGES_SCANNED
-            )
-            tool_count = max_tool_count_for_profile(turn_route.tool_profile)
-            page_fetch_reserve = 0 if turn_route.tool_profile == "none" else None
-            hist_budget = history_token_budget(
-                self.settings.ollama_num_ctx,
-                tool_count=tool_count,
-                page_fetch_reserve=page_fetch_reserve,
             )
             model_for_summary = (
                 model_override
@@ -660,21 +659,16 @@ class ConversationService:
                 model_caller=self.summary_model_caller,
                 force_fail=self.force_summary_failure,
             )
-            history = prepared.model_messages
-            dropped = prepared.dropped_turns
             summary_text = prepared.summary_text
             prepared_failed = prepared.failed
             prepared_verbatim = prepared.verbatim
+            if not turn_route.omit_model_history:
+                history = prepared.model_messages
+                dropped = prepared.dropped_turns
+        elif turn_route.omit_model_history:
+            history = []
+            dropped = 0
         else:
-            tool_count = max_tool_count_for_profile(turn_route.tool_profile)
-            page_fetch_reserve = (
-                0 if turn_route.tool_profile == "none" else None
-            )
-            hist_budget = history_token_budget(
-                self.settings.ollama_num_ctx,
-                tool_count=tool_count,
-                page_fetch_reserve=page_fetch_reserve,
-            )
             trimmed, _est_tokens, dropped = trim_thread_messages_to_budget(
                 prior,
                 token_budget=hist_budget,
@@ -740,7 +734,15 @@ class ConversationService:
                     return TurnResult(reply=reply, preference_saved=preference_saved)
             elif (
                 recall_key is None
-                and remembered_fact(text, "", prior) is not None
+                and prepared_failed
+                and remembered_fact(
+                    text,
+                    "",
+                    self.memory.get_recent_messages(
+                        chat_id, limit=MAX_THREAD_MESSAGES_SCANNED
+                    ),
+                )
+                is not None
                 and remembered_fact(text, "", prepared_verbatim) is None
             ):
                 # The fact was in the trimmed prefix and the summary did not land.
