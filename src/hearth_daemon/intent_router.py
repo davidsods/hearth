@@ -21,6 +21,7 @@ from hearth_daemon.tool_prepare import (
     WEB_INTENT_TOOLS,
     ToolProfile,
 )
+from hearth_daemon.capabilities_help import user_message_requests_capabilities_help
 from hearth_daemon.research_url_policy import urls_from_user_text
 from hearth_daemon.turn_policy import (
     TurnRoute,
@@ -60,6 +61,7 @@ class TurnIntent(str, Enum):
     PREFERENCE_LIST = "preference_list"
     PREFERENCE_RECALL = "preference_recall"
     STUB_CAPABILITY = "stub_capability"
+    CAPABILITIES_HELP = "capabilities_help"
 
 
 def classify_turn_intent(user_text: str) -> TurnIntent:
@@ -74,6 +76,9 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.IDENTITY
     if _GREETING_ONLY.match(stripped):
         return TurnIntent.GREETING
+
+    if user_message_requests_capabilities_help(stripped):
+        return TurnIntent.CAPABILITIES_HELP
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
@@ -122,6 +127,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         TurnIntent.EXACT_REPLY,
         TurnIntent.IDENTITY,
         TurnIntent.GREETING,
+        TurnIntent.CAPABILITIES_HELP,
         TurnIntent.QUESTION_NO_TOOLS,
         TurnIntent.CHITCHAT_NO_TOOLS,
     ):

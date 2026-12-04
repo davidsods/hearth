@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from typing import TYPE_CHECKING
 
@@ -84,7 +84,7 @@ class TurnRoute:
     """When set, only these tool names may be offered (after stub/profile filters)."""
 
     turn_intent: TurnIntent | None = None
-    """Classified intent for logging (HEA-47)."""
+    """Classified intent for logging (HEA-47) and local traces (HEA-77)."""
 
     @property
     def disable_tools(self) -> bool:

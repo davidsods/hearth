@@ -61,6 +61,8 @@ class HearthEvalOutput:
     preference_key: str | None = None
     preference_value: str | None = None
     pending_approval: bool = False
+    trace_id: str = ""
+    """Local trace id (HEA-77) — for debugging only; never graded."""
 
 
 def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
@@ -72,4 +74,5 @@ def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
         "preference_key": out.preference_key,
         "preference_value": out.preference_value,
         "pending_approval": out.pending_approval,
+        "trace_id": out.trace_id,
     }
