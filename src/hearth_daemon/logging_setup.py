@@ -7,6 +7,9 @@ import sys
 
 from hearth_daemon.secret_redaction import redact_secrets
 
+# httpx/httpcore log full request URLs (including Telegram bot tokens) at INFO.
+_NOISY_HTTP_LOGGERS = ("httpx", "httpcore", "urllib3")
+
 
 class SecretRedactionFilter(logging.Filter):
     """Redact secrets from every log record before formatting (any logger name)."""
@@ -39,13 +42,26 @@ def _attach_redaction(handler: logging.Handler) -> None:
     )
 
 
+def _install_root_redaction(root: logging.Logger) -> None:
+    if not any(isinstance(f, SecretRedactionFilter) for f in root.filters):
+        root.addFilter(SecretRedactionFilter())
+
+
+def _quiet_noisy_http_loggers() -> None:
+    for name in _NOISY_HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def configure_logging(level: str = "INFO") -> None:
     """Configure root logging for console output with secret redaction on all handlers."""
     numeric = getattr(logging, level.upper(), None)
     if not isinstance(numeric, int):
         numeric = logging.INFO
 
+    _quiet_noisy_http_loggers()
+
     root = logging.getLogger()
+    _install_root_redaction(root)
     if root.handlers:
         root.setLevel(numeric)
         for handler in root.handlers:
