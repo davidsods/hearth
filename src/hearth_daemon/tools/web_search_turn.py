@@ -86,6 +86,14 @@ async def run_web_search(
     another network call (the model re-calling search_web after a pre-search is a no-op).
     """
     q = validate_search_query(query, fallback=getattr(deps, "user_turn_text", ""))
+    from hearth_daemon.thread_summary import guard_web_tool_text
+
+    summary = str(getattr(deps, "thread_summary", "") or "")
+    q, reject_summary = guard_web_tool_text(q, summary, strip=True)
+    if reject_summary or not q:
+        return (
+            "TOOL_ERROR: Refusing to send the conversation summary to web search."
+        )
     tools_invoked = getattr(deps, "tools_invoked", None)
     if tools_invoked is not None and "search_web" not in tools_invoked:
         tools_invoked.append("search_web")

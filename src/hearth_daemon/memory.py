@@ -34,6 +34,20 @@ class ThreadMessage:
 
 
 @dataclass(frozen=True)
+class ThreadSummary:
+    """One stored recap for a chat thread (older turns replaced in the model context)."""
+
+    chat_id: str
+    summary: str
+    covered_through_message_id: int
+    summarized_count: int
+    source_fingerprint: str
+    token_estimate: int
+    summarizer_temperature: float
+    updated_at: str
+
+
+@dataclass(frozen=True)
 class PreferenceFact:
     """A durable preference remembered across restarts."""
 
@@ -98,6 +112,17 @@ class MemoryStore:
                     pages_total INTEGER NOT NULL,
                     last_segment_start INTEGER NOT NULL DEFAULT 0,
                     last_segment_end INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS thread_summaries (
+                    chat_id TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL,
+                    covered_through_message_id INTEGER NOT NULL,
+                    summarized_count INTEGER NOT NULL,
+                    source_fingerprint TEXT NOT NULL,
+                    token_estimate INTEGER NOT NULL,
+                    summarizer_temperature REAL NOT NULL,
                     updated_at TEXT NOT NULL
                 );
                 """
@@ -168,6 +193,10 @@ class MemoryStore:
             )
             self._conn.execute(
                 "DELETE FROM thread_documents WHERE chat_id = ?",
+                (str(chat_id),),
+            )
+            self._conn.execute(
+                "DELETE FROM thread_summaries WHERE chat_id = ?",
                 (str(chat_id),),
             )
             self._conn.commit()
@@ -274,6 +303,87 @@ class MemoryStore:
                 (str(chat_id),),
             ).fetchone()
         return int(row["n"] if row is not None else 0)
+
+    def get_thread_summary(self, chat_id: str) -> ThreadSummary | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT chat_id, summary, covered_through_message_id, summarized_count,
+                       source_fingerprint, token_estimate, summarizer_temperature, updated_at
+                FROM thread_summaries WHERE chat_id = ?
+                """,
+                (str(chat_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        return ThreadSummary(
+            chat_id=str(row["chat_id"]),
+            summary=str(row["summary"]),
+            covered_through_message_id=int(row["covered_through_message_id"]),
+            summarized_count=int(row["summarized_count"]),
+            source_fingerprint=str(row["source_fingerprint"]),
+            token_estimate=int(row["token_estimate"]),
+            summarizer_temperature=float(row["summarizer_temperature"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+    def upsert_thread_summary(
+        self,
+        chat_id: str,
+        summary: str,
+        *,
+        covered_through_message_id: int,
+        summarized_count: int,
+        source_fingerprint: str,
+        token_estimate: int,
+        summarizer_temperature: float,
+    ) -> ThreadSummary:
+        """Insert or replace the single summary row for this thread.
+
+        Same fingerprint and summary text leaves the existing row untouched
+        (no duplicate row, ``updated_at`` unchanged).
+        """
+        existing = self.get_thread_summary(chat_id)
+        if (
+            existing is not None
+            and existing.summary == summary
+            and existing.covered_through_message_id == covered_through_message_id
+            and existing.summarized_count == summarized_count
+            and existing.source_fingerprint == source_fingerprint
+        ):
+            return existing
+        updated = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO thread_summaries (
+                    chat_id, summary, covered_through_message_id, summarized_count,
+                    source_fingerprint, token_estimate, summarizer_temperature, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    summary = excluded.summary,
+                    covered_through_message_id = excluded.covered_through_message_id,
+                    summarized_count = excluded.summarized_count,
+                    source_fingerprint = excluded.source_fingerprint,
+                    token_estimate = excluded.token_estimate,
+                    summarizer_temperature = excluded.summarizer_temperature,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(chat_id),
+                    summary,
+                    covered_through_message_id,
+                    summarized_count,
+                    source_fingerprint,
+                    token_estimate,
+                    summarizer_temperature,
+                    updated,
+                ),
+            )
+            self._conn.commit()
+        stored = self.get_thread_summary(chat_id)
+        assert stored is not None
+        return stored
 
     # --- Preferences ----------------------------------------------------
 

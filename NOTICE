@@ -30,6 +30,7 @@ Python direct dependencies (pyproject.toml)
   - python-docx 1.2.0 — MIT (PyPI License-Expression; Word text, HEA-73)
     Transitive: lxml BSD-3-Clause, typing_extensions PSF-2.0
   - opentelemetry-sdk 1.45.3 — Apache-2.0 (PyPI; local-only turn tracing, HEA-77)
+  - llm-context-budget 0.1.0 — MIT (PyPI; wheel LICENSE)
 
 Bundled Python wheelhouse (transitive packages installed with the above)
   - See docs/LICENSES.md for the complete list and regeneration steps.

@@ -24,6 +24,9 @@ class HearthEvalInputs:
     simulate_note_write_failure: bool = False
     document: dict[str, Any] | None = None
     pre_document: dict[str, Any] | None = None
+    history_pad_chars: int = 0
+    force_summary_failure: bool = False
+    summary_model_text: str | None = None
 
     @classmethod
     def parse(cls, raw: Any) -> HearthEvalInputs:
@@ -57,6 +60,13 @@ class HearthEvalInputs:
             document=raw.get("document") if isinstance(raw.get("document"), dict) else None,
             pre_document=(
                 raw.get("pre_document") if isinstance(raw.get("pre_document"), dict) else None
+            ),
+            history_pad_chars=int(raw.get("history_pad_chars") or 0),
+            force_summary_failure=bool(raw.get("force_summary_failure")),
+            summary_model_text=(
+                str(raw["summary_model_text"])
+                if raw.get("summary_model_text") is not None
+                else None
             ),
         )
 

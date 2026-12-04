@@ -34,6 +34,14 @@ from hearth_daemon.thread_history import (
     DEFAULT_THREAD_HISTORY_LIMIT,
     thread_to_model_messages,
 )
+from hearth_daemon.thread_summary import (
+    MAX_THREAD_MESSAGES_SCANNED,
+    fact_reply,
+    is_conversation_recap_request,
+    prepare_thread_context,
+    recap_reply,
+    remembered_fact,
+)
 from hearth_daemon.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
@@ -239,6 +247,9 @@ class ConversationService:
         self.agent = agent
         self.settings = settings
         self.history_limit = history_limit
+        # Eval-only knobs. Production turns leave both unset.
+        self.force_summary_failure = False
+        self.summary_model_caller = None
 
     async def _with_web_presearch(self, text: str, tool_profile: str, deps: AgentDeps) -> str:
         """Return the model prompt, prefixed with real search results on web-intent turns."""
@@ -616,19 +627,48 @@ class ConversationService:
                 return TurnResult(reply=reply)
 
         # 3) Build short-term history (prior turns only) and run the agent.
-        if turn_route.omit_model_history:
+        summary_text = ""
+        prepared_failed = False
+        prepared_verbatim: list[Any] = []
+        history: list[Any] = []
+        dropped = 0
+        tool_count = max_tool_count_for_profile(turn_route.tool_profile)
+        page_fetch_reserve = 0 if turn_route.tool_profile == "none" else None
+        hist_budget = history_token_budget(
+            self.settings.ollama_num_ctx,
+            tool_count=tool_count,
+            page_fetch_reserve=page_fetch_reserve,
+        )
+        if self.settings.thread_summary_enabled:
+            prior_for_summary = self.memory.get_recent_messages(
+                chat_id, limit=MAX_THREAD_MESSAGES_SCANNED
+            )
+            model_for_summary = (
+                model_override
+                if model_override is not None
+                else getattr(self.agent, "model", None)
+            )
+            prepared = await prepare_thread_context(
+                memory=self.memory,
+                chat_id=str(chat_id),
+                prior=prior_for_summary,
+                token_budget=hist_budget,
+                history_limit=self.history_limit,
+                current_user_text=text,
+                model=model_for_summary,
+                model_caller=self.summary_model_caller,
+                force_fail=self.force_summary_failure,
+            )
+            summary_text = prepared.summary_text
+            prepared_failed = prepared.failed
+            prepared_verbatim = prepared.verbatim
+            if not turn_route.omit_model_history:
+                history = prepared.model_messages
+                dropped = prepared.dropped_turns
+        elif turn_route.omit_model_history:
             history = []
             dropped = 0
         else:
-            tool_count = max_tool_count_for_profile(turn_route.tool_profile)
-            page_fetch_reserve = (
-                0 if turn_route.tool_profile == "none" else None
-            )
-            hist_budget = history_token_budget(
-                self.settings.ollama_num_ctx,
-                tool_count=tool_count,
-                page_fetch_reserve=page_fetch_reserve,
-            )
             trimmed, _est_tokens, dropped = trim_thread_messages_to_budget(
                 prior,
                 token_budget=hist_budget,
@@ -657,6 +697,7 @@ class ConversationService:
             ollama_num_ctx=self.settings.ollama_num_ctx,
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
+            thread_summary=summary_text,
         )
         if preference_saved is not None:
             key, value = preference_saved
@@ -667,6 +708,51 @@ class ConversationService:
                     source="pattern",
                 )
             )
+
+        if self.settings.thread_summary_enabled:
+            # Recap and remembered-fact questions are answered from the stored
+            # summary (or the verbatim tail). The local model is not asked, so a
+            # mock model cannot invent a different answer, and a failed summary
+            # cannot pretend the trimmed prefix is still known.
+            if is_conversation_recap_request(text):
+                reply = sanitize_assistant_reply(
+                    recap_reply(
+                        summary_text,
+                        prepared_verbatim,
+                        failed=prepared_failed,
+                    )
+                )
+                self.memory.append_message(chat_id, "assistant", reply)
+                return TurnResult(reply=reply, preference_saved=preference_saved)
+            # Preference-recall questions (HEA-81) must use the preferences table only.
+            # Do not answer them from thread-summary facts in the message history.
+            if recall_key is None and not prepared_failed:
+                fact = remembered_fact(text, summary_text, prepared_verbatim)
+                if fact is not None:
+                    reply = sanitize_assistant_reply(fact_reply(fact[0], fact[1]))
+                    self.memory.append_message(chat_id, "assistant", reply)
+                    return TurnResult(reply=reply, preference_saved=preference_saved)
+            elif (
+                recall_key is None
+                and prepared_failed
+                and remembered_fact(
+                    text,
+                    "",
+                    self.memory.get_recent_messages(
+                        chat_id, limit=MAX_THREAD_MESSAGES_SCANNED
+                    ),
+                )
+                is not None
+                and remembered_fact(text, "", prepared_verbatim) is None
+            ):
+                # The fact was in the trimmed prefix and the summary did not land.
+                # Do not ask the model to guess it.
+                reply = sanitize_assistant_reply(
+                    "I couldn't summarize the earlier part of this chat, "
+                    "so I don't have that from the earlier messages."
+                )
+                self.memory.append_message(chat_id, "assistant", reply)
+                return TurnResult(reply=reply, preference_saved=preference_saved)
 
         # 3b) Web intent: run the search in code (validated, cached, never raises) so a
         # "search the web" turn never depends on the small model choosing to call a tool.

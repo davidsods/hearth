@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "status": "pending",
+  "content_hash": "354646cf475a21c1dfc234ba0948fa980403bdf3a396c765642fb071a33c0755",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-thread-summary.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": null,
+    "p50_latency_s": null,
+    "p95_latency_s": null,
+    "peak_memory_mb": null
+  },
+  "cases": {},
+  "notes": "Hermetic mock pass rate is recorded on the PR. Live llama3.2 metrics stay pending until a Mac capture."
+}

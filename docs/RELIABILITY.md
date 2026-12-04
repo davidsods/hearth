@@ -57,7 +57,7 @@ Capture metrics after a green run:
 
 ```bash
 PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
-for suite in v2 tool-call-accuracy reliability-web-search reliability-memory reliability-tools reliability-routing reliability-telegram-tools reliability-everyday reliability-notebook reliability-telegram-documents; do
+for suite in v2 tool-call-accuracy reliability-web-search reliability-memory reliability-tools reliability-routing reliability-telegram-tools reliability-everyday reliability-notebook reliability-telegram-documents reliability-thread-summary; do
   "$PY" -m hearth_daemon.eval --dataset "evals/${suite}.yaml" --repeat 5 --seed 42 \
     --write-baseline-metrics --baseline "evals/baselines/${suite}.json"
 done
@@ -73,6 +73,7 @@ Hermetic reliability suites live in separate files from live-web fixes (HEA-65):
 - `evals/reliability-everyday.yaml` (math, units, dates, time zones; model not called, HEA-79)
 - `evals/reliability-notebook.yaml` (notes, people, past-conversation recall, HEA-75/76/78)
 - `evals/reliability-telegram-documents.yaml` (inbound PDF / text / Word, HEA-73)
+- `evals/reliability-thread-summary.yaml` (older-thread summary, HEA-70; flag on in eval harness)
 
 ## Latency and keep-alive (HEA-74)
 

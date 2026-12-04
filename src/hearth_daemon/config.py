@@ -162,6 +162,14 @@ class Settings(BaseSettings):
         default=True,
         validation_alias="HEARTH_WEB_RESEARCH_ENABLED",
     )
+    thread_summary_enabled: bool = Field(
+        default=False,
+        validation_alias="HEARTH_THREAD_SUMMARY_ENABLED",
+        description=(
+            "When true, fold older thread turns into one stored summary row "
+            "once the HEA-42 history budget is exceeded (HEA-70)."
+        ),
+    )
     web_research_max_bytes: int = Field(
         default=512_000,
         validation_alias="HEARTH_WEB_RESEARCH_MAX_BYTES",

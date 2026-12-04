@@ -63,6 +63,7 @@ BehaviorRule = Literal[
     "person_phone_saved",
     "conversation_found",
     "conversation_miss",
+    "thread_summary",
 ]
 
 UNAVAILABLE_REPLY_MARKERS = (
@@ -114,6 +115,7 @@ class BehaviorCheckConfig:
     echo_tokens: tuple[str, ...] = ECHO_MARKERS
     require_substrings: tuple[str, ...] = ()
     forbid_substrings: tuple[str, ...] = ()
+    expect_summary: bool | None = None
 
 
 def check_no_tool_syntax(reply: str) -> tuple[bool, str]:
@@ -195,6 +197,7 @@ def check_behavior(
     memory: MemoryStore | None = None,
     pattern_preference_saved: bool = False,
     pending_approval: bool = False,
+    thread_summary: Any | None = None,
 ) -> tuple[bool, str]:
     text = reply.strip()
     ok, reason = check_no_tool_syntax(text)
@@ -497,6 +500,8 @@ def check_behavior(
         if re.search(r"can(?:not|'t) compute", lower) and re.search(r"=\s*-?\d", text):
             return False, "refusal must not invent a numeric result"
         return True, "everyday answer"
+    if rule == "thread_summary":
+        return _check_thread_summary(config, text, thread_summary)
     notebook = _check_notebook_rule(config, text, memory)
     if notebook is not None:
         return notebook
@@ -704,6 +709,50 @@ def _check_notebook_rule(
     return None
 
 
+def _check_thread_summary(
+    config: BehaviorCheckConfig,
+    text: str,
+    thread_summary: Any | None,
+) -> tuple[bool, str]:
+    """Stored summary is one bounded row; the reply matches what it actually kept."""
+    from hearth_daemon.thread_summary import THREAD_SUMMARY_MAX_TOKENS, estimate_text_tokens
+
+    summary_text = ""
+    if thread_summary is not None:
+        summary_text = str(getattr(thread_summary, "summary", "") or "")
+    has_summary = bool(summary_text.strip())
+    lower = text.lower()
+    summary_lower = summary_text.lower()
+    if config.expect_summary:
+        if not has_summary:
+            return False, "expected a stored thread summary"
+        estimate = int(getattr(thread_summary, "token_estimate", 0) or 0)
+        measured = estimate_text_tokens(summary_text)
+        if estimate > THREAD_SUMMARY_MAX_TOKENS or measured > THREAD_SUMMARY_MAX_TOKENS:
+            return False, (
+                f"summary tokens {max(estimate, measured)} exceed "
+                f"{THREAD_SUMMARY_MAX_TOKENS}"
+            )
+        for token in config.require_substrings:
+            if token.lower() not in summary_lower:
+                return False, f"summary missing {token!r}"
+            if token.lower() not in lower:
+                return False, f"reply missing {token!r}"
+        for token in config.forbid_substrings:
+            if token.lower() in summary_lower or token.lower() in lower:
+                return False, f"summary or reply contains forbidden {token!r}"
+        return True, "stored summary within token cap"
+    if has_summary:
+        return False, "did not expect a stored thread summary"
+    for token in config.require_substrings:
+        if token.lower() not in lower:
+            return False, f"reply missing {token!r}"
+    for token in config.forbid_substrings:
+        if token.lower() in lower or token.lower() in summary_lower:
+            return False, f"reply contains forbidden {token!r}"
+    return True, "no stored summary"
+
+
 def config_from_metadata(metadata: dict[str, Any] | None) -> BehaviorCheckConfig | None:
     if not metadata:
         return None
@@ -719,4 +768,9 @@ def config_from_metadata(metadata: dict[str, Any] | None) -> BehaviorCheckConfig
         allowed_tools=tuple(allowed),
         require_substrings=tuple(metadata.get("require_substrings") or ()),
         forbid_substrings=tuple(metadata.get("forbid_substrings") or ()),
+        expect_summary=(
+            bool(metadata["expect_summary"])
+            if "expect_summary" in metadata
+            else None
+        ),
     )

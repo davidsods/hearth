@@ -41,6 +41,16 @@ These are **planning reserves** used before the model runs. Where noted, numbers
 
 A turn that is answering an attached file advertises **no tools**. The file is not placed in thread history. `document_excerpt_token_budget` uses the same system, memory, user, and headroom reserves and then caps the excerpt at **1500 tokens**. At the default `num_ctx` of 4096 that leaves **1426 tokens** (about 5704 characters). Text is stored in 4000-character segments. The reply names the part that was included (`the full text`, `part 1 of 5`, or a page range).
 
+## Older turns (HEA-70)
+
+When `HEARTH_THREAD_SUMMARY_ENABLED=true` and the thread's estimated tokens exceed the history budget above, Hearth does not only drop the oldest turns. It folds them into **one summary row** in `hearth.db` (`thread_summaries`, one row per chat) and keeps the most recent turns verbatim. With the flag off (default), behavior is the HEA-42 trim only.
+
+- Packing (verbatim tail, token cap, incremental cursor) is `llm-context-budget` 0.1.0 (MIT). The summary text is Hearth's: a local model call at temperature **0.0**, or a deterministic extract of facts, decisions, and remember-requests when that call is unavailable or not grounded in the notes.
+- The summary is capped at **512 tokens** (char÷4), which is inside the history budget whenever the packer runs (the packer itself needs a history budget of at least 1024 tokens; a smaller budget keeps the HEA-42 trim and stores no summary).
+- The same covered prefix is not summarized again. A new prefix updates the same row. Summary text does not grow with padding that adds no new facts.
+- If summarization fails, the turn uses the existing trim and does not answer as if the trimmed prefix were still known.
+- The summary is local. Web search and page fetch reject arguments that contain it. It is redacted with `redact_secrets` before a model call and before it is stored.
+
 ## Logging
 
 Per turn the daemon logs (no message content):
