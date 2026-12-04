@@ -179,3 +179,24 @@ async def test_sf_weather_all_wrong_city_is_honest_not_grounded(
     assert deps.web_search_sources == []
     assert deps.web_search_grounding_failed is True
     memory.close()
+
+
+@pytest.mark.parametrize(
+    "model_reply",
+    [
+        'I couldn\'t find a reliable answer. I\'ll try again. {"name": "search_web", "parameters": {"query":"San Francisco weather tomorrow"}}',
+        "I couldn’t find a reliable answer. Let me try again.",
+    ],
+)
+def test_grounding_failed_reply_never_leaks_tool_call_or_retry_promise(model_reply: str) -> None:
+    from hearth_daemon.web_turn_reply import finalize_web_turn_reply
+
+    out = finalize_web_turn_reply(
+        "weather in SF tomorrow",
+        model_reply,
+        tools_invoked=["search_web"],
+        research_tool_error=False,
+        web_search_grounding_failed=True,
+    )
+    assert "search_web" not in out and "try again" not in out.lower()
+    assert "couldn't find a reliable answer" in out
