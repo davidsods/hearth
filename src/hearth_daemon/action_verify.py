@@ -137,10 +137,13 @@ class ToolResultRecord:
 
 def _catalog_real(name: str) -> bool:
     # Lazy import: hearth_daemon.tools loads the agent, which loads this module.
-    from hearth_daemon.tools.catalog import catalog_entry
+    from hearth_daemon.intent_router import _reminders_enabled_default
+    from hearth_daemon.tools.catalog import tool_name_offered_to_model
 
-    entry = catalog_entry(name)
-    return entry is not None and entry.status == "real"
+    return tool_name_offered_to_model(
+        name,
+        reminders_enabled=_reminders_enabled_default(),
+    )
 
 
 def _negative_result(content: str) -> bool:

@@ -29,15 +29,40 @@ def test_classify_web_research() -> None:
 
 
 def test_classify_reminder_intent() -> None:
-    assert classify_turn_intent("Remind me to call mom at 5") == TurnIntent.REMINDER
+    assert (
+        classify_turn_intent("Remind me to call mom at 5", reminders_enabled=True)
+        == TurnIntent.REMINDER
+    )
+
+
+def test_classify_reminder_stub_when_flag_off() -> None:
+    assert (
+        classify_turn_intent("Remind me to call mom at 5", reminders_enabled=False)
+        == TurnIntent.STUB_CAPABILITY
+    )
 
 
 def test_reminder_routing_offers_add_only() -> None:
-    agent = build_agent(Settings())
+    agent = build_agent(Settings(reminders_enabled=True))
     names = registered_function_tool_names(agent)
-    offered = offered_tools_for_user_turn("Remind me to call mom at 5", names)
+    offered = offered_tools_for_user_turn(
+        "Remind me to call mom at 5",
+        names,
+        reminders_enabled=True,
+    )
     assert "add_reminder" in offered
     assert len(offered) <= 7
+
+
+def test_reminder_routing_offers_nothing_when_flag_off() -> None:
+    agent = build_agent(Settings())
+    names = registered_function_tool_names(agent)
+    offered = offered_tools_for_user_turn(
+        "Remind me to call mom at 5",
+        names,
+        reminders_enabled=False,
+    )
+    assert "add_reminder" not in offered
 
 
 def test_classify_check_the_web_for() -> None:

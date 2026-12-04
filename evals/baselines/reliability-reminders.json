@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "captured",
-  "content_hash": "pending",
+  "content_hash": "5bdf0d177993681d73b4f7bc42e4c6d05c1c3f91aa1901e9e80cc4d35a13274a",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,

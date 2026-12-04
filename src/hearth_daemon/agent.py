@@ -106,6 +106,7 @@ class AgentDeps:
     research_fetched_plaintext: str = ""
     source_message_id: str = ""
     user_timezone: str = ""
+    reminders_enabled: bool = False
     tool_result_snippets: list[str] = field(default_factory=list)
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False

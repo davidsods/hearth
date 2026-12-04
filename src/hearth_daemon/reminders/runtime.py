@@ -82,6 +82,8 @@ async def start_reminder_scheduler(
       ``settings.telegram_allow_unrestricted``
     """
     global _scheduler
+    if not settings.reminders_enabled:
+        return None
     if not settings.channel_telegram_enabled:
         return None
 

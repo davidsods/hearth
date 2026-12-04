@@ -41,6 +41,7 @@ def _safe_config(settings: Any) -> dict[str, Any]:
         "ollama_base_url",
         "channel_telegram_enabled",
         "web_research_enabled",
+        "reminders_enabled",
         "tracing_enabled",
         "tracing_max_turns",
         "tracing_max_mb",

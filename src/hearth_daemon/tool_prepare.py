@@ -59,6 +59,7 @@ def resolve_offered_tool_names(
     user_turn_text: str = "",
     tool_allowlist: frozenset[str] | None = None,
     web_presearch_done: bool = False,
+    reminders_enabled: bool = False,
 ) -> list[str]:
     """Tool names that will be sent to Ollama after profile, intent, and stub filters."""
     if profile == "none":
@@ -73,7 +74,11 @@ def resolve_offered_tool_names(
         user_message_requests_stub_capability,
     )
 
-    names = [n for n in names if tool_name_offered_to_model(n)]
+    names = [
+        n
+        for n in names
+        if tool_name_offered_to_model(n, reminders_enabled=reminders_enabled)
+    ]
 
     if tool_allowlist is not None:
         names = [n for n in names if n in tool_allowlist]
@@ -109,6 +114,7 @@ def advertised_tool_names_for_profile(
     user_turn_text: str = "",
     tool_allowlist: frozenset[str] | None = None,
     web_presearch_done: bool = False,
+    reminders_enabled: bool = False,
 ) -> list[str]:
     """Tool names that will be sent to Ollama for this profile (mirrors prepare_hearth_tools)."""
     return resolve_offered_tool_names(
@@ -117,6 +123,7 @@ def advertised_tool_names_for_profile(
         user_turn_text=user_turn_text,
         tool_allowlist=tool_allowlist,
         web_presearch_done=web_presearch_done,
+        reminders_enabled=reminders_enabled,
     )
 
 
@@ -128,6 +135,7 @@ async def prepare_hearth_tools(
     user_text = getattr(ctx.deps, "user_turn_text", "") or ""
     allowlist = getattr(ctx.deps, "tool_allowlist", None)
     presearch = bool(getattr(ctx.deps, "web_presearch_done", False))
+    reminders_on = bool(getattr(ctx.deps, "reminders_enabled", False))
     allowed_names = set(
         resolve_offered_tool_names(
             [td.name for td in tool_defs],
@@ -135,6 +143,7 @@ async def prepare_hearth_tools(
             user_turn_text=user_text,
             tool_allowlist=allowlist,
             web_presearch_done=presearch,
+            reminders_enabled=reminders_on,
         )
     )
     filtered = [td for td in tool_defs if td.name in allowed_names]
@@ -149,15 +158,19 @@ async def prepare_hearth_tools(
 
 
 def offered_tools_for_user_turn(
-    user_text: str, all_tool_names: list[str]
+    user_text: str,
+    all_tool_names: list[str],
+    *,
+    reminders_enabled: bool = False,
 ) -> list[str]:
     """Resolve advertised tools for a user message (routing evals and unit tests)."""
     from hearth_daemon.intent_router import route_from_intent
 
-    route = route_from_intent(user_text)
+    route = route_from_intent(user_text, reminders_enabled=reminders_enabled)
     return resolve_offered_tool_names(
         all_tool_names,
         profile=route.tool_profile,
         user_turn_text=user_text,
         tool_allowlist=route.tool_allowlist,
+        reminders_enabled=reminders_enabled,
     )

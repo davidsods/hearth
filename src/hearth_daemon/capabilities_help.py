@@ -58,24 +58,32 @@ def user_message_requests_capabilities_help(text: str) -> bool:
     return False
 
 
-def _real_tool_names(*, web_research_enabled: bool) -> list[str]:
+def _real_tool_names(*, web_research_enabled: bool, reminders_enabled: bool = False) -> list[str]:
+    from hearth_daemon.tools.catalog import REMINDER_TOOL_NAMES
+
     names: list[str] = []
     for entry in HEARTH_TOOL_CATALOG:
         if entry.status != "real":
             continue
         if not web_research_enabled and entry.name in ("search_web", "research_web_page"):
             continue
+        if not reminders_enabled and entry.name in REMINDER_TOOL_NAMES:
+            continue
         names.append(entry.name)
     return names
 
 
-def _unavailable_categories() -> list[str]:
+def _unavailable_categories(*, reminders_enabled: bool = False) -> list[str]:
     seen: set[str] = set()
     labels: list[str] = []
+    from hearth_daemon.tools.catalog import REMINDER_TOOL_NAMES
+
     for entry in HEARTH_TOOL_CATALOG:
         if entry.status == "real":
-            continue
-        if entry.name in ("send_outbound_message",):
+            if reminders_enabled or entry.name not in REMINDER_TOOL_NAMES:
+                continue
+            key = "reminders"
+        elif entry.name in ("send_outbound_message",):
             key = "outbound"
         elif "email" in entry.name or "mail" in entry.notes.lower():
             key = "email"
@@ -132,11 +140,18 @@ def _merge_duplicate_capability_lines(tool_names: list[str]) -> list[str]:
     return lines
 
 
-def build_capabilities_help_reply(*, web_research_enabled: bool = True) -> str:
+def build_capabilities_help_reply(
+    *,
+    web_research_enabled: bool = True,
+    reminders_enabled: bool = False,
+) -> str:
     """Plain-language inventory derived from the live tool catalog."""
-    real_names = _real_tool_names(web_research_enabled=web_research_enabled)
+    real_names = _real_tool_names(
+        web_research_enabled=web_research_enabled,
+        reminders_enabled=reminders_enabled,
+    )
     available = _merge_duplicate_capability_lines(real_names)
-    unavailable = _unavailable_categories()
+    unavailable = _unavailable_categories(reminders_enabled=reminders_enabled)
 
     lines = ["I'm Hearth. Here's what I can do right now:"]
     if available:

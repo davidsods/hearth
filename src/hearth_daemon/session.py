@@ -594,6 +594,7 @@ class ConversationService:
         if doc_view is None and turn_route.turn_intent == TurnIntent.CAPABILITIES_HELP:
             reply = build_capabilities_help_reply(
                 web_research_enabled=self.settings.web_research_enabled,
+                reminders_enabled=self.settings.reminders_enabled,
             )
             logger.info(
                 "Capabilities help turn tool_profile=none turn_intent=capabilities_help "
@@ -637,7 +638,6 @@ class ConversationService:
                 current_user_text=text,
             )
             history = thread_to_model_messages(trimmed)
-        user_row = self.memory.append_message(chat_id, "user", text)
 
         tools_invoked: list[str] = []
         # The pattern save is the path that persists the fact when the model
@@ -660,8 +660,9 @@ class ConversationService:
             ollama_num_ctx=self.settings.ollama_num_ctx,
             tools_invoked=tools_invoked,
             allowed_research_urls=urls_from_user_text(text),
-            source_message_id=str(user_row.id) if user_row.id is not None else "",
+            source_message_id=str(user_msg.id) if user_msg.id is not None else "",
             user_timezone=self.settings.user_timezone,
+            reminders_enabled=self.settings.reminders_enabled,
         )
         if preference_saved is not None:
             key, value = preference_saved
@@ -793,13 +794,18 @@ class ConversationService:
                 tool_saved=deps.preference_saved_by_tool,
                 save_preference_succeeded="save_preference" in tools_invoked,
             )
-            reply = finalize_reminder_turn_reply(
+            if self.settings.reminders_enabled:
+                reply = finalize_reminder_turn_reply(
+                    text,
+                    reply,
+                    tools_invoked=tools_invoked,
+                    tool_receipts=deps.tool_result_snippets,
+                )
+            reply = finalize_stub_capability_turn_reply(
                 text,
                 reply,
-                tools_invoked=tools_invoked,
-                tool_receipts=deps.tool_result_snippets,
+                reminders_enabled=self.settings.reminders_enabled,
             )
-            reply = finalize_stub_capability_turn_reply(text, reply)
             reply = finalize_web_turn_reply(
                 text,
                 reply,

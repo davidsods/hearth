@@ -7,7 +7,11 @@ from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_re
 
 def test_reminder_turn_not_stub_replaced() -> None:
     original = "Reminder set for Wed Dec 03 at 5:00 PM: call mom."
-    reply = finalize_stub_capability_turn_reply("Remind me at 5", original)
+    reply = finalize_stub_capability_turn_reply(
+        "Remind me at 5",
+        original,
+        reminders_enabled=True,
+    )
     assert reply == original
 
 

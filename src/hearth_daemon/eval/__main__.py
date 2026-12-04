@@ -198,7 +198,11 @@ async def _async_main(args: argparse.Namespace) -> int:
         return 2
 
     eval_work = Path(tempfile.mkdtemp(prefix="hearth-eval-")).resolve()
-    settings = Settings(data_dir=eval_work / "settings-placeholder")
+    reminders_eval = "reminder" in ds_path.stem.lower()
+    settings = Settings(
+        data_dir=eval_work / "settings-placeholder",
+        reminders_enabled=reminders_eval,
+    )
     configure_logging(settings.log_level)
 
     test_model = None

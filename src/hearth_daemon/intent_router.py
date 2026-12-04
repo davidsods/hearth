@@ -7,6 +7,7 @@ Classifies inbound user text before the main model run. Routing only selects
 from __future__ import annotations
 
 import logging
+import os
 import re
 from enum import Enum
 from typing import Any
@@ -70,8 +71,15 @@ class TurnIntent(str, Enum):
     CAPABILITIES_HELP = "capabilities_help"
 
 
-def classify_turn_intent(user_text: str) -> TurnIntent:
+def _reminders_enabled_default() -> bool:
+    return os.environ.get("HEARTH_REMINDERS_ENABLED", "").lower() in ("1", "true", "yes")
+
+
+def classify_turn_intent(user_text: str, *, reminders_enabled: bool | None = None) -> TurnIntent:
     """Classify one inbound user message (keyword and pattern router)."""
+    reminders_on = (
+        reminders_enabled if reminders_enabled is not None else _reminders_enabled_default()
+    )
     stripped = user_text.strip()
     if not stripped:
         return TurnIntent.EMPTY
@@ -88,9 +96,11 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
-    if user_message_requests_reminder_action(stripped):
+    if reminders_on and user_message_requests_reminder_action(stripped):
         return TurnIntent.REMINDER
-    if user_message_requests_stub_capability(stripped):
+    if user_message_requests_stub_capability(stripped) or (
+        not reminders_on and user_message_requests_reminder_action(stripped)
+    ):
         return TurnIntent.STUB_CAPABILITY
     if user_message_contains_https_url(stripped):
         return TurnIntent.WEB_RESEARCH
@@ -222,10 +232,10 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
     return no_tools_history_omit
 
 
-def route_from_intent(user_text: str) -> TurnRoute:
+def route_from_intent(user_text: str, *, reminders_enabled: bool | None = None) -> TurnRoute:
     """Classify and build the turn route, falling back to no tools on failure."""
     try:
-        intent = classify_turn_intent(user_text)
+        intent = classify_turn_intent(user_text, reminders_enabled=reminders_enabled)
         return build_turn_route(user_text, intent)
     except Exception:
         logger.exception("intent routing failed; falling back to no tools")
@@ -247,13 +257,14 @@ def _ambiguous_no_tools_route() -> TurnRoute:
 async def resolve_turn_route(user_text: str, settings: Any) -> TurnRoute:
     """Deterministic-first routing with optional Ollama JSON schema (HEA-47)."""
     stripped = user_text.strip()
+    reminders_on = bool(getattr(settings, "reminders_enabled", False))
     if urls_from_user_text(stripped):
-        return route_from_intent(user_text)
+        return route_from_intent(user_text, reminders_enabled=reminders_on)
     mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
     if mode == "deterministic":
-        return route_from_intent(user_text)
+        return route_from_intent(user_text, reminders_enabled=reminders_on)
     try:
-        det = classify_turn_intent(user_text)
+        det = classify_turn_intent(user_text, reminders_enabled=reminders_on)
         if mode == "hybrid" and det != TurnIntent.QUESTION_NO_TOOLS:
             return build_turn_route(user_text, det)
         if mode in ("ollama", "hybrid"):
@@ -261,11 +272,16 @@ async def resolve_turn_route(user_text: str, settings: Any) -> TurnRoute:
 
             ollama_intent = await classify_turn_intent_ollama(user_text, settings)
             if ollama_intent is not None:
+                if (
+                    not reminders_on
+                    and ollama_intent == TurnIntent.REMINDER
+                ):
+                    ollama_intent = TurnIntent.STUB_CAPABILITY
                 return build_turn_route(user_text, ollama_intent)
         if mode == "hybrid":
             return build_turn_route(user_text, det)
         if mode == "ollama":
-            return route_from_intent(user_text)
+            return route_from_intent(user_text, reminders_enabled=reminders_on)
         return _ambiguous_no_tools_route()
     except Exception:
         logger.exception("resolve_turn_route failed; falling back to no tools")

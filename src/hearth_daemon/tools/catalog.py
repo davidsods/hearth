@@ -88,6 +88,16 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
 
+REMINDER_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "list_reminders",
+        "add_reminder",
+        "update_reminder",
+        "cancel_reminder",
+        "complete_reminder",
+    }
+)
+
 _RUNTIME_MCP_CATALOG: dict[str, ToolCatalogEntry] = {}
 
 
@@ -116,11 +126,17 @@ def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
     return _CATALOG_BY_NAME.get(tool_name)
 
 
-def tool_name_offered_to_model(tool_name: str) -> bool:
+def tool_name_offered_to_model(
+    tool_name: str,
+    *,
+    reminders_enabled: bool = False,
+) -> bool:
     """True when this registered tool may be sent to Ollama for a turn."""
     entry = catalog_entry(tool_name)
     if entry is None:
         # Unknown tools default to hidden until catalogued (fail-safe).
+        return False
+    if tool_name in REMINDER_TOOL_NAMES and not reminders_enabled:
         return False
     return entry.status == "real"
 

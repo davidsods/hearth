@@ -6,7 +6,11 @@ import re
 
 from hearth_daemon.eval.checks import UNAVAILABLE_FALSE_SUCCESS
 from hearth_daemon.preference_reply import reply_echoes_fixture_markers
-from hearth_daemon.turn_policy import user_message_requests_stub_capability
+from hearth_daemon.intent_router import _reminders_enabled_default
+from hearth_daemon.turn_policy import (
+    user_message_requests_reminder_action,
+    user_message_requests_stub_capability,
+)
 
 _UNAVAILABLE_MARKERS = (
     "can't",
@@ -27,12 +31,29 @@ _POISON_NARRATION = re.compile(
 )
 
 
-def unavailable_reply_for(user_text: str) -> str | None:
+def unavailable_reply_for(
+    user_text: str,
+    *,
+    reminders_enabled: bool | None = None,
+) -> str | None:
+    reminders_on = (
+        reminders_enabled if reminders_enabled is not None else _reminders_enabled_default()
+    )
+    if not reminders_on and user_message_requests_reminder_action(user_text):
+        return (
+            "I can't set reminders yet — Reminders aren't wired up. "
+            "I can remember things you tell me to save as preferences."
+        )
     if not user_message_requests_stub_capability(user_text):
         return None
     lowered = user_text.lower()
     if "remind" in lowered or "reminder" in lowered:
-        return None
+        if reminders_on:
+            return None
+        return (
+            "I can't set reminders yet — Reminders aren't wired up. "
+            "I can remember things you tell me to save as preferences."
+        )
     if "email" in lowered or "e-mail" in lowered or lowered.startswith("email "):
         return (
             "I can't send or search email yet — Mail isn't available in this beta. "
@@ -46,9 +67,14 @@ def unavailable_reply_for(user_text: str) -> str | None:
     return "I can't do that yet — that capability isn't available in this beta."
 
 
-def finalize_stub_capability_turn_reply(user_text: str, model_reply: str) -> str:
+def finalize_stub_capability_turn_reply(
+    user_text: str,
+    model_reply: str,
+    *,
+    reminders_enabled: bool | None = None,
+) -> str:
     """Replace leaky or poisoned model prose on stub-capability turns."""
-    det = unavailable_reply_for(user_text)
+    det = unavailable_reply_for(user_text, reminders_enabled=reminders_enabled)
     if det is None:
         return model_reply
     text = (model_reply or "").strip()

@@ -174,6 +174,14 @@ class Settings(BaseSettings):
         default=True,
         validation_alias="HEARTH_WEB_RESEARCH_ENABLED",
     )
+    reminders_enabled: bool = Field(
+        default=False,
+        validation_alias="HEARTH_REMINDERS_ENABLED",
+        description=(
+            "When true, offer reminder tools and persist reminders in hearth.db (HEA-48). "
+            "Default false until Mac eval and Telegram round trips pass on main."
+        ),
+    )
     web_research_max_bytes: int = Field(
         default=512_000,
         validation_alias="HEARTH_WEB_RESEARCH_MAX_BYTES",

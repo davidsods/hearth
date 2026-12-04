@@ -36,6 +36,11 @@ from hearth_daemon.tools.web_search_turn import run_web_search
 
 logger = logging.getLogger(__name__)
 
+_REMINDERS_DISABLED_REPLY = (
+    "Reminders are disabled (HEARTH_REMINDERS_ENABLED=false). "
+    "Do not claim a reminder was set or changed."
+)
+
 
 def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> None:
     """Attach day-one tools (search, research, email/calendar/reminders) to the agent."""
@@ -236,6 +241,8 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
     def list_reminders(ctx: RunContext[AgentDeps]) -> str:
         """List the user's open reminders from local storage. Read-only."""
         ctx.deps.tools_invoked.append("list_reminders")
+        if not settings.reminders_enabled:
+            return _REMINDERS_DISABLED_REPLY
         store = get_reminder_store(ctx.deps.memory.path)
         tz = resolve_user_tz(ctx.deps.memory, ctx.deps.user_timezone or None)
         items = store.list_for_chat(ctx.deps.chat_id)
@@ -256,6 +263,8 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             due_iso: Due time ISO-8601 in the user's timezone when possible.
         """
         ctx.deps.tools_invoked.append("add_reminder")
+        if not settings.reminders_enabled:
+            return _REMINDERS_DISABLED_REPLY
         if not ctx.deps.source_message_id:
             return (
                 "TOOL_ERROR: Cannot create reminder without a source message id. "
@@ -306,6 +315,8 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
     ) -> str:
         """Edit a pending reminder's due time or title."""
         ctx.deps.tools_invoked.append("update_reminder")
+        if not settings.reminders_enabled:
+            return _REMINDERS_DISABLED_REPLY
         store = get_reminder_store(ctx.deps.memory.path)
         tz = resolve_user_tz(ctx.deps.memory, ctx.deps.user_timezone or None)
         target = store.get(reminder_id) if reminder_id else None
@@ -352,6 +363,8 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
     ) -> str:
         """Cancel a pending reminder."""
         ctx.deps.tools_invoked.append("cancel_reminder")
+        if not settings.reminders_enabled:
+            return _REMINDERS_DISABLED_REPLY
         store = get_reminder_store(ctx.deps.memory.path)
         target = store.get(reminder_id) if reminder_id else None
         if target is None and text_match:
@@ -372,6 +385,8 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
     ) -> str:
         """Mark a reminder completed."""
         ctx.deps.tools_invoked.append("complete_reminder")
+        if not settings.reminders_enabled:
+            return _REMINDERS_DISABLED_REPLY
         store = get_reminder_store(ctx.deps.memory.path)
         target = store.get(reminder_id) if reminder_id else None
         if target is None and text_match:
