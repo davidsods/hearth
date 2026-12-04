@@ -27,7 +27,9 @@ class HearthEvalInputs:
             return cls(prompt=raw)
         if not isinstance(raw, dict):
             raise TypeError(f"eval inputs must be str or dict, got {type(raw)!r}")
-        pre_turns = list(raw.get("peturns") or [])
+        # Datasets use `preturns`. A previous typo (`peturns`) dropped every
+        # setup turn, so recall cases asked the model with an empty thread.
+        pre_turns = list(raw.get("preturns") or [])
         seed = list(raw.get("seed_messages") or [])
         return cls(
             prompt=str(raw["prompt"]),
@@ -59,6 +61,8 @@ class HearthEvalOutput:
     preference_key: str | None = None
     preference_value: str | None = None
     pending_approval: bool = False
+    trace_id: str = ""
+    """Local trace id (HEA-77) — for debugging only; never graded."""
 
 
 def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
@@ -70,4 +74,5 @@ def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
         "preference_key": out.preference_key,
         "preference_value": out.preference_value,
         "pending_approval": out.pending_approval,
+        "trace_id": out.trace_id,
     }

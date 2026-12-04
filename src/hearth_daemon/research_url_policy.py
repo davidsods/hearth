@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit, urlunsplit
 
+from hearth_daemon.place_names import expand_place_abbreviations
+
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>\"]+", re.IGNORECASE)
 
 
@@ -121,5 +123,5 @@ def search_query_keywords(text: str) -> str:
             continue
         kept.append(word.strip("."))
     kept = _reorder_search_query(kept)
-    keywords = " ".join(kept).strip()
+    keywords = expand_place_abbreviations(" ".join(kept).strip())
     return keywords if len(keywords) >= 2 else base

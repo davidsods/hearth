@@ -13,7 +13,13 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
+from hearth_daemon.place_names import (
+    expand_place_abbreviations,
+    filter_excerpts_by_place,
+    places_in_text,
+)
 from hearth_daemon.research_url_policy import search_query_keywords
+from hearth_daemon.tracing import trace_event
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.search_excerpts import excerpts_ground_search, fetch_search_excerpts
 from hearth_daemon.tools.web_research import WebResearchError
@@ -52,7 +58,7 @@ def validate_search_query(query: str, fallback: str = "") -> str:
     cleaned = _WS.sub(" ", (query or "").strip()).strip(" \"'")
     if not cleaned:
         cleaned = _WS.sub(" ", (fallback or "").strip())
-    return cleaned[:MAX_QUERY_CHARS].strip()
+    return expand_place_abbreviations(cleaned)[:MAX_QUERY_CHARS].strip()
 
 
 def _cache(deps: Any) -> dict[str, str]:
@@ -104,6 +110,11 @@ async def run_web_search(
     elif q.lower() not in {a.lower() for a in attempt_queries}:
         attempt_queries = [q, *attempt_queries]
 
+    places = places_in_text(user_text)
+    for place in places_in_text(q):
+        if all(place.terms != p.terms for p in places):
+            places.append(place)
+    place_mismatch = False
     deadline = time.monotonic() + SEARCH_BUDGET_SEC
     urls: list[str] = []
     excerpts: list[tuple[str, str]] = []
@@ -118,11 +129,26 @@ async def run_web_search(
             found = await web_search_mod.search_web_urls(attempt_q, max_results=capped)
         except (WebResearchError, Exception) as exc:
             last_exc = exc
+            trace_event(
+                "web_search.attempt",
+                attempt=attempt_idx + 1,
+                retry=attempt_idx > 0,
+                query=attempt_q,
+                error=f"{type(exc).__name__}: {exc}",
+            )
             logger.warning("search_web failed query=%r err=%s", attempt_q, repr(exc))
             if not urls:
                 continue
             break
         found = prioritize_search_urls(found, attempt_q)
+        trace_event(
+            "web_search.attempt",
+            attempt=attempt_idx + 1,
+            retry=attempt_idx > 0,
+            query=attempt_q,
+            urls=", ".join(found[:5]),
+            url_count=len(found),
+        )
         if not found:
             continue
         deps.allowed_research_urls.update(found)
@@ -131,11 +157,36 @@ async def run_web_search(
             if with_excerpts
             else []
         )
-        urls, excerpts, used_query = found, fetched, attempt_q
+        # HEA-82: "weather in SF" must not be answered from a page about another city.
+        on_place = filter_excerpts_by_place(fetched, places)
+        place_mismatch = bool(places and fetched and not on_place)
+        urls, excerpts, used_query = found, on_place, attempt_q
+        if place_mismatch:
+            logger.info(
+                "search_web place mismatch query=%r places=%s",
+                attempt_q,
+                [p.display for p in places],
+            )
         if attempt_idx + 1 >= MAX_SEARCH_ATTEMPTS:
             break
-        if not search_needs_retry(urls, excerpts, query=attempt_q, user_text=user_text):
+        if not search_needs_retry(
+            found, fetched, query=attempt_q, user_text=user_text, places=places
+        ):
             break
+
+    if place_mismatch and not excerpts:
+        try:
+            deps.web_search_sources = []
+            deps.web_search_grounding_failed = True  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+        names = ", ".join(p.display for p in places)
+        result = (
+            f"{NOT_GROUNDED_PREFIX} The pages found were not about {names}. "
+            "Do not invent an answer and do not cite unrelated URLs."
+        )
+        cache[key] = result
+        return result
 
     if not urls:
         deps.research_tool_error = True

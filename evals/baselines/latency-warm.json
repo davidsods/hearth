@@ -1,0 +1,37 @@
+{
+  "suite": "hearth-latency-probes",
+  "content_hash": "pending-mac-measurement",
+  "measurement_status": "pending_mac",
+  "notes": "Fill on a Mac with ./scripts/hearth-latency-benchmark.sh --write-baseline. Do not merge warm p95 regressions beyond warm_p95_regression_margin_s.",
+  "ollama_keep_alive": "30m",
+  "warm_p95_regression_margin_s": 2.0,
+  "model": null,
+  "recorded_at": null,
+  "scenarios": {
+    "chat_cold": {
+      "repeat": 1,
+      "turn_p50_s": null,
+      "turn_p95_s": null,
+      "outliers_s": []
+    },
+    "chat_warm": {
+      "repeat": 5,
+      "turn_p50_s": null,
+      "turn_p95_s": null,
+      "outliers_s": []
+    },
+    "tool_cold": {
+      "repeat": 1,
+      "turn_p50_s": null,
+      "turn_p95_s": null,
+      "outliers_s": []
+    },
+    "tool_warm": {
+      "repeat": 5,
+      "turn_p50_s": null,
+      "turn_p95_s": null,
+      "outliers_s": []
+    }
+  },
+  "bakeoff_cross_reference": "See scripts/hearth-model-bakeoff.sh suite p50/p95 columns for multi-model comparisons (HEA-46)."
+}

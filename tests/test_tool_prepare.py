@@ -60,5 +60,20 @@ async def test_prepare_tools_no_web_omits_research_web_page(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_prepare_tools_all_keeps_research_web_page(tmp_path) -> None:
-    names = await _run_prepare("all", tmp_path)
+    memory = MemoryStore(tmp_path / "db.sqlite")
+    deps = AgentDeps(
+        memory=memory,
+        approvals=ApprovalGate(memory),
+        skills=SkillRegistry(memory, tmp_path / "skills"),
+        chat_id="1",
+        user_turn_text="look up weather on the web",
+        tool_profile="all",
+        tool_allowlist=__import__(
+            "hearth_daemon.tool_prepare", fromlist=["WEB_INTENT_TOOLS"]
+        ).WEB_INTENT_TOOLS,
+    )
+    ctx = RunContext(deps=deps, model=MagicMock(), usage=MagicMock())
+    result = await prepare_hearth_tools(ctx, _defs())
+    memory.close()
+    names = [td.name for td in result]
     assert RESEARCH_WEB_TOOL_NAME in names

@@ -20,6 +20,9 @@ dependencies = [
     "python-telegram-bot==22.5",
     "APScheduler==3.11.3",
     "dateparser==1.2.2",
+    "simpleeval==1.0.8",
+    "Pint==0.24.4",
+    "opentelemetry-sdk==1.45.3",
 ]
 
 [project.optional-dependencies]

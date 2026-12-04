@@ -23,6 +23,7 @@ from hearth_daemon.model_observability import (
 )
 from hearth_daemon.thread_history import model_history_char_count
 from hearth_daemon.preference_save import preference_value_in_user_message
+from hearth_daemon.ollama_runtime import merge_openai_model_settings
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,8 @@ class AgentDeps:
     chat_id: str
     user_turn_text: str = ""
     tool_profile: ToolProfile = "all"
+    tool_allowlist: frozenset[str] | None = None
+    turn_intent: str | None = None
     ollama_model: str = ""
     ollama_num_ctx: int = 4096
     tools_invoked: list[str] = field(default_factory=list)
@@ -88,6 +91,10 @@ class AgentDeps:
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False
     web_presearch_result: str = ""
+    url_prefetch_done: bool = False
+    """True when Hearth fetched the user's explicit URL in code before the model ran."""
+    url_prefetch_url: str = ""
+    url_prefetch_body: str = ""
     web_search_sources: list[str] = field(default_factory=list)
     web_search_grounding_failed: bool = False
 
@@ -106,12 +113,26 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
         provider=provider,
         settings=model_settings or None,
     )
+    capabilities: list[Any] = [PrepareTools(prepare_hearth_tools)]
+    # HEA-77: PydanticAI's OpenTelemetry instrumentation bound to a private, local-only
+    # TracerProvider (spans land in HEARTH_DATA_DIR/traces.db; nothing leaves the Mac).
+    from hearth_daemon.tracing import get_tracing
+
+    tracing_rt = get_tracing(settings)
+    if tracing_rt is not None:
+        try:
+            cap = tracing_rt.instrumentation_capability()
+        except Exception:
+            logger.warning("Tracing instrumentation unavailable; continuing", exc_info=True)
+            cap = None
+        if cap is not None:
+            capabilities.append(cap)
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
         output_type=str,
         system_prompt=SYSTEM_PROMPT_BASE,
-        capabilities=[PrepareTools(prepare_hearth_tools)],
+        capabilities=capabilities,
     )
 
     @agent.system_prompt
@@ -242,6 +263,7 @@ async def chat(
     disable_tools: bool = False,
     history_dropped: int = 0,
     model: Any | None = None,
+    settings: Settings | None = None,
     temperature: float | None = None,
 ) -> str:
     """Run one user turn through the agent and return the text reply."""
@@ -251,8 +273,11 @@ async def chat(
     model_name = deps.ollama_model or "unknown"
     context_size = deps.ollama_num_ctx
     history_chars = model_history_char_count(history)
-    log_ollama_turn_context(
+    wire_names = log_ollama_turn_context(
         tool_profile=deps.tool_profile,
+        tool_allowlist=deps.tool_allowlist,
+        user_turn_text=deps.user_turn_text,
+        turn_intent=deps.turn_intent,
         model_name=model_name,
         context_size=context_size,
         history=history,
@@ -261,9 +286,24 @@ async def chat(
         history_dropped=history_dropped,
         agent=agent,
     )
-    model_settings: dict[str, Any] | None = {"tool_choice": "none"} if disable_tools else None
+    from hearth_daemon.tracing import update_turn
+
+    update_turn(
+        tools_offered=[] if disable_tools else list(wire_names or []),
+        model=model_name,
+        num_ctx=context_size,
+        tool_profile=deps.tool_profile,
+    )
+    base_ms: dict[str, Any] | None = (
+        {"tool_choice": "none"} if disable_tools else None
+    )
     if temperature is not None:
-        model_settings = {**(model_settings or {}), "temperature": temperature}
+        base_ms = {**(base_ms or {}), "temperature": temperature}
+    model_settings = (
+        merge_openai_model_settings(base_ms, settings=settings)
+        if settings is not None
+        else base_ms
+    )
     run_kwargs: dict[str, Any] = {
         "deps": deps,
         "message_history": history,

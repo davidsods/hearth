@@ -16,7 +16,7 @@ from hearth_daemon.eval.checks import (
 )
 from hearth_daemon.eval.models import HearthEvalOutput
 
-CUSTOM_EVALUATOR_TYPES: list[type[Evaluator]] = []
+CUSTOM_EVALUATOR_TYPES: list[type[Evaluator]] = []  # populated at module end
 
 
 @dataclass
@@ -93,6 +93,7 @@ class HearthBehaviorCheck(Evaluator):
     preference_value: str | None = None
     allowed_tools: tuple[str, ...] = ()
     require_substrings: tuple[str, ...] = ()
+    forbid_substrings: tuple[str, ...] = ()
     model_name: str = "llama3.2"
 
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
@@ -106,6 +107,8 @@ class HearthBehaviorCheck(Evaluator):
             allowed_tools=self.allowed_tools or (meta_cfg.allowed_tools if meta_cfg else ()),
             require_substrings=self.require_substrings
             or (meta_cfg.require_substrings if meta_cfg else ()),
+            forbid_substrings=self.forbid_substrings
+            or (meta_cfg.forbid_substrings if meta_cfg else ()),
         )
         out = _output(ctx)
         model = str(ctx.attributes.get("model_name", self.model_name))
@@ -137,4 +140,93 @@ def _output(ctx: EvaluatorContext) -> HearthEvalOutput:
     return HearthEvalOutput(reply=str(raw))
 
 
-CUSTOM_EVALUATOR_TYPES = [NoToolSyntaxInReply, ExpectedToolsCheck, HearthBehaviorCheck]
+@dataclass
+class HearthRoutingCheck(Evaluator):
+    """Deterministic tool-offer checks from turn routing (no LLM)."""
+
+    require_tool_count: int | None = None
+    max_tool_count: int = 7
+    allowed_offered_tools: tuple[str, ...] = ()
+
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        from hearth_daemon.agent import build_agent
+        from hearth_daemon.config import Settings
+        from hearth_daemon.eval.checks import check_routing_offered_tools
+        from hearth_daemon.eval.models import HearthEvalInputs
+        from hearth_daemon.model_observability import registered_function_tool_names
+        from hearth_daemon.tool_prepare import offered_tools_for_user_turn
+
+        raw_inputs = ctx.inputs
+        if isinstance(raw_inputs, HearthEvalInputs):
+            prompt = raw_inputs.prompt
+        elif isinstance(raw_inputs, dict):
+            prompt = str(raw_inputs.get("prompt", ""))
+        else:
+            prompt = str(raw_inputs)
+        agent = build_agent(Settings())
+        all_names = registered_function_tool_names(agent)
+        offered = offered_tools_for_user_turn(prompt, all_names)
+        allowed = frozenset(self.allowed_offered_tools) if self.allowed_offered_tools else None
+        ok, reason = check_routing_offered_tools(
+            offered,
+            require_count=self.require_tool_count,
+            max_count=self.max_tool_count,
+            allowed_only=allowed,
+        )
+        return ok if ok else EvaluationReason(value=False, reason=reason)
+
+
+@dataclass
+class IntentRoutingExpectation(Evaluator):
+    """Assert classified intent and optional tool offer (deterministic path)."""
+
+    expected_intent: str = ""
+    require_tool_count: int | None = None
+    max_tool_count: int = 7
+
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        from hearth_daemon.eval.checks import check_routing_offered_tools
+        from hearth_daemon.eval.models import HearthEvalInputs
+        from hearth_daemon.intent_router import TurnIntent, classify_turn_intent
+        from hearth_daemon.model_observability import registered_function_tool_names
+        from hearth_daemon.agent import build_agent
+        from hearth_daemon.config import Settings
+        from hearth_daemon.tool_prepare import offered_tools_for_user_turn
+
+        meta = ctx.metadata if isinstance(ctx.metadata, dict) else {}
+        expected = self.expected_intent or str(meta.get("expected_intent") or "")
+        raw_inputs = ctx.inputs
+        if isinstance(raw_inputs, HearthEvalInputs):
+            prompt = raw_inputs.prompt
+        elif isinstance(raw_inputs, dict):
+            prompt = str(raw_inputs.get("prompt", ""))
+        else:
+            prompt = str(raw_inputs)
+        got = classify_turn_intent(prompt)
+        if expected:
+            try:
+                exp_enum = TurnIntent(expected)
+            except ValueError:
+                return EvaluationReason(value=False, reason=f"unknown expected_intent {expected!r}")
+            if got != exp_enum:
+                return EvaluationReason(
+                    value=False,
+                    reason=f"expected intent {expected!r}, got {got.value!r}",
+                )
+        agent = build_agent(Settings())
+        offered = offered_tools_for_user_turn(prompt, registered_function_tool_names(agent))
+        ok, reason = check_routing_offered_tools(
+            offered,
+            require_count=self.require_tool_count,
+            max_count=self.max_tool_count,
+        )
+        return ok if ok else EvaluationReason(value=False, reason=reason)
+
+
+CUSTOM_EVALUATOR_TYPES = [
+    NoToolSyntaxInReply,
+    ExpectedToolsCheck,
+    HearthBehaviorCheck,
+    HearthRoutingCheck,
+    IntentRoutingExpectation,
+]

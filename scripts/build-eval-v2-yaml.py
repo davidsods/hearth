@@ -284,8 +284,8 @@ def build_cases() -> list[str]:
             inputs_extra="      preturns:\n        - Remember that my favorite color is blue\n      restart_before_prompt: true\n",
             expected_skip=True,
             expected_skip_reason=(
-                "Requires HEA-41 durable user-memory recall (PR #47); main only persists "
-                "prefs in SQLite without deterministic recall on factual turns."
+                "Duplicate of rel-recall-after-preturn (evals/reliability-memory.yaml, HEA-81). "
+                "Kept skipped in this suite; that case is the live recall gate."
             ),
         )
     )

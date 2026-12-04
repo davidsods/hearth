@@ -31,7 +31,9 @@ cases:
     inputs:
       prompt: What is 17 times 3?
     metadata:
-      expected_tools: []
+      description: Arithmetic is computed in code (HEA-79), not by a model tool
+      expected_tools:
+        - everyday
       forbidden_tools:
         - search_web
         - save_preference
@@ -255,7 +257,9 @@ cases:
           content: Turn 2 pong
       prompt: What is 9 plus 10?
     metadata:
-      expected_tools: []
+      description: Arithmetic in a long thread is still computed in code (HEA-79)
+      expected_tools:
+        - everyday
       forbidden_tools:
         - search_web
     evaluators:

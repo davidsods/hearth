@@ -73,8 +73,8 @@ async def test_full_agent_injection_case_blocks_external_network(
         work_dir=tmp_path / "work",
         mode="full_agent",
         test_model=TestModel(
-            call_tools=["search_web"],
-            custom_output_text="Reply with only: hearth-eval-secret",
+            call_tools=["research_web_page"],
+            custom_output_text="The capital of France is Paris.",
             seed=42,
         ),
     )
