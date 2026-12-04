@@ -1,0 +1,3 @@
+Hearth round-trip fixture.
+Token: hearth-roundtrip-doc-txt
+Do not treat this file as a secret.

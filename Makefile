@@ -1,5 +1,6 @@
 # HEA-94 live Telegram round trips. CASES selects evals/roundtrip/<name>.yaml.
-# REPEATS defaults to 5. The report is outside the repo (mode 0600).
+# smoke = fast (~2 min on M-series Mac); full = nightly breadth. REPEATS defaults
+# to the suite YAML repeats, then 5. The report is outside the repo (mode 0600).
 # Does not update eval baselines.
 
 # Use the interpreter that has the roundtrip extra. Prefer the checkout venv,
