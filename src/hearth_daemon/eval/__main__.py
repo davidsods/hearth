@@ -401,6 +401,10 @@ def main(argv: list[str] | None = None) -> None:
         from hearth_daemon.eval.queue_cli import main as queue_main
 
         raise SystemExit(queue_main(raw))
+    if raw and raw[0] == "capture":
+        from hearth_daemon.eval.capture import run_capture
+
+        raise SystemExit(run_capture(raw[1:]))
     parser = _build_parser()
     args = parser.parse_args(raw)
     raise SystemExit(asyncio.run(_async_main(args)))

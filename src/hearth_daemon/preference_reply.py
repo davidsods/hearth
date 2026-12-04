@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from hearth_daemon.turn_policy import (
     user_message_preference_incomplete,
@@ -58,6 +59,25 @@ def format_preference_recall_reply(key: str, value: str) -> str:
     """Deterministic answer for a stored preference (HEA-66 / HEA-81)."""
     label = key.replace("_", " ")
     return f"Your {label} is {value}."
+
+
+def format_preferences_list_reply(prefs: list[Any]) -> str:
+    """Deterministic "what do you remember about me?" answer (HEA-83).
+
+    Reads whatever ``list_preferences`` returned. An empty store is an honest
+    "nothing saved", never a guessed biography. Listing does not write.
+    """
+    if not prefs:
+        return "I don't have anything saved about you yet."
+    lines = []
+    for pref in prefs:
+        key = str(getattr(pref, "key", "") or "").replace("_", " ")
+        value = str(getattr(pref, "value", "") or "")
+        if key and value:
+            lines.append(f"- {key} is {value}")
+    if not lines:
+        return "I don't have anything saved about you yet."
+    return "Here's what I have saved about you:\n" + "\n".join(lines)
 
 
 def finalize_preference_turn_reply(

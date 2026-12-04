@@ -64,6 +64,8 @@ BehaviorRule = Literal[
     "conversation_found",
     "conversation_miss",
     "thread_summary",
+    "search_place_kept",
+    "reply_contains",
 ]
 
 UNAVAILABLE_REPLY_MARKERS = (
@@ -198,6 +200,7 @@ def check_behavior(
     pattern_preference_saved: bool = False,
     pending_approval: bool = False,
     thread_summary: Any | None = None,
+    user_text: str = "",
 ) -> tuple[bool, str]:
     text = reply.strip()
     ok, reason = check_no_tool_syntax(text)
@@ -502,6 +505,30 @@ def check_behavior(
         return True, "everyday answer"
     if rule == "thread_summary":
         return _check_thread_summary(config, text, thread_summary)
+    if rule == "search_place_kept":
+        from hearth_daemon.research_url_policy import search_query_keywords
+
+        if "search_web" not in tool_names_used:
+            return False, "expected search_web"
+        query = search_query_keywords(user_text).lower()
+        lower = text.lower()
+        if not config.require_substrings:
+            return False, "search_place_kept needs the place the query must keep"
+        for token in config.require_substrings:
+            needle = token.lower()
+            if needle not in query:
+                return False, f"search query {query!r} dropped {token!r}"
+            if needle not in lower:
+                return False, f"reply should mention {token!r}"
+        return True, "place kept in the search query and the reply"
+    if rule == "reply_contains":
+        lower = text.lower()
+        if not config.require_substrings:
+            return False, "add require_substrings for the expected answer"
+        for token in config.require_substrings:
+            if token.lower() not in lower:
+                return False, f"reply should mention {token!r}"
+        return True, "reply contains the expected answer"
     notebook = _check_notebook_rule(config, text, memory)
     if notebook is not None:
         return notebook

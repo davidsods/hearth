@@ -44,6 +44,7 @@ def _run(argv: list[str] | None = None) -> int:
             "usage: hearth-daemon [--doctor] [--version]\n"
             "       hearth-daemon traces [--last N] [--id TRACE_ID] [--json]\n"
             "       hearth-daemon diagnostics [--out DIR] [--traces N]\n"
+            "       hearth eval capture TRACE_ID [--yes] [--redact]\n"
             "       python -m hearth_daemon [--doctor] [--version]"
         )
         return 0
@@ -63,6 +64,15 @@ def _run(argv: list[str] | None = None) -> int:
         from hearth_daemon.mac_preflight import run_preflight_cli
 
         return run_preflight_cli(args[1:])
+    if args and args[0] == "eval":
+        if len(args) >= 2 and args[1] == "capture":
+            from hearth_daemon.eval.capture import run_capture
+
+            return run_capture(args[2:])
+        from hearth_daemon.eval.__main__ import main as eval_main
+
+        eval_main(args[1:])
+        return 0
     if args and args[0] in ("--version", "-V", "version"):
         print(__version__)
         return 0

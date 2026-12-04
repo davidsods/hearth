@@ -1,0 +1,41 @@
+# Draft eval case captured from a local turn trace (HEA-95).
+# Review the personal data, edit the expected-answer check, then promote
+# the case into evals/ (reliability-telegram-tools.yaml or the matching suite).
+# Uses the existing pydantic-evals runner. Not a new framework.
+# trace: dddddddddddddddddddddddddddddddd
+name: hearth-captured
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: captured_dddddddd_what_do_you_remember_about_me
+    inputs:
+      prompt: "what do you remember about me?"
+      preturns:
+        - "Remember that my favorite color is blue"
+    metadata:
+      area: captured
+      status: draft
+      source: "trace:dddddddddddddddddddddddddddddddd"
+      ticket: HEA-83
+      channel: "telegram"
+      observed_tools: []
+      observed_reply: "Nothing comes to mind."
+      require_tools:
+        - list_preferences
+      allowed_tools:
+        - "list_preferences"
+      forbidden_tools:
+        - "search_web"
+        - "save_preference"
+      preference_key: "favorite_color"
+      preference_value: "blue"
+      mock_reply: "Nothing comes to mind."
+      # Expected-answer check. Edit require_substrings before promoting.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: preference_recall
+          preference_key: "favorite_color"
+          preference_value: "blue"
+          require_substrings:
+            - "blue"

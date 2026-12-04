@@ -151,6 +151,37 @@ async def _on_traces(
     await adapter.send_text(str(chat_obj.id), reply)
 
 
+async def _on_badreply(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """``/badreply`` captures the last turn as a draft eval case (HEA-95).
+
+    Owner chat only. The reply is the saved path. No model call.
+    """
+    adapter: TelegramAdapter = context.application.bot_data["adapter"]
+    message = update.effective_message
+    chat_obj = update.effective_chat
+    if message is None or chat_obj is None:
+        return
+    from hearth_daemon.eval.capture import telegram_badreply_reply
+
+    try:
+        arg_text = " ".join(context.args or [])
+        reply = telegram_badreply_reply(adapter.settings, int(chat_obj.id), arg_text)
+    except Exception:
+        logger.warning("/badreply failed", exc_info=True)
+        reply = "Could not save an eval draft from that turn."
+        if not adapter.settings.telegram_allowed_chat_ids or int(chat_obj.id) != int(
+            adapter.settings.telegram_allowed_chat_ids[0]
+        ):
+            return
+    if reply is None:
+        logger.info("Ignoring /badreply from a non-owner chat")
+        return
+    await adapter.send_text(str(chat_obj.id), reply)
+
+
 class TelegramAdapter(ChannelAdapter):
     name = "telegram"
 
@@ -164,6 +195,7 @@ class TelegramAdapter(ChannelAdapter):
         self._application = builder.build()
         self._application.bot_data["adapter"] = self
         self._application.add_handler(CommandHandler("traces", _on_traces))
+        self._application.add_handler(CommandHandler("badreply", _on_badreply))
         self._application.add_handler(
             MessageHandler(filters.TEXT & ~filters.COMMAND, _on_text)
         )

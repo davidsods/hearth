@@ -41,6 +41,24 @@ PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
 
 Commit updated `evals/baseline.json` after reviewing pass rates.
 
+## Capturing a real failure (HEA-95)
+
+`hearth eval capture <trace-id> --yes` writes a draft case to `evals/captured/` from the
+local trace DB. See [`docs/tracing.md`](tracing.md). Drafts are reviewed, then promoted
+into a suite. They are not part of `v2.yaml`.
+
+Mac repeat-run for the three synthetic captures (no `--write-baseline-metrics`; this VM
+has no Ollama):
+
+```bash
+cd ~/hearth && git pull --ff-only origin main
+export PYTHONPATH="$PWD/src"
+PY="$HOME/Library/Application Support/Hearth/venv/bin/python"
+for f in evals/captured/hea65-web-search.yaml evals/captured/hea82-sf-weather.yaml evals/captured/hea83-remember-about-me.yaml; do
+  "$PY" -m hearth_daemon.eval --dataset "$f" --repeat 5 --seed 42 --mode full-agent
+done
+```
+
 ## Regression eval policy
 
 Bug fixes that change agent behavior need a named case in `evals/` (see [`docs/REGRESSION-EVAL-POLICY.md`](REGRESSION-EVAL-POLICY.md)). Telegram/tool failures live in `evals/reliability-telegram-tools.yaml`.

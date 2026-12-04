@@ -123,6 +123,8 @@ def user_message_requests_preference_list(text: str) -> bool:
     lowered = text.lower()
     if user_message_requests_preference_save(text):
         return False
+    if user_message_requests_memory_about_me(text):
+        return True
     list_cues = (
         "list my saved preferences",
         "list my preferences",
@@ -134,6 +136,29 @@ def user_message_requests_preference_list(text: str) -> bool:
         "preferences you have",
     )
     return any(cue in lowered for cue in list_cues)
+
+
+def _memory_about_me_phrase(text: str) -> bool:
+    lowered = " ".join(text.lower().split())
+    cues = (
+        "what do you remember about me",
+        "what do you know about me",
+        "what you remember about me",
+        "what you know about me",
+        "do you remember anything about me",
+        "do you know anything about me",
+        "what do you remember me",
+    )
+    return any(cue in lowered for cue in cues)
+
+
+def user_message_requests_memory_about_me(text: str) -> bool:
+    """True for "what do you remember / know about me?" (HEA-83).
+
+    These phrasings must take the fixed list_preferences path. They contain
+    the word "remember" but they are not a request to save a new fact.
+    """
+    return _memory_about_me_phrase(text)
 
 
 def user_message_contains_https_url(text: str) -> bool:
@@ -177,6 +202,8 @@ def user_message_requests_preference_recall(text: str) -> bool:
 
 def user_message_requests_preference_save(text: str) -> bool:
     """True when the user asked to remember or set a durable preference."""
+    if _memory_about_me_phrase(text):
+        return False
     lowered = text.lower()
     return any(cue in lowered for cue in _PREFERENCE_SAVE_CUES)
 

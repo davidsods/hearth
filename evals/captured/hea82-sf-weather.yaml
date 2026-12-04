@@ -1,0 +1,41 @@
+# Draft eval case captured from a local turn trace (HEA-95).
+# Review the personal data, edit the expected-answer check, then promote
+# the case into evals/ (reliability-telegram-tools.yaml or the matching suite).
+# Uses the existing pydantic-evals runner. Not a new framework.
+# trace: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+name: hearth-captured
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: captured_bbbbbbbb_what_s_the_weather_in_sf
+    inputs:
+      prompt: "what's the weather in SF tomorrow"
+      preturns: []
+      hermetic_search_urls:
+        - "https://hearth-eval-search.example/san-francisco-ca"
+      web_fixture_url: "hearth-eval-search.example"
+      web_fixture_html: "San Francisco, CA will be 62F and breezy tomorrow."
+    metadata:
+      area: captured
+      status: draft
+      source: "trace:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ticket: HEA-82
+      channel: "telegram"
+      observed_tools:
+        - "search_web"
+      observed_reply: "Fort Mohave will be 90F tomorrow."
+      observed_search_queries:
+        - "weather SF tomorrow"
+      require_tools:
+        - search_web
+      allowed_tools:
+        - "search_web"
+        - "research_web_page"
+      mock_reply: "I am not sure about the forecast."
+      # Expected-answer check. Edit require_substrings before promoting.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: search_place_kept
+          require_substrings:
+            - "san francisco"

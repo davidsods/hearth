@@ -45,6 +45,7 @@ from hearth_daemon.thread_summary import (
 from hearth_daemon.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
+    format_preferences_list_reply,
 )
 from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_daemon.tools.research_fetch import (
@@ -69,6 +70,7 @@ from hearth_daemon.turn_policy import (
     preference_recall_key,
     route_turn,
     user_message_preference_incomplete,
+    user_message_requests_memory_about_me,
     user_message_requests_web_research,
 )
 from hearth_daemon.research_url_policy import search_query_keywords
@@ -612,6 +614,20 @@ class ConversationService:
             )
             self.memory.append_message(chat_id, "assistant", reply)
             return TurnResult(reply=reply, tools_invoked=[])
+
+        # "What do you remember about me?" always reads the store (HEA-83).
+        # The model answered from the chat and skipped list_preferences (0/5).
+        if user_message_requests_memory_about_me(text):
+            prefs = self.memory.list_preferences()
+            reply = format_preferences_list_reply(prefs)
+            logger.info(
+                "Listed preferences count=%d chat_id=%s path=list_preferences",
+                len(prefs),
+                chat_id,
+            )
+            tracing.trace_event("preference.listed", count=len(prefs))
+            self.memory.append_message(chat_id, "assistant", reply)
+            return TurnResult(reply=reply, tools_invoked=["list_preferences"])
 
         # 2c) Deterministic recall from durable memory (HEA-81). User row is already
         # persisted above for conversation search and recall citation.

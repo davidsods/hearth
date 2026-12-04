@@ -7,6 +7,7 @@
 | App zip hosting URL | **`HEARTH_DOWNLOAD_BASE`** env / build default | Single switch for public beta host without embedding tokens (HEA-32). |
 | Developer editable install | **Existing `git clone` + `pip install -e`** (`HEARTH_INSTALL_MODE=developer`) | Opt-in; not the default stranger path. |
 | City abbreviations in web search ("weather in SF") | **Small stdlib alias table** (`place_names.py`), no new dependency | Litecoder (MIT) ships no gazetteer data in its sdist (needs a Who's On First download + heavy deps); geonamescache (MIT) is a ~35 MB wheel without "SF"/"DC"-style aliases. Neither fits an offline bundled daemon (HEA-82). |
+| Failed turn → draft eval case | **Render the existing pydantic-evals YAML** (`eval/capture.py`), no new dependency | tracewright (MIT) stores the model's actual reply as the expected answer and does not read `traces.db`. traceval and trace2evals (MIT) and agent-trace-to-evals (Apache-2.0) emit their own pytest or Promptfoo suites. None write a reviewable draft on the HEA-77 store (HEA-95). |
 
 We do not embed GitHub tokens, private repo URLs with credentials, or a custom CPython build pipeline.
 

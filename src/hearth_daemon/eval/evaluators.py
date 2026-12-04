@@ -128,8 +128,18 @@ class HearthBehaviorCheck(Evaluator):
             pattern_preference_saved=out.pattern_preference_saved,
             pending_approval=out.pending_approval or bool(ctx.attributes.get("pending_approval")),
             thread_summary=ctx.attributes.get("thread_summary"),
+            user_text=_prompt_of(ctx),
         )
         return ok if ok else EvaluationReason(value=False, reason=reason)
+
+
+def _prompt_of(ctx: EvaluatorContext) -> str:
+    raw = ctx.inputs
+    if hasattr(raw, "prompt"):
+        return str(getattr(raw, "prompt") or "")
+    if isinstance(raw, dict):
+        return str(raw.get("prompt") or "")
+    return str(raw or "")
 
 
 def _output(ctx: EvaluatorContext) -> HearthEvalOutput:

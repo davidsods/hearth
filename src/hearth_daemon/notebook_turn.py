@@ -201,6 +201,11 @@ def try_handle_notebook_turn(
     if not text:
         return None
 
+    from hearth_daemon.turn_policy import user_message_requests_memory_about_me
+
+    if user_message_requests_memory_about_me(text):
+        return None
+
     pending = _handle_pending(store, chat_id, text)
     if pending is not None:
         return pending

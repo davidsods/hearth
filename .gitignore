@@ -51,6 +51,10 @@ data/
 tests/fixtures/web_search_samples/
 *.db
 
+# Personal eval drafts from `hearth eval capture` / Telegram /badreply (HEA-95).
+# Reviewed examples (hea65/hea82/hea83) stay tracked. Ad-hoc captures do not.
+evals/captured/captured-*.yaml
+
 # Logs
 *.log
 logs/

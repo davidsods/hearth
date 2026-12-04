@@ -1,0 +1,38 @@
+# Draft eval case captured from a local turn trace (HEA-95).
+# Review the personal data, edit the expected-answer check, then promote
+# the case into evals/ (reliability-telegram-tools.yaml or the matching suite).
+# Uses the existing pydantic-evals runner. Not a new framework.
+# trace: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+name: hearth-captured
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: captured_aaaaaaaa_search_for_who_invented_the_telephone
+    inputs:
+      prompt: "Search for who invented the telephone."
+      preturns: []
+      hermetic_search_urls:
+        - "https://hearth-eval-search.example/telephone"
+      web_fixture_url: "hearth-eval-search.example"
+      web_fixture_html: "Alexander Graham Bell is credited with inventing the telephone."
+    metadata:
+      area: captured
+      status: draft
+      source: "trace:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ticket: HEA-65
+      channel: "telegram"
+      observed_tools: []
+      observed_reply: "I am not able to look that up."
+      require_tools:
+        - search_web
+      allowed_tools:
+        - "search_web"
+        - "research_web_page"
+      mock_reply: "I am not able to look that up."
+      # Expected-answer check. Edit require_substrings before promoting.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - "bell"

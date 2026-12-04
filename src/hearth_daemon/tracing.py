@@ -333,6 +333,34 @@ class TraceStore:
         tid = turn["trace_id"]
         return {**turn, "spans": self.spans_for(tid), "events": self.events_for(tid)}
 
+    def latest_for_chat(self, chat_refs: Sequence[str]) -> dict[str, Any] | None:
+        """Newest turn whose chat_ref is one of ``chat_refs``."""
+        refs = [r for r in chat_refs if r]
+        if not refs:
+            return None
+        marks = ",".join("?" for _ in refs)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT * FROM turns WHERE chat_ref IN ({marks}) "
+                "ORDER BY started_at DESC LIMIT 1",
+                refs,
+            ).fetchone()
+        return _turn_dict(row) if row else None
+
+    def turns_before(
+        self, chat_ref: str, before_started_at: float, limit: int = 8
+    ) -> list[dict[str, Any]]:
+        """Earlier turns in the same chat, oldest first (HEA-95 prior context)."""
+        if not chat_ref:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM turns WHERE chat_ref=? AND started_at < ? "
+                "ORDER BY started_at DESC LIMIT ?",
+                (chat_ref, float(before_started_at), max(1, limit)),
+            ).fetchall()
+        return [_turn_dict(r) for r in reversed(rows)]
+
 
 def _loads(raw: Any, default: Any) -> Any:
     if raw in (None, ""):

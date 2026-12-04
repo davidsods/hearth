@@ -59,6 +59,30 @@ in the turn's `tools_invoked` list or on a matching tool / pre-search span, and 
 is not a failure (`status: error`, `ok: false`, or a `TOOL_ERROR` result). A broken tool
 fails that case with one plain sentence. Grading never uploads the trace.
 
+## Capture a failed turn as a draft eval case (HEA-95)
+
+```bash
+hearth eval capture <trace-id> --yes
+# or, from a checkout:
+PYTHONPATH=src python -m hearth_daemon eval capture <trace-id> --yes
+```
+
+This reads the turn (and earlier turns in the same chat) from `$HEARTH_DATA_DIR/traces.db`
+and writes one draft under `evals/captured/`. The draft has the user message, prior turns,
+the tool that should have been called, and an expected-answer check (`require_substrings`)
+for you to edit. It loads in the existing pydantic-evals runner. Promote it into
+`evals/reliability-telegram-tools.yaml` (or the matching suite) after review.
+
+Personal data is printed before the file is saved. Add `--redact` to replace emails, phones,
+tokens, and introduced names. Without a terminal, pass `--yes` or the command prints the
+review and does not write. Capturing the same trace again overwrites that draft.
+
+In the owner Telegram chat, `/badreply` captures the last turn and replies with the saved
+path (no model call). `/badreply redact` rewrites the same file.
+
+Ad-hoc files named `captured-*.yaml` are gitignored. The `hea65`, `hea82`, and `hea83`
+files in that folder are synthetic examples of those failures.
+
 ## Settings
 
 | Env | Default | Meaning |
