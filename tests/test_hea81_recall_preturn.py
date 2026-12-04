@@ -12,6 +12,7 @@ from pydantic_ai.models.test import TestModel
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.checks import BehaviorCheckConfig, check_behavior
+from hearth_daemon.intent_router import TurnIntent, classify_turn_intent, resolve_turn_route
 from hearth_daemon.eval.loader import REPO_ROOT, load_dataset
 from hearth_daemon.eval.models import HearthEvalInputs
 from hearth_daemon.eval.runner import EvalRunConfig, EvalRuntime, _run_case_inputs
@@ -93,6 +94,27 @@ def test_recall_question_keeps_thread_history() -> None:
     assert route.omit_model_history is False
     factual = route_turn("What is the capital of France?")
     assert factual.omit_model_history is True
+
+
+def test_recall_question_has_its_own_intent() -> None:
+    assert classify_turn_intent(RECALL) == TurnIntent.PREFERENCE_RECALL
+    assert classify_turn_intent("What is the capital of France?") == TurnIntent.QUESTION_NO_TOOLS
+    assert classify_turn_intent("What is my downloads folder?") == TurnIntent.FILE_LOCAL
+
+
+@pytest.mark.asyncio
+async def test_hybrid_router_keeps_recall_off_the_ollama_classifier(monkeypatch) -> None:
+    async def _must_not_run(*_a: Any, **_k: Any) -> TurnIntent | None:
+        raise AssertionError("recall should route deterministically")
+
+    monkeypatch.setattr(
+        "hearth_daemon.intent_router_ollama.classify_turn_intent_ollama",
+        _must_not_run,
+    )
+    route = await resolve_turn_route(RECALL, Settings(HEARTH_INTENT_ROUTER="hybrid"))
+    assert route.turn_intent == TurnIntent.PREFERENCE_RECALL
+    assert route.tool_profile == "none"
+    assert route.omit_model_history is False
 
 
 @pytest.mark.asyncio

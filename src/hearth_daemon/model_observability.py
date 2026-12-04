@@ -32,14 +32,24 @@ def log_ollama_turn_context(
     history_chars: int,
     history_dropped: int,
     agent: Any,
+    user_turn_text: str = "",
+    tool_allowlist: frozenset[str] | None = None,
+    turn_intent: str | None = None,
 ) -> list[str]:
     """Emit one INFO line describing the outbound model request shape."""
     all_names = registered_function_tool_names(agent)
-    wire_names = advertised_tool_names_for_profile(all_names, tool_profile)
+    wire_names = advertised_tool_names_for_profile(
+        all_names,
+        tool_profile,
+        user_turn_text=user_turn_text,
+        tool_allowlist=tool_allowlist,
+    )
+    intent_part = f" turn_intent={turn_intent}" if turn_intent else ""
     logger.info(
-        "Ollama turn tool_profile=%s model=%s context_size=%d history_msgs=%d "
+        "Ollama turn tool_profile=%s%s model=%s context_size=%d history_msgs=%d "
         "history_dropped=%d tools=%d tool_names=%s prompt_chars=%d history_chars=%d",
         tool_profile,
+        intent_part,
         model_name,
         context_size,
         len(history),

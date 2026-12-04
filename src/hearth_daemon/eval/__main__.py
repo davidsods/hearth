@@ -176,6 +176,8 @@ async def _async_main(args: argparse.Namespace) -> int:
     if args.gate:
         args.check_baseline = True
         os.environ.setdefault("HEARTH_EVAL_HERMETIC_ONLY", "1")
+    if args.mock or args.gate:
+        os.environ.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
 
     repeat = args.repeat
     if repeat is None:

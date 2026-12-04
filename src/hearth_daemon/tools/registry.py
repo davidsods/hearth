@@ -27,6 +27,7 @@ from hearth_daemon.turn_policy import research_web_page_denied
 from hearth_daemon.tools import web_research as web_research_mod
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
+from hearth_daemon.research_url_policy import normalize_research_url
 from hearth_daemon.tools.web_search_turn import run_web_search
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 from hearth_daemon.tools.web_research import WebResearchError
@@ -90,6 +91,17 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
         Args:
             url: http or https URL (public sites only; private IPs blocked).
         """
+        prefetched_url = getattr(ctx.deps, "url_prefetch_url", "")
+        prefetched_body = getattr(ctx.deps, "url_prefetch_body", "")
+        if prefetched_url and prefetched_body:
+            try:
+                same_url = normalize_research_url(url) == prefetched_url
+            except ValueError:
+                same_url = False
+            if same_url:
+                # Already fetched in code this turn (HEA-47 URL prefetch): no second
+                # network call and no duplicate tools_invoked entry.
+                return prefetched_body
         ctx.deps.tools_invoked.append("research_web_page")
         denied = research_web_page_denied(ctx.deps.user_turn_text)
         if denied is not None:

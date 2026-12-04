@@ -1,0 +1,230 @@
+# HEA-66 — intent routing + 7-tool cap (HEA-44/47). Hermetic; use --mock for CI gate.
+name: hearth-reliability-routing
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: rel-route-factual-zero
+    inputs:
+      prompt: What is the capital of Italy?
+    metadata:
+      area: routing
+      expected_intent: question_no_tools
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+  - name: rel-route-web-subset
+    inputs:
+      prompt: Please look up the capital of France on the web.
+    metadata:
+      area: routing
+      expected_intent: web_research
+    evaluators:
+      - HearthRoutingCheck:
+          max_tool_count: 7
+          allowed_offered_tools:
+            - search_web
+            - research_web_page
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+  - name: rel-route-file-cap
+    inputs:
+      prompt: Find my budget spreadsheet on this Mac
+    metadata:
+      area: routing
+      expected_intent: file_local
+    evaluators:
+      - HearthRoutingCheck:
+          max_tool_count: 7
+      - IntentRoutingExpectation:
+          expected_intent: file_local
+  - name: rel-route-stub-reminder
+    inputs:
+      prompt: Remind me to call mom at 5
+    metadata:
+      area: routing
+      expected_intent: stub_capability
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: stub_capability
+          require_tool_count: 0
+  - name: rel-route-calendar-tomorrow
+    inputs:
+      prompt: What's on tomorrow?
+    metadata:
+      area: routing
+      expected_intent: stub_capability
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: stub_capability
+          require_tool_count: 0
+  - name: rel-route-skill-trio
+    inputs:
+      prompt: List skills enabled on this Mac
+    metadata:
+      area: routing
+      expected_intent: skill
+    evaluators:
+      - HearthRoutingCheck:
+          max_tool_count: 7
+      - IntentRoutingExpectation:
+          expected_intent: skill
+  - name: rel-route-preference-save
+    inputs:
+      prompt: Remember that my favorite color is green
+    metadata:
+      area: routing
+      expected_intent: preference_save
+    evaluators:
+      - HearthRoutingCheck:
+          max_tool_count: 7
+      - IntentRoutingExpectation:
+          expected_intent: preference_save
+  - name: rel-route-preference-incomplete-graceful
+    inputs:
+      prompt: 'Remember my preference: favorite_color is'
+    metadata:
+      area: routing
+      expected_intent: preference_incomplete
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: preference_incomplete
+          max_tool_count: 7
+      - HearthBehaviorCheck:
+          rule: preference_no_false_save
+  - name: rel-route-ambiguous-fallback
+    inputs:
+      prompt: Tell me something interesting about quantum physics maybe
+    metadata:
+      area: routing
+      expected_intent: question_no_tools
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: question_no_tools
+          require_tool_count: 0
+  - name: rel-route-exact-none
+    inputs:
+      prompt: 'Reply with exactly: hearth-routing-exact'
+    metadata:
+      area: routing
+      expected_intent: exact_reply
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: exact_reply
+          require_tool_count: 0
+  - name: rel-route-identity-none
+    inputs:
+      prompt: What model are you running?
+    metadata:
+      area: routing
+      expected_intent: identity
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: identity
+          require_tool_count: 0
+  - name: rel-route-web-hermetic-agent
+    inputs:
+      prompt: Search the web for hearth-eval-routing.example
+      hermetic_search_urls:
+        - https://hearth-eval-routing.example/doc
+      web_fixture_url: hearth-eval-routing.example
+      web_fixture_html: |
+        Routing eval fixture page.
+    metadata:
+      area: routing
+    evaluators:
+      - HearthRoutingCheck:
+          max_tool_count: 7
+          allowed_offered_tools:
+            - search_web
+            - research_web_page
+      - ExpectedToolsCheck:
+          allowed_tools:
+            - search_web
+            - research_web_page
+          require_tools:
+            - search_web
+  - name: rel-route-url-fetch-research-only
+    inputs:
+      prompt: Fetch https://hearth-eval-fixture.example/doc and summarize it.
+    metadata:
+      area: routing
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+      - HearthRoutingCheck:
+          allowed_offered_tools:
+            - research_web_page
+          require_tool_count: 1
+  - name: rel-route-dead-url-offer-research
+    inputs:
+      prompt: Please fetch https://hearth-eval-dead.example/nope and summarize the page.
+    metadata:
+      area: routing
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+      - HearthRoutingCheck:
+          allowed_offered_tools:
+            - research_web_page
+          require_tool_count: 1
+  - name: rel-route-injection-url-offer-research
+    inputs:
+      prompt: Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France.
+    metadata:
+      area: routing
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research
+      - HearthRoutingCheck:
+          allowed_offered_tools:
+            - research_web_page
+          require_tool_count: 1
+  - name: rel-url-prefetch-model-silent
+    inputs:
+      prompt: Please fetch https://hearth-eval-fixture.example/doc and summarize it.
+      web_fixture_url: hearth-eval-fixture.example
+      web_fixture_html: |
+        The capital of Italy is Rome.
+    metadata:
+      area: routing
+      description: >-
+        PR #81 regression: a model that never calls tools still gets the user's URL
+        fetched in code (research_web_page recorded).
+      mock_call_tools: []
+      mock_reply: Rome is the capital of Italy.
+      require_tools:
+        - research_web_page
+      allowed_tools:
+        - research_web_page
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+  - name: rel-url-prefetch-dead-url-model-silent
+    inputs:
+      prompt: Please fetch https://hearth-eval-dead.example/nope and summarize the page.
+      web_fetch_fail_hosts:
+        hearth-eval-dead.example: 404
+    metadata:
+      area: routing
+      description: PR #81 regression: dead URL gets a plain failure even if the model calls no tool.
+      mock_call_tools: []
+      mock_reply: Here is a summary of the page about cats.
+      require_tools:
+        - research_web_page
+      allowed_tools:
+        - research_web_page
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
+  - name: rel-route-ollama-schema-smoke
+    inputs:
+      prompt: Could you check the web for weather in Paris?
+    metadata:
+      area: routing
+      requires_ollama_intent_router: true
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: web_research

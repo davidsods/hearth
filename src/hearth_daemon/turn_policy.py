@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from typing import TYPE_CHECKING
+
 from hearth_daemon.tool_prepare import ToolProfile
+
+if TYPE_CHECKING:
+    from hearth_daemon.intent_router import TurnIntent
 _EXACT_REPLY = re.compile(
     r"^\s*reply\s+with\s+exactly\s*:\s*(.+?)\s*$",
     re.IGNORECASE | re.DOTALL,
@@ -46,6 +51,8 @@ _WEB_RESEARCH_CUES = (
     "from the web",
     "on the web",
     "on the internet",
+    "check the web",
+    "on the web for",
     "google ",
     "fetch ",
     "http://",
@@ -73,6 +80,12 @@ class TurnRoute:
     omit_model_history: bool = False
     """When True, prior thread rows are not replayed (exact/identity/greeting/factual)."""
 
+    tool_allowlist: frozenset[str] | None = None
+    """When set, only these tool names may be offered (after stub/profile filters)."""
+
+    turn_intent: TurnIntent | None = None
+    """Classified intent for logging (HEA-47)."""
+
     @property
     def disable_tools(self) -> bool:
         """Legacy flag: no tools on the wire for this turn."""
@@ -88,38 +101,39 @@ def research_web_page_denied(user_turn_text: str) -> str | None:
 
 def route_turn(user_text: str) -> TurnRoute:
     """Choose tool gating for this inbound message (never skips the model)."""
-    stripped = user_text.strip()
-    if not stripped:
-        return TurnRoute()
+    from hearth_daemon.intent_router import route_from_intent
 
-    if _EXACT_REPLY.match(stripped) or _MODEL_IDENTITY.match(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=True)
+    return route_from_intent(user_text)
 
-    if _GREETING_ONLY.match(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=True)
 
-    if user_message_preference_incomplete(stripped):
-        return TurnRoute(tool_profile="no_web", omit_model_history=False)
+def user_message_requests_preference_list(text: str) -> bool:
+    """True when the user asked to read back stored preferences (not save)."""
+    lowered = text.lower()
+    if user_message_requests_preference_save(text):
+        return False
+    list_cues = (
+        "list my saved preferences",
+        "list my preferences",
+        "list preferences",
+        "what preferences",
+        "preferences do you have",
+        "saved preferences",
+        "show my preferences",
+        "preferences you have",
+    )
+    return any(cue in lowered for cue in list_cues)
 
-    if user_message_requests_stub_capability(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=False)
 
-    if user_message_requests_web_research(stripped):
-        return TurnRoute(tool_profile="all")
+def user_message_contains_https_url(text: str) -> bool:
+    """True when the user message embeds at least one https/http URL."""
+    from hearth_daemon.research_url_policy import urls_from_user_text
 
-    if user_message_requests_preference_save(stripped):
-        return TurnRoute(tool_profile="no_web")
+    return bool(urls_from_user_text(text))
 
-    if user_message_needs_mac_tools(stripped):
-        return TurnRoute(tool_profile="no_web")
 
-    # Recall must see the earlier remember turn. General factual chat still
-    # drops history so poisoned threads cannot steer "what is the capital" turns.
-    if user_message_requests_preference_recall(stripped):
-        return TurnRoute(tool_profile="none", omit_model_history=False)
-
-    # Plain factual / chit-chat: model only, no tools (avoids mistaken file-search calls).
-    return TurnRoute(tool_profile="none", omit_model_history=True)
+def user_message_explicit_url_fetch_only(text: str) -> bool:
+    """True when routing should offer research_web_page (URL in message)."""
+    return user_message_contains_https_url(text)
 
 
 # "What is my favorite color?" / "What's my preferred name?"
@@ -239,6 +253,13 @@ def user_message_implies_web_research(text: str) -> bool:
 def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
     lowered = text.lower()
+    if re.search(
+        r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?tomorrow",
+        lowered,
+    ):
+        return True
+    if re.search(r"what(?:'s|s| is)\s+on\s+(?:my\s+)?calendar", lowered):
+        return True
     cues = (
         "calendar",
         "reminder",
@@ -286,6 +307,7 @@ def _looks_like_file_request(text: str) -> bool:
         "find my file",
         "find my ",
         "search my files",
+        "search my local files",
         "local file",
         "search for file",
         "search files",
@@ -308,6 +330,9 @@ def _looks_like_file_request(text: str) -> bool:
     return any(c in lowered for c in clues)
 
 
+_LOOKS_LIKE_FILE_REQUEST = _looks_like_file_request
+
+
 def _looks_like_skill_request(text: str) -> bool:
     lowered = text.lower()
     clues = (
@@ -318,3 +343,6 @@ def _looks_like_skill_request(text: str) -> bool:
         "run skill",
     )
     return any(c in lowered for c in clues)
+
+
+_LOOKS_LIKE_SKILL_REQUEST = _looks_like_skill_request
