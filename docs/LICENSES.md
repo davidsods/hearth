@@ -15,7 +15,7 @@ Disallowed unless listed in [`license-exceptions.yml`](license-exceptions.yml): 
 ```bash
 pip install --target /tmp/hearth-lic-audit \
   pydantic-ai==2.77.0 pydantic-evals==2.77.0 pydantic-settings==2.16.3 \
-  python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5
+  python-dotenv==1.2.4 httpx==0.28.1 python-telegram-bot==22.5 opentelemetry-sdk==1.45.3
 # Then read License / License-Expression from each *.dist-info/METADATA
 ```
 
@@ -46,6 +46,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | python-dotenv | 1.2.4 | BSD-3-Clause | wheel METADATA | BSD notice |
 | httpx | 0.28.1 | BSD-3-Clause | wheel METADATA | BSD notice |
 | python-telegram-bot | 22.5 | **LGPL-3.0-only** | PyPI `license_expression` | LGPL compliance if redistributing library / derivative of library — **needs check** for bundled `.app` layout |
+| opentelemetry-sdk | 1.45.3 | Apache-2.0 | wheel METADATA (`License-Expression`) | Apache-2.0 notice; used for local-only turn tracing (HEA-77), no network exporter. Already a transitive of pydantic-ai; now a direct pin. |
 
 ---
 
