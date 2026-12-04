@@ -31,11 +31,8 @@ def unavailable_reply_for(user_text: str) -> str | None:
     if not user_message_requests_stub_capability(user_text):
         return None
     lowered = user_text.lower()
-    if "remind" in lowered:
-        return (
-            "I can't set reminders yet — Reminders aren't wired up. "
-            "I can remember things you tell me to save as preferences."
-        )
+    if "remind" in lowered or "reminder" in lowered:
+        return None
     if "email" in lowered or "e-mail" in lowered or lowered.startswith("email "):
         return (
             "I can't send or search email yet — Mail isn't available in this beta. "

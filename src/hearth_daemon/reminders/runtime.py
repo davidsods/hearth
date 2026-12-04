@@ -24,13 +24,13 @@ _scheduler: ReminderScheduler | None = None
 
 def _build_reminder_store(settings: Settings):
     try:
-        from hearth_daemon.reminders.store import ReminderStore as ConcreteReminderStore
+        from hearth_daemon.reminders.store import SQLiteReminderStore
     except ImportError:
         logger.info(
             "Reminder store module not present (HEA-48); proactive reminders are disabled."
         )
         return None
-    return ConcreteReminderStore(settings.sqlite_path())
+    return SQLiteReminderStore(settings.sqlite_path())
 
 
 def _telegram_adapter(hub: ChannelHub):

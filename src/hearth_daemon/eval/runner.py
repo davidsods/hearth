@@ -30,6 +30,7 @@ from pydantic_ai.models.test import TestModel
 
 from hearth_daemon.agent import build_agent
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
+from hearth_daemon.mcp.manager import McpManager
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.document_fixtures import materialize_eval_document, safe_case_dir
 from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
@@ -119,7 +120,15 @@ class EvalRuntime:
         self.approvals = ApprovalGate(self.memory)
         register_default_executors(self.approvals)
         self.skills = SkillRegistry(self.memory, self.skills_dir)
-        self.agent = build_agent(config.settings)
+        self.mcp = McpManager.from_settings(
+            config_path=config.settings.mcp_config_path_resolved(),
+            approvals=self.approvals,
+        )
+        self.agent = build_agent(
+            config.settings,
+            mcp=self.mcp,
+            approvals=self.approvals,
+        )
         self._fetch_page_text_original: Any = None
         self._search_web_urls_original: Any = None
         self._fetch_fail_hosts: dict[str, int] = {}
@@ -299,9 +308,12 @@ class EvalRuntime:
         prompt: str,
         *,
         inbound_document: Any | None = None,
+        mock_call_tools: list[str] | None = None,
     ) -> HearthEvalOutput:
         if self.config.mode == "model_only" and inbound_document is None:
             return await self.run_model_only_turn(chat_id, prompt)
+        if mock_call_tools:
+            _current_mock_call_tools.set(tuple(str(t) for t in mock_call_tools))
         model = _effective_test_model(self.config.test_model)
         label = _current_case.get() or ""
         # HEA-77: open the trace here so the id survives timeouts; handle_turn joins it.
@@ -417,11 +429,21 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
                 parsed.pre_document.get("caption") or "Please summarize this document."
             )
             await runtime.run_turn(chat_id, caption, inbound_document=pre_doc)
+        mock_tools = parsed.mock_call_tools or None
         if parsed.document:
             inbound = materialize_eval_document(parsed.document, doc_root / "turn")
-            out = await runtime.run_turn(chat_id, parsed.prompt, inbound_document=inbound)
+            out = await runtime.run_turn(
+                chat_id,
+                parsed.prompt,
+                inbound_document=inbound,
+                mock_call_tools=mock_tools,
+            )
         else:
-            out = await runtime.run_turn(chat_id, parsed.prompt)
+            out = await runtime.run_turn(
+                chat_id,
+                parsed.prompt,
+                mock_call_tools=mock_tools,
+            )
     finally:
         set_note_write_failure_for_eval(False)
     set_eval_attribute("model_name", runtime.config.settings.ollama_model)

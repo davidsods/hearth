@@ -16,6 +16,11 @@ _REAL_CAPABILITY_LINES: dict[str, str] = {
     "propose_skill": "Draft new skills (with your approval)",
     "list_skills": "List saved skills",
     "invoke_skill": "Run an enabled skill",
+    "add_reminder": "Set reminders for you",
+    "list_reminders": "List pending reminders",
+    "update_reminder": "Edit a reminder",
+    "cancel_reminder": "Cancel a reminder",
+    "complete_reminder": "Mark a reminder done",
 }
 
 _UNAVAILABLE_CATEGORY_LINES: dict[str, str] = {
@@ -93,6 +98,7 @@ def _merge_duplicate_capability_lines(tool_names: list[str]) -> list[str]:
     prefs_done = False
     web_done = False
     skills_done = False
+    reminders_done = False
     for name in tool_names:
         if name in ("save_preference", "list_preferences"):
             if not prefs_done:
@@ -108,6 +114,17 @@ def _merge_duplicate_capability_lines(tool_names: list[str]) -> list[str]:
             if not skills_done:
                 lines.append("Work with custom skills (draft, list, run)")
                 skills_done = True
+            continue
+        if name in (
+            "add_reminder",
+            "list_reminders",
+            "update_reminder",
+            "cancel_reminder",
+            "complete_reminder",
+        ):
+            if not reminders_done:
+                lines.append("Set and manage reminders")
+                reminders_done = True
             continue
         line = _REAL_CAPABILITY_LINES.get(name)
         if line:

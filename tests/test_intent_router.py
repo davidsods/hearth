@@ -28,6 +28,18 @@ def test_classify_web_research() -> None:
     assert classify_turn_intent("Please look up weather on the web") == TurnIntent.WEB_RESEARCH
 
 
+def test_classify_reminder_intent() -> None:
+    assert classify_turn_intent("Remind me to call mom at 5") == TurnIntent.REMINDER
+
+
+def test_reminder_routing_offers_add_only() -> None:
+    agent = build_agent(Settings())
+    names = registered_function_tool_names(agent)
+    offered = offered_tools_for_user_turn("Remind me to call mom at 5", names)
+    assert "add_reminder" in offered
+    assert len(offered) <= 7
+
+
 def test_classify_check_the_web_for() -> None:
     assert classify_turn_intent("Could you check the web for weather in Paris?") == (
         TurnIntent.WEB_RESEARCH
@@ -43,14 +55,14 @@ def test_classify_preference_list() -> None:
 
 def test_url_in_message_routes_before_ollama_hybrid() -> None:
     import asyncio
-    from hearth_daemon.config import Settings
-    from hearth_daemon.tool_prepare import RESEARCH_WEB_TOOL_NAME
 
     async def _run() -> None:
         settings = Settings(HEARTH_INTENT_ROUTER="hybrid")
         prompt = "Fetch https://example.com/doc and summarize"
         route = await resolve_turn_route(prompt, settings)
         assert route.tool_profile == "all"
+        from hearth_daemon.tool_prepare import RESEARCH_WEB_TOOL_NAME
+
         assert route.tool_allowlist == frozenset({RESEARCH_WEB_TOOL_NAME})
         assert route.turn_intent == TurnIntent.WEB_RESEARCH
 
@@ -66,10 +78,6 @@ def test_explicit_url_fetch_offers_research_only() -> None:
         TurnIntent.WEB_RESEARCH,
     )
     assert route.tool_allowlist == frozenset({RESEARCH_WEB_TOOL_NAME})
-
-
-def test_classify_stub_reminder() -> None:
-    assert classify_turn_intent("Remind me to call mom at 5") == TurnIntent.STUB_CAPABILITY
 
 
 def test_classify_calendar_tomorrow_stub() -> None:

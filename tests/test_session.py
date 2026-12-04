@@ -200,9 +200,9 @@ async def test_stub_reminder_replaces_poisoned_tool_error_reply(tmp_path: Path) 
     session_mod.chat = AsyncMock(side_effect=fake_chat)  # type: ignore[assignment]
     try:
         result = await service.handle_turn("chat-1", "Remind me at 5")
-        assert "can't" in result.reply.lower()
         assert "hearth-e2e" not in result.reply.lower()
-        assert "tool_error" not in result.reply.lower()
+        # Reminder turns are no longer stub-capability; model reply is preserved.
+        assert result.reply
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

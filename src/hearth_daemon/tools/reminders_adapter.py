@@ -1,81 +1,130 @@
-"""Reminders adapter — EventKit-oriented interface; macOS-only for real data."""
+"""Reminders — local hearth.db source of truth + optional EventKit mirror."""
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import replace
+from datetime import datetime, timezone
 
-from hearth_daemon.tools.platform import is_macos
+from hearth_daemon.reminders.eventkit_adapter import HearthRemindersBackend, NoopRemindersBackend
+from hearth_daemon.reminders.models import Reminder
+from hearth_daemon.reminders.parse_time import (
+    ParsedDue,
+    extract_hour_from_text,
+    is_ambiguous_time_phrase,
+    parse_iso_datetime,
+    parse_with_dateparser,
+)
+from hearth_daemon.reminders.store import SQLiteReminderStore
 
 logger = logging.getLogger(__name__)
 
-_REMINDER_STUB_LOG: list[dict[str, Any]] = []
+_DEFAULT_TZ = "America/Los_Angeles"
 
 
-def reset_reminder_stub_log() -> None:
-    _REMINDER_STUB_LOG.clear()
+def resolve_user_tz(memory, settings_tz: str | None) -> str:
+    if memory is not None:
+        pref = memory.get_preference("timezone")
+        if pref and pref.value.strip():
+            return pref.value.strip()
+    if settings_tz and settings_tz.strip():
+        return settings_tz.strip()
+    return _DEFAULT_TZ
 
 
-def reminder_stub_log() -> list[dict[str, Any]]:
-    return list(_REMINDER_STUB_LOG)
+def format_reminder_line(reminder: Reminder, *, tz_name: str) -> str:
+    try:
+        from zoneinfo import ZoneInfo
+
+        due = datetime.fromisoformat(reminder.due_at_utc.replace("Z", "+00:00"))
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=timezone.utc)
+        local = due.astimezone(ZoneInfo(tz_name))
+        when = local.strftime("%a %b %d, %I:%M %p").replace(" 0", " ")
+    except Exception:
+        when = reminder.due_at_utc
+    return f"- {reminder.text} ({when}, id={reminder.id[:8]})"
 
 
-@dataclass(frozen=True)
-class ReminderItem:
-    title: str
-    due: str | None
-    list_name: str
-
-
-def list_open_reminders(*, limit: int = 15) -> list[ReminderItem]:
-    """List incomplete reminders. Stub off-mac; on Mac documents Reminders permission."""
-    limit = max(1, min(limit, 50))
-    if not is_macos():
-        return [
-            ReminderItem(
-                title="[stub] Buy milk",
-                due=None,
-                list_name="hearth-stub",
-            )
-        ]
-    logger.info("reminders list stub limit=%s", limit)
-    return [
-        ReminderItem(
-            title="[stub] Enable Reminders in Hearth.app",
-            due=None,
-            list_name="Hearth",
-        )
-    ]
-
-
-def format_reminders(items: list[ReminderItem]) -> str:
-    if not items:
+def format_reminder_list(reminders: list[Reminder], *, tz_name: str) -> str:
+    if not reminders:
         return "No open reminders."
-    lines = [
-        f"- [{r.list_name}] {r.title}" + (f" (due {r.due})" if r.due else "")
-        for r in items
-    ]
-    return f"{len(items)} reminder(s):\n" + "\n".join(lines)
+    lines = [format_reminder_line(r, tz_name=tz_name) for r in reminders]
+    return f"{len(reminders)} reminder(s):\n" + "\n".join(lines)
 
 
-def create_reminder_stub(
-    title: str,
+def resolve_due_time(
     *,
-    due_iso: str | None = None,
-    list_name: str = "Hearth",
-) -> str:
-    """
-    Create a reminder locally. M3 records intent in stub log; EventKit write lands with Mac app.
+    user_text: str,
+    due_iso: str | None,
+    tz_name: str,
+    reference_utc: datetime | None = None,
+) -> ParsedDue | str:
+    """Return ParsedDue or a single CLARIFY_* question string."""
+    if is_ambiguous_time_phrase(user_text) and not due_iso:
+        return "CLARIFY: What date and time should I set for this reminder?"
+    if due_iso:
+        parsed = parse_iso_datetime(due_iso, tz_name=tz_name)
+        if parsed:
+            return parsed
+    hour = extract_hour_from_text(user_text)
+    if hour is not None:
+        from hearth_daemon.reminders.parse_time import naive_today_at_hour
 
-    Creating a personal reminder does not use the outbound approval gate.
-    """
-    title = title.strip()
-    if not title:
-        raise ValueError("Reminder title is required")
-    record = {"title": title, "due_iso": due_iso, "list_name": list_name}
-    _REMINDER_STUB_LOG.append(record)
-    logger.info("Reminder stub create %r list=%s", title, list_name)
-    on_mac = "macOS EventKit write pending Hearth.app entitlements." if is_macos() else "Run on Mac for Reminders.app integration."
-    due_part = f" due {due_iso}" if due_iso else ""
-    return f"Created reminder {title!r} in list {list_name!r}{due_part} [stub]. {on_mac}"
+        return naive_today_at_hour(hour, tz_name=tz_name, reference_utc=reference_utc)
+    fallback = parse_with_dateparser(user_text, tz_name=tz_name, reference_utc=reference_utc)
+    if fallback:
+        return fallback
+    return "CLARIFY: What date and time should I set for this reminder?"
+
+
+async def create_reminder_record(
+    store: SQLiteReminderStore,
+    backend: HearthRemindersBackend,
+    *,
+    chat_id: str,
+    source_message_id: str,
+    text: str,
+    due: ParsedDue,
+    tz_name: str,
+) -> tuple[Reminder | None, str]:
+    existing = store.get_by_source_message(source_message_id)
+    if existing is not None:
+        return existing, (
+            f"Reminder already set: {existing.text} "
+            f"(understood {due.display_local})."
+        )
+
+    now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    reminder = Reminder(
+        id=store.new_id(),
+        source_message_id=source_message_id,
+        chat_id=str(chat_id),
+        text=text.strip(),
+        due_at_utc=due.due_at_utc.replace(microsecond=0).isoformat(),
+        tz=tz_name,
+        recurrence=None,
+        status="pending",
+        created_at=now,
+    )
+    mirror = await backend.create_reminder(
+        title=reminder.text,
+        due_at_utc=reminder.due_at_utc,
+    )
+    if mirror.eventkit_id:
+        reminder = replace(reminder, eventkit_id=mirror.eventkit_id)
+    stored = store.upsert(reminder)
+    confirm = f"Reminder set for {due.display_local}: {stored.text}."
+    if mirror.user_message:
+        confirm += f" {mirror.user_message}"
+    elif due.used_fallback_parser:
+        confirm += " (Time parsed from your message — confirm that's right.)"
+    return stored, confirm
+
+
+def get_reminder_store(db_path) -> SQLiteReminderStore:
+    return SQLiteReminderStore(db_path)
+
+
+def default_backend() -> HearthRemindersBackend:
+    return NoopRemindersBackend()

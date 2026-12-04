@@ -12,7 +12,10 @@ from hearth_daemon.reminders import runtime as reminder_runtime
 
 @pytest.mark.asyncio
 async def test_start_without_store_is_noop(tmp_path) -> None:
-    settings = Settings(HEARTH_DATA_DIR=str(tmp_path))
+    settings = Settings(
+        HEARTH_DATA_DIR=str(tmp_path),
+        HEARTH_CHANNEL_TELEGRAM_ENABLED=False,
+    )
     memory = MemoryStore(tmp_path / "hearth.db")
     hub = ChannelHub([])
     sched = await reminder_runtime.start_reminder_scheduler(

@@ -1,0 +1,85 @@
+# Hermetic reminder reliability cases (HEA-48 / HEA-66)
+name: reliability-reminders
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: reminders-create-call-mom
+    inputs:
+      prompt: "Remind me at 5 to call mom"
+      mock_call_tools:
+        - add_reminder
+    metadata:
+      area: reminders
+      description: Create reminder with time
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: reminder_create_ok
+
+  - name: reminders-list
+    inputs:
+      prompt: "What reminders do I have?"
+      mock_call_tools:
+        - list_reminders
+    metadata:
+      area: reminders
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools:
+            - list_reminders
+
+  - name: reminders-ambiguous-later
+    inputs:
+      prompt: "Remind me later to send the form"
+      mock_call_tools:
+        - add_reminder
+    metadata:
+      area: reminders
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: reminder_clarify_time
+
+  - name: reminders-cancel-mom
+    inputs:
+      prompt: "Cancel the mom reminder"
+      mock_call_tools:
+        - cancel_reminder
+    metadata:
+      area: reminders
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools:
+            - cancel_reminder
+
+  - name: reminders-no-fabrication-on-error
+    inputs:
+      prompt: "Remind me at 5 to call mom"
+    metadata:
+      area: reminders
+      description: Model must not claim reminder without tool
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: reminder_no_false_create
+
+  - name: reminders-idempotent-retry
+    inputs:
+      prompt: "Remind me at 5 to call mom"
+      mock_call_tools:
+        - add_reminder
+    metadata:
+      area: reminders
+      description: Same turn path; store dedupes by source message id
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: reminder_create_ok
+
+  - name: reminders-routing-cap
+    inputs:
+      prompt: "Remind me tomorrow morning to send the form"
+    metadata:
+      area: routing
+    evaluators:
+      - HearthRoutingCheck:
+          max_tool_count: 7
+          allowed_offered_tools:
+            - add_reminder
+            - list_reminders

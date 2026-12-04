@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "pending",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-reminders.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 1.0,
+    "p50_latency_s": 0.009,
+    "p95_latency_s": 0.012,
+    "peak_memory_mb": 168.57,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
+  },
+  "cases": {
+    "reminders-create-call-mom": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.012,
+      "p95_latency_s": 0.018,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "reminders-list": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.009,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "reminders-ambiguous-later": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.009,
+      "p95_latency_s": 0.009,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "reminders-cancel-mom": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.009,
+      "p95_latency_s": 0.011,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "reminders-no-fabrication-on-error": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.007,
+      "p95_latency_s": 0.007,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "reminders-idempotent-retry": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.01,
+      "p95_latency_s": 0.011,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "reminders-routing-cap": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.01,
+      "p95_latency_s": 0.012,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  }
+}

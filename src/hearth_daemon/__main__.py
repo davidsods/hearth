@@ -154,7 +154,13 @@ async def _async_main(settings: Settings) -> None:
     approvals = ApprovalGate(memory)
     register_default_executors(approvals, skill_registry=skills)
 
-    agent = build_agent(settings)
+    from hearth_daemon.mcp.manager import McpManager
+
+    mcp = McpManager.from_settings(
+        config_path=settings.mcp_config_path_resolved(),
+        approvals=approvals,
+    )
+    agent = build_agent(settings, mcp=mcp, approvals=approvals)
     conversation = ConversationService(
         memory=memory,
         approvals=approvals,

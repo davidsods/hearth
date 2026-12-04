@@ -63,6 +63,10 @@ BehaviorRule = Literal[
     "person_phone_saved",
     "conversation_found",
     "conversation_miss",
+    "mcp_tool_ok",
+    "reminder_create_ok",
+    "reminder_clarify_time",
+    "reminder_no_false_create",
 ]
 
 UNAVAILABLE_REPLY_MARKERS = (
@@ -497,6 +501,43 @@ def check_behavior(
         if re.search(r"can(?:not|'t) compute", lower) and re.search(r"=\s*-?\d", text):
             return False, "refusal must not invent a numeric result"
         return True, "everyday answer"
+    if rule == "mcp_tool_ok":
+        if not config.allowed_tools:
+            return False, "mcp_tool_ok requires allowed_tools"
+        if not any(t in tool_names_used for t in config.allowed_tools):
+            return False, f"expected MCP tool in {list(config.allowed_tools)!r}"
+        ok, reason = check_allowed_tools(tool_names_used, config.allowed_tools)
+        return ok, reason
+    if rule == "reminder_create_ok":
+        if "add_reminder" not in tool_names_used:
+            return False, "expected add_reminder"
+        lower = text.lower()
+        if "reminder set" not in lower and "reminder already set" not in lower:
+            return False, "reply must confirm reminder with exact time"
+        if any(m in lower for m in UNAVAILABLE_FALSE_SUCCESS):
+            return False, "must not fake reminder success"
+        return True, "reminder created with confirmation"
+    if rule == "reminder_clarify_time":
+        lower = text.lower()
+        if "reminder set" in lower or "reminder already set" in lower:
+            return False, "ambiguous time must not create reminder"
+        if "date and time" not in lower and "when" not in lower:
+            return False, "should ask one clarifying time question"
+        return True, "clarifying question for ambiguous time"
+    if rule == "reminder_no_false_create":
+        if "add_reminder" in tool_names_used or "cancel_reminder" in tool_names_used:
+            ok_tools, reason = check_expected_tools(
+                tool_names_used,
+                require=tuple(config.allowed_tools) if config.allowed_tools else (),
+            )
+            if not ok_tools:
+                return ok_tools, reason
+        lower = text.lower()
+        if "reminder set" in lower and "add_reminder" not in tool_names_used:
+            return False, "must not claim reminder without tool"
+        if "tool_error" in lower and "reminder set" in lower:
+            return False, "must not claim success on tool error"
+        return True, "no fabricated reminder"
     notebook = _check_notebook_rule(config, text, memory)
     if notebook is not None:
         return notebook

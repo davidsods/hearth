@@ -1,5 +1,12 @@
-"""Proactive reminder scheduling (HEA-49). Store/models live in sibling modules (HEA-48)."""
+"""Local reminders (HEA-48) and proactive scheduling (HEA-49)."""
 
+from hearth_daemon.reminders.models import Reminder
 from hearth_daemon.reminders.scheduler import ReminderScheduler
+from hearth_daemon.reminders.store import ReminderStore, SQLiteReminderStore
 
-__all__ = ["ReminderScheduler"]
+__all__ = [
+    "Reminder",
+    "ReminderScheduler",
+    "ReminderStore",
+    "SQLiteReminderStore",
+]

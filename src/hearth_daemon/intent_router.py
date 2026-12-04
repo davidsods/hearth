@@ -16,6 +16,7 @@ from hearth_daemon.tool_prepare import (
     PREFERENCE_INCOMPLETE_TOOLS,
     PREFERENCE_INTENT_TOOLS,
     PREFERENCE_LIST_TOOLS,
+    REMINDER_INTENT_TOOLS,
     SKILL_INTENT_TOOLS,
     WEB_FETCH_ONLY_TOOLS,
     WEB_INTENT_TOOLS,
@@ -37,6 +38,10 @@ from hearth_daemon.turn_policy import (
     user_message_requests_preference_recall,
     user_message_requests_preference_save,
     user_message_implies_web_research,
+    user_message_reminder_cancel,
+    user_message_reminder_edit,
+    user_message_reminder_list,
+    user_message_requests_reminder_action,
     user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
@@ -61,6 +66,7 @@ class TurnIntent(str, Enum):
     PREFERENCE_LIST = "preference_list"
     PREFERENCE_RECALL = "preference_recall"
     STUB_CAPABILITY = "stub_capability"
+    REMINDER = "reminder"
     CAPABILITIES_HELP = "capabilities_help"
 
 
@@ -82,6 +88,8 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
+    if user_message_requests_reminder_action(stripped):
+        return TurnIntent.REMINDER
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
     if user_message_contains_https_url(stripped):
@@ -137,6 +145,23 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
     # history so poisoned threads cannot steer "what is the capital" turns (HEA-81).
     if intent in (TurnIntent.STUB_CAPABILITY, TurnIntent.PREFERENCE_RECALL):
         return no_tools_keep_history
+
+    if intent == TurnIntent.REMINDER:
+        allow = set(REMINDER_INTENT_TOOLS)
+        if user_message_reminder_list(stripped):
+            allow = {"list_reminders"}
+        elif user_message_reminder_cancel(stripped):
+            allow = {"cancel_reminder", "list_reminders"}
+        elif user_message_reminder_edit(stripped):
+            allow = {"update_reminder", "list_reminders"}
+        else:
+            allow = {"add_reminder", "list_reminders"}
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=frozenset(allow),
+            turn_intent=intent,
+        )
 
     if intent == TurnIntent.PREFERENCE_INCOMPLETE:
         return TurnRoute(

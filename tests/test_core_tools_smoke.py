@@ -10,14 +10,12 @@ from hearth_daemon.approvals import ApprovalGate, ImpactTag, register_default_ex
 from hearth_daemon.memory import MemoryStore
 from hearth_daemon.tools.email_adapter import email_stub_log, reset_email_stub_log
 from hearth_daemon.tools.calendar_adapter import calendar_stub_log, reset_calendar_stub_log
-from hearth_daemon.tools.reminders_adapter import create_reminder_stub, reminder_stub_log, reset_reminder_stub_log
 
 
 @pytest.fixture(autouse=True)
 def _clear_logs() -> None:
     reset_email_stub_log()
     reset_calendar_stub_log()
-    reset_reminder_stub_log()
     yield
 
 
@@ -65,7 +63,23 @@ def test_calendar_create_with_attendees_gated(gate: ApprovalGate) -> None:
     assert calendar_stub_log()[0]["title"] == "Sync"
 
 
-def test_add_reminder_no_approval() -> None:
-    msg = create_reminder_stub("Pick up package", due_iso=None)
-    assert "Created reminder" in msg
-    assert len(reminder_stub_log()) == 1
+@pytest.mark.asyncio
+async def test_add_reminder_persists_without_approval(tmp_path: Path) -> None:
+    from hearth_daemon.reminders.parse_time import naive_today_at_hour
+    from hearth_daemon.reminders.store import SQLiteReminderStore
+    from hearth_daemon.tools.reminders_adapter import create_reminder_record, default_backend
+
+    store = SQLiteReminderStore(tmp_path / "hearth.db")
+    due = naive_today_at_hour(17, tz_name="UTC")
+    _r, msg = await create_reminder_record(
+        store,
+        default_backend(),
+        chat_id="1",
+        source_message_id="src-1",
+        text="Pick up package",
+        due=due,
+        tz_name="UTC",
+    )
+    assert "Reminder set" in msg
+    assert len(store.list_for_chat("1")) == 1
+    store.close()

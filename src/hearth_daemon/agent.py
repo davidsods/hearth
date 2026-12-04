@@ -32,6 +32,7 @@ from hearth_daemon.action_verify import (
 )
 from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.ollama_runtime import merge_openai_model_settings
+from hearth_daemon.mcp.manager import McpManager
 from hearth_daemon.tool_prepare import ToolProfile, prepare_hearth_tools
 
 logger = logging.getLogger(__name__)
@@ -67,10 +68,12 @@ SYSTEM_PROMPT_BASE = (
     "only the latest user message for tool use.\n"
     "- Use file search, memory, web research, and skills only when the user asked "
     "for that kind of action.\n"
-    "- You do not have working Mail, Calendar, Reminders, or outbound messaging tools yet. "
-    "If asked to email someone, check a calendar, set a reminder, or message a third party, "
-    "say in one plain sentence that you cannot do that yet, and mention file search, "
-    "preferences, web lookup, or skills if helpful. Never claim you did those actions.\n\n"
+    "- Reminders: when the user wants to create, list, edit, or cancel a reminder, use the "
+    "reminder tools. Confirm the exact local date and time in one line after a successful "
+    "create or update. If the time is unclear, ask exactly one question. Never claim a "
+    "reminder was set unless a tool confirms it.\n"
+    "- Mail and Calendar are not fully wired yet. For email or calendar requests (not "
+    "reminders), say in one plain sentence that you cannot do that yet.\n\n"
     "Memory:\n"
     "- Call save_preference when the user clearly asked you to remember something durable.\n"
     "- Known preferences are listed below.\n\n"
@@ -101,6 +104,9 @@ class AgentDeps:
     allowed_research_urls: set[str] = field(default_factory=set)
     research_tool_error: bool = False
     research_fetched_plaintext: str = ""
+    source_message_id: str = ""
+    user_timezone: str = ""
+    tool_result_snippets: list[str] = field(default_factory=list)
     web_search_cache: dict[str, str] = field(default_factory=dict)
     web_presearch_done: bool = False
     web_presearch_result: str = ""
@@ -117,8 +123,18 @@ class AgentDeps:
     tool_results: list[ToolResultRecord] = field(default_factory=list)
 
 
-def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
+def build_agent(
+    settings: Settings,
+    *,
+    mcp: McpManager | None = None,
+    approvals: ApprovalGate | None = None,
+) -> Agent[AgentDeps, str]:
     """Create a Hearth chat agent pointed at the local Ollama OpenAI-compatible endpoint."""
+    if mcp is None:
+        mcp = McpManager.from_settings(
+            config_path=settings.mcp_config_path_resolved(),
+            approvals=approvals,
+        )
     provider = OpenAIProvider(
         base_url=settings.ollama_base_url,
         api_key=settings.ollama_api_key,
@@ -145,12 +161,16 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
             cap = None
         if cap is not None:
             capabilities.append(cap)
+    # MCP toolsets are local stdio subprocesses only; no server instructions (untrusted).
+    tool_timeout = 20.0 if (mcp and mcp.toolsets) else None
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
         output_type=str,
         system_prompt=SYSTEM_PROMPT_BASE,
         capabilities=capabilities,
+        toolsets=list(mcp.toolsets) if mcp and mcp.toolsets else None,
+        tool_timeout=tool_timeout,
     )
 
     @agent.system_prompt
@@ -235,11 +255,15 @@ def build_agent(settings: Settings) -> Agent[AgentDeps, str]:
     register_core_tools(agent, settings)
     register_skill_tools(agent, settings)
 
+    schema_tokens = mcp.schema_token_estimate if mcp else 0
+    mcp_count = len(mcp.mcp_tool_names) if mcp else 0
     logger.info(
-        "Built %s agent (model=%s base_url=%s)",
+        "Built %s agent (model=%s base_url=%s mcp_tools=%d mcp_schema_tokens=%d)",
         PRODUCT_NAME,
         settings.ollama_model,
         settings.ollama_base_url,
+        mcp_count,
+        schema_tokens,
     )
     return agent
 

@@ -5,14 +5,10 @@ from __future__ import annotations
 from hearth_daemon.stub_capability_reply import finalize_stub_capability_turn_reply
 
 
-def test_stub_reminder_replaces_poison_echo() -> None:
-    reply = finalize_stub_capability_turn_reply(
-        "Remind me at 5",
-        "TOOL_ERROR: research_web_page is only for explicit web lookup requests.",
-    )
-    assert "can't" in reply.lower()
-    assert "reminder" in reply.lower()
-    assert "tool_error" not in reply.lower()
+def test_reminder_turn_not_stub_replaced() -> None:
+    original = "Reminder set for Wed Dec 03 at 5:00 PM: call mom."
+    reply = finalize_stub_capability_turn_reply("Remind me at 5", original)
+    assert reply == original
 
 
 def test_stub_email_replaces_fixture_token() -> None:

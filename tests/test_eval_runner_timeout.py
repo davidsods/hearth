@@ -33,8 +33,12 @@ async def test_eval_case_timeout_fails_fast(tmp_path: Path, monkeypatch) -> None
         lambda **kw: SlowService(),
     )
     monkeypatch.setattr(
+        "hearth_daemon.eval.runner.McpManager.from_settings",
+        lambda **kw: MagicMock(toolsets=[], mcp_tool_names=frozenset()),
+    )
+    monkeypatch.setattr(
         "hearth_daemon.eval.runner.build_agent",
-        lambda settings: MagicMock(),
+        lambda settings, **kw: MagicMock(),
     )
     monkeypatch.setattr(
         "hearth_daemon.eval.runner.MemoryStore",

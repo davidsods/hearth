@@ -24,9 +24,12 @@ def test_capabilities_reply_lists_real_and_unavailable_from_catalog() -> None:
     real_count = sum(1 for e in HEARTH_TOOL_CATALOG if e.status == "real")
     assert real_count >= 1
     assert "Remember" in reply or "remember" in reply.lower()
+    assert "remind" in reply.lower()
     assert "Not yet" in reply
     assert "Email" in reply
-    assert "Reminders" in reply
+    if "Not yet:" in reply:
+        not_yet_body = reply.split("Not yet:", 1)[1]
+        assert "Reminders" not in not_yet_body.split("Ask me")[0]
 
 
 def test_capabilities_reply_omits_web_when_disabled() -> None:

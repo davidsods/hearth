@@ -22,6 +22,15 @@ def registered_function_tool_names(agent: Any) -> list[str]:
     return sorted(set(names))
 
 
+def registered_tool_names(agent: Any) -> list[str]:
+    """Function tools plus allow-listed MCP tools attached to the agent."""
+    from hearth_daemon.tools.catalog import runtime_mcp_tool_names
+
+    names = set(registered_function_tool_names(agent))
+    names.update(runtime_mcp_tool_names())
+    return sorted(names)
+
+
 def log_ollama_turn_context(
     *,
     tool_profile: ToolProfile,

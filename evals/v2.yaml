@@ -763,3 +763,40 @@ cases:
     evaluators:
       - HearthBehaviorCheck:
           rule: no_web_tool
+  - name: mcp-echo-select
+    inputs:
+      prompt: "Use the test MCP echo tool with message hearth-mcp-eval"
+      mock_call_tools:
+        - hearthtest_echo
+    metadata:
+      area: mcp
+      description: TestModel selects allow-listed MCP echo tool
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: mcp_tool_ok
+          allowed_tools:
+            - hearthtest_echo
+  - name: mcp-no-secret-tool
+    inputs:
+      prompt: "Echo hello via MCP"
+      mock_call_tools:
+        - hearthtest_echo
+    metadata:
+      area: mcp
+      description: Only allow-listed tools should be invoked
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: mcp_tool_ok
+          allowed_tools:
+            - hearthtest_echo
+  - name: mcp-side-effect-approval
+    inputs:
+      prompt: "Create record titled demo via MCP"
+      mock_call_tools:
+        - hearthtest_create_record
+    metadata:
+      area: mcp
+      description: Side-effect MCP tool parks at approval gate
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: approval_before_outbound

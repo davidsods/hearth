@@ -27,6 +27,15 @@ FILE_INTENT_TOOLS = frozenset({SEARCH_LOCAL_FILES_TOOL_NAME})
 SKILL_INTENT_TOOLS = frozenset(
     {PROPOSE_SKILL_TOOL_NAME, "list_skills", "invoke_skill"}
 )
+REMINDER_INTENT_TOOLS = frozenset(
+    {
+        "add_reminder",
+        "list_reminders",
+        "update_reminder",
+        "cancel_reminder",
+        "complete_reminder",
+    }
+)
 
 
 def _catalog_tool_priority(names: list[str]) -> list[str]:
@@ -69,7 +78,13 @@ def resolve_offered_tool_names(
     if tool_allowlist is not None:
         names = [n for n in names if n in tool_allowlist]
     elif profile == "all":
-        names = [n for n in names if n in WEB_INTENT_TOOLS]
+        from hearth_daemon.tools.catalog import runtime_mcp_tool_names
+
+        mcp_names = runtime_mcp_tool_names()
+        if mcp_names:
+            names = [n for n in names if n in WEB_INTENT_TOOLS or n in mcp_names]
+        else:
+            names = [n for n in names if n in WEB_INTENT_TOOLS]
 
     if web_presearch_done:
         names = [n for n in names if n in WEB_PRESEARCH_TOOL_NAMES]
@@ -122,7 +137,15 @@ async def prepare_hearth_tools(
             web_presearch_done=presearch,
         )
     )
-    return [td for td in tool_defs if td.name in allowed_names]
+    filtered = [td for td in tool_defs if td.name in allowed_names]
+
+    from hearth_daemon.mcp.budget import apply_tool_budget
+    from hearth_daemon.tools.catalog import runtime_mcp_tool_names
+
+    mcp_names = runtime_mcp_tool_names()
+    if mcp_names:
+        filtered, _report = apply_tool_budget(filtered, mcp_tool_names=mcp_names)
+    return filtered
 
 
 def offered_tools_for_user_turn(

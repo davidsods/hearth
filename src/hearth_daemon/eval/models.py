@@ -24,6 +24,7 @@ class HearthEvalInputs:
     simulate_note_write_failure: bool = False
     document: dict[str, Any] | None = None
     pre_document: dict[str, Any] | None = None
+    mock_call_tools: list[str] = field(default_factory=list)
 
     @classmethod
     def parse(cls, raw: Any) -> HearthEvalInputs:
@@ -58,6 +59,7 @@ class HearthEvalInputs:
             pre_document=(
                 raw.get("pre_document") if isinstance(raw.get("pre_document"), dict) else None
             ),
+            mock_call_tools=[str(t) for t in (raw.get("mock_call_tools") or [])],
         )
 
 

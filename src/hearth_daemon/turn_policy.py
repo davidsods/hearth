@@ -274,8 +274,6 @@ def user_message_requests_stub_capability(text: str) -> bool:
         return True
     cues = (
         "calendar",
-        "reminder",
-        "remind me",
         "my inbox",
         "search email",
         "search my email",
@@ -358,3 +356,43 @@ def _looks_like_skill_request(text: str) -> bool:
 
 
 _LOOKS_LIKE_SKILL_REQUEST = _looks_like_skill_request
+
+
+def user_message_requests_reminder_action(text: str) -> bool:
+    lowered = text.lower()
+    if "remind me" in lowered or "set a reminder" in lowered or "add a reminder" in lowered:
+        return True
+    if re.search(r"\breminder\b", lowered) and any(
+        w in lowered for w in ("cancel", "complete", "done", "list", "what reminders", "make it")
+    ):
+        return True
+    if re.search(r"what reminders do i have", lowered):
+        return True
+    return False
+
+
+def user_message_reminder_list(text: str) -> bool:
+    lowered = text.lower()
+    return any(
+        p in lowered
+        for p in (
+            "what reminders",
+            "list reminders",
+            "my reminders",
+            "show reminders",
+        )
+    )
+
+
+def user_message_reminder_cancel(text: str) -> bool:
+    lowered = text.lower()
+    return "cancel" in lowered and "reminder" in lowered
+
+
+def user_message_reminder_edit(text: str) -> bool:
+    lowered = text.lower()
+    if "make it" in lowered and re.search(r"\b\d{1,2}\b", lowered):
+        return True
+    if "change" in lowered and "reminder" in lowered:
+        return True
+    return False
