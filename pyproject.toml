@@ -22,6 +22,7 @@ dependencies = [
     "dateparser==1.5.1",
     "ddgs==9.16.1",
     "trafilatura==2.4.0",
+    "lede==0.5.1",
     "simpleeval==1.0.8",
     "Pint==0.24.4",
     "pypdf==7.2.0",

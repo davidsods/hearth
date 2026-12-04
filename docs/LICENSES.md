@@ -53,6 +53,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 | dateparser | 1.5.1 | BSD-3-Clause | PyPI | BSD notice. Bumped from 1.2.2 so htmldate (trafilatura) and reminders can share one pin. |
 | ddgs | 9.16.1 | MIT | PyPI | MIT notice. Web search backend (HEA-72). |
 | trafilatura | 2.4.0 | Apache-2.0 | PyPI | Apache notice. Only article extractor (HEA-72). |
+| lede | 0.5.1 | Apache-2.0 | PyPI | Apache notice. Sentence split for the truncated-page opening quote (HEA-118). No extra runtime dependencies. |
 | simpleeval | 1.0.8 | MIT | PyPI / GitHub `pyproject.toml` | MIT notice. Arithmetic only; no functions or names passed in (HEA-79). |
 | Pint | 0.24.4 | BSD-3-Clause | PyPI / upstream LICENSE | BSD notice. Transitive flexparser (BSD-3-Clause), flexcache (BSD), platformdirs (MIT). |
 | pypdf | 7.2.0 | BSD-3-Clause | PyPI `License-Expression` (2026-12-04) | BSD notice. PDF text only. Not PyMuPDF (AGPL). |

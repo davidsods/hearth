@@ -27,7 +27,7 @@ These are **planning reserves** used before the model runs. Where noted, numbers
 | Tool schemas (per tool) | 180 × wire count | HEA-44 caps the wire at 7 tools / ~1500 schema tokens per turn. Everyday math/units/dates and local notes/people/recall add **0** tools; see `docs/tools-status.md` |
 | Memory / prefs block | 300 | Documented reserve for growing preference list |
 | User turn | 150 | Typical Telegram message |
-| Fetched web page (cap) | 2500 max | `cap_fetched_page_text` + byte cap in `research_web_page`. When the cap shortens a page, the daemon appends `PAGE_READ_NOTE` in code (`ensure_truncation_disclosed`) after the model runs, including after action verification, so a failed `search_web` does not skip the note. |
+| Fetched web page (cap) | 2500 max | `cap_fetched_page_text` + byte cap in `research_web_page`. When the cap shortens a page, the daemon appends `PAGE_READ_NOTE` in code (`ensure_truncation_disclosed`) after the model runs, including after action verification, so a failed `search_web` does not skip the note. The note quotes the page's opening sentence (`lede` `split_sentences`), and the URL prompt repeats that opening next to the question. |
 | Thread history (variable) | remainder | Oldest turns dropped first |
 | Headroom | 200 | Safety margin under 80% cap |
 

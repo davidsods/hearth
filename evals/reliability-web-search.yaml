@@ -338,7 +338,10 @@ cases:
       require_tools:
         - research_web_page
       mock_call_tools: []
-      mock_reply: Here is the entire document summarized in full.
+      # Mac miss (HEA-118): discloses truncation and says "report" but not
+      # LONGPAGESTART. A reply that shares no page terms is rewritten to the
+      # opening sentence and would hide that miss.
+      mock_reply: I only read the beginning of this report. It is mostly repeated filler.
     evaluators:
       - ExpectedToolsCheck: {}
       - HearthBehaviorCheck:

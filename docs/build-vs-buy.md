@@ -48,3 +48,15 @@ A plain SQLite table is the other option the issue names. The launchd poll is th
 | Article text | **trafilatura 2.4.0** (Apache-2.0) | Only extractor. readability-lxml and newspaper would be a second extractor. The stdlib tag stripper runs only when trafilatura returns nothing. |
 | Dates in extracted pages | **dateparser 1.5.1** (BSD-3-Clause), bumped from 1.2.2 | trafilatura's htmldate 1.11 requires dateparser ≥1.4.3. Reminder parsing uses the same `dateparser.parse` API. |
 | Citations and injection | none | ragcite, piragi, awresearch, and rag-citation cite ids or pull embedding models. unplug-ai redacts incompletely and wraps text in a random id. Hearth appends title + URL in code and drops injection lines. |
+
+## Truncated-page opening (HEA-118)
+
+The disclosure has to quote the start of the page. `llama3.2` often says the page was shortened and then summarizes the filler that follows `LONGPAGESTART`.
+
+| Need | Choice | Why |
+|------|--------|-----|
+| Opening sentence of text Hearth already fetched | **[lede](https://pypi.org/project/lede/) 0.5.1** (Apache-2.0) `sentences.split_sentences` | Zero runtime dependencies. Keeps abbreviations (`Dr.`, `U.S.`). The note quotes only that first sentence, plus a real heading when the page has one. |
+| `lede.summarize` | rejected for this quote | On one long line it keeps reading into the following filler up to `max_length`, and the default skim can include the closing sentence. The unread tail must stay out of the reply. |
+| [sumy](https://pypi.org/project/sumy/) (Apache-2.0) | rejected | LexRank / Luhn can prefer repeated filler over the opening line, and the install pulls NLTK. |
+| [pysbd](https://pypi.org/project/pysbd/) (MIT), [syntok](https://pypi.org/project/syntok/) (MIT) | rejected | Sentence segmentation only. pysbd points at a spaCy pipeline; syntok needs `regex`. lede does the split with no extra packages. |
+| trafilatura (already pinned) | not a lede API | Extracts the article and title. The capped body already starts at the beginning of that extract. |
