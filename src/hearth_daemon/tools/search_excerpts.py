@@ -13,6 +13,7 @@ import re
 from urllib.parse import urlsplit
 
 from hearth_daemon.tools import web_research as web_research_mod
+from hearth_daemon.web_citations import split_displayed_page
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
 
 logger = logging.getLogger(__name__)
@@ -120,16 +121,19 @@ def relevant_excerpt(text: str, query: str, *, max_chars: int = DEFAULT_EXCERPT_
     return " | ".join(lines[i] for i in sorted(chosen))[:max_chars].strip()
 
 
-async def _one_excerpt(url: str, query: str, *, max_bytes: int, timeout: float, max_chars: int) -> str:
+async def _one_excerpt(
+    url: str, query: str, *, max_bytes: int, timeout: float, max_chars: int
+) -> tuple[str, str]:
     try:
         raw = await asyncio.wait_for(
             web_research_mod.fetch_page_text(url, max_bytes=max_bytes), timeout=timeout
         )
     except Exception as exc:  # network, policy, timeout: skip this source
         logger.info("search excerpt fetch skipped url=%s err=%s", url, type(exc).__name__)
-        return ""
+        return "", ""
     clean = sanitize_fetched_page_body(raw or "")
-    return relevant_excerpt(clean, query, max_chars=max_chars)
+    title, body = split_displayed_page(url, clean)
+    return relevant_excerpt(body or clean, query, max_chars=max_chars), title
 
 
 def _is_homepage(url: str) -> bool:
@@ -145,6 +149,7 @@ async def fetch_search_excerpts(
     max_bytes: int = 1_000_000,
     timeout: float = DEFAULT_FETCH_TIMEOUT_SEC,
     max_chars: int = DEFAULT_EXCERPT_CHARS,
+    titles_out: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """Return (url, excerpt) for up to max_pages of the first URLs that yield text."""
     non_home = [u for u in urls if not _is_homepage(u)]
@@ -157,7 +162,13 @@ async def fetch_search_excerpts(
         )
     )
     terms = _query_terms(query)
-    found = [(u, e) for u, e in zip(targets, results) if e]
+    found: list[tuple[str, str]] = []
+    for url, (excerpt, title) in zip(targets, results):
+        if not excerpt:
+            continue
+        found.append((url, excerpt))
+        if titles_out is not None and title:
+            titles_out[url] = title
 
     def usefulness(item: tuple[str, str]) -> int:
         hay = f"{item[0]} {item[1]}".lower()

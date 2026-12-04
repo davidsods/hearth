@@ -205,11 +205,19 @@ def test_ensure_web_sources_cited_appends_when_missing() -> None:
     from hearth_daemon.session import ensure_web_sources_cited
 
     out = ensure_web_sources_cited(
-        "Bears won 27-24.", sources=["https://www.espn.com/x"], research_tool_error=False
+        "Bears won 27-24.",
+        sources=["https://www.espn.com/x"],
+        titles={"https://www.espn.com/x": "ESPN game recap"},
+        research_tool_error=False,
     )
-    assert out.endswith("Sources: https://www.espn.com/x")
+    assert "Sources:" in out
+    assert "ESPN game recap" in out
+    assert "https://www.espn.com/x" in out
     kept = ensure_web_sources_cited(
-        "Bears won 27-24 (espn.com).", sources=["https://www.espn.com/x"], research_tool_error=False
+        "Bears won 27-24.\n\nSources:\n- ESPN game recap (https://www.espn.com/x)",
+        sources=["https://www.espn.com/x"],
+        titles={"https://www.espn.com/x": "ESPN game recap"},
+        research_tool_error=False,
     )
-    assert kept == "Bears won 27-24 (espn.com)."
+    assert kept.count("Sources:") == 1
     assert ensure_web_sources_cited("x", sources=["https://a.example/"], research_tool_error=True) == "x"

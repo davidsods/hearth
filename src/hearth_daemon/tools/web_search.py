@@ -16,6 +16,7 @@ import httpx
 
 from hearth_daemon.research_url_policy import normalize_research_url
 from hearth_daemon.tools.web_research import USER_AGENT, WebResearchError
+from hearth_daemon.web_citations import note_fetched_title
 
 logger = logging.getLogger(__name__)
 
@@ -363,6 +364,54 @@ async def _search_bing_html(
     return out
 
 
+_DDGS_SKIP_HOSTS = frozenset({"duckduckgo.com", "bing.com", "microsoft.com"})
+
+
+def _ddgs_search_sync(query: str, max_results: int) -> list[tuple[str, str]]:
+    """ddgs (MIT) text search. Returns (url, title). Raises on failure."""
+    from ddgs import DDGS
+
+    rows = DDGS(timeout=5).text(query, max_results=max_results, backend="auto") or []
+    found: list[tuple[str, str]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        href = str(row.get("href") or "").strip()
+        title = str(row.get("title") or "").strip()
+        if href:
+            found.append((href, title))
+    return found
+
+
+async def _search_ddgs(
+    client: httpx.AsyncClient,
+    query: str,
+    *,
+    max_results: int,
+    seen: set[str],
+    deadline: float,
+) -> list[str]:
+    """Primary search backend. HTML scrapers run only if this returns nothing."""
+    _ = client
+    remaining = max(0.2, deadline - time.monotonic())
+    try:
+        rows = await asyncio.wait_for(
+            asyncio.to_thread(_ddgs_search_sync, query, max_results),
+            timeout=min(6.0, remaining),
+        )
+    except Exception as exc:
+        raise WebResearchError(f"ddgs {type(exc).__name__}") from exc
+    candidates: list[str] = []
+    for href, title in rows:
+        url = _resolve_result_href(href, skip_hosts=_DDGS_SKIP_HOSTS)
+        if not url:
+            continue
+        if title:
+            note_fetched_title(url, title)
+        candidates.append(url)
+    return _collect_unique_urls(candidates, max_results=max_results, seen=seen)
+
+
 _Backend = Callable[
     [httpx.AsyncClient, str],
     Awaitable[list[str]],
@@ -390,6 +439,10 @@ async def search_web_urls(
     q = (query or "").strip()
     if not q:
         raise WebResearchError("Search query must not be empty.")
+    # Tests pass an httpx client so HTML fixtures stay hermetic. Production
+    # calls do not, and try ddgs (MIT) first. HTML scrapers are the fallback
+    # when ddgs errors or returns nothing. SearXNG is not used (AGPL).
+    caller_supplied_client = client is not None
     owns_client = client is None
     if client is None:
         client = httpx.AsyncClient(
@@ -398,12 +451,14 @@ async def search_web_urls(
             headers={"User-Agent": USER_AGENT},
         )
     deadline = time.monotonic() + _SEARCH_BUDGET_SEC
-    # Bing tends to be most reliable; DDG HTML often 202/403 or connect timeouts.
-    backends: tuple[_Backend, ...] = (
+    html_backends: tuple[_Backend, ...] = (
         _search_bing_html,
         _search_brave_html,
         _search_duckduckgo_html,
         _search_duckduckgo_lite,
+    )
+    backends: tuple[_Backend, ...] = (
+        html_backends if caller_supplied_client else (_search_ddgs, *html_backends)
     )
     outcomes: list[str] = []
     seen: set[str] = set()

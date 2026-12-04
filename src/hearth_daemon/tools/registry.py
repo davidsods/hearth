@@ -24,13 +24,12 @@ from hearth_daemon.tools.reminders_adapter import (
     list_open_reminders,
 )
 from hearth_daemon.turn_policy import research_web_page_denied
-from hearth_daemon.tools import web_research as web_research_mod
-from hearth_daemon.tools import web_search as web_search_mod
-from hearth_daemon.tools.research_fetch import fetch_research_page_with_fallback
 from hearth_daemon.research_url_policy import normalize_research_url
+from hearth_daemon.tools.research_fetch import (
+    adopt_fetch_body,
+    fetch_research_page_with_fallback,
+)
 from hearth_daemon.tools.web_search_turn import run_web_search
-from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
-from hearth_daemon.tools.web_research import WebResearchError
 
 logger = logging.getLogger(__name__)
 
@@ -108,12 +107,21 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             return denied
         if not settings.web_research_enabled:
             return "Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false)."
+        try:
+            norm = normalize_research_url(url)
+        except ValueError:
+            norm = url.strip()
+        cached = ctx.deps.web_fetch_cache.get(norm)
+        if cached:
+            if cached.strip().upper().startswith("TOOL_ERROR"):
+                ctx.deps.research_tool_error = True
+            return cached
         page_tokens = page_fetch_token_budget(settings.ollama_num_ctx)
         byte_cap = min(
             settings.web_research_max_bytes,
             max(8192, page_tokens * 4),
         )
-        _final_url, body, allowed = await fetch_research_page_with_fallback(
+        final_url, body, allowed = await fetch_research_page_with_fallback(
             url,
             user_text=ctx.deps.user_turn_text,
             allowed_urls=ctx.deps.allowed_research_urls,
@@ -121,16 +129,7 @@ def register_core_tools(agent: Agent[AgentDeps, str], settings: Settings) -> Non
             page_token_budget=page_tokens,
         )
         ctx.deps.allowed_research_urls = allowed
-        if body.strip().upper().startswith("TOOL_ERROR"):
-            ctx.deps.research_tool_error = True
-            return body
-        sanitized = sanitize_fetched_page_body(body)
-        header, sep, rest = sanitized.partition("\n\n")
-        if sep and header.lower().startswith("content from "):
-            ctx.deps.research_fetched_plaintext = rest.strip()
-        else:
-            ctx.deps.research_fetched_plaintext = sanitized.strip()
-        return sanitized
+        return adopt_fetch_body(ctx.deps, final_url or norm, body)
 
     @agent.tool
     def search_email(ctx: RunContext[AgentDeps], query: str) -> str:

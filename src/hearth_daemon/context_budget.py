@@ -77,6 +77,10 @@ def page_fetch_token_budget(num_ctx: int) -> int:
     return max(512, min(PAGE_FETCH_RESERVE_TOKENS, turn_budget - without_page))
 
 
+def fetched_page_was_truncated(text: str) -> bool:
+    return "content shortened to fit the context budget" in (text or "").lower()
+
+
 def cap_fetched_page_text(text: str, *, max_tokens: int) -> str:
     """Truncate page text to a token budget and append a short note."""
     if max_tokens < 32:

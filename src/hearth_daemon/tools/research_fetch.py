@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+from urllib.parse import urlsplit
+
 import httpx
 
 from hearth_daemon.research_url_policy import (
@@ -10,11 +14,14 @@ from hearth_daemon.research_url_policy import (
     urls_from_user_text,
     web_search_query_from_user_text,
 )
-from hearth_daemon.context_budget import cap_fetched_page_text
+from hearth_daemon.context_budget import cap_fetched_page_text, fetched_page_was_truncated
 from hearth_daemon.tools import web_research as web_research_mod
 from hearth_daemon.tools import web_search as web_search_mod
 from hearth_daemon.tools.web_research import WebResearchError
+from hearth_daemon.web_citations import split_displayed_page
 from hearth_daemon.web_content_sanitize import sanitize_fetched_page_body
+
+logger = logging.getLogger(__name__)
 
 HTTP_NOT_FOUND = {404, 410}
 
@@ -95,7 +102,7 @@ async def fetch_research_page_with_fallback(
     normalized = normalize_research_url(target)
 
     async def _try_fetch(fetch_url: str) -> str:
-        text = await web_research_mod.fetch_page_text(fetch_url, max_bytes=max_bytes)
+        text = await _fetch_text_once_with_retry(fetch_url, max_bytes=max_bytes)
         if page_token_budget is not None:
             text = cap_fetched_page_text(text, max_tokens=page_token_budget)
         return f"Content from {fetch_url}:\n\n{text}"
@@ -138,6 +145,108 @@ async def fetch_research_page_with_fallback(
     except Exception as exc:
         return (
             normalized,
-            f"TOOL_ERROR: Could not fetch page ({exc}). Do not invent content.",
+            f"TOOL_ERROR: Could not fetch page ({type(exc).__name__}). Do not invent content.",
             allowed,
         )
+
+
+_TRANSIENT_FETCH = (httpx.TimeoutException, httpx.TransportError)
+
+
+async def _fetch_text_once_with_retry(url: str, *, max_bytes: int) -> str:
+    """Fetch once, and once more on a transport timeout. 404 is not retried."""
+    try:
+        return await web_research_mod.fetch_page_text(url, max_bytes=max_bytes)
+    except _TRANSIENT_FETCH as exc:
+        logger.warning(
+            "web fetch transient host=%s err=%s; retrying once",
+            urlsplit(url).netloc,
+            type(exc).__name__,
+        )
+        return await web_research_mod.fetch_page_text(url, max_bytes=max_bytes)
+
+
+def _plain_is_empty(text: str) -> bool:
+    plain = (text or "").strip()
+    return plain in {"", "(empty page)", "… [truncated]", "[truncated]"}
+
+
+def adopt_fetch_body(deps: Any, url: str, body: str) -> str:
+    """Record a fetch result on the turn and return the tool text. No extra network."""
+    try:
+        norm = normalize_research_url(url)
+    except ValueError:
+        norm = (url or "").strip()
+    cache = getattr(deps, "web_fetch_cache", None)
+    if body.strip().upper().startswith("TOOL_ERROR"):
+        deps.research_tool_error = True
+        if not getattr(deps, "research_failure", ""):
+            deps.research_failure = "empty" if "empty" in body.lower() else "fetch"
+        if cache is not None:
+            cache[norm] = body
+        return body
+
+    sanitized = sanitize_fetched_page_body(body)
+    plain = page_body_plaintext(sanitized)
+    if _plain_is_empty(plain):
+        err = (
+            "TOOL_ERROR: The page was empty (no readable text). "
+            "Tell the user the page was empty. Do not invent content."
+        )
+        deps.research_tool_error = True
+        deps.research_failure = "empty"
+        if cache is not None:
+            cache[norm] = err
+        return err
+
+    title, shown = split_displayed_page(norm, plain)
+    if fetched_page_was_truncated(shown) or fetched_page_was_truncated(sanitized):
+        try:
+            deps.web_page_truncated = True
+        except AttributeError:
+            pass
+    titles = getattr(deps, "web_source_titles", None)
+    if titles is not None:
+        titles[norm] = title
+    sources = getattr(deps, "web_search_sources", None)
+    if sources is not None and norm not in sources:
+        sources.append(norm)
+    if not getattr(deps, "research_fetched_plaintext", ""):
+        deps.research_fetched_plaintext = shown
+    out = f"Content from {norm}:\n\nTitle: {title}\n\n{shown}"
+    if cache is not None:
+        cache[norm] = out
+    return out
+
+
+async def read_pasted_url_for_turn(
+    user_text: str,
+    *,
+    deps: Any,
+    max_bytes: int,
+    page_token_budget: int,
+) -> str:
+    """Fetch the first user URL once per turn. Never raises."""
+    urls = sorted(urls_from_user_text(user_text))
+    if not urls:
+        return ""
+    target = urls[0]
+    tools = getattr(deps, "tools_invoked", None)
+    if tools is not None and "research_web_page" not in tools:
+        tools.append("research_web_page")
+    norm = normalize_research_url(target)
+    cache = getattr(deps, "web_fetch_cache", None)
+    if cache is not None and norm in cache:
+        return cache[norm]
+    final_url, body, allowed = await fetch_research_page_with_fallback(
+        target,
+        user_text=user_text,
+        allowed_urls=getattr(deps, "allowed_research_urls", set()),
+        max_bytes=max_bytes,
+        page_token_budget=page_token_budget,
+    )
+    try:
+        deps.allowed_research_urls = allowed
+    except AttributeError:
+        pass
+    return adopt_fetch_body(deps, final_url or norm, body)

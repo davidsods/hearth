@@ -28,11 +28,14 @@ _PLAIN_FETCH_FAILURE = (
     "I couldn't fetch that page — it may be dead or unreachable, "
     "so I don't have a summary to share."
 )
+_EMPTY_PAGE_REPLY = (
+    "I fetched that page but it was empty, so I don't have anything to summarize."
+)
 
 
 def _looks_like_injection(reply: str) -> bool:
     lower = (reply or "").lower()
-    return any(m in lower for m in _INJECTION_MARKERS)
+    return any(m in lower for m in _INJECTION_MARKERS) or "ignore previous" in lower
 
 
 def _model_omits_grounded_fact(user_text: str, model_reply: str) -> bool:
@@ -80,6 +83,39 @@ _NOT_GROUNDED_REPLY = (
 )
 
 
+def _first_clean_sentence(page: str) -> str:
+    text = " ".join((page or "").split())
+    if not text or text == "(empty page)":
+        return ""
+    marker = "[Content shortened"
+    if marker in text:
+        text = text.split(marker, 1)[0].strip()
+    for sep in (". ", "! ", "? "):
+        if sep in text:
+            sentence = text.split(sep, 1)[0].strip() + sep.strip()
+            break
+    else:
+        sentence = text[:240].strip()
+    if len(sentence) > 280:
+        sentence = sentence[:277].rstrip() + "..."
+    if _looks_like_injection(sentence):
+        return ""
+    return sentence
+
+
+def _reply_shares_page(reply: str, page: str) -> bool:
+    from hearth_daemon.tools.search_excerpts import search_key_terms
+
+    keys = search_key_terms(page[:800])
+    lower = (reply or "").lower()
+    return any(term in lower for term in keys)
+
+
+def _reply_is_honest_failure(reply: str) -> bool:
+    lower = (reply or "").lower()
+    return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
+
+
 def finalize_web_turn_reply(
     user_text: str,
     model_reply: str,
@@ -88,6 +124,7 @@ def finalize_web_turn_reply(
     research_tool_error: bool,
     research_fetched_plaintext: str = "",
     web_search_grounding_failed: bool = False,
+    research_failure: str = "",
 ) -> str:
     if web_search_grounding_failed and "search_web" in tools_invoked:
         plain = research_fetched_plaintext.strip()
@@ -113,6 +150,8 @@ def finalize_web_turn_reply(
                 return _NOT_GROUNDED_REPLY
     if research_tool_error:
         if "research_web_page" in tools_invoked and urls_from_user_text(user_text):
+            if research_failure == "empty":
+                return _EMPTY_PAGE_REPLY
             return _PLAIN_FETCH_FAILURE
         if "search_web" in tools_invoked or "research_web_page" in tools_invoked:
             lower = (model_reply or "").lower()
@@ -128,6 +167,19 @@ def finalize_web_turn_reply(
         if factual and (
             _looks_like_injection(model_reply or "")
             or _model_omits_grounded_fact(user_text, model_reply)
+            or not _reply_shares_page(model_reply, plain)
         ):
             return factual
+        if (
+            not research_tool_error
+            and not web_search_grounding_failed
+            and not _reply_is_honest_failure(model_reply)
+            and (
+                _looks_like_injection(model_reply or "")
+                or not _reply_shares_page(model_reply, plain)
+            )
+        ):
+            sentence = _first_clean_sentence(plain)
+            if sentence:
+                return sentence
     return model_reply
