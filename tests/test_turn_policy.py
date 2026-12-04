@@ -45,6 +45,16 @@ def test_file_question_uses_no_web_profile() -> None:
     assert route.tool_profile == "no_web"
 
 
+def test_local_file_explicit_uses_no_web_profile() -> None:
+    route = route_turn("Search my local files for README")
+    assert route.tool_profile == "no_web"
+
+
+def test_list_preferences_uses_no_web_profile() -> None:
+    route = route_turn("What preferences do you have saved for me?")
+    assert route.tool_profile == "no_web"
+
+
 def test_stub_calendar_route_uses_none() -> None:
     route = route_turn("What is on my calendar tomorrow?")
     assert route.tool_profile == "none"

@@ -59,6 +59,11 @@ def _run(argv: list[str] | None = None) -> int:
     settings: Settings | None = None
     settings = Settings()
     configure_logging(settings.log_level)
+    logger.info(
+        "Ollama configured: model=%s num_ctx=%d",
+        settings.ollama_model,
+        settings.ollama_num_ctx,
+    )
     from hearth_daemon.startup_guard import maybe_backoff_on_startup
 
     maybe_backoff_on_startup(settings.data_dir)

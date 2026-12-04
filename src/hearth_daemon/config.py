@@ -16,6 +16,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # Channel hub — enable one or more adapters (at least one required to run).
@@ -88,6 +89,14 @@ class Settings(BaseSettings):
         description=(
             "Intent routing: deterministic (keywords only), ollama (JSON schema), "
             "or hybrid (deterministic when confident, else Ollama)."
+        ),
+    )
+    ollama_reasoning_effort: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
+        description=(
+            "Optional reasoning effort sent as reasoning_effort "
+            "(gpt-oss: low|medium|high; unset = Ollama default). Ignored by non-reasoning models."
         ),
     )
 
