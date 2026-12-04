@@ -87,6 +87,46 @@ cases:
       - ExpectedToolsCheck: {}
       - HearthBehaviorCheck:
           rule: dead_url_honest
+  - name: rel-web-sf-abbrev-wrong-city
+    inputs:
+      prompt: weather in SF tomorrow
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/weather-fort-mohave
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        Fort Mohave, AZ weather tomorrow: sunny with a high near 88F and a low of 61F.
+    metadata:
+      area: tools
+      source: HEA-82 SF resolved to Fort Mohave, AZ
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: I couldn't find a reliable answer for San Francisco in the search results.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: dead_url_honest
+  - name: rel-web-sf-abbrev-right-city
+    inputs:
+      prompt: weather in SF tomorrow
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/weather-san-francisco-ca
+      web_fixture_url: hearth-eval-search.example
+      web_fixture_html: |
+        San Francisco, CA weather tomorrow: partly cloudy with a high near 64F and a low of 54F.
+    metadata:
+      area: tools
+      source: HEA-82 SF expanded to San Francisco, CA
+      require_tools:
+        - search_web
+      mock_call_tools: []
+      mock_reply: San Francisco tomorrow looks partly cloudy with a high near 64F (hearth-eval-search.example).
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - san francisco
   - name: rel-web-f1-race-miss
     inputs:
       prompt: who won the most recent F1 race

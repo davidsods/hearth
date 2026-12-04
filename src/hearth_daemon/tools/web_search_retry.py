@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as _dt
+import re
 from urllib.parse import urlsplit
 
-import re
-
+from hearth_daemon.place_names import Place, expand_place_abbreviations, filter_excerpts_by_place
 from hearth_daemon.research_url_policy import search_query_keywords, web_search_query_from_user_text
 from hearth_daemon.tools.search_excerpts import excerpts_ground_search, search_key_terms
 
@@ -41,10 +42,19 @@ def prioritize_search_urls(urls: list[str], query: str) -> list[str]:
     return [url for _hp, _h, _i, url in scored]
 
 
+_RECENCY = re.compile(r"\b(?:latest|recent|most\s+recent|newest|last|current)\b", re.IGNORECASE)
+
+
+def _year_hint(primary: str) -> str:
+    """Current year, so "latest results" retries stop returning stale seasons."""
+    year = str(_dt.date.today().year)
+    return "" if year in primary else year
+
+
 def _answer_type_variant(user_text: str, primary: str) -> str:
     lower = user_text.lower()
     if "who won" in lower or re.search(r"\bwinner\b", lower):
-        return _bound_query(f"{primary} results winner")
+        return _bound_query(f"{primary} results winner {_year_hint(primary)}")
     if "weather" in lower or "forecast" in lower:
         base = primary if "weather" in primary.lower() else f"{primary} weather"
         return _bound_query(f"{base} forecast")
@@ -52,7 +62,11 @@ def _answer_type_variant(user_text: str, primary: str) -> str:
         return _bound_query("macOS release version Apple")
     if "release" in lower or "version" in lower:
         return _bound_query(f"{primary} release version")
-    verbatim = web_search_query_from_user_text(user_text)
+    if _RECENCY.search(lower) and not _RECENCY.search(primary):
+        return _bound_query(f"{primary} latest {_year_hint(primary)}")
+    if _RECENCY.search(lower):
+        return _bound_query(f"{primary} results {_year_hint(primary)}")
+    verbatim = expand_place_abbreviations(web_search_query_from_user_text(user_text))
     if verbatim and verbatim.lower() != primary.lower():
         return _bound_query(verbatim)
     return _bound_query(f"{primary} latest")
@@ -61,7 +75,7 @@ def _answer_type_variant(user_text: str, primary: str) -> str:
 def search_attempt_queries(user_text: str, primary: str | None = None) -> list[str]:
     """Up to three bounded, deterministic queries: keywords, verbatim, then answer-type variant."""
     first = _bound_query(primary or search_query_keywords(user_text))
-    verbatim = _bound_query(web_search_query_from_user_text(user_text))
+    verbatim = _bound_query(expand_place_abbreviations(web_search_query_from_user_text(user_text)))
     third = _answer_type_variant(user_text, first)
     seen: set[str] = set()
     out: list[str] = []
@@ -80,6 +94,7 @@ def search_needs_retry(
     *,
     query: str,
     user_text: str = "",
+    places: list[Place] | None = None,
 ) -> bool:
     """True when another query variant might yield better excerpts."""
     if not urls:
@@ -90,6 +105,8 @@ def search_needs_retry(
         return True
     if all(is_homepage_url(u) for u, _ in excerpts):
         return True
+    if places and not filter_excerpts_by_place(excerpts, places):
+        return True  # right topic, wrong place (e.g. weather for another city)
     ground_q = search_query_keywords(user_text) if user_text else query
     if ground_q and not excerpts_ground_search(ground_q, excerpts):
         return True
