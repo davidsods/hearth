@@ -8,11 +8,11 @@ Minute budget and trigger table: [ci-minutes.md](./ci-minutes.md).
 
 | Workflow file | `name:` in UI | When it runs |
 |---------------|---------------|--------------|
-| `.github/workflows/ci.yml` | **CI** | Non-draft PRs and pushes to `main` that are **not** docs-only (`paths-ignore`: `docs/**`, `**/*.md`, `docs/appcast.xml`) |
+| `.github/workflows/ci.yml` | **CI** | Non-draft PRs (all paths, including `docs/**` and `**/*.md`) and pushes to `main` outside `paths-ignore` on push only |
 | `.github/workflows/macos-build.yml` | **macOS build (Hearth.app)** | Same path rules as CI for PRs/push; also `workflow_dispatch` |
 | `.github/workflows/macos-app-release.yml` | **macOS app release** | **`workflow_dispatch` only** (not on every tag push) |
 
-Draft PRs skip jobs that gate on `draft == false`. Pushes and PRs that only change ignored paths **do not start** CI or macOS build (0 billed minutes).
+Draft PRs skip jobs that gate on `draft == false`. **Pull requests** always run the required **CI** jobs (`Python tests (pytest)` and `install/uninstall scripts (bash -n, shellcheck)`), including docs-only changes. On **push to `main`**, docs-only commits may still skip workflows via `paths-ignore`; that does not apply to PRs.
 
 ## CI (`ci.yml`) jobs
 
@@ -75,8 +75,6 @@ When a workflow should run but did not (wrong draft state, transient GitHub skip
 git commit --allow-empty -m "ci: retrigger workflows"
 git push
 ```
-
-Ensure the PR includes at least one path **outside** `paths-ignore` if you need **CI** jobs; docs-only diffs intentionally skip workflows.
 
 Check status for a commit:
 
