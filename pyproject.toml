@@ -36,6 +36,7 @@ dev = [
 
 [project.scripts]
 hearth-daemon = "hearth_daemon.__main__:main"
+hearth = "hearth_daemon.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hearth_daemon"]

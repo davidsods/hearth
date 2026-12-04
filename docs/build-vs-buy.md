@@ -10,6 +10,25 @@
 
 We do not embed GitHub tokens, private repo URLs with credentials, or a custom CPython build pipeline.
 
+## Mac eval queue (HEA-84)
+
+| Need | Choice | Why |
+|------|--------|-----|
+| One-at-a-time eval jobs that survive a worker restart | **stdlib `sqlite3` job table** drained by the existing `post-merge-verify.sh` launchd poll | See the comparison below. No new dependency, no second daemon. |
+
+Compared before writing the queue (permissive licenses only):
+
+| Library | License | Why it was not used |
+|---------|---------|---------------------|
+| [huey](https://github.com/coleifer/huey) `SqliteHuey` | MIT | Closest fit, and the issue allows it. Huey's own consumer is a long-running worker with delay/crontab scheduling. HEA-84 says not to add a scheduler; the Mac already wakes on `post-merge-verify.sh`. Huey also **drops** a task that is in flight when the consumer crashes or gets `SIGTERM`, instead of recording it as failed, and it has no pending/running/finished ledger for `hearth eval queue`. |
+| [persist-queue](https://github.com/peter-wangxu/persist-queue) | BSD-3-Clause | Durable SQLite FIFO only. No job status, result file, or crash-to-failed row. |
+| [RQ](https://python-rq.org/) | BSD | Needs Redis or Valkey, which the Mac does not run. |
+| Celery | BSD | Needs a broker. Same operational cost as RQ. |
+| dramatiq | LGPL | Copyleft. Out of scope for this dependency search. |
+| APScheduler (already vendored) | MIT | It is a scheduler. The issue says not to write one. |
+
+A plain SQLite table is the other option the issue names. The launchd poll is the only wake-up. Restart survival, "mark the crashed job failed", and `hearth eval queue` are rows in that table.
+
 ## Web and document Q&A (HEA-72)
 
 | Need | Choice | Why |

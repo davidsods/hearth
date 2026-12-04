@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -100,6 +101,47 @@ def test_post_merge_verify_stops_on_dirty_tree(tmp_path: Path) -> None:
     assert "local changes" in log
 
 
+def test_post_merge_verify_imports_inbox_and_drains_with_fake_runner(tmp_path: Path) -> None:
+    _, work = _init_tracked_clone(tmp_path)
+    sha = subprocess.check_output(
+        ["git", "-C", str(work), "rev-parse", "HEAD"],
+        text=True,
+    ).strip()
+    state = tmp_path / "state"
+    inbox = state / "eval-queue" / "inbox"
+    inbox.mkdir(parents=True)
+    job_id = "job-inbox-1"
+    (inbox / f"{job_id}.json").write_text(
+        json.dumps(
+            {
+                "id": job_id,
+                "git_ref": "HEAD",
+                "suite": "default",
+                "model": "llama3.2",
+                "repeat": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    proc = _run(
+        repo=work,
+        state_dir=state,
+        env={
+            "PYTHONPATH": str(REPO_ROOT / "src"),
+            "HEARTH_EVAL_QUEUE_RUNNER": "fake",
+        },
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    log = (state / "post-merge-verify.log").read_text(encoding="utf-8")
+    assert "UPTODATE" in log
+    assert "finished=1" in log
+    result = json.loads((state / "eval-queue" / "results" / f"{job_id}.json").read_text(encoding="utf-8"))
+    assert result["commit"] == sha
+    assert result["model"] == "llama3.2"
+    assert result["status"] == "finished"
+    assert "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ" not in json.dumps(result)
+
+
 def test_post_merge_verify_script_present() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
     assert text.startswith("#!/usr/bin/env bash")
@@ -108,3 +150,7 @@ def test_post_merge_verify_script_present() -> None:
     assert ".env" not in text or "Never reads or writes .env" in text
     assert "HEARTH_INSTALLER_MARKER" in text
     assert "repo_has_blocking_local_changes" in text
+    assert "hearth_daemon.eval.queue_cli" in text
+    assert "eval-inbox" in text
+    assert "--write-baseline-metrics" not in text
+    assert "ssh " not in text

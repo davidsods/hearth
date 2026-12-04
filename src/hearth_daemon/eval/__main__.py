@@ -396,8 +396,13 @@ async def _async_main(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in {"queue", "enqueue", "work"}:
+        from hearth_daemon.eval.queue_cli import main as queue_main
+
+        raise SystemExit(queue_main(raw))
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw)
     raise SystemExit(asyncio.run(_async_main(args)))
 
 
