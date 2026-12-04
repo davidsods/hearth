@@ -15,7 +15,11 @@ from hearth_daemon.memory import MemoryStore
 from hearth_daemon.preference_reply import finalize_preference_turn_reply
 from hearth_daemon.preference_save import preference_value_in_user_message
 from hearth_daemon.skills.registry import SkillRegistry
-from hearth_daemon.tool_prepare import SAVE_PREFERENCE_TOOL_NAME, prepare_hearth_tools
+from hearth_daemon.tool_prepare import (
+    SAVE_PREFERENCE_TOOL_NAME,
+    SEARCH_LOCAL_FILES_TOOL_NAME,
+    prepare_hearth_tools,
+)
 from pydantic_ai.tools import ToolDefinition
 
 
@@ -54,6 +58,30 @@ async def test_prepare_tools_omits_save_preference_when_incomplete(tmp_path: Pat
             description="save",
             parameters_json_schema={"type": "object", "properties": {}},
         )
+    ]
+    names = [td.name for td in await prepare_hearth_tools(ctx, defs)]
+    memory.close()
+    assert names == []
+
+
+@pytest.mark.asyncio
+async def test_prepare_tools_omits_search_local_files_when_incomplete(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "db.sqlite")
+    deps = AgentDeps(
+        memory=memory,
+        approvals=ApprovalGate(memory),
+        skills=SkillRegistry(memory, tmp_path / "skills"),
+        chat_id="1",
+        user_turn_text="Remember my preference: favorite_color is",
+        tool_profile="no_web",
+    )
+    ctx = RunContext(deps=deps, model=MagicMock(), usage=MagicMock())
+    defs = [
+        ToolDefinition(
+            name=SEARCH_LOCAL_FILES_TOOL_NAME,
+            description="files",
+            parameters_json_schema={"type": "object", "properties": {}},
+        ),
     ]
     names = [td.name for td in await prepare_hearth_tools(ctx, defs)]
     memory.close()

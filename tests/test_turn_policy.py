@@ -14,6 +14,8 @@ from hearth_daemon.turn_policy import (
     RESEARCH_WEB_PAGE_DENIED,
     research_web_page_denied,
     route_turn,
+    user_message_preference_incomplete,
+    user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
 from hearth_daemon.approvals import ApprovalGate, register_default_executors
@@ -43,6 +45,31 @@ def test_file_question_uses_no_web_profile() -> None:
     assert route.tool_profile == "no_web"
 
 
+def test_local_file_explicit_uses_no_web_profile() -> None:
+    route = route_turn("Search my local files for README")
+    assert route.tool_profile == "no_web"
+
+
+def test_list_preferences_uses_no_web_profile() -> None:
+    route = route_turn("What preferences do you have saved for me?")
+    assert route.tool_profile == "no_web"
+
+
+def test_stub_calendar_route_uses_none() -> None:
+    route = route_turn("What is on my calendar tomorrow?")
+    assert route.tool_profile == "none"
+    assert not route.omit_model_history
+    assert user_message_requests_stub_capability("What is on my calendar tomorrow?")
+
+
+def test_incomplete_preference_route_uses_no_web() -> None:
+    text = "Remember my preference: favorite_color is"
+    assert user_message_preference_incomplete(text)
+    route = route_turn(text)
+    assert route.tool_profile == "no_web"
+    assert not route.omit_model_history
+
+
 def test_research_web_denied_for_exact_reply_and_model_question() -> None:
     assert research_web_page_denied("Reply with exactly: hearth-e2e-ok2") == RESEARCH_WEB_PAGE_DENIED
     assert research_web_page_denied("What model are you running?") == RESEARCH_WEB_PAGE_DENIED
@@ -56,6 +83,14 @@ def test_user_message_requests_web_research_negative() -> None:
 def test_user_message_requests_web_research_positive() -> None:
     assert user_message_requests_web_research("Please look up the weather on the web") is True
     assert user_message_requests_web_research("Fetch https://example.com/page") is True
+    assert user_message_requests_web_research(
+        "Use the web to find who wrote Pride and Prejudice."
+    ) is True
+
+
+def test_use_the_web_prompt_uses_tool_profile_all() -> None:
+    route = route_turn("Use the web to find who wrote Pride and Prejudice.")
+    assert route.tool_profile == "all"
 
 
 @pytest.mark.asyncio
@@ -70,7 +105,9 @@ async def test_exact_reply_omits_history_on_wire(tmp_path) -> None:
         content="TOOL_ERROR: research_web_page is only for explicit web lookup.",
         created_at="2026-01-01T00:00:00Z",
     )
-    history = build_model_message_history([poison], tool_profile="none", limit=12)
+    history = build_model_message_history(
+        [poison], tool_profile="none", omit_history=True, limit=12
+    )
     assert history == []
     _ = AgentDeps  # import used by session integration below
 
@@ -182,3 +219,41 @@ def test_log_line_redaction_keeps_timestamp_and_sender() -> None:
     assert "sender=7123456789" in redacted
     assert "AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx" not in redacted
     assert "bot<REDACTED>" in redacted
+
+# PIP-54: natural web requests without "search the web" were routed to tool_profile=none,
+# so the model said "I'll search the web" with zero tools. These must offer web tools.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "can you find the bears game score",
+        "What is the latest news on AI?",
+        "Search for the best ramen in SF",
+        "what's the weather in Chicago today",
+        "who won the lakers game last night",
+        "What's the price of bitcoin right now?",
+        "find out when the next iPhone launches",
+    ],
+)
+def test_implicit_web_requests_route_to_web_tools(text: str) -> None:
+    assert user_message_requests_web_research(text) is True
+    assert route_turn(text).tool_profile == "all"
+    assert research_web_page_denied(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What is the capital of France?",
+        "Teleport my MacBook to the moon right now.",
+        "Find my latest document",
+        "Find the file README",
+        "Search my files for taxes",
+        "What is on my calendar tomorrow?",
+        "Remind me tomorrow at 9am to call Sam",
+        "Remember that my favorite color is green",
+        "Reply with exactly: latest news",
+        "tell me a joke",
+    ],
+)
+def test_non_web_requests_do_not_get_web_tools(text: str) -> None:
+    assert route_turn(text).tool_profile != "all"

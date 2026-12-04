@@ -16,6 +16,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # Channel hub — enable one or more adapters (at least one required to run).
@@ -54,6 +55,14 @@ class Settings(BaseSettings):
             "Default false = deny-by-default."
         ),
     )
+    telegram_bot_api_base_url: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_TELEGRAM_BOT_API_BASE",
+        description=(
+            "Optional override for the Telegram Bot API root (for hermetic tests or "
+            "a local Bot API server). Token is still appended by the client library."
+        ),
+    )
 
     # Ollama (local OpenAI-compatible API — no cloud LLM calls)
     ollama_base_url: str = Field(
@@ -64,10 +73,23 @@ class Settings(BaseSettings):
         default="llama3.2",
         validation_alias="HEARTH_OLLAMA_MODEL",
     )
+    ollama_num_ctx: int = Field(
+        default=4096,
+        validation_alias="HEARTH_OLLAMA_NUM_CTX",
+        description="Model context length (from Hearth Ollama variant / install tier).",
+    )
     ollama_api_key: str = Field(
         default="ollama",
         validation_alias="HEARTH_OLLAMA_API_KEY",
         description="Placeholder key required by the OpenAI client; Ollama ignores it.",
+    )
+    ollama_reasoning_effort: str | None = Field(
+        default=None,
+        validation_alias="HEARTH_OLLAMA_REASONING_EFFORT",
+        description=(
+            "Optional reasoning effort sent as reasoning_effort "
+            "(gpt-oss: low|medium|high; unset = Ollama default). Ignored by non-reasoning models."
+        ),
     )
 
     # Local data (SQLite memory) — no network ports opened by the daemon itself

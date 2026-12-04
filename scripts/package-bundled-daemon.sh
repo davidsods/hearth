@@ -92,4 +92,7 @@ payload = {
 Path('${BUNDLE}/manifest.json').write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
 "
 
+cp "${REPO_ROOT}/NOTICE" "${APP_PATH}/Contents/Resources/NOTICE"
+log "NOTICE copied to ${APP_PATH}/Contents/Resources/NOTICE"
+
 log "Bundled daemon staged at ${BUNDLE}"

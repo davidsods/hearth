@@ -1,0 +1,46 @@
+"""CI workflow constraints (minute budget)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def test_ci_skips_drafts_and_docs() -> None:
+    text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "cancel-in-progress: true" in text
+    assert "draft == false" in text
+    assert "paths-ignore:" in text
+    assert "docs/**" in text
+
+
+def test_macos_build_pr_stub_and_build_mac_label() -> None:
+    text = (REPO / ".github/workflows/macos-build.yml").read_text(encoding="utf-8")
+    assert "dorny/paths-filter" in text
+    assert "xcodebuild-skipped" in text
+    assert 'name: Xcode Release build (adhoc)' in text
+    assert text.count("name: Xcode Release build (adhoc)") >= 2
+    assert "build-tg-tools.sh" in text
+    assert "scripts/tg/**" in text
+    assert "build-mac" in text
+    assert "cursor[bot]" in text
+    assert "real_macos" in text
+    assert "refs/heads/main" in text
+
+
+def test_macos_release_dispatch_only() -> None:
+    text = (REPO / ".github/workflows/macos-app-release.yml").read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in text
+    assert "hearth-v*" not in text
+    assert "    tags:" not in text
+
+
+def test_ci_pytest_includes_hermetic_e2e_on_push() -> None:
+    ci = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "push:" in ci
+    assert "branches: [main]" in ci
+    assert "python -m pytest" in ci
+    assert (REPO / "tests/e2e/test_daemon_roundtrip.py").is_file()
+    # paths-ignore applies to docs/markdown only — tests/e2e changes still trigger this job on push to main.
+    assert "docs/**" in ci

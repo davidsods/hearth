@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -16,7 +18,9 @@ from hearth_daemon.tools.sanitize import sanitize_search_term
 logger = logging.getLogger(__name__)
 
 DEFAULT_LIMIT = 25
-DEFAULT_TIMEOUT_SEC = 20
+DEFAULT_TIMEOUT_SEC = 15
+SEARCH_ASYNC_TIMEOUT_SEC = 12.0
+_FILE_SEARCH_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hearth-fs")
 WALK_MAX_WALL_SEC = 2.0
 WALK_MAX_ENTRIES_SCANNED = 20_000
 
@@ -208,6 +212,28 @@ def search_files(
         logger.info("mdfind returned no hits; falling back to walk search")
 
     return _walk_search(expanded, term, cap)
+
+
+async def search_files_async(
+    query: str,
+    *,
+    roots: list[Path] | None = None,
+    limit: int = DEFAULT_LIMIT,
+    timeout_sec: float = SEARCH_ASYNC_TIMEOUT_SEC,
+) -> list[FileHit]:
+    """Run ``search_files`` off the event loop with a hard asyncio timeout."""
+    loop = asyncio.get_running_loop()
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(
+                _FILE_SEARCH_EXECUTOR,
+                lambda: search_files(query, roots=roots, limit=limit),
+            ),
+            timeout=timeout_sec,
+        )
+    except asyncio.TimeoutError:
+        logger.warning("search_files asyncio timeout query=%r", query)
+        return []
 
 
 def format_file_hits(hits: list[FileHit]) -> str:

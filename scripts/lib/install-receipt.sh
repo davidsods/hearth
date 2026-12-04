@@ -21,16 +21,28 @@ hearth_write_receipt() {
   receipt_path="$(hearth_receipt_path)"
   mkdir -p "$(dirname "${receipt_path}")"
   python3 - "${receipt_path}" "$@" <<'PY'
-import json, sys
+import json, os, sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 dest = sys.argv[1]
 payload = json.loads(sys.argv[2])
 payload.setdefault("receipt_version", 1)
 payload.setdefault("updated_at", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-with open(dest, "w", encoding="utf-8") as f:
-    json.dump(payload, f, indent=2)
-    f.write("\n")
+dest_path = Path(dest)
+dest_path.parent.mkdir(parents=True, exist_ok=True)
+tmp = dest_path.with_name(f".{dest_path.name}.tmp.{os.getpid()}")
+try:
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, dest_path)
+except Exception:
+    if tmp.exists():
+        tmp.unlink(missing_ok=True)
+    raise
 PY
 }
 

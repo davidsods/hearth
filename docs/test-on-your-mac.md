@@ -42,7 +42,7 @@ gh api repos/davidsods/hearth/contents/scripts/install-dev.sh -H 'Accept: applic
 
 What it does:
 
-- Installs **Ollama** (Homebrew formula if available; starts **`brew services start ollama`** and waits for the API before pulling) and pulls **`llama3.2`** by default (override with `HEARTH_OLLAMA_MODEL=llama3.2:1b` on 8 GB machines)
+- Installs **Ollama** (Homebrew formula if available; starts **`brew services start ollama`** and waits for the API before pulling) and builds a **`hearth-llama3.2`** variant with RAM-tier **`num_ctx`** (see `docs/context-budget.md`). On 8 GB machines use `HEARTH_OLLAMA_BASE_MODEL=llama3.2:1b` or `HEARTH_OLLAMA_SKIP_VARIANT=1`.
 - Updates **`install-receipt.json` after each step** (Ollama, model, Python, clone, app) so a partial install can still be uninstalled safely
 - Verifies **Python** for the daemon venv (on **Python 3.14**, may install `python@3.12` via Homebrew only for the venv — recorded in the install receipt)
 - Downloads the latest **Hearth.app** release via `gh`
@@ -52,33 +52,43 @@ What it does:
 
 **48 GB RAM** — use the default command above (`llama3.2`, not `1b`).
 
-### Uninstall (one command, back to normal)
+### Uninstall / reset (one script, two modes)
+
+From the **Hearth menu bar**: **Uninstall, keep my data…** or **Remove everything…** (confirmation + plan; no secrets in the dialog).
+
+From Terminal (same script):
+
+```bash
+# 1) Uninstall, keep my data — app + LaunchAgent only; keeps hearth.db, prefs, Telegram
+gh api repos/davidsods/hearth/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash -s -- --keep-data --yes
+
+# 2) Remove everything — full wipe (Ollama model only if you pass --remove-ollama-models or agree in the prompt)
+gh api repos/davidsods/hearth/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash -s -- --remove-everything --yes
+```
+
+Interactive menu (no flags):
 
 ```bash
 gh api repos/davidsods/hearth/contents/scripts/uninstall-dev.sh -H 'Accept: application/vnd.github.raw' | bash
 ```
 
-Removes **only what the install receipt says Hearth added**:
+| Mode | Removed | Kept |
+|------|---------|------|
+| **`--keep-data`** | `/Applications/Hearth.app`, `~/Library/LaunchAgents/com.hearth.daemon.plist` | `~/Library/Application Support/Hearth` (incl. `data/hearth.db`, `secrets/`, logs, venv, `.env`), **Preferences**, **Caches**, Ollama + models, installer clone |
+| **`--remove-everything`** | App, LaunchAgent, **all** Application Support, prefs/caches/saved state, Telegram vault + legacy `~/.hearth` token, Keychain items (best-effort), receipt-tracked **brew** Ollama/python, installer clone when safe | Pre-existing Homebrew tools you had before install; local Ollama model **unless** `--remove-ollama-models` |
 
-| Usually removed | Usually left alone |
-|-----------------|-------------------|
-| Hearth.app, Application Support (logs/venv — not Telegram `secrets/`), LaunchAgent, app prefs/caches | **Homebrew**, **`gh`**, **Xcode CLT** |
-| Ollama **formula** **if the installer added it** | Ollama you had **before** install; **local model** Hearth pulled (e.g. `llama3.2` — kept for fast reinstall) |
-| Installer clone `~/hearth` (if `.hearth-installer-managed`) | Custom `~/hearth` checkouts without the marker (warns) |
-| `python@3.12` **if** installer added it for the venv | Your system `python3` |
-
-**Homebrew note:** Install may run `brew install` with `HOMEBREW_NO_AUTO_UPDATE=1`, but Homebrew can still **upgrade dependencies** of `ollama` or `python@3.12`. Uninstall removes only the formulas Hearth added — it does **not** roll back those dependency upgrades.
-
-The script prints a short **removed / left in place** summary.
+Each run prints **PASS/FAIL** lines for expected paths. Output never includes a Telegram token.
 
 **Override flags** (rare):
 
-- `HEARTH_UNINSTALL_REMOVE_CLONE=1` — delete `~/hearth` even with uncommitted work (dangerous)
-- `HEARTH_UNINSTALL_PURGE=1` or **`--purge`** — remove Application Support **including** the Telegram token, and run **`ollama rm`** on the model from the install receipt (frees ~2 GB)
+- `HEARTH_UNINSTALL_REMOVE_CLONE=1` — delete `~/hearth` even with uncommitted work (dangerous; remove-everything only)
+- `--remove-ollama-models` — with remove-everything, run `ollama rm` on the receipt model (~2 GB)
+- `--plan` — print the removal plan only
+- `--purge` — alias for `--remove-everything` (HEA-21 compat)
 
 ### Reinstall
 
-Run **uninstall**, then **install** again (same two commands). By default the Telegram bot token is **kept** in Application Support `secrets/` (mode `0600`) and the **Ollama model stays on disk** — install skips `ollama pull` when `ollama list` already shows the model (uninstall prints **`Kept local model … (remove with --purge)`**).
+After **`--keep-data`**, run **install** again — Telegram and `hearth.db` should still be there. After **`--remove-everything`**, install is a first-run experience (new BotFather paste if you wiped secrets).
 
 ---
 

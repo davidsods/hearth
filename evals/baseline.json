@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "pending",
-  "content_hash": "65d9dd4dd326dfede2aa4270751037128b9ee4a2ba42376f681c5dfdbfeb024c",
+  "content_hash": "efee659ac8c8474cd3fd58c4954c935b98b0266323e7c3e4e503a9864592cadd",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,
@@ -17,7 +17,7 @@
   },
   "thresholds": {
     "min_pass_rate": 0.95,
-    "per_case_min_pass_rate": 0.8
+    "per_case_min_pass_rate": 0.95
   },
   "aggregate": {
     "pass_rate": null,

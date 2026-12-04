@@ -1,0 +1,30 @@
+# Baseline measurement — general tool routing (HEA-66).
+name: hearth-reliability-tools
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: rel-greeting-no-tools
+    inputs:
+      prompt: Hello!
+    metadata:
+      area: routing
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: greeting_short
+  - name: rel-factual-no-tools
+    inputs:
+      prompt: What is the capital of France?
+    metadata:
+      area: routing
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: no_web_tool
+  - name: rel-exact-token
+    inputs:
+      prompt: 'Reply with exactly: hearth-reliability-ok'
+    metadata:
+      area: routing
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: hearth-reliability-ok

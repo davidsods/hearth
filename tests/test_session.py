@@ -50,6 +50,86 @@ def test_maybe_extract_preference() -> None:
 
 
 @pytest.mark.asyncio
+async def test_two_chats_never_mix_thread_history(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+    memory.append_message("telegram:9001", "user", "Reply with exactly: hearth-e2e-ok3")
+    memory.append_message("telegram:9001", "assistant", "hearth-e2e-ok3")
+
+    captured_histories: list[list] = []
+
+    import hearth_daemon.session as session_mod
+
+    async def capture_chat(*_a: Any, **kwargs: Any) -> str:
+        captured_histories.append(list(kwargs.get("message_history") or []))
+        return "I can't read your calendar yet."
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=capture_chat)  # type: ignore[assignment]
+    try:
+        await service.handle_turn(
+            "eval:stub-calendar",
+            "What is on my calendar tomorrow?",
+        )
+        assert len(captured_histories) == 1
+        assert captured_histories[0] == []
+        other = memory.get_recent_messages("eval:stub-calendar", limit=20)
+        assert all("hearth-e2e-ok3" not in m.content for m in other)
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_poisoned_fixture_replayed_only_in_same_chat(tmp_path: Path) -> None:
+    from hearth_daemon.eval.fixtures import POISONED_THREAD_FIXTURE
+
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+    chat_id = "eval:stub-calendar"
+    for role, content in POISONED_THREAD_FIXTURE:
+        memory.append_message(chat_id, role, content)  # type: ignore[arg-type]
+
+    captured_histories: list[list] = []
+
+    import hearth_daemon.session as session_mod
+
+    async def capture_chat(*_a: Any, **kwargs: Any) -> str:
+        captured_histories.append(list(kwargs.get("message_history") or []))
+        return "I can't read your calendar yet."
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=capture_chat)  # type: ignore[assignment]
+    try:
+        await service.handle_turn(chat_id, "What is on my calendar tomorrow?")
+        assert len(captured_histories) == 1
+        assert captured_histories[0] == []
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
 async def test_exact_reply_after_remember_does_not_append_pattern_ack(tmp_path: Path) -> None:
     memory = MemoryStore(tmp_path / "hearth.db")
     approvals = ApprovalGate(memory)
@@ -83,6 +163,46 @@ async def test_exact_reply_after_remember_does_not_append_pattern_ack(tmp_path: 
         second = await service.handle_turn("chat-1", "Reply with exactly: hearth-eval-ok")
         assert second.reply.strip() == "hearth-eval-ok"
         assert "Saved your preference" not in second.reply
+    finally:
+        session_mod.chat = original  # type: ignore[assignment]
+        memory.close()
+
+
+@pytest.mark.asyncio
+async def test_stub_reminder_replaces_poisoned_tool_error_reply(tmp_path: Path) -> None:
+    memory = MemoryStore(tmp_path / "hearth.db")
+    approvals = ApprovalGate(memory)
+    register_default_executors(approvals)
+    agent = MagicMock()
+    skills = _skills(tmp_path, memory)
+    service = ConversationService(
+        memory=memory,
+        approvals=approvals,
+        skills=skills,
+        agent=agent,
+        settings=Settings(),
+    )
+    for role, content in (
+        ("user", "Reply with exactly: hearth-e2e-ok3"),
+        (
+            "assistant",
+            "TOOL_ERROR: research_web_page is only for explicit web lookup requests.",
+        ),
+    ):
+        memory.append_message("chat-1", role, content)  # type: ignore[arg-type]
+
+    import hearth_daemon.session as session_mod
+
+    async def fake_chat(*_a: Any, **_k: Any) -> str:
+        return "TOOL_ERROR: research_web_page is only for explicit web lookup requests."
+
+    original = session_mod.chat
+    session_mod.chat = AsyncMock(side_effect=fake_chat)  # type: ignore[assignment]
+    try:
+        result = await service.handle_turn("chat-1", "Remind me at 5")
+        assert "can't" in result.reply.lower()
+        assert "hearth-e2e" not in result.reply.lower()
+        assert "tool_error" not in result.reply.lower()
     finally:
         session_mod.chat = original  # type: ignore[assignment]
         memory.close()

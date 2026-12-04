@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hearth.post-merge-verify</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>__HEARTH_REPO__/scripts/post-merge-verify.sh</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HEARTH_REPO</key>
+		<string>__HEARTH_REPO__</string>
+	</dict>
+	<key>StartInterval</key>
+	<integer>900</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>__HEARTH_STATE_DIR__/logs/post-merge-verify.stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HEARTH_STATE_DIR__/logs/post-merge-verify.stderr.log</string>
+</dict>
+</plist>

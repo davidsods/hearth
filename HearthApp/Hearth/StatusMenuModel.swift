@@ -9,6 +9,8 @@ enum StatusMenuCommand: String, CaseIterable, Equatable {
     case openLogsFolder
     case openSettingsEnv
     case openSetupWizard
+    case uninstallKeepData
+    case removeEverything
     case quit
 }
 
@@ -16,6 +18,8 @@ enum StatusMenuOutcome: Equatable {
     case runsAction(StatusMenuCommand)
     case opensOnboardingWindow
     case revealFolder
+    case uninstallKeepData
+    case removeEverything
     case terminatesApp
 }
 
@@ -67,6 +71,20 @@ enum StatusMenuModel {
                 disabledReason: nil
             ),
             StatusMenuItemSpec(
+                title: "Uninstall, keep my data…",
+                command: .uninstallKeepData,
+                outcome: .uninstallKeepData,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Remove everything…",
+                command: .removeEverything,
+                outcome: .removeEverything,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
                 title: "Quit Hearth",
                 command: .quit,
                 outcome: .terminatesApp,
@@ -90,6 +108,10 @@ enum StatusMenuModel {
             appState.revealEnv()
         case .openSetupWizard:
             appState.openSetupWizard()
+        case .uninstallKeepData:
+            Task { await appState.runUninstallKeepData() }
+        case .removeEverything:
+            Task { await appState.runRemoveEverything() }
         case .quit:
             NSApplication.shared.terminate(nil)
         }

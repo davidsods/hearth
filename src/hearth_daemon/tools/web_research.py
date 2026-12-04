@@ -127,12 +127,16 @@ async def fetch_page_text(
             chunks: list[bytes] = []
             total = 0
             async for chunk in resp.aiter_bytes():
-                total += len(chunk)
-                if total > max_bytes:
-                    raise WebResearchError(
-                        f"Response exceeded size limit ({max_bytes} bytes)."
-                    )
-                chunks.append(chunk)
+                # Bounded read: keep the first max_bytes and stop. Most modern pages are
+                # >512KB of HTML, so rejecting them made nearly every news/sports page
+                # unreadable (PIP-54); the visible text is near the top anyway.
+                room = max_bytes - total
+                if room <= 0:
+                    break
+                chunks.append(chunk[:room])
+                total += min(len(chunk), room)
+                if total >= max_bytes:
+                    break
             raw = b"".join(chunks)
             ctype = (resp.headers.get("content-type") or "").lower()
             text = raw.decode(resp.encoding or "utf-8", errors="replace")

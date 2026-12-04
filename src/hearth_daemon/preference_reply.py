@@ -11,6 +11,11 @@ from hearth_daemon.turn_policy import (
 
 _ASK_PREFERENCE_VALUE = "What value should I save for that preference?"
 
+
+def incomplete_preference_reply() -> str:
+    """Deterministic reply when a remember request has no value."""
+    return _ASK_PREFERENCE_VALUE
+
 _NO_SAVE_HONEST = (
     "I didn't save that yet — tell me clearly what to remember, "
     "or I'll call save_preference once I have a key and value."

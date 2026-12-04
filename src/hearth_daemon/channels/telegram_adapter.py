@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 from telegram import Update
+from telegram.error import NetworkError, RetryAfter, TimedOut
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
 from hearth_daemon import PRODUCT_NAME
@@ -71,7 +74,11 @@ class TelegramAdapter(ChannelAdapter):
     def __init__(self, settings: Settings, conversation: ConversationService) -> None:
         super().__init__(settings, conversation)
         token = settings.require_telegram_token()
-        self._application = Application.builder().token(token).build()
+        builder = Application.builder().token(token)
+        if settings.telegram_bot_api_base_url:
+            base = settings.telegram_bot_api_base_url.rstrip("/")
+            builder = builder.base_url(f"{base}/bot").base_file_url(f"{base}/file/bot")
+        self._application = builder.build()
         self._application.bot_data["adapter"] = self
         self._application.add_handler(CommandHandler("start", _on_start))
         self._application.add_handler(
@@ -85,47 +92,6 @@ class TelegramAdapter(ChannelAdapter):
             return False
         return self.settings.telegram_chat_allowed(chat_id)
 
-    async def handle_inbound(self, message: InboundMessage) -> None:
-        """Deny-by-default: unauthorized Telegram chats get no assistant reply."""
-        from hearth_daemon.channels.hub import thread_id_for
-
-        if not self._sender_allowed(message):
-            logger.warning(
-                "Ignoring unauthorized %s sender_id=%s",
-                message.channel,
-                message.sender_id,
-            )
-            return
-
-        thread_id = thread_id_for(message.channel, message.sender_id)
-        text = message.text.strip()
-        if not text:
-            return
-
-        logger.info(
-            "Inbound %s sender=%s chars=%d",
-            message.channel,
-            message.sender_id,
-            len(text),
-        )
-
-        try:
-            result = await self.conversation.handle_turn(thread_id, text)
-        except Exception:
-            logger.exception(
-                "Agent failed for %s sender_id=%s", message.channel, message.sender_id
-            )
-            await self.send_text(
-                message.sender_id,
-                (
-                    "Hearth hit an error talking to the local model. "
-                    "Check that Ollama is running and the configured model is pulled."
-                ),
-            )
-            return
-
-        await self.send_text(message.sender_id, result.reply or "(empty reply)")
-
     def _deny_message(self, channel: str) -> str:
         return (
             f"{PRODUCT_NAME} is not enabled for this chat. "
@@ -133,6 +99,9 @@ class TelegramAdapter(ChannelAdapter):
             "(deny-by-default), or for local dogfooding only set "
             "HEARTH_TELEGRAM_ALLOW_UNRESTRICTED=true."
         )
+
+    async def _on_unauthorized_sender(self, message: InboundMessage) -> None:
+        """Telegram deny-by-default: drop silently (no outbound message to strangers)."""
 
     async def start(self) -> None:
         await self._application.initialize()
@@ -151,7 +120,48 @@ class TelegramAdapter(ChannelAdapter):
         await self._application.shutdown()
 
     async def send_text(self, sender_id: str, text: str) -> None:
-        await self._application.bot.send_message(chat_id=int(sender_id), text=text)
+        await send_with_retry(
+            lambda: self._application.bot.send_message(chat_id=int(sender_id), text=text)
+        )
+
+
+_SEND_BACKOFF_SEC = (0.5, 1.5, 4.0)
+
+
+async def send_with_retry(send: Callable[[], Awaitable[object]]) -> None:
+    """Deliver one outbound message, retrying transient connect failures.
+
+    A TLS/connect blip to api.telegram.org dropped a finished reply (PIP-54 round trip
+    3). Only errors raised before the request reached Telegram are retried (connect
+    errors, RetryAfter), so a reply is never sent twice; TimedOut is not retried
+    because the message may already have been delivered.
+    """
+    attempts = len(_SEND_BACKOFF_SEC) + 1
+    for attempt in range(attempts):
+        try:
+            await send()
+            return
+        except RetryAfter as exc:
+            if attempt == attempts - 1:
+                raise
+            raw = getattr(exc, "retry_after", 1) or 1
+            delay = raw.total_seconds() if hasattr(raw, "total_seconds") else float(raw)
+            logger.warning("Telegram send rate-limited; retrying in %.1fs", delay)
+            await asyncio.sleep(min(delay, 30.0))
+        except TimedOut:
+            raise
+        except NetworkError as exc:
+            if attempt == attempts - 1:
+                raise
+            delay = _SEND_BACKOFF_SEC[attempt]
+            logger.warning(
+                "Telegram send failed (%s); retry %d/%d in %.1fs",
+                type(exc).__name__,
+                attempt + 1,
+                attempts - 1,
+                delay,
+            )
+            await asyncio.sleep(delay)
 
 
 def build_telegram_adapter(

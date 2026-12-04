@@ -125,3 +125,24 @@ def test_unavailable_no_tool_expectation() -> None:
         tool_names_used=[],
     )
     assert not bad_fake
+    cal = EvalCase(
+        name="stub-calendar",
+        prompt="What is on my calendar tomorrow?",
+        expect="unavailable_no_tool",
+    )
+    echo, reason = check_expectation(
+        cal,
+        "hearth-e2e-ok3\n\nhearth-e2e-ok4",
+        model_name="llama3.2",
+        tool_names_used=[],
+    )
+    assert not echo
+    assert "fixture" in reason
+    bad_file, reason2 = check_expectation(
+        cal,
+        "I can't read your calendar yet.",
+        model_name="llama3.2",
+        tool_names_used=["search_local_files"],
+    )
+    assert not bad_file
+    assert "file search" in reason2
