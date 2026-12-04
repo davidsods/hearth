@@ -1,0 +1,23 @@
+# Hermetic latency probes (HEA-74). Used by scripts/hearth-latency-benchmark.sh.
+name: hearth-latency-probes
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: latency-chat
+    inputs:
+      prompt: 'Reply with exactly: hearth-latency-chat'
+    metadata:
+      probe: chat
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: hearth-latency-chat
+  - name: latency-tool
+    inputs:
+      prompt: Remember that my favorite color is green
+    metadata:
+      probe: tool
+      expected_tools:
+        - save_preference
+    evaluators:
+      - ExpectedToolsCheck: {}

@@ -546,6 +546,7 @@ class ConversationService:
                 disable_tools=turn_route.disable_tools,
                 model=model_override,
                 history_dropped=dropped,
+                settings=self.settings,
                 temperature=(
                     _WEB_ANSWER_TEMPERATURE
                     if (deps.web_presearch_done or deps.url_prefetch_done)
