@@ -14,8 +14,11 @@ mkdir -p "${BUNDLE}/wheels" "${BUNDLE}/scripts"
 cp "${ROOT}/scripts/hearth-daemon-bootstrap-bundled.sh" "${BUNDLE}/scripts/"
 chmod +x "${BUNDLE}/scripts/hearth-daemon-bootstrap-bundled.sh"
 
-python3 -m pip install -q wheel virtualenv
-python3 -m pip wheel -w "${BUNDLE}/wheels" "${ROOT}"
+SMOKE_VENV="${WORK}/smoke-venv"
+python3 -m venv "${SMOKE_VENV}"
+PIP="${SMOKE_VENV}/bin/pip"
+"${PIP}" install -q wheel virtualenv
+"${PIP}" wheel -w "${BUNDLE}/wheels" "${ROOT}"
 
 mkdir -p "${BUNDLE}/python-arm64/bin" "${BUNDLE}/python-x86_64/bin"
 ln -sf "$(command -v python3)" "${BUNDLE}/python-arm64/bin/python3"
