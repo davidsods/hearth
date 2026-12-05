@@ -652,6 +652,8 @@ def _classify(
             and ts is not None
             and _span_open_at(span, ts)
         ):
+            if _loopback_connect_allowed(host, port, labels):
+                return True, "tool-loopback"
             if _tool_destination_allowed(span, labels):
                 return True, "tool"
             return False, "tool-destination"
