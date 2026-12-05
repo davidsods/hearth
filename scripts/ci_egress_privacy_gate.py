@@ -21,6 +21,18 @@ class _ReuseHTTPServer(ThreadingHTTPServer):
 
 
 class _FakeOllama(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/api/tags"):
+            payload = json.dumps({"models": [{"name": "llama3.2"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_POST(self) -> None:  # noqa: N802
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         _ = json.loads(raw)
@@ -86,11 +98,15 @@ def _run_nb_eval_web_case(base_url: str, work_dir: Path) -> None:
     env["HEARTH_OLLAMA_BASE_URL"] = base_url
     env["HEARTH_OLLAMA_MODEL"] = "llama3.2"
     env.pop("HEARTH_OLLAMA_NUM_CTX", None)
+    env.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
+    # Full nb engine turn (no TestModel): real SearchWebTool / ResearchWebPageTool
+    # with hermetic fixtures via hearth_nb.eval.agent_entry (not daemon --mock).
     cmd = [
         sys.executable,
         "-m",
         "hearth_nb.eval",
-        "--mock",
+        "--engine",
+        "nb",
         "--dataset",
         str(REPO_ROOT / "evals" / "default.yaml"),
         "--case",

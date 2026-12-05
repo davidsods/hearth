@@ -378,6 +378,85 @@ def test_resolution_failure_at_span_open_fails_closed_for_sampler_ip(
     assert summarize(log_path) == 1
 
 
+def test_research_web_page_non_argument_non_redirect_host_fails(tmp_path: Path) -> None:
+    """Host is neither URL argument nor a recorded redirect → FAIL (HEA-172)."""
+    pid = 4399
+    call_id = "research-bad-host"
+    log = tmp_path / "research-bad.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "research_web_page",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["example.com"],
+                ),
+                _line("evil.example", 443, ts="2026-12-05T10:00:01Z", pid=pid, call_id=call_id),
+                _tool(
+                    "end",
+                    "research_web_page",
+                    ts="2026-12-05T10:00:02Z",
+                    pid=pid,
+                    call_id=call_id,
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
+def test_model_provider_fails_with_concurrent_web_tool_spans(tmp_path: Path) -> None:
+    pid = 5160
+    search_id = "search-open"
+    research_id = "research-open"
+    log = tmp_path / "dual-span-provider.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=search_id,
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _tool(
+                    "start",
+                    "research_web_page",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=research_id,
+                    egress_hosts=["example.com"],
+                ),
+                _line(
+                    "api.openai.com",
+                    443,
+                    ts="2026-12-05T10:00:01Z",
+                    pid=pid,
+                    call_id=search_id,
+                ),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=search_id),
+                _tool(
+                    "end",
+                    "research_web_page",
+                    ts="2026-12-05T10:00:02Z",
+                    pid=pid,
+                    call_id=research_id,
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
 def test_research_web_page_redirect_target_passes_unknown_fails(tmp_path: Path) -> None:
     pid = 4400
     call_id = "research-redirect"

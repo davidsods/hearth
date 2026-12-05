@@ -7,6 +7,7 @@ import json
 import socket
 from pathlib import Path
 
+import httpx
 import pytest
 
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
@@ -82,4 +83,56 @@ def test_research_web_page_propagates_tool_call_id_through_thread(
     connect = next(r for r in rows if r.get("kind") != "tool")
     assert start["egress_hosts"] == ["example.com"]
     assert connect.get("tool_call_id") == start["tool_call_id"]
+    assert summarize(log) == 0
+
+
+def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_passes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production fetch path: redirect recording + post-hoc summarize (audit-only policy)."""
+    import hearth_nb.web_search_runtime as runtime
+
+    log = tmp_path / "redirect-chain.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+
+    def _mock_get(url: str, *, follow_redirects: bool = True, timeout: float = 8.0) -> httpx.Response:
+        del follow_redirects, timeout
+        first = httpx.Request("GET", "https://example.com/start")
+        second = httpx.Request("GET", "https://cdn.example.com/final")
+        hop = httpx.Response(
+            302,
+            request=first,
+            headers={"location": "https://cdn.example.com/final"},
+        )
+        return httpx.Response(200, request=second, text="<p>ok</p>", history=[hop])
+
+    monkeypatch.setattr(runtime.httpx, "get", _mock_get)
+    result = asyncio.run(ResearchWebPageTool().execute("https://example.com/start"))
+    assert "ok" in str(result)
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    redirect = next(r for r in rows if r.get("phase") == "redirect")
+    assert redirect["from_host"] == "example.com"
+    assert redirect["to_host"] == "cdn.example.com"
+    start = next(r for r in rows if r.get("phase") == "start")
+    call_id = str(start["tool_call_id"])
+    pid = int(start["pid"])
+    log.write_text(
+        log.read_text(encoding="utf-8")
+        + json.dumps(
+            {
+                "ts": redirect["ts"],
+                "host": "cdn.example.com",
+                "port": 443,
+                "resolved": "cdn.example.com",
+                "pid": pid,
+                "source": "audit-hook",
+                "tool_call_id": call_id,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     assert summarize(log) == 0
