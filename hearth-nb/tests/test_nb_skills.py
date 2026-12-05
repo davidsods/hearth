@@ -152,3 +152,74 @@ def test_edited_skill_drops_from_enabled_prompt(registry: SkillRegistry) -> None
     skill_md = registry.skills_root / "prompt" / "SKILL.md"
     skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     assert registry.list_enabled() == []
+
+
+def test_invoke_denial_names_propose_skill_call(registry: SkillRegistry) -> None:
+    registry.create_draft(name="Hint", description="desc", instructions_md="Do it.")
+    registry.enable("hint")
+    skill_md = registry.skills_root / "hint" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+    msg = str(asyncio.run(InvokeSkillTool(registry).execute(skill_id="hint")))
+    assert "propose_skill(name='Hint'" in msg
+    assert "description='desc'" in msg
+    assert "instructions=" in msg
+
+
+def test_reapprove_via_propose_skill_after_edit(registry: SkillRegistry, gate: ApprovalGate) -> None:
+    chat_id = "reapprove"
+    asyncio.run(
+        ProposeSkillTool(registry, gate, chat_id).execute(
+            name="Flow", description="d", instructions="Original."
+        )
+    )
+    gate.handle_user_reply(chat_id, "yes")
+    skill_md = registry.skills_root / "flow" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nEdited line.\n", encoding="utf-8")
+    denied = asyncio.run(InvokeSkillTool(registry).execute(skill_id="flow"))
+    assert "needs approval again" in str(denied).lower()
+    out = asyncio.run(
+        ProposeSkillTool(registry, gate, chat_id).execute(
+            name="Flow", description="d", instructions="Original."
+        )
+    )
+    assert "APPROVAL_REQUIRED" in str(out)
+    assert "enabled" in (gate.handle_user_reply(chat_id, "yes") or "").lower()
+    playbook = asyncio.run(InvokeSkillTool(registry).execute(skill_id="flow"))
+    assert "Edited line." in str(playbook)
+
+
+def test_decline_reapproval_keeps_invoke_denied(registry: SkillRegistry, gate: ApprovalGate) -> None:
+    chat_id = "decline-re"
+    asyncio.run(
+        ProposeSkillTool(registry, gate, chat_id).execute(
+            name="Stay", description="d", instructions="Body."
+        )
+    )
+    gate.handle_user_reply(chat_id, "yes")
+    skill_md = registry.skills_root / "stay" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nChange.\n", encoding="utf-8")
+    asyncio.run(
+        ProposeSkillTool(registry, gate, chat_id).execute(
+            name="Stay", description="d", instructions="Body."
+        )
+    )
+    gate.handle_user_reply(chat_id, "no")
+    denied = asyncio.run(InvokeSkillTool(registry).execute(skill_id="stay"))
+    assert "needs approval again" in str(denied).lower()
+
+
+def test_unchanged_enabled_skill_propose_no_approval(registry: SkillRegistry, gate: ApprovalGate) -> None:
+    chat_id = "same"
+    asyncio.run(
+        ProposeSkillTool(registry, gate, chat_id).execute(
+            name="Same", description="d", instructions="Stable."
+        )
+    )
+    gate.handle_user_reply(chat_id, "yes")
+    out = asyncio.run(
+        ProposeSkillTool(registry, gate, chat_id).execute(
+            name="Same", description="d", instructions="Stable."
+        )
+    )
+    assert "exists (enabled)" in str(out).lower()
+    assert "APPROVAL_REQUIRED" not in str(out)

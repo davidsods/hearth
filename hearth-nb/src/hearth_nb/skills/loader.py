@@ -107,6 +107,19 @@ class ProposeSkillTool(Tool):
         if existing:
             if existing.status == SkillStatus.DRAFT:
                 return ToolResult(f"Draft {existing.skill_id!r} is already waiting for approval.")
+            if existing.status == SkillStatus.ENABLED and self._registry.skill_needs_reapproval(sid):
+                summary = (
+                    f"Re-approve skill {existing.name!r} ({existing.skill_id}) "
+                    "after its on-disk content changed"
+                )
+                prompt = self._gate.request(
+                    self._chat_id,
+                    action_type="skill_enable",
+                    impact=ImpactTag.BEHAVIOR,
+                    summary=summary,
+                    payload={"skill_id": existing.skill_id, "name": existing.name},
+                )
+                return ToolResult("APPROVAL_REQUIRED — behavior change. Tell the user: " + prompt)
             return ToolResult(f"Skill {sid!r} exists ({existing.status.value}).")
         try:
             rec = self._registry.create_draft(
