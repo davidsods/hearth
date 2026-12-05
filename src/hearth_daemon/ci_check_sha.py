@@ -18,6 +18,8 @@ MISSING_RUN_GRACE_MINUTES = 5
 REQUIRED_JOBS: tuple[tuple[str, str], ...] = (
     ("CI", "install/uninstall scripts (bash -n, shellcheck)"),
     ("CI", "Python tests (pytest)"),
+    ("CI", "Python dependency licenses (supply chain)"),
+    ("CI", "Privacy egress gate (hearth-nb + mock eval)"),
     ("macOS build (Hearth.app)", "Xcode Release build (adhoc)"),
 )
 

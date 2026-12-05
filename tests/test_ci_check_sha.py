@@ -24,6 +24,21 @@ def _success_jobs(run_id: int) -> list[dict]:
     return jobs
 
 
+def _ci_gate_jobs_ok() -> list[dict]:
+    return [
+        {
+            "name": "Python dependency licenses (supply chain)",
+            "conclusion": "success",
+            "status": "completed",
+        },
+        {
+            "name": "Privacy egress gate (hearth-nb + mock eval)",
+            "conclusion": "success",
+            "status": "completed",
+        },
+    ]
+
+
 def test_all_required_jobs_pass() -> None:
     now = _now()
     runs = [
@@ -102,7 +117,7 @@ def test_cancelled_job_not_done() -> None:
         "conclusion": "cancelled",
         "status": "completed",
     }
-    jobs = {301: [shell, pytest_job], 302: [xcode]}
+    jobs = {301: [shell, pytest_job, *_ci_gate_jobs_ok()], 302: [xcode]}
     report = evaluate_ci_runs(runs=runs, jobs_by_run_id=jobs, now=now)
     assert report.exit_code == 1
     assert "cancelled" in report.summary
@@ -136,6 +151,7 @@ def test_stuck_queued_not_done() -> None:
                 "conclusion": "success",
                 "status": "completed",
             },
+            *_ci_gate_jobs_ok(),
         ],
         402: [
             {
@@ -179,6 +195,7 @@ def test_recent_queued_still_running_exit_2() -> None:
                 "status": "in_progress",
                 "conclusion": None,
             },
+            *_ci_gate_jobs_ok(),
         ],
         502: [
             {
@@ -224,6 +241,7 @@ def test_gh_workflow_names_match_required_jobs() -> None:
                 "status": "in_progress",
                 "conclusion": None,
             },
+            *_ci_gate_jobs_ok(),
         ],
         47005132990: [
             {

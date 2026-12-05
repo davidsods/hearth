@@ -10,6 +10,7 @@ wheels/
 *.egg-info/
 .eggs/
 .venv/
+.venv-*/
 venv/
 env/
 .env

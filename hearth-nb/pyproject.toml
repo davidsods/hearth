@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "hearth-nb"
 version = "0.1.0"
 description = "Hearth on nanobot-ai. Separate from the hearth-daemon package."
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 license = { text = "Proprietary" }
 authors = [{ name = "David Sotir" }]
 dependencies = [

@@ -58,8 +58,10 @@ At most **five open PRs** may touch [**hot files**](../AGENTS.md#hot-files) at o
 
 Branch protection (and `scripts/ci-check-sha.sh`) expect these **CI** workflow jobs on the merge commit:
 
-1. **`Python tests (pytest)`** — package install, license checks, eval regression fixtures, full pytest suite.  
-2. **`install/uninstall scripts (bash -n, shellcheck)`** — shell syntax, shellcheck, install/uninstall dry runs.
+1. **`Python tests (pytest)`** — package install, eval regression fixtures, NOTICE packaging smoke, full pytest suite.  
+2. **`install/uninstall scripts (bash -n, shellcheck)`** — shell syntax, shellcheck, install/uninstall dry runs.  
+3. **`Python dependency licenses (supply chain)`** — `pip-licenses` allowlist for **hearth-daemon** and **hearth-nb** (HEA-123).  
+4. **`Privacy egress gate (hearth-nb + mock eval)`** — hermetic hearth-nb chat and mock eval under the HEA-129 egress logger; only loopback Ollama destinations allowed.
 
 The **macOS build (Hearth.app)** workflow also reports **`Xcode Release build (adhoc)`** (real macOS or the Ubuntu stub). See [ci-notes.md](./ci-notes.md).
 

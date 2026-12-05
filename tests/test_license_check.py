@@ -35,10 +35,34 @@ def _run(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path = REPO_
 def test_license_exceptions_file_has_reasons():
     data = yaml.safe_load(EXCEPTIONS.read_text(encoding="utf-8"))
     packages = data.get("packages") or {}
-    assert "python-telegram-bot" in packages
+    for required in ("python-telegram-bot", "chardet", "sigstore-models", "dulwich"):
+        assert required in packages
+    chardet = packages["chardet"]
+    chardet_reason = chardet if isinstance(chardet, str) else chardet.get("reason")
+    assert chardet_reason == "transitive via nanobot-ai; no GPL/AGPL rule"
     for name, meta in packages.items():
         reason = meta if isinstance(meta, str) else meta.get("reason")
         assert reason and str(reason).strip(), f"{name} missing reason"
+
+
+def test_license_policy_allows_multiline_mit_body():
+    mit_body = "MIT License\n\nCopyright (c) Example\n\nPermission is hereby granted"
+    payload = [{"Name": "example-mit", "Version": "1.0.0", "License": mit_body}]
+    tmp_json = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+    json.dump(payload, tmp_json)
+    tmp_json.close()
+    proc = _run(
+        [
+            sys.executable,
+            str(POLICY),
+            "--exceptions",
+            str(EXCEPTIONS),
+            "--licenses-json",
+            tmp_json.name,
+        ]
+    )
+    Path(tmp_json.name).unlink(missing_ok=True)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_license_policy_blocks_gpl_json():
@@ -69,6 +93,8 @@ def test_license_check_passes_runtime_tree():
     proc = _run(["bash", str(LICENSE_CHECK)], env={"HEARTH_LICENSE_CHECK_SKIP_INSTALL": ""})
     assert proc.returncode == 0, proc.stderr or proc.stdout
     assert "License policy OK" in (proc.stdout + proc.stderr)
+
+
 
 
 def test_license_check_blocks_fake_gpl_dependency():

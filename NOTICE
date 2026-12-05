@@ -11,6 +11,12 @@ The Hearth daemon and bundled runtime include open-source components under
 their own licenses. Unless noted as "needs check", identifiers below were taken
 from PyPI or upstream LICENSE files on 2026-12-03. Full audit: docs/LICENSES.md.
 
+hearth-nb (nanobot scaffold; separate package under hearth-nb/)
+  - nanobot-ai 0.4.2 — MIT (HKUDS/nanobot; base runtime for HEA-121)
+    https://github.com/HKUDS/nanobot/blob/v0.4.2/LICENSE
+  - Full transitive set: run bash scripts/license-check.sh with
+    HEARTH_LICENSE_PROJECT_ROOT=hearth-nb (see docs/LICENSES.md).
+
 Python direct dependencies (pyproject.toml)
   - pydantic-ai 2.77.0 — MIT (PyPI)
   - pydantic-evals 2.77.0 — MIT
