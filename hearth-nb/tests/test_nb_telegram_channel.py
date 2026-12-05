@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,18 @@ from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 TOKEN = "123456789:AAFakeTelegramTokenValue_abcdefghijk"
 ALLOWED = 111111111
 OTHER = 222222222
+_STALE_TELEGRAM_BLOCKLIST = (
+    "nanobot.webui",
+    "nanobot.gateway",
+    "nanobot.webui.remote_pairing",
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_stale_blocked_imports_before_telegram_tests() -> None:
+    """``build_telegram_channel`` rejects blocked imports left from unrelated tests."""
+    for name in _STALE_TELEGRAM_BLOCKLIST:
+        sys.modules.pop(name, None)
 
 
 def _settings(tmp_path: Path, base_url: str, **overrides: object) -> HearthSettings:

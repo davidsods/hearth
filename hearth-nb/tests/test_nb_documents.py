@@ -274,22 +274,19 @@ def test_document_turn_no_egress(
     settings = load_settings()
     path = tmp_path / "note.pdf"
     path.write_bytes(build_text_pdf([BODY]))
-    try:
-        asyncio.run(
-            deliver_inbound_document_turn(
-                settings,
-                "chat-doc-2",
-                "Summarize",
-                InboundDocument(
-                    filename="note.pdf",
-                    file_key="f2",
-                    path=path,
-                    declared_bytes=path.stat().st_size,
-                ),
-            )
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-doc-2",
+            "Summarize",
+            InboundDocument(
+                filename="note.pdf",
+                file_key="f2",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
         )
-    finally:
-        monkeypatch.setattr(egress_mod, "_log_path", None, raising=False)
+    )
     rows = [
         json.loads(line)
         for line in log_path.read_text(encoding="utf-8").splitlines()

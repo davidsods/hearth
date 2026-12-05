@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
+from hearth_nb.egress_logger import clear_egress_audit_session
 from hearth_nb.egress_policy import egress_caller_context, log_channel_phase
 
 _TELEGRAM_IP = "149.154.166.110"
@@ -32,7 +33,7 @@ def _reset_egress(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_EGRESS_LOG", raising=False)
     yield
     stop_egress_sampler()
-    egress._log_path = None  # noqa: SLF001
+    clear_egress_audit_session()
 
 
 def _connect_line(*, caller: str | None = None, source: str = "audit-hook") -> str:

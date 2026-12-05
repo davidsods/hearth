@@ -40,12 +40,26 @@ _LSOF_PEER = re.compile(
 )
 
 
+def clear_egress_audit_session() -> None:
+    """Drop in-process audit state (tests; audit hook itself cannot be removed)."""
+    global _log_path
+    with _lock:
+        _log_path = None
+        _hostname_lookups.clear()
+
+
 def maybe_install_egress_logger() -> bool:
     """Enable audit logging when HEARTH_EGRESS_LOG is set. No-op when unset."""
     global _log_path, _hook_installed
-    if _hook_installed:
-        return _log_path is not None
     raw = os.environ.get(_ENV, "").strip()
+    if _hook_installed:
+        if _log_path is not None:
+            return True
+        if not raw:
+            return False
+        _log_path = Path(raw).expanduser()
+        _log_path.parent.mkdir(parents=True, exist_ok=True)
+        return True
     if not raw:
         _hook_installed = True
         return False

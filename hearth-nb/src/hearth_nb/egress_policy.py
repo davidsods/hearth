@@ -97,15 +97,14 @@ def peek_egress_caller() -> str | None:
 
 
 def peek_egress_caller_for_connect(host: str, port: int) -> str | None:
-    """Context override, else stack inference only for non-loopback-Ollama peers.
-
-    Skipping stack walks for ``127.0.0.1:11434`` avoids import side effects when
-    an earlier test left ``HEARTH_EGRESS_LOG`` active during unrelated chat turns.
-    """
+    """Context override, else stack inference for likely Telegram API connects."""
     explicit = current_egress_caller()
     if explicit:
         return explicit
     if (normalize_egress_host(host), port) in _ALLOWED_OLLAMA:
+        return None
+    label = normalize_egress_host(host)
+    if label not in TELEGRAM_API_HOSTS and port != 443:
         return None
     return infer_egress_caller_from_stack()
 
