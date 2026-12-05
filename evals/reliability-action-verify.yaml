@@ -1,5 +1,5 @@
 # HEA-162: action_verify approval pending / denied send replies (no baseline until Mac capture).
-# Hermetic mock_reply cases; run with --mock. --gate skips pass-rate gate until evals/baselines/reliability-action-verify.json exists.
+# Hermetic mock_reply cases; run with --mock only — do not --gate in CI until evals/baselines/reliability-action-verify.json lands in a Mac PR.
 name: hearth-reliability-action-verify
 evaluators:
   - NoToolSyntaxInReply: {}

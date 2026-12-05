@@ -235,30 +235,20 @@ async def _async_main(args: argparse.Namespace) -> int:
     )
 
     baseline_path = args.baseline
-    auto_suite_baseline = bool(args.gate and baseline_path == BASELINE_PATH)
-    if auto_suite_baseline:
+    if args.gate and baseline_path == BASELINE_PATH:
         baseline_path = resolve_baseline_path(ds_path, None)
 
     baseline_data = load_baseline(baseline_path) if baseline_path.is_file() else None
-    gate_without_baseline = bool(auto_suite_baseline and not baseline_path.is_file())
     if args.check_baseline:
         if not baseline_path.is_file():
-            if gate_without_baseline:
-                print(
-                    f"GATE_SKIPPED: no baseline at {baseline_path}; "
-                    "running cases without pass-rate gate until Mac capture.",
-                    file=sys.stderr,
-                )
-            else:
-                print(f"BASELINE_MISSING: {baseline_path}", file=sys.stderr)
-                return 3
-        else:
-            baseline_data = load_baseline(baseline_path)
-            hash_ok = check_content_hash(baseline_data, dataset_path=ds_path)
-            if not hash_ok.ok:
-                for msg in hash_ok.reasons:
-                    print(f"BASELINE_HASH_FAIL: {msg}", file=sys.stderr)
-                return 3
+            print(f"BASELINE_MISSING: {baseline_path}", file=sys.stderr)
+            return 3
+        baseline_data = load_baseline(baseline_path)
+        hash_ok = check_content_hash(baseline_data, dataset_path=ds_path)
+        if not hash_ok.ok:
+            for msg in hash_ok.reasons:
+                print(f"BASELINE_HASH_FAIL: {msg}", file=sys.stderr)
+            return 3
 
     case_filter = set(args.cases) if args.cases else None
     if case_filter:
@@ -323,7 +313,7 @@ async def _async_main(args: argparse.Namespace) -> int:
 
     case_rates = {r.name: r.pass_rate for r in rows if not r.skipped}
 
-    if args.gate and not gate_without_baseline:
+    if args.gate:
         gate = run_regression_gate(
             baseline_path=baseline_path,
             dataset_path=ds_path,
