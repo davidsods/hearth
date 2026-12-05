@@ -60,14 +60,6 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
     return None
 
 
-_ASK_PREFERENCE_VALUE = "What value should I save for that preference?"
-
-
-def incomplete_preference_reply() -> str:
-    """Same sentence the old engine returns when a remember request has no value."""
-    return _ASK_PREFERENCE_VALUE
-
-
 def format_preference_saved_reply(key: str, value: str) -> str:
     label = key.replace("_", " ")
     return f"Saved your preference: {label} is {value}."

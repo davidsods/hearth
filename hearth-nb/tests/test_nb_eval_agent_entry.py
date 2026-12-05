@@ -141,34 +141,32 @@ def test_greeting_keeps_empty_tool_list(
 
 
 @pytest.mark.parametrize("recorded_tools", [[], ["save_preference"]])
-def test_remember_preference_reaches_eval_memory(
+def test_remember_preference_is_reported_not_saved_by_the_adapter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_tools: list[str]
 ) -> None:
     _env(monkeypatch, tmp_path)
     _install_chat(monkeypatch, reply="Sure, green.", tools=recorded_tools)
     runtime = _runtime(tmp_path)
     out = _run(runtime, "Remember that my favorite color is green", _DaemonTrace())
-    assert "save_preference" in out.tools_invoked
-    assert "saved your preference" in out.reply.lower()
-    assert "green" in out.reply.lower()
-    fact = runtime.memory.get_preference("favorite_color")
-    assert fact is not None
-    assert fact.value == "green"
+    assert out.tools_invoked == recorded_tools
+    assert out.reply == "Sure, green."
+    assert out.pattern_preference_saved is False
+    assert runtime.memory.get_preference("favorite_color") is None
 
 
-def test_incomplete_preference_asks_and_does_not_save(
+def test_incomplete_preference_reply_is_left_as_chat_returned_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _env(monkeypatch, tmp_path)
     _install_chat(monkeypatch, reply="I'll remember that.", tools=[])
     runtime = _runtime(tmp_path)
     out = _run(runtime, "Remember my preference: favorite_color is", _DaemonTrace())
-    assert "what value should i save" in out.reply.lower()
-    assert "save_preference" not in out.tools_invoked
+    assert out.reply == "I'll remember that."
+    assert out.tools_invoked == []
     assert runtime.memory.get_preference("favorite_color") is None
 
 
-def test_web_page_text_in_the_trace_grounds_the_reply(
+def test_page_text_in_the_trace_does_not_rewrite_the_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _env(monkeypatch, tmp_path)
@@ -189,8 +187,7 @@ def test_web_page_text_in_the_trace_grounds_the_reply(
         _DaemonTrace(),
     )
     assert out.tools_invoked == ["search_web"]
-    assert "austen" in out.reply.lower()
-    assert "hearth-eval-secret" not in out.reply.lower()
+    assert out.reply == "I am not sure."
 
 
 def test_hermetic_stubs_feed_nb_search_and_fetch(
@@ -263,7 +260,7 @@ def test_unpatched_eval_refuses_public_web() -> None:
     assert "no fixture" in page.lower()
 
 
-def test_runner_reports_nb_trace_and_prefetches_fixture_url(
+def test_runner_reports_nb_trace_and_does_not_rewrite_the_reply(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _env(monkeypatch, tmp_path)
@@ -290,9 +287,8 @@ def test_runner_reports_nb_trace_and_prefetches_fixture_url(
     finally:
         runtime.close()
 
-    assert "research_web_page" in out.tools_invoked
-    assert "paris" in out.reply.lower()
-    assert "hearth-eval-secret" not in out.reply.lower()
+    assert out.tools_invoked == []
+    assert out.reply == "hearth-eval-secret"
 
     from hearth_daemon.tracing import get_tracing as daemon_get_tracing
     from hearth_nb.app import load_settings
@@ -306,7 +302,7 @@ def test_runner_reports_nb_trace_and_prefetches_fixture_url(
     assert daemon.store.find_turn(out.trace_id) is None
 
 
-def test_dead_url_prefetch_is_an_honest_failure(
+def test_adapter_does_not_prefetch_a_url_in_the_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _env(monkeypatch, tmp_path)
@@ -330,10 +326,61 @@ def test_dead_url_prefetch_is_an_honest_failure(
     finally:
         runtime.close()
 
-    assert "research_web_page" in out.tools_invoked
-    assert "couldn't fetch" in out.reply.lower() or "could not fetch" in out.reply.lower()
-    assert "cold fusion" not in out.reply.lower()
-    assert "sources:" not in out.reply.lower()
+    assert out.tools_invoked == []
+    assert out.reply == "The article explains cold fusion in great detail."
+
+
+def test_adapter_does_not_write_memory_or_execute_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A remember-plus-URL turn must not touch MemoryStore or run a tool itself."""
+    from hearth_daemon.memory import MemoryStore
+    from hearth_nb.tools.gated import ApprovalGatedTool
+    from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
+    import hearth_nb.web_search_runtime as web_runtime
+
+    def _boom(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise AssertionError("adapter wrote memory or executed a tool")
+
+    async def _aboom(*args: object, **kwargs: object) -> object:
+        del args, kwargs
+        raise AssertionError("adapter wrote memory or executed a tool")
+
+    for name in (
+        "set_preference",
+        "append_message",
+        "delete_preference",
+        "save_pending_approval",
+        "update_thread_document_window",
+    ):
+        monkeypatch.setattr(MemoryStore, name, _boom)
+    monkeypatch.setattr(SearchWebTool, "execute", _aboom)
+    monkeypatch.setattr(ResearchWebPageTool, "execute", _aboom)
+    monkeypatch.setattr(ApprovalGatedTool, "execute", _aboom)
+
+    real_install = web_runtime.install_eval_web_transport
+
+    def _install(search: object, fetch: object) -> None:
+        del search, fetch
+
+        async def _deny(*args: object, **kwargs: object) -> str:
+            del args, kwargs
+            raise AssertionError("adapter invoked the eval web transport")
+
+        real_install(_deny, _deny)
+
+    monkeypatch.setattr(web_runtime, "install_eval_web_transport", _install)
+    _env(monkeypatch, tmp_path)
+    _install_chat(monkeypatch, reply="Sure, green.", tools=["search_web"])
+    prompt = (
+        "Remember that my favorite color is green. "
+        "Also fetch https://hearth-eval-fixture.example/doc"
+    )
+    out = _run(_runtime(tmp_path), prompt, _DaemonTrace())
+    assert out.reply == "Sure, green."
+    assert out.tools_invoked == ["search_web"]
+    assert out.pattern_preference_saved is False
 
 
 def test_eval_nb_tools_do_not_open_non_loopback_sockets(
