@@ -10,11 +10,13 @@ import pytest
 
 from hearth_nb.app import load_settings
 from hearth_nb.documents.extract import extract_local_document
-from hearth_nb.documents.limits import COULD_NOT_READ, oversize_reply
+from hearth_nb.documents import ingest as ingest_mod
+from hearth_nb.documents.limits import COULD_NOT_READ, TIMEOUT_REPLY, oversize_reply
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
 from hearth_nb.documents.types import InboundDocument
+from hearth_nb.document_memory import document_memory_store
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler
-from document_fixtures import build_text_pdf
+from document_fixtures import build_text_pdf, write_docx, write_pptx, write_xlsx
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 BODY = "Budget is 42 dollars. UNIQUEBODYTOKEN"
@@ -84,6 +86,34 @@ def test_unsupported_and_oversize_unchanged(
     assert result.reason == "unsupported"
 
 
+def _deliver_doc_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    *,
+    path: Path,
+    filename: str,
+    caption: str,
+    model_reply: str,
+) -> str:
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": model_reply}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    return asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            f"chat-{filename}",
+            caption,
+            InboundDocument(
+                filename=filename,
+                file_key=filename,
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+
+
 def test_pdf_answered_from_extracted_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -116,6 +146,113 @@ def test_pdf_answered_from_extracted_text(
     assert "UNIQUEBODYTOKEN" in prompt
     assert "DOCUMENT_START" in prompt
     assert "tools" not in fake_ollama.state.chat_requests[0]
+
+
+@pytest.mark.parametrize(
+    ("filename", "writer", "model_reply"),
+    [
+        ("budget.docx", lambda p: write_docx(p, BODY), "The budget is 42 dollars."),
+        (
+            "budget.xlsx",
+            lambda p: write_xlsx(
+                p,
+                [
+                    ["Budget", "Amount"],
+                    ["Total", "42 dollars"],
+                    ["Token", "UNIQUEBODYTOKEN"],
+                ],
+            ),
+            "The budget is 42 dollars.",
+        ),
+        ("budget.pptx", lambda p: write_pptx(p, [BODY]), "The budget is 42 dollars."),
+    ],
+)
+def test_office_fixtures_extract_and_answer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    filename: str,
+    writer: object,
+    model_reply: str,
+) -> None:
+    path = tmp_path / filename
+    writer(path)  # type: ignore[operator]
+    reply = _deliver_doc_turn(
+        tmp_path,
+        monkeypatch,
+        fake_ollama,
+        path=path,
+        filename=filename,
+        caption="What is the budget?",
+        model_reply=model_reply,
+    )
+    assert f"I read {filename} (the full text)." in reply
+    assert "42" in reply
+    assert not path.exists()
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert "UNIQUEBODYTOKEN" in prompt
+    assert "DOCUMENT_START" in prompt
+
+
+def test_pdf_page_cap_and_declared_oversize_enforced(tmp_path: Path) -> None:
+    path = tmp_path / "pages.pdf"
+    path.write_bytes(
+        build_text_pdf(["page one", "page two secret", "page three secret"])
+    )
+    result = extract_local_document(
+        path,
+        filename=path.name,
+        mime_type=None,
+        declared_bytes=None,
+        max_bytes=1024 * 1024,
+        max_pages=2,
+        max_stored_chars=50_000,
+    )
+    assert result.ok
+    assert result.pages_total == 3
+    joined = "\n".join(result.segments)
+    assert "page two secret" in joined
+    assert "page three secret" not in joined
+
+    big = extract_local_document(
+        path,
+        filename=path.name,
+        mime_type=None,
+        declared_bytes=path.stat().st_size + 1,
+        max_bytes=1024,
+        max_pages=5,
+        max_stored_chars=10_000,
+    )
+    assert big.reason == "oversize"
+
+
+def test_extract_timeout_returns_clear_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    def _slow(*_args, **_kwargs):
+        time.sleep(2)
+        raise AssertionError("should have timed out")
+
+    monkeypatch.setattr(ingest_mod, "extract_local_document", _slow)
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:9")
+    monkeypatch.setenv("HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC", "0.2")
+    settings = load_settings()
+    path = tmp_path / "notes.txt"
+    path.write_text("hello", encoding="utf-8")
+    memory = document_memory_store(settings.data_dir)
+    outcome = asyncio.run(
+        ingest_mod.ingest_inbound_document(
+            settings,
+            memory,
+            "chat-timeout",
+            "Summarize",
+            InboundDocument(filename="notes.txt", file_key="t", path=path),
+        )
+    )
+    assert outcome.user_message == TIMEOUT_REPLY
+    assert not outcome.ok
 
 
 def test_document_turn_no_egress(

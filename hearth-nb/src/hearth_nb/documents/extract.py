@@ -1,7 +1,8 @@
-"""Extract text from a local PDF, Word, or plain-text file.
+"""Extract text from a local PDF, Office Open XML, or plain-text file.
 
-PDF: pypdf (BSD-3-Clause). Word: python-docx (MIT). Text and Markdown: stdlib.
-Scanned pages with no text layer are refused (OCR is out of scope).
+PDF: pypdf (BSD-3-Clause). Word, Excel, and PowerPoint: nanobot's bundled
+``open_document_line_source`` readers (python-docx, openpyxl, python-pptx).
+Text and Markdown: stdlib. Scanned PDFs with no text layer are refused.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ _MIME_EXTENSION = {
     "text/markdown": ".md",
     "text/x-markdown": ".md",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 }
 
 
@@ -46,7 +49,7 @@ def safe_display_name(filename: str) -> str:
 
 
 def classify_document(filename: str, mime_type: str | None) -> str | None:
-    """Return pdf, text, or docx. A known-bad extension is refused even if MIME says otherwise."""
+    """Return pdf, text, docx, xlsx, or pptx. Extension wins over MIME when both are known."""
     suffix = Path(filename or "").suffix.lower()
     if suffix:
         return SUPPORTED_EXTENSIONS.get(suffix)
@@ -119,9 +122,11 @@ def extract_local_document(
         segments, pages_total, reason, error_type = _read_pdf(
             path, max_pages=max_pages, max_stored_chars=max_stored_chars
         )
-    elif kind == "docx":
-        segments, pages_total, reason, error_type = _read_docx(
-            path, max_stored_chars=max_stored_chars
+    elif kind in ("docx", "xlsx", "pptx"):
+        segments, pages_total, reason, error_type = _read_office_nanobot(
+            path,
+            suffix=f".{kind}",
+            max_stored_chars=max_stored_chars,
         )
     else:
         segments, pages_total, reason, error_type = _read_text(
@@ -210,33 +215,50 @@ def _read_text(path: Path, *, max_stored_chars: int) -> tuple[list[str], int, st
     return segments, len(segments), "ok", ""
 
 
-def _read_docx(path: Path, *, max_stored_chars: int) -> tuple[list[str], int, str, str]:
+def _read_office_nanobot(
+    path: Path,
+    *,
+    suffix: str,
+    max_stored_chars: int,
+) -> tuple[list[str], int, str, str]:
+    """Use nanobot's incremental Office readers; apply Hearth sanitize and segment limits."""
     try:
-        from docx import Document
+        from nanobot.utils.document import DocumentExtractionError, open_document_line_source
     except ImportError as exc:
         return [], 0, "corrupt", type(exc).__name__
     try:
-        document = Document(str(path))
-        parts: list[str] = []
-        for paragraph in document.paragraphs:
-            if paragraph.text.strip():
-                parts.append(paragraph.text)
-        for table in document.tables:
-            for row in table.rows:
-                cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
-                if cells:
-                    parts.append(" | ".join(cells))
+        source = open_document_line_source(path, suffix=suffix)
+    except DocumentExtractionError as exc:
+        message = str(exc).lower()
+        if "encrypted" in message:
+            return [], 0, "encrypted", type(exc).__name__
+        return [], 0, "corrupt", type(exc).__name__
     except Exception as exc:
         return [], 0, "corrupt", type(exc).__name__
-    raw = "\n".join(parts)
-    if not raw.strip():
+    if source is None:
+        return [], 0, "unsupported", ""
+    parts: list[str] = []
+    unit_markers = 0
+    try:
+        for line in source.lines:
+            text = line.text
+            if not text.strip():
+                continue
+            if text.startswith("--- Sheet:") or text.startswith("--- Slide "):
+                unit_markers += 1
+            parts.append(text)
+    finally:
+        source.close()
+    if not parts:
         return [], 0, "empty", ""
+    raw = "\n".join(parts)
     cleaned = sanitize_document_text(raw)
     if not cleaned.strip():
-        return [], 0, "injection", ""
+        return [], unit_markers, "injection", ""
     clipped = cleaned[: max(1, max_stored_chars)]
     segments = split_segments(clipped)
-    return segments, len(segments), "ok", ""
+    pages_total = unit_markers if unit_markers else max(1, len(segments))
+    return segments, pages_total, "ok", ""
 
 
 def _clean_parts(raw_parts: list[str], *, max_stored_chars: int) -> tuple[list[str], str]:

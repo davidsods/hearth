@@ -20,6 +20,8 @@ from hearth_nb.tools.gated import ApprovalGatedTool, bind_agent_event_loop, _AGE
 from hearth_nb.tools.registry import wrap_tool
 from mcp.client.stdio import StdioServerParameters
 
+_MCP_TEST_SERVER = Path(__file__).resolve().parent / "fixtures" / "mcp_test_server.py"
+
 
 def _write_config(
     path: Path,
@@ -32,7 +34,7 @@ def _write_config(
             {
                 "name": "hearthtest",
                 "command": sys.executable,
-                "args": ["-m", "hearth_nb.mcp.test_server"],
+                "args": [str(_MCP_TEST_SERVER)],
                 "allowed_tools": ["echo", "write_note"],
                 "side_effect_tools": ["write_note"],
                 "timeout_seconds": 20,
@@ -145,7 +147,7 @@ def test_only_allowlisted_server_spawns_subprocess(tmp_path: Path) -> None:
             await session.aclose()
         assert len(spawned) == 1
         assert spawned[0].command == sys.executable
-        assert list(spawned[0].args) == ["-m", "hearth_nb.mcp.test_server"]
+        assert list(spawned[0].args) == [str(_MCP_TEST_SERVER)]
 
         rogue = tmp_path / "rogue.json"
         _write_config(
@@ -165,7 +167,7 @@ def test_only_allowlisted_server_spawns_subprocess(tmp_path: Path) -> None:
             session2 = await connect_allowlisted_mcp_tools(allowed_cfg)
             await session2.aclose()
         assert len(spawned) == 1
-        assert "-m" in list(spawned[0].args)
+        assert spawned[0].args[0] == str(_MCP_TEST_SERVER)
 
     asyncio.run(_run())
 
