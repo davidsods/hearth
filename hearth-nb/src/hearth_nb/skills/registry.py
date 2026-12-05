@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -77,6 +78,25 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def compute_skill_package_hash(package_dir: Path) -> str:
+    """SHA-256 over package files in stable path order (SKILL.md and siblings)."""
+    root = Path(package_dir)
+    if not root.is_dir():
+        raise ValueError(f"Skill package directory missing: {root}")
+    files = sorted(
+        (p for p in root.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(root).as_posix(),
+    )
+    hasher = hashlib.sha256()
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        hasher.update(rel.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
 class SkillRegistry:
     def __init__(self, db_path: Path, skills_root: Path) -> None:
         self.skills_root = Path(skills_root)
@@ -89,8 +109,17 @@ class SkillRegistry:
                 "id TEXT PRIMARY KEY, name TEXT, description TEXT, status TEXT, "
                 "instructions_md TEXT, manifest_json TEXT, proposed_by TEXT, "
                 "created_at TEXT, enabled_at TEXT);"
-                "CREATE TABLE IF NOT EXISTS skill_allowlist (id TEXT PRIMARY KEY);"
+                "CREATE TABLE IF NOT EXISTS skill_allowlist ("
+                "id TEXT PRIMARY KEY, content_hash TEXT);"
             )
+            cols = {
+                str(row[1])
+                for row in self._conn.execute("PRAGMA table_info(skill_allowlist)")
+            }
+            if "content_hash" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE skill_allowlist ADD COLUMN content_hash TEXT"
+                )
             self._conn.commit()
 
     def _record(self, row: sqlite3.Row) -> SkillRecord:
@@ -115,7 +144,46 @@ class SkillRegistry:
         return [self._record(r) for r in rows]
 
     def list_enabled(self) -> list[SkillRecord]:
-        return [r for r in self.list_all() if r.status == SkillStatus.ENABLED]
+        enabled: list[SkillRecord] = []
+        for rec in self.list_all():
+            if rec.status != SkillStatus.ENABLED:
+                continue
+            try:
+                self._verify_skill_allowlist(rec.skill_id)
+            except ValueError:
+                continue
+            enabled.append(rec)
+        return enabled
+
+    def _verify_skill_allowlist(self, skill_id: str) -> None:
+        sid = validate_skill_id(skill_id)
+        try:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT content_hash FROM skill_allowlist WHERE id=?", (sid,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise ValueError("Skill allowlist unavailable; denying all skills.") from exc
+        if not row:
+            raise ValueError(f"Skill {sid!r} is not approved.")
+        stored = row["content_hash"]
+        if not stored:
+            raise ValueError(
+                f"Skill {sid!r} changed and needs approval again "
+                "(re-propose via skill_enable)."
+            )
+        package_dir = self.skills_root / sid
+        try:
+            current = compute_skill_package_hash(package_dir)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"Skill {sid!r} is enabled but its on-disk package is missing or corrupt."
+            ) from exc
+        if current != str(stored):
+            raise ValueError(
+                f"Skill {sid!r} changed and needs approval again "
+                "(re-propose via skill_enable)."
+            )
 
     def clear_all_for_eval(self) -> None:
         with self._lock:
@@ -148,19 +216,29 @@ class SkillRegistry:
         rec = self.get(sid)
         if not rec:
             raise KeyError(sid)
-        if rec.status == SkillStatus.ENABLED:
-            return rec
         if rec.status == SkillStatus.DISABLED:
             raise ValueError(f"Skill {sid!r} is disabled")
-        write_skill_package(self.skills_root, SkillPackage(rec.skill_id, rec.name, rec.description, rec.instructions_md))
-        ts = _utc_now()
+        if rec.status != SkillStatus.ENABLED:
+            write_skill_package(
+                self.skills_root,
+                SkillPackage(rec.skill_id, rec.name, rec.description, rec.instructions_md),
+            )
+            ts = _utc_now()
+            with self._lock:
+                self._conn.execute(
+                    "UPDATE skills SET status=?, enabled_at=? WHERE id=?",
+                    ("enabled", ts, rec.skill_id),
+                )
+                self._conn.commit()
+        package_dir = self.skills_root / sid
+        content_hash = compute_skill_package_hash(package_dir)
         with self._lock:
-            self._conn.execute("UPDATE skills SET status=?, enabled_at=? WHERE id=?", ("enabled", ts, rec.skill_id))
+            self._conn.execute(
+                "INSERT OR REPLACE INTO skill_allowlist (id, content_hash) VALUES (?, ?)",
+                (sid, content_hash),
+            )
             self._conn.commit()
             row = self._conn.execute("SELECT * FROM skills WHERE id=?", (rec.skill_id,)).fetchone()
-        with self._lock:
-            self._conn.execute("INSERT OR REPLACE INTO skill_allowlist (id) VALUES (?)", (sid,))
-            self._conn.commit()
         return self._record(row)
 
     def invoke_instructions(self, skill_id: str) -> str:
@@ -170,13 +248,7 @@ class SkillRegistry:
             raise KeyError(sid)
         if rec.status != SkillStatus.ENABLED:
             raise ValueError(f"Skill {sid!r} is {rec.status.value}; only enabled skills run.")
-        try:
-            with self._lock:
-                ok = self._conn.execute("SELECT 1 FROM skill_allowlist WHERE id=?", (sid,)).fetchone()
-        except sqlite3.Error as exc:
-            raise ValueError("Skill allowlist unavailable; denying all skills.") from exc
-        if not ok:
-            raise ValueError(f"Skill {sid!r} is not approved.")
+        self._verify_skill_allowlist(sid)
         disk = parse_skill_package(self.skills_root, rec.skill_id)
         if disk is None:
             raise ValueError(f"Skill {sid!r} is enabled but its on-disk package is missing or corrupt.")
