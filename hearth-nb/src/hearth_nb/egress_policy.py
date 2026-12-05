@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import ipaddress
 import json
 import os
@@ -16,18 +17,21 @@ import secrets
 import socket
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
+from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 
 _T = TypeVar("_T")
 
 USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page"})
+CHANNEL_EGRESS = frozenset({"telegram"})
+_SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
 _ALLOWED_OLLAMA = frozenset({("127.0.0.1", 11434), ("::1", 11434)})
 _MODEL_PROVIDER_EXACT = frozenset({
@@ -43,16 +47,70 @@ _TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_nb_tool_call_id",
     default=None,
 )
+_EGRESS_CALLER: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_nb_egress_caller",
+    default=None,
+)
+_EGRESS_STACK_SKIP = frozenset({
+    "hearth_nb.egress_logger",
+    "hearth_nb.egress_policy",
+})
 
 
 def current_tool_call_id() -> str | None:
     return _TOOL_CALL_ID.get()
 
 
+def current_egress_caller() -> str | None:
+    return _EGRESS_CALLER.get()
+
+
+@contextmanager
+def egress_caller_context(caller: str) -> Iterator[None]:
+    if caller not in CHANNEL_EGRESS:
+        raise ValueError(f"unknown egress caller {caller!r}")
+    token = _EGRESS_CALLER.set(caller)
+    try:
+        yield
+    finally:
+        _EGRESS_CALLER.reset(token)
+
+
+def infer_egress_caller_from_stack() -> str | None:
+    """Map socket.connect stacks from python-telegram-bot / channel code to ``telegram``."""
+    for frame_info in inspect.stack()[2:]:
+        mod = frame_info.frame.f_globals.get("__name__") or ""
+        if not isinstance(mod, str) or mod in _EGRESS_STACK_SKIP:
+            continue
+        if mod == "hearth_nb.channels.telegram" or mod.startswith(
+            ("telegram.", "telegram.ext.", "nanobot.channels.telegram")
+        ):
+            return "telegram"
+    return None
+
+
+def peek_egress_caller() -> str | None:
+    explicit = current_egress_caller()
+    if explicit:
+        return explicit
+    return infer_egress_caller_from_stack()
+
+
 @dataclass(frozen=True)
 class _ToolCallSpan:
     call_id: str
     tool: str
+    root_pid: int
+    start: datetime
+    end: datetime | None
+    declared_hosts: frozenset[str]
+    pinned_ips: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ChannelSpan:
+    call_id: str
+    channel: str
     root_pid: int
     start: datetime
     end: datetime | None
@@ -95,6 +153,62 @@ def log_tool_phase(
             record["egress_resolved_ips"] = sorted(pinned)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def log_channel_phase(
+    phase: str,
+    channel: str,
+    *,
+    call_id: str,
+    pid: int | None = None,
+    egress_hosts: Iterable[str] | None = None,
+) -> None:
+    if phase not in {"start", "end"} or channel not in CHANNEL_EGRESS:
+        raise ValueError(f"bad channel phase {phase!r} / {channel!r}")
+    if not call_id.strip():
+        raise ValueError("call_id required")
+    raw = os.environ.get(_EGRESS_ENV, "").strip()
+    if not raw:
+        return
+    path = Path(raw).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record: dict[str, object] = {
+        "kind": "channel",
+        "phase": phase,
+        "channel": channel,
+        "tool_call_id": call_id,
+        "pid": os.getpid() if pid is None else pid,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    if phase == "start" and egress_hosts is not None:
+        hosts = sorted({normalize_egress_host(h) for h in egress_hosts if normalize_egress_host(h)})
+        if hosts:
+            record["egress_hosts"] = hosts
+            pinned: set[str] = set()
+            for host in hosts:
+                pinned.update(_resolve_host_ips(host))
+            record["egress_resolved_ips"] = sorted(pinned)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+@asynccontextmanager
+async def channel_egress_lifecycle(
+    channel: str,
+    *,
+    egress_hosts: Iterable[str],
+) -> AsyncIterator[None]:
+    call_id = secrets.token_hex(8)
+    log_channel_phase(
+        "start",
+        channel,
+        call_id=call_id,
+        egress_hosts=egress_hosts,
+    )
+    try:
+        yield
+    finally:
+        log_channel_phase("end", channel, call_id=call_id)
 
 
 @contextmanager
@@ -190,6 +304,53 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
     return spans
 
 
+def _load_channel_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ChannelSpan]:
+    spans: dict[str, _ChannelSpan] = {}
+    for row in rows:
+        if row.get("kind") != "channel":
+            continue
+        phase = row.get("phase")
+        channel = row.get("channel")
+        call_id = row.get("tool_call_id")
+        pid = row.get("pid")
+        ts = _parse_ts(str(row.get("ts") or ""))
+        if (
+            phase not in {"start", "end"}
+            or not isinstance(channel, str)
+            or channel not in CHANNEL_EGRESS
+            or not isinstance(call_id, str)
+            or not isinstance(pid, int)
+            or ts is None
+        ):
+            continue
+        if phase == "start":
+            declared = _declared_hosts_from_row(row)
+            pinned = _pinned_ips_from_row(row)
+            spans[call_id] = _ChannelSpan(
+                call_id,
+                channel,
+                pid,
+                ts,
+                None,
+                declared,
+                pinned,
+            )
+            continue
+        existing = spans.get(call_id)
+        if existing is None or existing.channel != channel:
+            continue
+        spans[call_id] = _ChannelSpan(
+            call_id,
+            channel,
+            pid,
+            existing.start,
+            ts,
+            existing.declared_hosts,
+            existing.pinned_ips,
+        )
+    return spans
+
+
 def _declared_hosts_from_row(row: dict[str, object]) -> frozenset[str]:
     raw = row.get("egress_hosts")
     if not isinstance(raw, list):
@@ -252,9 +413,93 @@ def _labels_match_declared(
     return False
 
 
+def _telegram_destination_allowed(
+    labels: list[str],
+    channel_spans: dict[str, _ChannelSpan],
+    ts: datetime | None,
+) -> bool:
+    if not labels:
+        return False
+    for label in labels:
+        if label in TELEGRAM_API_HOSTS:
+            return True
+    if ts is None:
+        return False
+    for span in channel_spans.values():
+        if span.channel != "telegram" or not _span_open_at(span, ts):
+            continue
+        if _labels_match_declared(labels, span.declared_hosts, span.pinned_ips):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class _AttributedConnect:
+    ts: datetime
+    pid: int
+    port: int
+    labels: frozenset[str]
+    caller: str
+
+
+def _build_attributed_connect_index(
+    rows: Iterable[dict[str, object]],
+) -> list[_AttributedConnect]:
+    index: list[_AttributedConnect] = []
+    for row in rows:
+        if row.get("kind") in {"tool", "channel"}:
+            continue
+        if str(row.get("source") or "audit-hook") != "audit-hook":
+            continue
+        caller = row.get("caller")
+        if not isinstance(caller, str) or not caller.strip():
+            continue
+        ts = _parse_ts(str(row.get("ts") or ""))
+        pid = row.get("pid")
+        port = int(row.get("port", 0) or 0)
+        if ts is None or not isinstance(pid, int):
+            continue
+        labels = _destination_labels(row)
+        if not labels:
+            continue
+        index.append(
+            _AttributedConnect(
+                ts=ts,
+                pid=pid,
+                port=port,
+                labels=frozenset(labels),
+                caller=caller.strip(),
+            )
+        )
+    return index
+
+
+def _sampler_matches_attributed_caller(
+    row: dict[str, object],
+    ts: datetime,
+    labels: list[str],
+    index: list[_AttributedConnect],
+) -> str | None:
+    conn_pid = row.get("pid")
+    port = int(row.get("port", 0) or 0)
+    if not isinstance(conn_pid, int) or not labels:
+        return None
+    label_set = frozenset(labels)
+    for item in index:
+        if item.pid != conn_pid or item.port != port:
+            continue
+        if not item.labels & label_set:
+            continue
+        if abs(ts - item.ts) <= _SAMPLER_CALLER_WINDOW:
+            return item.caller
+    return None
+
+
 def _classify(
     row: dict[str, object],
     spans: dict[str, _ToolCallSpan],
+    channel_spans: dict[str, _ChannelSpan],
+    attributed: list[_AttributedConnect],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
     port = int(row.get("port", 0) or 0)
@@ -266,6 +511,7 @@ def _classify(
             return False, "model-provider"
     ts = _parse_ts(str(row.get("ts") or ""))
     source = str(row.get("source") or "audit-hook")
+    labels = _destination_labels(row)
     call_id = row.get("tool_call_id")
     if isinstance(call_id, str) and call_id.strip():
         span = spans.get(call_id)
@@ -277,19 +523,25 @@ def _classify(
         ):
             return True, "tool"
         return False, "unattributed"
-    if source != "sampler" or ts is None:
+    caller = row.get("caller")
+    if isinstance(caller, str) and caller.strip() == "telegram":
+        if ts is not None and _telegram_destination_allowed(labels, channel_spans, ts):
+            return True, "telegram"
         return False, "unattributed"
-    conn_pid = row.get("pid")
-    if not isinstance(conn_pid, int):
+    if source == "sampler" and ts is not None:
+        conn_pid = row.get("pid")
+        if isinstance(conn_pid, int) and labels:
+            for span in spans.values():
+                if span.root_pid != conn_pid or not _span_open_at(span, ts):
+                    continue
+                if _labels_match_declared(labels, span.declared_hosts, span.pinned_ips):
+                    return True, "tool-sampler"
+            matched = _sampler_matches_attributed_caller(row, ts, labels, attributed)
+            if matched == "telegram" and _telegram_destination_allowed(
+                labels, channel_spans, ts
+            ):
+                return True, "telegram-sampler"
         return False, "unattributed"
-    labels = _destination_labels(row)
-    if not labels:
-        return False, "unattributed"
-    for span in spans.values():
-        if span.root_pid != conn_pid or not _span_open_at(span, ts):
-            continue
-        if _labels_match_declared(labels, span.declared_hosts, span.pinned_ips):
-            return True, "tool-sampler"
     return False, "unattributed"
 
 
@@ -309,12 +561,14 @@ def summarize(log_path: Path | str) -> int:
                 rows.append(item)
 
     spans = _load_tool_spans(rows)
-    connect_rows = [row for row in rows if row.get("kind") != "tool"]
+    channel_spans = _load_channel_spans(rows)
+    attributed = _build_attributed_connect_index(rows)
+    connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
     failures = 0
     if not connect_rows:
         print("(no connections logged)")
     for row in connect_rows:
-        ok, why = _classify(row, spans)
+        ok, why = _classify(row, spans, channel_spans, attributed)
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
         tag = "PASS" if ok else f"FAIL ({why})"
@@ -325,8 +579,8 @@ def summarize(log_path: Path | str) -> int:
 
     if failures:
         print(
-            "EGRESS_FAIL: outside destination not attributed to a declared web-tool host "
-            "or tool_call_id, or a model-provider host was reached",
+            "EGRESS_FAIL: outside destination not attributed to a declared web-tool host, "
+            "channel caller, or tool_call_id, or a model-provider host was reached",
             file=sys.stderr,
         )
         return 1

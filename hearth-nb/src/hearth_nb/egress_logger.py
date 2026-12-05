@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from hearth_nb.egress_policy import current_tool_call_id
+from hearth_nb.egress_policy import peek_egress_caller
 
 _ENV = "HEARTH_EGRESS_LOG"
 _SAMPLER_INTERVAL_ENV = "HEARTH_EGRESS_SAMPLER_INTERVAL"
@@ -323,6 +324,9 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
     call_id = current_tool_call_id()
     if call_id:
         record["tool_call_id"] = call_id
+    caller = peek_egress_caller()
+    if caller:
+        record["caller"] = caller
     line = json.dumps(record, separators=(",", ":")) + "\n"
     with _lock:
         with _log_path.open("a", encoding="utf-8") as fh:

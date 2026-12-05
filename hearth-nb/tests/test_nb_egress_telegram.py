@@ -1,0 +1,136 @@
+"""Telegram channel egress attribution (HEA-168)."""
+
+from __future__ import annotations
+
+import json
+import socket
+from pathlib import Path
+
+import pytest
+
+from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
+from hearth_nb.egress_policy import egress_caller_context, log_channel_phase
+
+_TELEGRAM_IP = "149.154.166.110"
+_TELEGRAM_PORT = 443
+_TS = "2026-12-05T12:00:01Z"
+_START_TS = "2026-12-05T12:00:00Z"
+_END_TS = "2026-12-05T12:00:05Z"
+_PID = 44001
+_CALL_ID = "tg-call"
+
+
+@pytest.fixture(autouse=True)
+def _reset_egress(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_nb.egress_logger as egress
+
+    stop_egress_sampler()
+    monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
+    monkeypatch.setattr(egress, "_log_path", None, raising=False)
+    monkeypatch.setattr(egress, "_hostname_lookups", set(), raising=False)
+    monkeypatch.setattr(egress, "_sampler_enabled", False, raising=False)
+    monkeypatch.delenv("HEARTH_EGRESS_LOG", raising=False)
+
+
+def _connect_line(*, caller: str | None = None, source: str = "audit-hook") -> str:
+    row: dict[str, object] = {
+        "ts": _TS,
+        "host": _TELEGRAM_IP,
+        "port": _TELEGRAM_PORT,
+        "resolved": _TELEGRAM_IP,
+        "pid": _PID,
+        "source": source,
+    }
+    if caller is not None:
+        row["caller"] = caller
+    return json.dumps(row)
+
+
+def _channel_span(phase: str, *, egress_resolved_ips: list[str]) -> str:
+    row: dict[str, object] = {
+        "kind": "channel",
+        "phase": phase,
+        "channel": "telegram",
+        "tool_call_id": _CALL_ID,
+        "pid": _PID,
+        "ts": _START_TS if phase == "start" else _END_TS,
+        "egress_hosts": ["api.telegram.org"],
+        "egress_resolved_ips": egress_resolved_ips,
+    }
+    return json.dumps(row)
+
+
+def test_telegram_send_path_connect_is_attributed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+    log_channel_phase(
+        "start",
+        "telegram",
+        call_id=_CALL_ID,
+        pid=_PID,
+        egress_hosts=("api.telegram.org",),
+    )
+    sock = socket.socket()
+    try:
+        with egress_caller_context("telegram"):
+            try:
+                sock.connect((_TELEGRAM_IP, _TELEGRAM_PORT))
+            except OSError:
+                pytest.skip("cannot reach planted telegram IP from CI")
+    finally:
+        sock.close()
+    log_channel_phase("end", "telegram", call_id=_CALL_ID, pid=_PID)
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
+    assert connect_rows
+    assert connect_rows[0].get("caller") == "telegram"
+    assert summarize(log) == 0
+
+
+def test_unknown_caller_to_telegram_ip_still_fails(tmp_path: Path) -> None:
+    log = tmp_path / "bad.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _channel_span("start", egress_resolved_ips=[_TELEGRAM_IP]),
+                _connect_line(),
+                _channel_span("end", egress_resolved_ips=[_TELEGRAM_IP]),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
+def test_sampler_telegram_ip_requires_attributed_audit_hook(tmp_path: Path) -> None:
+    ok_log = tmp_path / "sampler-ok.jsonl"
+    ok_log.write_text(
+        "\n".join(
+            [
+                _channel_span("start", egress_resolved_ips=[_TELEGRAM_IP]),
+                _connect_line(caller="telegram"),
+                _connect_line(source="sampler"),
+                _channel_span("end", egress_resolved_ips=[_TELEGRAM_IP]),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(ok_log) == 0
+
+    bad_log = tmp_path / "sampler-bad.jsonl"
+    bad_log.write_text(
+        "\n".join(
+            [
+                _channel_span("start", egress_resolved_ips=[_TELEGRAM_IP]),
+                _connect_line(source="sampler"),
+                _channel_span("end", egress_resolved_ips=[_TELEGRAM_IP]),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(bad_log) == 1
