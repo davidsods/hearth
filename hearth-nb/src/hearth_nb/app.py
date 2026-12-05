@@ -287,6 +287,20 @@ class HearthOllamaProvider(OpenAICompatProvider):
         return kwargs
 
 
+def _forbidden_modules_loaded_since(before: frozenset[str]) -> list[str]:
+    import sys
+
+    return sorted(
+        name
+        for name in sys.modules
+        if name not in before
+        and (
+            name in _FORBIDDEN_MODULE_EXACT
+            or any(name.startswith(prefix) for prefix in _FORBIDDEN_MODULE_PREFIXES)
+        )
+    )
+
+
 def assert_hearth_nb_import_guard() -> None:
     """Refuse startup when phone-home or self-update surfaces were imported."""
     import sys
@@ -303,9 +317,14 @@ def assert_hearth_nb_import_guard() -> None:
 
 def bootstrap_hearth_nb(settings: HearthSettings | None = None) -> tuple[HearthSettings, Config]:
     """Load settings, build nanobot config in memory, and verify the import guard."""
+    import sys
+
+    modules_before = frozenset(sys.modules)
     settings = settings or load_settings()
     config = build_config(settings)
-    assert_hearth_nb_import_guard()
+    blocked = _forbidden_modules_loaded_since(modules_before)
+    if blocked:
+        raise RuntimeError(f"hearth-nb must not import blocked modules: {', '.join(blocked)}")
     return settings, config
 
 

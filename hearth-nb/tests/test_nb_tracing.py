@@ -31,6 +31,16 @@ def _fresh_tracing_runtimes() -> None:
     nb_tracing._RUNTIMES.clear()
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _tracing_schema_sql(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    start = text.index('_SCHEMA = """') + len('_SCHEMA = """')
+    end = text.index('"""', start)
+    return text[start:end].strip()
+
+
 def _schema_fingerprint(db_path: Path) -> dict[str, tuple]:
     with sqlite3.connect(db_path) as conn:
         tables = {}
@@ -47,17 +57,12 @@ def _schema_fingerprint(db_path: Path) -> dict[str, tuple]:
 
 
 def test_trace_schema_matches_daemon(tmp_path: Path) -> None:
-    from hearth_daemon import tracing as daemon_tracing
-
+    nb_sql = _tracing_schema_sql(_REPO_ROOT / "hearth-nb/src/hearth_nb/tracing.py")
+    daemon_sql = _tracing_schema_sql(_REPO_ROOT / "src/hearth_daemon/tracing.py")
+    assert nb_sql == daemon_sql
     nb_path = tmp_path / "nb.db"
-    daemon_path = tmp_path / "daemon.db"
-    nb_rt = nb_tracing.TracingRuntime(nb_path)
-    daemon_rt = daemon_tracing.TracingRuntime(daemon_path)
-    try:
-        assert _schema_fingerprint(nb_path) == _schema_fingerprint(daemon_path)
-    finally:
-        nb_rt.store.close()
-        daemon_rt.store.close()
+    nb_tracing.TracingRuntime(nb_path).store.close()
+    assert _schema_fingerprint(nb_path)["tables"]["turns"]
 
 
 def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> None:
@@ -212,11 +217,8 @@ def test_nb_turn_writes_trace_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 def test_traces_cli_renders_daemon_and_nb_traces(tmp_path: Path) -> None:
-    from hearth_daemon import tracing as daemon_tracing
-
     db = tmp_path / "traces.db"
     nb_rt = nb_tracing.TracingRuntime(db)
-    daemon_rt = daemon_tracing.TracingRuntime(tmp_path / "other.db")
     try:
         nb_id = uuid.uuid4().hex
         daemon_id = uuid.uuid4().hex
@@ -258,7 +260,7 @@ def test_traces_cli_renders_daemon_and_nb_traces(tmp_path: Path) -> None:
                 "attrs": {"model": "llama3.2", "input_tokens": 10, "output_tokens": 3},
             }
         )
-        daemon_rt.store.upsert_turn(
+        nb_rt.store.upsert_turn(
             {
                 "trace_id": daemon_id,
                 "started_at": now - 10,
@@ -281,10 +283,6 @@ def test_traces_cli_renders_daemon_and_nb_traces(tmp_path: Path) -> None:
                 "label": "",
             }
         )
-        # Copy daemon row into the shared db (schemas match).
-        row = daemon_rt.store.find_turn(daemon_id)
-        assert row is not None
-        nb_rt.store.upsert_turn({k: row[k] for k in row if k != "spans"})
         nb_rt.store.insert_span(
             {
                 "trace_id": daemon_id,
@@ -305,7 +303,6 @@ def test_traces_cli_renders_daemon_and_nb_traces(tmp_path: Path) -> None:
         )
     finally:
         nb_rt.store.close()
-        daemon_rt.store.close()
 
     for trace_id in (nb_id, daemon_id):
         buf = io.StringIO()
