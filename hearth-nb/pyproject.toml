@@ -18,6 +18,8 @@ dependencies = [
     "python-telegram-bot==22.8",
     # nanobot-ai requires pypdf>=6.21.3,<7. The daemon package stays on 7.2.0.
     "pypdf==6.21.4",
+    # python-docx (MIT) — same as hearth-daemon for Word extract (HEA-165).
+    "python-docx==1.2.0",
     # nanobot's own ranges, so this package does not retarget them.
     "mcp>=1.26.0,<2.0.0",
     "anthropic>=0.100.0,<1.0.0",
