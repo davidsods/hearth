@@ -112,6 +112,18 @@ cases:
       - IntentRoutingExpectation:
           expected_intent: exact_reply
           require_tool_count: 0
+  - name: hea117_reply_with_exactly_is_echo
+    inputs:
+      prompt: 'Reply with exactly: hearth-hea117-echo'
+    metadata:
+      area: routing
+      source: HEA-117 exact reply must echo, not stub-unavailable routing
+      mock_call_tools: []
+      mock_reply: hearth-hea117-echo
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: hearth-hea117-echo
   - name: rel-route-identity-none
     inputs:
       prompt: What model are you running?

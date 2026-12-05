@@ -131,6 +131,12 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SEC",
         help="Hard per-case timeout (default 90s).",
     )
+    parser.add_argument(
+        "--engine",
+        choices=("old", "nb"),
+        default="old",
+        help="Agent runtime for full-agent turns: old (daemon) or nb (hearth_nb).",
+    )
     return parser
 
 
@@ -225,6 +231,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         eval_seed=args.seed,
         case_timeout_sec=case_timeout,
         run_timeout_sec=run_timeout,
+        engine=args.engine,
     )
 
     baseline_path = args.baseline
@@ -232,7 +239,11 @@ async def _async_main(args: argparse.Namespace) -> int:
         baseline_path = resolve_baseline_path(ds_path, None)
 
     baseline_data = load_baseline(baseline_path) if baseline_path.is_file() else None
-    if args.check_baseline and baseline_data:
+    if args.check_baseline:
+        if not baseline_path.is_file():
+            print(f"BASELINE_MISSING: {baseline_path}", file=sys.stderr)
+            return 3
+        baseline_data = load_baseline(baseline_path)
         hash_ok = check_content_hash(baseline_data, dataset_path=ds_path)
         if not hash_ok.ok:
             for msg in hash_ok.reasons:

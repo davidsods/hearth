@@ -1,0 +1,113 @@
+"""Shared eval harness + nb engine (HEA-158)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from hearth_daemon.eval.loader import load_dataset
+
+REPO = Path(__file__).resolve().parents[2]
+REGRESSION_CASES: tuple[tuple[str, str], ...] = (
+    ("evals/reliability-routing.yaml", "hea117_reply_with_exactly_is_echo"),
+    ("evals/reliability-web-search.yaml", "hea72_long_page_truncated"),
+    ("evals/reliability-web-search.yaml", "rel-web-sf-abbrev-right-city"),
+)
+
+
+def _env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = f"{REPO / 'hearth-nb' / 'src'}:{REPO / 'src'}" + (
+        f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+    )
+    env.setdefault("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    return env
+
+
+def test_regression_case_names_in_shared_yaml() -> None:
+    for dataset_rel, case_name in REGRESSION_CASES:
+        ds = load_dataset(REPO / dataset_rel)
+        names = {c.name for c in ds.cases if c.name}
+        assert case_name in names, f"{case_name} missing from {dataset_rel}"
+
+
+@pytest.mark.parametrize("module", ["hearth_daemon.eval", "hearth_nb.eval"])
+def test_regression_datasets_schema_for_both_entrypoints(module: str) -> None:
+    env = _env()
+    datasets = {p for p, _ in REGRESSION_CASES}
+    for dataset_rel in sorted(datasets):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                module,
+                "--check-schema",
+                "--dataset",
+                str(REPO / dataset_rel),
+            ],
+            cwd=REPO,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "schema OK" in (proc.stdout or "")
+
+
+def test_missing_baseline_errors_clearly(tmp_path: Path) -> None:
+    missing = tmp_path / "no-such-baseline.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hearth_nb.eval",
+            "--dataset",
+            str(REPO / "evals" / "reliability-tools.yaml"),
+            "--mock",
+            "--repeat",
+            "5",
+            "--seed",
+            "42",
+            "--gate",
+            "--baseline",
+            str(missing),
+        ],
+        cwd=REPO,
+        env=_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = (proc.stderr or "") + (proc.stdout or "")
+    assert "baseline file missing" in combined or "BASELINE_MISSING" in combined
+    assert proc.returncode != 0
+
+
+@pytest.mark.asyncio
+async def test_v2_mock_gate_smoke_nb_engine() -> None:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hearth_nb.eval",
+            "--v2",
+            "--mock",
+            "--repeat",
+            "5",
+            "--seed",
+            "42",
+            "--gate",
+        ],
+        cwd=REPO,
+        env=_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "GATE_FAIL" not in (proc.stderr or ""), proc.stderr
+    assert proc.returncode in (0, 1), proc.stderr or proc.stdout

@@ -51,6 +51,7 @@ def compute_run_timeout_sec(
 
 
 EvalMode = Literal["full_agent", "model_only"]
+EvalEngine = Literal["old", "nb"]
 _current_case: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "hearth_eval_case", default=None
 )
@@ -73,6 +74,7 @@ class EvalRunConfig:
     eval_seed: int = 42
     case_timeout_sec: float = CASE_TIMEOUT_SEC
     run_timeout_sec: float = DEFAULT_RUN_TIMEOUT_SEC
+    engine: EvalEngine = "old"
 
 
 class HearthEvalLifecycle(CaseLifecycle):
@@ -312,6 +314,31 @@ class EvalRuntime:
             else contextlib.nullcontext(None)
         )
         with trace_cm as tt:
+            if (
+                self.config.engine == "nb"
+                and model is None
+                and inbound_document is None
+            ):
+                from hearth_nb.eval.agent_entry import run_nb_full_agent_turn
+
+                try:
+                    return await run_nb_full_agent_turn(
+                        self,
+                        chat_id,
+                        prompt,
+                        case_timeout_sec=self.config.case_timeout_sec,
+                        trace_ctx=tt,
+                    )
+                except asyncio.TimeoutError:
+                    if tt is not None:
+                        tt.status = "timeout"
+                    return HearthEvalOutput(
+                        reply=(
+                            f"(eval case timed out after {self.config.case_timeout_sec:.0f}s)"
+                        ),
+                        timed_out=True,
+                        trace_id=getattr(tt, "trace_id", "") or "",
+                    )
             kwargs: dict[str, Any] = {}
             if model is not None:
                 kwargs["model_override"] = model
