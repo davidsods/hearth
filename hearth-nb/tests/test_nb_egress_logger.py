@@ -59,7 +59,7 @@ def test_nb_summarize_fails_on_outside_connect(tmp_path: Path, monkeypatch: pyte
         check=False,
     )
     assert proc.returncode == 1
-    assert "unexpected" in (proc.stdout or "") + (proc.stderr or "")
+    assert "EGRESS_FAIL" in (proc.stdout or "") + (proc.stderr or "")
 
 
 def test_planted_log_line_fails_summarize(tmp_path: Path) -> None:
