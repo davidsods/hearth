@@ -149,12 +149,17 @@ def test_gate_cli_mock_smoke() -> None:
     assert proc.returncode in (0, 1, 5), proc.stderr or proc.stdout
 
 
-def test_gate_exits_missing_baseline_for_baselineless_suite() -> None:
+def test_gate_exits_missing_baseline_for_baselineless_suite(tmp_path: Path) -> None:
     import os
+    import shutil
     import subprocess
     import sys
 
-    dataset = REPO / "evals/reliability-action-verify.yaml"
+    # Use a temp copy with a unique stem so the check keeps working after the real
+    # reliability-action-verify baseline is committed (HEA-162 Mac capture).
+    source = REPO / "evals/reliability-action-verify.yaml"
+    dataset = tmp_path / "hermetic-no-baseline-suite.yaml"
+    shutil.copyfile(source, dataset)
     baseline = REPO / "evals/baselines" / f"{dataset.stem}.json"
     assert dataset.is_file()
     assert not baseline.is_file()
