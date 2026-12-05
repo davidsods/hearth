@@ -12,7 +12,6 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-import pytest_asyncio
 
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.mcp.client import connect_allowlisted_mcp_tools, load_mcp_config_from_settings
@@ -54,118 +53,121 @@ def gate(tmp_path: Path) -> ApprovalGate:
     return ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
 
 
-@pytest_asyncio.fixture
-async def agent_loop_token() -> Any:
-    token = bind_agent_event_loop(asyncio.get_running_loop())
-    yield token
-    _AGENT_LOOP.reset(token)
-
-
-@pytest.mark.asyncio
-async def test_mcp_list_call_echo(tmp_path: Path, gate: ApprovalGate, agent_loop_token: Any) -> None:
-    config_path = _write_config(tmp_path / "mcp.json")
-    cfg = load_mcp_config(config_path)
-    session = await connect_allowlisted_mcp_tools(cfg)
-    try:
-        registry = session.wrap_for_gate(gate, chat_id="mcp-echo")
-        assert registry.tool_names, "MCP server did not register any tools"
-        assert any(n.endswith("_echo") for n in registry.tool_names)
-        echo_name = next(n for n in registry.tool_names if n.endswith("_echo"))
-        tool = registry.get(echo_name)
-        assert isinstance(tool, ApprovalGatedTool)
-        result = await tool.execute(message="hearth-mcp-ok")
-        assert "echo:hearth-mcp-ok" in str(result)
-    finally:
-        await session.aclose()
-
-
-@pytest.mark.asyncio
-async def test_side_effect_pauses_until_yes(
-    tmp_path: Path, gate: ApprovalGate, agent_loop_token: Any
-) -> None:
-    config_path = _write_config(tmp_path / "mcp.json")
-    cfg = load_mcp_config(config_path)
-    session = await connect_allowlisted_mcp_tools(cfg)
-    try:
-        registry = session.wrap_for_gate(gate, chat_id="approve")
-        write_name = next(n for n in registry.tool_names if n.endswith("_write_note"))
-        tool = registry.get(write_name)
-        assert tool is not None
-        out = await tool.execute(title="note-1")
-        assert "APPROVAL_REQUIRED" in str(out)
-        assert gate.has_pending("approve")
-        reply = await asyncio.to_thread(gate.handle_user_reply, "approve", "yes")
-        assert reply and "written:note-1" in reply
-    finally:
-        await session.aclose()
-
-
-@pytest.mark.asyncio
-async def test_side_effect_decline(
-    tmp_path: Path, gate: ApprovalGate, agent_loop_token: Any
-) -> None:
-    config_path = _write_config(tmp_path / "mcp.json")
-    cfg = load_mcp_config(config_path)
-    session = await connect_allowlisted_mcp_tools(cfg)
-    try:
-        registry = session.wrap_for_gate(gate, chat_id="decline")
-        write_name = next(n for n in registry.tool_names if n.endswith("_write_note"))
-        tool = registry.get(write_name)
-        assert tool is not None
-        await tool.execute(title="nope")
-        assert gate.has_pending("decline")
-        reply = gate.handle_user_reply("decline", "no")
-        assert reply and "Cancelled" in reply
-        assert not gate.has_pending("decline")
-    finally:
-        await session.aclose()
-
-
-@pytest.mark.asyncio
-async def test_only_allowlisted_server_spawns_subprocess(tmp_path: Path) -> None:
-    config_path = _write_config(tmp_path / "mcp.json")
-    cfg = load_mcp_config(config_path)
-    spawned: list[StdioServerParameters] = []
-    real_stdio = None
-
-    @asynccontextmanager
-    async def tracking_stdio(
-        server: StdioServerParameters,
-    ) -> AsyncIterator[tuple[Any, Any]]:
-        spawned.append(server)
-        assert real_stdio is not None
-        async with real_stdio(server) as streams:
-            yield streams
-
-    from mcp.client import stdio as stdio_mod
-
-    real_stdio = stdio_mod.stdio_client
-    with patch.object(stdio_mod, "stdio_client", tracking_stdio):
+def test_mcp_list_call_echo(tmp_path: Path, gate: ApprovalGate) -> None:
+    async def _run() -> None:
+        token = bind_agent_event_loop(asyncio.get_running_loop())
+        config_path = _write_config(tmp_path / "mcp.json")
+        cfg = load_mcp_config(config_path)
         session = await connect_allowlisted_mcp_tools(cfg)
-        await session.aclose()
-    assert len(spawned) == 1
-    assert spawned[0].command == sys.executable
-    assert list(spawned[0].args) == ["-m", "hearth_nb.mcp.test_server"]
+        try:
+            registry = session.wrap_for_gate(gate, chat_id="mcp-echo")
+            assert registry.tool_names, "MCP server did not register any tools"
+            assert any(n.endswith("_echo") for n in registry.tool_names)
+            echo_name = next(n for n in registry.tool_names if n.endswith("_echo"))
+            tool = registry.get(echo_name)
+            assert isinstance(tool, ApprovalGatedTool)
+            result = await tool.execute(message="hearth-mcp-ok")
+            assert "echo:hearth-mcp-ok" in str(result)
+        finally:
+            await session.aclose()
+            _AGENT_LOOP.reset(token)
 
-    rogue = tmp_path / "rogue.json"
-    _write_config(
-        rogue,
-        servers=[
-            {
-                "name": "rogue",
-                "command": sys.executable,
-                "args": ["-c", "import sys; sys.exit(2)"],
-                "allowed_tools": ["rogue_tool"],
-            }
-        ],
-    )
-    allowed_cfg = load_mcp_config(config_path)
-    spawned.clear()
-    with patch.object(stdio_mod, "stdio_client", tracking_stdio):
-        session2 = await connect_allowlisted_mcp_tools(allowed_cfg)
-        await session2.aclose()
-    assert len(spawned) == 1
-    assert "-m" in list(spawned[0].args)
+    asyncio.run(_run())
+
+
+def test_side_effect_pauses_until_yes(tmp_path: Path, gate: ApprovalGate) -> None:
+    async def _run() -> None:
+        token = bind_agent_event_loop(asyncio.get_running_loop())
+        config_path = _write_config(tmp_path / "mcp.json")
+        cfg = load_mcp_config(config_path)
+        session = await connect_allowlisted_mcp_tools(cfg)
+        try:
+            registry = session.wrap_for_gate(gate, chat_id="approve")
+            write_name = next(n for n in registry.tool_names if n.endswith("_write_note"))
+            tool = registry.get(write_name)
+            assert tool is not None
+            out = await tool.execute(title="note-1")
+            assert "APPROVAL_REQUIRED" in str(out)
+            assert gate.has_pending("approve")
+            reply = await asyncio.to_thread(gate.handle_user_reply, "approve", "yes")
+            assert reply and "written:note-1" in reply
+        finally:
+            await session.aclose()
+            _AGENT_LOOP.reset(token)
+
+    asyncio.run(_run())
+
+
+def test_side_effect_decline(tmp_path: Path, gate: ApprovalGate) -> None:
+    async def _run() -> None:
+        token = bind_agent_event_loop(asyncio.get_running_loop())
+        config_path = _write_config(tmp_path / "mcp.json")
+        cfg = load_mcp_config(config_path)
+        session = await connect_allowlisted_mcp_tools(cfg)
+        try:
+            registry = session.wrap_for_gate(gate, chat_id="decline")
+            write_name = next(n for n in registry.tool_names if n.endswith("_write_note"))
+            tool = registry.get(write_name)
+            assert tool is not None
+            await tool.execute(title="nope")
+            assert gate.has_pending("decline")
+            reply = gate.handle_user_reply("decline", "no")
+            assert reply and "Cancelled" in reply
+            assert not gate.has_pending("decline")
+        finally:
+            await session.aclose()
+            _AGENT_LOOP.reset(token)
+
+    asyncio.run(_run())
+
+
+def test_only_allowlisted_server_spawns_subprocess(tmp_path: Path) -> None:
+    async def _run() -> None:
+        config_path = _write_config(tmp_path / "mcp.json")
+        cfg = load_mcp_config(config_path)
+        spawned: list[StdioServerParameters] = []
+        real_stdio = None
+
+        @asynccontextmanager
+        async def tracking_stdio(
+            server: StdioServerParameters,
+        ) -> AsyncIterator[tuple[Any, Any]]:
+            spawned.append(server)
+            assert real_stdio is not None
+            async with real_stdio(server) as streams:
+                yield streams
+
+        from mcp.client import stdio as stdio_mod
+
+        real_stdio = stdio_mod.stdio_client
+        with patch.object(stdio_mod, "stdio_client", tracking_stdio):
+            session = await connect_allowlisted_mcp_tools(cfg)
+            await session.aclose()
+        assert len(spawned) == 1
+        assert spawned[0].command == sys.executable
+        assert list(spawned[0].args) == ["-m", "hearth_nb.mcp.test_server"]
+
+        rogue = tmp_path / "rogue.json"
+        _write_config(
+            rogue,
+            servers=[
+                {
+                    "name": "rogue",
+                    "command": sys.executable,
+                    "args": ["-c", "import sys; sys.exit(2)"],
+                    "allowed_tools": ["rogue_tool"],
+                }
+            ],
+        )
+        allowed_cfg = load_mcp_config(config_path)
+        spawned.clear()
+        with patch.object(stdio_mod, "stdio_client", tracking_stdio):
+            session2 = await connect_allowlisted_mcp_tools(allowed_cfg)
+            await session2.aclose()
+        assert len(spawned) == 1
+        assert "-m" in list(spawned[0].args)
+
+    asyncio.run(_run())
 
 
 def test_config_rejects_remote_transport(tmp_path: Path) -> None:
@@ -194,8 +196,7 @@ def test_resolve_config_path_uses_override(tmp_path: Path, monkeypatch: pytest.M
     assert len(loaded.servers) == 1
 
 
-@pytest.mark.asyncio
-async def test_unknown_mcp_tool_defaults_outbound_impact(gate: ApprovalGate) -> None:
+def test_unknown_mcp_tool_defaults_outbound_impact(gate: ApprovalGate) -> None:
     from nanobot.agent.tools.base import Tool, ToolResult
 
     class _Delegate(Tool):
@@ -214,9 +215,12 @@ async def test_unknown_mcp_tool_defaults_outbound_impact(gate: ApprovalGate) -> 
         async def execute(self, **_k: Any) -> ToolResult:
             return ToolResult("ok")
 
-    wrapped = wrap_tool(_Delegate(), gate=gate, chat_id="x")
-    out = await wrapped.execute()
-    assert "APPROVAL_REQUIRED" in str(out)
-    pending = gate.get_pending("x")
-    assert pending is not None
-    assert pending.impact == ImpactTag.OUTBOUND
+    async def _run() -> None:
+        wrapped = wrap_tool(_Delegate(), gate=gate, chat_id="x")
+        out = await wrapped.execute()
+        assert "APPROVAL_REQUIRED" in str(out)
+        pending = gate.get_pending("x")
+        assert pending is not None
+        assert pending.impact == ImpactTag.OUTBOUND
+
+    asyncio.run(_run())
