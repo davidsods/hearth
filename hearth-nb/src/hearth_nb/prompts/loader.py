@@ -1,0 +1,165 @@
+"""Load and compose the default Hearth system prompt for hearth-nb (salvaged from HEA-38)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hearth_nb.app import HearthSettings
+
+logger = logging.getLogger(__name__)
+
+PRODUCT_NAME = "Hearth"
+PROMPT_VERSION = "system_v1"
+_TEMPLATE_NAME = "system_v1.md"
+
+CHARS_PER_TOKEN_ESTIMATE = 4
+
+# Matches ``hearth_daemon.config.Settings.ollama_num_ctx`` default and the lowest
+# ``RAM_NUM_CTX_TIERS`` entry (RAM < 16 GiB → 4096) in hearth-nb and hearth_daemon.
+SMALLEST_RUNTIME_NUM_CTX = 4096
+TYPICAL_USER_MESSAGE_HEADROOM_CHARS = 500
+
+
+def web_research_enabled_from_env() -> bool:
+    raw = os.environ.get("HEARTH_WEB_RESEARCH_ENABLED")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+@lru_cache(maxsize=1)
+def load_system_prompt_template() -> str:
+    """Return the static markdown body (layers 1–4 policy)."""
+    bundled = Path(__file__).resolve().parent / _TEMPLATE_NAME
+    if bundled.is_file():
+        text = bundled.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    raise FileNotFoundError(
+        f"Hearth system prompt {_TEMPLATE_NAME} not found in hearth_nb.prompts package"
+    )
+
+
+def format_runtime_block(settings: HearthSettings) -> str:
+    """Authoritative identity + model line (layer 1 runtime)."""
+    return (
+        f"Runtime (authoritative): {PRODUCT_NAME} on this Mac. Local Ollama model "
+        f"{settings.ollama_model!r} (OpenAI-compatible API at {settings.ollama_base_url}). "
+        "Answer identity and model questions using this line only — never search the web for it."
+    )
+
+
+def format_working_tools_block(
+    settings: HearthSettings,
+    *,
+    offered_tool_names: list[str] | None = None,
+) -> str:
+    """Layer 2: tools the model may use this turn."""
+    if offered_tool_names is not None:
+        names = list(offered_tool_names)
+        lines = "\n".join(f"- {n}" for n in names) if names else "(none this turn)"
+        return f"Working tools (only these may be offered when needed):\n{lines}"
+
+    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
+
+    web_on = web_research_enabled_from_env()
+    names: list[str] = []
+    for entry in HEARTH_TOOL_CATALOG:
+        if entry.status != "real":
+            continue
+        if not tool_name_offered_to_model(entry.name):
+            continue
+        if not web_on and entry.name in ("search_web", "research_web_page"):
+            continue
+        names.append(entry.name)
+    lines = "\n".join(f"- {n}" for n in names)
+    return f"Working tools (only these may be offered when needed):\n{lines}"
+
+
+def format_user_context_block() -> str:
+    """Layer 4 placeholder until hearth-nb wires MemoryStore (HEA-41)."""
+    return (
+        "Person context: (none yet — use save_preference when the user asks to remember something.)"
+    )
+
+
+def format_preferences_block() -> str:
+    return "Known preferences (durable):\n(none yet)"
+
+
+def format_skills_block() -> str:
+    return "Enabled skills:\n(none)"
+
+
+def estimate_token_count(char_count: int) -> int:
+    if char_count <= 0:
+        return 0
+    return (char_count + CHARS_PER_TOKEN_ESTIMATE - 1) // CHARS_PER_TOKEN_ESTIMATE
+
+
+def _message_text_char_len(messages: list[dict[str, Any]]) -> int:
+    total = 0
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += len(content)
+    return total
+
+
+def estimate_turn_prompt_tokens(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+) -> int:
+    """Hearth chars÷4 estimate for nanobot context governance (matches daemon budgeting)."""
+    chars = _message_text_char_len(messages)
+    if tools:
+        chars += len(json.dumps(tools, separators=(",", ":")))
+    return estimate_token_count(chars)
+
+
+def worst_case_offered_tool_names() -> list[str]:
+    """All catalog ``real`` tools (full working-tools block text)."""
+    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
+
+    return [
+        e.name
+        for e in HEARTH_TOOL_CATALOG
+        if e.status == "real" and tool_name_offered_to_model(e.name)
+    ]
+
+
+def compose_hearth_system_prompt(
+    settings: HearthSettings,
+    *,
+    offered_tool_names: list[str] | None = None,
+) -> str:
+    """Static template plus dynamic blocks for one model turn."""
+    parts = [
+        load_system_prompt_template(),
+        format_runtime_block(settings),
+        format_working_tools_block(settings, offered_tool_names=offered_tool_names),
+        format_user_context_block(),
+        format_preferences_block(),
+        format_skills_block(),
+    ]
+    return "\n\n".join(parts)
+
+
+def log_prompt_version_loaded() -> None:
+    logger.info("Hearth system prompt version=%s", PROMPT_VERSION)
+
+
+def log_turn_system_prompt(system_text: str) -> None:
+    chars = len(system_text)
+    logger.info(
+        "prompt_version=%s system_prompt_chars=%s system_prompt_tokens_est=%s",
+        PROMPT_VERSION,
+        chars,
+        estimate_token_count(chars),
+    )

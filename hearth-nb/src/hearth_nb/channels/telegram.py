@@ -16,12 +16,6 @@ from hearth_nb.test_bot_token import require_test_bot_token
 
 logger = logging.getLogger(__name__)
 
-_ROUNDTRIP_SYSTEM = (
-    "You are Hearth, a helpful personal assistant running on the user's Mac. "
-    "Answer briefly in plain text."
-)
-
-
 async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.effective_message
     if message is None or not message.text:
@@ -31,7 +25,7 @@ async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     settings = context.application.bot_data.get("settings")
     try:
-        reply = await chat(text, settings=settings, system_prompt=_ROUNDTRIP_SYSTEM)
+        reply = await chat(text, settings=settings)
     except Exception:
         logger.exception("nb-test chat turn failed")
         await message.reply_text("Sorry, I could not complete that turn.")

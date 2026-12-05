@@ -40,11 +40,18 @@ from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
-from hearth_nb.tools.registry import build_routed_tool_registry
+from hearth_nb.prompts.loader import (
+    compose_hearth_system_prompt,
+    estimate_turn_prompt_tokens,
+    log_turn_system_prompt,
+)
+from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
+# Nanobot context governance only: old engine never sent max_tokens (PR #126 / hearth_daemon).
+HEARTH_NB_CONTEXT_MAX_OUTPUT_RESERVE = 0
 # nanobot 0.4.2 has no config keys for update checks, release feeds, WebUI, or
 # pairing — those modules stay off via import guard + never starting gateway.
 _FORBIDDEN_MODULE_EXACT = frozenset({"langfuse"})
@@ -199,8 +206,19 @@ class HearthOllamaProvider(OpenAICompatProvider):
         self._keep_alive = keep_alive
         self._num_ctx = num_ctx
         self._reasoning_effort = reasoning_effort
-        # Budget reserve only. Main's chat path does not send max_tokens.
-        self.generation = GenerationSettings(temperature=TOOL_TURN_TEMPERATURE, max_tokens=1024)
+        self.generation = GenerationSettings(
+            temperature=TOOL_TURN_TEMPERATURE,
+            max_tokens=HEARTH_NB_CONTEXT_MAX_OUTPUT_RESERVE,
+        )
+
+    def estimate_prompt_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        model: str | None = None,
+    ) -> tuple[int, str]:
+        del model
+        return estimate_turn_prompt_tokens(messages, tools), "hearth_nb_chars_per_4"
 
     def _build_kwargs(self, messages, tools, model, max_tokens, temperature, reasoning_effort, tool_choice, extra_headers=None):  # type: ignore[no-untyped-def]
         del max_tokens, temperature
@@ -360,8 +378,13 @@ async def chat(
         context_window_tokens=config.agents.defaults.context_window_tokens,
     )
     messages: list[dict[str, Any]] = []
-    if system_prompt and system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
+    if system_prompt is not None and system_prompt.strip():
+        composed = system_prompt.strip()
+    else:
+        wire_tools = offered_tool_names(registry) if registry.tool_names else []
+        composed = compose_hearth_system_prompt(settings, offered_tool_names=wire_tools)
+    log_turn_system_prompt(composed)
+    messages.append({"role": "system", "content": composed})
     messages.append({"role": "user", "content": user_text})
     spec = AgentRunSpec(
         initial_messages=messages,
