@@ -1,10 +1,11 @@
-"""Egress summarize policy and tool markers for hearth-nb (HEA-158; stdlib only)."""
+"""Egress summarize policy and tool markers for hearth-nb (HEA-158/163; stdlib only)."""
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
-import subprocess
+import secrets
 import sys
 import time
 from collections.abc import Iterator
@@ -26,18 +27,36 @@ _MODEL_PROVIDER_EXACT = frozenset({
 })
 _MODEL_PROVIDER_SUFFIXES = (".openai.azure.com", ".openrouter.ai")
 
+_TOOL_CALL_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_nb_tool_call_id",
+    default=None,
+)
+
+
+def current_tool_call_id() -> str | None:
+    return _TOOL_CALL_ID.get()
+
 
 @dataclass(frozen=True)
-class _ToolInterval:
+class _ToolCallSpan:
+    call_id: str
     tool: str
     root_pid: int
     start: datetime
     end: datetime | None
 
 
-def log_tool_phase(phase: str, tool: str, *, pid: int | None = None) -> None:
+def log_tool_phase(
+    phase: str,
+    tool: str,
+    *,
+    call_id: str,
+    pid: int | None = None,
+) -> None:
     if phase not in {"start", "end"} or tool not in USER_EGRESS_TOOLS:
         raise ValueError(f"bad tool phase {phase!r} / {tool!r}")
+    if not call_id.strip():
+        raise ValueError("call_id required")
     raw = os.environ.get(_EGRESS_ENV, "").strip()
     if not raw:
         return
@@ -47,6 +66,7 @@ def log_tool_phase(phase: str, tool: str, *, pid: int | None = None) -> None:
         "kind": "tool",
         "phase": phase,
         "tool": tool,
+        "tool_call_id": call_id,
         "pid": os.getpid() if pid is None else pid,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
@@ -56,11 +76,14 @@ def log_tool_phase(phase: str, tool: str, *, pid: int | None = None) -> None:
 
 @contextmanager
 def user_egress_tool(tool: str) -> Iterator[None]:
-    log_tool_phase("start", tool)
+    call_id = secrets.token_hex(8)
+    log_tool_phase("start", tool, call_id=call_id)
+    token = _TOOL_CALL_ID.set(call_id)
     try:
         yield
     finally:
-        log_tool_phase("end", tool)
+        _TOOL_CALL_ID.reset(token)
+        log_tool_phase("end", tool, call_id=call_id)
 
 
 def _parse_ts(raw: str) -> datetime | None:
@@ -84,90 +107,36 @@ def is_model_provider_host(label: str) -> bool:
     return any(host.endswith(suffix) for suffix in _MODEL_PROVIDER_SUFFIXES)
 
 
-def _child_pids(parent: int) -> list[int]:
-    proc_children = Path(f"/proc/{parent}/task/{parent}/children")
-    if proc_children.is_file():
-        try:
-            text = proc_children.read_text(encoding="utf-8").strip()
-        except OSError:
-            return []
-        return [int(p) for p in text.split() if p.isdigit()]
-    try:
-        out = subprocess.run(
-            ["pgrep", "-P", str(parent)],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return []
-    return [int(line) for line in out.stdout.splitlines() if line.strip().isdigit()]
-
-
-def _pid_tree(root: int) -> set[int]:
-    pending, seen = [root], set()
-    while pending:
-        pid = pending.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        pending.extend(p for p in _child_pids(pid) if p not in seen)
-    return seen
-
-
-_tree_cache: dict[int, set[int]] = {}
-
-
-def _tree_for(root_pid: int) -> set[int]:
-    if root_pid not in _tree_cache:
-        _tree_cache[root_pid] = _pid_tree(root_pid)
-    return _tree_cache[root_pid]
-
-
-def _load_tool_intervals(rows: Iterable[dict[str, object]]) -> list[_ToolInterval]:
-    stacks: dict[int, list[tuple[str, datetime]]] = {}
-    intervals: list[_ToolInterval] = []
+def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSpan]:
+    spans: dict[str, _ToolCallSpan] = {}
     for row in rows:
         if row.get("kind") != "tool":
             continue
-        phase, tool, pid = row.get("phase"), row.get("tool"), row.get("pid")
+        phase = row.get("phase")
+        tool = row.get("tool")
+        call_id = row.get("tool_call_id")
+        pid = row.get("pid")
         ts = _parse_ts(str(row.get("ts") or ""))
         if (
             phase not in {"start", "end"}
             or not isinstance(tool, str)
+            or not isinstance(call_id, str)
             or not isinstance(pid, int)
             or tool not in USER_EGRESS_TOOLS
             or ts is None
         ):
             continue
         if phase == "start":
-            stacks.setdefault(pid, []).append((tool, ts))
+            spans[call_id] = _ToolCallSpan(call_id, tool, pid, ts, None)
             continue
-        if not stacks.get(pid):
+        existing = spans.get(call_id)
+        if existing is None or existing.tool != tool:
             continue
-        started_tool, start_ts = stacks[pid].pop()
-        if started_tool != tool:
-            stacks[pid].append((started_tool, start_ts))
-            continue
-        intervals.append(_ToolInterval(tool, pid, start_ts, ts))
-    for pid, pending in stacks.items():
-        for tool, start_ts in pending:
-            intervals.append(_ToolInterval(tool, pid, start_ts, None))
-    return intervals
+        spans[call_id] = _ToolCallSpan(call_id, tool, pid, existing.start, ts)
+    return spans
 
 
-def _active_tools(intervals: list[_ToolInterval], ts: datetime, pid: int) -> set[str]:
-    active: set[str] = set()
-    for interval in intervals:
-        if ts < interval.start or (interval.end is not None and ts > interval.end):
-            continue
-        if pid in _tree_for(interval.root_pid):
-            active.add(interval.tool)
-    return active
-
-
-def _classify(row: dict[str, object], intervals: list[_ToolInterval]) -> tuple[bool, str]:
+def _classify(row: dict[str, object], spans: dict[str, _ToolCallSpan]) -> tuple[bool, str]:
     host = str(row.get("host", ""))
     port = int(row.get("port", 0) or 0)
     if (host, port) in _ALLOWED_OLLAMA:
@@ -176,17 +145,21 @@ def _classify(row: dict[str, object], intervals: list[_ToolInterval]) -> tuple[b
         value = row.get(key)
         if isinstance(value, str) and is_model_provider_host(value):
             return False, "model-provider"
-    ts = _parse_ts(str(row.get("ts") or ""))
-    conn_pid = row.get("pid")
-    if ts is None or not isinstance(conn_pid, int):
+    call_id = row.get("tool_call_id")
+    if not isinstance(call_id, str) or not call_id.strip():
         return False, "unattributed"
-    if _active_tools(intervals, ts, conn_pid) & USER_EGRESS_TOOLS:
-        return True, "tool"
-    return False, "unattributed"
+    span = spans.get(call_id)
+    if span is None or span.tool not in USER_EGRESS_TOOLS:
+        return False, "unattributed"
+    ts = _parse_ts(str(row.get("ts") or ""))
+    if ts is None:
+        return False, "unattributed"
+    if ts < span.start or (span.end is not None and ts > span.end):
+        return False, "unattributed"
+    return True, "tool"
 
 
 def summarize(log_path: Path | str) -> int:
-    _tree_cache.clear()
     rows: list[dict[str, object]] = []
     path = Path(log_path)
     if path.is_file():
@@ -201,13 +174,13 @@ def summarize(log_path: Path | str) -> int:
             if isinstance(item, dict):
                 rows.append(item)
 
-    intervals = _load_tool_intervals(rows)
+    spans = _load_tool_spans(rows)
     connect_rows = [row for row in rows if row.get("kind") != "tool"]
     failures = 0
     if not connect_rows:
         print("(no connections logged)")
     for row in connect_rows:
-        ok, why = _classify(row, intervals)
+        ok, why = _classify(row, spans)
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
         tag = "PASS" if ok else f"FAIL ({why})"
@@ -218,8 +191,8 @@ def summarize(log_path: Path | str) -> int:
 
     if failures:
         print(
-            "EGRESS_FAIL: outside destination not attributed to search_web or "
-            "research_web_page, or a model-provider host was reached",
+            "EGRESS_FAIL: outside destination missing tool_call_id for an allowed tool, "
+            "or a model-provider host was reached",
             file=sys.stderr,
         )
         return 1

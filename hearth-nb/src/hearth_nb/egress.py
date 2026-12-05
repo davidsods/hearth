@@ -1,9 +1,10 @@
-"""hearth-nb egress audit (HEA-129 re-export) and summarize policy (HEA-158)."""
+"""hearth-nb egress audit (HEA-163) and summarize policy (HEA-158)."""
 
 from __future__ import annotations
 
 import sys
 
+from hearth_nb.egress_logger import maybe_install_egress_logger, stop_egress_sampler
 from hearth_nb.egress_policy import summarize
 
 __all__ = [
@@ -12,18 +13,6 @@ __all__ = [
     "stop_egress_sampler",
     "summarize",
 ]
-
-
-def maybe_install_egress_logger() -> bool:
-    from hearth_daemon.egress import maybe_install_egress_logger as _install
-
-    return _install()
-
-
-def stop_egress_sampler() -> None:
-    from hearth_daemon.egress import stop_egress_sampler as _stop
-
-    _stop()
 
 
 def main(argv: list[str] | None = None) -> None:
