@@ -1,0 +1,1 @@
+"""Inbound document helpers for hearth-nb Telegram (full pipeline is a separate ticket)."""

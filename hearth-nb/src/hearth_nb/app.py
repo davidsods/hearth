@@ -28,6 +28,7 @@ from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from hearth_nb.documents.limits import DOCUMENT_MAX_BYTES_DEFAULT
 from hearth_nb.ollama_defaults import (
     default_reasoning_effort_for_model,
     detect_physical_ram_gib,
@@ -169,6 +170,7 @@ class HearthSettings:
     tracing_max_mb: float = float(trace_db.DEFAULT_MAX_MB)
     telegram_allowed_chat_ids: tuple[int, ...] = ()
     telegram_allow_unrestricted: bool = False
+    document_max_bytes: int = DOCUMENT_MAX_BYTES_DEFAULT
 
 
 def load_settings() -> HearthSettings:
@@ -212,7 +214,18 @@ def load_settings() -> HearthSettings:
         ),
         telegram_allowed_chat_ids=_parse_allowed_chat_ids(),
         telegram_allow_unrestricted=_parse_allow_unrestricted(),
+        document_max_bytes=_parse_document_max_bytes(),
     )
+
+
+def _parse_document_max_bytes() -> int:
+    raw = os.environ.get("HEARTH_DOCUMENT_MAX_BYTES")
+    if raw is None or not str(raw).strip():
+        return DOCUMENT_MAX_BYTES_DEFAULT
+    value = int(str(raw).strip())
+    if value < 1:
+        raise ValueError("HEARTH_DOCUMENT_MAX_BYTES must be >= 1")
+    return value
 
 
 def _parse_allowed_chat_ids() -> tuple[int, ...]:
