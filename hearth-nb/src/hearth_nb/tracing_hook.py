@@ -125,6 +125,32 @@ class TracingHook(AgentHook):
             attrs=attrs,
         )
 
+    def record_code_invoked_tool(
+        self,
+        name: str,
+        *,
+        arguments: str,
+        result: str,
+        duration_ms: float = 0.0,
+    ) -> None:
+        """Record a tool Hearth ran in code before the nanobot loop (URL prefetch, etc.)."""
+        if name not in self.tools_invoked:
+            self.tools_invoked.append(name)
+        red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        started = time.time()
+        self._insert_span(
+            name="running tool",
+            kind="tool",
+            started_at=started - (duration_ms / 1000.0),
+            duration_ms=duration_ms,
+            attrs={
+                "tool": name,
+                "arguments": red.text(arguments, tracing.MAX_MESSAGE_CHARS),
+                "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
+                "source": "code",
+            },
+        )
+
     async def after_execute_tool(
         self,
         context: AgentHookContext,
