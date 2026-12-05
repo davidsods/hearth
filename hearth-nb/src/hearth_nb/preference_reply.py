@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import re
 
-from hearth_nb.turn_policy import user_message_preference_incomplete
+from hearth_nb.turn_policy import (
+    user_message_preference_incomplete,
+    user_message_requests_preference_save,
+)
+
+_ASK_PREFERENCE_VALUE = "What value should I save for that preference?"
 
 # Narrow patterns aligned with hearth_daemon.session (no model call required).
 _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -63,3 +68,26 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
 def format_preference_saved_reply(key: str, value: str) -> str:
     label = key.replace("_", " ")
     return f"Saved your preference: {label} is {value}."
+
+
+def incomplete_preference_reply() -> str:
+    return _ASK_PREFERENCE_VALUE
+
+
+def finalize_preference_turn_reply(
+    user_text: str,
+    model_reply: str,
+    *,
+    pattern_saved: tuple[str, str] | None,
+    save_preference_succeeded: bool,
+) -> str:
+    """Replace model prose for remember-intent turns (poisoned history safe)."""
+    if user_message_preference_incomplete(user_text):
+        return _ASK_PREFERENCE_VALUE
+    if pattern_saved is not None:
+        return format_preference_saved_reply(*pattern_saved)
+    if not user_message_requests_preference_save(user_text):
+        return model_reply
+    if save_preference_succeeded:
+        return model_reply
+    return model_reply

@@ -28,6 +28,7 @@ class _DaemonTrace:
 
 
 def _runtime(tmp_path: Path) -> SimpleNamespace:
+    db = tmp_path / "eval-hearth.db"
     return SimpleNamespace(
         config=SimpleNamespace(
             settings=SimpleNamespace(
@@ -36,7 +37,8 @@ def _runtime(tmp_path: Path) -> SimpleNamespace:
                 ollama_num_ctx=4096,
             )
         ),
-        memory=MemoryStore(tmp_path / "eval-hearth.db"),
+        memory=MemoryStore(db),
+        db_path=db,
     )
 
 

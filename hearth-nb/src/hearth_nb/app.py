@@ -46,7 +46,14 @@ from hearth_nb.ollama_defaults import (
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
+from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+from hearth_nb.memory_store import (
+    bind_turn_preference_memory,
+    preference_memory_store,
+    reset_turn_preference_memory,
+)
+from hearth_nb.preference_turn import prepare_preference_turn
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
 from hearth_nb.reminders.runtime import (
@@ -530,7 +537,9 @@ async def chat(
             pool.extend(skill_loader.build_wrapped_skill_tools(rt.registry, gate=approval_gate, chat_id=chat_id))
         if pool:
             if approval_gate is None:
-                raise ValueError("tool_pool requires approval_gate for ApprovalGatedTool wrapping")
+                from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+                approval_gate = approval_gate_for(settings)
             registry = build_routed_tool_registry(
                 pool,
                 user_text=user_text,
@@ -567,6 +576,44 @@ async def chat(
             intent=intent_label,
         )
         from hearth_nb.tools.gated import bind_agent_event_loop
+
+        state.memory = preference_memory_store(settings)
+        mem_token = bind_turn_preference_memory(state.memory)
+        pref = await prepare_preference_turn(
+            user_text,
+            settings=settings,
+            registry=registry,
+            memory=state.memory,
+        )
+        if pref is not None and pref.reply is not None:
+            if pref.tool_results:
+                state.tool_results.extend(pref.tool_results)
+            state.pattern_saved = pref.pattern_saved
+            for name in pref.tools_invoked or []:
+                content = ""
+                if pref.tool_results:
+                    for rec in pref.tool_results:
+                        if rec.name == name:
+                            content = rec.content
+                            break
+                tracing_hook.record_deterministic_tool(name, result=content)
+            reply = finalize_turn_reply(
+                user_text,
+                pref.reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            state.finalized = True
+            if channel_deliveries is not None:
+                channel_deliveries.append(reply)
+            if traced.enabled:
+                traced.final_reply = reply
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_turn_preference_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            return reply
 
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         hook = CompositeHook([integrity, tracing_hook])
@@ -611,6 +658,7 @@ async def chat(
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
 
+            reset_turn_preference_memory(mem_token)
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
