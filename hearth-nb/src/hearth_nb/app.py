@@ -13,11 +13,13 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from ipaddress import ip_address
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
+from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.config.home import set_home_path
 from nanobot.config.schema import Config
@@ -33,10 +35,13 @@ from hearth_nb.ollama_defaults import (
     ollama_reasoning_effort_from_env,
     resolve_default_base_ollama_model,
 )
+from hearth_nb.approvals import ApprovalGate
+from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
-from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn
+from hearth_nb.tools.registry import build_routed_tool_registry
+from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -127,6 +132,7 @@ class HearthSettings:
     ollama_preload_on_startup: bool
     ollama_reasoning_effort: str | None
     data_dir: Path
+    intent_router_mode: str = "deterministic"
 
 
 def load_settings() -> HearthSettings:
@@ -157,6 +163,9 @@ def load_settings() -> HearthSettings:
         ),
         ollama_preload_on_startup=_parse_preload_on_startup(),
         ollama_reasoning_effort=reasoning_effort,
+        intent_router_mode=(
+            os.environ.get("HEARTH_INTENT_ROUTER", "deterministic") or "deterministic"
+        ).lower(),
         data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser(),
     )
 
@@ -312,14 +321,35 @@ async def chat(
     settings: HearthSettings | None = None,
     system_prompt: str | None = None,
     registry: ToolRegistry | None = None,
+    tool_pool: Iterable[Tool] | None = None,
+    approval_gate: ApprovalGate | None = None,
+    chat_id: str = "hearth-nb",
     integrity_state: TurnIntegrityState | None = None,
     channel_deliveries: list[str] | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
+    turn_route = await resolve_turn_route(user_text, settings)
     provider = _provider(config, settings)
-    registry = registry or ToolRegistry()
+    if registry is None:
+        if tool_pool is not None:
+            if approval_gate is None:
+                raise ValueError("tool_pool requires approval_gate for ApprovalGatedTool wrapping")
+            registry = build_routed_tool_registry(
+                tool_pool,
+                user_text=user_text,
+                route=turn_route,
+                gate=approval_gate,
+                chat_id=chat_id,
+            )
+        else:
+            registry = ToolRegistry()
     start_turn()
+    intent = turn_route.turn_intent
+    update_turn(
+        tool_profile=turn_route.tool_profile,
+        turn_intent=intent.value if intent is not None else None,
+    )
     state = integrity_state or TurnIntegrityState(user_text=user_text)
     if integrity_state is not None and not integrity_state.user_text:
         state.user_text = user_text

@@ -8,7 +8,9 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import ApprovalGate, ImpactTag
+from hearth_nb.tool_prepare import resolve_offered_tool_names
 from hearth_nb.tools.gated import ApprovalGatedTool
+from hearth_nb.turn_policy import TurnRoute
 
 TOOL_IMPACT: dict[str, ImpactTag] = {
     "send_outbound_message": ImpactTag.OUTBOUND,
@@ -89,4 +91,31 @@ def build_tool_registry(
     for tool in tools:
         registry.register(wrap_tool(tool, gate=gate, chat_id=chat_id))
     assert_registry_wrapped(registry)
+    return registry
+
+
+def build_routed_tool_registry(
+    tools: Iterable[Tool],
+    *,
+    user_text: str,
+    route: TurnRoute,
+    gate: ApprovalGate,
+    chat_id: str,
+) -> ToolRegistry:
+    """Register only tools the intent router may advertise to the model this turn."""
+    tool_list = list(tools)
+    offered = set(
+        resolve_offered_tool_names(
+            [t.name for t in tool_list],
+            profile=route.tool_profile,
+            user_turn_text=user_text,
+            tool_allowlist=route.tool_allowlist,
+        )
+    )
+    registry = ToolRegistry()
+    for tool in tool_list:
+        if tool.name in offered:
+            registry.register(wrap_tool(tool, gate=gate, chat_id=chat_id))
+    if registry.tool_names:
+        assert_registry_wrapped(registry)
     return registry

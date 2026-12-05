@@ -1,9 +1,16 @@
-"""Turn-level phrase guards (subset ported for action_verify / HEA-114)."""
+"""Turn-level tool gating for small local models (model always runs)."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
+from typing import TYPE_CHECKING
+
+from hearth_nb.tool_prepare import ToolProfile
+
+if TYPE_CHECKING:
+    from hearth_nb.intent_router import TurnIntent
 _EXACT_REPLY = re.compile(
     r"^\s*reply\s+with\s+exactly\s*:\s*(.+?)\s*$",
     re.IGNORECASE | re.DOTALL,
@@ -16,7 +23,12 @@ _MODEL_IDENTITY = re.compile(
     r")\s*\??\s*$",
     re.IGNORECASE,
 )
+_GREETING_ONLY = re.compile(
+    r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you)[!.?\s]*$",
+    re.IGNORECASE,
+)
 
+# User must explicitly ask for web lookup — not for identity, exact text, or chit-chat.
 _PREFERENCE_SAVE_CUES = (
     "remember",
     "don't forget",
@@ -51,6 +63,158 @@ _WEB_RESEARCH_CUES = (
     "open url",
 )
 
+
+RESEARCH_WEB_PAGE_DENIED = (
+    "TOOL_ERROR: research_web_page is only for explicit web lookup requests. "
+    "Answer from your Runtime/identity instructions or ask the user to clarify."
+)
+
+
+@dataclass(frozen=True)
+class TurnRoute:
+    """Per-turn model settings (Ollama always runs)."""
+
+    tool_profile: ToolProfile = "all"
+    """Which function tools may be advertised to the model this turn."""
+
+    omit_model_history: bool = False
+    """When True, prior thread rows are not replayed (exact/identity/greeting/factual)."""
+
+    tool_allowlist: frozenset[str] | None = None
+    """When set, only these tool names may be offered (after stub/profile filters)."""
+
+    turn_intent: TurnIntent | None = None
+    """Classified intent for logging (HEA-47) and local traces (HEA-77)."""
+
+    @property
+    def disable_tools(self) -> bool:
+        """Legacy flag: no tools on the wire for this turn."""
+        return self.tool_profile == "none"
+
+
+def research_web_page_denied(user_turn_text: str) -> str | None:
+    """Return the TOOL_ERROR body when web fetch is not allowed for this user message."""
+    if user_turn_text.strip() and not user_message_requests_web_research(user_turn_text):
+        return RESEARCH_WEB_PAGE_DENIED
+    return None
+
+
+def user_message_is_standalone(text: str) -> bool:
+    """Exact reply, identity, and greeting turns stay free of document context."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    return bool(
+        _EXACT_REPLY.match(stripped)
+        or _MODEL_IDENTITY.match(stripped)
+        or _GREETING_ONLY.match(stripped)
+    )
+
+
+def route_turn(user_text: str) -> TurnRoute:
+    """Choose tool gating for this inbound message (never skips the model)."""
+    from hearth_nb.intent_router import route_from_intent
+
+    return route_from_intent(user_text)
+
+
+def user_message_requests_preference_list(text: str) -> bool:
+    """True when the user asked to read back stored preferences (not save)."""
+    lowered = text.lower()
+    if user_message_requests_preference_save(text):
+        return False
+    list_cues = (
+        "list my saved preferences",
+        "list my preferences",
+        "list preferences",
+        "what preferences",
+        "preferences do you have",
+        "saved preferences",
+        "show my preferences",
+        "preferences you have",
+    )
+    return any(cue in lowered for cue in list_cues)
+
+
+def user_message_contains_https_url(text: str) -> bool:
+    """True when the user message embeds at least one https/http URL."""
+    from hearth_nb.research_url_policy import urls_from_user_text
+
+    return bool(urls_from_user_text(text))
+
+
+def user_message_explicit_url_fetch_only(text: str) -> bool:
+    """True when routing should offer research_web_page (URL in message)."""
+    return user_message_contains_https_url(text)
+
+
+# "What is my favorite color?" / "What's my preferred name?"
+_PREFERENCE_RECALL = re.compile(
+    r"^\s*what(?:'s| is|s)\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def preference_recall_key(text: str) -> str | None:
+    """Preference key for a 'what is my <fact>?' question, or None."""
+    match = _PREFERENCE_RECALL.match(text.strip())
+    if match is None:
+        return None
+    phrase = match.group(1).strip().strip(".").strip()
+    if not phrase:
+        return None
+    key = phrase.lower().replace(" ", "_").replace("-", "_")
+    key = re.sub(r"_+", "_", key).strip("_")
+    if not key or not re.fullmatch(r"[a-z0-9_]+", key):
+        return None
+    return key
+
+
+def user_message_requests_preference_recall(text: str) -> bool:
+    """True when the user is asking for one stored preference by name."""
+    return preference_recall_key(text) is not None
+
+
+def user_message_requests_preference_save(text: str) -> bool:
+    """True when the user asked to remember or set a durable preference."""
+    lowered = text.lower()
+    return any(cue in lowered for cue in _PREFERENCE_SAVE_CUES)
+
+
+def user_message_preference_incomplete(text: str) -> bool:
+    """True when a remember request is missing the value (e.g. ends with 'favorite_color is')."""
+    if not user_message_requests_preference_save(text):
+        return False
+    stripped = text.strip()
+    if re.search(r"(?:^|:)\s*[a-z0-9_ ]+\s+is\s*\.?\s*$", stripped, re.IGNORECASE):
+        return True
+    if re.search(r"\bremember\b.*\bis\s*\.?\s*$", stripped, re.IGNORECASE):
+        return True
+    return False
+
+
+def user_message_is_exact_reply_instruction(text: str) -> bool:
+    """True when the user message is a strict exact-reply instruction."""
+    return bool(_EXACT_REPLY.match(text.strip()))
+
+
+def user_message_requests_web_research(text: str) -> bool:
+    """True when the user asked to fetch or search the web, explicitly or implicitly.
+
+    Explicit: "search the web", "look up", a URL. Implicit (PIP-54): a search/find verb
+    aimed at something outside this Mac ("can you find the bears game score") or a question
+    that needs current information (news, scores, weather, prices). Implicit cues never
+    fire for local file/folder requests or Mail/Calendar/Reminders stubs.
+    """
+    lowered = text.lower()
+    if "google.com" in lowered or "www." in lowered:
+        return True
+    if any(cue in lowered for cue in _WEB_RESEARCH_CUES):
+        return True
+    return user_message_implies_web_research(text)
+
+
+# Search/find verbs that point at the outside world (not "find my file").
 _IMPLICIT_WEB_SEARCH_VERB = re.compile(
     r"\b(?:"
     r"search\s+for"
@@ -64,6 +228,7 @@ _IMPLICIT_WEB_SEARCH_VERB = re.compile(
     re.IGNORECASE,
 )
 
+# Questions that need fresh, real-world information a local model cannot know.
 _IMPLICIT_WEB_FRESHNESS = re.compile(
     r"\b(?:"
     r"latest|news|headlines?|breaking"
@@ -78,25 +243,9 @@ _IMPLICIT_WEB_FRESHNESS = re.compile(
 
 _LOCAL_TARGET = re.compile(r"\b(?:files?|folders?|documents?|spotlight|my\s+mac)\b", re.IGNORECASE)
 
-def user_message_requests_preference_save(text: str) -> bool:
-    lowered = text.lower()
-    return any(cue in lowered for cue in _PREFERENCE_SAVE_CUES)
-
-
-def user_message_is_exact_reply_instruction(text: str) -> bool:
-    return bool(_EXACT_REPLY.match(text.strip()))
-
-
-def user_message_requests_web_research(text: str) -> bool:
-    lowered = text.lower()
-    if "google.com" in lowered or "www." in lowered:
-        return True
-    if any(cue in lowered for cue in _WEB_RESEARCH_CUES):
-        return True
-    return user_message_implies_web_research(text)
-
 
 def user_message_implies_web_research(text: str) -> bool:
+    """True for natural web requests that lack an explicit "search the web" phrase."""
     stripped = text.strip()
     if not stripped:
         return False
@@ -114,6 +263,7 @@ def user_message_implies_web_research(text: str) -> bool:
 
 
 def user_message_requests_stub_capability(text: str) -> bool:
+    """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
     lowered = text.lower()
     if re.search(
         r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?tomorrow",
@@ -143,6 +293,7 @@ def user_message_requests_stub_capability(text: str) -> bool:
 
 
 def user_message_needs_mac_tools(text: str) -> bool:
+    """True when the user asked for file search or skill registry actions."""
     return (
         _looks_like_file_request(text)
         or _looks_like_preference_list_request(text)
@@ -191,6 +342,9 @@ def _looks_like_file_request(text: str) -> bool:
     return any(c in lowered for c in clues)
 
 
+_LOOKS_LIKE_FILE_REQUEST = _looks_like_file_request
+
+
 def _looks_like_skill_request(text: str) -> bool:
     lowered = text.lower()
     clues = (
@@ -201,3 +355,6 @@ def _looks_like_skill_request(text: str) -> bool:
         "run skill",
     )
     return any(c in lowered for c in clues)
+
+
+_LOOKS_LIKE_SKILL_REQUEST = _looks_like_skill_request

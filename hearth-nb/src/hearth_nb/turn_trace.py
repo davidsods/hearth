@@ -8,6 +8,8 @@ from dataclasses import dataclass
 @dataclass
 class TurnTrace:
     tools_offered: list[str] | None = None
+    tool_profile: str | None = None
+    turn_intent: str | None = None
 
 
 _turn: TurnTrace | None = None
@@ -19,9 +21,20 @@ def start_turn() -> TurnTrace:
     return _turn
 
 
-def update_turn(*, tools_offered: list[str] | None = None) -> None:
-    if _turn is not None and tools_offered is not None:
+def update_turn(
+    *,
+    tools_offered: list[str] | None = None,
+    tool_profile: str | None = None,
+    turn_intent: str | None = None,
+) -> None:
+    if _turn is None:
+        return
+    if tools_offered is not None:
         _turn.tools_offered = list(tools_offered)
+    if tool_profile is not None:
+        _turn.tool_profile = tool_profile
+    if turn_intent is not None:
+        _turn.turn_intent = turn_intent
 
 
 def current_turn() -> TurnTrace | None:
