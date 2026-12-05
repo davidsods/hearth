@@ -20,3 +20,5 @@ def test_nb_test_plist_template_uses_nb_test_paths_only() -> None:
     assert "com.hearth.daemon" not in plist
     assert "HEARTH_DATA_DIR" in plist
     assert "hearth_nb" in plist
+    assert "PYTHONPATH" in plist
+    assert "__HEARTH_REPO__/src" in plist

@@ -1,0 +1,15 @@
+# Hermetic nb-engine CI: fake loopback Ollama returns plain "pong" (HEA-133 fixture).
+name: nb-fake-ollama-ci
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: nb-engine-pong
+    inputs:
+      prompt: Say hi
+    metadata:
+      area: ci
+      source: HEA-158 nb eval path without TestModel
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: pong

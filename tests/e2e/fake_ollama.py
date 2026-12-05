@@ -140,6 +140,39 @@ class FakeOllamaServer:
                 else:
                     message["content"] = reply.get("content", "hermetic-ok")
 
+                if body.get("stream"):
+                    text = message.get("content") or ""
+                    chunk = {
+                        "id": "chatcmpl-hermetic",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": state.model_name,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"role": "assistant", "content": text},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                    done = {
+                        "id": "chatcmpl-hermetic",
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": state.model_name,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    }
+                    payload = (
+                        f"data: {json.dumps(chunk)}\n\n"
+                        f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+
                 self._send_json(
                     {
                         "id": "chatcmpl-hermetic",
