@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from pathlib import Path
@@ -34,8 +35,7 @@ def _connect_loopback_discard() -> None:
         sock.close()
 
 
-@pytest.mark.asyncio
-async def test_search_web_propagates_tool_call_id_through_thread(
+def test_search_web_propagates_tool_call_id_through_thread(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -50,7 +50,7 @@ async def test_search_web_propagates_tool_call_id_through_thread(
         return f"ok query={query!r}"
 
     monkeypatch.setattr(runtime, "search_web_sync", fake_search)
-    await SearchWebTool().execute("hello")
+    asyncio.run(SearchWebTool().execute("hello"))
 
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     starts = [r for r in rows if r.get("kind") == "tool" and r.get("phase") == "start"]
@@ -60,8 +60,7 @@ async def test_search_web_propagates_tool_call_id_through_thread(
     assert summarize(log) == 0
 
 
-@pytest.mark.asyncio
-async def test_research_web_page_propagates_tool_call_id_through_thread(
+def test_research_web_page_propagates_tool_call_id_through_thread(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -76,7 +75,7 @@ async def test_research_web_page_propagates_tool_call_id_through_thread(
         return f"fetched {url}"
 
     monkeypatch.setattr(runtime, "fetch_https_page_sync", fake_fetch)
-    await ResearchWebPageTool().execute("https://example.com/article")
+    asyncio.run(ResearchWebPageTool().execute("https://example.com/article"))
 
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     start = next(r for r in rows if r.get("kind") == "tool" and r.get("phase") == "start")
