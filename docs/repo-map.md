@@ -32,6 +32,10 @@ hearth_daemon/
     `hearth_daemon/documents/prompt.py` — Untrusted document prompt, chunk window, and user-facing part label.
     `hearth_daemon/documents/sanitize.py` — Treat extracted document text as untrusted data, not instructions.
     `hearth_daemon/documents/types.py` — Types for local document ingest. No file bytes and no extracted text in logs.
+  engines/
+    `hearth_daemon/engines/` — Optional agent engines. The daemon stays on PydanticAI unless an eval selects one.
+    `hearth_daemon/engines/nanobot_adapter.py` — Eval-only nanobot engine (HKUDS/nanobot v0.4.2, MIT). Not used by the daemon.
+    `hearth_daemon/engines/select.py` — Select the eval agent engine. Default is PydanticAI; nanobot is opt-in.
   eval/
     `hearth_daemon/eval/` — Local agent eval against Ollama (throwaway DB, no Telegram).
     `hearth_daemon/eval/__main__.py` — CLI: Hearth eval v2 via pydantic-evals (`python -m hearth_daemon.eval`).
@@ -92,7 +96,7 @@ hearth_daemon/
   `hearth_daemon/diagnostics.py` — Local diagnostics bundle (HEA-77): recent traces, redacted logs, status. Never uploaded.
   `hearth_daemon/doctor.py` — Health checks for the Mac app and local operators (`hearth-daemon --doctor`).
   `hearth_daemon/download_config.py` — Public install download URLs (HEARTH_DOWNLOAD_BASE) — no secrets embedded.
-  `hearth_daemon/egress.py` — Dev/eval egress audit hook plus lsof/proc sampler (HEA-129/161; stdlib only).
+  `hearth_daemon/egress.py` — Dev/eval egress audit via sys.addaudithook plus optional process sampler (HEA-129/161).
   `hearth_daemon/everyday.py` — Deterministic everyday math, units, dates, and time zones (HEA-79).
   `hearth_daemon/install_state.py` — Machine-readable install snapshot written by install-dev.sh (no secrets).
   `hearth_daemon/intent_router.py` — Deterministic per-turn intent classification (HEA-47).

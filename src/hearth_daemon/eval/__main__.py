@@ -131,6 +131,15 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SEC",
         help="Hard per-case timeout (default 90s).",
     )
+    parser.add_argument(
+        "--engine",
+        choices=("pydantic", "nanobot"),
+        default=None,
+        help=(
+            "Agent engine for this run. Default pydantic (also HEARTH_EVAL_ENGINE). "
+            "nanobot is the HEA-121 spike and needs the optional extra."
+        ),
+    )
     return parser
 
 
@@ -216,6 +225,14 @@ async def _async_main(args: argparse.Namespace) -> int:
     case_count = len([c for c in dataset.cases if not args.cases or c.name in set(args.cases)])
     run_timeout = compute_run_timeout_sec(case_count, repeat, case_timeout)
 
+    from hearth_daemon.engines.select import install_eval_engine
+
+    try:
+        engine = install_eval_engine(args.engine)
+    except (RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
     run_config = EvalRunConfig(
         settings=settings,
         work_dir=eval_work,
@@ -275,7 +292,8 @@ async def _async_main(args: argparse.Namespace) -> int:
     overall_rate = passed / max(1, total)
     print(
         f"\n{passed}/{total} passed ({overall_rate * 100:.1f}%) "
-        f"dataset={dataset.name!r} mode={args.mode} model={settings.ollama_model!r} "
+        f"dataset={dataset.name!r} mode={args.mode} engine={engine} "
+        f"model={settings.ollama_model!r} "
         f"{format_seed_report(args.seed, repeat=repeat)} flaky={len(flaky)} "
         f"outcome_consistency={consistency.outcome_consistency_rate:.1%} "
         f"mean_tool_var={consistency.mean_tool_sequence_variance:.3f} "
