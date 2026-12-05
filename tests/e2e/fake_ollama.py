@@ -1,4 +1,4 @@
-"""Minimal fake Ollama (native /api/tags + OpenAI /v1/chat/completions)."""
+"""Minimal fake Ollama (native /api/tags, /api/chat, OpenAI /v1/chat/completions)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,11 @@ class ChatScript:
     hang_forever: bool = False
 
 
+DEFAULT_INTENT_ROUTER_JSON = json.dumps(
+    {"intent": "question_no_tools", "confidence": 0.9}
+)
+
+
 @dataclass
 class FakeOllamaState:
     model_name: str
@@ -29,6 +34,8 @@ class FakeOllamaState:
     _script_index: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
     chat_requests: list[dict[str, Any]] = field(default_factory=list)
+    native_chat_requests: list[dict[str, Any]] = field(default_factory=list)
+    intent_router_json: str = DEFAULT_INTENT_ROUTER_JSON
 
     def set_chat_script(self, script: ChatScript) -> None:
         with self._lock:
@@ -108,6 +115,22 @@ class FakeOllamaServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 path = urlparse(self.path).path
+                if path == "/api/chat":
+                    body = self._read_json()
+                    with state._lock:
+                        state.native_chat_requests.append(body)
+                    with state._lock:
+                        router_json = state.intent_router_json
+                    self._send_json(
+                        {
+                            "model": state.model_name,
+                            "created_at": "1970-01-01T00:00:00Z",
+                            "message": {"role": "assistant", "content": router_json},
+                            "done": True,
+                        }
+                    )
+                    return
+
                 if path != "/v1/chat/completions":
                     self.send_response(404)
                     self.end_headers()

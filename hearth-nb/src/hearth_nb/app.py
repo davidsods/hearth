@@ -132,7 +132,7 @@ class HearthSettings:
     ollama_preload_on_startup: bool
     ollama_reasoning_effort: str | None
     data_dir: Path
-    intent_router_mode: str = "deterministic"
+    intent_router_mode: str = "hybrid"
 
 
 def load_settings() -> HearthSettings:
@@ -164,7 +164,7 @@ def load_settings() -> HearthSettings:
         ollama_preload_on_startup=_parse_preload_on_startup(),
         ollama_reasoning_effort=reasoning_effort,
         intent_router_mode=(
-            os.environ.get("HEARTH_INTENT_ROUTER", "deterministic") or "deterministic"
+            os.environ.get("HEARTH_INTENT_ROUTER", "hybrid") or "hybrid"
         ).lower(),
         data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser(),
     )

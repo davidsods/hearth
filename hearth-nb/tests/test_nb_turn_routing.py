@@ -3,19 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-from hearth_nb.app import chat, current_turn
+from hearth_nb.app import chat, current_turn, load_settings
 from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.tool_prepare import offered_tools_for_user_turn
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 from hearth_nb.turn_policy import route_turn
+from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
 @pytest.mark.parametrize(
@@ -45,54 +43,20 @@ def test_web_search_offers_web_tools() -> None:
     assert names == ["search_web", "research_web_page"]
 
 
-class _FakeOllama(BaseHTTPRequestHandler):
-    bodies: list[dict] = []
-
-    def do_POST(self) -> None:  # noqa: N802
-        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        _FakeOllama.bodies.append(json.loads(raw))
-        chunk = {
-            "id": "chatcmpl-test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "llama3.2",
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {"role": "assistant", "content": "ok"},
-                    "finish_reason": None,
-                }
-            ],
-        }
-        done = {
-            "id": "chatcmpl-test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "llama3.2",
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        }
-        payload = (
-            f"data: {json.dumps(chunk)}\n\ndata: {json.dumps(done)}\n\ndata: [DONE]\n\n"
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, format: str, *args: object) -> None:
-        return
+@pytest.fixture
+def fake_ollama() -> FakeOllamaServer:
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "ok"}]))
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
 
 
 @pytest.fixture
-def ollama_url() -> str:
-    _FakeOllama.bodies = []
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOllama)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/v1"
-    finally:
-        server.shutdown()
+def ollama_url(fake_ollama: FakeOllamaServer) -> str:
+    return fake_ollama.base_url
 
 
 def _boot_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> None:
@@ -101,7 +65,7 @@ def _boot_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) ->
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", base_url)
-    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
     for name in (
         "HEARTH_OLLAMA_NUM_CTX",
         "HEARTH_OLLAMA_KEEP_ALIVE",
@@ -111,14 +75,24 @@ def _boot_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) ->
         monkeypatch.delenv(name, raising=False)
 
 
+def test_load_settings_default_intent_router_hybrid(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+    assert load_settings().intent_router_mode == "hybrid"
+
+
 def _gate(tmp_path: Path) -> ApprovalGate:
     return ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
 
 
 def test_tool_profile_none_sends_zero_tool_definitions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    ollama_url: str,
 ) -> None:
-    """Factual chat routes tool_profile=none; Ollama body has no tools key."""
+    """Factual chat (hybrid default) routes tool_profile=none; Ollama body has no tools key."""
     _boot_env(monkeypatch, tmp_path, ollama_url)
     gate = _gate(tmp_path)
     pool = [SearchWebTool(), ResearchWebPageTool()]
@@ -129,7 +103,8 @@ def test_tool_profile_none_sends_zero_tool_definitions(
             approval_gate=gate,
         )
     )
-    body = _FakeOllama.bodies[0]
+    assert fake_ollama.state.native_chat_requests, "hybrid router should call /api/chat"
+    body = fake_ollama.state.chat_requests[0]
     assert "tools" not in body
     trace = current_turn()
     assert trace is not None
@@ -139,7 +114,10 @@ def test_tool_profile_none_sends_zero_tool_definitions(
 
 
 def test_web_turn_advertises_search_web(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    ollama_url: str,
 ) -> None:
     _boot_env(monkeypatch, tmp_path, ollama_url)
     gate = _gate(tmp_path)
@@ -151,7 +129,7 @@ def test_web_turn_advertises_search_web(
             approval_gate=gate,
         )
     )
-    body = _FakeOllama.bodies[0]
+    body = fake_ollama.state.chat_requests[0]
     tools = body.get("tools") or []
     names = [
         (t.get("function") or {}).get("name") or t.get("name")
