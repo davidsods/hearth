@@ -1,19 +1,31 @@
-"""Egress summarize policy and tool markers for hearth-nb (HEA-158/163; stdlib only)."""
+"""Egress summarize policy and tool markers for hearth-nb (HEA-158/163/161; stdlib only).
+
+Sampler attribution resolves declared hostnames to IPs at summarize time via
+``socket.getaddrinfo``; CDN or DNS drift between connect and summarize can miss a
+legitimate primp socket that logged only a raw IP.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from typing import Any, TypeVar
+
+from hearth_nb.egress_hosts import normalize_egress_host
+
+_T = TypeVar("_T")
 
 USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page"})
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
@@ -44,6 +56,7 @@ class _ToolCallSpan:
     root_pid: int
     start: datetime
     end: datetime | None
+    declared_hosts: frozenset[str]
 
 
 def log_tool_phase(
@@ -52,6 +65,7 @@ def log_tool_phase(
     *,
     call_id: str,
     pid: int | None = None,
+    egress_hosts: Iterable[str] | None = None,
 ) -> None:
     if phase not in {"start", "end"} or tool not in USER_EGRESS_TOOLS:
         raise ValueError(f"bad tool phase {phase!r} / {tool!r}")
@@ -62,7 +76,7 @@ def log_tool_phase(
         return
     path = Path(raw).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    record = {
+    record: dict[str, object] = {
         "kind": "tool",
         "phase": phase,
         "tool": tool,
@@ -70,20 +84,34 @@ def log_tool_phase(
         "pid": os.getpid() if pid is None else pid,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if phase == "start" and egress_hosts is not None:
+        hosts = sorted({normalize_egress_host(h) for h in egress_hosts if normalize_egress_host(h)})
+        if hosts:
+            record["egress_hosts"] = hosts
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 @contextmanager
-def user_egress_tool(tool: str) -> Iterator[None]:
+def user_egress_tool(
+    tool: str,
+    *,
+    declared_hosts: Iterable[str] | None = None,
+) -> Iterator[None]:
     call_id = secrets.token_hex(8)
-    log_tool_phase("start", tool, call_id=call_id)
+    log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
     token = _TOOL_CALL_ID.set(call_id)
     try:
         yield
     finally:
         _TOOL_CALL_ID.reset(token)
         log_tool_phase("end", tool, call_id=call_id)
+
+
+async def to_thread_with_context(func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
+    """Run sync work on a thread pool worker with the current contextvars."""
+    ctx = contextvars.copy_context()
+    return await asyncio.to_thread(ctx.run, func, *args, **kwargs)
 
 
 def _parse_ts(raw: str) -> datetime | None:
@@ -127,16 +155,84 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
         ):
             continue
         if phase == "start":
-            spans[call_id] = _ToolCallSpan(call_id, tool, pid, ts, None)
+            declared = _declared_hosts_from_row(row)
+            spans[call_id] = _ToolCallSpan(call_id, tool, pid, ts, None, declared)
             continue
         existing = spans.get(call_id)
         if existing is None or existing.tool != tool:
             continue
-        spans[call_id] = _ToolCallSpan(call_id, tool, pid, existing.start, ts)
+        spans[call_id] = _ToolCallSpan(
+            call_id, tool, pid, existing.start, ts, existing.declared_hosts
+        )
     return spans
 
 
-def _classify(row: dict[str, object], spans: dict[str, _ToolCallSpan]) -> tuple[bool, str]:
+def _declared_hosts_from_row(row: dict[str, object]) -> frozenset[str]:
+    raw = row.get("egress_hosts")
+    if not isinstance(raw, list):
+        return frozenset()
+    hosts = {normalize_egress_host(str(item)) for item in raw if str(item).strip()}
+    return frozenset(h for h in hosts if h)
+
+
+def _span_open_at(span: _ToolCallSpan, ts: datetime) -> bool:
+    if ts < span.start:
+        return False
+    return span.end is None or ts <= span.end
+
+
+def _destination_labels(row: dict[str, object]) -> list[str]:
+    labels: list[str] = []
+    for key in ("host", "resolved"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            labels.append(normalize_egress_host(value))
+    return labels
+
+
+def _resolved_ips_for_host(host: str, cache: dict[str, frozenset[str]]) -> frozenset[str]:
+    if host in cache:
+        return cache[host]
+    ips: set[str] = set()
+    try:
+        for family, _, _, _, sockaddr in socket.getaddrinfo(host, None):
+            if family not in (socket.AF_INET, socket.AF_INET6):
+                continue
+            ips.add(normalize_egress_host(str(sockaddr[0])))
+    except OSError:
+        pass
+    frozen = frozenset(ips)
+    cache[host] = frozen
+    return frozen
+
+
+def _labels_match_declared(
+    labels: list[str],
+    declared: frozenset[str],
+    ip_cache: dict[str, frozenset[str]],
+) -> bool:
+    if not declared:
+        return False
+    declared_ips: set[str] = set()
+    for host in declared:
+        declared_ips.update(_resolved_ips_for_host(host, ip_cache))
+    for label in labels:
+        if label in declared or label in declared_ips:
+            return True
+        try:
+            ipaddress.ip_address(label)
+        except ValueError:
+            continue
+        if label in declared_ips:
+            return True
+    return False
+
+
+def _classify(
+    row: dict[str, object],
+    spans: dict[str, _ToolCallSpan],
+    ip_cache: dict[str, frozenset[str]],
+) -> tuple[bool, str]:
     host = str(row.get("host", ""))
     port = int(row.get("port", 0) or 0)
     if (host, port) in _ALLOWED_OLLAMA:
@@ -145,18 +241,33 @@ def _classify(row: dict[str, object], spans: dict[str, _ToolCallSpan]) -> tuple[
         value = row.get(key)
         if isinstance(value, str) and is_model_provider_host(value):
             return False, "model-provider"
-    call_id = row.get("tool_call_id")
-    if not isinstance(call_id, str) or not call_id.strip():
-        return False, "unattributed"
-    span = spans.get(call_id)
-    if span is None or span.tool not in USER_EGRESS_TOOLS:
-        return False, "unattributed"
     ts = _parse_ts(str(row.get("ts") or ""))
-    if ts is None:
+    source = str(row.get("source") or "audit-hook")
+    call_id = row.get("tool_call_id")
+    if isinstance(call_id, str) and call_id.strip():
+        span = spans.get(call_id)
+        if (
+            span is not None
+            and span.tool in USER_EGRESS_TOOLS
+            and ts is not None
+            and _span_open_at(span, ts)
+        ):
+            return True, "tool"
         return False, "unattributed"
-    if ts < span.start or (span.end is not None and ts > span.end):
+    if source != "sampler" or ts is None:
         return False, "unattributed"
-    return True, "tool"
+    conn_pid = row.get("pid")
+    if not isinstance(conn_pid, int):
+        return False, "unattributed"
+    labels = _destination_labels(row)
+    if not labels:
+        return False, "unattributed"
+    for span in spans.values():
+        if span.root_pid != conn_pid or not _span_open_at(span, ts):
+            continue
+        if _labels_match_declared(labels, span.declared_hosts, ip_cache):
+            return True, "tool-sampler"
+    return False, "unattributed"
 
 
 def summarize(log_path: Path | str) -> int:
@@ -175,12 +286,13 @@ def summarize(log_path: Path | str) -> int:
                 rows.append(item)
 
     spans = _load_tool_spans(rows)
+    ip_cache: dict[str, frozenset[str]] = {}
     connect_rows = [row for row in rows if row.get("kind") != "tool"]
     failures = 0
     if not connect_rows:
         print("(no connections logged)")
     for row in connect_rows:
-        ok, why = _classify(row, spans)
+        ok, why = _classify(row, spans, ip_cache)
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
         tag = "PASS" if ok else f"FAIL ({why})"
@@ -191,8 +303,8 @@ def summarize(log_path: Path | str) -> int:
 
     if failures:
         print(
-            "EGRESS_FAIL: outside destination missing tool_call_id for an allowed tool, "
-            "or a model-provider host was reached",
+            "EGRESS_FAIL: outside destination not attributed to a declared web-tool host "
+            "or tool_call_id, or a model-provider host was reached",
             file=sys.stderr,
         )
         return 1

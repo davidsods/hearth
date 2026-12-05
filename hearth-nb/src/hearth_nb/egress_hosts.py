@@ -1,0 +1,29 @@
+"""Declared egress hosts for web tools (HEA-161; stdlib only)."""
+
+from __future__ import annotations
+
+from urllib.parse import urlparse
+
+# Hostnames ddgs/primp (MIT) and HTML fallbacks may contact for search_web.
+SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset({
+    "bing.com",
+    "duckduckgo.com",
+    "html.duckduckgo.com",
+    "lite.duckduckgo.com",
+    "search.brave.com",
+    "www.bing.com",
+})
+
+
+def normalize_egress_host(label: str) -> str:
+    text = label.strip().lower().rstrip(".")
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    return text
+
+
+def host_from_https_url(url: str) -> str | None:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    return normalize_egress_host(parsed.hostname)

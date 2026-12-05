@@ -1,10 +1,14 @@
-"""Web tools with egress markers (search_web, research_web_page; HEA-158)."""
+"""Web tools with egress markers (search_web, research_web_page; HEA-158/161)."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
+from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.web_search_runtime import fetch_https_page
+from hearth_nb.web_search_runtime import search_web
 from nanobot.agent.tools.base import Tool, ToolResult
 
 
@@ -22,8 +26,12 @@ class SearchWebTool(Tool):
         return {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
 
     async def execute(self, query: str) -> ToolResult:
-        with user_egress_tool("search_web"):
-            return ToolResult(f"search_web not implemented query={query!r}")
+        with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
+            try:
+                body = await search_web(query)
+            except Exception as exc:  # noqa: BLE001 — user-facing tool error
+                body = f"TOOL_ERROR: search_web failed ({type(exc).__name__})"
+            return ToolResult(body)
 
 
 class ResearchWebPageTool(Tool):
@@ -40,5 +48,13 @@ class ResearchWebPageTool(Tool):
         return {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
 
     async def execute(self, url: str) -> ToolResult:
-        with user_egress_tool("research_web_page"):
-            return ToolResult(f"research_web_page not implemented url={url!r}")
+        host = host_from_https_url(url)
+        declared = (host,) if host else ()
+        with user_egress_tool("research_web_page", declared_hosts=declared):
+            if not host:
+                return ToolResult("TOOL_ERROR: research_web_page requires an https URL")
+            try:
+                body = await fetch_https_page(url)
+            except Exception as exc:  # noqa: BLE001
+                body = f"TOOL_ERROR: research_web_page failed ({type(exc).__name__})"
+            return ToolResult(body)
