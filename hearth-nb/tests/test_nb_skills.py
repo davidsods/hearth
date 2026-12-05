@@ -120,3 +120,35 @@ def test_prompt_lists_only_approved_skills(tmp_path: Path) -> None:
     assert "(none yet)" in format_enabled_skills_prompt(runtime)
     runtime.registry.enable("daily")
     assert "daily:" in format_enabled_skills_prompt(runtime)
+
+
+def test_legacy_allowlist_row_without_hash_denied(registry: SkillRegistry) -> None:
+    registry.create_draft(name="Legacy", description="d", instructions_md="Stay.")
+    registry.enable("legacy")
+    with registry._lock:  # noqa: SLF001
+        registry._conn.execute(  # noqa: SLF001
+            "UPDATE skill_allowlist SET content_hash=NULL WHERE id=?", ("legacy",)
+        )
+        registry._conn.commit()  # noqa: SLF001
+    msg = asyncio.run(InvokeSkillTool(registry).execute(skill_id="legacy"))
+    assert "needs approval again" in str(msg).lower()
+
+
+def test_content_edit_denied_until_reapproved(registry: SkillRegistry) -> None:
+    registry.create_draft(name="Edit", description="d", instructions_md="Original.")
+    registry.enable("edit")
+    skill_md = registry.skills_root / "edit" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nEdited.\n", encoding="utf-8")
+    denied = asyncio.run(InvokeSkillTool(registry).execute(skill_id="edit"))
+    assert "needs approval again" in str(denied).lower()
+    registry.enable("edit")
+    restored = asyncio.run(InvokeSkillTool(registry).execute(skill_id="edit"))
+    assert "Edited." in str(restored)
+
+
+def test_edited_skill_drops_from_enabled_prompt(registry: SkillRegistry) -> None:
+    registry.create_draft(name="Prompt", description="d", instructions_md="x")
+    registry.enable("prompt")
+    skill_md = registry.skills_root / "prompt" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert registry.list_enabled() == []
