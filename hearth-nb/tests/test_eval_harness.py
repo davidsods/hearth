@@ -1,4 +1,4 @@
-"""Hermetic eval harness smoke for hearth_nb (HEA-158 part 1)."""
+"""Shared eval harness + nb engine (HEA-158)."""
 
 from __future__ import annotations
 
@@ -9,26 +9,57 @@ from pathlib import Path
 
 import pytest
 
-from hearth_nb.eval._repo_root import find_repo_root
-from hearth_nb.eval.loader import load_dataset
+from hearth_daemon.eval.loader import load_dataset
+
+REPO = Path(__file__).resolve().parents[2]
+REGRESSION_CASES: tuple[tuple[str, str], ...] = (
+    ("evals/reliability-routing.yaml", "hea117_reply_with_exactly_is_echo"),
+    ("evals/reliability-web-search.yaml", "hea72_long_page_truncated"),
+    ("evals/reliability-web-search.yaml", "rel-web-sf-abbrev-right-city"),
+)
 
 
-REPO = find_repo_root()
+def _env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = f"{REPO / 'hearth-nb' / 'src'}:{REPO / 'src'}" + (
+        f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+    )
+    env.setdefault("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    return env
 
 
-def test_regression_case_datasets_load() -> None:
-    web = load_dataset(REPO / "evals" / "reliability-web-search.yaml")
-    names = {c.name for c in web.cases if c.name}
-    assert "rel-web-sf-abbrev-right-city" in names
-    assert "hea72_long_page_truncated" in names
+def test_regression_case_names_in_shared_yaml() -> None:
+    for dataset_rel, case_name in REGRESSION_CASES:
+        ds = load_dataset(REPO / dataset_rel)
+        names = {c.name for c in ds.cases if c.name}
+        assert case_name in names, f"{case_name} missing from {dataset_rel}"
+
+
+@pytest.mark.parametrize("module", ["hearth_daemon.eval", "hearth_nb.eval"])
+def test_regression_datasets_schema_for_both_entrypoints(module: str) -> None:
+    env = _env()
+    datasets = {p for p, _ in REGRESSION_CASES}
+    for dataset_rel in sorted(datasets):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                module,
+                "--check-schema",
+                "--dataset",
+                str(REPO / dataset_rel),
+            ],
+            cwd=REPO,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "schema OK" in (proc.stdout or "")
 
 
 def test_missing_baseline_errors_clearly(tmp_path: Path) -> None:
-    env = os.environ.copy()
-    root_src = str(REPO / "src")
-    hearth_nb_src = str(REPO / "hearth-nb" / "src")
-    env["PYTHONPATH"] = f"{hearth_nb_src}:{root_src}"
-    env.setdefault("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     missing = tmp_path / "no-such-baseline.json"
     proc = subprocess.run(
         [
@@ -47,7 +78,7 @@ def test_missing_baseline_errors_clearly(tmp_path: Path) -> None:
             str(missing),
         ],
         cwd=REPO,
-        env=env,
+        env=_env(),
         capture_output=True,
         text=True,
         check=False,
@@ -58,13 +89,7 @@ def test_missing_baseline_errors_clearly(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_v2_mock_gate_smoke() -> None:
-    env = os.environ.copy()
-    root_src = str(REPO / "src")
-    hearth_nb_src = str(REPO / "hearth-nb" / "src")
-    env["PYTHONPATH"] = f"{hearth_nb_src}:{root_src}"
-    env.setdefault("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-
+async def test_v2_mock_gate_smoke_nb_engine() -> None:
     proc = subprocess.run(
         [
             sys.executable,
@@ -79,7 +104,7 @@ async def test_v2_mock_gate_smoke() -> None:
             "--gate",
         ],
         cwd=REPO,
-        env=env,
+        env=_env(),
         capture_output=True,
         text=True,
         check=False,

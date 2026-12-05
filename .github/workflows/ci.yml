@@ -150,7 +150,7 @@ jobs:
           .venv-hearth-nb-eval/bin/python -m pip install -e ".[dev]"
           .venv-hearth-nb-eval/bin/python -m pip install --no-deps -e hearth-nb
           set +e
-          out=$(.venv-hearth-nb-eval/bin/python -m hearth_nb.eval --v2 --mock --gate --repeat 5 --seed 42 2>&1)
+          out=$(.venv-hearth-nb-eval/bin/python -m hearth_nb.eval --v2 --mock --gate --repeat 5 --seed 42 --engine nb 2>&1)
           code=$?
           printf '%s\n' "$out"
           echo "$out" | grep -q GATE_FAIL && exit 1
