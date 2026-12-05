@@ -41,6 +41,7 @@ def format_summary(report: dict[str, Any]) -> str:
         "## Telegram round-trip verification",
         "",
         f"- **Suite:** `{report.get('suite', '?')}`",
+        f"- **Target:** `{report.get('target', 'old')}`",
         f"- **Pass rate:** {float(summary.get('pass_rate') or 0) * 100:.1f}% "
         f"({summary.get('passed_attempts', '?')}/{summary.get('attempts', '?')} attempts)",
         f"- **Duration:** {report.get('duration_s', '?')}s",

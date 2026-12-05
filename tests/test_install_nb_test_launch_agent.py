@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def test_nb_test_install_script_does_not_touch_production_label() -> None:
+    script = (REPO / "scripts/install-nb-test-launch-agent.sh").read_text(encoding="utf-8")
+    assert "com.hearth.nb-test" in script
+    assert "com.hearth.daemon.plist" in script
+    assert "com.hearth.daemon-test" not in script.replace("com.hearth.daemon.plist", "")
+    # Must refuse if production plist checksum changes.
+    assert "production plist" in script.lower()
+
+
+def test_nb_test_plist_template_uses_nb_test_paths_only() -> None:
+    plist = (REPO / "scripts/com.hearth.nb-test.plist.template").read_text(encoding="utf-8")
+    assert "com.hearth.nb-test" in plist
+    assert "com.hearth.daemon" not in plist
+    assert "HEARTH_DATA_DIR" in plist
+    assert "hearth_nb" in plist

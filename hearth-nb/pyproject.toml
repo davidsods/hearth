@@ -12,6 +12,8 @@ authors = [{ name = "David Sotir" }]
 dependencies = [
     # HKUDS/nanobot (MIT). Chosen base for the fresh core (HEA-121 go).
     "nanobot-ai==0.4.2",
+    # MIT dep of nanobot's Telegram channel; explicit for the nb-test daemon (HEA-135).
+    "python-telegram-bot==22.8",
     # nanobot-ai requires pypdf>=6.21.3,<7. The daemon package stays on 7.2.0.
     "pypdf==6.21.4",
     # nanobot's own ranges, so this package does not retarget them.

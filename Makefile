@@ -10,6 +10,7 @@ PYTHON := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; elif [
 endif
 CASES ?= smoke
 REPEATS ?= 5
+TARGET ?= old
 REPORT ?= $(HOME)/.hearth/roundtrip-report.json
 
 .PHONY: roundtrip
@@ -17,4 +18,5 @@ roundtrip:
 	PYTHONPATH=src "$(PYTHON)" scripts/telegram_roundtrip.py run \
 		--cases "$(CASES)" \
 		--repeats "$(REPEATS)" \
+		--target "$(TARGET)" \
 		--report "$(REPORT)"

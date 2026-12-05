@@ -64,8 +64,16 @@ prints these steps and exits **3**.
    `security` is available, to keychain service `hearth.telegram-roundtrip` account
    `session`. The value is not printed.
 
-4. Set `HEARTH_ROUNDTRIP_BOT` to the Hearth bot's **@username**. That is not a bot token.
-5. With the daemon running and `HEARTH_TRACING` left on (the default):
+4. Round trips target only the dedicated test bot **`@hearth_test_davidsods_bot`**. The harness
+   refuses any other `@username` (you do not need to pass `--bot` when that is already the test bot).
+5. Use a **test daemon** LaunchAgent, not production `com.hearth.daemon`:
+
+   * `make roundtrip TARGET=old` (default) — `com.hearth.daemon-test`
+   * `make roundtrip TARGET=nb` — `com.hearth.nb-test` (`scripts/install-nb-test-launch-agent.sh`)
+
+   The harness stops the other test daemon before it runs so only one process polls the test bot.
+
+   With tracing left on for the active test daemon data dir:
 
    ```bash
    make roundtrip CASES=smoke

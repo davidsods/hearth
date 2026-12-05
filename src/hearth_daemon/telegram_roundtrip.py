@@ -37,6 +37,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from hearth_daemon.roundtrip_daemon import (
+    ALLOWED_TEST_BOT_USERNAME,
+    TARGET_OLD,
+    assert_allowed_roundtrip_bot,
+    default_traces_db_for_target,
+    normalize_target,
+    prepare_roundtrip_target,
+)
 from hearth_daemon.secret_redaction import redact_secrets
 
 EXIT_OK = 0
@@ -237,10 +245,12 @@ def default_report_path() -> Path:
     return default_state_dir() / "roundtrip-report.json"
 
 
-def default_traces_db() -> Path:
+def default_traces_db(*, target: str | None = None) -> Path:
     env = os.environ.get("HEARTH_DATA_DIR", "").strip()
     if env:
         return Path(env).expanduser() / "traces.db"
+    if target:
+        return default_traces_db_for_target(target)
     if sys.platform == "darwin":
         return Path.home() / "Library/Application Support/Hearth/data/traces.db"
     return default_state_dir() / "traces.db"
@@ -666,6 +676,7 @@ def build_report(
     traces_path: Path | None,
     started_at: datetime,
     exit_code: int,
+    target: str | None = None,
     error: str | None = None,
     secrets: Sequence[str] = (),
     warm: dict[str, Any] | None = None,
@@ -699,6 +710,7 @@ def build_report(
     payload: dict[str, Any] = {
         "schema": REPORT_SCHEMA,
         "job_type": JOB_TYPE,
+        "target": target,
         "suite": suite.name,
         "cases_file": str(suite.path),
         "repeats": repeats,
@@ -1492,7 +1504,13 @@ def _parser() -> _Parser:
         help="Repeats per case (default: suite repeats, else 5)",
     )
     run.add_argument("--report", default="", help="JSON report path (default ~/.hearth/roundtrip-report.json)")
-    run.add_argument("--bot", default="", help="Hearth bot @username (or HEARTH_ROUNDTRIP_BOT)")
+    run.add_argument("--bot", default="", help=f"Hearth test bot @username (default @{ALLOWED_TEST_BOT_USERNAME})")
+    run.add_argument(
+        "--target",
+        default="",
+        help="Test daemon LaunchAgent: old (com.hearth.daemon-test) or nb (com.hearth.nb-test); "
+        "default old. Also HEARTH_ROUNDTRIP_TARGET or Makefile TARGET.",
+    )
     run.add_argument("--traces-db", default="", help="HEA-77 traces.db (default from HEARTH_DATA_DIR)")
     run.add_argument("--min-pass-rate", type=float, default=0.95, dest="min_pass_rate")
     run.add_argument("--pause", type=float, default=1.0, help="Seconds between attempts")
@@ -1516,19 +1534,32 @@ def _parser() -> _Parser:
     return parser
 
 
+def _resolve_target(explicit: str) -> str:
+    raw = (
+        explicit
+        or os.environ.get("HEARTH_ROUNDTRIP_TARGET", "")
+        or os.environ.get("TARGET", "")
+        or TARGET_OLD
+    ).strip()
+    try:
+        return normalize_target(raw)
+    except ValueError as exc:
+        raise RoundtripUsage(str(exc)) from exc
+
+
 def _resolve_bot(explicit: str, suite: RoundtripSuite) -> str:
     bot = (explicit or os.environ.get("HEARTH_ROUNDTRIP_BOT") or suite.bot or "").strip()
     if not bot:
-        raise RoundtripUsage(
-            "Set HEARTH_ROUNDTRIP_BOT to the Hearth bot's @username, or pass --bot. "
-            "Do not pass a bot token."
-        )
+        bot = f"@{ALLOWED_TEST_BOT_USERNAME}"
     if _looks_like_bot_token(bot) or any(ch.isspace() for ch in bot):
         raise RoundtripUsage(
             "--bot looks like a token or has spaces. Pass the bot's @username only. "
             "The value was not printed."
         )
-    return bot
+    try:
+        return assert_allowed_roundtrip_bot(bot)
+    except ValueError as exc:
+        raise RoundtripUsage(public_text(str(exc))) from exc
 
 
 def _resolve_report(explicit: str) -> Path:
@@ -1592,9 +1623,16 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
         args.repeats = repeats
         if not 0 <= args.min_pass_rate <= 1:
             raise RoundtripUsage("--min-pass-rate must be between 0 and 1.")
+        target = _resolve_target(getattr(args, "target", ""))
+        args.target = target
         bot = _resolve_bot(args.bot, suite)
         report_path = _resolve_report(args.report)
-        traces_path = Path(args.traces_db).expanduser() if args.traces_db else default_traces_db()
+        traces_path = (
+            Path(args.traces_db).expanduser()
+            if args.traces_db
+            else default_traces_db(target=target)
+        )
+        prepare_roundtrip_target(target)
     except RoundtripUsage as exc:
         print(public_text(str(exc)), file=sys.stderr)
         return EXIT_USAGE
@@ -1724,6 +1762,7 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
         traces_path=traces_path,
         started_at=started,
         exit_code=exit_code,
+        target=args.target,
         secrets=secrets,
         warm=warm_payload,
     )
@@ -1740,7 +1779,7 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
     timing_line = "timing: " + " ".join(timing_bits) if timing_bits else ""
     table = "\n".join(
         [
-            f"suite={suite.name} cases={len(case_results)} repeats={args.repeats} bot={bot}",
+            f"suite={suite.name} target={args.target} cases={len(case_results)} repeats={args.repeats} bot={bot}",
             f"threshold: {args.min_pass_rate:.0%} per case",
             format_pass_rate_table(case_results, min_rate=args.min_pass_rate),
             *([timing_line] if timing_line else []),
@@ -1771,6 +1810,7 @@ def _write_error_report(
         traces_path=traces_path,
         started_at=datetime.now(timezone.utc),
         exit_code=exit_code,
+        target=getattr(args, "target", None),
         error=error,
         secrets=secrets,
     )

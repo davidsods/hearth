@@ -21,6 +21,7 @@ SMOKE = REPO / "evals" / "roundtrip" / "smoke.yaml"
 FULL = REPO / "evals" / "roundtrip" / "full.yaml"
 DOCUMENTS = REPO / "evals" / "roundtrip" / "documents.yaml"
 TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWX"
+TEST_BOT = "@hearth_test_davidsods_bot"
 
 from hearth_daemon.telegram_roundtrip import (  # noqa: E402
     OllamaWarmResult,
@@ -268,7 +269,7 @@ def test_fake_client_smoke_repeats_pass(tmp_path: Path, capsys: pytest.CaptureFi
             "--pause",
             "0",
             "--bot",
-            "@HearthBot",
+            "@hearth_test_davidsods_bot",
             "--report",
             str(report),
         ],
@@ -292,7 +293,7 @@ def test_fake_client_smoke_repeats_pass(tmp_path: Path, capsys: pytest.CaptureFi
     assert payload["summary"]["repeats"] == 5
     assert payload.get("duration_s") is not None
     assert payload["summary"]["pass_rate"] == 1.0
-    assert payload["bot"] == "@HearthBot"
+    assert payload["bot"] == "@hearth_test_davidsods_bot"
     assert "session-sentinel-value" not in report.read_text(encoding="utf-8")
     assert report.stat().st_mode & 0o777 == 0o600
     assert "Traceback" not in captured.out
@@ -309,7 +310,7 @@ def test_default_repeats_is_five(tmp_path: Path) -> None:
     suite = load_suite(case_file)
     client = ScriptedClient(lambda _text, _n: "pong")
     code = execute(
-        ["run", "--cases", str(case_file), "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", str(case_file), "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(suite),
@@ -361,7 +362,7 @@ def test_broken_tool_fails_with_clear_message(tmp_path: Path, capsys: pytest.Cap
             "--pause",
             "0",
             "--bot",
-            "@HearthBot",
+            "@hearth_test_davidsods_bot",
             "--report",
             str(report),
         ],
@@ -450,7 +451,7 @@ def test_four_of_five_fails_threshold(tmp_path: Path, capsys: pytest.CaptureFixt
 
     client = ScriptedClient(reply)
     code = execute(
-        ["run", "--cases", str(case_file), "--repeats", "5", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", str(case_file), "--repeats", "5", "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(suite),
@@ -472,7 +473,7 @@ def test_no_session_prints_instructions_and_does_not_prompt(
     monkeypatch.setattr("builtins.input", _no_input)
     report = tmp_path / "report.json"
     code = execute(
-        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(report)],
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(report)],
         credential_store=_store(tmp_path / "state"),
     )
     captured = capsys.readouterr()
@@ -507,7 +508,7 @@ def test_unauthorized_session_does_not_send(tmp_path: Path, capsys: pytest.Captu
 
     client = Dead()
     code = execute(
-        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
     )
@@ -532,7 +533,7 @@ def test_connect_error_redacts_token_and_has_no_traceback(
             raise AssertionError("must not send")
 
     code = execute(
-        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         client=Boom(),
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
     )
@@ -549,7 +550,7 @@ def test_send_error_is_one_attempt_and_does_not_retry(tmp_path: Path, capsys: py
     suite = load_suite(case_file)
     client = ScriptedClient(lambda _t, _n: "pong", fail_on={1: ConnectionError("network down")})
     code = execute(
-        ["run", "--cases", str(case_file), "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", str(case_file), "--repeats", "1", "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(suite),
@@ -565,7 +566,7 @@ def test_timeout_message(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     case_file = _write_case(tmp_path, "ping", "ping", "pong", expect_no_tools=True)
     client = ScriptedClient(lambda _t, _n: "pong", fail_on={1: ReplyTimeout(30)})
     code = execute(
-        ["run", "--cases", str(case_file), "--repeats", "1", "--pause", "0", "--trace-wait", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", str(case_file), "--repeats", "1", "--pause", "0", "--trace-wait", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(load_suite(case_file)),
@@ -595,7 +596,7 @@ def test_missing_telethon_is_a_plain_transport_error(
 
     monkeypatch.setattr("hearth_daemon.telegram_roundtrip.build_raw_telethon", _missing)
     code = execute(
-        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@HearthBot", "--report", str(tmp_path / "r.json")],
+        ["run", "--cases", "smoke", "--repeats", "1", "--pause", "0", "--bot", "@hearth_test_davidsods_bot", "--report", str(tmp_path / "r.json")],
         credential_store=_store(tmp_path / "state", api=True, session="user-session-value"),
     )
     captured = capsys.readouterr()
@@ -779,7 +780,7 @@ def test_fake_telethon_ignores_our_outgoing_message() -> None:
             self.messages.append(SimpleNamespace(id=3, out=False, message="fresh reply"))
 
     client = TelethonRoundTripClient(Raw(), poll_s=0.01)
-    reply = asyncio.run(client.send_and_wait("@HearthBot", "ping", timeout_s=1))
+    reply = asyncio.run(client.send_and_wait("@hearth_test_davidsods_bot", "ping", timeout_s=1))
     assert reply.text == "fresh reply"
 
     class Silent(Raw):
@@ -788,7 +789,7 @@ def test_fake_telethon_ignores_our_outgoing_message() -> None:
 
     quiet = TelethonRoundTripClient(Silent(), poll_s=0.01)
     with pytest.raises(ReplyTimeout):
-        asyncio.run(quiet.send_and_wait("@HearthBot", "ping", timeout_s=0.05))
+        asyncio.run(quiet.send_and_wait("@hearth_test_davidsods_bot", "ping", timeout_s=0.05))
 
 
 def test_unauthorized_raw_client_does_not_start_login() -> None:
@@ -867,7 +868,7 @@ def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[s
             "--pause",
             "0",
             "--bot",
-            "@HearthBot",
+            "@hearth_test_davidsods_bot",
             "--report",
             str(report),
         ],
@@ -905,6 +906,7 @@ def test_make_roundtrip_target() -> None:
     assert "roundtrip:" in text
     assert "CASES" in text
     assert "REPEATS" in text
+    assert "TARGET" in text
     assert "scripts/telegram_roundtrip.py run" in text
     dry = subprocess.run(
         ["make", "-n", "roundtrip", "CASES=smoke"],
@@ -916,8 +918,18 @@ def test_make_roundtrip_target() -> None:
     assert "--cases" in dry.stdout
     assert "smoke" in dry.stdout
     assert "--repeats" in dry.stdout
+    assert "--target" in dry.stdout
+    assert "old" in dry.stdout
     assert "5" in dry.stdout
     assert "write-baseline" not in dry.stdout
+    dry_nb = subprocess.run(
+        ["make", "-n", "roundtrip", "CASES=smoke", "TARGET=nb"],
+        cwd=REPO,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert "nb" in dry_nb.stdout
     dry_full = subprocess.run(
         ["make", "-n", "roundtrip", "CASES=full"],
         cwd=REPO,
@@ -926,6 +938,17 @@ def test_make_roundtrip_target() -> None:
         text=True,
     )
     assert "full" in dry_full.stdout
+
+
+def test_roundtrip_rejects_non_test_bot(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = execute(
+        ["run", "--cases", "smoke", "--bot", "@NotTheTestBot", "--report", str(tmp_path / "r.json")],
+        credential_store=_store(tmp_path / "state"),
+    )
+    captured = capsys.readouterr()
+    assert code == EXIT_USAGE
+    assert "hearth_test_davidsods_bot" in captured.err
+    assert "Traceback" not in captured.err
 
 
 def test_script_entrypoint_fails_gracefully_without_a_session(tmp_path: Path) -> None:
@@ -945,7 +968,7 @@ def test_script_entrypoint_fails_gracefully_without_a_session(tmp_path: Path) ->
             "--pause",
             "0",
             "--bot",
-            "@HearthBot",
+            "@hearth_test_davidsods_bot",
             "--report",
             str(tmp_path / "report.json"),
         ],
