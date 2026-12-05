@@ -62,6 +62,7 @@ class TurnIntent(str, Enum):
     PREFERENCE_RECALL = "preference_recall"
     STUB_CAPABILITY = "stub_capability"
     CAPABILITIES_HELP = "capabilities_help"
+    REMINDER = "reminder"
 
 
 def classify_turn_intent(user_text: str) -> TurnIntent:
@@ -79,6 +80,12 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
+
+    from hearth_nb.reminders.runtime import nb_reminders_enabled
+    from hearth_nb.reminders.routing import user_message_requests_reminder_action
+
+    if nb_reminders_enabled() and user_message_requests_reminder_action(stripped):
+        return TurnIntent.REMINDER
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
@@ -189,6 +196,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=SKILL_INTENT_TOOLS,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.REMINDER:
+        from hearth_nb.reminders.routing import reminder_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=reminder_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

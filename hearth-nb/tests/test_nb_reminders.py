@@ -142,3 +142,11 @@ async def _test_add_reminder_tool_idempotent(tmp_path: Path, monkeypatch: pytest
     second = await add.execute(title="mom", due_iso=due)
     assert "already set" in str(second)
     assert not first.is_error
+
+
+def test_routing_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
+    assert nb_reminders_enabled()
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+
+    assert classify_turn_intent("Remind me at 5") == TurnIntent.REMINDER

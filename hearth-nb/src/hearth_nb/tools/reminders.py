@@ -1,4 +1,4 @@
-"""Reminder tools (part 1): add, list, cancel."""
+"""Reminder tools: add, list, update, cancel, complete."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any, Callable, Coroutine
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.reminders.runtime import (
+    Reminder,
     default_user_timezone,
     format_reminder_list,
     get_reminder_service,
@@ -71,21 +72,82 @@ async def _add(title: str, due_iso: str | None = None, **_):
     return msg
 
 
-async def _cancel(reminder_id: str | None = None, text_match: str | None = None, **_):
+def _find(svc, cid: str, rid: str | None, match: str | None) -> Reminder | None:
+    if rid and (row := svc.store.get(rid)):
+        return row
+    return svc.store.find_match(cid, match or "") if match else None
+
+
+async def _status(reminder_id: str | None, text_match: str | None, status: str, **_):
     svc = _svc()
     cid, _, _ = _ctx()
-    row = svc.store.get(reminder_id) if reminder_id else None
-    if row is None and text_match:
-        row = svc.store.find_match(cid, text_match)
+    row = _find(svc, cid, reminder_id, text_match)
     if row is None:
         return "TOOL_ERROR: No matching open reminder."
     svc.unschedule(row.id)
-    svc.store.set_status(row.id, "canceled")
-    return f"Canceled reminder: {row.text}."
+    svc.store.set_status(row.id, status)
+    verb = "Canceled" if status == "canceled" else "Completed"
+    return f"{verb} reminder: {row.text}."
+
+
+async def _cancel(reminder_id: str | None = None, text_match: str | None = None, **_):
+    return await _status(reminder_id, text_match, status="canceled")
+
+
+async def _complete(reminder_id: str | None = None, text_match: str | None = None, **_):
+    return await _status(reminder_id, text_match, status="completed")
+
+
+async def _update(
+    reminder_id: str | None = None,
+    text_match: str | None = None,
+    due_iso: str | None = None,
+    new_title: str | None = None,
+    **_,
+):
+    svc = _svc()
+    cid, txt, _ = _ctx()
+    target = _find(svc, cid, reminder_id, text_match)
+    if target is None:
+        return "TOOL_ERROR: No matching open reminder."
+    due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
+    if isinstance(due, str):
+        return due.removeprefix("CLARIFY:").strip()
+    tz = default_user_timezone()
+    updated = Reminder(
+        id=target.id,
+        source_message_id=target.source_message_id,
+        chat_id=target.chat_id,
+        text=(new_title or target.text).strip(),
+        due_at_utc=due.due_at_utc.isoformat(),
+        tz=tz,
+        status="pending",
+        created_at=target.created_at,
+    )
+    svc.unschedule(target.id)
+    svc.store.upsert(updated)
+    svc._schedule(updated)
+    return f"Updated reminder for {due.display_local}: {updated.text}."
 
 
 def reminder_tools() -> list[Tool]:
     o = {"type": "object", "properties": {}, "required": []}
     a = {"type": "object", "properties": {"title": {"type": "string"}, "due_iso": {"type": "string"}}, "required": ["title"]}
-    c = {"type": "object", "properties": {"reminder_id": {"type": "string"}, "text_match": {"type": "string"}}, "required": []}
-    return [_T("list_reminders", "List open reminders.", o, _list), _T("add_reminder", "Create a reminder.", a, _add), _T("cancel_reminder", "Cancel a reminder.", c, _cancel)]
+    m = {"type": "object", "properties": {"reminder_id": {"type": "string"}, "text_match": {"type": "string"}}, "required": []}
+    u = {
+        "type": "object",
+        "properties": {
+            "reminder_id": {"type": "string"},
+            "text_match": {"type": "string"},
+            "due_iso": {"type": "string"},
+            "new_title": {"type": "string"},
+        },
+        "required": [],
+    }
+    return [
+        _T("list_reminders", "List open reminders.", o, _list),
+        _T("add_reminder", "Create a reminder.", a, _add),
+        _T("update_reminder", "Edit a reminder.", u, _update),
+        _T("cancel_reminder", "Cancel a reminder.", m, _cancel),
+        _T("complete_reminder", "Complete a reminder.", m, _complete),
+    ]
