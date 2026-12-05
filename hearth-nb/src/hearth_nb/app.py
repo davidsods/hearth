@@ -28,7 +28,12 @@ from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.utils.llm_runtime import LLMRuntime
 
-from hearth_nb.documents.limits import DOCUMENT_MAX_BYTES_DEFAULT
+from hearth_nb.documents.limits import (
+    DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT,
+    DOCUMENT_MAX_BYTES_DEFAULT,
+    DOCUMENT_MAX_PAGES_DEFAULT,
+    DOCUMENT_MAX_STORED_CHARS_DEFAULT,
+)
 from hearth_nb.ollama_defaults import (
     default_reasoning_effort_for_model,
     detect_physical_ram_gib,
@@ -39,6 +44,7 @@ from hearth_nb.ollama_defaults import (
 )
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.intent_router import resolve_turn_route
+from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
@@ -171,6 +177,10 @@ class HearthSettings:
     telegram_allowed_chat_ids: tuple[int, ...] = ()
     telegram_allow_unrestricted: bool = False
     document_max_bytes: int = DOCUMENT_MAX_BYTES_DEFAULT
+    document_max_pages: int = DOCUMENT_MAX_PAGES_DEFAULT
+    document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
+    document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
+    document_qa_enabled: bool = False
 
 
 def load_settings() -> HearthSettings:
@@ -215,6 +225,10 @@ def load_settings() -> HearthSettings:
         telegram_allowed_chat_ids=_parse_allowed_chat_ids(),
         telegram_allow_unrestricted=_parse_allow_unrestricted(),
         document_max_bytes=_parse_document_max_bytes(),
+        document_max_pages=_parse_document_max_pages(),
+        document_max_stored_chars=_parse_document_max_stored_chars(),
+        document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
+        document_qa_enabled=_parse_document_qa_enabled(),
     )
 
 
@@ -226,6 +240,43 @@ def _parse_document_max_bytes() -> int:
     if value < 1:
         raise ValueError("HEARTH_DOCUMENT_MAX_BYTES must be >= 1")
     return value
+
+
+def _parse_document_max_pages() -> int:
+    raw = os.environ.get("HEARTH_DOCUMENT_MAX_PAGES")
+    if raw is None or not str(raw).strip():
+        return DOCUMENT_MAX_PAGES_DEFAULT
+    value = int(str(raw).strip())
+    if value < 1:
+        raise ValueError("HEARTH_DOCUMENT_MAX_PAGES must be >= 1")
+    return value
+
+
+def _parse_document_max_stored_chars() -> int:
+    raw = os.environ.get("HEARTH_DOCUMENT_MAX_STORED_CHARS")
+    if raw is None or not str(raw).strip():
+        return DOCUMENT_MAX_STORED_CHARS_DEFAULT
+    value = int(str(raw).strip())
+    if value < 1:
+        raise ValueError("HEARTH_DOCUMENT_MAX_STORED_CHARS must be >= 1")
+    return value
+
+
+def _parse_document_extract_timeout_sec() -> float:
+    raw = os.environ.get("HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC")
+    if raw is None or not str(raw).strip():
+        return DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
+    value = float(str(raw).strip())
+    if value <= 0:
+        raise ValueError("HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC must be > 0")
+    return value
+
+
+def _parse_document_qa_enabled() -> bool:
+    raw = os.environ.get("HEARTH_NB_DOCUMENT_QA_ENABLED")
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _parse_allowed_chat_ids() -> tuple[int, ...]:
@@ -438,10 +489,12 @@ async def chat(
     integrity_state: TurnIntegrityState | None = None,
     channel_deliveries: list[str] | None = None,
     trace_channel: str = "hearth-nb",
+    model_user_text: str | None = None,
+    turn_route: TurnRoute | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
-    turn_route = await resolve_turn_route(user_text, settings)
+    turn_route = turn_route or await resolve_turn_route(user_text, settings)
     provider = _provider(config, settings)
     if registry is None:
         if tool_pool is not None:
@@ -496,7 +549,9 @@ async def chat(
             composed = compose_hearth_system_prompt(settings, offered_tool_names=wire_tools)
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
-        messages.append({"role": "user", "content": user_text})
+        messages.append(
+            {"role": "user", "content": model_user_text if model_user_text is not None else user_text}
+        )
         spec = AgentRunSpec(
             initial_messages=messages,
             tools=registry,

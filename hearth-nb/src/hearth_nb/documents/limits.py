@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 DOCUMENT_MAX_BYTES_DEFAULT = 8 * 1024 * 1024
+DOCUMENT_MAX_PAGES_DEFAULT = 40
+DOCUMENT_MAX_STORED_CHARS_DEFAULT = 200_000
+DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT = 20.0
+DOCUMENT_SEGMENT_CHARS = 4_000
+DOCUMENT_ANSWER_TEMPERATURE = 0.2
 
 SUPPORTED_EXTENSIONS = {
     ".pdf": "pdf",
@@ -21,6 +26,7 @@ SUPPORTED_MIME_TYPES = {
 }
 
 COULD_NOT_READ = "I couldn't read that."
+TIMEOUT_REPLY = "I couldn't read that — it took too long."
 
 
 def oversize_reply(max_bytes: int) -> str:
@@ -31,4 +37,6 @@ def oversize_reply(max_bytes: int) -> str:
 def user_message_for_reason(reason: str, *, max_bytes: int) -> str:
     if reason == "oversize":
         return oversize_reply(max_bytes)
+    if reason == "timeout":
+        return TIMEOUT_REPLY
     return COULD_NOT_READ
