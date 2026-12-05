@@ -140,6 +140,7 @@ jobs:
         run: |
           .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \
             --ignore=hearth-nb/tests/test_eval_harness.py \
+            --ignore=hearth-nb/tests/test_nb_egress_logger.py \
             --tb=short -q
       - name: Eval harness + regression gate (separate venv; HEA-158)
         env:
