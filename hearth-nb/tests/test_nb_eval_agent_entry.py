@@ -307,6 +307,7 @@ def test_runner_reports_nb_trace_and_does_not_rewrite_the_reply(
 def test_adapter_does_not_prefetch_a_url_in_the_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """agent_entry never fetches; production chat() prefetches (see test_nb_url_prefetch)."""
     _env(monkeypatch, tmp_path)
     _install_chat(
         monkeypatch,

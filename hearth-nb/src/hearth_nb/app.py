@@ -572,6 +572,23 @@ async def chat(
             tool_profile=turn_route.tool_profile,
             intent=intent_label,
         )
+        user_message_for_model = (
+            model_user_text if model_user_text is not None else user_text
+        )
+        if model_user_text is None:
+            from hearth_nb.prompts.loader import web_research_enabled_from_env
+            from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
+
+            if url_prefetch_enabled():
+                prefetch = await url_prefetch_user_message(
+                    user_text,
+                    tool_profile=turn_route.tool_profile,
+                    web_research_enabled=web_research_enabled_from_env(),
+                    tracing_hook=tracing_hook,
+                    integrity_state=state,
+                )
+                if prefetch is not None:
+                    user_message_for_model = prefetch.model_user_text
         from hearth_nb.tools.gated import bind_agent_event_loop
 
         mem_token = await apply_preference_turn_before_agent(
@@ -606,9 +623,7 @@ async def chat(
             )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
-        messages.append(
-            {"role": "user", "content": model_user_text if model_user_text is not None else user_text}
-        )
+        messages.append({"role": "user", "content": user_message_for_model})
         spec = AgentRunSpec(
             initial_messages=messages,
             tools=registry,
