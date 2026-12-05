@@ -147,3 +147,39 @@ def test_gate_cli_mock_smoke() -> None:
     )
     assert "GATE_FAIL" not in (proc.stderr or "")
     assert proc.returncode in (0, 1, 5), proc.stderr or proc.stdout
+
+
+def test_gate_exits_missing_baseline_for_baselineless_suite() -> None:
+    import os
+    import subprocess
+    import sys
+
+    dataset = REPO / "evals/reliability-action-verify.yaml"
+    baseline = REPO / "evals/baselines" / f"{dataset.stem}.json"
+    assert dataset.is_file()
+    assert not baseline.is_file()
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO / "src")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "hearth_daemon.eval",
+            "--dataset",
+            str(dataset),
+            "--mock",
+            "--repeat",
+            "5",
+            "--seed",
+            "42",
+            "--gate",
+        ],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = (proc.stderr or "") + (proc.stdout or "")
+    assert "BASELINE_MISSING" in combined
+    assert proc.returncode == 3, proc.stderr or proc.stdout
