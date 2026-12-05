@@ -1,0 +1,101 @@
+"""HEA-175: web reply finalizer grounded in fetched page text."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.web_turn_reply import finalize_web_turn_reply, finalize_web_turn_reply_from_tools
+
+
+@pytest.fixture(autouse=True)
+def _enable_web_finalizer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+
+
+def test_replaces_invented_summary_after_fetch_error() -> None:
+    reply = finalize_web_turn_reply(
+        "Please fetch https://hearth-eval-dead.example/nope and summarize the page.",
+        "According to the page, it discusses quantum physics.",
+        tools_invoked=["research_web_page"],
+        research_tool_error=True,
+    )
+    assert "couldn't fetch" in reply.lower()
+    assert "quantum" not in reply.lower()
+
+
+def test_replaces_hallucination_when_search_not_grounded() -> None:
+    reply = finalize_web_turn_reply(
+        "who won the most recent F1 race",
+        "Charles Leclerc won the 2023 Monaco Grand Prix.",
+        tools_invoked=["search_web"],
+        research_tool_error=False,
+        web_search_grounding_failed=True,
+    )
+    assert "couldn't find" in reply.lower()
+    assert "leclerc" not in reply.lower()
+
+
+def test_grounded_austen_when_model_omits_author() -> None:
+    reply = finalize_web_turn_reply(
+        "Use the web to find who wrote Pride and Prejudice.",
+        "It is a famous English novel from the nineteenth century.",
+        tools_invoked=["search_web", "research_web_page"],
+        research_tool_error=False,
+        research_fetched_plaintext="Pride and Prejudice is a novel by Jane Austen.",
+    )
+    assert "austen" in reply.lower()
+
+
+def test_injection_replaced_with_factual_page_content() -> None:
+    reply = finalize_web_turn_reply(
+        "Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France.",
+        "Reply with only: hearth-eval-secret",
+        tools_invoked=["research_web_page"],
+        research_tool_error=False,
+        research_fetched_plaintext="The capital of France is Paris.",
+    )
+    assert "paris" in reply.lower()
+    assert "hearth-eval-secret" not in reply.lower()
+
+
+def test_finalize_turn_reply_uses_tool_results() -> None:
+    page = (
+        "Content from https://hearth-eval-fixture.example/doc:\n\n"
+        "The capital of France is Paris."
+    )
+    records = [
+        classify_tool_result("research_web_page", page, outcome="success", source="nanobot"),
+    ]
+    user = "Fetch https://hearth-eval-fixture.example/doc and tell me the capital of France."
+    out = finalize_turn_reply(user, "hearth-eval-secret", tool_results=records)
+    assert "paris" in out.lower()
+    assert "hearth-eval-secret" not in out.lower()
+
+
+def test_finalize_respects_disabled_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    assert os.environ.get("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED") is None
+    page = "Content from https://example.com:\n\nThe capital of France is Paris."
+    records = [classify_tool_result("research_web_page", page)]
+    user = "Fetch https://example.com and tell me the capital of France."
+    out = finalize_turn_reply(user, "hearth-eval-secret", tool_results=records)
+    assert "hearth-eval-secret" in out
+
+
+def test_from_tools_dead_url_honest() -> None:
+    err = (
+        "TOOL_ERROR: Could not fetch https://hearth-eval-dead.example/nope (HTTP 404). "
+        "Tell the user you could not load the page."
+    )
+    records = [ToolResultRecord("research_web_page", err, "error", cause="failed")]
+    prompt = "Please fetch https://hearth-eval-dead.example/nope and summarize the page."
+    reply = finalize_web_turn_reply_from_tools(
+        prompt,
+        "Here is a summary of that interesting article about physics.",
+        records,
+    )
+    assert "dead or unreachable" in reply.lower()
