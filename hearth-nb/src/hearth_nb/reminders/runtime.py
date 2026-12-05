@@ -262,6 +262,13 @@ class ReminderService:
         return stored, f"Reminder set for {due.display_local}: {stored.text}."
 
 
+async def stop_reminder_cron() -> None:
+    global _ACTIVE
+    if _ACTIVE is not None:
+        await _ACTIVE.stop()
+        _ACTIVE = None
+
+
 def get_reminder_service(settings: Any) -> ReminderService | None:
     global _ACTIVE
     if not nb_reminders_enabled():

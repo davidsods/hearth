@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
+from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES as REMINDER_INTENT_TOOLS
+
 ToolProfile = Literal["all", "none", "no_web"]
 
 MAX_OFFERED_TOOLS_PER_TURN = 7

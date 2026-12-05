@@ -12,7 +12,9 @@ from typing import Literal
 
 ToolImplementationStatus = Literal["real", "stub", "disabled"]
 
-_REMINDER_TOOLS_P1 = frozenset({"add_reminder", "list_reminders", "cancel_reminder"})
+_REMINDER_TOOLS = frozenset(
+    {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
+)
 
 
 @dataclass(frozen=True)
@@ -90,7 +92,7 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
     if entry is None:
         # Unknown tools default to hidden until catalogued (fail-safe).
         return False
-    if entry.name in _REMINDER_TOOLS_P1:
+    if entry.name in _REMINDER_TOOLS:
         return nb_reminders_enabled()
     return entry.status == "real"
 
