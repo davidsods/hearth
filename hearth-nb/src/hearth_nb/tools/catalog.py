@@ -12,7 +12,7 @@ from typing import Literal
 
 ToolImplementationStatus = Literal["real", "stub", "disabled"]
 
-from hearth_nb.reminders.runtime import REMINDER_TOOL_NAMES  # noqa: E402
+_REMINDER_TOOLS_P1 = frozenset({"add_reminder", "list_reminders", "cancel_reminder"})
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
     entry = catalog_entry(tool_name)
     if entry is None:
         return False
-    if entry.name in REMINDER_TOOL_NAMES:
+    if entry.name in _REMINDER_TOOLS_P1:
         return nb_reminders_enabled()
     return entry.status == "real"
 

@@ -1,5 +1,91 @@
-"""Reminder tools (implemented in hearth_nb.reminders.runtime)."""
+"""Reminder tools (part 1): add, list, cancel."""
 
-from hearth_nb.reminders.runtime import reminder_tools
+from __future__ import annotations
 
-__all__ = ["reminder_tools"]
+import os
+from pathlib import Path
+from typing import Any, Callable, Coroutine
+
+from nanobot.agent.tools.base import Tool, ToolResult
+
+from hearth_nb.reminders.runtime import (
+    default_user_timezone,
+    format_reminder_list,
+    get_reminder_service,
+    get_reminder_turn_context,
+    nb_reminders_enabled,
+    resolve_due_time,
+)
+
+_OFF = "Reminders are disabled (HEARTH_NB_REMINDERS_ENABLED=false)."
+
+
+def _svc():
+    class _S:
+        data_dir = Path(os.environ["HEARTH_DATA_DIR"]).expanduser()
+
+    s = get_reminder_service(_S())
+    if s is None:
+        raise RuntimeError("reminders off")
+    return s
+
+
+def _ctx():
+    t = get_reminder_turn_context()
+    return (t.chat_id, t.user_turn_text, t.source_message_id) if t else ("", "", None)
+
+
+class _T(Tool):
+    def __init__(self, name: str, desc: str, schema: dict, fn: Callable[..., Coroutine[Any, Any, str]]):
+        self._n, self._d, self._s, self._fn = name, desc, schema, fn
+
+    @property
+    def name(self) -> str:
+        return self._n
+
+    @property
+    def description(self) -> str:
+        return self._d
+
+    @property
+    def parameters(self) -> dict:
+        return self._s
+
+    async def execute(self, **kw: Any) -> ToolResult:
+        return ToolResult(_OFF if not nb_reminders_enabled() else await self._fn(**kw))
+
+
+async def _list(**_):
+    cid, _, _ = _ctx()
+    return format_reminder_list(_svc().store.list_for_chat(cid))
+
+
+async def _add(title: str, due_iso: str | None = None, **_):
+    cid, txt, sid = _ctx()
+    if not sid:
+        return "TOOL_ERROR: Cannot create reminder without a source message id."
+    due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
+    if isinstance(due, str):
+        return due.removeprefix("CLARIFY:").strip()
+    _, msg = await _svc().create(chat_id=cid, source_message_id=sid, text=title, due=due, tz=default_user_timezone())
+    return msg
+
+
+async def _cancel(reminder_id: str | None = None, text_match: str | None = None, **_):
+    svc = _svc()
+    cid, _, _ = _ctx()
+    row = svc.store.get(reminder_id) if reminder_id else None
+    if row is None and text_match:
+        row = svc.store.find_match(cid, text_match)
+    if row is None:
+        return "TOOL_ERROR: No matching open reminder."
+    svc.unschedule(row.id)
+    svc.store.set_status(row.id, "canceled")
+    return f"Canceled reminder: {row.text}."
+
+
+def reminder_tools() -> list[Tool]:
+    o = {"type": "object", "properties": {}, "required": []}
+    a = {"type": "object", "properties": {"title": {"type": "string"}, "due_iso": {"type": "string"}}, "required": ["title"]}
+    c = {"type": "object", "properties": {"reminder_id": {"type": "string"}, "text_match": {"type": "string"}}, "required": []}
+    return [_T("list_reminders", "List open reminders.", o, _list), _T("add_reminder", "Create a reminder.", a, _add), _T("cancel_reminder", "Cancel a reminder.", c, _cancel)]

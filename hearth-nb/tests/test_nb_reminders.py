@@ -37,7 +37,6 @@ def test_duplicate_source_message_id(tmp_path: Path) -> None:
         text="a",
         due_at_utc=due.due_at_utc.isoformat(),
         tz="UTC",
-        recurrence=None,
         status="pending",
         created_at=now.isoformat(),
     )
@@ -50,7 +49,6 @@ def test_duplicate_source_message_id(tmp_path: Path) -> None:
             text="b",
             due_at_utc=due.due_at_utc.isoformat(),
             tz="UTC",
-            recurrence=None,
             status="pending",
             created_at=now.isoformat(),
         )
@@ -118,9 +116,19 @@ async def test_cancel(tmp_path: Path) -> None:
     await svc.stop()
 
 
-def test_routing_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_add_reminder_tool_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
-    assert nb_reminders_enabled()
-    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
+    from hearth_nb.tools.reminders import reminder_tools
 
-    assert classify_turn_intent("Remind me at 5") == TurnIntent.REMINDER
+    add = next(t for t in reminder_tools() if t.name == "add_reminder")
+    due = (datetime(2026, 7, 1, 9, 0, tzinfo=timezone.utc)).isoformat()
+    set_reminder_turn_context(
+        ReminderTurnContext(chat_id="1", user_turn_text="remind me", source_message_id="dup-1")
+    )
+    first = await add.execute(title="mom", due_iso=due)
+    second = await add.execute(title="mom", due_iso=due)
+    assert "already set" in str(second)
+    assert not first.is_error

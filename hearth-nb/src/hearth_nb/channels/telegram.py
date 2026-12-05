@@ -37,7 +37,6 @@ from telegram import BotCommand, Update
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
-from hearth_nb.reminders.runtime import get_reminder_service, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_commands import (
     build_telegram_help_reply,
@@ -473,11 +472,6 @@ async def deliver_turn(
         return
     deliveries: list[str] = []
     try:
-        meta = dict(message.metadata or {})
-        raw_msg_id = meta.get("message_id")
-        source_message_id = (
-            str(raw_msg_id) if raw_msg_id is not None and str(raw_msg_id).strip() else None
-        )
         reply = await chat(
             message.content,
             settings=settings,
@@ -485,7 +479,6 @@ async def deliver_turn(
             channel_deliveries=deliveries,
             trace_channel="telegram",
             approval_gate=gate,
-            source_message_id=source_message_id,
         )
     except Exception:
         logger.exception("telegram turn failed")
@@ -536,16 +529,6 @@ async def run_telegram_bot() -> None:
     install_log_redaction(token)
     settings = load_settings()
     channel = build_telegram_channel(settings, token)
-
-    async def _telegram_deliver(chat_id: str, body: str) -> None:
-        await channel.send(
-            OutboundMessage(channel="telegram", chat_id=str(chat_id), content=body)
-        )
-
-    reminders = get_reminder_service(settings)
-    if reminders is not None:
-        reminders._deliver = _telegram_deliver  # noqa: SLF001
-        await reminders.start()
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     worker = asyncio.create_task(serve_inbound(channel, settings, token))
@@ -565,7 +548,6 @@ async def run_telegram_bot() -> None:
             await worker
         with contextlib.suppress(Exception):
             await channel.stop()
-        await stop_reminder_cron()
 
 
 def main() -> None:
