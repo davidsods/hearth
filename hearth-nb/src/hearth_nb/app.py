@@ -625,7 +625,7 @@ async def chat(
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
 
-            reset_turn_preference_memory(mem_token)
+            reset_preference_turn_memory(mem_token)
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
