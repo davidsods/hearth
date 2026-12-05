@@ -114,3 +114,23 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_SHA: ${{ github.sha }}
         run: python -m pytest --tb=short -q
+
+  hearth-nb-pytest:
+    name: hearth-nb tests (pytest)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: hearth-nb/requirements.lock
+      - name: Install hearth-nb from the lock (separate venv)
+        run: |
+          python -m venv .venv-hearth-nb
+          .venv-hearth-nb/bin/python -m pip install -U pip
+          .venv-hearth-nb/bin/python -m pip install -c hearth-nb/requirements.lock -e "hearth-nb[dev]"
+      - name: Pytest
+        run: .venv-hearth-nb/bin/python -m pytest hearth-nb/tests --tb=short -q
