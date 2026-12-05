@@ -1,0 +1,412 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "793e9bb4990ae683492989a16ddbf72c73dae6b4806494ead93ce8d281d9bb9b",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-notebook.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 1.0,
+    "p50_latency_s": 0.0,
+    "p95_latency_s": 0.01,
+    "peak_memory_mb": 144.7,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
+  },
+  "cases": {
+    "hea75_note_create": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_list": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_search": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.01,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_edit": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_delete": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_refuse_password": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_no_fabrication": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_write_failed": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_idempotent": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.01,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea75_note_survives_restart": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_save_person": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_recall_by_name": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_recall_by_relationship": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_correct": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_forget": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_refuse_password": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_no_invented_person": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_idempotent_manager": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.01,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_phone_asks": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea76_phone_saved_on_yes": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.01,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea78_find_decision": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea78_when_told": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea78_miss": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea78_scoped_to_chat": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": [],
+  "other_models": {
+    "gpt-oss:20b": {
+      "schema_version": 1,
+      "status": "captured",
+      "content_hash": "793e9bb4990ae683492989a16ddbf72c73dae6b4806494ead93ce8d281d9bb9b",
+      "environment": {
+        "ollama_model": "gpt-oss:20b",
+        "ollama_version": null,
+        "modelfile_hash": null,
+        "pydantic_evals_version": "2.77.0",
+        "pydantic_ai_version": "2.77.0",
+        "ollama_num_ctx": 32768,
+        "captured_at_tag": "baseline-pre-nb (4c77540)"
+      },
+      "run_config": {
+        "repeat": 5,
+        "seed": 42,
+        "mode": "full-agent",
+        "dataset": "evals/reliability-notebook.yaml"
+      },
+      "thresholds": {
+        "min_pass_rate": 0.95,
+        "per_case_min_pass_rate": 0.95
+      },
+      "aggregate": {
+        "pass_rate": 1.0,
+        "p50_latency_s": 0.0,
+        "p95_latency_s": 0.01,
+        "peak_memory_mb": 144.7,
+        "outcome_consistency_rate": 1.0,
+        "mean_tool_sequence_variance": 0.0
+      },
+      "cases": {
+        "hea75_note_create": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_list": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_search": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_edit": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_delete": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_refuse_password": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_no_fabrication": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_write_failed": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_idempotent": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea75_note_survives_restart": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_save_person": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_recall_by_name": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_recall_by_relationship": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_correct": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_forget": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_refuse_password": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_no_invented_person": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_idempotent_manager": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_phone_asks": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea76_phone_saved_on_yes": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea78_find_decision": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.01,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea78_when_told": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.01,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea78_miss": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea78_scoped_to_chat": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 0.0,
+          "p95_latency_s": 0.0,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        }
+      },
+      "skipped_cases": [],
+      "recorded_flaky_cases": [],
+      "recorded_failing_cases": []
+    }
+  }
+}

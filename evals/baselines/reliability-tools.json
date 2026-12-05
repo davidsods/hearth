@@ -1,13 +1,15 @@
 {
   "schema_version": 1,
-  "status": "pending",
+  "status": "captured",
   "content_hash": "ee4ae63db5c065992ace6a688c2cd3b6897db88dae1f81111600fb6824413a38",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,
     "modelfile_hash": null,
     "pydantic_evals_version": "2.77.0",
-    "pydantic_ai_version": "2.77.0"
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
   },
   "run_config": {
     "repeat": 5,
@@ -20,10 +22,39 @@
     "per_case_min_pass_rate": 0.95
   },
   "aggregate": {
-    "pass_rate": null,
-    "p50_latency_s": null,
-    "p95_latency_s": null,
-    "peak_memory_mb": null
+    "pass_rate": 0.6667,
+    "p50_latency_s": 0.22,
+    "p95_latency_s": 2.52,
+    "peak_memory_mb": 146.4,
+    "outcome_consistency_rate": 0.667,
+    "mean_tool_sequence_variance": 0.0
   },
-  "cases": {}
+  "cases": {
+    "rel-greeting-no-tools": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.2,
+      "p95_latency_s": 1.56,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-factual-no-tools": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.43,
+      "p95_latency_s": 2.53,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-exact-token": {
+      "pass_rate": 0.2,
+      "p50_latency_s": 0.16,
+      "p95_latency_s": 0.23,
+      "outcome_consistent": false,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [
+    "rel-exact-token"
+  ],
+  "recorded_failing_cases": []
 }

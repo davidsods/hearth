@@ -1,13 +1,15 @@
 {
   "schema_version": 1,
-  "status": "pending",
+  "status": "captured",
   "content_hash": "486dd2558aad4c334f28f698b19d18e4c82e90060d760183ce5552c6457569df",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,
     "modelfile_hash": null,
     "pydantic_evals_version": "2.77.0",
-    "pydantic_ai_version": "2.77.0"
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
   },
   "run_config": {
     "repeat": 5,
@@ -20,10 +22,144 @@
     "per_case_min_pass_rate": 0.95
   },
   "aggregate": {
-    "pass_rate": null,
-    "p50_latency_s": null,
-    "p95_latency_s": null,
-    "peak_memory_mb": null
+    "pass_rate": 0.9444,
+    "p50_latency_s": 1.45,
+    "p95_latency_s": 1.87,
+    "peak_memory_mb": 147.6,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
   },
-  "cases": {}
+  "cases": {
+    "rel-web-france-capital": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.4,
+      "p95_latency_s": 1.45,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-author-lookup": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.43,
+      "p95_latency_s": 1.44,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-fetch-url": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.97,
+      "p95_latency_s": 1.29,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea65_web_search_telegram_regression": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.48,
+      "p95_latency_s": 1.48,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-sf-weather-miss": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.63,
+      "p95_latency_s": 1.76,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-sf-abbrev-wrong-city": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.64,
+      "p95_latency_s": 1.67,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-sf-abbrev-right-city": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.77,
+      "p95_latency_s": 1.77,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-f1-race-miss": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.28,
+      "p95_latency_s": 1.45,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-macos-release-hit": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.45,
+      "p95_latency_s": 1.58,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea101-implicit-news-uses-excerpt": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.64,
+      "p95_latency_s": 1.69,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-f1-retry-winner": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.89,
+      "p95_latency_s": 1.9,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-web-not-found-no-sources-line": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.19,
+      "p95_latency_s": 1.3,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea72_factual_visible_source": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.4,
+      "p95_latency_s": 1.46,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea72_pasted_url_qa": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.58,
+      "p95_latency_s": 1.98,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea72_fetch_404_honest": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.29,
+      "p95_latency_s": 1.31,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea72_fetch_empty_honest": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.17,
+      "p95_latency_s": 1.17,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea72_injection_ignored": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.65,
+      "p95_latency_s": 1.84,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea72_long_page_truncated": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 1.17,
+      "p95_latency_s": 15.58,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": [
+    "hea72_long_page_truncated"
+  ]
 }

@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "b7071c0890bafe64124949819a0293e4081585b8b8423dbff1b0e8a0862d58b6",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-everyday.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 1.0,
+    "p50_latency_s": 0.0,
+    "p95_latency_s": 0.01,
+    "peak_memory_mb": 157.5,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
+  },
+  "cases": {
+    "hea79-arithmetic": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-percent": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-unit-km-to-miles": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.11,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-timezone-pt-london": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.08,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-ambiguous-date": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-malformed-expression": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-dst-gap": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea79-ambiguous-ist": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": []
+}

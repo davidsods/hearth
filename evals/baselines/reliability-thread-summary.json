@@ -1,13 +1,15 @@
 {
   "schema_version": 1,
-  "status": "pending",
+  "status": "captured",
   "content_hash": "354646cf475a21c1dfc234ba0948fa980403bdf3a396c765642fb071a33c0755",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,
     "modelfile_hash": null,
     "pydantic_evals_version": "2.77.0",
-    "pydantic_ai_version": "2.77.0"
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
   },
   "run_config": {
     "repeat": 5,
@@ -20,11 +22,70 @@
     "per_case_min_pass_rate": 0.95
   },
   "aggregate": {
-    "pass_rate": null,
-    "p50_latency_s": null,
-    "p95_latency_s": null,
-    "peak_memory_mb": null
+    "pass_rate": 0.4286,
+    "p50_latency_s": 2.7,
+    "p95_latency_s": 3.46,
+    "peak_memory_mb": 151.4,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
   },
-  "cases": {},
-  "notes": "Hermetic mock pass rate is recorded on the PR. Live llama3.2 metrics stay pending until a Mac capture."
+  "cases": {
+    "hea70-short-thread-no-summary": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 2.7,
+      "p95_latency_s": 3.13,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-long-thread-fact-survives": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 3.3,
+      "p95_latency_s": 3.46,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-recap-what-have-we-been-talking-about": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.36,
+      "p95_latency_s": 2.41,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-within-token-budget": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 3.42,
+      "p95_latency_s": 3.59,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-redacts-secrets": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 3.25,
+      "p95_latency_s": 3.33,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-failure-trims": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.49,
+      "p95_latency_s": 1.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-rejects-invented-facts": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.35,
+      "p95_latency_s": 0.51,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": [
+    "hea70-short-thread-no-summary",
+    "hea70-long-thread-fact-survives",
+    "hea70-summary-within-token-budget",
+    "hea70-summary-redacts-secrets"
+  ]
 }

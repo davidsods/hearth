@@ -1,13 +1,15 @@
 {
   "schema_version": 1,
-  "status": "pending",
+  "status": "captured",
   "content_hash": "da90e52105936f9a0e409b81b287ad9598ad888bf6be0f0cdd1671efb80fd768",
   "environment": {
     "ollama_model": "llama3.2",
     "ollama_version": null,
     "modelfile_hash": null,
     "pydantic_evals_version": "2.77.0",
-    "pydantic_ai_version": "2.77.0"
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
   },
   "run_config": {
     "repeat": 5,
@@ -20,11 +22,93 @@
     "per_case_min_pass_rate": 0.95
   },
   "aggregate": {
-    "pass_rate": null,
-    "p50_latency_s": null,
-    "p95_latency_s": null,
-    "peak_memory_mb": null
+    "pass_rate": 1.0,
+    "p50_latency_s": 0.12,
+    "p95_latency_s": 0.39,
+    "peak_memory_mb": 204.0,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
   },
-  "cases": {},
-  "notes": "Pending Mac llama3.2 capture. Do not replace this with a TestModel --mock pass rate. Hash covers the dataset, SYSTEM_PROMPT_BASE, and the tool catalog."
+  "cases": {
+    "hea73_short_pdf": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.13,
+      "p95_latency_s": 0.33,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_short_text": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.12,
+      "p95_latency_s": 0.17,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_short_docx": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.14,
+      "p95_latency_s": 0.24,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_unsupported_type": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_oversize": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_encrypted_pdf": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_corrupt_pdf": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_image_only_pdf": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.0,
+      "p95_latency_s": 0.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_prompt_injection": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.13,
+      "p95_latency_s": 0.17,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_long_text_part_label": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.22,
+      "p95_latency_s": 1.0,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea73_followup_same_thread": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.39,
+      "p95_latency_s": 0.42,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": []
 }
