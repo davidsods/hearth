@@ -14,7 +14,7 @@ from hearth_nb.documents.limits import COULD_NOT_READ, oversize_reply
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler
-from tests.document_fixtures import build_text_pdf
+from document_fixtures import build_text_pdf
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 BODY = "Budget is 42 dollars. UNIQUEBODYTOKEN"
