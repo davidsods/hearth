@@ -1,0 +1,85 @@
+"""Web tools preserve tool_call_id across worker threads (HEA-161)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+from pathlib import Path
+
+import pytest
+
+from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
+from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
+
+
+@pytest.fixture(autouse=True)
+def _reset_egress(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_nb.egress_logger as egress
+
+    stop_egress_sampler()
+    monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
+    monkeypatch.setattr(egress, "_log_path", None, raising=False)
+    monkeypatch.setattr(egress, "_hostname_lookups", set(), raising=False)
+    monkeypatch.setattr(egress, "_sampler_enabled", False, raising=False)
+    monkeypatch.delenv("HEARTH_EGRESS_SAMPLER_INTERVAL", raising=False)
+
+
+def _connect_loopback_discard() -> None:
+    sock = socket.socket()
+    try:
+        sock.connect(("127.0.0.1", 9))
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+
+def test_search_web_propagates_tool_call_id_through_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hearth_nb.web_search_runtime as runtime
+
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+
+    def fake_search(query: str, *, max_results: int = 5) -> str:
+        _connect_loopback_discard()
+        return f"ok query={query!r}"
+
+    monkeypatch.setattr(runtime, "search_web_sync", fake_search)
+    asyncio.run(SearchWebTool().execute("hello"))
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    starts = [r for r in rows if r.get("kind") == "tool" and r.get("phase") == "start"]
+    connects = [r for r in rows if r.get("kind") != "tool"]
+    assert starts and starts[0].get("egress_hosts")
+    assert connects and connects[0].get("tool_call_id") == starts[0]["tool_call_id"]
+    assert summarize(log) == 0
+
+
+def test_research_web_page_propagates_tool_call_id_through_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hearth_nb.web_search_runtime as runtime
+
+    log = tmp_path / "egress-research.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+
+    def fake_fetch(url: str, *, max_bytes: int = 32_000) -> str:
+        _connect_loopback_discard()
+        return f"fetched {url}"
+
+    monkeypatch.setattr(runtime, "fetch_https_page_sync", fake_fetch)
+    asyncio.run(ResearchWebPageTool().execute("https://example.com/article"))
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    start = next(r for r in rows if r.get("kind") == "tool" and r.get("phase") == "start")
+    connect = next(r for r in rows if r.get("kind") != "tool")
+    assert start["egress_hosts"] == ["example.com"]
+    assert connect.get("tool_call_id") == start["tool_call_id"]
+    assert summarize(log) == 0

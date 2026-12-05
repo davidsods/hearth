@@ -1,8 +1,8 @@
 """hearth-nb egress audit hook + process sampler (HEA-163; stdlib only, no hearth_daemon).
 
 Port of ``hearth_daemon.egress`` with per-tool-call ``tool_call_id`` on audit-hook lines.
-Sampler lines omit ``tool_call_id`` by design (HEA-161 / primp); summarize must fail them
-unless the destination is allowed local Ollama.
+Sampler lines omit ``tool_call_id``; HEA-161 summarize matches them to an open tool span
+by pid plus ``egress_hosts`` declared on the tool-start row (DNS/IP caveat in egress_policy).
 """
 
 from __future__ import annotations
