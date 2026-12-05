@@ -1,4 +1,4 @@
-"""HEARTH_EGRESS_LOG for nb entrypoints (reuses hearth_daemon.egress)."""
+"""HEARTH_EGRESS_LOG for nb entrypoints (hearth_nb.egress_logger, HEA-163)."""
 
 from __future__ import annotations
 
@@ -11,18 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from hearth_nb.egress import (
-    maybe_install_egress_logger,
-    stop_egress_sampler,
-    summarize,
-)
+from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
+from hearth_nb.egress_policy import user_egress_tool
 
 REPO = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(autouse=True)
 def _reset_egress_module(monkeypatch: pytest.MonkeyPatch) -> None:
-    import hearth_daemon.egress as egress
+    import hearth_nb.egress_logger as egress
 
     stop_egress_sampler()
     monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
@@ -60,6 +57,29 @@ def test_nb_summarize_fails_on_outside_connect(tmp_path: Path, monkeypatch: pyte
     )
     assert proc.returncode == 1
     assert "EGRESS_FAIL" in (proc.stdout or "") + (proc.stderr or "")
+
+
+def test_audit_hook_records_tool_call_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+
+    sock = socket.socket()
+    try:
+        with user_egress_tool("search_web"):
+            try:
+                sock.connect(("93.184.216.34", 80))
+            except OSError:
+                pytest.skip("cannot reach planted outside host from CI")
+    finally:
+        sock.close()
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    tool_rows = [r for r in rows if r.get("kind") == "tool"]
+    connect_rows = [r for r in rows if r.get("kind") != "tool"]
+    assert tool_rows[0]["tool_call_id"] == tool_rows[1]["tool_call_id"]
+    assert connect_rows[0].get("tool_call_id") == tool_rows[0]["tool_call_id"]
+    assert summarize(log) == 0
 
 
 def test_planted_log_line_fails_summarize(tmp_path: Path) -> None:
