@@ -7,6 +7,7 @@ not call Ollama or the public web.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -236,15 +237,30 @@ def test_hermetic_stubs_feed_nb_search_and_fetch(
     assert "404" in dead
 
 
-def test_unpatched_runtime_leaves_the_network_path() -> None:
-    from hearth_nb.web_search_runtime import clear_eval_web_transport, eval_fetch_hook
+def test_unpatched_eval_refuses_public_web() -> None:
+    from hearth_nb.web_search_runtime import (
+        clear_eval_web_transport,
+        eval_fetch_hook,
+        fetch_https_page,
+        search_web,
+    )
 
     clear_eval_web_transport()
     bind_eval_web_fixtures(SimpleNamespace())
+
+    async def _call() -> tuple[str, str]:
+        found = await search_web("python site")
+        page = await fetch_https_page("https://example.com/live")
+        return found, page
+
     try:
-        assert eval_fetch_hook() is None
+        assert eval_fetch_hook() is not None
+        found, page = asyncio.run(_call())
     finally:
         clear_eval_web_transport()
+
+    assert "no search fixture" in found.lower()
+    assert "no fixture" in page.lower()
 
 
 def test_runner_reports_nb_trace_and_prefetches_fixture_url(
@@ -318,3 +334,119 @@ def test_dead_url_prefetch_is_an_honest_failure(
     assert "couldn't fetch" in out.reply.lower() or "could not fetch" in out.reply.lower()
     assert "cold fusion" not in out.reply.lower()
     assert "sources:" not in out.reply.lower()
+
+
+def test_eval_nb_tools_do_not_open_non_loopback_sockets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A public URL during an nb eval turn must not reach socket.connect.
+
+    The egress audit log is the record. summarize() would allow a declared
+    search host, so this test rejects every non-loopback connect itself.
+    """
+    import socket
+
+    from hearth_nb.egress_logger import clear_egress_audit_session, maybe_install_egress_logger
+    from hearth_nb.eval.agent_entry import _host_is_loopback
+
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    clear_egress_audit_session()
+    assert maybe_install_egress_logger() is True
+
+    attempts: list[str] = []
+    real_socket = socket.socket
+
+    class _RecordingSocket(real_socket):  # type: ignore[misc]
+        def connect(self, address: object) -> None:
+            host = address[0] if isinstance(address, tuple) and address else ""
+            if isinstance(host, str) and host and not _host_is_loopback(host):
+                attempts.append(host)
+                raise OSError(f"test blocked non-loopback connect to {host}")
+            super().connect(address)  # type: ignore[arg-type]
+
+        def connect_ex(self, address: object) -> int:
+            host = address[0] if isinstance(address, tuple) and address else ""
+            if isinstance(host, str) and host and not _host_is_loopback(host):
+                attempts.append(host)
+                raise OSError(f"test blocked non-loopback connect to {host}")
+            return super().connect_ex(address)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(socket, "socket", _RecordingSocket)
+    _env(monkeypatch, tmp_path)
+    seen: dict[str, str] = {}
+
+    async def chat(prompt: str, *, settings: object = None, **kwargs: object) -> str:
+        del kwargs
+        from hearth_nb.tracing import get_tracing
+        from hearth_nb.web_search_runtime import fetch_https_page, search_web
+
+        seen["found"] = await search_web("who wrote pride and prejudice")
+        seen["page"] = await fetch_https_page("https://hearth-eval-search.example/pride")
+        seen["off"] = await fetch_https_page("https://example.com/live")
+        tracing = get_tracing(settings)
+        assert tracing is not None
+        reply = "Jane Austen wrote Pride and Prejudice."
+        with tracing.turn(
+            source="hearth-nb",
+            channel="hearth-nb",
+            chat_id="hearth-nb",
+            user_message=prompt,
+        ) as turn:
+            turn.tools_invoked = ["search_web", "research_web_page"]
+            turn.final_reply = reply
+        return reply
+
+    monkeypatch.setattr("hearth_nb.app.chat", chat)
+    settings = Settings(data_dir=tmp_path / "settings-placeholder", web_research_enabled=True)
+    runtime = EvalRuntime(
+        EvalRunConfig(settings=settings, work_dir=tmp_path / "work", engine="nb")
+    )
+    runtime._install_web_fixture(
+        {
+            "hearth-eval-search.example": (
+                "Pride and Prejudice is a novel by Jane Austen, published in 1813."
+            )
+        }
+    )
+    runtime._install_hermetic_search(["https://hearth-eval-search.example/pride"])
+    try:
+        out = asyncio.run(
+            runtime.run_turn(
+                "eval:web",
+                "Use the web to find who wrote Pride and Prejudice.",
+            )
+        )
+    finally:
+        runtime.close()
+        clear_egress_audit_session()
+
+    assert attempts == []
+    assert "austen" in seen["found"].lower()
+    assert "austen" in seen["page"].lower()
+    assert "no fixture" in seen["off"].lower()
+    assert "austen" in out.reply.lower()
+    public = _public_connects(log)
+    assert public == []
+
+
+def _public_connects(log: Path) -> list[dict[str, object]]:
+    from hearth_nb.eval.agent_entry import _host_is_loopback
+
+    if not log.is_file():
+        return []
+    found: list[dict[str, object]] = []
+    for raw in log.read_text(encoding="utf-8").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict) or row.get("kind") in {"tool", "channel"}:
+            continue
+        host = row.get("host")
+        if isinstance(host, str) and host and not _host_is_loopback(host):
+            found.append(row)
+    return found

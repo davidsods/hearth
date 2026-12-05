@@ -2,15 +2,18 @@
 
 The harness grades ``HearthEvalOutput``. ``chat()`` records tools on the hearth_nb
 trace store and returns only the reply text, so this module copies that trace into
-the output (including its trace id). Hermetic search/fetch stubs live on the daemon
-tool modules; for the duration of the turn they are bridged onto
-``hearth_nb.web_search_runtime`` so nb tools read the same fixtures.
+the output (including its trace id). Hermetic fixtures are read from the daemon
+eval stubs. nb search/fetch in this turn never call the network: a URL with no
+fixture returns a tool error, and non-loopback ``socket.connect`` is refused.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
+import socket
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
@@ -19,6 +22,50 @@ if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
 
 _FETCH_FAILURE_MARKERS = ("tool_error", "could not fetch", "couldn't fetch", "couldn’t fetch")
+_NO_FIXTURE_FETCH = (
+    "TOOL_ERROR: Could not fetch page (hermetic eval has no fixture for this URL). "
+    "Do not invent content."
+)
+_NO_FIXTURE_SEARCH = (
+    "TOOL_ERROR: Web search is hermetic in eval and this case has no search fixture."
+)
+
+
+def _host_is_loopback(host: str) -> bool:
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@contextmanager
+def block_non_loopback_connects():
+    """Refuse a public socket. Loopback (local Ollama) stays open."""
+    original = socket.socket
+
+    class _GuardedSocket(original):  # type: ignore[misc, valid-type]
+        def connect(self, address: Any) -> None:
+            _refuse_public(address)
+            super().connect(address)
+
+        def connect_ex(self, address: Any) -> int:
+            _refuse_public(address)
+            return super().connect_ex(address)
+
+    socket.socket = _GuardedSocket  # type: ignore[misc]
+    try:
+        yield
+    finally:
+        socket.socket = original  # type: ignore[misc]
+
+
+def _refuse_public(address: Any) -> None:
+    if isinstance(address, tuple) and address:
+        host = address[0]
+        if isinstance(host, str) and not _host_is_loopback(host):
+            raise OSError(f"nb eval blocked non-loopback connect to {host}")
 
 
 async def run_nb_full_agent_turn(
@@ -51,14 +98,15 @@ async def run_nb_full_agent_turn(
     prefetch_body = ""
     prefetch_failed = False
     try:
-        nb_settings = load_settings()
-        previous_trace_id = _newest_trace_id(nb_settings)
-        bind_eval_web_fixtures(runtime)
-        reply = await asyncio.wait_for(
-            chat(prompt, settings=nb_settings),
-            timeout=case_timeout_sec,
-        )
-        prefetch_body, prefetch_failed = await _prefetch_user_url(prompt)
+        with block_non_loopback_connects():
+            nb_settings = load_settings()
+            previous_trace_id = _newest_trace_id(nb_settings)
+            bind_eval_web_fixtures(runtime)
+            reply = await asyncio.wait_for(
+                chat(prompt, settings=nb_settings),
+                timeout=case_timeout_sec,
+            )
+            prefetch_body, prefetch_failed = await _prefetch_user_url(prompt)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"
@@ -109,72 +157,65 @@ async def run_nb_full_agent_turn(
 
 
 def bind_eval_web_fixtures(runtime: Any) -> None:
-    """Point nb search/fetch at the harness stubs when this case installed them."""
+    """Always install fail-closed search/fetch. No ddgs or httpx from these hooks."""
     from hearth_nb.web_search_runtime import install_eval_web_transport
 
-    search_hook = _hermetic_search if _daemon_tool_patched(runtime, "search") else None
-    fetch_hook = _hermetic_fetch if _daemon_tool_patched(runtime, "fetch") else None
-    install_eval_web_transport(search_hook, fetch_hook)
+    async def search(query: str, *, max_results: int = 5) -> str:
+        with block_non_loopback_connects():
+            return await _search_fixture(runtime, query, max_results=max_results)
+
+    async def fetch(url: str) -> str:
+        with block_non_loopback_connects():
+            return _fetch_fixture(runtime, url)
+
+    install_eval_web_transport(search, fetch)
 
 
-def _daemon_tool_patched(runtime: Any, kind: str) -> bool:
-    if kind == "search":
-        import hearth_daemon.tools.web_search as web_search
+def _stub_cell(fn: Any, name: str) -> Any:
+    code = getattr(fn, "__code__", None)
+    closure = getattr(fn, "__closure__", None)
+    if code is None or not closure:
+        return None
+    for var, cell in zip(code.co_freevars, closure, strict=False):
+        if var == name:
+            return cell.cell_contents
+    return None
 
-        original = getattr(runtime, "_search_web_urls_original", None)
-        return original is not None and web_search.search_web_urls is not original
-    import hearth_daemon.tools.web_research as web_research
 
-    original = getattr(runtime, "_fetch_page_text_original", None)
-    return original is not None and web_research.fetch_page_text is not original
-
-
-async def _hermetic_search(query: str, *, max_results: int = 5) -> str:
-    import hearth_daemon.tools.web_research as web_research
+async def _search_fixture(runtime: Any, query: str, *, max_results: int) -> str:
     import hearth_daemon.tools.web_search as web_search
 
-    urls = await web_search.search_web_urls(query, max_results=max_results)
-    lines = [str(url) for url in urls if url]
-    if not lines:
+    fn = web_search.search_web_urls
+    # Only the harness stub is safe. The real search_web_urls opens a socket.
+    if getattr(fn, "__name__", "") != "_stub":
+        return _NO_FIXTURE_SEARCH
+    urls = [str(url) for url in await fn(query, max_results=max_results) if url]
+    if not urls:
         return "Search returned no URLs."
-    chunks = ["Search results:", *lines[:max_results]]
-    if _daemon_fetch_is_stub():
-        for url in lines[:max_results]:
-            try:
-                text = await web_research.fetch_page_text(url, max_bytes=32_000)
-            except Exception:
-                continue
-            body = str(text or "").strip()
-            if body and not _is_fetch_failure(body):
-                chunks.append(f"\nContent from {url}:\n\n{body}")
+    chunks = ["Search results:", *urls[:max_results]]
+    for url in urls[:max_results]:
+        page = _fetch_fixture(runtime, url)
+        if not _is_fetch_failure(page):
+            chunks.append(f"\n{page}")
     return "\n".join(chunks)
 
 
-def _daemon_fetch_is_stub() -> bool:
+def _fetch_fixture(runtime: Any, url: str) -> str:
     import hearth_daemon.tools.web_research as web_research
 
-    return getattr(web_research.fetch_page_text, "__name__", "") == "_stub"
-
-
-async def _hermetic_fetch(url: str) -> str:
-    import httpx
-
-    import hearth_daemon.tools.web_research as web_research
-
-    try:
-        text = await web_research.fetch_page_text(url, max_bytes=32_000)
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        return (
-            f"TOOL_ERROR: Could not fetch {url} (HTTP {code}). "
-            "Tell the user you could not load the page. Do not invent content."
-        )
-    except Exception as exc:
-        return (
-            f"TOOL_ERROR: Could not fetch page ({type(exc).__name__}). Do not invent content."
-        )
-    body = str(text or "").strip() or "(empty page)"
-    return f"Content from {url}:\n\n{body}"
+    for host, status in (getattr(runtime, "_fetch_fail_hosts", None) or {}).items():
+        if host and str(host) in url:
+            return (
+                f"TOOL_ERROR: Could not fetch {url} (HTTP {status}). "
+                "Tell the user you could not load the page. Do not invent content."
+            )
+    fixtures = _stub_cell(web_research.fetch_page_text, "fixtures")
+    if isinstance(fixtures, dict):
+        for key, html in fixtures.items():
+            if key and str(key) in url:
+                body = str(html or "").strip() or "(empty page)"
+                return f"Content from {url}:\n\n{body}"
+    return _NO_FIXTURE_FETCH
 
 
 async def _prefetch_user_url(prompt: str) -> tuple[str, bool]:
