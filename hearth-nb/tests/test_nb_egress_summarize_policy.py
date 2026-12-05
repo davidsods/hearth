@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from hearth_nb.egress import summarize
+from hearth_nb.egress_policy import summarize
 from hearth_nb.egress_policy import is_model_provider_host
 
 
