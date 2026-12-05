@@ -12,6 +12,7 @@ from hearth_daemon.eval.reliability import (
     SuiteConsistencySummary,
     resolve_baseline_path,
     run_regression_gate,
+    suite_baseline_path,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -53,6 +54,19 @@ def test_resolve_baseline_path_prefers_baselines_dir() -> None:
     path = resolve_baseline_path(RELIABILITY_TOOLS, None)
     assert path.name == "reliability-tools.json"
     assert path.parent.name == "baselines"
+
+
+def test_resolve_baseline_path_ignores_pre_nb_reference_dir() -> None:
+    pre_nb = REPO / "evals/baselines/pre-nb"
+    assert pre_nb.is_dir(), "HEA-157 reference baselines expected under evals/baselines/pre-nb/"
+    for dataset_path in sorted((REPO / "evals").glob("*.yaml")):
+        resolved = resolve_baseline_path(dataset_path, None)
+        canonical = suite_baseline_path(dataset_path)
+        assert resolved == canonical
+        assert "pre-nb" not in resolved.parts
+        pre_nb_file = pre_nb / f"{dataset_path.stem}.json"
+        if pre_nb_file.is_file():
+            assert resolved != pre_nb_file
 
 
 def test_gate_fails_low_repeat(tools_baseline: Path) -> None:

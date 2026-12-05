@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "ee4ae63db5c065992ace6a688c2cd3b6897db88dae1f81111600fb6824413a38",
+  "environment": {
+    "ollama_model": "gpt-oss:20b",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-tools.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 1.0,
+    "p50_latency_s": 2.03,
+    "p95_latency_s": 8.16,
+    "peak_memory_mb": 146.6,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
+  },
+  "cases": {
+    "rel-greeting-no-tools": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.27,
+      "p95_latency_s": 3.64,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-factual-no-tools": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 7.1,
+      "p95_latency_s": 9.27,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-exact-token": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.95,
+      "p95_latency_s": 2.11,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": []
+}
