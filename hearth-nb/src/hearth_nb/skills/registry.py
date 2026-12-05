@@ -78,6 +78,15 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def format_propose_skill_reapproval_hint(rec: SkillRecord) -> str:
+    """Exact tool call the model should use after content changed on disk."""
+    return (
+        f"Skill {rec.skill_id!r} changed and needs approval again. "
+        f"Call propose_skill(name={rec.name!r}, description={rec.description!r}, "
+        f"instructions={rec.instructions_md!r})."
+    )
+
+
 def compute_skill_package_hash(package_dir: Path) -> str:
     """SHA-256 over package files in stable path order (SKILL.md and siblings)."""
     root = Path(package_dir)
@@ -155,8 +164,34 @@ class SkillRegistry:
             enabled.append(rec)
         return enabled
 
+    def skill_needs_reapproval(self, skill_id: str) -> bool:
+        """True when an enabled skill's on-disk package hash differs from the allowlist."""
+        sid = validate_skill_id(skill_id)
+        rec = self.get(sid)
+        if not rec or rec.status != SkillStatus.ENABLED:
+            return False
+        try:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT content_hash FROM skill_allowlist WHERE id=?", (sid,)
+                ).fetchone()
+        except sqlite3.Error:
+            return True
+        if not row:
+            return True
+        stored = row["content_hash"]
+        if not stored:
+            return True
+        package_dir = self.skills_root / sid
+        try:
+            current = compute_skill_package_hash(package_dir)
+        except (OSError, ValueError):
+            return True
+        return current != str(stored)
+
     def _verify_skill_allowlist(self, skill_id: str) -> None:
         sid = validate_skill_id(skill_id)
+        rec = self.get(sid)
         try:
             with self._lock:
                 row = self._conn.execute(
@@ -168,10 +203,9 @@ class SkillRegistry:
             raise ValueError(f"Skill {sid!r} is not approved.")
         stored = row["content_hash"]
         if not stored:
-            raise ValueError(
-                f"Skill {sid!r} changed and needs approval again "
-                "(re-propose via skill_enable)."
-            )
+            if rec:
+                raise ValueError(format_propose_skill_reapproval_hint(rec))
+            raise ValueError(f"Skill {sid!r} changed and needs approval again.")
         package_dir = self.skills_root / sid
         try:
             current = compute_skill_package_hash(package_dir)
@@ -180,10 +214,9 @@ class SkillRegistry:
                 f"Skill {sid!r} is enabled but its on-disk package is missing or corrupt."
             ) from exc
         if current != str(stored):
-            raise ValueError(
-                f"Skill {sid!r} changed and needs approval again "
-                "(re-propose via skill_enable)."
-            )
+            if rec:
+                raise ValueError(format_propose_skill_reapproval_hint(rec))
+            raise ValueError(f"Skill {sid!r} changed and needs approval again.")
 
     def clear_all_for_eval(self) -> None:
         with self._lock:
