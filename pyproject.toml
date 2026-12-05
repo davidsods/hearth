@@ -39,6 +39,11 @@ dev = [
 roundtrip = [
     "telethon==1.46.0",
 ]
+# HEA-121 eval spike. Not a default dependency and not in the Hearth.app wheelhouse
+# (scripts/package-bundled-daemon.sh installs project.dependencies only).
+nanobot = [
+    "nanobot-ai==0.4.2",
+]
 
 [project.scripts]
 hearth-daemon = "hearth_daemon.__main__:main"

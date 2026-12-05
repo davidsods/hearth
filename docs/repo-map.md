@@ -13,7 +13,9 @@ Do not hand-edit this file; update module docstrings and re-run the script.
 ```text
 src/
 hearth_daemon/
+  __pycache__/
   channels/
+    __pycache__/
     `hearth_daemon/channels/` — Messaging channel adapters (Telegram, iMessage, WhatsApp) behind one hub.
     `hearth_daemon/channels/base.py` — Shared channel types and adapter protocol.
     `hearth_daemon/channels/hub.py` — Channel hub — start/stop all enabled messaging adapters.
@@ -23,7 +25,23 @@ hearth_daemon/
     `hearth_daemon/channels/whatsapp_adapter.py` — WhatsApp Business Cloud API adapter (loopback webhook + Graph send).
     `hearth_daemon/channels/whatsapp_client.py` — WhatsApp Business Cloud API client (Graph API).
     `hearth_daemon/channels/whatsapp_webhook.py` — Loopback-only HTTP webhook for WhatsApp Cloud API verification + inbound events.
+  documents/
+    __pycache__/
+    `hearth_daemon/documents/` — Local document extraction shared by Telegram attachments (HEA-73).
+    `hearth_daemon/documents/extract.py` — Extract text from a local PDF, Word, or plain-text file.
+    `hearth_daemon/documents/files.py` — Temp download paths and optional keep-copies. Contents are not logged.
+    `hearth_daemon/documents/ingest.py` — Download-agnostic ingest: validate, extract, store one copy, delete the temp file.
+    `hearth_daemon/documents/limits.py` — Size and type limits for inbound documents (HEA-73).
+    `hearth_daemon/documents/prompt.py` — Untrusted document prompt, chunk window, and user-facing part label.
+    `hearth_daemon/documents/sanitize.py` — Treat extracted document text as untrusted data, not instructions.
+    `hearth_daemon/documents/types.py` — Types for local document ingest. No file bytes and no extracted text in logs.
+  engines/
+    __pycache__/
+    `hearth_daemon/engines/` — Optional agent engines. The daemon stays on PydanticAI unless an eval selects one.
+    `hearth_daemon/engines/nanobot_adapter.py` — Eval-only nanobot engine (HKUDS/nanobot v0.4.2, MIT). Not used by the daemon.
+    `hearth_daemon/engines/select.py` — Select the eval agent engine. Default is PydanticAI; nanobot is opt-in.
   eval/
+    __pycache__/
     `hearth_daemon/eval/` — Local agent eval against Ollama (throwaway DB, no Telegram).
     `hearth_daemon/eval/__main__.py` — CLI: Hearth eval v2 via pydantic-evals (`python -m hearth_daemon.eval`).
     `hearth_daemon/eval/bakeoff.py` — Multi-model local bake-off harness (HEA-46).
@@ -31,6 +49,7 @@ hearth_daemon/
     `hearth_daemon/eval/cases.py` — Legacy EvalCase types (YAML datasets are canonical).
     `hearth_daemon/eval/checks.py` — Deterministic eval pass/fail rules (no LLM judge).
     `hearth_daemon/eval/content_hash.py` — Fingerprint eval dataset + agent prompt + tool catalog for baseline gate.
+    `hearth_daemon/eval/document_fixtures.py` — Build tiny local files for hermetic document evals. Not used at runtime.
     `hearth_daemon/eval/evaluators.py` — pydantic-evals evaluators for Hearth assistant behavior.
     `hearth_daemon/eval/fixtures.py` — Thread fixtures for eval (simulates poisoned production history).
     `hearth_daemon/eval/latency.py` — Latency probes reusing eval runner metrics (HEA-74; complements HEA-46 bake-off).
@@ -47,12 +66,14 @@ hearth_daemon/
     `hearth_daemon/reminders/runtime.py` — Daemon lifecycle hooks for the reminder scheduler.
     `hearth_daemon/reminders/scheduler.py` — APScheduler-backed reminder delivery (in-memory jobs; hearth.db is source of truth).
   skills/
+    __pycache__/
     `hearth_daemon/skills/` — Skills & routines: draft → approve → enable lifecycle.
     `hearth_daemon/skills/enable.py` — Approval executor for enabling a proposed skill (behavior change).
     `hearth_daemon/skills/package.py` — Skill package format: manifest.json + SKILL.md under a user skills directory.
     `hearth_daemon/skills/registry.py` — SQLite-backed skill registry with draft → enabled lifecycle.
     `hearth_daemon/skills/tools.py` — Agent tools for proposing, listing, and invoking skills.
   tools/
+    __pycache__/
     `hearth_daemon/tools/` — M3 core tools: file search, web research, email, calendar, reminders.
     `hearth_daemon/tools/calendar_adapter.py` — Calendar adapter — EventKit-oriented stubs; writes gated when they notify others.
     `hearth_daemon/tools/catalog.py` — Canonical Hearth tool inventory and model visibility (HEA-39).
