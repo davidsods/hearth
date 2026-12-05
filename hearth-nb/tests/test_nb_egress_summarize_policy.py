@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 
+import pytest
+
 from hearth_nb.egress_policy import is_model_provider_host
+from hearth_nb.egress_policy import log_tool_phase
 from hearth_nb.egress_policy import summarize
 
 
@@ -39,6 +43,7 @@ def _tool(
     pid: int,
     call_id: str,
     egress_hosts: list[str] | None = None,
+    egress_resolved_ips: list[str] | None = None,
 ) -> str:
     row: dict[str, object] = {
         "kind": "tool",
@@ -50,7 +55,21 @@ def _tool(
     }
     if phase == "start" and egress_hosts:
         row["egress_hosts"] = egress_hosts
+    if phase == "start" and egress_resolved_ips is not None:
+        row["egress_resolved_ips"] = egress_resolved_ips
     return json.dumps(row)
+
+
+def _fake_getaddrinfo(ip_by_host: dict[str, list[str]]):
+    def _getaddrinfo(host: str, port: object, *args: object, **kwargs: object) -> list[tuple]:
+        canonical = host.strip().lower().rstrip(".")
+        addrs = ip_by_host.get(canonical, ip_by_host.get(host, []))
+        if not addrs:
+            raise OSError(f"no addrinfo for {host!r}")
+        family = socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (addr, 0)) for addr in addrs]
+
+    return _getaddrinfo
 
 
 def test_attributed_search_web_passes(tmp_path: Path) -> None:
@@ -223,3 +242,130 @@ def test_sampler_without_tool_marker_fails(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert summarize(log) == 1
+
+
+def test_sampler_raw_ip_passes_with_pinned_ips_despite_summarize_dns_drift(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HEA-164: match call-time resolved IPs, not a fresh getaddrinfo at summarize."""
+    pid = 9010
+    call_id = "pin-ok"
+    log = tmp_path / "pin-pass.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["html.duckduckgo.com"],
+                    egress_resolved_ips=["104.16.1.1"],
+                ),
+                _line("104.16.1.1", 443, ts="2026-12-05T10:00:01Z", pid=pid, source="sampler"),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"html.duckduckgo.com": ["9.9.9.9"]}),
+    )
+    assert summarize(log) == 0
+
+
+def test_sampler_raw_ip_fails_when_only_in_later_dns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pid = 9011
+    call_id = "pin-fail"
+    log = tmp_path / "pin-miss.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                    egress_resolved_ips=["1.2.3.4"],
+                ),
+                _line("9.9.9.9", 443, ts="2026-12-05T10:00:01Z", pid=pid, source="sampler"),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"duckduckgo.com": ["9.9.9.9"]}),
+    )
+    assert summarize(log) == 1
+
+
+def test_resolution_failure_at_span_open_fails_closed_for_sampler_ip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_path = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo({}))
+    log_tool_phase(
+        "start",
+        "search_web",
+        call_id="fail-resolve",
+        egress_hosts=["missing.example"],
+    )
+    start = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert start.get("egress_resolved_ips") == []
+
+    pid = int(start["pid"])
+    start_ts = str(start["ts"])
+    log_path.write_text(
+        "\n".join(
+            [
+                json.dumps(start, separators=(",", ":")),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id="fail-resolve"),
+                _line("203.0.113.50", 443, ts=start_ts, pid=pid, source="sampler"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"missing.example": ["203.0.113.50"]}),
+    )
+    assert summarize(log_path) == 1
+
+
+def test_log_tool_phase_pins_resolved_ips_at_span_open(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_path = tmp_path / "live.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"duckduckgo.com": ["104.16.2.2", "104.16.2.3"]}),
+    )
+    log_tool_phase(
+        "start",
+        "search_web",
+        call_id="live-pin",
+        egress_hosts=["duckduckgo.com"],
+    )
+    start = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
+    assert start["egress_resolved_ips"] == ["104.16.2.2", "104.16.2.3"]

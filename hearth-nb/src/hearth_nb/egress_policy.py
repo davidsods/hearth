@@ -1,8 +1,8 @@
-"""Egress summarize policy and tool markers for hearth-nb (HEA-158/163/161; stdlib only).
+"""Egress summarize policy and tool markers for hearth-nb (HEA-158/163/161/164; stdlib only).
 
-Sampler attribution resolves declared hostnames to IPs at summarize time via
-``socket.getaddrinfo``; CDN or DNS drift between connect and summarize can miss a
-legitimate primp socket that logged only a raw IP.
+Declared egress hostnames are resolved with ``socket.getaddrinfo`` when a tool
+span opens; summarize matches sampler rows against that call-time IP set (and the
+hostnames), not a fresh DNS lookup.
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ class _ToolCallSpan:
     start: datetime
     end: datetime | None
     declared_hosts: frozenset[str]
+    pinned_ips: frozenset[str]
 
 
 def log_tool_phase(
@@ -88,6 +89,10 @@ def log_tool_phase(
         hosts = sorted({normalize_egress_host(h) for h in egress_hosts if normalize_egress_host(h)})
         if hosts:
             record["egress_hosts"] = hosts
+            pinned: set[str] = set()
+            for host in hosts:
+                pinned.update(_resolve_host_ips(host))
+            record["egress_resolved_ips"] = sorted(pinned)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, separators=(",", ":")) + "\n")
 
@@ -156,13 +161,20 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             continue
         if phase == "start":
             declared = _declared_hosts_from_row(row)
-            spans[call_id] = _ToolCallSpan(call_id, tool, pid, ts, None, declared)
+            pinned = _pinned_ips_from_row(row)
+            spans[call_id] = _ToolCallSpan(call_id, tool, pid, ts, None, declared, pinned)
             continue
         existing = spans.get(call_id)
         if existing is None or existing.tool != tool:
             continue
         spans[call_id] = _ToolCallSpan(
-            call_id, tool, pid, existing.start, ts, existing.declared_hosts
+            call_id,
+            tool,
+            pid,
+            existing.start,
+            ts,
+            existing.declared_hosts,
+            existing.pinned_ips,
         )
     return spans
 
@@ -173,6 +185,26 @@ def _declared_hosts_from_row(row: dict[str, object]) -> frozenset[str]:
         return frozenset()
     hosts = {normalize_egress_host(str(item)) for item in raw if str(item).strip()}
     return frozenset(h for h in hosts if h)
+
+
+def _pinned_ips_from_row(row: dict[str, object]) -> frozenset[str]:
+    raw = row.get("egress_resolved_ips")
+    if not isinstance(raw, list):
+        return frozenset()
+    ips = {normalize_egress_host(str(item)) for item in raw if str(item).strip()}
+    return frozenset(ips)
+
+
+def _resolve_host_ips(host: str) -> frozenset[str]:
+    ips: set[str] = set()
+    try:
+        for family, _, _, _, sockaddr in socket.getaddrinfo(host, None):
+            if family not in (socket.AF_INET, socket.AF_INET6):
+                continue
+            ips.add(normalize_egress_host(str(sockaddr[0])))
+    except OSError:
+        pass
+    return frozenset(ips)
 
 
 def _span_open_at(span: _ToolCallSpan, ts: datetime) -> bool:
@@ -190,40 +222,21 @@ def _destination_labels(row: dict[str, object]) -> list[str]:
     return labels
 
 
-def _resolved_ips_for_host(host: str, cache: dict[str, frozenset[str]]) -> frozenset[str]:
-    if host in cache:
-        return cache[host]
-    ips: set[str] = set()
-    try:
-        for family, _, _, _, sockaddr in socket.getaddrinfo(host, None):
-            if family not in (socket.AF_INET, socket.AF_INET6):
-                continue
-            ips.add(normalize_egress_host(str(sockaddr[0])))
-    except OSError:
-        pass
-    frozen = frozenset(ips)
-    cache[host] = frozen
-    return frozen
-
-
 def _labels_match_declared(
     labels: list[str],
     declared: frozenset[str],
-    ip_cache: dict[str, frozenset[str]],
+    pinned_ips: frozenset[str],
 ) -> bool:
     if not declared:
         return False
-    declared_ips: set[str] = set()
-    for host in declared:
-        declared_ips.update(_resolved_ips_for_host(host, ip_cache))
     for label in labels:
-        if label in declared or label in declared_ips:
+        if label in declared or label in pinned_ips:
             return True
         try:
             ipaddress.ip_address(label)
         except ValueError:
             continue
-        if label in declared_ips:
+        if label in pinned_ips:
             return True
     return False
 
@@ -231,7 +244,6 @@ def _labels_match_declared(
 def _classify(
     row: dict[str, object],
     spans: dict[str, _ToolCallSpan],
-    ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
     port = int(row.get("port", 0) or 0)
@@ -265,7 +277,7 @@ def _classify(
     for span in spans.values():
         if span.root_pid != conn_pid or not _span_open_at(span, ts):
             continue
-        if _labels_match_declared(labels, span.declared_hosts, ip_cache):
+        if _labels_match_declared(labels, span.declared_hosts, span.pinned_ips):
             return True, "tool-sampler"
     return False, "unattributed"
 
@@ -286,13 +298,12 @@ def summarize(log_path: Path | str) -> int:
                 rows.append(item)
 
     spans = _load_tool_spans(rows)
-    ip_cache: dict[str, frozenset[str]] = {}
     connect_rows = [row for row in rows if row.get("kind") != "tool"]
     failures = 0
     if not connect_rows:
         print("(no connections logged)")
     for row in connect_rows:
-        ok, why = _classify(row, spans, ip_cache)
+        ok, why = _classify(row, spans)
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
         tag = "PASS" if ok else f"FAIL ({why})"
