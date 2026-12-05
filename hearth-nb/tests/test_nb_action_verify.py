@@ -142,9 +142,25 @@ class _SseFakeOllama(BaseHTTPRequestHandler):
     _index = 0
 
     def do_POST(self) -> None:  # noqa: N802
-        messages = json.loads(
-            self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        ).get("messages", [])
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length))
+        if self.path.rstrip("/").endswith("/api/chat"):
+            body = json.dumps(
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"intent":"question_no_tools","confidence":0.9}',
+                    },
+                    "done": True,
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        messages = payload.get("messages", [])
         last = messages[-1] if messages else {}
         if last.get("role") == "tool":
             text = "Done — I sent the email to everyone."

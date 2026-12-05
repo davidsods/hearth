@@ -3,56 +3,28 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from hearth_nb.app import TOOL_TURN_TEMPERATURE, chat, current_turn, load_settings
-
-
-class _FakeOllama(BaseHTTPRequestHandler):
-    bodies: list[dict] = []
-
-    def do_POST(self) -> None:  # noqa: N802
-        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        _FakeOllama.bodies.append(json.loads(raw))
-        chunk = {
-            "id": "chatcmpl-test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "llama3.2",
-            "choices": [{"index": 0, "delta": {"role": "assistant", "content": "pong"}, "finish_reason": None}],
-        }
-        done = {
-            "id": "chatcmpl-test",
-            "object": "chat.completion.chunk",
-            "created": 0,
-            "model": "llama3.2",
-            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-        }
-        payload = f"data: {json.dumps(chunk)}\n\ndata: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, format: str, *args: object) -> None:
-        return
+from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
 @pytest.fixture
-def ollama_url() -> str:
-    _FakeOllama.bodies = []
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeOllama)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+def fake_ollama() -> FakeOllamaServer:
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "pong"}]))
+    server.start()
     try:
-        yield f"http://127.0.0.1:{server.server_address[1]}/v1"
+        yield server
     finally:
-        server.shutdown()
+        server.stop()
+
+
+@pytest.fixture
+def ollama_url(fake_ollama: FakeOllamaServer) -> str:
+    return fake_ollama.base_url
 
 
 def _use_tmp_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> Path:
@@ -61,6 +33,7 @@ def _use_tmp_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", base_url)
+    monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
     for name in (
         "HEARTH_OLLAMA_NUM_CTX",
         "HEARTH_OLLAMA_KEEP_ALIVE",
@@ -73,7 +46,11 @@ def _use_tmp_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str
 
 @pytest.mark.parametrize("model", ["llama3.2", "gpt-oss:20b"])
 def test_chat_turn_sends_main_ollama_options(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str, model: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    ollama_url: str,
+    model: str,
 ) -> None:
     # 48 GiB is the eval Mac. Installer tier is 32768; the daemon records that
     # num_ctx and does not send max_tokens. keep_alive is the settings default.
@@ -81,7 +58,7 @@ def test_chat_turn_sends_main_ollama_options(
     monkeypatch.setenv("HEARTH_INSTALL_RAM_GB", "48")
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", model)
     assert asyncio.run(chat("Say hi")) == "pong"
-    body = _FakeOllama.bodies[0]
+    body = fake_ollama.state.chat_requests[0]
     assert body["model"] == model
     assert body["temperature"] == TOOL_TURN_TEMPERATURE == 0.2
     assert "max_tokens" not in body
@@ -95,13 +72,13 @@ def test_chat_turn_sends_main_ollama_options(
 
 
 def test_gpt_oss_default_reasoning_effort_on_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ollama_url: str, fake_ollama: FakeOllamaServer
 ) -> None:
     _use_tmp_home(monkeypatch, tmp_path, ollama_url)
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "gpt-oss:20b")
     monkeypatch.delenv("HEARTH_OLLAMA_REASONING_EFFORT", raising=False)
     asyncio.run(chat("ping"))
-    body = _FakeOllama.bodies[0]
+    body = fake_ollama.state.chat_requests[0]
     assert body.get("reasoning_effort") == "low"
 
 
@@ -113,6 +90,7 @@ def test_explicit_num_ctx_overrides_ram_tier(monkeypatch: pytest.MonkeyPatch, tm
     settings = load_settings()
     assert settings.ollama_num_ctx == 8192
     assert settings.ollama_keep_alive == "30m"
+    assert settings.intent_router_mode == "hybrid"
 
 
 def test_non_loopback_base_url_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
