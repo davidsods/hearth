@@ -19,7 +19,7 @@ Score = cases passed / cases run (a case passes at >= 95% of its 5 repeats, same
 | reliability-routing | 18/18 (100.0%) | 0 | 1.24 | 18/18 (100.0%) | 0 | 3.61 |  |
 | reliability-telegram-documents | 11/11 (100.0%) | 0 | 0.12 | 11/11 (100.0%) | 0 | 1.19 |  |
 | reliability-telegram-tools | 21/23 (91.3%) | 2 | 1.18 | 23/23 (100.0%) | 0 | 3.31 |  |
-| reliability-thread-summary | 3/7 (42.9%) | 0 | 2.7 | 3/7 (42.9%) | 0 | 14.8 | HEARTH_THREAD_SUMMARY_ENABLED left at its default (off) so 4 of 7 cases fail on both models by design |
+| reliability-thread-summary | 3/7 (42.9%) | 0 | 2.7 | 3/7 (42.9%) | 0 | 14.8 | run with HEARTH_THREAD_SUMMARY_ENABLED at its default (off); 4 cases fail on both models with the early fact '4821' missing from the reply, so this suite is not a meaningful baseline until re-recorded with the flag on |
 | reliability-tools | 2/3 (66.7%) | 1 | 0.22 | 3/3 (100.0%) | 0 | 2.03 |  |
 | reliability-web-search | 17/18 (94.4%) | 0 | 1.45 | 16/18 (88.9%) | 0 | 4.69 | live web search; hea72_long_page_truncated 0/5 on both models (HEA-72 truncation wording), gpt-oss also rel-web-sf-abbrev-right-city 0/5 |
 
@@ -33,9 +33,7 @@ Files:
 
 Caveats:
 
-* Several baselines are below the 95% floor (llama3.2: v2, latency-probes, reliability-tools,
-  reliability-telegram-tools, reliability-thread-summary, reliability-web-search; gpt-oss:20b: v2,
-  reliability-thread-summary, reliability-web-search). `--gate` already fails any case under 95%; flipping these files
+* Several baselines are below the 95% floor (see the table: any score under 95%, and any cell with a flaky case). `--gate` already fails any case under 95%; flipping these files
   from `pending` to `captured` also turns on the regression check against these numbers.
 * The eval harness talks to Ollama's `/v1` endpoint, which ignores `HEARTH_OLLAMA_NUM_CTX`; `ollama ps` showed
   CONTEXT 4096 during evals.
