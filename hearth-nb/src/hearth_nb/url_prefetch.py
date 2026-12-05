@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import dataclass
 
@@ -27,8 +28,17 @@ from hearth_nb.web_content_sanitize import sanitize_fetched_page_body
 
 logger = logging.getLogger(__name__)
 
+HEARTH_NB_URL_PREFETCH_ENABLED_ENV = "HEARTH_NB_URL_PREFETCH_ENABLED"
+
 _URL_PREFETCH_TIMEOUT_SEC = 25.0
 _EMPTY_MARKERS = frozenset({"", "(empty page)", "… [truncated]", "[truncated]"})
+
+
+def url_prefetch_enabled() -> bool:
+    raw = os.environ.get(HEARTH_NB_URL_PREFETCH_ENABLED_ENV)
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -122,6 +132,8 @@ async def url_prefetch_user_message(
     research_tool: ResearchWebPageTool | None = None,
 ) -> UrlPrefetchResult | None:
     """Run research_web_page on the user's URL when this is an explicit-URL web turn."""
+    if not url_prefetch_enabled():
+        return None
     if tool_profile != "all" or not web_research_enabled:
         return None
     if research_web_page_denied(user_text) is not None:
