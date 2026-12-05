@@ -396,6 +396,9 @@ async def _async_main(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from hearth_daemon.egress import maybe_install_egress_logger
+
+    maybe_install_egress_logger()
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw and raw[0] in {"queue", "enqueue", "work"}:
         from hearth_daemon.eval.queue_cli import main as queue_main
