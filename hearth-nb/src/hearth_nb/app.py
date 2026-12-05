@@ -351,7 +351,12 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
     return None
 
 
-async def chat(user_text: str, *, settings: HearthSettings | None = None) -> str:
+async def chat(
+    user_text: str,
+    *,
+    settings: HearthSettings | None = None,
+    system_prompt: str | None = None,
+) -> str:
     """One turn, empty tool registry. Returns the assistant text."""
     settings, config = bootstrap_hearth_nb(settings)
     provider = _provider(config, settings)
@@ -362,8 +367,12 @@ async def chat(user_text: str, *, settings: HearthSettings | None = None) -> str
         config.agents.defaults.model,
         context_window_tokens=config.agents.defaults.context_window_tokens,
     )
+    messages: list[dict[str, Any]] = []
+    if system_prompt and system_prompt.strip():
+        messages.append({"role": "system", "content": system_prompt.strip()})
+    messages.append({"role": "user", "content": user_text})
     spec = AgentRunSpec(
-        initial_messages=[{"role": "user", "content": user_text}],
+        initial_messages=messages,
         tools=registry,
         runtime=runtime,
         max_iterations=2,

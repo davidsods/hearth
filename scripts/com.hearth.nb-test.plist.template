@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hearth.nb-test</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HEARTH_NB_PYTHON__</string>
+		<string>-m</string>
+		<string>hearth_nb</string>
+		<string>telegram</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__HEARTH_REPO__</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+		<key>HEARTH_DATA_DIR</key>
+		<string>__HEARTH_NB_TEST_DIR__</string>
+		<key>HEARTH_OLLAMA_BASE_URL</key>
+		<string>__HEARTH_OLLAMA_BASE_URL__</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>__HEARTH_NB_TEST_DIR__/logs/nb-test.stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HEARTH_NB_TEST_DIR__/logs/nb-test.stderr.log</string>
+</dict>
+</plist>
