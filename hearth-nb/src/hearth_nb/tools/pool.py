@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from nanobot.agent.tools.base import Tool
 
 from hearth_nb.reminders.runtime import nb_reminders_enabled
-from hearth_nb.tools.preferences import preference_tools
+from hearth_nb.preference_turn import preference_tools
 from hearth_nb.tools.reminders import reminder_tools
 
 if TYPE_CHECKING:

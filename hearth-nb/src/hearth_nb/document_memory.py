@@ -1,36 +1,54 @@
-"""Per-chat stored document excerpts (``hearth_daemon.memory`` thread_documents subset)."""
+"""Nb ``hearth.db``: thread documents and durable preferences (stdlib SQLite)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-
 from hearth_nb.documents.types import StoredDocument
 
 logger = logging.getLogger(__name__)
 
-_STORES: dict[str, DocumentMemoryStore] = {}
+_STORES: dict[str, HearthDbStore] = {}
 _STORE_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class PreferenceFact:
+    key: str
+    value: str
+    source: str
+    updated_at: str
+
+
+def resolve_hearth_db_path(data_dir: Path) -> Path:
+    """Production default: ``$HEARTH_DATA_DIR/nb/hearth.db``; override via ``HEARTH_HEARTH_DB``."""
+    override = os.environ.get("HEARTH_HEARTH_DB", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path(data_dir) / "nb" / "hearth.db"
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class DocumentMemoryStore:
-    """SQLite store for one extracted document per chat."""
+class HearthDbStore:
+    """SQLite store for nb ``hearth.db`` (documents + preferences)."""
 
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = db_path
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=5.0)
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         with self._lock:
-            self._conn.execute(
+            self._conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS thread_documents (
                     chat_id TEXT PRIMARY KEY,
@@ -43,7 +61,13 @@ class DocumentMemoryStore:
                     last_segment_start INTEGER NOT NULL DEFAULT 0,
                     last_segment_end INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
-                )
+                );
+                CREATE TABLE IF NOT EXISTS preferences (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'user',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
@@ -144,13 +168,62 @@ class DocumentMemoryStore:
             last_segment_end=int(row["last_segment_end"]),
         )
 
+    def set_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        if not cleaned_key:
+            raise ValueError("Preference key must not be empty")
+        cleaned_value = value.strip()
+        if not cleaned_value:
+            raise ValueError("Preference value must not be empty")
+        updated = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO preferences (key, value, source, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    source = excluded.source,
+                    updated_at = excluded.updated_at
+                """,
+                (cleaned_key, cleaned_value, source, updated),
+            )
+            self._conn.commit()
+        return PreferenceFact(
+            key=cleaned_key, value=cleaned_value, source=source, updated_at=updated
+        )
 
-def document_memory_store(data_dir: Path) -> DocumentMemoryStore:
-    db_path = Path(data_dir) / "nb" / "hearth.db"
+    def get_preference(self, key: str) -> PreferenceFact | None:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT key, value, source, updated_at FROM preferences WHERE key = ?",
+                (cleaned_key,),
+            ).fetchone()
+        if row is None:
+            return None
+        return PreferenceFact(
+            key=str(row["key"]),
+            value=str(row["value"]),
+            source=str(row["source"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+
+# Backward-compatible alias for document pipeline imports.
+DocumentMemoryStore = HearthDbStore
+
+
+def hearth_db_store(data_dir: Path) -> HearthDbStore:
+    db_path = resolve_hearth_db_path(data_dir)
     key = str(db_path.resolve())
     with _STORE_LOCK:
         store = _STORES.get(key)
         if store is None:
-            store = DocumentMemoryStore(db_path)
+            store = HearthDbStore(db_path)
             _STORES[key] = store
         return store
+
+
+def document_memory_store(data_dir: Path) -> HearthDbStore:
+    return hearth_db_store(data_dir)

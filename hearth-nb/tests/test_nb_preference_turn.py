@@ -1,4 +1,4 @@
-"""HEA-173: deterministic remember-preference save in hearth-nb runtime."""
+"""HEA-173: deterministic remember-preference in hearth-nb runtime."""
 
 from __future__ import annotations
 
@@ -9,18 +9,23 @@ import pytest
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.app import HearthSettings, chat
-from hearth_nb.memory_store import (
-    PreferenceMemoryStore,
-    bind_turn_preference_memory,
-    reset_turn_preference_memory,
-    preference_memory_store,
-)
+from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.preference_reply import incomplete_preference_reply
-from hearth_nb.preference_turn import prepare_preference_turn
+from hearth_nb.preference_turn import (
+    bind_preference_turn_memory,
+    prepare_preference_turn,
+    reset_preference_turn_memory,
+)
+from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import build_routed_tool_registry
 from hearth_nb.intent_router import resolve_turn_route
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+
+@pytest.fixture(autouse=True)
+def _preference_turn_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
 
 
 def _settings(tmp_path: Path, base_url: str) -> HearthSettings:
@@ -59,16 +64,16 @@ def _registry(user_text: str, tmp_path: Path, settings: HearthSettings):
         ("Remember that my favorite color is green", "favorite_color", "green"),
     ],
 )
-def test_pattern_save_persists_and_asks_deterministically(
+def test_pattern_save_persists_through_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prompt: str, key: str, value: str
 ) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
-    store = PreferenceMemoryStore(tmp_path / "hearth.db")
+    store = HearthDbStore(tmp_path / "hearth.db")
     registry = _registry(prompt, tmp_path, settings)
 
-    token = bind_turn_preference_memory(store)
+    token = bind_preference_turn_memory(store)
     try:
         out = asyncio.run(
             prepare_preference_turn(
@@ -76,40 +81,70 @@ def test_pattern_save_persists_and_asks_deterministically(
             )
         )
     finally:
-        reset_turn_preference_memory(token)
+        reset_preference_turn_memory(token)
     assert out is not None
-    assert out.reply is not None
-    assert "Saved your preference" in out.reply
+    assert out.pattern_saved == (key, value)
     assert out.tools_invoked == ["save_preference"]
     assert store.get_preference(key) is not None
     assert store.get_preference(key).value == value
 
 
-def test_incomplete_preference_asks_without_save(
+def test_finalize_replaces_model_reply_for_pattern_save(tmp_path: Path) -> None:
+    store = HearthDbStore(tmp_path / "hearth.db")
+    store.set_preference("favorite_color", "green", source="user")
+    from hearth_nb.action_verify import ToolResultRecord
+
+    final = finalize_turn_reply(
+        "Remember that my favorite color is green",
+        "Sure, I will remember green.",
+        tool_results=[
+            ToolResultRecord(
+                "save_preference",
+                "Saved preference favorite_color=green",
+                "ok",
+            )
+        ],
+        memory=store,
+        pattern_saved=("favorite_color", "green"),
+    )
+    assert "Saved your preference" in final
+    assert "favorite color is green" in final
+
+
+def test_incomplete_preference_finalize_asks_without_save(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
-    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
-    store = PreferenceMemoryStore(tmp_path / "hearth.db")
+    store = hearth_db_store(tmp_path / "data")
     prompt = "Remember my preference: favorite_color is"
 
     out = asyncio.run(
-        prepare_preference_turn(prompt, settings=settings, registry=None, memory=store)
+        prepare_preference_turn(
+            prompt,
+            settings=_settings(tmp_path, "http://127.0.0.1:11434/v1"),
+            registry=None,
+            memory=store,
+        )
     )
     assert out is not None
-    assert out.reply == incomplete_preference_reply()
-    assert out.tools_invoked == []
+    assert out.pattern_saved is None
     assert store.get_preference("favorite_color") is None
+    final = finalize_turn_reply(
+        prompt,
+        "I'll remember that.",
+        tool_results=[],
+        pattern_saved=None,
+    )
+    assert final == incomplete_preference_reply()
 
 
-def test_chat_short_circuits_without_ollama_on_remember_turn(
+def test_chat_still_calls_ollama_on_remember_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     server = FakeOllamaServer(model_name="llama3.2")
-    server.state.set_chat_script(ChatScript(replies=[{"content": "should not run"}]))
+    server.state.set_chat_script(ChatScript(replies=[{"content": "ignored by finalize"}]))
     v1_url, _native = server.start()
     try:
         monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
@@ -120,9 +155,9 @@ def test_chat_short_circuits_without_ollama_on_remember_turn(
                 approval_gate=_gate(tmp_path),
             )
         )
+        assert len(server.state.chat_requests) >= 1
         assert "Saved your preference" in reply
-        assert len(server.state.chat_requests) == 0
-        store = preference_memory_store(_settings(tmp_path, v1_url))
+        store = hearth_db_store(tmp_path / "data")
         assert store.get_preference("favorite_color") is not None
     finally:
         server.stop()

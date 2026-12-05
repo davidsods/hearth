@@ -9,6 +9,7 @@ from hearth_nb.action_verify import (
     honest_executor_reply,
     verify_claimed_actions,
 )
+from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.web_turn_reply import (
@@ -28,6 +29,12 @@ def finalize_turn_reply(
     text = sanitize_assistant_reply(reply or "")
     text = redact_secrets(text)
     text = honest_executor_reply(text)
+    text = finalize_preference_turn_reply_if_enabled(
+        user_text,
+        text,
+        tool_results=tool_results,
+        pattern_saved=pattern_saved,
+    )
     if web_reply_finalizer_enabled():
         text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
     text = verify_claimed_actions(
