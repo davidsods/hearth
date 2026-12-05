@@ -1,0 +1,81 @@
+"""Per-turn registry: every tool must be :class:`~hearth_nb.tools.gated.ApprovalGatedTool`."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from nanobot.agent.tools.base import Tool
+from nanobot.agent.tools.registry import ToolRegistry
+
+from hearth_nb.approvals import ApprovalGate, ImpactTag
+from hearth_nb.tools.gated import ApprovalGatedTool
+
+TOOL_IMPACT: dict[str, ImpactTag] = {
+    "send_outbound_message": ImpactTag.OUTBOUND,
+    "send_email": ImpactTag.OUTBOUND,
+    "create_calendar_event": ImpactTag.OUTBOUND,
+    "propose_skill": ImpactTag.BEHAVIOR,
+}
+
+_BUILTIN_NAMES: frozenset[str] = frozenset({
+    "exec_session",
+    "read_file",
+    "write_file",
+    "web_search",
+    "web_fetch",
+    "apply_patch",
+    "cron",
+    "subagent",
+    "generate_image",
+})
+
+
+class RegistrySealError(RuntimeError):
+    pass
+
+
+def is_nanobot_stock_tool(tool: Tool) -> bool:
+    if tool.name in _BUILTIN_NAMES or tool.name.startswith("mcp_"):
+        return True
+    mod = type(tool).__module__
+    return mod.startswith("nanobot.agent.tools.") and mod.split(".")[-1] not in {
+        "base",
+        "registry",
+        "loader",
+        "schema",
+    }
+
+
+def wrap_tool(
+    tool: Tool,
+    *,
+    gate: ApprovalGate,
+    chat_id: str,
+    impact: ImpactTag | None = None,
+) -> ApprovalGatedTool:
+    if isinstance(tool, ApprovalGatedTool):
+        return tool
+    if is_nanobot_stock_tool(tool):
+        raise RegistrySealError(f"Refusing unwrapped nanobot built-in {tool.name!r}")
+    tag = impact if impact is not None else TOOL_IMPACT.get(tool.name)
+    return ApprovalGatedTool(tool, gate=gate, chat_id=chat_id, impact=tag)
+
+
+def assert_registry_wrapped(registry: ToolRegistry) -> None:
+    for name in registry.tool_names:
+        tool = registry.get(name)
+        if not isinstance(tool, ApprovalGatedTool):
+            raise RegistrySealError(f"{name!r} is not ApprovalGatedTool")
+
+
+def build_tool_registry(
+    tools: Iterable[Tool],
+    *,
+    gate: ApprovalGate,
+    chat_id: str,
+) -> ToolRegistry:
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register(wrap_tool(tool, gate=gate, chat_id=chat_id))
+    assert_registry_wrapped(registry)
+    return registry

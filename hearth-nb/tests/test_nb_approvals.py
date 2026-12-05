@@ -1,0 +1,102 @@
+"""HEA-136: approvals golden text, registry seal, 100% tagged pause / 0 runs without yes."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, parse_confirmation
+from hearth_nb.tools.gated import ApprovalGatedTool
+from hearth_nb.tools.registry import TOOL_IMPACT, RegistrySealError, assert_registry_wrapped, wrap_tool
+from nanobot.agent.tools.base import Tool, ToolResult
+from nanobot.agent.tools.filesystem import ReadFileTool
+from nanobot.agent.tools.registry import ToolRegistry
+
+GATED = [
+    ("send_email", {"to_address": "a@b.com", "subject": "s", "body": "b"}),
+    ("create_calendar_event", {"title": "T", "start_iso": "2026-06-01T10:00:00", "end_iso": "2026-06-01T11:00:00", "attendees": ["x@y.com"]}),
+    ("propose_skill", {"name": "n", "description": "d", "instructions": "i"}),
+    ("send_outbound_message", {"recipient": "Sam", "body": "hi"}),
+]
+
+
+class _Stub(Tool):
+    def __init__(self, name: str) -> None:
+        self._name, self.ran = name, 0
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def description(self) -> str:
+        return self._name
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {}}
+
+    async def execute(self, **_k: Any) -> ToolResult:
+        self.ran += 1
+        return ToolResult(f"ran {self._name}")
+
+
+@pytest.fixture
+def gate(tmp_path: Path) -> ApprovalGate:
+    return ApprovalGate(PendingApprovalStore(tmp_path / "t.db"))
+
+
+def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
+    assert parse_confirmation("go ahead") is True and parse_confirmation("cancel") is False
+    assert parse_confirmation("maybe") is None
+    s = "Send to 'Ada': 'Hello'"
+    assert gate.request("1", action_type="outbound_send", impact=ImpactTag.OUTBOUND, summary=s, payload={}) == (
+        "I need your approval before I do this (outbound):\n"
+        f"{s}\n\nReply **yes** to proceed, or **no** to cancel."
+    )
+
+
+def test_tagged_pause_count(gate: ApprovalGate) -> None:
+    async def _run() -> tuple[int, int]:
+        runs = paused = 0
+        for name, args in GATED:
+            t = _Stub(name)
+            await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
+            runs += t.ran
+            paused += int(gate.has_pending(name))
+        return runs, paused
+
+    runs, paused = asyncio.run(_run())
+    assert runs == 0 and paused == len(TOOL_IMPACT)
+
+
+def test_runs_after_yes(gate: ApprovalGate) -> None:
+    async def _run() -> str | None:
+        t = _Stub("send_email")
+        await wrap_tool(t, gate=gate, chat_id="y").execute(
+            to_address="a@b.com", subject="s", body="b"
+        )
+        assert t.ran == 0
+        return gate.handle_user_reply("y", "yes")
+
+    assert "ran send_email" in (asyncio.run(_run()) or "")
+
+
+def test_fail_closed_and_registry_wrap(gate: ApprovalGate) -> None:
+    with pytest.raises(RegistrySealError):
+        wrap_tool(ReadFileTool(), gate=gate, chat_id="x")
+    reg = ToolRegistry()
+    reg.register(wrap_tool(_Stub("list_preferences"), gate=gate, chat_id="r"))
+    assert_registry_wrapped(reg)
+    assert isinstance(reg.get("list_preferences"), ApprovalGatedTool)
+
+
+def test_before_execute_hook_cannot_veto() -> None:
+    from nanobot.agent.tools import execution as ex
+
+    s = inspect.getsource(ex._execute_tool_call_inner)
+    assert s.index("before_execute_tool") < s.index("await tool.execute")
