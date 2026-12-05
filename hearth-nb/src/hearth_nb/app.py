@@ -1,4 +1,4 @@
-"""In-memory nanobot app: loopback Ollama, no tools, data under HEARTH_DATA_DIR/nb.
+"""In-memory nanobot app: loopback Ollama, Hearth tools on the provider request.
 
 Tool turns use temperature 0.2. ``num_ctx`` is ``HEARTH_OLLAMA_NUM_CTX`` when set,
 otherwise the installer's RAM tier (48 GiB -> 32768). ``keep_alive`` is the
@@ -379,6 +379,9 @@ class HearthOllamaProvider(OpenAICompatProvider):
         extra["options"] = options
         extra["keep_alive"] = self._keep_alive
         kwargs["extra_body"] = extra
+        from hearth_nb.provider_request_log import maybe_dump_provider_request
+
+        maybe_dump_provider_request(kwargs)
         return kwargs
 
 
@@ -526,6 +529,10 @@ async def chat(
     )
     if registry is None:
         pool = list(tool_pool if tool_pool is not None else build_hearth_tool_pool(settings))
+        if approval_gate is None and (pool or skill_loader.skills_enabled_from_env()):
+            from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+            approval_gate = approval_gate_for(settings)
         if skill_loader.skills_enabled_from_env():
             if approval_gate is None:
                 raise ValueError("HEARTH_NB_SKILLS_ENABLED requires approval_gate for skill tools")
@@ -644,6 +651,7 @@ async def chat(
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+        update_turn(tools_invoked=list(tracing_hook.tools_invoked))
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)

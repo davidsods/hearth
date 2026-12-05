@@ -11,7 +11,6 @@ from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.gated import ApprovalGatedTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import build_tool_registry
-from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
@@ -52,14 +51,14 @@ def test_chat_fallback_gate_wraps_every_tool_in_the_real_pool(
 
     settings = load_settings()
     pool = build_hearth_tool_pool(settings)
-    assert {t.name for t in pool} >= {"save_preference"}
+    assert {t.name for t in pool} >= {
+        "save_preference",
+        "search_web",
+        "research_web_page",
+    }
 
     expected_gate = approval_gate_for(settings)
     _assert_gate_wraps_pool(pool, expected_gate)
-
-    # Web tools are not on build_hearth_tool_pool yet (HEA-166 / #164); seal them in-test.
-    web_pool = list(pool) + [SearchWebTool(), ResearchWebPageTool()]
-    _assert_gate_wraps_pool(web_pool, expected_gate)
 
     captured_gates: list[object] = []
     real_build = app_mod.build_routed_tool_registry

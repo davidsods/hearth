@@ -1,4 +1,9 @@
-"""Registered Hearth tools for one nb runtime."""
+"""Registered Hearth tools for one nb runtime.
+
+The provider ``tools`` array is this pool after per-turn routing. Web, preference,
+and file tools are always registered (same as the old daemon). Reminder, skill,
+and gated-send tools join when their flags are on.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +11,14 @@ from typing import TYPE_CHECKING
 
 from nanobot.agent.tools.base import Tool
 
+from hearth_nb.preference_turn import preference_tools, preference_turn_enabled
 from hearth_nb.reminders.runtime import nb_reminders_enabled
-from hearth_nb.preference_turn import preference_tools
+from hearth_nb.tools.gated_send import SendOutboundMessageTool, gated_send_enabled
+from hearth_nb.tools.local import ListPreferencesTool
+from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
+from hearth_nb.tools.local import SearchLocalFilesTool
 from hearth_nb.tools.reminders import reminder_tools
+from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -16,7 +26,19 @@ if TYPE_CHECKING:
 
 def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]:
     del settings
-    pool: list[Tool] = list(preference_tools())
+    tools: list[Tool] = list(preference_tools())
+    if not preference_turn_enabled():
+        tools.append(LocalSavePreferenceTool())
+    tools.extend(
+        [
+            ListPreferencesTool(),
+            SearchLocalFilesTool(),
+            SearchWebTool(),
+            ResearchWebPageTool(),
+        ]
+    )
     if nb_reminders_enabled():
-        pool.extend(reminder_tools())
-    return pool
+        tools.extend(reminder_tools())
+    if gated_send_enabled():
+        tools.append(SendOutboundMessageTool())
+    return tools

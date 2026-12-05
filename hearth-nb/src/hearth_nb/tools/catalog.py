@@ -1,8 +1,8 @@
 """Canonical Hearth tool inventory and model visibility (HEA-39).
 
-Only tools marked ``real`` are advertised to the local model via PrepareTools.
-Stub adapters may remain registered for tests and future Mac bridges; they must
-not appear on the Ollama wire until implementations are real.
+``tool_name_offered_to_model`` decides the Ollama wire. Real tools are offered.
+Reminder, skill, and gated-send names are offered only when their flags are on.
+Names missing from this catalog stay hidden.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "send_outbound_message",
         "disabled",
-        "Outbound channel send; beta disables stub delivery and model access.",
+        "Offered when HEARTH_NB_GATED_SEND_ENABLED is on. Delivery stays off.",
     ),
     ToolCatalogEntry(
         "search_local_files",
@@ -110,6 +110,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         return False
     if entry.name in _REMINDER_TOOLS:
         return nb_reminders_enabled()
+    if entry.name == "send_outbound_message":
+        from hearth_nb.tools.gated_send import gated_send_enabled
+
+        return gated_send_enabled()
     if entry.name in _SKILL_TOOLS:
         from hearth_nb.skills.loader import skills_enabled_from_env
 

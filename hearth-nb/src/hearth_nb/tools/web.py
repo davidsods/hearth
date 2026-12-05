@@ -26,6 +26,10 @@ class SearchWebTool(Tool):
         return {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
 
     async def execute(self, query: str) -> ToolResult:
+        from hearth_nb.prompts.loader import web_research_enabled_from_env
+
+        if not web_research_enabled_from_env():
+            return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
         with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
             try:
                 body = await search_web(query)
@@ -48,6 +52,10 @@ class ResearchWebPageTool(Tool):
         return {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
 
     async def execute(self, url: str) -> ToolResult:
+        from hearth_nb.prompts.loader import web_research_enabled_from_env
+
+        if not web_research_enabled_from_env():
+            return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
         host = host_from_https_url(url)
         declared = (host,) if host else ()
         with user_egress_tool("research_web_page", declared_hosts=declared):
