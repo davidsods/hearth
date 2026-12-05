@@ -68,6 +68,17 @@ def assert_registry_wrapped(registry: ToolRegistry) -> None:
             raise RegistrySealError(f"{name!r} is not ApprovalGatedTool")
 
 
+def offered_tool_names(registry: ToolRegistry) -> list[str]:
+    names: list[str] = []
+    for schema in registry.get_definitions():
+        fn = schema.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            names.append(fn["name"])
+        elif isinstance(schema.get("name"), str):
+            names.append(str(schema["name"]))
+    return names
+
+
 def build_tool_registry(
     tools: Iterable[Tool],
     *,

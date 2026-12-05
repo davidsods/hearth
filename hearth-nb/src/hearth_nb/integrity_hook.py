@@ -1,0 +1,97 @@
+"""Nanobot hooks: record tool results, buffer streams, verify in ``finalize_content``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from nanobot.agent.hook import AgentHook, AgentHookContext
+from nanobot.agent.tools.registry import ToolRegistry
+
+from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.turn_trace import update_turn
+from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.tools.registry import offered_tool_names
+
+
+@dataclass
+class TurnIntegrityState:
+    user_text: str
+    tool_results: list[ToolResultRecord] = field(default_factory=list)
+    stream_deltas: list[str] = field(default_factory=list)
+    finalize_calls: int = 0
+    finalized: bool = False
+    memory: Any | None = None
+
+
+class HearthIntegrityHook(AgentHook):
+    """Record tools, buffer ``on_stream``, run ``finalize_turn_reply`` before return."""
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        state: TurnIntegrityState,
+        *,
+        channel_deliveries: list[str] | None = None,
+    ) -> None:
+        super().__init__()
+        self._registry = registry
+        self._state = state
+        self._channel_deliveries = channel_deliveries
+
+    def wants_streaming(self) -> bool:
+        # Keep the provider on the non-streaming path; nothing reaches a channel
+        # until ``finalize_content`` returns (same guarantee as buffered on_stream).
+        return False
+
+    async def before_iteration(self, context: AgentHookContext) -> None:
+        del context
+        update_turn(tools_offered=offered_tool_names(self._registry))
+
+    async def after_execute_tool(
+        self,
+        context: AgentHookContext,
+        tool_call: Any,
+        tool: Any,
+        params: Any,
+        result: Any,
+    ) -> None:
+        del context, tool, params
+        name = str(getattr(tool_call, "name", "") or "unknown")
+        text = "" if result is None else str(result)
+        self._state.tool_results.append(
+            classify_tool_result(name, text, outcome="success", source="nanobot")
+        )
+
+    async def on_execute_tool_error(
+        self,
+        context: AgentHookContext,
+        tool_call: Any,
+        tool: Any,
+        params: Any,
+        error: Any,
+    ) -> None:
+        del context, tool, params
+        name = str(getattr(tool_call, "name", "") or "unknown")
+        self._state.tool_results.append(
+            classify_tool_result(name, str(error), outcome="failed", source="nanobot")
+        )
+
+    def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
+        self._state.finalize_calls += 1
+        response = getattr(context, "response", None)
+        if response is not None and getattr(response, "should_execute_tools", False):
+            return content
+        if not content:
+            return content
+        finalized = finalize_turn_reply(
+            self._state.user_text,
+            content,
+            tool_results=self._state.tool_results,
+            memory=self._state.memory,
+        )
+        self._state.finalized = True
+        if self._channel_deliveries is not None:
+            self._channel_deliveries.append(finalized)
+        return finalized
+

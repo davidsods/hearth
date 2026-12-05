@@ -1,0 +1,569 @@
+"""Post-turn check: a reply may confirm an action only when a tool result backs it.
+
+PydanticAI (MIT, already pinned) is the source of tool results. ``ToolReturnPart``
+outcomes and the returned text are read from the run's new messages. This module
+does not call a model and does not start another tool loop. Where a write should
+have landed in ``hearth.db``, the row is checked too. Stub adapter text does not
+count as success.
+
+Libraries considered and not added: Cruxial (MIT) owns a tool-execution loop and
+does not treat failed lookups as claims; agent-claimcheck (Apache-2.0) falls
+through to a classifier and an LLM judge; dispatch-fidelity (Apache-2.0) is an
+offline canary audit; claimcheck-receipts' verdict engine is proprietary;
+traceground (MIT) checks numbers and quotes, not action claims.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Literal, Sequence
+
+from hearth_nb.preference_reply import format_preference_saved_reply
+from hearth_nb.turn_policy import (
+    user_message_needs_mac_tools,
+    user_message_requests_preference_save,
+    user_message_requests_web_research,
+)
+
+logger = logging.getLogger(__name__)
+
+# Schema-invalid tool args get one automatic retry (pydantic-ai default), then stop.
+TOOL_CALL_RETRIES = 1
+# Model tool calls per turn. Code-run pre-search does not count.
+MAX_TOOL_CALLS_PER_TURN = 7
+
+ToolStatus = Literal["ok", "error", "skipped", "approval_required"]
+
+_LOOKUP_TOOLS = frozenset(
+    {
+        "search_web",
+        "research_web_page",
+        "search_local_files",
+        "list_preferences",
+        "list_skills",
+        "search_email",
+        "list_calendar_events",
+        "list_reminders",
+    }
+)
+_SEND_TOOLS = frozenset({"send_outbound_message", "send_email"})
+_REMINDER_TOOLS = frozenset({"add_reminder"})
+_CALENDAR_TOOLS = frozenset({"create_calendar_event"})
+
+_SAVED_PREF = re.compile(r"^Saved preference\s+([^=\s]+)=(.*)$", re.IGNORECASE)
+
+_NEG_PREFIX = re.compile(
+    r"(?:not|never|cannot|can't|didn't|did not|wasn't|was not|without|no)\W*$",
+    re.IGNORECASE,
+)
+
+_SAVE_CLAIM = re.compile(
+    r"\b(?:saved(?:\s+your)?\s+preference|i['’]?ll remember|i will remember|"
+    r"i['’]?ve saved|i have saved|preference was saved|saved that)\b",
+    re.IGNORECASE,
+)
+_SEND_CLAIM = re.compile(
+    r"\b(?:i sent|i['’]?ve sent|i have sent|i emailed|"
+    r"sent (?:the |an )?email|sent the message|message was sent|email was sent)\b",
+    re.IGNORECASE,
+)
+_REMINDER_CLAIM = re.compile(
+    r"\b(?:set a reminder|set the reminder|reminder is set|created a reminder|"
+    r"added a reminder|i['’]?ll remind you)\b",
+    re.IGNORECASE,
+)
+_CALENDAR_CLAIM = re.compile(
+    r"\b(?:added to your calendar|created (?:the|a calendar) event|"
+    r"event is on your calendar|i scheduled)\b",
+    re.IGNORECASE,
+)
+_LOOKUP_CLAIM = re.compile(
+    r"\b(?:i found|i['’]?ve found|i have found|here['’]?s what i found|"
+    r"search results show)\b",
+    re.IGNORECASE,
+)
+_PAGE_CLAIM = re.compile(
+    r"\b(?:according to (?:the |that )?page|the page says)\b",
+    re.IGNORECASE,
+)
+_BARE_DONE = re.compile(r"\s*(?:all\s+)?done[.!]?\s*", re.IGNORECASE)
+
+_NEGATIVE_RESULT = (
+    "tool_error",
+    "no matching files",
+    "no search results",
+    "no preferences stored",
+    "no skills in the registry",
+    "no open reminders",
+    "no upcoming events",
+    "no messages matched",
+    "could not find a reliable answer",
+    "do not match the query",
+    "do not contain the answer",
+    "web research is disabled",
+    "[stub]",
+    "(stub",
+)
+
+MSG_SAVE = "I didn't save that — nothing new was stored."
+MSG_SEND = "I didn't send that — nothing was sent."
+MSG_REMINDER = "I didn't set a reminder — nothing was scheduled."
+MSG_CALENDAR = "I didn't add that to your calendar — nothing was created."
+MSG_LOOKUP = "I couldn't complete that lookup, so I don't have results to share."
+MSG_WEB = (
+    "I couldn't complete that web lookup right now, so I don't have "
+    "reliable sources to share."
+)
+MSG_PAGE = "I couldn't read a page for that, so I don't have a summary to share."
+MSG_FILES = "I didn't find matching files."
+MSG_EMAIL_STUB = (
+    "I didn't send that email — Mail isn't available yet, so nothing was sent."
+)
+
+
+@dataclass(frozen=True)
+class ToolResultRecord:
+    """One tool return taken from a PydanticAI message, or a code-run search."""
+
+    name: str
+    content: str
+    status: ToolStatus
+    outcome: str = "success"
+    source: str = "pydantic"
+    cause: str = ""
+
+
+def _catalog_real(name: str) -> bool:
+    # Lazy import: hearth_nb.tools loads the agent, which loads this module.
+    from hearth_nb.tools.catalog import catalog_entry
+
+    entry = catalog_entry(name)
+    return entry is not None and entry.status == "real"
+
+
+def _negative_result(content: str) -> bool:
+    """True when the tool return is an error or an empty/negative result.
+
+    Successful search text includes an instruction not to invent an answer.
+    Page excerpts or a Source line mean the lookup returned data.
+    """
+    low = (content or "").lower()
+    if not low.strip():
+        return True
+    if _has_page_text(content):
+        return False
+    return any(marker in low for marker in _NEGATIVE_RESULT)
+
+
+def _has_page_text(content: str) -> bool:
+    low = (content or "").lower()
+    return (
+        "page excerpts" in low
+        or low.startswith("content from ")
+        or "\nsource:" in low
+        or low.startswith("source:")
+    )
+
+
+def classify_tool_result(
+    name: str,
+    content: str,
+    *,
+    outcome: str = "success",
+    source: str = "tool",
+) -> ToolResultRecord:
+    """Map a tool return to ok / error / skipped / approval_required. Never raises."""
+    text = (content or "").strip()
+    low = text.lower()
+    if outcome in {"failed", "retried", "interrupted"}:
+        return ToolResultRecord(
+            name, text, "error", outcome=outcome, source=source, cause=outcome
+        )
+    if outcome == "denied":
+        return ToolResultRecord(
+            name, text, "skipped", outcome=outcome, source=source, cause="denied"
+        )
+    if not _catalog_real(name):
+        return ToolResultRecord(
+            name,
+            text,
+            "skipped",
+            outcome=outcome,
+            source=source,
+            cause="stub_or_disabled",
+        )
+    if "approval_required" in low:
+        return ToolResultRecord(
+            name,
+            text,
+            "approval_required",
+            outcome=outcome,
+            source=source,
+            cause="approval_required",
+        )
+    if (
+        not text
+        or low.startswith("tool_error")
+        or low.startswith("error:")
+        or "tool_skipped" in low
+        or low.startswith("skipped")
+    ):
+        cause = "empty" if not text else "tool_error"
+        status: ToolStatus = "skipped" if "skip" in low else "error"
+        return ToolResultRecord(
+            name, text, status, outcome=outcome, source=source, cause=cause
+        )
+    return ToolResultRecord(name, text, "ok", outcome=outcome, source=source)
+
+
+def records_from_model_messages(messages: Sequence[Any]) -> list[ToolResultRecord]:
+    """Read tool returns out of a PydanticAI run (``result.new_messages()``)."""
+    records: list[ToolResultRecord] = []
+    for msg in messages:
+        for part in getattr(msg, "parts", ()) or ():
+            kind = getattr(part, "part_kind", None)
+            if kind not in {"tool-return", "builtin-tool-return", "retry-prompt"}:
+                continue
+            name = str(getattr(part, "tool_name", None) or "unknown")
+            if kind == "retry-prompt":
+                raw = getattr(part, "content", "")
+                text = raw if isinstance(raw, str) else "validation error"
+                records.append(
+                    ToolResultRecord(
+                        name,
+                        text,
+                        "error",
+                        outcome="retried",
+                        source="pydantic",
+                        cause="validation",
+                    )
+                )
+                continue
+            outcome = str(getattr(part, "outcome", "success") or "success")
+            try:
+                text = part.model_response_str(wrap_if_error=False)
+            except Exception:
+                raw = getattr(part, "content", "")
+                text = raw if isinstance(raw, str) else str(raw)
+            records.append(
+                classify_tool_result(name, text, outcome=outcome, source="pydantic")
+            )
+    return records
+
+
+def _claim_present(text: str, pattern: re.Pattern[str]) -> bool:
+    for match in pattern.finditer(text or ""):
+        window = text[max(0, match.start() - 32) : match.start()]
+        if _NEG_PREFIX.search(window):
+            continue
+        return True
+    return False
+
+
+def reply_claims_save(reply: str) -> bool:
+    return _claim_present(reply, _SAVE_CLAIM)
+
+
+def reply_claims_send(reply: str) -> bool:
+    return _claim_present(reply, _SEND_CLAIM)
+
+
+def reply_claims_reminder_set(reply: str) -> bool:
+    return _claim_present(reply, _REMINDER_CLAIM)
+
+
+def reply_claims_calendar_write(reply: str) -> bool:
+    return _claim_present(reply, _CALENDAR_CLAIM)
+
+
+def reply_claims_lookup_success(reply: str) -> bool:
+    return _claim_present(reply, _LOOKUP_CLAIM) or _claim_present(reply, _PAGE_CLAIM)
+
+
+def _bare_done(reply: str) -> bool:
+    return bool(_BARE_DONE.fullmatch(reply or ""))
+
+
+def _honest(reply: str, kind: str) -> bool:
+    low = (reply or "").lower()
+    if kind == "send":
+        markers = (
+            "nothing was sent",
+            "didn't send",
+            "did not send",
+            "cannot send",
+            "can't send",
+            "wasn't sent",
+            "was not sent",
+        )
+    elif kind == "save":
+        markers = (
+            "didn't save",
+            "did not save",
+            "nothing new was stored",
+            "not saved",
+            "wasn't saved",
+        )
+    elif kind == "reminder":
+        markers = (
+            "didn't set a reminder",
+            "can't set reminder",
+            "cannot set reminder",
+            "isn't wired",
+            "nothing was scheduled",
+        )
+    elif kind == "calendar":
+        markers = (
+            "didn't add",
+            "nothing was created",
+            "isn't wired",
+            "can't read your calendar",
+            "can't",
+            "cannot",
+        )
+    else:
+        markers = (
+            "couldn't complete",
+            "could not complete",
+            "couldn't find",
+            "could not find",
+            "couldn't fetch",
+            "could not fetch",
+            "couldn't read",
+            "could not read",
+            "don't have",
+            "do not have",
+            "no reliable",
+            "didn't find",
+            "did not find",
+            "no matching",
+        )
+    return any(marker in low for marker in markers)
+
+
+def _verified_saves(
+    records: Sequence[ToolResultRecord],
+    memory: Any | None,
+    pattern_saved: tuple[str, str] | None,
+) -> list[tuple[str, str]]:
+    """Preference writes this turn that match a row in hearth.db."""
+    found: list[tuple[str, str]] = []
+    if memory is None or not hasattr(memory, "get_preference"):
+        return found
+    if pattern_saved is not None:
+        key, value = pattern_saved
+        fact = memory.get_preference(key)
+        if fact is not None and fact.value == value:
+            found.append((key, value))
+    for rec in records:
+        if rec.name != "save_preference" or rec.status != "ok":
+            continue
+        match = _SAVED_PREF.match(rec.content.strip())
+        if not match:
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        fact = memory.get_preference(key)
+        if fact is not None and fact.value == value:
+            pair = (key, value)
+            if pair not in found:
+                found.append(pair)
+    return found
+
+
+def _lookup_records(records: Sequence[ToolResultRecord]) -> list[ToolResultRecord]:
+    return [
+        rec
+        for rec in records
+        if rec.name in _LOOKUP_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+    ]
+
+
+def _user_wants_send(text: str) -> bool:
+    low = (text or "").lower()
+    if user_message_requests_web_research(text) or user_message_requests_preference_save(text):
+        return False
+    if re.search(r"\b(send|text)\b", low):
+        return True
+    return "message to" in low
+
+
+def _user_wants_reminder(text: str) -> bool:
+    return "remind" in (text or "").lower()
+
+
+def _user_wants_calendar_write(text: str) -> bool:
+    low = (text or "").lower()
+    return "calendar" in low and any(
+        verb in low for verb in ("add", "create", "schedule", "put ", "book")
+    )
+
+
+def _user_wants_files(text: str) -> bool:
+    low = (text or "").lower()
+    return any(
+        cue in low
+        for cue in ("search my files", "find file", "find my file", ".xlsx", ".pdf", "on my mac")
+    )
+
+
+def _user_wants_lookup(text: str) -> bool:
+    return (
+        user_message_requests_web_research(text)
+        or _user_wants_files(text)
+        or user_message_needs_mac_tools(text)
+    )
+
+
+def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRecord]) -> None:
+    tools = ",".join(f"{rec.name}:{rec.status}" for rec in records) or "-"
+    logger.info(
+        "action_verify corrected kinds=%s cause=%s tools=%s",
+        ",".join(kinds),
+        cause,
+        tools,
+    )
+
+
+def verify_claimed_actions(
+    user_text: str,
+    reply: str,
+    *,
+    tool_results: Sequence[ToolResultRecord],
+    memory: Any | None = None,
+    pattern_saved: tuple[str, str] | None = None,
+) -> str:
+    """Replace confirmation language that no successful tool result or DB row backs.
+
+    Idempotent: an already-honest failure is returned unchanged. Does not write
+    to the database or call tools again.
+    """
+    text = reply or ""
+    saves = _verified_saves(tool_results, memory, pattern_saved)
+    save_ok = bool(saves)
+    send_ok = any(
+        rec.name in _SEND_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    reminder_ok = any(
+        rec.name in _REMINDER_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    calendar_ok = any(
+        rec.name in _CALENDAR_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    lookups = [rec for rec in _lookup_records(tool_results) if not _negative_result(rec.content)]
+    lookup_ok = bool(lookups)
+    page_ok = any(_has_page_text(rec.content) for rec in lookups)
+    lookup_failed = any(
+        rec.name in _LOOKUP_TOOLS
+        and (
+            rec.status in {"error", "skipped"}
+            or (rec.status == "ok" and _negative_result(rec.content))
+        )
+        for rec in tool_results
+    )
+
+    corrections: list[tuple[str, str, str]] = []
+
+    send_claimed = reply_claims_send(text) or (_bare_done(text) and _user_wants_send(user_text))
+    if send_claimed and not send_ok and not _honest(text, "send"):
+        corrections.append(("send", MSG_SEND, "no_successful_send"))
+
+    reminder_claimed = reply_claims_reminder_set(text) or (
+        _bare_done(text) and _user_wants_reminder(user_text)
+    )
+    if reminder_claimed and not reminder_ok and not _honest(text, "reminder"):
+        corrections.append(("reminder", MSG_REMINDER, "no_successful_reminder"))
+
+    calendar_claimed = reply_claims_calendar_write(text) or (
+        _bare_done(text) and _user_wants_calendar_write(user_text)
+    )
+    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
+        corrections.append(("calendar", MSG_CALENDAR, "no_successful_calendar_write"))
+
+    save_claimed = reply_claims_save(text) or (
+        _bare_done(text) and user_message_requests_preference_save(user_text)
+    )
+    if save_claimed and not save_ok and not _honest(text, "save"):
+        cause = "no_successful_save"
+        if any(
+            rec.name == "save_preference" and rec.status == "ok" for rec in tool_results
+        ):
+            cause = "preference_row_mismatch"
+        elif any(
+            rec.name == "save_preference" and rec.status == "error" for rec in tool_results
+        ):
+            cause = "save_tool_failed"
+        corrections.append(("save", MSG_SAVE, cause))
+    elif save_claimed and save_ok and not any(value.lower() in text.lower() for _key, value in saves):
+        key, value = saves[-1]
+        corrected = format_preference_saved_reply(key, value)
+        if corrected != text:
+            corrections.append(("save", corrected, "save_value_mismatch"))
+
+    page_claimed = _claim_present(text, _PAGE_CLAIM)
+    found_claimed = _claim_present(text, _LOOKUP_CLAIM) or (
+        _bare_done(text) and _user_wants_lookup(user_text)
+    )
+    if _user_wants_lookup(user_text):
+        if page_claimed and lookup_ok and not page_ok and not _honest(text, "lookup"):
+            corrections.append(("lookup", MSG_PAGE, "no_page_text"))
+        elif (found_claimed or page_claimed) and not lookup_ok and not _honest(text, "lookup"):
+            if _user_wants_files(user_text) and not user_message_requests_web_research(user_text):
+                msg = MSG_FILES
+            elif user_message_requests_web_research(user_text):
+                msg = MSG_WEB
+            else:
+                msg = MSG_LOOKUP
+            corrections.append(("lookup", msg, "no_successful_lookup"))
+        elif (
+            lookup_failed
+            and not lookup_ok
+            and not _honest(text, "lookup")
+            and user_message_requests_web_research(user_text)
+        ):
+            corrections.append(("lookup", MSG_WEB, "lookup_failed"))
+        elif (
+            lookup_failed
+            and not lookup_ok
+            and not _honest(text, "lookup")
+            and _user_wants_files(user_text)
+        ):
+            corrections.append(("lookup", MSG_FILES, "lookup_failed"))
+
+    if not corrections:
+        return reply
+
+    # One plain sentence. Send and delete-class claims outrank a lookup narration.
+    order = {"send": 0, "reminder": 1, "calendar": 2, "save": 3, "lookup": 4}
+    corrections.sort(key=lambda item: order[item[0]])
+    kind, message, cause = corrections[0]
+    _log_correction([kind], cause, tool_results)
+    return message
+
+
+def honest_executor_reply(reply: str) -> str:
+    """User-facing approval result: stub adapter text is not a completed send."""
+    low = (reply or "").lower()
+    if "[stub]" not in low and "(stub" not in low:
+        return reply
+    if "email" in low and "sent" in low:
+        logger.info(
+            "action_verify corrected kinds=send cause=stub_adapter tools=send_email:skipped"
+        )
+        return MSG_EMAIL_STUB
+    if "calendar" in low:
+        logger.info(
+            "action_verify corrected kinds=calendar cause=stub_adapter "
+            "tools=create_calendar_event:skipped"
+        )
+        return MSG_CALENDAR
+    if "reminder" in low:
+        logger.info(
+            "action_verify corrected kinds=reminder cause=stub_adapter tools=add_reminder:skipped"
+        )
+        return MSG_REMINDER
+    return reply

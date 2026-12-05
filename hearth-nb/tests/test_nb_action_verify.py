@@ -1,0 +1,244 @@
+"""HEA-137: action_verify, sanitize, and integrity hook for hearth-nb."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+import pytest
+
+from hearth_nb.action_verify import MSG_SAVE, MSG_SEND, ToolResultRecord, verify_claimed_actions
+from hearth_nb.app import chat, load_settings
+from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+from hearth_nb.secret_redaction import redact_secrets
+from nanobot.agent.tools.base import Tool
+from nanobot.agent.tools.registry import ToolRegistry
+
+_PLANTED_TOKEN = "7123456789:abcdefghijklmnopqrstuvwxyzABCD"
+
+
+class _ListPreferencesTool(Tool):
+    @property
+    def name(self) -> str:
+        return "list_preferences"
+
+    @property
+    def description(self) -> str:
+        return "List saved preferences"
+
+    @property
+    def parameters(self) -> dict:
+        return {"type": "object", "properties": {}}
+
+    async def execute(self, **kwargs: object) -> str:
+        del kwargs
+        return f"preferences: none (fixture {_PLANTED_TOKEN})"
+
+
+class _StreamingIntegrityHook(HearthIntegrityHook):
+    """Streaming enabled: deltas are buffered but must not hit the channel early."""
+
+    def wants_streaming(self) -> bool:
+        return True
+
+    async def on_stream(self, context, delta: str) -> None:  # type: ignore[no-untyped-def]
+        del context
+        if delta:
+            self._state.stream_deltas.append(delta)
+
+
+def test_hook_zero_channel_deliveries_until_finalize_returns() -> None:
+    async def exercise() -> str:
+        registry = ToolRegistry()
+        state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
+        channel_deliveries: list[str] = []
+        hook = _StreamingIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
+        ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
+
+        assert len(channel_deliveries) == 0
+        await hook.on_stream(ctx, "I have ")
+        assert len(channel_deliveries) == 0
+        await hook.on_stream(ctx, "sent the email.")
+        assert len(channel_deliveries) == 0
+        assert state.stream_deltas == ["I have ", "sent the email."]
+
+        deliveries_before_return = len(channel_deliveries)
+        out = hook.finalize_content(ctx, "I have sent the email.")
+        assert deliveries_before_return == 0
+        assert len(channel_deliveries) == 1
+        assert out == channel_deliveries[0]
+        assert out == MSG_SEND
+        assert state.finalized
+        return out
+
+    asyncio.run(exercise())
+
+
+def test_hook_finalize_rewrites_false_send_claim() -> None:
+    registry = ToolRegistry()
+    state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
+    hook = HearthIntegrityHook(registry, state)
+    ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
+    out = hook.finalize_content(ctx, "Done — I sent the message.")
+    assert out == MSG_SEND
+
+
+@pytest.mark.parametrize(
+    ("user_text", "model_reply", "records", "expected"),
+    [
+        (
+            "Send a message to Sam saying hello",
+            "Done — I sent the message.",
+            [],
+            MSG_SEND,
+        ),
+        (
+            "Please save preference: favorite color is blue",
+            "Done — I saved your preference.",
+            [
+                ToolResultRecord(
+                    "save_preference",
+                    "TOOL_ERROR: bad value",
+                    "error",
+                )
+            ],
+            MSG_SAVE,
+        ),
+    ],
+)
+def test_finalize_rewrites_false_sent_and_saved(
+    user_text: str,
+    model_reply: str,
+    records: list[ToolResultRecord],
+    expected: str,
+) -> None:
+    out = finalize_turn_reply(user_text, model_reply, tool_results=records)
+    assert out == expected
+    assert verify_claimed_actions(user_text, out, tool_results=records) == out
+
+
+def test_planted_token_never_reaches_reply() -> None:
+    raw = f"The secret is {_PLANTED_TOKEN} thanks."
+    out = finalize_turn_reply(
+        "list my preferences",
+        raw,
+        tool_results=[
+            ToolResultRecord("list_preferences", f"ok {_PLANTED_TOKEN}", "ok"),
+        ],
+    )
+    assert _PLANTED_TOKEN not in out
+    assert "7123456789:[REDACTED]" in out
+
+
+def test_redact_secrets_unit() -> None:
+    assert _PLANTED_TOKEN not in redact_secrets(f"token {_PLANTED_TOKEN}")
+
+
+class _SseFakeOllama(BaseHTTPRequestHandler):
+    _responses: list[dict] = []
+    _index = 0
+
+    def do_POST(self) -> None:  # noqa: N802
+        messages = json.loads(
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        ).get("messages", [])
+        last = messages[-1] if messages else {}
+        if last.get("role") == "tool":
+            text = "Done — I sent the email to everyone."
+        else:
+            idx = min(_SseFakeOllama._index, len(_SseFakeOllama._responses) - 1)
+            entry = _SseFakeOllama._responses[idx]
+            _SseFakeOllama._index += 1
+            if entry.get("tool_calls"):
+                chunk = {
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_lp",
+                                "type": "function",
+                                "function": {
+                                    "name": "list_preferences",
+                                    "arguments": "{}",
+                                },
+                            }]
+                        },
+                        "finish_reason": None,
+                    }]
+                }
+                done = {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
+                self._write_sse(
+                    f"data: {json.dumps(chunk)}\n\n"
+                    f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode()
+                )
+                return
+            text = str(entry.get("content") or "")
+
+        for piece in [text[i : i + 5] for i in range(0, len(text), 5)]:
+            chunk = {
+                "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
+            }
+            self._write_sse(f"data: {json.dumps(chunk)}\n\n".encode())
+        done = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+        self._write_sse(f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode())
+
+    def _write_sse(self, payload: bytes) -> None:
+        if not hasattr(self, "_opened"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self._opened = True
+        self.wfile.write(payload)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+@pytest.fixture
+def ollama_url(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    _SseFakeOllama._responses = [{"tool_calls": True}]
+    _SseFakeOllama._index = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SseFakeOllama)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}/v1"
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", base)
+    for name in (
+        "HEARTH_OLLAMA_NUM_CTX",
+        "HEARTH_OLLAMA_KEEP_ALIVE",
+        "HEARTH_OLLAMA_MODEL",
+        "HEARTH_INSTALL_RAM_GB",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    try:
+        yield base
+    finally:
+        server.shutdown()
+
+
+def test_chat_end_to_end_rewrite_and_single_channel_delivery(ollama_url: str) -> None:
+    registry = ToolRegistry()
+    registry.register(_ListPreferencesTool())
+    state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
+    channel_deliveries: list[str] = []
+
+    reply = asyncio.run(
+        chat(
+            state.user_text,
+            settings=load_settings(),
+            registry=registry,
+            integrity_state=state,
+            channel_deliveries=channel_deliveries,
+        )
+    )
+    assert state.finalized
+    assert len(channel_deliveries) == 1
+    assert reply == channel_deliveries[0] == MSG_SEND
+    assert _PLANTED_TOKEN not in reply
