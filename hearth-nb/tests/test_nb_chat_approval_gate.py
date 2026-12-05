@@ -11,6 +11,7 @@ from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.gated import ApprovalGatedTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import build_tool_registry
+from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
@@ -22,6 +23,13 @@ def fake_ollama() -> FakeOllamaServer:
         yield server
     finally:
         server.stop()
+
+
+def _assert_gate_wraps_pool(pool: list, gate: object) -> None:
+    sealed = build_tool_registry(pool, gate=gate, chat_id="seal-check")
+    for tool in pool:
+        wrapped = sealed.get(tool.name)
+        assert isinstance(wrapped, ApprovalGatedTool), tool.name
 
 
 def test_chat_fallback_gate_wraps_every_tool_in_the_real_pool(
@@ -40,18 +48,18 @@ def test_chat_fallback_gate_wraps_every_tool_in_the_real_pool(
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
     monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
-    monkeypatch.delenv("HEARTH_NB_REMINDERS_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
 
     settings = load_settings()
     pool = build_hearth_tool_pool(settings)
-    pool_names = {tool.name for tool in pool}
-    assert pool_names >= {"save_preference", "search_web", "research_web_page"}
+    assert {t.name for t in pool} >= {"save_preference"}
 
     expected_gate = approval_gate_for(settings)
-    sealed = build_tool_registry(pool, gate=expected_gate, chat_id="seal-check")
-    for tool in pool:
-        wrapped = sealed.get(tool.name)
-        assert isinstance(wrapped, ApprovalGatedTool), tool.name
+    _assert_gate_wraps_pool(pool, expected_gate)
+
+    # Web tools are not on build_hearth_tool_pool yet (HEA-166 / #164); seal them in-test.
+    web_pool = list(pool) + [SearchWebTool(), ResearchWebPageTool()]
+    _assert_gate_wraps_pool(web_pool, expected_gate)
 
     captured_gates: list[object] = []
     real_build = app_mod.build_routed_tool_registry
