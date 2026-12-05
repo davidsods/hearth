@@ -88,6 +88,47 @@ def test_missing_baseline_errors_clearly(tmp_path: Path) -> None:
     assert proc.returncode != 0
 
 
+def test_nb_engine_fake_ollama_fixture() -> None:
+    """CI: nb engine live path against HEA-133-style fake Ollama (no --mock)."""
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    model = "llama3.2"
+    fake = FakeOllamaServer(model_name=model)
+    v1_url, _native = fake.start()
+    try:
+        env = _env()
+        env["HEARTH_OLLAMA_BASE_URL"] = v1_url
+        env["HEARTH_OLLAMA_MODEL"] = model
+        fixture = REPO / "hearth-nb" / "tests" / "fixtures" / "eval_fake_ollama.yaml"
+        fake.state.set_chat_script(ChatScript(replies=[{"content": "pong"}]))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "hearth_nb.eval",
+                "--engine",
+                "nb",
+                "--dataset",
+                str(fixture),
+                "--repeat",
+                "1",
+                "--seed",
+                "42",
+            ],
+            cwd=REPO,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert "nb-engine-pong" in (proc.stdout or "")
+        assert "PASS" in (proc.stdout or "")
+        assert len(fake.state.chat_requests) >= 1
+    finally:
+        fake.stop()
+
+
 @pytest.mark.asyncio
 async def test_v2_mock_gate_smoke_nb_engine() -> None:
     proc = subprocess.run(

@@ -6,6 +6,9 @@ import sys
 
 
 def main() -> None:
+    from hearth_nb.egress import maybe_install_egress_logger
+
+    maybe_install_egress_logger()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
         print("usage: python -m hearth_nb [telegram]")
         raise SystemExit(0)

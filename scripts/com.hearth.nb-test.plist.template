@@ -17,6 +17,8 @@
 	<dict>
 		<key>PYTHONUNBUFFERED</key>
 		<string>1</string>
+		<key>PYTHONPATH</key>
+		<string>__HEARTH_REPO__/src:__HEARTH_REPO__/hearth-nb/src</string>
 		<key>HEARTH_DATA_DIR</key>
 		<string>__HEARTH_NB_TEST_DIR__</string>
 		<key>HEARTH_OLLAMA_BASE_URL</key>

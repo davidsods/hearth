@@ -1,0 +1,73 @@
+"""HEARTH_EGRESS_LOG for nb entrypoints (reuses hearth_daemon.egress)."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from hearth_nb.egress import (
+    maybe_install_egress_logger,
+    stop_egress_sampler,
+    summarize,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(autouse=True)
+def _reset_egress_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_daemon.egress as egress
+
+    stop_egress_sampler()
+    monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
+    monkeypatch.setattr(egress, "_log_path", None, raising=False)
+    monkeypatch.setattr(egress, "_hostname_lookups", set(), raising=False)
+    monkeypatch.setattr(egress, "_sampler_enabled", False, raising=False)
+    monkeypatch.delenv("HEARTH_EGRESS_LOG", raising=False)
+    monkeypatch.delenv("HEARTH_EGRESS_SAMPLER_INTERVAL", raising=False)
+
+
+def test_nb_summarize_fails_on_outside_connect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+
+    sock = socket.socket()
+    try:
+        sock.connect(("93.184.216.34", 80))
+    except OSError:
+        pytest.skip("cannot reach planted outside host from CI")
+    sock.close()
+
+    assert summarize(log) == 1
+
+    env = {
+        **os.environ,
+        "PYTHONPATH": f"{REPO / 'src'}:{REPO / 'hearth-nb' / 'src'}",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-m", "hearth_nb.egress", "summarize", str(log)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "unexpected" in (proc.stdout or "") + (proc.stderr or "")
+
+
+def test_planted_log_line_fails_summarize(tmp_path: Path) -> None:
+    log = tmp_path / "bad.jsonl"
+    log.write_text(
+        '{"host":"example.com","port":443,"resolved":"example.com","pid":1}\n',
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["host"] == "example.com"
