@@ -80,6 +80,14 @@ class Redactor:
             reverse=True,
         )
 
+    def add_secret(self, secret: str) -> None:
+        """Exact-match redaction for a runtime secret (for example a bot token)."""
+        cleaned = str(secret).strip()
+        if len(cleaned) < 6 or cleaned in self._secrets:
+            return
+        self._secrets.append(cleaned)
+        self._secrets.sort(key=len, reverse=True)
+
     def add_chat_id(self, chat_id: str) -> None:
         digits = "".join(ch for ch in str(chat_id) if ch.isdigit())
         if len(digits) >= 5 and digits not in self._chat_ids:
