@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.config.home import set_home_path
@@ -34,8 +33,10 @@ from hearth_nb.ollama_defaults import (
     ollama_reasoning_effort_from_env,
     resolve_default_base_ollama_model,
 )
+from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
+from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -164,52 +165,6 @@ async def warmup_ollama(settings: HearthSettings | None = None) -> PreloadResult
     """Warm-load ``HEARTH_OLLAMA_MODEL`` when ``HEARTH_OLLAMA_PRELOAD_ON_STARTUP`` is true."""
     settings = settings or load_settings()
     return await preload_ollama_model(settings)
-
-
-@dataclass
-class TurnTrace:
-    tools_offered: list[str] | None = None
-
-
-_turn: TurnTrace | None = None
-
-
-def start_turn() -> TurnTrace:
-    global _turn
-    _turn = TurnTrace()
-    return _turn
-
-
-def update_turn(*, tools_offered: list[str] | None = None) -> None:
-    if _turn is not None and tools_offered is not None:
-        _turn.tools_offered = list(tools_offered)
-
-
-def current_turn() -> TurnTrace | None:
-    return _turn
-
-
-def _offered_names(registry: ToolRegistry) -> list[str]:
-    names: list[str] = []
-    for schema in registry.get_definitions():
-        fn = schema.get("function")
-        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
-            names.append(fn["name"])
-        elif isinstance(schema.get("name"), str):
-            names.append(str(schema["name"]))
-    return names
-
-
-class _ToolsOfferedHook(AgentHook):
-    """Record tools registered for the turn. The registry is empty for now."""
-
-    def __init__(self, registry: ToolRegistry) -> None:
-        super().__init__()
-        self._registry = registry
-
-    async def before_iteration(self, context: AgentHookContext) -> None:
-        del context
-        update_turn(tools_offered=_offered_names(self._registry))
 
 
 class HearthOllamaProvider(OpenAICompatProvider):
@@ -356,12 +311,19 @@ async def chat(
     *,
     settings: HearthSettings | None = None,
     system_prompt: str | None = None,
+    registry: ToolRegistry | None = None,
+    integrity_state: TurnIntegrityState | None = None,
+    channel_deliveries: list[str] | None = None,
 ) -> str:
-    """One turn, empty tool registry. Returns the assistant text."""
+    """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
     provider = _provider(config, settings)
-    registry = ToolRegistry()
+    registry = registry or ToolRegistry()
     start_turn()
+    state = integrity_state or TurnIntegrityState(user_text=user_text)
+    if integrity_state is not None and not integrity_state.user_text:
+        state.user_text = user_text
+    hook = HearthIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
     runtime = LLMRuntime.capture(
         provider,
         config.agents.defaults.model,
@@ -375,9 +337,9 @@ async def chat(
         initial_messages=messages,
         tools=registry,
         runtime=runtime,
-        max_iterations=2,
+        max_iterations=6,
         max_tool_result_chars=4000,
-        hook=_ToolsOfferedHook(registry),
+        hook=hook,
         consolidate_history=_keep_history,
         workspace=config.workspace_path,
         session_key="hearth-nb",
