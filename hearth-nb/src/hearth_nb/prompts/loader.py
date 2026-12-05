@@ -93,7 +93,9 @@ def format_preferences_block() -> str:
     return "Known preferences (durable):\n(none yet)"
 
 
-def format_skills_block() -> str:
+def format_skills_block(skills_section: str | None = None) -> str:
+    if skills_section and skills_section.strip():
+        return skills_section.strip()
     return "Enabled skills:\n(none)"
 
 
@@ -138,6 +140,7 @@ def compose_hearth_system_prompt(
     settings: HearthSettings,
     *,
     offered_tool_names: list[str] | None = None,
+    skills_section: str | None = None,
 ) -> str:
     """Static template plus dynamic blocks for one model turn."""
     parts = [
@@ -146,7 +149,7 @@ def compose_hearth_system_prompt(
         format_working_tools_block(settings, offered_tool_names=offered_tool_names),
         format_user_context_block(),
         format_preferences_block(),
-        format_skills_block(),
+        format_skills_block(skills_section),
     ]
     return "\n\n".join(parts)
 

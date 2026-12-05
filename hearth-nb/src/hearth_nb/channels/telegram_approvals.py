@@ -17,6 +17,10 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         db = Path(settings.data_dir) / "nb" / "approvals.db"
         db.parent.mkdir(parents=True, exist_ok=True)
         gate = ApprovalGate(PendingApprovalStore(db))
+        from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
+
+        if skills_enabled_from_env():
+            register_skill_enable_executor(gate, Path(settings.data_dir))
         _GATES[key] = gate
     return gate
 

@@ -15,6 +15,7 @@ ToolImplementationStatus = Literal["real", "stub", "disabled"]
 _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
+_SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         return False
     if entry.name in _REMINDER_TOOLS:
         return nb_reminders_enabled()
+    if entry.name in _SKILL_TOOLS:
+        from hearth_nb.skills.loader import skills_enabled_from_env
+
+        return skills_enabled_from_env()
     return entry.status == "real"
 
 

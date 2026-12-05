@@ -508,6 +508,8 @@ async def chat(
     source_message_id: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
+    from hearth_nb.skills import loader as skill_loader
+
     settings, config = bootstrap_hearth_nb(settings)
     turn_route = turn_route or await resolve_turn_route(user_text, settings)
     provider = _provider(config, settings)
@@ -519,7 +521,13 @@ async def chat(
         )
     )
     if registry is None:
-        pool = tool_pool if tool_pool is not None else build_hearth_tool_pool(settings)
+        pool = list(tool_pool if tool_pool is not None else build_hearth_tool_pool(settings))
+        if skill_loader.skills_enabled_from_env():
+            if approval_gate is None:
+                raise ValueError("HEARTH_NB_SKILLS_ENABLED requires approval_gate for skill tools")
+            skill_loader.register_skill_enable_executor(approval_gate, settings.data_dir)
+            rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+            pool.extend(skill_loader.build_wrapped_skill_tools(rt.registry, gate=approval_gate, chat_id=chat_id))
         if pool:
             if approval_gate is None:
                 raise ValueError("tool_pool requires approval_gate for ApprovalGatedTool wrapping")
@@ -572,7 +580,16 @@ async def chat(
             composed = system_prompt.strip()
         else:
             wire_tools = offered_tool_names(registry) if registry.tool_names else []
-            composed = compose_hearth_system_prompt(settings, offered_tool_names=wire_tools)
+            skills_section = None
+            if skill_loader.skills_enabled_from_env():
+                skills_section = skill_loader.format_enabled_skills_prompt(
+                    skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+                )
+            composed = compose_hearth_system_prompt(
+                settings,
+                offered_tool_names=wire_tools,
+                skills_section=skills_section,
+            )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
         messages.append(

@@ -7,12 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from hearth_nb.skills.loader import (
-    ALLOWED_BUNDLED_SKILLS,
-    BLOCKED_BUNDLED_SKILLS,
-    make_hearth_skills_loader,
-    skills_enabled_from_env,
-)
+from hearth_nb.skills.allowlist import is_unknown_bundled_builtin
+from hearth_nb.skills.loader import ALLOWED_BUNDLED_SKILLS, make_hearth_skills_loader, skills_enabled_from_env
 
 
 def test_skills_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -22,10 +18,10 @@ def test_skills_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     assert skills_enabled_from_env() is True
 
 
-def test_disallowed_bundled_skills_never_load(tmp_path: Path) -> None:
+def test_strict_bundled_allowlist_only(tmp_path: Path) -> None:
     names = {e["name"] for e in make_hearth_skills_loader(tmp_path / "w").list_skills(filter_unavailable=False)}
-    assert ALLOWED_BUNDLED_SKILLS <= names
-    assert not names & BLOCKED_BUNDLED_SKILLS
+    assert names <= ALLOWED_BUNDLED_SKILLS
+    assert is_unknown_bundled_builtin("github")
 
 
 def test_skill_loading_makes_no_network_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
