@@ -388,8 +388,8 @@ def test_eval_nb_tools_do_not_open_non_loopback_sockets(
 ) -> None:
     """A public URL during an nb eval turn must not reach socket.connect.
 
-    The egress audit log is the record. summarize() would allow a declared
-    search host, so this test rejects every non-loopback connect itself.
+    The egress audit log is the record; summarize() under eval mode FAILs any
+    logged non-loopback connect. This test still blocks connects defensively.
     """
     import socket
 
@@ -475,6 +475,10 @@ def test_eval_nb_tools_do_not_open_non_loopback_sockets(
     assert "austen" in out.reply.lower()
     public = _public_connects(log)
     assert public == []
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    from hearth_nb.egress_policy import summarize
+
+    assert summarize(log) == 0
 
 
 def _public_connects(log: Path) -> list[dict[str, object]]:

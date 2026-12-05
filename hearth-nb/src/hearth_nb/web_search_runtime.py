@@ -9,8 +9,12 @@ from __future__ import annotations
 import contextvars
 from typing import Awaitable, Callable
 
+from urllib.parse import urljoin
+
 import httpx
 
+from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
 
 _SearchHook = Callable[..., Awaitable[str | None]]
@@ -70,8 +74,20 @@ async def search_web(query: str, *, max_results: int = 5) -> str:
     return await to_thread_with_context(search_web_sync, query, max_results=max_results)
 
 
+def _record_research_redirects(response: httpx.Response) -> None:
+    for prior in response.history:
+        location = prior.headers.get("location")
+        if not location:
+            continue
+        from_host = host_from_https_url(str(prior.url))
+        to_host = host_from_https_url(urljoin(str(prior.url), location))
+        if from_host and to_host:
+            log_tool_redirect("research_web_page", from_host, to_host)
+
+
 def fetch_https_page_sync(url: str, *, max_bytes: int = 32_000) -> str:
     response = httpx.get(url, follow_redirects=True, timeout=8.0)
+    _record_research_redirects(response)
     response.raise_for_status()
     text = response.text
     if len(text) > max_bytes:

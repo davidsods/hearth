@@ -21,6 +21,18 @@ class _ReuseHTTPServer(ThreadingHTTPServer):
 
 
 class _FakeOllama(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/api/tags"):
+            payload = json.dumps({"models": [{"name": "llama3.2"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_POST(self) -> None:  # noqa: N802
         raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         _ = json.loads(raw)
@@ -70,6 +82,39 @@ def _run_hearth_nb_chat(base_url: str, work_dir: Path) -> None:
     os.environ["HEARTH_OLLAMA_MODEL"] = "llama3.2"
     os.environ.pop("HEARTH_OLLAMA_NUM_CTX", None)
     asyncio.run(chat("privacy egress gate ping"))
+
+
+def _run_nb_eval_web_case(base_url: str, work_dir: Path) -> None:
+    """One hermetic nb-engine web case under egress eval mode (HEA-172)."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT / 'hearth-nb' / 'src'}{os.pathsep}{REPO_ROOT / 'src'}"
+        f"{os.pathsep}{env.get('PYTHONPATH', '')}"
+    )
+    home = work_dir / "home-nb-eval"
+    home.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(home)
+    env["HEARTH_DATA_DIR"] = str(work_dir / "data-nb-eval")
+    env["HEARTH_OLLAMA_BASE_URL"] = base_url
+    env["HEARTH_OLLAMA_MODEL"] = "llama3.2"
+    env.pop("HEARTH_OLLAMA_NUM_CTX", None)
+    env.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
+    # Full nb engine turn (no TestModel): real SearchWebTool / ResearchWebPageTool
+    # with hermetic fixtures via hearth_nb.eval.agent_entry (not daemon --mock).
+    cmd = [
+        sys.executable,
+        "-m",
+        "hearth_nb.eval",
+        "--engine",
+        "nb",
+        "--dataset",
+        str(REPO_ROOT / "evals" / "default.yaml"),
+        "--case",
+        "web-search-with-sources",
+        "--repeat",
+        "1",
+    ]
+    subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=False, timeout=180)
 
 
 def _run_mock_eval() -> None:
@@ -139,14 +184,17 @@ def main() -> int:
         if nb_tokens._warmup_thread is not None:
             nb_tokens._warmup_thread.join(timeout=120)
         _run_mock_eval()
+        _run_nb_eval_web_case(base_url, work_dir)
     finally:
         server.shutdown()
         stop_egress_sampler()
 
+    summarize_env = os.environ.copy()
+    summarize_env["HEARTH_EGRESS_EVAL_MODE"] = "1"
     proc = subprocess.run(
         [sys.executable, "-m", "hearth_nb.egress", "summarize", str(log_path)],
         cwd=REPO_ROOT,
-        env=os.environ.copy(),
+        env=summarize_env,
         check=False,
     )
     return int(proc.returncode)
