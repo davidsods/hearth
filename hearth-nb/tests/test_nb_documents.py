@@ -9,10 +9,17 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.app import load_settings
+import hearth_nb.app as app_mod
+from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.documents.extract import extract_local_document
 from hearth_nb.documents import ingest as ingest_mod
 from hearth_nb.documents.limits import COULD_NOT_READ, TIMEOUT_REPLY, oversize_reply
-from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
+from hearth_nb.documents import pipeline as pipeline_mod
+from hearth_nb.documents.pipeline import (
+    _DOCUMENT_TURN_FAILURE,
+    deliver_inbound_document_turn,
+    immediate_document_reply,
+)
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler
@@ -253,6 +260,120 @@ def test_extract_timeout_returns_clear_reply(
     )
     assert outcome.user_message == TIMEOUT_REPLY
     assert not outcome.ok
+
+
+def _approval_gate(tmp_path: Path) -> ApprovalGate:
+    db = tmp_path / "approvals.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    return ApprovalGate(PendingApprovalStore(db))
+
+
+def _pdf_document(path: Path) -> InboundDocument:
+    return InboundDocument(
+        filename="budget.pdf",
+        file_key="gate-test",
+        path=path,
+        declared_bytes=path.stat().st_size,
+    )
+
+
+def test_document_turn_reminders_on_reaches_model_with_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "ok"}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "budget.pdf"
+    path.write_bytes(build_text_pdf([BODY]))
+    captured: list[dict[str, object]] = []
+
+    real_build = app_mod.build_routed_tool_registry
+
+    def _spy(*args: object, **kwargs: object):
+        captured.append(dict(kwargs))
+        return real_build(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app_mod, "build_routed_tool_registry", _spy)
+    gate = _approval_gate(tmp_path)
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-reminders",
+            "Summarize",
+            _pdf_document(path),
+            approval_gate=gate,
+        )
+    )
+    assert reply
+    assert _DOCUMENT_TURN_FAILURE not in reply
+    assert fake_ollama.state.chat_requests
+    assert captured
+    assert captured[0]["gate"] is gate
+
+
+def test_document_turn_skills_on_reaches_model_with_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SKILLS_ENABLED", "1")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "ok"}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "budget.pdf"
+    path.write_bytes(build_text_pdf([BODY]))
+    captured: list[dict[str, object]] = []
+
+    real_build = app_mod.build_routed_tool_registry
+
+    def _spy(*args: object, **kwargs: object):
+        captured.append(dict(kwargs))
+        return real_build(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app_mod, "build_routed_tool_registry", _spy)
+    gate = _approval_gate(tmp_path)
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-skills",
+            "Summarize",
+            _pdf_document(path),
+            approval_gate=gate,
+        )
+    )
+    assert reply
+    assert fake_ollama.state.chat_requests
+    assert captured
+    assert captured[0]["gate"] is gate
+
+
+def test_document_turn_missing_gate_returns_visible_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "ok"}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "budget.pdf"
+    path.write_bytes(build_text_pdf([BODY]))
+    monkeypatch.setattr(pipeline_mod, "approval_gate_for", lambda _s: None)
+
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-no-gate",
+            "Summarize",
+            _pdf_document(path),
+            approval_gate=None,
+        )
+    )
+    assert reply == _DOCUMENT_TURN_FAILURE
+    assert not fake_ollama.state.chat_requests
 
 
 def test_document_turn_no_egress(

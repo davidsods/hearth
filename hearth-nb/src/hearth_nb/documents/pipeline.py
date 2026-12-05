@@ -10,13 +10,17 @@ from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.limits import COULD_NOT_READ, user_message_for_reason
 from hearth_nb.documents.prompt import compose_document_reply, prepare_document_view
 from hearth_nb.documents.types import InboundDocument
+from hearth_nb.channels.telegram_approvals import approval_gate_for
+from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.turn_policy import TurnRoute, route_turn
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
+    from hearth_nb.approvals import ApprovalGate
 
 logger = logging.getLogger(__name__)
 
+_DOCUMENT_TURN_FAILURE = "Sorry, I could not process that document."
 _DOCUMENT_QA_STUB = (
     "I received your file, but full document Q&A in hearth-nb is not wired yet "
     "(document pipeline ticket). Try the legacy daemon path for PDF questions."
@@ -42,11 +46,34 @@ def _document_route(route: TurnRoute) -> TurnRoute:
     )
 
 
+def _tool_pool_needs_approval_gate(settings: HearthSettings) -> bool:
+    from hearth_nb.skills import loader as skill_loader
+
+    if skill_loader.skills_enabled_from_env():
+        return True
+    return bool(build_hearth_tool_pool(settings))
+
+
+def _resolve_document_approval_gate(
+    settings: HearthSettings,
+    approval_gate: ApprovalGate | None,
+) -> ApprovalGate | None:
+    gate = approval_gate
+    if gate is None and _tool_pool_needs_approval_gate(settings):
+        gate = approval_gate_for(settings)
+    if _tool_pool_needs_approval_gate(settings) and gate is None:
+        logger.error("document turn missing approval_gate for tool pool")
+        return None
+    return gate
+
+
 async def deliver_inbound_document_turn(
     settings: HearthSettings,
     chat_id: str,
     caption: str,
     document: InboundDocument,
+    *,
+    approval_gate: ApprovalGate | None = None,
 ) -> str:
     """Extract text from a validated local file and answer from the excerpt."""
     preset = immediate_document_reply(settings, document)
@@ -88,14 +115,27 @@ async def deliver_inbound_document_turn(
         doc_view.start_segment,
         doc_view.end_segment,
     )
-    model_reply = await chat(
-        user_text,
-        settings=settings,
-        model_user_text=doc_view.model_text,
-        turn_route=turn_route,
-        chat_id=chat_id,
-        trace_channel="telegram",
-    )
+    gate = _resolve_document_approval_gate(settings, approval_gate)
+    if gate is None and _tool_pool_needs_approval_gate(settings):
+        return _DOCUMENT_TURN_FAILURE
+    try:
+        model_reply = await chat(
+            user_text,
+            settings=settings,
+            model_user_text=doc_view.model_text,
+            turn_route=turn_route,
+            chat_id=chat_id,
+            trace_channel="telegram",
+            approval_gate=gate,
+        )
+    except ValueError as exc:
+        if "approval_gate" in str(exc):
+            logger.error("document chat rejected missing approval_gate: %s", exc)
+            return _DOCUMENT_TURN_FAILURE
+        raise
+    except Exception:
+        logger.exception("document chat failed")
+        return _DOCUMENT_TURN_FAILURE
     return compose_document_reply(
         filename=doc_view.filename,
         part_label_text=doc_view.part_label,
