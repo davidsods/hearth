@@ -12,6 +12,8 @@ from hearth_nb.action_verify import (
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
+from hearth_nb.exact_reply_turn import finalize_exact_reply_turn
 from hearth_nb.web_turn_reply import (
     finalize_web_turn_reply_from_tools,
     web_reply_finalizer_enabled,
@@ -26,7 +28,8 @@ def finalize_turn_reply(
     memory: Any | None = None,
     pattern_saved: tuple[str, str] | None = None,
 ) -> str:
-    text = sanitize_assistant_reply(reply or "")
+    text = finalize_stub_capability_turn_reply(user_text, reply or "")
+    text = sanitize_assistant_reply(text)
     text = redact_secrets(text)
     text = honest_executor_reply(text)
     text = finalize_preference_turn_reply_if_enabled(
@@ -44,4 +47,5 @@ def finalize_turn_reply(
         memory=memory,
         pattern_saved=pattern_saved,
     )
+    text = finalize_exact_reply_turn(user_text, text)
     return redact_secrets(text)

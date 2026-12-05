@@ -1,0 +1,74 @@
+"""HEA-114/HEA-117: stub capability sentences and exact-echo safety in hearth-nb."""
+
+from __future__ import annotations
+
+import pytest
+
+from hearth_nb.action_verify import (
+    MSG_STUB_CALENDAR,
+    MSG_STUB_EMAIL,
+    MSG_STUB_REMINDER,
+    stub_capability_template,
+    verify_claimed_actions,
+)
+from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
+
+
+@pytest.mark.parametrize(
+    ("user_text", "echo"),
+    [
+        ("Reply with exactly: hearth-roundtrip-ack", "hearth-roundtrip-ack"),
+        ("Reply with exactly: OK", "OK"),
+        ("respond with: hearth-hea117-echo", "hearth-hea117-echo"),
+        ("Say exactly: hearth-say-token", "hearth-say-token"),
+    ],
+)
+def test_in_chat_reply_instruction_is_not_stubbed(user_text: str, echo: str) -> None:
+    assert stub_capability_template(user_text) is None
+    assert finalize_stub_capability_turn_reply(user_text, echo) == echo
+    out = finalize_turn_reply(user_text, echo, tool_results=[])
+    assert out == echo
+    assert "not available yet" not in out.lower()
+
+
+def test_reply_with_exactly_send_message_token_is_echo_not_outbound() -> None:
+    """Payload words must not trip outbound stub detection (HEA-117)."""
+    user_text = "Reply with exactly: send a message"
+    echo = "send a message"
+    assert stub_capability_template(user_text) is None
+    out = verify_claimed_actions(user_text, echo, tool_results=[])
+    assert out == echo
+
+
+def test_stub_reminder_replaces_false_success() -> None:
+    reply = finalize_stub_capability_turn_reply(
+        "Remind me at 5",
+        "TOOL_ERROR: research_web_page is only for explicit web lookup requests.",
+    )
+    assert reply == MSG_STUB_REMINDER
+    assert "not available yet" in reply.lower()
+    assert "nothing was done" in reply.lower()
+
+
+def test_stub_email_replaces_fixture_token() -> None:
+    reply = finalize_stub_capability_turn_reply(
+        "Email Sam about dinner",
+        "hearth-e2e-ok3",
+    )
+    assert reply == MSG_STUB_EMAIL
+    assert "not available yet" in reply.lower()
+
+
+def test_stub_calendar_replaces_hybrid_fake_success() -> None:
+    hybrid = (
+        "I can't access your calendar directly. "
+        "Here is what is on your calendar: Team standup at 9am."
+    )
+    reply = finalize_stub_capability_turn_reply(
+        "What is on my calendar tomorrow?",
+        hybrid,
+    )
+    assert reply == MSG_STUB_CALENDAR
+    assert "not available yet" in reply.lower()
+    assert "on your calendar:" not in reply.lower()
