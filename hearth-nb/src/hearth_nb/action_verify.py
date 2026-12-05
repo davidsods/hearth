@@ -136,11 +136,9 @@ class ToolResultRecord:
 
 
 def _catalog_real(name: str) -> bool:
-    # Lazy import: hearth_nb.tools loads the agent, which loads this module.
-    from hearth_nb.tools.catalog import catalog_entry
+    from hearth_nb.tools.catalog import tool_name_offered_to_model
 
-    entry = catalog_entry(name)
-    return entry is not None and entry.status == "real"
+    return tool_name_offered_to_model(name)
 
 
 def _negative_result(content: str) -> bool:
