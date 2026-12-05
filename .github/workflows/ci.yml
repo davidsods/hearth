@@ -113,8 +113,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_SHA: ${{ github.sha }}
-        run: python -m pytest --tb=short -q --ignore=tests/test_nanobot_engine.py
+        run: python -m pytest --tb=short -q --ignore=tests/test_nanobot_engine.py --ignore=tests/test_nanobot_interception.py
       - name: Nanobot engine tests (optional extra, not the app bundle)
         run: |
           pip install 'nanobot-ai==0.4.2'
-          python -m pytest tests/test_nanobot_engine.py --tb=short -q
+          python -m pytest tests/test_nanobot_engine.py tests/test_nanobot_interception.py --tb=short -q
