@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "354646cf475a21c1dfc234ba0948fa980403bdf3a396c765642fb071a33c0755",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-thread-summary.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 0.4286,
+    "p50_latency_s": 2.7,
+    "p95_latency_s": 3.46,
+    "peak_memory_mb": 151.4,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
+  },
+  "cases": {
+    "hea70-short-thread-no-summary": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 2.7,
+      "p95_latency_s": 3.13,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-long-thread-fact-survives": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 3.3,
+      "p95_latency_s": 3.46,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-recap-what-have-we-been-talking-about": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.36,
+      "p95_latency_s": 2.41,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-within-token-budget": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 3.42,
+      "p95_latency_s": 3.59,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-redacts-secrets": {
+      "pass_rate": 0.0,
+      "p50_latency_s": 3.25,
+      "p95_latency_s": 3.33,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-failure-trims": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.49,
+      "p95_latency_s": 1.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea70-summary-rejects-invented-facts": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.35,
+      "p95_latency_s": 0.51,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": [
+    "hea70-short-thread-no-summary",
+    "hea70-long-thread-fact-survives",
+    "hea70-summary-within-token-budget",
+    "hea70-summary-redacts-secrets"
+  ],
+  "other_models": {
+    "gpt-oss:20b": {
+      "schema_version": 1,
+      "status": "captured",
+      "content_hash": "354646cf475a21c1dfc234ba0948fa980403bdf3a396c765642fb071a33c0755",
+      "environment": {
+        "ollama_model": "gpt-oss:20b",
+        "ollama_version": null,
+        "modelfile_hash": null,
+        "pydantic_evals_version": "2.77.0",
+        "pydantic_ai_version": "2.77.0",
+        "ollama_num_ctx": 32768,
+        "captured_at_tag": "baseline-pre-nb (4c77540)"
+      },
+      "run_config": {
+        "repeat": 5,
+        "seed": 42,
+        "mode": "full-agent",
+        "dataset": "evals/reliability-thread-summary.yaml"
+      },
+      "thresholds": {
+        "min_pass_rate": 0.95,
+        "per_case_min_pass_rate": 0.95
+      },
+      "aggregate": {
+        "pass_rate": 0.4286,
+        "p50_latency_s": 14.8,
+        "p95_latency_s": 24.77,
+        "peak_memory_mb": 151.3,
+        "outcome_consistency_rate": 1.0,
+        "mean_tool_sequence_variance": 0.0
+      },
+      "cases": {
+        "hea70-short-thread-no-summary": {
+          "pass_rate": 0.0,
+          "p50_latency_s": 11.52,
+          "p95_latency_s": 13.31,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea70-long-thread-fact-survives": {
+          "pass_rate": 0.0,
+          "p50_latency_s": 20.03,
+          "p95_latency_s": 23.49,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea70-recap-what-have-we-been-talking-about": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 16.7,
+          "p95_latency_s": 18.55,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea70-summary-within-token-budget": {
+          "pass_rate": 0.0,
+          "p50_latency_s": 17.57,
+          "p95_latency_s": 25.62,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea70-summary-redacts-secrets": {
+          "pass_rate": 0.0,
+          "p50_latency_s": 20.61,
+          "p95_latency_s": 26.03,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea70-summary-failure-trims": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 9.3,
+          "p95_latency_s": 12.72,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        },
+        "hea70-summary-rejects-invented-facts": {
+          "pass_rate": 1.0,
+          "p50_latency_s": 4.99,
+          "p95_latency_s": 10.7,
+          "outcome_consistent": true,
+          "tool_sequence_variance": 0.0
+        }
+      },
+      "skipped_cases": [],
+      "recorded_flaky_cases": [],
+      "recorded_failing_cases": [
+        "hea70-short-thread-no-summary",
+        "hea70-long-thread-fact-survives",
+        "hea70-summary-within-token-budget",
+        "hea70-summary-redacts-secrets"
+      ]
+    }
+  }
+}

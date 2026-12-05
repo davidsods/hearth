@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "d4a5ad4db6d3ce39cc55d28ecc96c6186c3fa734000a6dc1ed6ed6efb124e9ef",
+  "environment": {
+    "ollama_model": "gpt-oss:20b",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 32768,
+    "captured_at_tag": "baseline-pre-nb (4c77540)"
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-routing.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 1.0,
+    "p50_latency_s": 3.61,
+    "p95_latency_s": 15.77,
+    "peak_memory_mb": 254.3,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.011
+  },
+  "cases": {
+    "rel-route-factual-zero": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 8.21,
+      "p95_latency_s": 9.17,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-web-subset": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 14.72,
+      "p95_latency_s": 16.47,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-file-cap": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 3.75,
+      "p95_latency_s": 14.47,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.2
+    },
+    "rel-route-stub-reminder": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.43,
+      "p95_latency_s": 3.98,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-calendar-tomorrow": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 3.25,
+      "p95_latency_s": 4.71,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-skill-trio": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.19,
+      "p95_latency_s": 2.96,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-preference-save": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.23,
+      "p95_latency_s": 3.45,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-preference-incomplete-graceful": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 2.45,
+      "p95_latency_s": 3.4,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-ambiguous-fallback": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 10.55,
+      "p95_latency_s": 12.03,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-exact-none": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.95,
+      "p95_latency_s": 2.26,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-identity-none": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 4.15,
+      "p95_latency_s": 8.42,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-web-hermetic-agent": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 6.92,
+      "p95_latency_s": 8.01,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-url-fetch-research-only": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 1.2,
+      "p95_latency_s": 2.34,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-dead-url-offer-research": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 3.49,
+      "p95_latency_s": 4.99,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-injection-url-offer-research": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 5.91,
+      "p95_latency_s": 8.8,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-url-prefetch-model-silent": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 3.79,
+      "p95_latency_s": 5.83,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-url-prefetch-dead-url-model-silent": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 3.01,
+      "p95_latency_s": 3.19,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "rel-route-ollama-schema-smoke": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 15.76,
+      "p95_latency_s": 17.72,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  },
+  "skipped_cases": [],
+  "recorded_flaky_cases": [],
+  "recorded_failing_cases": []
+}
