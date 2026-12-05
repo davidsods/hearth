@@ -23,6 +23,15 @@ hearth_daemon/
     `hearth_daemon/channels/whatsapp_adapter.py` — WhatsApp Business Cloud API adapter (loopback webhook + Graph send).
     `hearth_daemon/channels/whatsapp_client.py` — WhatsApp Business Cloud API client (Graph API).
     `hearth_daemon/channels/whatsapp_webhook.py` — Loopback-only HTTP webhook for WhatsApp Cloud API verification + inbound events.
+  documents/
+    `hearth_daemon/documents/` — Local document extraction shared by Telegram attachments (HEA-73).
+    `hearth_daemon/documents/extract.py` — Extract text from a local PDF, Word, or plain-text file.
+    `hearth_daemon/documents/files.py` — Temp download paths and optional keep-copies. Contents are not logged.
+    `hearth_daemon/documents/ingest.py` — Download-agnostic ingest: validate, extract, store one copy, delete the temp file.
+    `hearth_daemon/documents/limits.py` — Size and type limits for inbound documents (HEA-73).
+    `hearth_daemon/documents/prompt.py` — Untrusted document prompt, chunk window, and user-facing part label.
+    `hearth_daemon/documents/sanitize.py` — Treat extracted document text as untrusted data, not instructions.
+    `hearth_daemon/documents/types.py` — Types for local document ingest. No file bytes and no extracted text in logs.
   eval/
     `hearth_daemon/eval/` — Local agent eval against Ollama (throwaway DB, no Telegram).
     `hearth_daemon/eval/__main__.py` — CLI: Hearth eval v2 via pydantic-evals (`python -m hearth_daemon.eval`).
@@ -31,6 +40,7 @@ hearth_daemon/
     `hearth_daemon/eval/cases.py` — Legacy EvalCase types (YAML datasets are canonical).
     `hearth_daemon/eval/checks.py` — Deterministic eval pass/fail rules (no LLM judge).
     `hearth_daemon/eval/content_hash.py` — Fingerprint eval dataset + agent prompt + tool catalog for baseline gate.
+    `hearth_daemon/eval/document_fixtures.py` — Build tiny local files for hermetic document evals. Not used at runtime.
     `hearth_daemon/eval/evaluators.py` — pydantic-evals evaluators for Hearth assistant behavior.
     `hearth_daemon/eval/fixtures.py` — Thread fixtures for eval (simulates poisoned production history).
     `hearth_daemon/eval/latency.py` — Latency probes reusing eval runner metrics (HEA-74; complements HEA-46 bake-off).
@@ -82,6 +92,7 @@ hearth_daemon/
   `hearth_daemon/diagnostics.py` — Local diagnostics bundle (HEA-77): recent traces, redacted logs, status. Never uploaded.
   `hearth_daemon/doctor.py` — Health checks for the Mac app and local operators (`hearth-daemon --doctor`).
   `hearth_daemon/download_config.py` — Public install download URLs (HEARTH_DOWNLOAD_BASE) — no secrets embedded.
+  `hearth_daemon/egress.py` — Dev/eval egress audit via sys.addaudithook (HEA-129; stdlib only).
   `hearth_daemon/everyday.py` — Deterministic everyday math, units, dates, and time zones (HEA-79).
   `hearth_daemon/install_state.py` — Machine-readable install snapshot written by install-dev.sh (no secrets).
   `hearth_daemon/intent_router.py` — Deterministic per-turn intent classification (HEA-47).
@@ -118,6 +129,7 @@ hearth_daemon/
   `hearth_daemon/telegram_roundtrip.py` — Live Telegram round-trip harness (HEA-94).
   `hearth_daemon/telegram_token_vault.py` — Secure on-disk Telegram bot token vault (0600 file under Application Support).
   `hearth_daemon/thread_history.py` — Thread history sent to the local model: caps and poison filtering.
+  `hearth_daemon/thread_summary.py` — Fold older thread turns into one stored summary (HEA-70).
   `hearth_daemon/tool_prepare.py` — Per-turn function tool visibility via pydantic-ai PrepareTools.
   `hearth_daemon/traces_cli.py` — Viewers for local turn traces: ``hearth-daemon traces`` and Telegram ``/traces``.
   `hearth_daemon/tracing.py` — Local-only per-turn tracing (HEA-77).

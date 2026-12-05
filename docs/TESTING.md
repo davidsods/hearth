@@ -23,6 +23,10 @@ sed "s|__HEARTH_REPO__|${REPO}|g; s|__HEARTH_STATE_DIR__|${STATE}|g" \
 
 Runs every **15 minutes** (`StartInterval` 900). Stdout/stderr go to `~/.hearth/logs/post-merge-verify.*.log`. To unload: `launchctl bootout "gui/$(id -u)" ~/Library/LaunchAgents/com.hearth.post-merge-verify.plist`.
 
+## Egress audit during eval (HEA-129)
+
+Set `HEARTH_EGRESS_LOG=/path/to/log.jsonl` before `scripts/hearth-eval.sh` or `python -m hearth_daemon.eval` to append one JSON line per `socket.connect` (destinations only; no message bodies or tokens). Default off. After a run: `python -m hearth_daemon.egress summarize /path/to/log.jsonl` (exit 1 if anything other than `127.0.0.1:11434` or `::1:11434`).
+
 ## Mac eval queue (HEA-84)
 
 One SQLite queue on the Mac runs eval jobs **one at a time**. A job names a git ref, a suite, a model, and a repeat count. The queue file is `~/.hearth/eval-queue/queue.sqlite`. Each job writes `~/.hearth/eval-queue/results/<job-id>.json` (pass rate, consistency, model, commit). `hearth eval queue` lists pending, running, and finished jobs.
