@@ -179,9 +179,10 @@ def test_explicit_telegram_caller_connect_non_api_host_fails_policy(
     sock = socket.socket()
     try:
         with egress_caller_context("telegram"):
-            asyncio.run(asyncio.to_thread(sock.connect, ("example.com", 443)))
-    except OSError:
-        pass
+            try:
+                asyncio.run(asyncio.to_thread(sock.connect, ("example.com", 443)))
+            except OSError:
+                pass
     finally:
         sock.close()
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
