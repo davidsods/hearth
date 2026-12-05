@@ -50,6 +50,7 @@ jobs:
           bash -n scripts/package-bundled-daemon.sh
           bash -n scripts/ci-bundled-daemon-smoke.sh
           bash -n scripts/license-check.sh
+          bash -n scripts/license-check-all.sh
           bash -n scripts/ci-verify-notice-packaging.sh
           bash -n tests/bash/return_trap_regression.sh
       - name: Shellcheck
@@ -99,8 +100,6 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Bundled daemon install smoke (no gh, no clone)
         run: bash scripts/ci-bundled-daemon-smoke.sh
-      - name: Python dependency license check (HEA-61)
-        run: bash scripts/license-check.sh
       - name: NOTICE packaging inputs (Ubuntu)
         run: bash scripts/ci-verify-notice-packaging.sh
       - name: Eval regression gate (fixtures, no Ollama)
@@ -160,3 +159,45 @@ jobs:
           test "$code" -eq 5 && exit 1
           .venv-hearth-nb-eval/bin/python -m pip install pytest pytest-asyncio -q
           .venv-hearth-nb-eval/bin/python -m pytest hearth-nb/tests/test_eval_harness.py hearth-nb/tests/test_nb_egress_logger.py hearth-nb/tests/test_nb_egress_summarize_policy.py --tb=short -q
+
+  supply-chain-licenses:
+    name: Python dependency licenses (supply chain)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: pip-licenses allowlist (hearth-daemon + hearth-nb)
+        run: bash scripts/license-check-all.sh
+
+  privacy-egress-gate:
+    name: Privacy egress gate (hearth-nb + mock eval)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install hearth-nb and hearth-daemon (separate venvs)
+        run: |
+          python -m venv .venv-egress-nb
+          .venv-egress-nb/bin/python -m pip install -U pip
+          .venv-egress-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
+          .venv-egress-nb/bin/python -m pip install --no-deps -e hearth-nb
+          python -m venv .venv-egress-daemon
+          .venv-egress-daemon/bin/python -m pip install -U pip
+          .venv-egress-daemon/bin/python -m pip install -e ".[dev]"
+      - name: Warm tiktoken cache (before egress audit)
+        run: |
+          mkdir -p "${{ runner.temp }}/tiktoken-cache"
+          TIKTOKEN_CACHE_DIR="${{ runner.temp }}/tiktoken-cache" .venv-egress-daemon/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+      - name: Egress gate (loopback Ollama only)
+        env:
+          TIKTOKEN_CACHE_DIR: ${{ runner.temp }}/tiktoken-cache
+          PYTHONPATH: hearth-nb/src:src:${{ github.workspace }}/.venv-egress-nb/lib/python3.12/site-packages
+        run: .venv-egress-daemon/bin/python scripts/ci_egress_privacy_gate.py

@@ -2,13 +2,19 @@
 
 Hearth (`davidsods/hearth`) is **proprietary / closed source** — see [`LICENSE`](../LICENSE). This document lists **runtime** third-party components shipped with or required to run the distributed product, with licenses verified from package metadata or upstream license files as of **2026-12-03**. Anything not directly verified is marked **needs check**.
 
-**Automated CI check** (direct + transitive runtime install, `pip-licenses` + policy):
+**Automated CI check** (direct + transitive runtime installs, [`pip-licenses`](https://pypi.org/project/pip-licenses/) **5.x**, MIT + policy script):
 
 ```bash
-bash scripts/license-check.sh
+bash scripts/license-check-all.sh   # hearth-daemon + hearth-nb (HEA-123)
+bash scripts/license-check.sh        # hearth-daemon only
 ```
 
-Disallowed unless listed in [`license-exceptions.yml`](license-exceptions.yml): AGPL, GPL (not LGPL), SSPL, unknown/missing license strings.
+**Allowlist** (per dependency, after OR/AND parsing): MIT, Apache-2.0, BSD, ISC, PSF, MPL-2.0, CNRI-Python. **LGPL** only for named exceptions in [`license-exceptions.yml`](license-exceptions.yml) (`python-telegram-bot`, `chardet`). Fail on **GPL**, **AGPL**, **SSPL**, or **UNKNOWN** unless listed there with a one-line reason (e.g. `sigstore-models` recorded as MIT; `dulwich` as elected Apache-2.0).
+
+| LGPL exception | License | Reason |
+|----------------|---------|--------|
+| **chardet** (hearth-nb, transitive) | **LGPL-2.1+** (PyPI) | Documented in `license-exceptions.yml`: transitive via nanobot-ai; no GPL/AGPL rule |
+| **python-telegram-bot** (hearth-daemon **22.5**; hearth-nb **22.8** in `requirements.hashes.lock`, HEA-135) | **LGPL-3.0-only** (PyPI) | Named exception in `license-exceptions.yml`; same allowlist entry as the daemon Telegram channel — see summary table |
 
 **Regenerate Python wheelhouse metadata** (same versions as [`pyproject.toml`](../pyproject.toml)):
 
@@ -30,7 +36,7 @@ Attributions for distributions belong in [`NOTICE`](../NOTICE).
 
 | Component | License (verified source) | Why it matters |
 |-----------|---------------------------|----------------|
-| **python-telegram-bot** 22.5 | **LGPL-3.0-only** (PyPI `license_expression`) | Copyleft on **library** code; obligations if you redistribute a modified LGPL library or combine in ways that trigger LGPL redistribution terms. Typical pip use in a private venv / bundled wheels needs legal review for your distribution shape. |
+| **python-telegram-bot** 22.5 (daemon) / **22.8** (hearth-nb, HEA-135) | **LGPL-3.0-only** (PyPI `license_expression`) | Named LGPL exception (with **chardet** on hearth-nb). Copyleft on **library** code; obligations if you redistribute a modified LGPL library or combine in ways that trigger LGPL redistribution terms. Typical pip use in a private venv / bundled wheels needs legal review for your distribution shape. |
 | **Llama 3.2** (default Ollama model) | **Llama 3.2 Community License** ([Meta](https://www.llama.com/llama3_2/license/)) | Not OSI “open source”; **use and redistribution conditions** (attribution, acceptable use, commercial MAU threshold). Hearth does not ship weights; users pull via `ollama pull`. |
 | **regex** (pydantic-ai transitive) | **Apache-2.0 AND CNRI-Python** (wheel METADATA) | CNRI-Python has **notice** requirements on redistribution. |
 | **certifi** (transitive) | **MPL-2.0** (wheel METADATA) | Weak copyleft for **file-level** changes only; usually low risk when unmodified. |

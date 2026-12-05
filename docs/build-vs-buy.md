@@ -2,6 +2,8 @@
 
 | Need | Choice | Why |
 |------|--------|-----|
+| Fresh core agent runtime (HEA-121) | **[nanobot-ai](https://pypi.org/project/nanobot-ai/) 0.4.2 (MIT)** | HKUDS/nanobot scaffold in `hearth-nb/`; loopback Ollama, no bundled tools. Pyrogram/Hydrogram LGPL user clients were not used. |
+| Supply-chain license gate in CI | **[pip-licenses](https://pypi.org/project/pip-licenses/) 5.x (MIT)** + `scripts/license_policy_check.py` | No custom scanner; allowlist for both packages (HEA-123). |
 | Relocatable Python inside `Hearth.app` | **[python-build-standalone](https://github.com/astral-sh/python-build-standalone)** install-only tarballs | Prebuilt, redistributable, no Xcode/Python install on the tester Mac; same family of artifacts as `uv python install`. |
 | Daemon + deps offline in the bundle | **`pip wheel` + `pip download --platform`** wheelhouse | Standard packaging; venv created on first launch from bundled wheels (no editable git checkout). |
 | App zip hosting URL | **`HEARTH_DOWNLOAD_BASE`** env / build default | Single switch for public beta host without embedding tokens (HEA-32). |
