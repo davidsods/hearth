@@ -122,6 +122,12 @@ MSG_EMAIL_STUB = (
     "I didn't send that email — Mail isn't available yet, so nothing was sent."
 )
 
+_APPROVAL_USER_PROMPT = re.compile(
+    r"APPROVAL_REQUIRED\s*[—\-]\s*do not claim the action completed\.\s*"
+    r"Tell the user:\s*(.*)\Z",
+    re.IGNORECASE | re.DOTALL,
+)
+
 
 @dataclass(frozen=True)
 class ToolResultRecord:
@@ -295,6 +301,13 @@ def _honest(reply: str, kind: str) -> bool:
             "can't send",
             "wasn't sent",
             "was not sent",
+            "denied approval",
+            "approval was denied",
+            "you denied",
+            "need your approval",
+            "waiting for your approval",
+            "waiting for approval",
+            "reply **yes**",
         )
     elif kind == "save":
         markers = (
@@ -414,6 +427,54 @@ def _user_wants_lookup(text: str) -> bool:
     )
 
 
+def _send_tool_records(records: Sequence[ToolResultRecord]) -> list[ToolResultRecord]:
+    return [rec for rec in records if rec.name in _SEND_TOOLS]
+
+
+def _approval_prompt_from_tool_content(content: str) -> str | None:
+    match = _APPROVAL_USER_PROMPT.match((content or "").strip())
+    if match:
+        return match.group(1).strip()
+    low = (content or "").lower()
+    if "approval_required" in low:
+        return (content or "").strip()
+    return None
+
+
+def msg_send_denied(tool_name: str) -> str:
+    """User-facing line when approval was declined for an outbound tool."""
+    return f"You denied approval for {tool_name} — nothing was sent."
+
+
+def msg_send_approval_pending(tool_name: str, tool_content: str) -> str:
+    """Relay the gate prompt or a short waiting line."""
+    prompt = _approval_prompt_from_tool_content(tool_content)
+    if prompt:
+        return prompt
+    return (
+        f"I'm waiting for your approval before I can run {tool_name}. "
+        "Reply yes to proceed or no to cancel."
+    )
+
+
+def send_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
+    """Pick a send correction message from tool outcomes (denied vs pending vs generic)."""
+    send_recs = _send_tool_records(records)
+    denied = [
+        rec
+        for rec in send_recs
+        if rec.cause == "denied" or str(rec.outcome).lower() == "denied"
+    ]
+    if denied:
+        name = denied[-1].name
+        return msg_send_denied(name), "approval_denied"
+    pending = [rec for rec in send_recs if rec.status == "approval_required"]
+    if pending:
+        rec = pending[-1]
+        return msg_send_approval_pending(rec.name, rec.content), "approval_pending"
+    return MSG_SEND, "no_successful_send"
+
+
 def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRecord]) -> None:
     tools = ",".join(f"{rec.name}:{rec.status}" for rec in records) or "-"
     logger.info(
@@ -468,7 +529,8 @@ def verify_claimed_actions(
 
     send_claimed = reply_claims_send(text) or (_bare_done(text) and _user_wants_send(user_text))
     if send_claimed and not send_ok and not _honest(text, "send"):
-        corrections.append(("send", MSG_SEND, "no_successful_send"))
+        msg, cause = send_failure_reply(tool_results)
+        corrections.append(("send", msg, cause))
 
     reminder_claimed = reply_claims_reminder_set(text) or (
         _bare_done(text) and _user_wants_reminder(user_text)
