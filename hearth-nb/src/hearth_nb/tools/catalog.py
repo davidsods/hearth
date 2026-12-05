@@ -12,6 +12,8 @@ from typing import Literal
 
 ToolImplementationStatus = Literal["real", "stub", "disabled"]
 
+_REMINDER_TOOLS_P1 = frozenset({"add_reminder", "list_reminders", "cancel_reminder"})
+
 
 @dataclass(frozen=True)
 class ToolCatalogEntry:
@@ -80,12 +82,16 @@ def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
 
 def tool_name_offered_to_model(tool_name: str) -> bool:
     """True when this registered tool may be sent to Ollama for a turn."""
+    from hearth_nb.reminders.runtime import nb_reminders_enabled
+
     if tool_name.startswith("mcp_"):
         return True
     entry = catalog_entry(tool_name)
     if entry is None:
         # Unknown tools default to hidden until catalogued (fail-safe).
         return False
+    if entry.name in _REMINDER_TOOLS_P1:
+        return nb_reminders_enabled()
     return entry.status == "real"
 
 
