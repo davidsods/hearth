@@ -82,6 +82,11 @@ High-conflict paths — coordinate with open PRs; **at most five open PRs** may 
 - `src/hearth_daemon/eval/runner.py`
 - `evals/*.yaml`
 - `evals/baselines/*.json`
+- `hearth-nb/src/hearth_nb/app.py`
+- `hearth-nb/src/hearth_nb/tools/registry.py`
+- `hearth-nb/src/hearth_nb/turn_policy.py`
+- `hearth-nb/src/hearth_nb/channels/telegram.py`
+- `hearth-nb/src/hearth_nb/eval/runner.py`
 
 ## Merge and CI
 
