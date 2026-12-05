@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
 
+# system_v1 + nanobot context governance (max_tokens reserve) needs >4k ctx (HEA-38).
+_MIN_NB_OLLAMA_NUM_CTX = 8192
+
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
 
@@ -26,11 +29,12 @@ async def run_nb_full_agent_turn(
     del chat_id
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
+    num_ctx = max(int(daemon_settings.ollama_num_ctx), _MIN_NB_OLLAMA_NUM_CTX)
     env_keys = {
         "HEARTH_OLLAMA_BASE_URL": getattr(daemon_settings, "ollama_base_url", None)
         or os.environ.get("HEARTH_OLLAMA_BASE_URL"),
         "HEARTH_OLLAMA_MODEL": daemon_settings.ollama_model,
-        "HEARTH_OLLAMA_NUM_CTX": str(daemon_settings.ollama_num_ctx),
+        "HEARTH_OLLAMA_NUM_CTX": str(num_ctx),
     }
     for key, value in env_keys.items():
         if value is None:
