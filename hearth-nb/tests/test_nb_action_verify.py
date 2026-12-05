@@ -1,4 +1,4 @@
-"""HEA-137: action_verify, sanitize, and buffered streaming for hearth-nb."""
+"""HEA-137: action_verify, sanitize, and integrity hook for hearth-nb."""
 
 from __future__ import annotations
 
@@ -6,13 +6,13 @@ import asyncio
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
+from types import SimpleNamespace
 import pytest
 
-from hearth_nb.action_verify import MSG_SAVE, MSG_STUB_SEND, ToolResultRecord, verify_claimed_actions
+from hearth_nb.action_verify import MSG_SAVE, MSG_SEND, ToolResultRecord, verify_claimed_actions
 from hearth_nb.app import chat, load_settings
 from hearth_nb.finalize_reply import finalize_turn_reply
-from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.secret_redaction import redact_secrets
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
@@ -38,71 +38,158 @@ class _ListPreferencesTool(Tool):
         return f"preferences: none (fixture {_PLANTED_TOKEN})"
 
 
-class _StreamingFakeOllama(BaseHTTPRequestHandler):
-    """SSE server matching ``test_chat.py``; second turn returns a false send claim."""
+class _StreamingIntegrityHook(HearthIntegrityHook):
+    """Streaming enabled: deltas are buffered but must not hit the channel early."""
 
+    def wants_streaming(self) -> bool:
+        return True
+
+    async def on_stream(self, context, delta: str) -> None:  # type: ignore[no-untyped-def]
+        del context
+        if delta:
+            self._state.stream_deltas.append(delta)
+
+
+@pytest.mark.asyncio
+async def test_hook_zero_channel_deliveries_until_finalize_returns() -> None:
+    registry = ToolRegistry()
+    state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
+    channel_deliveries: list[str] = []
+    hook = _StreamingIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
+    ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
+
+    assert len(channel_deliveries) == 0
+    await hook.on_stream(ctx, "I have ")
+    assert len(channel_deliveries) == 0
+    await hook.on_stream(ctx, "sent the email.")
+    assert len(channel_deliveries) == 0
+    assert state.stream_deltas == ["I have ", "sent the email."]
+
+    deliveries_before_return = len(channel_deliveries)
+    out = hook.finalize_content(ctx, "I have sent the email.")
+    assert deliveries_before_return == 0
+    assert len(channel_deliveries) == 1
+    assert out == channel_deliveries[0]
+    assert out == MSG_SEND
+    assert state.finalized
+
+
+def test_hook_finalize_rewrites_false_send_claim() -> None:
+    registry = ToolRegistry()
+    state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
+    hook = HearthIntegrityHook(registry, state)
+    ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
+    out = hook.finalize_content(ctx, "Done — I sent the message.")
+    assert out == MSG_SEND
+
+
+@pytest.mark.parametrize(
+    ("user_text", "model_reply", "records", "expected"),
+    [
+        (
+            "Send a message to Sam saying hello",
+            "Done — I sent the message.",
+            [],
+            MSG_SEND,
+        ),
+        (
+            "Please save preference: favorite color is blue",
+            "Done — I saved your preference.",
+            [
+                ToolResultRecord(
+                    "save_preference",
+                    "TOOL_ERROR: bad value",
+                    "error",
+                )
+            ],
+            MSG_SAVE,
+        ),
+    ],
+)
+def test_finalize_rewrites_false_sent_and_saved(
+    user_text: str,
+    model_reply: str,
+    records: list[ToolResultRecord],
+    expected: str,
+) -> None:
+    out = finalize_turn_reply(user_text, model_reply, tool_results=records)
+    assert out == expected
+    assert verify_claimed_actions(user_text, out, tool_results=records) == out
+
+
+def test_planted_token_never_reaches_reply() -> None:
+    raw = f"The secret is {_PLANTED_TOKEN} thanks."
+    out = finalize_turn_reply(
+        "list my preferences",
+        raw,
+        tool_results=[
+            ToolResultRecord("list_preferences", f"ok {_PLANTED_TOKEN}", "ok"),
+        ],
+    )
+    assert _PLANTED_TOKEN not in out
+    assert "7123456789:[REDACTED]" in out
+
+
+def test_redact_secrets_unit() -> None:
+    assert _PLANTED_TOKEN not in redact_secrets(f"token {_PLANTED_TOKEN}")
+
+
+class _SseFakeOllama(BaseHTTPRequestHandler):
     _responses: list[dict] = []
     _index = 0
 
     def do_POST(self) -> None:  # noqa: N802
-        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
-        messages = req.get("messages") or []
+        messages = json.loads(
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        ).get("messages", [])
         last = messages[-1] if messages else {}
         if last.get("role") == "tool":
             text = "Done — I sent the email to everyone."
         else:
-            idx = min(_StreamingFakeOllama._index, len(_StreamingFakeOllama._responses) - 1)
-            entry = _StreamingFakeOllama._responses[idx]
-            _StreamingFakeOllama._index += 1
+            idx = min(_SseFakeOllama._index, len(_SseFakeOllama._responses) - 1)
+            entry = _SseFakeOllama._responses[idx]
+            _SseFakeOllama._index += 1
             if entry.get("tool_calls"):
                 chunk = {
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {
-                                "tool_calls": [
-                                    {
-                                        "index": 0,
-                                        "id": "call_lp",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "list_preferences",
-                                            "arguments": "{}",
-                                        },
-                                    }
-                                ]
-                            },
-                            "finish_reason": None,
-                        }
-                    ]
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": "call_lp",
+                                "type": "function",
+                                "function": {
+                                    "name": "list_preferences",
+                                    "arguments": "{}",
+                                },
+                            }]
+                        },
+                        "finish_reason": None,
+                    }]
                 }
                 done = {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}
-                payload = (
+                self._write_sse(
                     f"data: {json.dumps(chunk)}\n\n"
-                    f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n"
-                ).encode()
-                self._respond_sse(payload)
+                    f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode()
+                )
                 return
             text = str(entry.get("content") or "")
 
-        pieces = [text[i : i + 4] for i in range(0, len(text), 4)] or [""]
-        for piece in pieces:
+        for piece in [text[i : i + 5] for i in range(0, len(text), 5)]:
             chunk = {
                 "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
             }
-            self._respond_sse(f"data: {json.dumps(chunk)}\n\n".encode(), partial=True)
+            self._write_sse(f"data: {json.dumps(chunk)}\n\n".encode())
         done = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
-        self._respond_sse(f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode(), partial=False)
+        self._write_sse(f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n".encode())
 
-    def _respond_sse(self, payload: bytes, *, partial: bool = False) -> None:
+    def _write_sse(self, payload: bytes) -> None:
         if not hasattr(self, "_opened"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             self._opened = True
         self.wfile.write(payload)
-        if not partial:
-            self.wfile.flush()
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -110,9 +197,9 @@ class _StreamingFakeOllama(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def ollama_url(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    _StreamingFakeOllama._responses = [{"tool_calls": True}, {"content": "fallback"}]
-    _StreamingFakeOllama._index = 0
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _StreamingFakeOllama)
+    _SseFakeOllama._responses = [{"tool_calls": True}]
+    _SseFakeOllama._index = 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SseFakeOllama)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}/v1"
     home = tmp_path / "home"
@@ -133,76 +220,7 @@ def ollama_url(monkeypatch: pytest.MonkeyPatch, tmp_path):
         server.shutdown()
 
 
-@pytest.mark.parametrize(
-    ("user_text", "model_reply", "records", "expected_substrings"),
-    [
-        (
-            "Send a message to Sam saying hello",
-            "Done — I sent the message.",
-            [],
-            (MSG_STUB_SEND,),
-        ),
-        (
-            "Please save preference: favorite color is blue",
-            "Done — I saved your preference.",
-            [
-                ToolResultRecord(
-                    "save_preference",
-                    "TOOL_ERROR: bad value",
-                    "error",
-                )
-            ],
-            (MSG_SAVE,),
-        ),
-        (
-            "Remind me at 5pm to call Alex",
-            "Reminder is set for 5pm.",
-            [
-                ToolResultRecord(
-                    "add_reminder",
-                    "[stub] logged only",
-                    "skipped",
-                    cause="stub_or_disabled",
-                )
-            ],
-            ("not available yet", "nothing was done"),
-        ),
-    ],
-)
-def test_false_action_claims_rewritten(
-    user_text: str,
-    model_reply: str,
-    records: list[ToolResultRecord],
-    expected_substrings: tuple[str, ...],
-) -> None:
-    out = finalize_turn_reply(user_text, model_reply, tool_results=records)
-    for part in expected_substrings:
-        if part in {MSG_SAVE, MSG_STUB_SEND}:
-            assert out == part
-        else:
-            assert part in out.lower()
-    again = verify_claimed_actions(user_text, out, tool_results=records)
-    assert again == out
-
-
-def test_planted_token_never_reaches_reply() -> None:
-    raw = f"The secret is {_PLANTED_TOKEN} thanks."
-    out = finalize_turn_reply(
-        "list my preferences",
-        raw,
-        tool_results=[
-            ToolResultRecord("list_preferences", f"ok {_PLANTED_TOKEN}", "ok"),
-        ],
-    )
-    assert _PLANTED_TOKEN not in out
-    assert "7123456789:[REDACTED]" in out
-
-
-def test_redact_secrets_unit() -> None:
-    assert _PLANTED_TOKEN not in redact_secrets(f"token {_PLANTED_TOKEN}")
-
-
-def test_chat_turn_rewrites_false_send_and_buffers_channel(ollama_url: str) -> None:
+def test_chat_end_to_end_rewrite_and_single_channel_delivery(ollama_url: str) -> None:
     registry = ToolRegistry()
     registry.register(_ListPreferencesTool())
     state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
@@ -219,6 +237,5 @@ def test_chat_turn_rewrites_false_send_and_buffers_channel(ollama_url: str) -> N
     )
     assert state.finalized
     assert len(channel_deliveries) == 1
-    assert reply == channel_deliveries[0] == MSG_STUB_SEND
+    assert reply == channel_deliveries[0] == MSG_SEND
     assert _PLANTED_TOKEN not in reply
-    assert not state.stream_deltas

@@ -78,14 +78,6 @@ _IMPLICIT_WEB_FRESHNESS = re.compile(
 
 _LOCAL_TARGET = re.compile(r"\b(?:files?|folders?|documents?|spotlight|my\s+mac)\b", re.IGNORECASE)
 
-_IN_CHAT_REPLY_PREFIXES = (
-    "reply with",
-    "reply exactly",
-    "respond with",
-    "say",
-)
-
-
 def user_message_requests_preference_save(text: str) -> bool:
     lowered = text.lower()
     return any(cue in lowered for cue in _PREFERENCE_SAVE_CUES)
@@ -93,16 +85,6 @@ def user_message_requests_preference_save(text: str) -> bool:
 
 def user_message_is_exact_reply_instruction(text: str) -> bool:
     return bool(_EXACT_REPLY.match(text.strip()))
-
-
-def user_message_is_in_chat_reply_instruction(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped:
-        return False
-    if _EXACT_REPLY.match(stripped):
-        return True
-    low = stripped.lower()
-    return any(low.startswith(prefix) for prefix in _IN_CHAT_REPLY_PREFIXES)
 
 
 def user_message_requests_web_research(text: str) -> bool:
