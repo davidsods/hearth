@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.app import TOOL_TURN_TEMPERATURE, chat, current_turn, load_settings
+from hearth_nb.prompts.loader import load_system_prompt_template
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
@@ -66,6 +67,11 @@ def test_chat_turn_sends_main_ollama_options(
     assert body["keep_alive"] == "30m"
     assert body["options"]["num_ctx"] == 32768
     assert "tools" not in body
+    msgs = body.get("messages") or []
+    system = next(m["content"] for m in msgs if m.get("role") == "system")
+    assert "You are Hearth, a private personal assistant" in system
+    assert load_system_prompt_template().splitlines()[0] in system
+    assert "Tool Usage Notes" not in system
     assert current_turn() is not None and current_turn().tools_offered == []
     assert not (home / ".nanobot").exists()
     assert (tmp_path / "data" / "nb").is_dir()

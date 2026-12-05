@@ -40,7 +40,8 @@ from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
-from hearth_nb.tools.registry import build_routed_tool_registry
+from hearth_nb.prompts.loader import compose_hearth_system_prompt, log_turn_system_prompt
+from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
@@ -360,8 +361,13 @@ async def chat(
         context_window_tokens=config.agents.defaults.context_window_tokens,
     )
     messages: list[dict[str, Any]] = []
-    if system_prompt and system_prompt.strip():
-        messages.append({"role": "system", "content": system_prompt.strip()})
+    if system_prompt is not None and system_prompt.strip():
+        composed = system_prompt.strip()
+    else:
+        wire_tools = offered_tool_names(registry) if registry.tool_names else []
+        composed = compose_hearth_system_prompt(settings, offered_tool_names=wire_tools)
+    log_turn_system_prompt(composed)
+    messages.append({"role": "system", "content": composed})
     messages.append({"role": "user", "content": user_text})
     spec = AgentRunSpec(
         initial_messages=messages,
