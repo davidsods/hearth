@@ -27,6 +27,15 @@ from nanobot.utils.llm_runtime import LLMRuntime
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
+# nanobot 0.4.2 has no config keys for update checks, release feeds, WebUI, or
+# pairing — those modules stay off via import guard + never starting gateway.
+_FORBIDDEN_MODULE_EXACT = frozenset({"langfuse"})
+_FORBIDDEN_MODULE_PREFIXES = (
+    "nanobot.webui",
+    "nanobot.update_",
+    "nanobot.release_feed",
+    "nanobot.gateway",
+)
 # hearth_daemon.ollama_keep_alive.DEFAULT_KEEP_ALIVE
 DEFAULT_KEEP_ALIVE = "30m"
 # hearth_daemon.ollama_context.RAM_NUM_CTX_TIERS — first matching tier wins.
@@ -122,10 +131,14 @@ class HearthSettings:
 
 
 def load_settings() -> HearthSettings:
+    raw_base_url = os.environ.get("HEARTH_OLLAMA_BASE_URL")
+    if raw_base_url is None or not raw_base_url.strip():
+        raise ValueError(
+            "HEARTH_OLLAMA_BASE_URL must be set to a loopback Ollama /v1 URL "
+            "(refusing nanobot's remote OpenAI-compatible defaults)"
+        )
     return HearthSettings(
-        ollama_base_url=require_loopback_ollama_url(
-            os.environ.get("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-        ),
+        ollama_base_url=require_loopback_ollama_url(raw_base_url),
         ollama_model=os.environ.get("HEARTH_OLLAMA_MODEL", "llama3.2") or "llama3.2",
         ollama_num_ctx=resolve_num_ctx(),
         ollama_api_key=os.environ.get("HEARTH_OLLAMA_API_KEY", "ollama") or "ollama",
@@ -229,6 +242,28 @@ class HearthOllamaProvider(OpenAICompatProvider):
         return kwargs
 
 
+def assert_hearth_nb_import_guard() -> None:
+    """Refuse startup when phone-home or self-update surfaces were imported."""
+    import sys
+
+    blocked = sorted(
+        name
+        for name in sys.modules
+        if name in _FORBIDDEN_MODULE_EXACT
+        or any(name.startswith(prefix) for prefix in _FORBIDDEN_MODULE_PREFIXES)
+    )
+    if blocked:
+        raise RuntimeError(f"hearth-nb must not import blocked modules: {', '.join(blocked)}")
+
+
+def bootstrap_hearth_nb(settings: HearthSettings | None = None) -> tuple[HearthSettings, Config]:
+    """Load settings, build nanobot config in memory, and verify the import guard."""
+    settings = settings or load_settings()
+    config = build_config(settings)
+    assert_hearth_nb_import_guard()
+    return settings, config
+
+
 def build_config(settings: HearthSettings) -> Config:
     """Build nanobot config in memory. Never reads or writes ~/.nanobot."""
     require_loopback_ollama_url(settings.ollama_base_url)
@@ -241,6 +276,7 @@ def build_config(settings: HearthSettings) -> Config:
     )
     extra = dict(merged["extra_body"])
     extra["options"] = {"num_ctx": settings.ollama_num_ctx}
+    ollama_base = settings.ollama_base_url.strip()
     return Config.model_validate({
         "agents": {"defaults": {
             "workspace": str(data),
@@ -248,20 +284,42 @@ def build_config(settings: HearthSettings) -> Config:
             "provider": "ollama",
             "temperature": merged["temperature"],
             "context_window_tokens": settings.ollama_num_ctx,
+            "max_concurrent_subagents": 1,
             "dream": {"enabled": False},
         }},
+        "channels": {
+            "send_progress": False,
+            "send_tool_hints": False,
+            "show_reasoning": False,
+        },
+        "transcription": {"enabled": False},
         "providers": {"ollama": {
             "api_key": settings.ollama_api_key,
-            "api_base": settings.ollama_base_url,
+            "api_base": ollama_base,
             "extra_body": extra,
         }},
-        "gateway": {"heartbeat": {"enabled": False}},
-        "tools": {"mcp_servers": {}},
+        "gateway": {"heartbeat": {"enabled": False}, "restart_mode": "exit"},
+        "tools": {
+            "restrict_to_workspace": True,
+            "webui_allow_local_service_access": False,
+            "webui_allow_remote_package_install": False,
+            "web": {"enable": False},
+            "exec": {"enable": False},
+            "file": {"enable": False},
+            "cli_apps": {"enable": False},
+            "my": {"enable": False},
+            "image_generation": {"enabled": False},
+            "mcp_servers": {},
+        },
     })
 
 
 def _provider(config: Config) -> HearthOllamaProvider:
     ollama = config.providers.ollama
+    if not ollama.api_base or not str(ollama.api_base).strip():
+        raise ValueError(
+            "Ollama api_base is required (refusing OpenAICompatProvider's https://api.openai.com/v1 default)"
+        )
     extra = dict(ollama.extra_body or {})
     return HearthOllamaProvider(
         api_key=ollama.api_key or "ollama",
@@ -279,8 +337,7 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 
 async def chat(user_text: str, *, settings: HearthSettings | None = None) -> str:
     """One turn, empty tool registry. Returns the assistant text."""
-    settings = settings or load_settings()
-    config = build_config(settings)
+    settings, config = bootstrap_hearth_nb(settings)
     provider = _provider(config)
     registry = ToolRegistry()
     start_turn()

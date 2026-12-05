@@ -126,11 +126,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: hearth-nb/requirements.lock
-      - name: Install hearth-nb from the lock (separate venv)
+          cache-dependency-path: hearth-nb/requirements.hashes.lock
+      - name: Prove hash pin rejects tampered wheels (HEA-150)
+        run: bash hearth-nb/scripts/prove-hash-pin-rejects-tamper.sh
+      - name: Install hearth-nb from the hash lock (separate venv)
         run: |
           python -m venv .venv-hearth-nb
           .venv-hearth-nb/bin/python -m pip install -U pip
-          .venv-hearth-nb/bin/python -m pip install -c hearth-nb/requirements.lock -e "hearth-nb[dev]"
+          .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
+          .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
       - name: Pytest
         run: .venv-hearth-nb/bin/python -m pytest hearth-nb/tests --tb=short -q
