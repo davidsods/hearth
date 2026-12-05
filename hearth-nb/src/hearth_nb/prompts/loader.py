@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -18,6 +19,11 @@ PROMPT_VERSION = "system_v1"
 _TEMPLATE_NAME = "system_v1.md"
 
 CHARS_PER_TOKEN_ESTIMATE = 4
+
+# Matches ``hearth_daemon.config.Settings.ollama_num_ctx`` default and the lowest
+# ``RAM_NUM_CTX_TIERS`` entry (RAM < 16 GiB → 4096) in hearth-nb and hearth_daemon.
+SMALLEST_RUNTIME_NUM_CTX = 4096
+TYPICAL_USER_MESSAGE_HEADROOM_CHARS = 500
 
 
 def web_research_enabled_from_env() -> bool:
@@ -95,6 +101,37 @@ def estimate_token_count(char_count: int) -> int:
     if char_count <= 0:
         return 0
     return (char_count + CHARS_PER_TOKEN_ESTIMATE - 1) // CHARS_PER_TOKEN_ESTIMATE
+
+
+def _message_text_char_len(messages: list[dict[str, Any]]) -> int:
+    total = 0
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str):
+            total += len(content)
+    return total
+
+
+def estimate_turn_prompt_tokens(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+) -> int:
+    """Hearth chars÷4 estimate for nanobot context governance (matches daemon budgeting)."""
+    chars = _message_text_char_len(messages)
+    if tools:
+        chars += len(json.dumps(tools, separators=(",", ":")))
+    return estimate_token_count(chars)
+
+
+def worst_case_offered_tool_names() -> list[str]:
+    """All catalog ``real`` tools (full working-tools block text)."""
+    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
+
+    return [
+        e.name
+        for e in HEARTH_TOOL_CATALOG
+        if e.status == "real" and tool_name_offered_to_model(e.name)
+    ]
 
 
 def compose_hearth_system_prompt(
