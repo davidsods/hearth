@@ -1,0 +1,192 @@
+"""Nanobot hook: write model, tool, and reply spans into local traces.db (HEA-139)."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any
+
+from nanobot.agent.hook import AgentHook, AgentHookContext, AgentRunHookContext
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.providers.base import ToolCallRequest
+
+from hearth_nb import tracing
+from hearth_nb.tools.registry import offered_tool_names
+
+
+class TracingHook(AgentHook):
+    """Record nanobot iterations into the same SQLite span rows as the old daemon."""
+
+    def __init__(
+        self,
+        turn: tracing.TurnTrace,
+        *,
+        model_name: str,
+        num_ctx: int,
+        registry: ToolRegistry,
+        tool_profile: str = "",
+        intent: str = "",
+    ) -> None:
+        super().__init__()
+        self._turn = turn
+        self._model_name = model_name
+        self._num_ctx = num_ctx
+        self._registry = registry
+        self._tool_profile = tool_profile
+        self._intent = intent
+        self.tools_invoked: list[str] = []
+        self._iter_started: float | None = None
+
+    def has_run_hooks(self) -> bool:
+        return True
+
+    def _store(self) -> tracing.TraceStore | None:
+        rt = self._turn.runtime
+        return rt.store if rt is not None else None
+
+    def _insert_span(
+        self,
+        *,
+        name: str,
+        kind: str,
+        started_at: float,
+        duration_ms: float,
+        status: str = "ok",
+        error: str | None = None,
+        attrs: dict[str, Any],
+    ) -> None:
+        store = self._store()
+        if store is None or not self._turn.enabled:
+            return
+        try:
+            store.insert_span(
+                {
+                    "trace_id": self._turn.trace_id,
+                    "span_id": uuid.uuid4().hex[:16],
+                    "parent_span_id": None,
+                    "name": name,
+                    "kind": kind,
+                    "started_at": started_at,
+                    "duration_ms": round(duration_ms, 1),
+                    "status": status,
+                    "error": error,
+                    "attrs": attrs,
+                }
+            )
+        except Exception:
+            tracing.logger.debug("trace span insert failed", exc_info=True)
+
+    async def before_run(self, context: AgentRunHookContext) -> None:
+        del context
+        tracing.update_turn(
+            model=self._model_name,
+            num_ctx=self._num_ctx,
+            tool_profile=self._tool_profile,
+            intent=self._intent,
+            tools_offered=offered_tool_names(self._registry),
+        )
+
+    async def before_iteration(self, context: AgentHookContext) -> None:
+        del context
+        self._iter_started = time.perf_counter()
+
+    async def after_iteration(self, context: AgentHookContext) -> None:
+        if not self._turn.enabled or context.response is None:
+            return
+        usage = context.usage
+        started = time.time()
+        if self._iter_started is not None:
+            duration_ms = max(0.0, (time.perf_counter() - self._iter_started) * 1000.0)
+        else:
+            duration_ms = float(usage.generation_ms) if usage is not None else 0.0
+        self._iter_started = None
+        red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        attrs: dict[str, Any] = {
+            "model": self._model_name,
+            "tools_offered": offered_tool_names(self._registry),
+        }
+        if usage is not None:
+            attrs["input_tokens"] = usage.input_tokens
+            attrs["output_tokens"] = usage.output_tokens
+        if context.response.content:
+            attrs["output_messages"] = red.text(context.response.content, tracing.MAX_MESSAGE_CHARS)
+        status = "ok"
+        error: str | None = None
+        if context.error:
+            status = "error"
+            error = red.text(context.error, 1000)
+        self._insert_span(
+            name=f"chat {self._model_name}",
+            kind="model",
+            started_at=started - (duration_ms / 1000.0),
+            duration_ms=duration_ms,
+            status=status,
+            error=error,
+            attrs=attrs,
+        )
+
+    async def after_execute_tool(
+        self,
+        context: AgentHookContext,
+        tool_call: ToolCallRequest,
+        tool: Any,
+        params: Any,
+        result: Any,
+    ) -> None:
+        del context, tool
+        name = str(getattr(tool_call, "name", "") or "unknown")
+        if name not in self.tools_invoked:
+            self.tools_invoked.append(name)
+        red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        started = time.time()
+        self._insert_span(
+            name="running tool",
+            kind="tool",
+            started_at=started,
+            duration_ms=0.0,
+            attrs={
+                "tool": name,
+                "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
+                "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
+            },
+        )
+
+    async def on_execute_tool_error(
+        self,
+        context: AgentHookContext,
+        tool_call: ToolCallRequest,
+        tool: Any,
+        params: Any,
+        error: Any,
+    ) -> None:
+        del context, tool
+        name = str(getattr(tool_call, "name", "") or "unknown")
+        if name not in self.tools_invoked:
+            self.tools_invoked.append(name)
+        red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        started = time.time()
+        self._insert_span(
+            name="running tool",
+            kind="tool",
+            started_at=started,
+            duration_ms=0.0,
+            status="error",
+            error=red.text(error, 1000),
+            attrs={
+                "tool": name,
+                "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
+            },
+        )
+
+    async def after_run(self, context: AgentRunHookContext) -> None:
+        self._turn.tools_invoked = list(self.tools_invoked)
+        if context.final_content is not None:
+            self._turn.final_reply = context.final_content
+        if context.error and not self._turn.error:
+            self._turn.status = "error"
+            red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+            self._turn.error = red.text(context.error, 1000)
+
+    def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:
+        del context
+        return content

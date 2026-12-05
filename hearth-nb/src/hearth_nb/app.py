@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from nanobot.agent.hook import CompositeHook
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
@@ -46,6 +47,8 @@ from hearth_nb.prompts.loader import (
     log_turn_system_prompt,
 )
 from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
+from hearth_nb import tracing as trace_db
+from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
@@ -82,6 +85,27 @@ def num_ctx_for_ram_gb(ram_gb: int) -> int:
 def detect_mac_ram_gb() -> int:
     """``sysctl hw.memsize``, as in the installer. 0 when it is not a Mac."""
     return detect_physical_ram_gib()
+
+
+def _parse_tracing_enabled() -> bool:
+    raw = os.environ.get("HEARTH_TRACING")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _parse_tracing_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return int(str(raw).strip())
+
+
+def _parse_tracing_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    return float(str(raw).strip())
 
 
 def _parse_preload_on_startup() -> bool:
@@ -140,6 +164,10 @@ class HearthSettings:
     ollama_reasoning_effort: str | None
     data_dir: Path
     intent_router_mode: str = "hybrid"
+    tracing_enabled: bool = True
+    tracing_max_turns: int = trace_db.DEFAULT_MAX_TURNS
+    tracing_max_mb: float = float(trace_db.DEFAULT_MAX_MB)
+    telegram_allowed_chat_ids: tuple[int, ...] = ()
 
 
 def load_settings() -> HearthSettings:
@@ -174,7 +202,27 @@ def load_settings() -> HearthSettings:
             os.environ.get("HEARTH_INTENT_ROUTER", "hybrid") or "hybrid"
         ).lower(),
         data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser(),
+        tracing_enabled=_parse_tracing_enabled(),
+        tracing_max_turns=_parse_tracing_int(
+            "HEARTH_TRACING_MAX_TURNS", trace_db.DEFAULT_MAX_TURNS
+        ),
+        tracing_max_mb=_parse_tracing_float(
+            "HEARTH_TRACING_MAX_MB", float(trace_db.DEFAULT_MAX_MB)
+        ),
+        telegram_allowed_chat_ids=_parse_allowed_chat_ids(),
     )
+
+
+def _parse_allowed_chat_ids() -> tuple[int, ...]:
+    raw = os.environ.get("HEARTH_TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
+    if not raw:
+        return ()
+    out: list[int] = []
+    for part in raw.split(","):
+        piece = part.strip()
+        if piece.isdigit() or (piece.startswith("-") and piece[1:].isdigit()):
+            out.append(int(piece))
+    return tuple(out)
 
 
 async def warmup_ollama(settings: HearthSettings | None = None) -> PreloadResult:
@@ -239,6 +287,20 @@ class HearthOllamaProvider(OpenAICompatProvider):
         return kwargs
 
 
+def _forbidden_modules_loaded_since(before: frozenset[str]) -> list[str]:
+    import sys
+
+    return sorted(
+        name
+        for name in sys.modules
+        if name not in before
+        and (
+            name in _FORBIDDEN_MODULE_EXACT
+            or any(name.startswith(prefix) for prefix in _FORBIDDEN_MODULE_PREFIXES)
+        )
+    )
+
+
 def assert_hearth_nb_import_guard() -> None:
     """Refuse startup when phone-home or self-update surfaces were imported."""
     import sys
@@ -255,9 +317,14 @@ def assert_hearth_nb_import_guard() -> None:
 
 def bootstrap_hearth_nb(settings: HearthSettings | None = None) -> tuple[HearthSettings, Config]:
     """Load settings, build nanobot config in memory, and verify the import guard."""
+    import sys
+
+    modules_before = frozenset(sys.modules)
     settings = settings or load_settings()
     config = build_config(settings)
-    assert_hearth_nb_import_guard()
+    blocked = _forbidden_modules_loaded_since(modules_before)
+    if blocked:
+        raise RuntimeError(f"hearth-nb must not import blocked modules: {', '.join(blocked)}")
     return settings, config
 
 
@@ -371,38 +438,58 @@ async def chat(
     state = integrity_state or TurnIntegrityState(user_text=user_text)
     if integrity_state is not None and not integrity_state.user_text:
         state.user_text = user_text
-    hook = HearthIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
-    runtime = LLMRuntime.capture(
-        provider,
-        config.agents.defaults.model,
-        context_window_tokens=config.agents.defaults.context_window_tokens,
-    )
-    messages: list[dict[str, Any]] = []
-    if system_prompt is not None and system_prompt.strip():
-        composed = system_prompt.strip()
-    else:
-        wire_tools = offered_tool_names(registry) if registry.tool_names else []
-        composed = compose_hearth_system_prompt(settings, offered_tool_names=wire_tools)
-    log_turn_system_prompt(composed)
-    messages.append({"role": "system", "content": composed})
-    messages.append({"role": "user", "content": user_text})
-    spec = AgentRunSpec(
-        initial_messages=messages,
-        tools=registry,
-        runtime=runtime,
-        max_iterations=6,
-        max_tool_result_chars=4000,
-        hook=hook,
-        consolidate_history=_keep_history,
-        workspace=config.workspace_path,
-        session_key="hearth-nb",
-    )
-    try:
-        result = await AgentRunner().run(spec)
-    finally:
-        await provider.aclose()
-    if result.final_content:
-        return result.final_content
-    if result.error:
-        raise RuntimeError(result.error)
-    return ""
+    intent_label = intent.value if intent is not None else ""
+    with trace_db.turn_trace(
+        settings,
+        source="hearth-nb",
+        channel="hearth-nb",
+        chat_id=chat_id,
+        user_message=user_text,
+    ) as traced:
+        integrity = HearthIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
+        tracing_hook = TracingHook(
+            traced,
+            model_name=settings.ollama_model,
+            num_ctx=settings.ollama_num_ctx,
+            registry=registry,
+            tool_profile=turn_route.tool_profile,
+            intent=intent_label,
+        )
+        hook = CompositeHook([integrity, tracing_hook])
+        runtime = LLMRuntime.capture(
+            provider,
+            config.agents.defaults.model,
+            context_window_tokens=config.agents.defaults.context_window_tokens,
+        )
+        messages: list[dict[str, Any]] = []
+        if system_prompt is not None and system_prompt.strip():
+            composed = system_prompt.strip()
+        else:
+            wire_tools = offered_tool_names(registry) if registry.tool_names else []
+            composed = compose_hearth_system_prompt(settings, offered_tool_names=wire_tools)
+        log_turn_system_prompt(composed)
+        messages.append({"role": "system", "content": composed})
+        messages.append({"role": "user", "content": user_text})
+        spec = AgentRunSpec(
+            initial_messages=messages,
+            tools=registry,
+            runtime=runtime,
+            max_iterations=6,
+            max_tool_result_chars=4000,
+            hook=hook,
+            consolidate_history=_keep_history,
+            workspace=config.workspace_path,
+            session_key="hearth-nb",
+        )
+        try:
+            result = await AgentRunner().run(spec)
+        finally:
+            await provider.aclose()
+        if traced.enabled and result.final_content is not None:
+            traced.final_reply = result.final_content
+            traced.tools_invoked = list(tracing_hook.tools_invoked)
+        if result.final_content:
+            return result.final_content
+        if result.error:
+            raise RuntimeError(result.error)
+        return ""
