@@ -20,6 +20,9 @@ dependencies = [
     "pypdf==6.21.4",
     # python-docx (MIT) — same as hearth-daemon for Word extract (HEA-165).
     "python-docx==1.2.0",
+    # openpyxl (MIT) and python-pptx (MIT) — nanobot 0.4.2 document readers (HEA-147).
+    "openpyxl==3.1.5",
+    "python-pptx==1.0.2",
     # nanobot's own ranges, so this package does not retarget them.
     "mcp>=1.26.0,<2.0.0",
     "anthropic>=0.100.0,<1.0.0",

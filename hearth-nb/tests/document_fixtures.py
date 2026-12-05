@@ -56,3 +56,38 @@ def _serialize_pdf(objects: dict[int, bytes]) -> bytes:
     parts.append(f"trailer\n<< /Size {max(objects) + 1} /Root 1 0 R >>\n".encode())
     parts.append(f"startxref\n{xref_start}\n%%EOF\n".encode())
     return b"".join(parts)
+
+
+def write_docx(path: Path, text: str) -> None:
+    from docx import Document
+
+    document = Document()
+    for line in text.split("\n") or [""]:
+        document.add_paragraph(line)
+    document.save(str(path))
+
+
+def write_xlsx(path: Path, rows: list[list[str]]) -> None:
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    if sheet is None:
+        raise RuntimeError("openpyxl workbook has no active sheet")
+    for row_index, row in enumerate(rows, start=1):
+        for col_index, value in enumerate(row, start=1):
+            sheet.cell(row=row_index, column=col_index, value=value)
+    workbook.save(path)
+
+
+def write_pptx(path: Path, slide_texts: list[str]) -> None:
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    presentation = Presentation()
+    layout = presentation.slide_layouts[6]
+    for text in slide_texts:
+        slide = presentation.slides.add_slide(layout)
+        box = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(1))
+        box.text_frame.text = text
+    presentation.save(str(path))

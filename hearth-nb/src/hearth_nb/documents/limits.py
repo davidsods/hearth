@@ -15,6 +15,8 @@ SUPPORTED_EXTENSIONS = {
     ".md": "text",
     ".markdown": "text",
     ".docx": "docx",
+    ".xlsx": "xlsx",
+    ".pptx": "pptx",
 }
 
 SUPPORTED_MIME_TYPES = {
@@ -23,6 +25,8 @@ SUPPORTED_MIME_TYPES = {
     "text/markdown": "text",
     "text/x-markdown": "text",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
 }
 
 COULD_NOT_READ = "I couldn't read that."
