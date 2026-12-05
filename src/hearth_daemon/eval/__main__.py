@@ -235,11 +235,12 @@ async def _async_main(args: argparse.Namespace) -> int:
     )
 
     baseline_path = args.baseline
-    if args.gate and baseline_path == BASELINE_PATH:
+    auto_suite_baseline = bool(args.gate and baseline_path == BASELINE_PATH)
+    if auto_suite_baseline:
         baseline_path = resolve_baseline_path(ds_path, None)
 
     baseline_data = load_baseline(baseline_path) if baseline_path.is_file() else None
-    gate_without_baseline = bool(args.gate and not baseline_path.is_file())
+    gate_without_baseline = bool(auto_suite_baseline and not baseline_path.is_file())
     if args.check_baseline:
         if not baseline_path.is_file():
             if gate_without_baseline:
