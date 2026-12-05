@@ -55,6 +55,22 @@ _EGRESS_STACK_SKIP = frozenset({
     "hearth_nb.egress_logger",
     "hearth_nb.egress_policy",
 })
+_TELEGRAM_CALLER_MODULES_EXACT = frozenset({
+    "telegram",
+    "hearth_nb.channels.telegram",
+    "nanobot.channels.telegram",
+})
+_TELEGRAM_CALLER_MODULE_PREFIXES = (
+    "telegram.",
+    "nanobot.channels.telegram.",
+)
+
+
+def module_indicates_telegram_egress_caller(mod: str) -> bool:
+    """True when ``mod`` is telegram channel/API client code (boundary-safe, not telegram_foo)."""
+    if mod in _TELEGRAM_CALLER_MODULES_EXACT:
+        return True
+    return any(mod.startswith(prefix) for prefix in _TELEGRAM_CALLER_MODULE_PREFIXES)
 
 
 def current_tool_call_id() -> str | None:
@@ -82,9 +98,7 @@ def infer_egress_caller_from_stack() -> str | None:
         mod = frame_info.frame.f_globals.get("__name__") or ""
         if not isinstance(mod, str) or mod in _EGRESS_STACK_SKIP:
             continue
-        if mod == "hearth_nb.channels.telegram" or mod.startswith(
-            ("telegram.", "telegram.ext.", "nanobot.channels.telegram")
-        ):
+        if module_indicates_telegram_egress_caller(mod):
             return "telegram"
     return None
 
@@ -104,7 +118,7 @@ def peek_egress_caller_for_connect(host: str, port: int) -> str | None:
     if (normalize_egress_host(host), port) in _ALLOWED_OLLAMA:
         return None
     label = normalize_egress_host(host)
-    if label not in TELEGRAM_API_HOSTS and port != 443:
+    if label not in TELEGRAM_API_HOSTS:
         return None
     return infer_egress_caller_from_stack()
 
