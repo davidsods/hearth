@@ -1,16 +1,24 @@
-"""Telegram channel egress attribution (HEA-168)."""
+"""Telegram channel egress attribution (HEA-168 / HEA-168b)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
+import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler, summarize
+from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_logger import clear_egress_audit_session
-from hearth_nb.egress_policy import egress_caller_context, log_channel_phase
+from hearth_nb.egress_policy import (
+    egress_caller_context,
+    log_channel_phase,
+    module_indicates_telegram_egress_caller,
+)
 
 _TELEGRAM_IP = "149.154.166.110"
 _TELEGRAM_PORT = 443
@@ -138,3 +146,138 @@ def test_sampler_telegram_ip_requires_attributed_audit_hook(tmp_path: Path) -> N
         encoding="utf-8",
     )
     assert summarize(bad_log) == 1
+
+
+def _connect_row(
+    host: str,
+    *,
+    port: int = 443,
+    caller: str | None = None,
+    source: str = "audit-hook",
+    ts: str = _TS,
+) -> str:
+    row: dict[str, object] = {
+        "ts": ts,
+        "host": host,
+        "port": port,
+        "resolved": host,
+        "pid": _PID,
+        "source": source,
+    }
+    if caller is not None:
+        row["caller"] = caller
+    return json.dumps(row)
+
+
+def test_explicit_telegram_caller_connect_non_api_host_fails_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = tmp_path / "explicit-live-non-api.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+    sock = socket.socket()
+    try:
+        with egress_caller_context("telegram"):
+            try:
+                asyncio.run(asyncio.to_thread(sock.connect, ("example.com", 443)))
+            except OSError:
+                pass
+    finally:
+        sock.close()
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
+    assert connect_rows
+    assert connect_rows[0].get("caller") == "telegram"
+    assert summarize(log) == 1
+
+
+def test_telegram_caller_to_non_api_host_without_channel_span_fails(tmp_path: Path) -> None:
+    log = tmp_path / "explicit-non-api.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _connect_row("example.com", caller="telegram"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
+def test_telegram_channel_span_declared_hosts_are_api_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = tmp_path / "channel-hosts.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    log_channel_phase(
+        "start",
+        "telegram",
+        call_id=_CALL_ID,
+        pid=_PID,
+        egress_hosts=TELEGRAM_API_HOSTS,
+    )
+    row = json.loads(log.read_text(encoding="utf-8").strip())
+    hosts = frozenset(row.get("egress_hosts") or [])
+    assert hosts
+    assert hosts <= TELEGRAM_API_HOSTS
+
+
+def _connect_exec_in_module(module_name: str, host: str, port: int) -> None:
+    mod = types.ModuleType(module_name)
+    mod.__name__ = module_name
+    sys.modules[module_name] = mod
+    exec(
+        "def _run(sock, dest):\n"
+        "    try:\n"
+        "        sock.connect(dest)\n"
+        "    except OSError:\n"
+        "        pass\n",
+        mod.__dict__,
+    )
+    sock = socket.socket()
+    try:
+        mod._run(sock, (host, port))
+    finally:
+        sock.close()
+
+
+@pytest.mark.parametrize(
+    ("module_name", "expected"),
+    [
+        ("telegram", True),
+        ("telegram.ext._application", True),
+        ("hearth_nb.channels.telegram", True),
+        ("nanobot.channels.telegram.handlers", True),
+        ("telegram_foo", False),
+        ("telegramx", False),
+        ("hearth_nb.telegramish", False),
+    ],
+)
+def test_module_indicates_telegram_egress_caller_boundary(
+    module_name: str,
+    expected: bool,
+) -> None:
+    assert module_indicates_telegram_egress_caller(module_name) is expected
+
+
+def test_stack_inferred_telegram_connect_non_api_host_fails_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-Telegram API hosts must not get stack-inferred ``caller=telegram`` (HEA-168b)."""
+    log = tmp_path / "stack-non-api.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+    module_key = "telegram.hearth_nb_test_client"
+    try:
+        asyncio.run(asyncio.to_thread(_connect_exec_in_module, module_key, "example.com", 443))
+    finally:
+        sys.modules.pop(module_key, None)
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
+    assert connect_rows
+    assert connect_rows[0].get("caller") is None
+    assert summarize(log) == 1
