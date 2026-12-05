@@ -1,18 +1,14 @@
-"""Re-export the shared hearth_daemon egress audit hook (HEA-129; stdlib only).
-
-The nb hash-pinned venv does not install hearth-daemon; Mac nb-test and eval
-set PYTHONPATH to the repo ``src/`` tree (see ``com.hearth.nb-test`` plist).
-No duplicate logger — one implementation in ``hearth_daemon.egress``.
-"""
+"""hearth-nb egress audit (HEA-129 re-export) and summarize policy (HEA-158)."""
 
 from __future__ import annotations
 
+import sys
+
 from hearth_daemon.egress import (  # noqa: F401
-    main,
     maybe_install_egress_logger,
     stop_egress_sampler,
-    summarize,
 )
+from hearth_nb.egress_policy import summarize
 
 __all__ = [
     "main",
@@ -20,6 +16,14 @@ __all__ = [
     "stop_egress_sampler",
     "summarize",
 ]
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) >= 2 and args[0] == "summarize":
+        raise SystemExit(summarize(args[1]))
+    print("usage: python -m hearth_nb.egress summarize <log-path>", file=sys.stderr)
+    raise SystemExit(2)
 
 
 if __name__ == "__main__":

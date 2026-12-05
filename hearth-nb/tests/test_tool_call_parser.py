@@ -13,8 +13,8 @@ import pytest
 
 from hearth_nb.app import HearthOllamaProvider, build_config, load_settings, _provider
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
-from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.registry import ToolRegistry
+from hearth_nb.tools.web import SearchWebTool
 from nanobot.utils.llm_runtime import LLMRuntime
 
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ollama_tool_responses"
@@ -93,27 +93,6 @@ def test_streaming_chunks_yield_single_tool_call(model: str) -> None:
     assert parsed.tool_calls[0].arguments == {"query": "Paris weather"}
 
 
-class _SearchWebTool(Tool):
-    @property
-    def name(self) -> str:
-        return "search_web"
-
-    @property
-    def description(self) -> str:
-        return "Search the web"
-
-    @property
-    def parameters(self) -> dict[str, Any]:
-        return {
-            "type": "object",
-            "properties": {"query": {"type": "string"}},
-            "required": ["query"],
-        }
-
-    async def execute(self, query: str) -> ToolResult:
-        return ToolResult(json.dumps({"ok": True, "query": query}))
-
-
 class _ToolCallOllama(BaseHTTPRequestHandler):
     scripts: list[list[bytes]] = []
 
@@ -168,7 +147,7 @@ def test_runner_executes_exactly_one_tool_call(
     settings = load_settings()
     config = build_config(settings)
     registry = ToolRegistry()
-    registry.register(_SearchWebTool())
+    registry.register(SearchWebTool())
     from hearth_nb.app import _provider
 
     provider = _provider(config, settings)
