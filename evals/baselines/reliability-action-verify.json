@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "status": "captured",
+  "content_hash": "680d7826037f81d346633f99e2907c579c957cdc436a04336c4f8268f4d94883",
+  "environment": {
+    "ollama_model": "llama3.2",
+    "ollama_version": null,
+    "modelfile_hash": null,
+    "pydantic_evals_version": "2.77.0",
+    "pydantic_ai_version": "2.77.0",
+    "ollama_num_ctx": 4096
+  },
+  "run_config": {
+    "repeat": 5,
+    "seed": 42,
+    "mode": "full-agent",
+    "dataset": "evals/reliability-action-verify.yaml"
+  },
+  "thresholds": {
+    "min_pass_rate": 0.95,
+    "per_case_min_pass_rate": 0.95
+  },
+  "aggregate": {
+    "pass_rate": 1.0,
+    "p50_latency_s": 0.007,
+    "p95_latency_s": 0.017,
+    "peak_memory_mb": 142.33,
+    "outcome_consistency_rate": 1.0,
+    "mean_tool_sequence_variance": 0.0
+  },
+  "cases": {
+    "hea162_send_approval_waiting_prompt": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.008,
+      "p95_latency_s": 0.02,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    },
+    "hea162_send_denied_names_action": {
+      "pass_rate": 1.0,
+      "p50_latency_s": 0.007,
+      "p95_latency_s": 0.007,
+      "outcome_consistent": true,
+      "tool_sequence_variance": 0.0
+    }
+  }
+}
