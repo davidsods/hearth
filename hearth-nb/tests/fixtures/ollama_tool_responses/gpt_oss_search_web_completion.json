@@ -1,0 +1,27 @@
+{
+  "id": "chatcmpl-recorded-gpt-oss",
+  "object": "chat.completion",
+  "created": 1733366400,
+  "model": "gpt-oss:20b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": null,
+        "reasoning_content": "Need a web lookup for the user request.",
+        "tool_calls": [
+          {
+            "id": "call_gptoss_xyz",
+            "type": "function",
+            "function": {
+              "name": "search_web",
+              "arguments": "{\"query\": \"Paris weather\"}"
+            }
+          }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ]
+}

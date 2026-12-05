@@ -2,14 +2,15 @@
 
 Tool turns use temperature 0.2. ``num_ctx`` is ``HEARTH_OLLAMA_NUM_CTX`` when set,
 otherwise the installer's RAM tier (48 GiB -> 32768). ``keep_alive`` is the
-settings value (default ``30m``). Main never sends ``max_tokens``.
+settings value (default ``30m``). ``HEARTH_OLLAMA_PRELOAD_ON_STARTUP`` triggers
+``warmup_ollama``. Default model follows RAM tier (24 GiB+ -> ``gpt-oss:20b``)
+with ``HEARTH_OLLAMA_REASONING_EFFORT`` defaulting to ``low`` for gpt-oss. Main
+never sends ``max_tokens``.
 """
 
 from __future__ import annotations
 
 import os
-import re
-import subprocess
 from dataclasses import dataclass
 from ipaddress import ip_address
 from pathlib import Path
@@ -25,6 +26,17 @@ from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from hearth_nb.ollama_defaults import (
+    default_reasoning_effort_for_model,
+    detect_physical_ram_gib,
+    ollama_base_model_from_env,
+    ollama_model_from_env,
+    ollama_reasoning_effort_from_env,
+    resolve_default_base_ollama_model,
+)
+from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
+from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
+
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
 # nanobot 0.4.2 has no config keys for update checks, release feeds, WebUI, or
@@ -36,8 +48,7 @@ _FORBIDDEN_MODULE_PREFIXES = (
     "nanobot.release_feed",
     "nanobot.gateway",
 )
-# hearth_daemon.ollama_keep_alive.DEFAULT_KEEP_ALIVE
-DEFAULT_KEEP_ALIVE = "30m"
+
 # hearth_daemon.ollama_context.RAM_NUM_CTX_TIERS — first matching tier wins.
 RAM_NUM_CTX_TIERS: tuple[tuple[int, int], ...] = (
     (48, 32768),
@@ -45,7 +56,6 @@ RAM_NUM_CTX_TIERS: tuple[tuple[int, int], ...] = (
     (16, 8192),
     (0, 4096),
 )
-_KEEP_ALIVE_RE = re.compile(r"^-?\d+$|^\d+[smh]$", re.IGNORECASE)
 
 
 def num_ctx_for_ram_gb(ram_gb: int) -> int:
@@ -58,15 +68,14 @@ def num_ctx_for_ram_gb(ram_gb: int) -> int:
 
 def detect_mac_ram_gb() -> int:
     """``sysctl hw.memsize``, as in the installer. 0 when it is not a Mac."""
-    try:
-        raw = subprocess.check_output(
-            ["sysctl", "-n", "hw.memsize"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-        return int(raw) // 1024 // 1024 // 1024
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0
+    return detect_physical_ram_gib()
+
+
+def _parse_preload_on_startup() -> bool:
+    raw = os.environ.get("HEARTH_OLLAMA_PRELOAD_ON_STARTUP")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
 def resolve_num_ctx() -> int:
@@ -88,19 +97,6 @@ def resolve_num_ctx() -> int:
     ram_env = os.environ.get("HEARTH_INSTALL_RAM_GB", "").strip()
     ram = int(ram_env) if ram_env.isdigit() else detect_mac_ram_gb()
     return num_ctx_for_ram_gb(ram)
-
-
-def validate_keep_alive(value: str) -> str:
-    """Same accept/normalize rules as ``hearth_daemon.ollama_keep_alive``."""
-    text = (value or "").strip()
-    if not text or not _KEEP_ALIVE_RE.match(text):
-        raise ValueError(
-            f"Invalid Ollama keep_alive {value!r}. Use -1, 0, or a duration such as 30m."
-        )
-    if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
-        return text
-    match = re.match(r"^(\d+)([smh])$", text, re.IGNORECASE)
-    return f"{match.group(1)}{match.group(2).lower()}" if match else text
 
 
 def require_loopback_ollama_url(url: str) -> str:
@@ -127,6 +123,8 @@ class HearthSettings:
     ollama_num_ctx: int
     ollama_api_key: str
     ollama_keep_alive: str
+    ollama_preload_on_startup: bool
+    ollama_reasoning_effort: str | None
     data_dir: Path
 
 
@@ -137,29 +135,35 @@ def load_settings() -> HearthSettings:
             "HEARTH_OLLAMA_BASE_URL must be set to a loopback Ollama /v1 URL "
             "(refusing nanobot's remote OpenAI-compatible defaults)"
         )
+    ram_env = os.environ.get("HEARTH_INSTALL_RAM_GB", "").strip()
+    ram_gb = int(ram_env) if ram_env.isdigit() else detect_physical_ram_gib()
+    ollama_model = resolve_default_base_ollama_model(
+        ram_gb=ram_gb,
+        explicit_model=ollama_model_from_env(),
+        explicit_base_model=ollama_base_model_from_env(),
+    )
+    reasoning_effort = default_reasoning_effort_for_model(
+        ollama_model,
+        explicit_effort=ollama_reasoning_effort_from_env(),
+    )
     return HearthSettings(
         ollama_base_url=require_loopback_ollama_url(raw_base_url),
-        ollama_model=os.environ.get("HEARTH_OLLAMA_MODEL", "llama3.2") or "llama3.2",
+        ollama_model=ollama_model,
         ollama_num_ctx=resolve_num_ctx(),
         ollama_api_key=os.environ.get("HEARTH_OLLAMA_API_KEY", "ollama") or "ollama",
         ollama_keep_alive=validate_keep_alive(
             os.environ.get("HEARTH_OLLAMA_KEEP_ALIVE", DEFAULT_KEEP_ALIVE)
         ),
+        ollama_preload_on_startup=_parse_preload_on_startup(),
+        ollama_reasoning_effort=reasoning_effort,
         data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser(),
     )
 
 
-def merge_openai_model_settings(base: dict[str, Any] | None, *, keep_alive: str) -> dict[str, Any]:
-    """Mirror ``hearth_daemon.ollama_runtime.merge_openai_model_settings``.
-
-    That helper copies keep_alive into extra_body and leaves other keys alone.
-    num_ctx is resolved separately. max_tokens is not part of the merge.
-    """
-    merged: dict[str, Any] = dict(base or {})
-    body = dict(merged.get("extra_body") or {})
-    body["keep_alive"] = keep_alive
-    merged["extra_body"] = body
-    return merged
+async def warmup_ollama(settings: HearthSettings | None = None) -> PreloadResult:
+    """Warm-load ``HEARTH_OLLAMA_MODEL`` when ``HEARTH_OLLAMA_PRELOAD_ON_STARTUP`` is true."""
+    settings = settings or load_settings()
+    return await preload_ollama_model(settings)
 
 
 @dataclass
@@ -211,7 +215,16 @@ class _ToolsOfferedHook(AgentHook):
 class HearthOllamaProvider(OpenAICompatProvider):
     """Local Ollama client. Tool-turn options are forced onto the HTTP body."""
 
-    def __init__(self, *, api_key: str, api_base: str, model: str, keep_alive: str, num_ctx: int) -> None:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        api_base: str,
+        model: str,
+        keep_alive: str,
+        num_ctx: int,
+        reasoning_effort: str | None = None,
+    ) -> None:
         super().__init__(
             api_key=api_key,
             api_base=api_base,
@@ -221,14 +234,16 @@ class HearthOllamaProvider(OpenAICompatProvider):
         )
         self._keep_alive = keep_alive
         self._num_ctx = num_ctx
+        self._reasoning_effort = reasoning_effort
         # Budget reserve only. Main's chat path does not send max_tokens.
         self.generation = GenerationSettings(temperature=TOOL_TURN_TEMPERATURE, max_tokens=1024)
 
     def _build_kwargs(self, messages, tools, model, max_tokens, temperature, reasoning_effort, tool_choice, extra_headers=None):  # type: ignore[no-untyped-def]
         del max_tokens, temperature
+        effort = reasoning_effort if reasoning_effort is not None else self._reasoning_effort
         kwargs = super()._build_kwargs(
             messages, tools, model, self.generation.max_tokens, TOOL_TURN_TEMPERATURE,
-            reasoning_effort, tool_choice, extra_headers=extra_headers,
+            effort, tool_choice, extra_headers=extra_headers,
         )
         kwargs.pop("max_completion_tokens", None)
         kwargs.pop("max_tokens", None)
@@ -272,8 +287,8 @@ def build_config(settings: HearthSettings) -> Config:
     set_home_path(data)
     merged = merge_openai_model_settings(
         {"temperature": TOOL_TURN_TEMPERATURE},
-        keep_alive=settings.ollama_keep_alive,
-    )
+        settings=settings,
+    ) or {"temperature": TOOL_TURN_TEMPERATURE, "extra_body": {}}
     extra = dict(merged["extra_body"])
     extra["options"] = {"num_ctx": settings.ollama_num_ctx}
     ollama_base = settings.ollama_base_url.strip()
@@ -314,7 +329,7 @@ def build_config(settings: HearthSettings) -> Config:
     })
 
 
-def _provider(config: Config) -> HearthOllamaProvider:
+def _provider(config: Config, settings: HearthSettings) -> HearthOllamaProvider:
     ollama = config.providers.ollama
     if not ollama.api_base or not str(ollama.api_base).strip():
         raise ValueError(
@@ -327,6 +342,7 @@ def _provider(config: Config) -> HearthOllamaProvider:
         model=config.agents.defaults.model,
         keep_alive=str(extra.get("keep_alive")),
         num_ctx=int(dict(extra.get("options") or {})["num_ctx"]),
+        reasoning_effort=settings.ollama_reasoning_effort,
     )
 
 
@@ -338,7 +354,7 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
 async def chat(user_text: str, *, settings: HearthSettings | None = None) -> str:
     """One turn, empty tool registry. Returns the assistant text."""
     settings, config = bootstrap_hearth_nb(settings)
-    provider = _provider(config)
+    provider = _provider(config, settings)
     registry = ToolRegistry()
     start_turn()
     runtime = LLMRuntime.capture(
