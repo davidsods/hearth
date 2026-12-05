@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hearth_daemon.eval.loader import REPO_ROOT  # shared eval datasets
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.preference_reply import maybe_extract_preference
 from hearth_nb.turn_policy import (
@@ -47,6 +46,9 @@ def user_message_requests_memory_about_me(text: str) -> bool:
         "what do you remember me",
     )
     return any(cue in lowered for cue in cues)
+
+# Monorepo root (hearth-nb/src/hearth_nb/eval/capture.py → parents[4]).
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 CAPTURED_DIR_NAME = "captured"
 _PRIOR_LIMIT = 8

@@ -11,6 +11,9 @@ import pytest
 
 from hearth_daemon.eval.loader import load_dataset
 
+from hearth_nb import tracing
+from hearth_nb.eval.capture import load_draft_from_store, write_draft
+
 REPO = Path(__file__).resolve().parents[2]
 REGRESSION_CASES: tuple[tuple[str, str], ...] = (
     ("evals/reliability-routing.yaml", "hea117_reply_with_exactly_is_echo"),
@@ -26,6 +29,45 @@ def _env() -> dict[str, str]:
     )
     env.setdefault("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     return env
+
+
+def test_nb_capture_draft_loads_with_eval_loader(tmp_path: Path) -> None:
+    """HEA-139: capture on a hearth-nb trace writes YAML the shared loader accepts."""
+    trace_id = "f" * 32
+    now = 1_700_000_000.0
+    db = tmp_path / "traces.db"
+    store = tracing.TraceStore(db)
+    try:
+        store.upsert_turn(
+            {
+                "trace_id": trace_id,
+                "started_at": now,
+                "ended_at": now + 1,
+                "duration_ms": 500.0,
+                "source": "hearth-nb",
+                "channel": "hearth-nb",
+                "chat_ref": "hearth-nb:harness",
+                "user_message": "Search for who invented the telephone.",
+                "intent": "web_research",
+                "tool_profile": "all",
+                "tools_offered": ["search_web"],
+                "tools_invoked": [],
+                "model": "llama3.2",
+                "num_ctx": 4096,
+                "final_reply": "I am not able to look that up.",
+                "status": "ok",
+                "error": "",
+                "retries": 0,
+                "label": "",
+            }
+        )
+        draft = load_draft_from_store(store, trace_id)
+        path = write_draft(draft, tmp_path / "captured")
+    finally:
+        store.close()
+    dataset = load_dataset(path)
+    assert dataset.name == "hearth-captured"
+    assert len(dataset.cases) == 1
 
 
 def test_regression_case_names_in_shared_yaml() -> None:

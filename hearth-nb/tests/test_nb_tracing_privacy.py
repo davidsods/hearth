@@ -5,8 +5,8 @@ from __future__ import annotations
 import socket
 import sqlite3
 from pathlib import Path
+
 import pytest
-from opentelemetry import trace as otel_trace
 
 from hearth_nb import tracing as nb_tracing
 from hearth_nb.app import HearthSettings, load_settings
@@ -51,7 +51,7 @@ def _settings(tmp_path: Path) -> HearthSettings:
 
 
 def test_default_tracing_has_no_network_exporter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """service.name on a private provider must not imply OTLP export."""
+    """OTEL_* / LOGFIRE_* env vars must not add a remote exporter (when OTel SDK is present)."""
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.example.com:4318")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://collector.example.com/v1/traces")
     monkeypatch.setenv("OTEL_TRACES_EXPORTER", "otlp")
@@ -60,6 +60,10 @@ def test_default_tracing_has_no_network_exporter(tmp_path: Path, monkeypatch: py
     rt = nb_tracing.get_tracing(_settings(tmp_path))
     assert rt is not None
     procs = rt.span_processors()
+    if not nb_tracing._OTEL_OK:
+        assert procs == []
+        return
+    otel_trace = pytest.importorskip("opentelemetry.trace")
     assert len(procs) == 1
     exporter = getattr(procs[0], "span_exporter", None)
     assert isinstance(exporter, nb_tracing.LocalSqliteSpanExporter)
