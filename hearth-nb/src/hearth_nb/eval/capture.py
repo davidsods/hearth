@@ -536,3 +536,69 @@ def run_capture(argv: list[str] | None = None) -> int:
         return 1
     print(path)
     return 0
+
+
+def telegram_badreply_reply(settings: Any, chat_id: int, arg_text: str) -> str | None:
+    """Owner-only ``/badreply``. Returns the saved path. None = stay silent.
+
+    The reply includes the personal-data review and the path. ``/badreply redact``
+    rewrites the same file. No model call, so this stays well under 2 seconds.
+    """
+    from hearth_nb import tracing
+    from hearth_nb.traces_cli import telegram_owner_chat_id
+
+    owner = telegram_owner_chat_id(settings)
+    if owner is None or int(chat_id) != owner:
+        return None
+    if not tracing.tracing_enabled(settings):
+        return "Tracing is off (HEARTH_TRACING=0), so there is no turn to capture."
+    arg = (arg_text or "").strip().lower()
+    redact = arg == "redact"
+    trace_arg = "" if arg in ("", "redact") else (arg_text or "").strip().split()[0]
+    rt = tracing.get_tracing(settings)
+    owned_store = False
+    if rt is not None:
+        store = rt.store
+    else:
+        store = tracing.open_store_readonly(tracing.traces_db_path(settings))
+        owned_store = store is not None
+    if store is None:
+        return "No traces recorded yet."
+    try:
+        if trace_arg:
+            trace = store.full_trace(trace_arg)
+            if trace is None:
+                return f"No trace matching {trace_arg!r}."
+        else:
+            refs = [
+                tracing.chat_ref(f"telegram:{chat_id}"),
+                tracing.chat_ref(f"chat:{chat_id}"),
+            ]
+            turn = store.latest_for_chat(refs)
+            if turn is None:
+                return "No turn to capture yet."
+            trace = store.full_trace(str(turn["trace_id"]))
+            if trace is None:
+                return "No turn to capture yet."
+        draft = build_draft(
+            trace,
+            store.turns_before(
+                str(trace.get("chat_ref") or ""),
+                float(trace.get("started_at") or 0),
+                _PRIOR_LIMIT,
+            ),
+            redact=redact,
+        )
+        path = write_draft(draft, default_capture_dir(settings))
+    except Exception:
+        return "Could not save an eval draft from that turn."
+    finally:
+        if owned_store:
+            store.close()
+    preview = format_personal_preview(draft)
+    if len(preview) > 1200:
+        preview = preview[:1180] + "…"
+    return (
+        f"{preview}\n\nSaved {path}\n"
+        "Send /badreply redact to rewrite that file with personal details removed."
+    )

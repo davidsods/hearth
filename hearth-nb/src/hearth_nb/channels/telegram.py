@@ -24,17 +24,33 @@ import asyncio
 import contextlib
 import logging
 import os
+import shutil
 import signal
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
+from telegram import BotCommand, Update
+from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
+from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
+from hearth_nb.channels.telegram_commands import (
+    build_telegram_help_reply,
+    build_telegram_start_reply,
+)
+from hearth_nb.documents.classify import classify_document, fallback_filename, safe_display_name
+from hearth_nb.documents.files import make_download_dir, safe_file_key
+from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
+from hearth_nb.documents.types import InboundDocument
+from hearth_nb.eval.capture import telegram_badreply_reply
+from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import require_test_bot_token
+from hearth_nb.traces_cli import telegram_traces_reply
 from hearth_nb import tracing as trace_db
 
 logger = logging.getLogger(__name__)
@@ -115,6 +131,13 @@ def remember_token_for_traces(settings: HearthSettings, token: str) -> None:
 class HearthTelegramChannel(TelegramChannel):
     """Nanobot Telegram transport with Hearth allow rules and pairing left off."""
 
+    BOT_COMMANDS = [
+        BotCommand("start", "Start Hearth"),
+        BotCommand("help", "What Hearth can do"),
+        BotCommand("badreply", "Save last turn as eval draft (owner)"),
+        BotCommand("traces", "Recent turn traces (owner)"),
+    ]
+
     def __init__(self, config: TelegramConfig, bus: MessageBus, settings: HearthSettings) -> None:
         super().__init__(config, bus)
         self._settings = settings
@@ -123,9 +146,6 @@ class HearthTelegramChannel(TelegramChannel):
         self.send_progress = False
         self.send_tool_hints = False
         self.show_reasoning = False
-        self.BOT_COMMANDS = [
-            command for command in TelegramChannel.BOT_COMMANDS if command.command != "pairing"
-        ]
 
     def __repr__(self) -> str:
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
@@ -145,17 +165,112 @@ class HearthTelegramChannel(TelegramChannel):
     async def _send_pairing_code_if_private(self, *args: object, **kwargs: object) -> None:
         return
 
-    async def _on_start(self, update: object, context: object) -> None:
-        del update, context
+    async def _start_app(self) -> None:
+        await super()._start_app()
+        if self._app is None:
+            return
+        self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)
+        self._app.add_handler(CommandHandler("traces", self._hearth_on_traces), group=0)
 
-    async def _on_help(self, update: object, context: object) -> None:
-        del update, context
+    async def _on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        message = update.message
+        user = update.effective_user
+        if message is None or user is None:
+            return
+        chat_id = message.chat.id
+        if not telegram_chat_allowed(
+            int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        await message.reply_text(
+            build_telegram_start_reply(first_name=getattr(user, "first_name", None))
+        )
 
-    async def _on_callback_query(self, update: object, context: object) -> None:
-        del update, context
+    async def _on_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        message = update.message
+        if message is None:
+            return
+        chat_id = message.chat.id
+        if not telegram_chat_allowed(
+            int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        await message.reply_text(
+            build_telegram_help_reply(web_research_enabled=web_research_enabled_from_env())
+        )
+
+    async def _on_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        del context
+        query = update.callback_query
+        user = update.effective_user
+        if query is None or user is None:
+            return
+        message = query.message
+        chat_id = getattr(message, "chat_id", None) if message is not None else None
+        if chat_id is None:
+            return
+        if not telegram_chat_allowed(
+            int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        label = str(query.data or "")
+        await query.answer()
+        await self._handle_message(
+            sender_id=str(chat_id),
+            chat_id=str(chat_id),
+            content=label,
+            metadata={"is_callback": True, "button_label": label},
+            is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
+        )
+
+    async def _hearth_on_badreply(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        message = update.effective_message
+        chat = update.effective_chat
+        if message is None or chat is None:
+            return
+        if not telegram_chat_allowed(
+            int(chat.id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        arg_text = " ".join(context.args or [])
+        try:
+            reply = telegram_badreply_reply(self._settings, int(chat.id), arg_text)
+        except Exception:
+            logger.warning("/badreply failed", exc_info=True)
+            reply = "Could not save an eval draft from that turn."
+        if reply is None:
+            logger.info("Ignoring /badreply from a non-owner chat")
+            return
+        await message.reply_text(reply)
+
+    async def _hearth_on_traces(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        message = update.effective_message
+        chat = update.effective_chat
+        if message is None or chat is None:
+            return
+        if not telegram_chat_allowed(
+            int(chat.id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        try:
+            arg_text = " ".join(context.args or [])
+            reply = telegram_traces_reply(self._settings, int(chat.id), arg_text)
+        except Exception:
+            logger.warning("/traces failed", exc_info=True)
+            reply = "Could not read traces (see daemon log)."
+        if reply is None:
+            logger.info("Ignoring /traces from a non-owner chat")
+            return
+        await message.reply_text(reply)
 
     async def _process_forward_command(self, update: object) -> None:
-        """Nanobot slash commands (including /pairing) never enter the bus."""
+        """Nanobot agent slash commands never enter the Hearth bus."""
         del update
 
     async def _handle_message(
@@ -202,16 +317,24 @@ class HearthTelegramChannel(TelegramChannel):
         user = getattr(update, "effective_user", None)
         if message is None or user is None:
             return
-        text = str(getattr(message, "text", None) or "").strip()
-        if not text or text.startswith("/"):
-            return
+        chat = getattr(message, "chat", None)
         chat_id = getattr(message, "chat_id", None)
-        if chat_id is None:
-            chat = getattr(message, "chat", None)
+        if chat_id is None and chat is not None:
             chat_id = getattr(chat, "id", None)
         if chat_id is None:
             return
-        chat = getattr(message, "chat", None)
+        if not telegram_chat_allowed(
+            int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            logger.info("dropping telegram chat_id=%s", chat_id)
+            return
+        document = getattr(message, "document", None)
+        if document is not None:
+            await self._process_inbound_document(message, int(chat_id), document)
+            return
+        text = str(getattr(message, "text", None) or "").strip()
+        if not text or text.startswith("/"):
+            return
         is_private = getattr(chat, "type", "private") == "private"
         await self._handle_message(
             sender_id=str(chat_id),
@@ -220,6 +343,82 @@ class HearthTelegramChannel(TelegramChannel):
             metadata={"message_id": getattr(message, "message_id", None)},
             is_dm=is_private,
         )
+
+    async def _process_inbound_document(
+        self, message: object, chat_id: int, document: object
+    ) -> None:
+        """Mirror ``hearth_daemon.channels.telegram_adapter._on_document`` limits."""
+        caption = str(getattr(message, "caption", None) or "").strip()
+        file_name = getattr(document, "file_name", None)
+        mime_type = getattr(document, "mime_type", None)
+        filename = fallback_filename(file_name, mime_type)
+        file_key = safe_file_key(
+            getattr(document, "file_unique_id", None) or getattr(document, "file_id", "")
+        )
+        file_size = getattr(document, "file_size", None)
+        max_bytes = self._settings.document_max_bytes
+        preset: str | None = None
+        if file_size is not None and file_size > max_bytes:
+            preset = "oversize"
+        elif classify_document(filename, mime_type) is None:
+            preset = "unsupported"
+
+        tmp_dir: Path | None = None
+        path: Path | None = None
+        if preset is None:
+            if self._app is None:
+                preset = "download_error"
+            else:
+                try:
+                    tmp_dir = make_download_dir(self._settings.data_dir)
+                    path = tmp_dir / safe_display_name(filename)
+                    tg_file = await self._app.bot.get_file(getattr(document, "file_id"))
+                    await tg_file.download_to_drive(custom_path=str(path))
+                    size = path.stat().st_size if path.is_file() else -1
+                    if size > max_bytes:
+                        preset = "oversize"
+                    logger.info("Telegram document downloaded bytes=%s", size)
+                except Exception as exc:
+                    logger.warning(
+                        "Telegram document download failed reason=download_error error_type=%s",
+                        type(exc).__name__,
+                    )
+                    preset = "download_error"
+                    path = None
+        else:
+            logger.info(
+                "Telegram document rejected reason=%s bytes=%s",
+                preset,
+                file_size if file_size is not None else -1,
+            )
+
+        inbound = InboundDocument(
+            filename=filename,
+            file_key=file_key,
+            path=path,
+            mime_type=mime_type,
+            declared_bytes=file_size,
+            preset_reason=preset,
+        )
+        try:
+            await self._deliver_document_turn(str(chat_id), caption, inbound)
+        finally:
+            if tmp_dir is not None and tmp_dir.exists():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    async def _deliver_document_turn(
+        self, chat_id: str, caption: str, document: InboundDocument
+    ) -> None:
+        immediate = immediate_document_reply(self._settings, document)
+        if immediate is not None:
+            await self.send(
+                OutboundMessage(channel="telegram", chat_id=chat_id, content=immediate)
+            )
+            return
+        reply = await deliver_inbound_document_turn(
+            self._settings, chat_id, caption, document
+        )
+        await self.send(OutboundMessage(channel="telegram", chat_id=chat_id, content=reply))
 
 
 def build_telegram_channel(settings: HearthSettings, token: str) -> HearthTelegramChannel:
@@ -240,7 +439,7 @@ def build_telegram_channel(settings: HearthSettings, token: str) -> HearthTelegr
         mode="polling",
         allow_from=[],
         streaming=False,
-        inline_keyboards=False,
+        inline_keyboards=True,
         rich_messages=False,
         reply_to_message=False,
         react_emoji="",
@@ -262,14 +461,24 @@ async def deliver_turn(
 ) -> None:
     """Run one bus message through chat() and send the finalized reply once."""
     remember_token_for_traces(settings, token)
+    chat_id = str(message.chat_id)
+    gate = approval_gate_for(settings)
+    if gate.has_pending(chat_id):
+        decision = gate.handle_user_reply(chat_id, message.content)
+        if decision:
+            await channel.send(
+                OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
+            )
+        return
     deliveries: list[str] = []
     try:
         reply = await chat(
             message.content,
             settings=settings,
-            chat_id=str(message.chat_id),
+            chat_id=chat_id,
             channel_deliveries=deliveries,
             trace_channel="telegram",
+            approval_gate=gate,
         )
     except Exception:
         logger.exception("telegram turn failed")
@@ -278,7 +487,12 @@ async def deliver_turn(
         return
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
     await channel.send(
-        OutboundMessage(channel="telegram", chat_id=str(message.chat_id), content=reply)
+        OutboundMessage(
+            channel="telegram",
+            chat_id=chat_id,
+            content=reply,
+            buttons=approval_reply_buttons(gate, chat_id),
+        )
     )
 
 

@@ -1,0 +1,44 @@
+"""Filename and MIME allowlist (``hearth_daemon.documents.extract`` subset)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from hearth_nb.documents.limits import SUPPORTED_EXTENSIONS, SUPPORTED_MIME_TYPES
+
+_MIME_EXTENSION = {
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "text/x-markdown": ".md",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+}
+
+
+def fallback_filename(file_name: str | None, mime_type: str | None) -> str:
+    name = (file_name or "").strip()
+    if name:
+        return name
+    mime = (mime_type or "").split(";", 1)[0].strip().lower()
+    return f"document{_MIME_EXTENSION.get(mime, '')}"
+
+
+def safe_display_name(filename: str) -> str:
+    name = Path(filename or "").name.replace("\x00", "")
+    name = " ".join(name.replace("\r", " ").replace("\n", " ").split())
+    for token in ("DOCUMENT_START", "DOCUMENT_END"):
+        name = name.replace(token, "")
+    name = name.strip(" .")
+    if not name or name in {".", ".."}:
+        return "document"
+    return name[:120]
+
+
+def classify_document(filename: str, mime_type: str | None) -> str | None:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix:
+        return SUPPORTED_EXTENSIONS.get(suffix)
+    mime = (mime_type or "").split(";", 1)[0].strip().lower()
+    if not mime:
+        return None
+    return SUPPORTED_MIME_TYPES.get(mime)

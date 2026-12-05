@@ -9,13 +9,22 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.app import HearthSettings
+from hearth_nb.approvals import ImpactTag
+from hearth_nb.capabilities_help import build_capabilities_help_reply
+from hearth_nb.channels import telegram as tg_mod
 from hearth_nb.channels.telegram import (
     accept_telegram_update,
     build_telegram_channel,
+    deliver_turn,
     dispatch_inbound_once,
     install_log_redaction,
     telegram_chat_allowed,
 )
+from hearth_nb.channels.telegram_commands import build_telegram_help_reply, build_telegram_start_reply
+from hearth_nb.documents.limits import oversize_reply
+from hearth_nb.eval.capture import load_draft_from_store, telegram_badreply_reply
+from hearth_nb import tracing as trace_db
+from nanobot.bus.events import InboundMessage
 from hearth_nb.integrity_hook import finalize_turn_reply
 from hearth_nb.test_bot_token import require_test_bot_token
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
@@ -191,3 +200,284 @@ def test_update_sends_once_after_finalize_and_hides_token(
     assert TOKEN not in blob
     assert not (home / ".nanobot").exists()
     assert (tmp_path / "data" / "nb").is_dir()
+
+
+def test_start_and_help_match_daemon_capabilities_text() -> None:
+    expected = build_capabilities_help_reply(web_research_enabled=True)
+    assert build_telegram_help_reply(web_research_enabled=True) == expected
+    assert expected.startswith("I'm Hearth.")
+    start = build_telegram_start_reply(first_name="Ada")
+    assert "Hearth" in start
+    assert "/help" in start
+
+
+def test_slash_help_handler_replies_without_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    sent: list[str] = []
+
+    async def _reply_text(text: str) -> None:
+        sent.append(text)
+
+    async def _run() -> None:
+        message = _Obj(
+            message_id=1,
+            chat_id=ALLOWED,
+            chat=_Obj(id=ALLOWED, type="private"),
+            text=None,
+        )
+
+        class _Msg:
+            reply_text = _reply_text
+
+        message.reply_text = _reply_text  # type: ignore[attr-defined]
+        update = _Obj(message=message, effective_user=_Obj(first_name="Ada"))
+        await channel._on_help(update, None)  # noqa: SLF001
+
+    asyncio.run(_run())
+    assert sent == [build_capabilities_help_reply(web_research_enabled=True)]
+    assert channel.bus.inbound.empty()
+
+
+def test_slash_start_handler_does_not_enqueue_bus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    sent: list[str] = []
+
+    async def _run() -> None:
+        message = _Obj(
+            message_id=1,
+            chat_id=ALLOWED,
+            chat=_Obj(id=ALLOWED, type="private"),
+        )
+
+        async def _reply_text(text: str) -> None:
+            sent.append(text)
+
+        message.reply_text = _reply_text  # type: ignore[attr-defined]
+        update = _Obj(message=message, effective_user=_Obj(first_name="Ada"))
+        await channel._on_start(update, None)  # noqa: SLF001
+
+    asyncio.run(_run())
+    assert sent == [build_telegram_start_reply(first_name="Ada")]
+    assert channel.bus.inbound.empty()
+
+
+def test_badreply_writes_loadable_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    db = tmp_path / "data" / "traces.db"
+    store = trace_db.TraceStore(db)
+    trace_id = "abc123deadbeef" * 2
+    now = time.time()
+    try:
+        store.upsert_turn(
+            {
+                "trace_id": trace_id,
+                "started_at": now,
+                "ended_at": now + 1,
+                "duration_ms": 50.0,
+                "source": "hearth-nb",
+                "channel": "telegram",
+                "chat_ref": trace_db.chat_ref(f"telegram:{ALLOWED}"),
+                "user_message": "broken turn sample",
+                "intent": "",
+                "tool_profile": "none",
+                "tools_offered": [],
+                "tools_invoked": [],
+                "model": "llama3.2",
+                "num_ctx": 4096,
+                "final_reply": "wrong answer",
+                "status": "ok",
+                "error": "",
+                "retries": 0,
+                "label": "",
+            }
+        )
+    finally:
+        store.close()
+    capture_dir = tmp_path / "captures"
+    monkeypatch.setenv("HEARTH_EVAL_CAPTURE_DIR", str(capture_dir))
+    monkeypatch.setattr(trace_db, "get_tracing", lambda _settings: None)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    reply = telegram_badreply_reply(settings, ALLOWED, "")
+    assert reply is not None
+    assert "broken turn sample" in reply
+    assert "Saved" in reply
+    drafts = list(capture_dir.glob("*.yaml"))
+    assert len(drafts) == 1
+    store2 = trace_db.TraceStore(db)
+    try:
+        load_draft_from_store(store2, trace_id)
+    finally:
+        store2.close()
+
+
+def test_approval_yes_no_text_and_buttons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    gate.register_executor("send_email", lambda _p: "Email sent (stub).")
+    summary = "Send email to Ada"
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary=summary,
+        payload={},
+    )
+    outbound: list[OutboundMessage] = []
+
+    async def _send(msg: OutboundMessage) -> None:
+        outbound.append(msg)
+
+    channel.send = _send  # type: ignore[method-assign]
+
+    async def _decline() -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            TOKEN,
+            InboundMessage(
+                channel="telegram",
+                sender_id=str(ALLOWED),
+                chat_id=str(ALLOWED),
+                content="no",
+            ),
+        )
+
+    asyncio.run(_decline())
+    assert len(outbound) == 1
+    assert "did **not** run" in outbound[0].content
+    assert outbound[0].buttons == []
+
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary=summary,
+        payload={},
+    )
+
+    async def _approve() -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            TOKEN,
+            InboundMessage(
+                channel="telegram",
+                sender_id=str(ALLOWED),
+                chat_id=str(ALLOWED),
+                content="yes",
+            ),
+        )
+
+    outbound.clear()
+    asyncio.run(_approve())
+    assert len(outbound) == 1
+    assert "Email sent" in outbound[0].content
+
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary=summary,
+        payload={},
+    )
+
+    async def _button_yes() -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            TOKEN,
+            InboundMessage(
+                channel="telegram",
+                sender_id=str(ALLOWED),
+                chat_id=str(ALLOWED),
+                content="yes",
+            ),
+        )
+
+    outbound.clear()
+    asyncio.run(_button_yes())
+    assert outbound[0].content
+
+
+def test_callback_query_routes_button_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    gate.register_executor("send_email", lambda _p: "Email sent (stub).")
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email",
+        payload={},
+    )
+
+    class _Query:
+        def __init__(self) -> None:
+            self.data = "yes"
+            self.message = _Obj(chat_id=ALLOWED, chat=_Obj(type="private"))
+
+        async def answer(self) -> None:
+            return None
+
+    update = _Obj(
+        callback_query=_Query(),
+        effective_user=_Obj(id=ALLOWED, first_name="Ada"),
+    )
+
+    async def _tap() -> None:
+        await channel._on_callback_query(update, None)  # noqa: SLF001
+        assert await dispatch_inbound_once(channel, settings, TOKEN) is True
+
+    outbound: list[OutboundMessage] = []
+
+    async def _send(msg: OutboundMessage) -> None:
+        outbound.append(msg)
+
+    channel.send = _send  # type: ignore[method-assign]
+    asyncio.run(_tap())
+    assert outbound and "Email sent" in outbound[0].content
+
+
+def test_oversized_document_refusal_matches_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    sent: list[str] = []
+
+    async def _send(msg: OutboundMessage) -> None:
+        sent.append(str(msg.content))
+
+    channel.send = _send  # type: ignore[method-assign]
+    message = _Obj(caption="summarize", chat_id=ALLOWED)
+    document = _Obj(
+        file_name="huge.pdf",
+        mime_type="application/pdf",
+        file_unique_id="uniq1",
+        file_id="file-id",
+        file_size=20_000_000,
+    )
+
+    async def _doc() -> None:
+        await channel._process_inbound_document(message, ALLOWED, document)  # noqa: SLF001
+
+    asyncio.run(_doc())
+    assert sent == [oversize_reply(settings.document_max_bytes)]
