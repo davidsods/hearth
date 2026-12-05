@@ -50,28 +50,31 @@ class _StreamingIntegrityHook(HearthIntegrityHook):
             self._state.stream_deltas.append(delta)
 
 
-@pytest.mark.asyncio
-async def test_hook_zero_channel_deliveries_until_finalize_returns() -> None:
-    registry = ToolRegistry()
-    state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
-    channel_deliveries: list[str] = []
-    hook = _StreamingIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
-    ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
+def test_hook_zero_channel_deliveries_until_finalize_returns() -> None:
+    async def exercise() -> str:
+        registry = ToolRegistry()
+        state = TurnIntegrityState(user_text="Send a message to Sam saying hello")
+        channel_deliveries: list[str] = []
+        hook = _StreamingIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
+        ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
 
-    assert len(channel_deliveries) == 0
-    await hook.on_stream(ctx, "I have ")
-    assert len(channel_deliveries) == 0
-    await hook.on_stream(ctx, "sent the email.")
-    assert len(channel_deliveries) == 0
-    assert state.stream_deltas == ["I have ", "sent the email."]
+        assert len(channel_deliveries) == 0
+        await hook.on_stream(ctx, "I have ")
+        assert len(channel_deliveries) == 0
+        await hook.on_stream(ctx, "sent the email.")
+        assert len(channel_deliveries) == 0
+        assert state.stream_deltas == ["I have ", "sent the email."]
 
-    deliveries_before_return = len(channel_deliveries)
-    out = hook.finalize_content(ctx, "I have sent the email.")
-    assert deliveries_before_return == 0
-    assert len(channel_deliveries) == 1
-    assert out == channel_deliveries[0]
-    assert out == MSG_SEND
-    assert state.finalized
+        deliveries_before_return = len(channel_deliveries)
+        out = hook.finalize_content(ctx, "I have sent the email.")
+        assert deliveries_before_return == 0
+        assert len(channel_deliveries) == 1
+        assert out == channel_deliveries[0]
+        assert out == MSG_SEND
+        assert state.finalized
+        return out
+
+    asyncio.run(exercise())
 
 
 def test_hook_finalize_rewrites_false_send_claim() -> None:
