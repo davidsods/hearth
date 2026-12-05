@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -56,8 +57,11 @@ def test_duplicate_source_message_id(tmp_path: Path) -> None:
     assert store.get_by_source_message("m1") is not None
 
 
-@pytest.mark.asyncio
-async def test_fires_once_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fires_once_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_test_fires_once_after_restart(tmp_path, monkeypatch))
+
+
+async def _test_fires_once_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     base = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
     clock = {"t": base}
 
@@ -102,8 +106,11 @@ async def test_fires_once_after_restart(tmp_path: Path, monkeypatch: pytest.Monk
     await svc2.stop()
 
 
-@pytest.mark.asyncio
-async def test_cancel(tmp_path: Path) -> None:
+def test_cancel(tmp_path: Path) -> None:
+    asyncio.run(_test_cancel(tmp_path))
+
+
+async def _test_cancel(tmp_path: Path) -> None:
     svc = ReminderService(tmp_path)
     await svc.start()
     due = ParsedDue(due_at_utc=datetime(2026, 6, 1, 9, 0, tzinfo=timezone.utc), display_local="x")
@@ -116,8 +123,11 @@ async def test_cancel(tmp_path: Path) -> None:
     await svc.stop()
 
 
-@pytest.mark.asyncio
-async def test_add_reminder_tool_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_add_reminder_tool_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    asyncio.run(_test_add_reminder_tool_idempotent(tmp_path, monkeypatch))
+
+
+async def _test_add_reminder_tool_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
