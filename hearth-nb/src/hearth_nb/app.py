@@ -53,6 +53,12 @@ from hearth_nb.prompts.loader import (
     estimate_turn_prompt_tokens,
     log_turn_system_prompt,
 )
+from hearth_nb.reminders.runtime import (
+    ReminderTurnContext,
+    nb_reminders_enabled,
+    set_reminder_turn_context,
+)
+from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
@@ -177,6 +183,7 @@ class HearthSettings:
     telegram_allowed_chat_ids: tuple[int, ...] = ()
     telegram_allow_unrestricted: bool = False
     document_max_bytes: int = DOCUMENT_MAX_BYTES_DEFAULT
+    nb_reminders_enabled: bool = False
     document_max_pages: int = DOCUMENT_MAX_PAGES_DEFAULT
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
@@ -229,6 +236,7 @@ def load_settings() -> HearthSettings:
         document_max_stored_chars=_parse_document_max_stored_chars(),
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
+        nb_reminders_enabled=nb_reminders_enabled(),
     )
 
 
@@ -491,17 +499,26 @@ async def chat(
     trace_channel: str = "hearth-nb",
     model_user_text: str | None = None,
     turn_route: TurnRoute | None = None,
+    source_message_id: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
     turn_route = turn_route or await resolve_turn_route(user_text, settings)
     provider = _provider(config, settings)
+    set_reminder_turn_context(
+        ReminderTurnContext(
+            chat_id=chat_id,
+            user_turn_text=user_text,
+            source_message_id=source_message_id,
+        )
+    )
     if registry is None:
-        if tool_pool is not None:
+        pool = tool_pool if tool_pool is not None else build_hearth_tool_pool(settings)
+        if pool:
             if approval_gate is None:
                 raise ValueError("tool_pool requires approval_gate for ApprovalGatedTool wrapping")
             registry = build_routed_tool_registry(
-                tool_pool,
+                pool,
                 user_text=user_text,
                 route=turn_route,
                 gate=approval_gate,
@@ -567,6 +584,7 @@ async def chat(
             result = await AgentRunner().run(spec)
         finally:
             await provider.aclose()
+            set_reminder_turn_context(None)
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)
