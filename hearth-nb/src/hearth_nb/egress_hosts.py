@@ -5,6 +5,10 @@ from __future__ import annotations
 from urllib.parse import urlparse
 
 # Hostnames ddgs/primp (MIT) and HTML fallbacks may contact for search_web.
+TELEGRAM_API_HOSTS: frozenset[str] = frozenset({
+    "api.telegram.org",
+})
+
 SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset({
     "bing.com",
     "duckduckgo.com",

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from hearth_nb.egress_policy import current_tool_call_id
+from hearth_nb.egress_policy import peek_egress_caller_for_connect
 
 _ENV = "HEARTH_EGRESS_LOG"
 _SAMPLER_INTERVAL_ENV = "HEARTH_EGRESS_SAMPLER_INTERVAL"
@@ -39,12 +40,26 @@ _LSOF_PEER = re.compile(
 )
 
 
+def clear_egress_audit_session() -> None:
+    """Drop in-process audit state (tests; audit hook itself cannot be removed)."""
+    global _log_path
+    with _lock:
+        _log_path = None
+        _hostname_lookups.clear()
+
+
 def maybe_install_egress_logger() -> bool:
     """Enable audit logging when HEARTH_EGRESS_LOG is set. No-op when unset."""
     global _log_path, _hook_installed
-    if _hook_installed:
-        return _log_path is not None
     raw = os.environ.get(_ENV, "").strip()
+    if _hook_installed:
+        if _log_path is not None:
+            return True
+        if not raw:
+            return False
+        _log_path = Path(raw).expanduser()
+        _log_path.parent.mkdir(parents=True, exist_ok=True)
+        return True
     if not raw:
         _hook_installed = True
         return False
@@ -323,6 +338,9 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
     call_id = current_tool_call_id()
     if call_id:
         record["tool_call_id"] = call_id
+    caller = peek_egress_caller_for_connect(host, port)
+    if caller:
+        record["caller"] = caller
     line = json.dumps(record, separators=(",", ":")) + "\n"
     with _lock:
         with _log_path.open("a", encoding="utf-8") as fh:

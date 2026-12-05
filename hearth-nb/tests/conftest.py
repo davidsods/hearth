@@ -5,8 +5,18 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 _TESTS = Path(__file__).resolve().parent
 for path in (_ROOT, _TESTS):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
+
+
+@pytest.fixture(autouse=True)
+def _clear_egress_audit_session_after_test() -> None:
+    yield
+    from hearth_nb.egress_logger import clear_egress_audit_session
+
+    clear_egress_audit_session()
