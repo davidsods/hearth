@@ -10,6 +10,7 @@ never sends ``max_tokens``.
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -53,6 +54,7 @@ from hearth_nb.prompts.loader import (
     estimate_turn_prompt_tokens,
     log_turn_system_prompt,
 )
+from hearth_nb.mcp.client import mcp_enabled_from_env, resolve_mcp_config_path
 from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
@@ -181,6 +183,8 @@ class HearthSettings:
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
     document_qa_enabled: bool = False
+    mcp_enabled: bool = False
+    mcp_config_path: Path | None = None
 
 
 def load_settings() -> HearthSettings:
@@ -229,6 +233,8 @@ def load_settings() -> HearthSettings:
         document_max_stored_chars=_parse_document_max_stored_chars(),
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
+        mcp_enabled=mcp_enabled_from_env(),
+        mcp_config_path=resolve_mcp_config_path(),
     )
 
 
@@ -535,6 +541,9 @@ async def chat(
             tool_profile=turn_route.tool_profile,
             intent=intent_label,
         )
+        from hearth_nb.tools.gated import bind_agent_event_loop
+
+        loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         hook = CompositeHook([integrity, tracing_hook])
         runtime = LLMRuntime.capture(
             provider,
@@ -566,6 +575,9 @@ async def chat(
         try:
             result = await AgentRunner().run(spec)
         finally:
+            from hearth_nb.tools.gated import _AGENT_LOOP
+
+            _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content

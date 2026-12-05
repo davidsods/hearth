@@ -98,6 +98,17 @@ def log_tool_phase(
 
 
 @contextmanager
+def tool_call_id_context() -> Iterator[str]:
+    """Bind ``tool_call_id`` for audit-hook attribution without a web-tool phase."""
+    call_id = secrets.token_hex(8)
+    token = _TOOL_CALL_ID.set(call_id)
+    try:
+        yield call_id
+    finally:
+        _TOOL_CALL_ID.reset(token)
+
+
+@contextmanager
 def user_egress_tool(
     tool: str,
     *,

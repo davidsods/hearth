@@ -38,33 +38,33 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("research_web_page", "real", "Fetch public https pages when web research on."),
     ToolCatalogEntry(
         "search_email",
-        "stub",
-        "Mail.app search returns placeholder rows until Mail bridge.",
+        "disabled",
+        "Use an allow-listed MCP server (mcp-servers.json), not built-in stubs.",
     ),
     ToolCatalogEntry(
         "send_email",
-        "stub",
-        "Approval gate works; delivery is logged stub only.",
+        "disabled",
+        "Use an allow-listed MCP server when HEARTH_MCP_ENABLED is on.",
     ),
     ToolCatalogEntry(
         "list_calendar_events",
-        "stub",
-        "EventKit list not wired; returns placeholder events.",
+        "disabled",
+        "Use an allow-listed MCP server (calendar MCP entry in mcp-servers.json).",
     ),
     ToolCatalogEntry(
         "create_calendar_event",
-        "stub",
-        "EventKit write not wired; solo creates log stub.",
+        "disabled",
+        "Use an allow-listed MCP server when HEARTH_MCP_ENABLED is on.",
     ),
     ToolCatalogEntry(
         "list_reminders",
-        "stub",
-        "Reminders list not wired.",
+        "disabled",
+        "Use an allow-listed MCP server (mcp-servers.json).",
     ),
     ToolCatalogEntry(
         "add_reminder",
-        "stub",
-        "Reminders create logs intent only.",
+        "disabled",
+        "Use an allow-listed MCP server when HEARTH_MCP_ENABLED is on.",
     ),
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
@@ -80,6 +80,8 @@ def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
 
 def tool_name_offered_to_model(tool_name: str) -> bool:
     """True when this registered tool may be sent to Ollama for a turn."""
+    if tool_name.startswith("mcp_"):
+        return True
     entry = catalog_entry(tool_name)
     if entry is None:
         # Unknown tools default to hidden until catalogued (fail-safe).

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
@@ -37,7 +37,11 @@ class RegistrySealError(RuntimeError):
 
 
 def is_nanobot_stock_tool(tool: Tool) -> bool:
-    if tool.name in _BUILTIN_NAMES or tool.name.startswith("mcp_"):
+    from nanobot.agent.tools.mcp import MCPToolWrapper
+
+    if isinstance(tool, MCPToolWrapper):
+        return True
+    if tool.name in _BUILTIN_NAMES:
         return True
     mod = type(tool).__module__
     return mod.startswith("nanobot.agent.tools.") and mod.split(".")[-1] not in {
@@ -54,12 +58,21 @@ def wrap_tool(
     gate: ApprovalGate,
     chat_id: str,
     impact: ImpactTag | None = None,
+    tool_impacts: Mapping[str, ImpactTag | None] | None = None,
 ) -> ApprovalGatedTool:
     if isinstance(tool, ApprovalGatedTool):
         return tool
     if is_nanobot_stock_tool(tool):
         raise RegistrySealError(f"Refusing unwrapped nanobot built-in {tool.name!r}")
-    tag = impact if impact is not None else TOOL_IMPACT.get(tool.name)
+    tag: ImpactTag | None
+    if tool_impacts is not None and tool.name in tool_impacts:
+        tag = tool_impacts[tool.name]
+    elif impact is not None:
+        tag = impact
+    else:
+        tag = TOOL_IMPACT.get(tool.name)
+        if tag is None and tool.name.startswith("mcp_"):
+            tag = ImpactTag.OUTBOUND
     return ApprovalGatedTool(tool, gate=gate, chat_id=chat_id, impact=tag)
 
 
