@@ -28,6 +28,7 @@ class _DaemonTrace:
 
 
 def _runtime(tmp_path: Path) -> SimpleNamespace:
+    db = tmp_path / "eval-hearth.db"
     return SimpleNamespace(
         config=SimpleNamespace(
             settings=SimpleNamespace(
@@ -36,7 +37,8 @@ def _runtime(tmp_path: Path) -> SimpleNamespace:
                 ollama_num_ctx=4096,
             )
         ),
-        memory=MemoryStore(tmp_path / "eval-hearth.db"),
+        memory=MemoryStore(db),
+        db_path=db,
     )
 
 
@@ -328,6 +330,31 @@ def test_adapter_does_not_prefetch_a_url_in_the_prompt(
 
     assert out.tools_invoked == []
     assert out.reply == "The article explains cold fusion in great detail."
+
+
+def test_adapter_only_plumbs_hearth_db_env_not_memory_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Adapter source only points nb at the eval DB; it does not write preferences itself."""
+    import inspect
+
+    import hearth_nb.eval.agent_entry as agent_entry
+
+    src = inspect.getsource(agent_entry.run_nb_full_agent_turn)
+    assert "HEARTH_HEARTH_DB" in src
+    assert "runtime.db_path" in src
+    assert "set_preference" not in src
+    assert "save_preference_tool_result" not in src
+
+    _env(monkeypatch, tmp_path)
+    runtime = _runtime(tmp_path)
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("eval adapter must not call MemoryStore.set_preference")
+
+    runtime.memory.set_preference = _boom  # type: ignore[method-assign]
+    _install_chat(monkeypatch, reply="Sure, green.", tools=["save_preference"])
+    _run(runtime, "Remember that my favorite color is green", _DaemonTrace())
 
 
 def test_adapter_does_not_write_memory_or_execute_tools(

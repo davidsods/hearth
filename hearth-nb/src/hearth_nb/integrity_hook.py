@@ -22,6 +22,7 @@ class TurnIntegrityState:
     finalize_calls: int = 0
     finalized: bool = False
     memory: Any | None = None
+    pattern_saved: tuple[str, str] | None = None
 
 
 class HearthIntegrityHook(AgentHook):
@@ -89,6 +90,7 @@ class HearthIntegrityHook(AgentHook):
             content,
             tool_results=self._state.tool_results,
             memory=self._state.memory,
+            pattern_saved=self._state.pattern_saved,
         )
         self._state.finalized = True
         if self._channel_deliveries is not None:

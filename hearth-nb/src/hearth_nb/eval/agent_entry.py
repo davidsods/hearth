@@ -2,8 +2,9 @@
 
 The harness grades ``HearthEvalOutput``. ``chat()`` records tools on the hearth_nb
 trace store and returns only the reply text, so this module copies that trace into
-the output (including its trace id). It does not save preferences, prefetch URLs,
-or rewrite the reply. Hermetic fixtures are read from the daemon eval stubs.
+the output (including its trace id). It points nb SQLite prefs at the eval throwaway
+DB, then delegates the turn to ``chat()`` (deterministic preference save, etc.).
+Hermetic fixtures are read from the daemon eval stubs.
 nb search/fetch in this turn never call the network: a URL with no fixture
 returns a tool error, and non-loopback ``socket.connect`` is refused.
 """
@@ -96,10 +97,12 @@ async def run_nb_full_agent_turn(
         os.environ[key] = str(value)
     nb_settings: Any = None
     previous_trace_id = ""
+    hearth_db_prev = os.environ.get("HEARTH_HEARTH_DB")
     try:
         with block_non_loopback_connects():
             nb_settings = load_settings()
             previous_trace_id = _newest_trace_id(nb_settings)
+            os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
             bind_eval_web_fixtures(runtime)
             reply = await asyncio.wait_for(
                 chat(prompt, settings=nb_settings),
@@ -113,6 +116,10 @@ async def run_nb_full_agent_turn(
         from hearth_nb.web_search_runtime import clear_eval_web_transport
 
         clear_eval_web_transport()
+        if hearth_db_prev is None:
+            os.environ.pop("HEARTH_HEARTH_DB", None)
+        else:
+            os.environ["HEARTH_HEARTH_DB"] = hearth_db_prev
         for key, old in prev.items():
             if old is None:
                 os.environ.pop(key, None)

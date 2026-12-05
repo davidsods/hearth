@@ -47,6 +47,10 @@ from hearth_nb.approvals import ApprovalGate
 from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+from hearth_nb.preference_turn import (
+    apply_preference_turn_before_agent,
+    reset_preference_turn_memory,
+)
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
 from hearth_nb.reminders.runtime import (
@@ -530,7 +534,9 @@ async def chat(
             pool.extend(skill_loader.build_wrapped_skill_tools(rt.registry, gate=approval_gate, chat_id=chat_id))
         if pool:
             if approval_gate is None:
-                raise ValueError("tool_pool requires approval_gate for ApprovalGatedTool wrapping")
+                from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+                approval_gate = approval_gate_for(settings)
             registry = build_routed_tool_registry(
                 pool,
                 user_text=user_text,
@@ -567,6 +573,14 @@ async def chat(
             intent=intent_label,
         )
         from hearth_nb.tools.gated import bind_agent_event_loop
+
+        mem_token = await apply_preference_turn_before_agent(
+            user_text,
+            settings=settings,
+            registry=registry,
+            state=state,
+            tracing_hook=tracing_hook,
+        )
 
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         hook = CompositeHook([integrity, tracing_hook])
@@ -611,6 +625,7 @@ async def chat(
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
 
+            reset_preference_turn_memory(mem_token)
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
