@@ -12,7 +12,7 @@ from nanobot.agent.skills import SkillsLoader
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.approvals import ApprovalGate, ImpactTag
-from hearth_nb.skills.allowlist import ALLOWED_BUNDLED_SKILLS, BLOCKED_BUNDLED_SKILLS
+from hearth_nb.skills.allowlist import ALLOWED_BUNDLED_SKILLS
 from hearth_nb.skills.enable import make_skill_enable_executor
 from hearth_nb.skills.registry import SkillRegistry, SkillStatus, slugify_skill_id
 
@@ -34,12 +34,10 @@ class HearthSkillsLoader(SkillsLoader):
 
 
 def make_hearth_skills_loader(workspace: Path) -> HearthSkillsLoader:
-    disabled = set(BLOCKED_BUNDLED_SKILLS)
+    disabled: set[str] = set()
     if BUILTIN_SKILLS_DIR.is_dir():
         disabled.update(
-            name
-            for name in (p.name for p in BUILTIN_SKILLS_DIR.iterdir() if p.is_dir())
-            if name not in ALLOWED_BUNDLED_SKILLS
+            p.name for p in BUILTIN_SKILLS_DIR.iterdir() if p.is_dir() and p.name not in ALLOWED_BUNDLED_SKILLS
         )
     return HearthSkillsLoader(
         workspace,
@@ -89,26 +87,17 @@ def format_enabled_skills_prompt(runtime: SkillRuntime) -> str:
 
 
 class ProposeSkillTool(Tool):
+    name = "propose_skill"
+    description = "Propose a skill; needs user yes (behavior) before enable."
+
     def __init__(self, registry: SkillRegistry, gate: ApprovalGate, chat_id: str) -> None:
         self._registry, self._gate, self._chat_id = registry, gate, chat_id
-
-    @property
-    def name(self) -> str:
-        return "propose_skill"
-
-    @property
-    def description(self) -> str:
-        return "Propose a skill; needs user yes (behavior) before enable."
 
     @property
     def parameters(self) -> dict[str, Any]:
         return {
             "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "description": {"type": "string"},
-                "instructions": {"type": "string"},
-            },
+            "properties": {"name": {"type": "string"}, "description": {"type": "string"}, "instructions": {"type": "string"}},
             "required": ["name", "description", "instructions"],
         }
 
@@ -137,16 +126,10 @@ class ProposeSkillTool(Tool):
 
 
 class ListSkillsTool(Tool):
+    name, description = "list_skills", "List registry skills and status."
+
     def __init__(self, registry: SkillRegistry) -> None:
         self._registry = registry
-
-    @property
-    def name(self) -> str:
-        return "list_skills"
-
-    @property
-    def description(self) -> str:
-        return "List registry skills and status."
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -160,16 +143,10 @@ class ListSkillsTool(Tool):
 
 
 class InvokeSkillTool(Tool):
+    name, description = "invoke_skill", "Load an enabled skill playbook by id."
+
     def __init__(self, registry: SkillRegistry) -> None:
         self._registry = registry
-
-    @property
-    def name(self) -> str:
-        return "invoke_skill"
-
-    @property
-    def description(self) -> str:
-        return "Load an enabled skill playbook by id."
 
     @property
     def parameters(self) -> dict[str, Any]:

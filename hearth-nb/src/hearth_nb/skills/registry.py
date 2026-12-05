@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
-from hearth_nb.skills.allowlist import assert_skill_allowlisted, validate_skill_id
+from hearth_nb.skills.allowlist import assert_custom_skill_may_be_proposed, assert_skill_allowlisted, validate_skill_id
 
 
 def slugify_skill_id(name: str) -> str:
@@ -33,15 +33,12 @@ class SkillPackage:
 def write_skill_package(skills_root: Path, package: SkillPackage) -> Path:
     dest = skills_root / validate_skill_id(package.skill_id)
     dest.mkdir(parents=True, exist_ok=True)
-    md = (
-        "---\n"
-        f"name: {package.skill_id}\n"
-        f"description: {package.description}\n"
-        'metadata: {"hearth":{"format":"hearth-skill-v1"}}\n'
-        "---\n\n"
+    body = (
+        f"---\nname: {package.skill_id}\ndescription: {package.description}\n"
+        'metadata: {"hearth":{"format":"hearth-skill-v1"}}\n---\n\n'
         f"# {package.name}\n\n{package.description}\n\n## Instructions\n\n{package.instructions_md}\n"
     )
-    (dest / "SKILL.md").write_text(md, encoding="utf-8")
+    (dest / "SKILL.md").write_text(body, encoding="utf-8")
     return dest
 
 
@@ -87,11 +84,12 @@ class SkillRegistry:
         self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         with self._lock:
-            self._conn.execute(
+            self._conn.executescript(
                 "CREATE TABLE IF NOT EXISTS skills ("
                 "id TEXT PRIMARY KEY, name TEXT, description TEXT, status TEXT, "
                 "instructions_md TEXT, manifest_json TEXT, proposed_by TEXT, "
-                "created_at TEXT, enabled_at TEXT)"
+                "created_at TEXT, enabled_at TEXT);"
+                "CREATE TABLE IF NOT EXISTS skill_allowlist (id TEXT PRIMARY KEY);"
             )
             self._conn.commit()
 
@@ -108,9 +106,7 @@ class SkillRegistry:
 
     def get(self, skill_id: str) -> SkillRecord | None:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM skills WHERE id=?", (validate_skill_id(skill_id),)
-            ).fetchone()
+            row = self._conn.execute("SELECT * FROM skills WHERE id=?", (validate_skill_id(skill_id),)).fetchone()
         return self._record(row) if row else None
 
     def list_all(self) -> list[SkillRecord]:
@@ -124,6 +120,7 @@ class SkillRegistry:
     def clear_all_for_eval(self) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM skills")
+            self._conn.execute("DELETE FROM skill_allowlist")
             self._conn.commit()
         if self.skills_root.is_dir():
             shutil.rmtree(self.skills_root, ignore_errors=True)
@@ -131,7 +128,7 @@ class SkillRegistry:
 
     def create_draft(self, *, name: str, description: str, instructions_md: str, skill_id: str | None = None) -> SkillRecord:
         sid = validate_skill_id(skill_id) if skill_id else slugify_skill_id(name)
-        assert_skill_allowlisted(sid)
+        assert_custom_skill_may_be_proposed(sid)
         if self.get(sid):
             raise ValueError(f"Skill {sid!r} already exists")
         pkg = SkillPackage(sid, name.strip(), description.strip(), instructions_md.strip())
@@ -158,12 +155,12 @@ class SkillRegistry:
         write_skill_package(self.skills_root, SkillPackage(rec.skill_id, rec.name, rec.description, rec.instructions_md))
         ts = _utc_now()
         with self._lock:
-            self._conn.execute(
-                "UPDATE skills SET status=?, enabled_at=? WHERE id=?",
-                ("enabled", ts, rec.skill_id),
-            )
+            self._conn.execute("UPDATE skills SET status=?, enabled_at=? WHERE id=?", ("enabled", ts, rec.skill_id))
             self._conn.commit()
             row = self._conn.execute("SELECT * FROM skills WHERE id=?", (rec.skill_id,)).fetchone()
+        with self._lock:
+            self._conn.execute("INSERT OR REPLACE INTO skill_allowlist (id) VALUES (?)", (sid,))
+            self._conn.commit()
         return self._record(row)
 
     def invoke_instructions(self, skill_id: str) -> str:
@@ -173,6 +170,13 @@ class SkillRegistry:
             raise KeyError(sid)
         if rec.status != SkillStatus.ENABLED:
             raise ValueError(f"Skill {sid!r} is {rec.status.value}; only enabled skills run.")
+        try:
+            with self._lock:
+                ok = self._conn.execute("SELECT 1 FROM skill_allowlist WHERE id=?", (sid,)).fetchone()
+        except sqlite3.Error as exc:
+            raise ValueError("Skill allowlist unavailable; denying all skills.") from exc
+        if not ok:
+            raise ValueError(f"Skill {sid!r} is not approved.")
         disk = parse_skill_package(self.skills_root, rec.skill_id)
         if disk is None:
             raise ValueError(f"Skill {sid!r} is enabled but its on-disk package is missing or corrupt.")
