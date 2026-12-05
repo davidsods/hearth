@@ -92,7 +92,7 @@ hearth_daemon/
   `hearth_daemon/diagnostics.py` — Local diagnostics bundle (HEA-77): recent traces, redacted logs, status. Never uploaded.
   `hearth_daemon/doctor.py` — Health checks for the Mac app and local operators (`hearth-daemon --doctor`).
   `hearth_daemon/download_config.py` — Public install download URLs (HEARTH_DOWNLOAD_BASE) — no secrets embedded.
-  `hearth_daemon/egress.py` — Dev/eval egress audit via sys.addaudithook (HEA-129; stdlib only).
+  `hearth_daemon/egress.py` — Dev/eval egress audit hook plus lsof/proc sampler (HEA-129/161; stdlib only).
   `hearth_daemon/everyday.py` — Deterministic everyday math, units, dates, and time zones (HEA-79).
   `hearth_daemon/install_state.py` — Machine-readable install snapshot written by install-dev.sh (no secrets).
   `hearth_daemon/intent_router.py` — Deterministic per-turn intent classification (HEA-47).

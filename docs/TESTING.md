@@ -25,7 +25,7 @@ Runs every **15 minutes** (`StartInterval` 900). Stdout/stderr go to `~/.hearth/
 
 ## Egress audit during eval (HEA-129)
 
-Set `HEARTH_EGRESS_LOG=/path/to/log.jsonl` before `scripts/hearth-eval.sh` or `python -m hearth_daemon.eval` to append one JSON line per `socket.connect` (destinations only; no message bodies or tokens). Default off. After a run: `python -m hearth_daemon.egress summarize /path/to/log.jsonl` (exit 1 if anything other than `127.0.0.1:11434` or `::1:11434`).
+Set `HEARTH_EGRESS_LOG=/path/to/log.jsonl` before `scripts/hearth-eval.sh` or `python -m hearth_daemon.eval` to record outbound TCP destinations (no message bodies or tokens). Default off. While the env var is set, eval also runs a short-interval **process sampler** (`lsof` on macOS/Linux, or `/proc/net/tcp` on Linux when `lsof` is missing) so native clients (e.g. Rust `primp` in web search) appear in the same log with `"source":"sampler"`. Python `socket.connect` events use `"source":"audit-hook"`. Optional: `HEARTH_EGRESS_SAMPLER_INTERVAL=1.0` (seconds). After a run: `python -m hearth_daemon.egress summarize /path/to/log.jsonl` (per-source sections plus a combined verdict; exit 1 if anything other than `127.0.0.1:11434` or `::1:11434`).
 
 ## Mac eval queue (HEA-84)
 
