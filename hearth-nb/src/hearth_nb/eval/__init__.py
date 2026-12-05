@@ -1,0 +1,1 @@
+"""Local agent eval against Ollama (throwaway DB, no Telegram)."""

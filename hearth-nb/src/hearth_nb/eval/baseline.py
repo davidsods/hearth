@@ -1,0 +1,127 @@
+"""Load baseline.json and compare eval run metrics."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from importlib.metadata import version as pkg_version
+
+from hearth_nb.eval.content_hash import BASELINE_PATH, compute_eval_content_hash
+
+DEFAULT_MIN_PASS_RATE = 0.95
+DEFAULT_PER_CASE_MIN_PASS_RATE = 0.95
+
+
+@dataclass
+class BaselineGateResult:
+    ok: bool
+    reasons: list[str]
+
+
+def load_baseline(path: Path | None = None) -> dict[str, Any]:
+    p = path or BASELINE_PATH
+    with p.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def baseline_pending(data: dict[str, Any]) -> bool:
+    if data.get("status") == "pending":
+        return True
+    agg = data.get("aggregate") or {}
+    return agg.get("pass_rate") is None
+
+
+def check_content_hash(data: dict[str, Any], *, dataset_path: Path | None = None) -> BaselineGateResult:
+    expected = data.get("content_hash")
+    if not expected:
+        return BaselineGateResult(False, ["baseline missing content_hash"])
+    actual = compute_eval_content_hash(dataset_path=dataset_path)
+    if actual != expected:
+        return BaselineGateResult(
+            False,
+            [
+                "eval content hash mismatch (update evals/baseline.json after changing "
+                f"v2 cases, SYSTEM_PROMPT_BASE, or tool catalog); expected={expected!r} got={actual!r}"
+            ],
+        )
+    return BaselineGateResult(True, [])
+
+
+def check_pass_rates(
+    data: dict[str, Any],
+    *,
+    case_pass_rates: dict[str, float],
+    overall_pass_rate: float,
+) -> BaselineGateResult:
+    if baseline_pending(data):
+        return BaselineGateResult(True, ["baseline metrics pending (Mac capture not recorded yet)"])
+
+    reasons: list[str] = []
+    thresholds = data.get("thresholds") or {}
+    min_overall = float(thresholds.get("min_pass_rate", DEFAULT_MIN_PASS_RATE))
+    min_case = float(thresholds.get("per_case_min_pass_rate", DEFAULT_PER_CASE_MIN_PASS_RATE))
+
+    baseline_cases = data.get("cases") or {}
+    for name, rate in case_pass_rates.items():
+        if rate < min_case:
+            reasons.append(f"case {name!r} pass_rate {rate:.2f} < {min_case}")
+        base = baseline_cases.get(name) or {}
+        base_rate = base.get("pass_rate")
+        if base_rate is not None and rate < float(base_rate) - 0.05:
+            reasons.append(
+                f"case {name!r} regressed vs baseline ({rate:.2f} < baseline {base_rate:.2f} - slack)"
+            )
+
+    if overall_pass_rate < min_overall:
+        reasons.append(f"overall pass_rate {overall_pass_rate:.2f} < {min_overall}")
+    agg = data.get("aggregate") or {}
+    base_overall = agg.get("pass_rate")
+    if base_overall is not None and overall_pass_rate < float(base_overall) - 0.02:
+        reasons.append(
+            f"overall regressed vs baseline ({overall_pass_rate:.2f} < baseline {base_overall:.2f})"
+        )
+
+    return BaselineGateResult(not reasons, reasons)
+
+
+def fresh_baseline_header(*, content_hash: str) -> dict[str, Any]:
+    try:
+        pev = pkg_version("pydantic-evals")
+    except Exception:
+        pev = "unknown"
+    try:
+        pai = pkg_version("pydantic-ai")
+    except Exception:
+        pai = "unknown"
+    return {
+        "schema_version": 1,
+        "status": "pending",
+        "content_hash": content_hash,
+        "environment": {
+            "ollama_model": "llama3.2",
+            "ollama_version": None,
+            "modelfile_hash": None,
+            "pydantic_evals_version": pev,
+            "pydantic_ai_version": pai,
+        },
+        "run_config": {
+            "repeat": 5,
+            "seed": 42,
+            "mode": "full-agent",
+            "dataset": "evals/v2.yaml",
+        },
+        "thresholds": {
+            "min_pass_rate": DEFAULT_MIN_PASS_RATE,
+            "per_case_min_pass_rate": DEFAULT_PER_CASE_MIN_PASS_RATE,
+        },
+        "aggregate": {
+            "pass_rate": None,
+            "p50_latency_s": None,
+            "p95_latency_s": None,
+            "peak_memory_mb": None,
+        },
+        "cases": {},
+    }
