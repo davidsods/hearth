@@ -168,6 +168,7 @@ class HearthSettings:
     tracing_max_turns: int = trace_db.DEFAULT_MAX_TURNS
     tracing_max_mb: float = float(trace_db.DEFAULT_MAX_MB)
     telegram_allowed_chat_ids: tuple[int, ...] = ()
+    telegram_allow_unrestricted: bool = False
 
 
 def load_settings() -> HearthSettings:
@@ -210,19 +211,31 @@ def load_settings() -> HearthSettings:
             "HEARTH_TRACING_MAX_MB", float(trace_db.DEFAULT_MAX_MB)
         ),
         telegram_allowed_chat_ids=_parse_allowed_chat_ids(),
+        telegram_allow_unrestricted=_parse_allow_unrestricted(),
     )
 
 
 def _parse_allowed_chat_ids() -> tuple[int, ...]:
-    raw = os.environ.get("HEARTH_TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
-    if not raw:
+    """Same comma-separated integers as ``hearth_daemon.config.Settings``."""
+    raw = os.environ.get("HEARTH_TELEGRAM_ALLOWED_CHAT_IDS")
+    if raw is None or not str(raw).strip():
         return ()
-    out: list[int] = []
-    for part in raw.split(","):
-        piece = part.strip()
-        if piece.isdigit() or (piece.startswith("-") and piece[1:].isdigit()):
-            out.append(int(piece))
-    return tuple(out)
+    parts = [part.strip() for part in str(raw).split(",") if part.strip()]
+    try:
+        return tuple(int(part) for part in parts)
+    except ValueError as exc:
+        raise ValueError(
+            "HEARTH_TELEGRAM_ALLOWED_CHAT_IDS must be comma-separated integers, "
+            f"got {raw!r}"
+        ) from exc
+
+
+def _parse_allow_unrestricted() -> bool:
+    """Pydantic-settings bool for ``HEARTH_TELEGRAM_ALLOW_UNRESTRICTED`` (default false)."""
+    raw = os.environ.get("HEARTH_TELEGRAM_ALLOW_UNRESTRICTED")
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 async def warmup_ollama(settings: HearthSettings | None = None) -> PreloadResult:
@@ -411,6 +424,7 @@ async def chat(
     chat_id: str = "hearth-nb",
     integrity_state: TurnIntegrityState | None = None,
     channel_deliveries: list[str] | None = None,
+    trace_channel: str = "hearth-nb",
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
@@ -442,7 +456,7 @@ async def chat(
     with trace_db.turn_trace(
         settings,
         source="hearth-nb",
-        channel="hearth-nb",
+        channel=trace_channel,
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
