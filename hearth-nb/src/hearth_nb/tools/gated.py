@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -12,6 +13,14 @@ from nanobot.agent.tools.base import Tool, ToolResult
 from hearth_nb.approvals import ApprovalGate, ImpactTag
 
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hearth-nb-approval")
+_AGENT_LOOP: contextvars.ContextVar[asyncio.AbstractEventLoop | None] = contextvars.ContextVar(
+    "hearth_nb_agent_loop",
+    default=None,
+)
+
+
+def bind_agent_event_loop(loop: asyncio.AbstractEventLoop | None) -> contextvars.Token[asyncio.AbstractEventLoop | None]:
+    return _AGENT_LOOP.set(loop)
 
 
 class ApprovalGatedTool(Tool):
@@ -62,11 +71,17 @@ class ApprovalGatedTool(Tool):
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
         args = {k: v for k, v in payload.items() if k not in {"impact", "summary"}}
         coro = self._run_inner(**args)
+        agent_loop = _AGENT_LOOP.get()
+        if agent_loop is not None:
+            future = asyncio.run_coroutine_threadsafe(coro, agent_loop)
+            return str(future.result(timeout=120))
         try:
-            asyncio.get_running_loop()
+            loop = asyncio.get_running_loop()
         except RuntimeError:
             return asyncio.run(coro)
-        return _pool.submit(asyncio.run, coro).result()
+        if loop.is_running():
+            return _pool.submit(asyncio.run, coro).result()
+        return loop.run_until_complete(coro)
 
     async def execute(self, **kwargs: Any) -> ToolResult:
         impact = self._impact_for(kwargs)

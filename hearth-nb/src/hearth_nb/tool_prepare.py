@@ -61,12 +61,16 @@ def resolve_offered_tool_names(
         user_message_requests_stub_capability,
     )
 
-    names = [n for n in names if tool_name_offered_to_model(n)]
+    names = [
+        n
+        for n in names
+        if tool_name_offered_to_model(n) or n.startswith("mcp_")
+    ]
 
     if tool_allowlist is not None:
         names = [n for n in names if n in tool_allowlist]
     elif profile == "all":
-        names = [n for n in names if n in WEB_INTENT_TOOLS]
+        names = [n for n in names if n in WEB_INTENT_TOOLS or n.startswith("mcp_")]
 
     if web_presearch_done:
         names = [n for n in names if n in WEB_PRESEARCH_TOOL_NAMES]

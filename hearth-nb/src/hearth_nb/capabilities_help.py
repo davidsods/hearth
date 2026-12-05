@@ -17,10 +17,15 @@ _REAL_CAPABILITY_LINES: dict[str, str] = {
     "invoke_skill": "Run an enabled skill",
 }
 
+_MCP_ALLOWLIST_HINT = (
+    "Add a local MCP server under ~/Library/Application Support/Hearth/mcp-servers.json "
+    "(or set HEARTH_MCP_CONFIG_PATH) and enable HEARTH_MCP_ENABLED."
+)
+
 _UNAVAILABLE_CATEGORY_LINES: dict[str, str] = {
-    "email": "Email (read or send)",
-    "calendar": "Calendar",
-    "reminders": "Reminders",
+    "email": f"Email (read or send) — {_MCP_ALLOWLIST_HINT}",
+    "calendar": f"Calendar — {_MCP_ALLOWLIST_HINT}",
+    "reminders": f"Reminders — {_MCP_ALLOWLIST_HINT}",
     "outbound": "Messaging someone else for you",
 }
 
