@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from pathlib import Path
 from typing import Any
@@ -59,22 +60,30 @@ def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
     )
 
 
-@pytest.mark.asyncio
-async def test_tagged_pause_count(gate: ApprovalGate) -> None:
-    runs = paused = 0
-    for name, args in GATED:
-        t = _Stub(name)
-        await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
-        runs += t.ran
-        paused += int(gate.has_pending(name))
+def test_tagged_pause_count(gate: ApprovalGate) -> None:
+    async def _run() -> tuple[int, int]:
+        runs = paused = 0
+        for name, args in GATED:
+            t = _Stub(name)
+            await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
+            runs += t.ran
+            paused += int(gate.has_pending(name))
+        return runs, paused
+
+    runs, paused = asyncio.run(_run())
     assert runs == 0 and paused == len(TOOL_IMPACT)
 
 
-@pytest.mark.asyncio
-async def test_runs_after_yes(gate: ApprovalGate) -> None:
-    t = _Stub("send_email")
-    await wrap_tool(t, gate=gate, chat_id="y").execute(to_address="a@b.com", subject="s", body="b")
-    assert t.ran == 0 and "ran send_email" in (gate.handle_user_reply("y", "yes") or "")
+def test_runs_after_yes(gate: ApprovalGate) -> None:
+    async def _run() -> str | None:
+        t = _Stub("send_email")
+        await wrap_tool(t, gate=gate, chat_id="y").execute(
+            to_address="a@b.com", subject="s", body="b"
+        )
+        assert t.ran == 0
+        return gate.handle_user_reply("y", "yes")
+
+    assert "ran send_email" in (asyncio.run(_run()) or "")
 
 
 def test_fail_closed_and_registry_wrap(gate: ApprovalGate) -> None:
