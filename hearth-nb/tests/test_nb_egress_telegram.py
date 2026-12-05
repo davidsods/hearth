@@ -30,6 +30,9 @@ def _reset_egress(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(egress, "_hostname_lookups", set(), raising=False)
     monkeypatch.setattr(egress, "_sampler_enabled", False, raising=False)
     monkeypatch.delenv("HEARTH_EGRESS_LOG", raising=False)
+    yield
+    stop_egress_sampler()
+    egress._log_path = None  # noqa: SLF001
 
 
 def _connect_line(*, caller: str | None = None, source: str = "audit-hook") -> str:
