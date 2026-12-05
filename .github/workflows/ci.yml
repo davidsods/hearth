@@ -135,19 +135,25 @@ jobs:
           .venv-hearth-nb/bin/python -m pip install -U pip
           .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
-      - name: Install hearth-daemon eval stack for hearth_nb.eval (HEA-158)
-        run: .venv-hearth-nb/bin/python -m pip install -e ".[dev]"
-      - name: Eval regression gate (pydantic-evals mock, no Ollama)
+      - name: Pytest (hash-pinned nanobot; keep hearth-daemon out of this venv)
+        run: |
+          .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \
+            --ignore=hearth-nb/tests/test_eval_harness.py \
+            --tb=short -q
+      - name: Eval harness + regression gate (separate venv; HEA-158)
         env:
           HEARTH_OLLAMA_BASE_URL: http://127.0.0.1:11434/v1
           PYTHONPATH: ${{ github.workspace }}/hearth-nb/src:${{ github.workspace }}/src
         run: |
+          python -m venv .venv-hearth-nb-eval
+          .venv-hearth-nb-eval/bin/python -m pip install -U pip
+          .venv-hearth-nb-eval/bin/python -m pip install -e ".[dev]"
+          .venv-hearth-nb-eval/bin/python -m pip install --no-deps -e hearth-nb
           set +e
-          out=$(.venv-hearth-nb/bin/python -m hearth_nb.eval --v2 --mock --gate --repeat 5 --seed 42 2>&1)
+          out=$(.venv-hearth-nb-eval/bin/python -m hearth_nb.eval --v2 --mock --gate --repeat 5 --seed 42 2>&1)
           code=$?
           printf '%s\n' "$out"
           echo "$out" | grep -q GATE_FAIL && exit 1
           test "$code" -eq 5 && exit 1
-          exit 0
-      - name: Pytest
-        run: .venv-hearth-nb/bin/python -m pytest hearth-nb/tests --tb=short -q
+          .venv-hearth-nb-eval/bin/python -m pip install pytest pytest-asyncio -q
+          .venv-hearth-nb-eval/bin/python -m pytest hearth-nb/tests/test_eval_harness.py --tb=short -q
