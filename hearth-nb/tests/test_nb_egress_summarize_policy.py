@@ -8,9 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from hearth_nb.egress_policy import egress_eval_mode_enabled
 from hearth_nb.egress_policy import is_model_provider_host
 from hearth_nb.egress_policy import log_tool_phase
+from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import summarize
+from hearth_nb.egress_policy import user_egress_tool
 
 
 def _line(
@@ -70,6 +73,31 @@ def _fake_getaddrinfo(ip_by_host: dict[str, list[str]]):
         return [(family, socket.SOCK_STREAM, 6, "", (addr, 0)) for addr in addrs]
 
     return _getaddrinfo
+
+
+def test_attributed_search_web_non_provider_host_fails(tmp_path: Path) -> None:
+    pid = 4243
+    call_id = "search-evil"
+    log = tmp_path / "evil-provider.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _line("evil.example", 443, ts="2026-12-05T10:00:01Z", pid=pid, call_id=call_id),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
 
 
 def test_attributed_search_web_passes(tmp_path: Path) -> None:
@@ -348,6 +376,94 @@ def test_resolution_failure_at_span_open_fails_closed_for_sampler_ip(
         _fake_getaddrinfo({"missing.example": ["203.0.113.50"]}),
     )
     assert summarize(log_path) == 1
+
+
+def test_research_web_page_redirect_target_passes_unknown_fails(tmp_path: Path) -> None:
+    pid = 4400
+    call_id = "research-redirect"
+    log = tmp_path / "research-redirect.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "research_web_page",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["example.com"],
+                ),
+                json.dumps(
+                    {
+                        "kind": "tool",
+                        "phase": "redirect",
+                        "tool": "research_web_page",
+                        "tool_call_id": call_id,
+                        "from_host": "example.com",
+                        "to_host": "cdn.example.com",
+                        "pid": pid,
+                        "ts": "2026-12-05T10:00:00Z",
+                    }
+                ),
+                _line("cdn.example.com", 443, ts="2026-12-05T10:00:01Z", pid=pid, call_id=call_id),
+                _line("evil.example", 443, ts="2026-12-05T10:00:01Z", pid=pid, call_id=call_id),
+                _tool(
+                    "end",
+                    "research_web_page",
+                    ts="2026-12-05T10:00:02Z",
+                    pid=pid,
+                    call_id=call_id,
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
+def test_log_tool_redirect_records_from_and_to(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_path = tmp_path / "redirect.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
+    with user_egress_tool("research_web_page", declared_hosts=("example.com",)):
+        log_tool_redirect("research_web_page", "example.com", "cdn.example.com")
+    row = json.loads(log_path.read_text(encoding="utf-8").splitlines()[1])
+    assert row["phase"] == "redirect"
+    assert row["from_host"] == "example.com"
+    assert row["to_host"] == "cdn.example.com"
+
+
+def test_eval_mode_fails_declared_search_host(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    assert egress_eval_mode_enabled()
+    pid = 4500
+    call_id = "eval-search"
+    log = tmp_path / "eval-mode.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _line("duckduckgo.com", 443, ts="2026-12-05T10:00:01Z", pid=pid, call_id=call_id),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
 
 
 def test_log_tool_phase_pins_resolved_ips_at_span_open(

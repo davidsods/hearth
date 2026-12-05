@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
+from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 
@@ -33,6 +34,7 @@ USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page"})
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
+_EGRESS_EVAL_ENV = "HEARTH_EGRESS_EVAL_MODE"
 _ALLOWED_OLLAMA = frozenset({("127.0.0.1", 11434), ("::1", 11434)})
 _MODEL_PROVIDER_EXACT = frozenset({
     "api.openai.com",
@@ -131,6 +133,7 @@ class _ToolCallSpan:
     start: datetime
     end: datetime | None
     declared_hosts: frozenset[str]
+    redirect_hosts: frozenset[str]
     pinned_ips: frozenset[str]
 
 
@@ -178,6 +181,38 @@ def log_tool_phase(
             for host in hosts:
                 pinned.update(_resolve_host_ips(host))
             record["egress_resolved_ips"] = sorted(pinned)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def log_tool_redirect(tool: str, from_host: str, to_host: str) -> None:
+    if tool not in USER_EGRESS_TOOLS:
+        raise ValueError(f"bad tool redirect {tool!r}")
+    call_id = current_tool_call_id()
+    if not call_id:
+        return
+    src = normalize_egress_host(from_host)
+    dst = normalize_egress_host(to_host)
+    if not src or not dst:
+        return
+    raw = os.environ.get(_EGRESS_ENV, "").strip()
+    if not raw:
+        return
+    path = Path(raw).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record: dict[str, object] = {
+        "kind": "tool",
+        "phase": "redirect",
+        "tool": tool,
+        "tool_call_id": call_id,
+        "from_host": src,
+        "to_host": dst,
+        "pid": os.getpid(),
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    pinned = _resolve_host_ips(dst)
+    if pinned:
+        record["egress_resolved_ips"] = sorted(pinned)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, separators=(",", ":")) + "\n")
 
@@ -283,6 +318,11 @@ def _parse_ts(raw: str) -> datetime | None:
         return None
 
 
+def egress_eval_mode_enabled() -> bool:
+    raw = os.environ.get(_EGRESS_EVAL_ENV, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def is_model_provider_host(label: str) -> bool:
     host = label.strip().lower().rstrip(".")
     if not host:
@@ -303,7 +343,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
         pid = row.get("pid")
         ts = _parse_ts(str(row.get("ts") or ""))
         if (
-            phase not in {"start", "end"}
+            phase not in {"start", "end", "redirect"}
             or not isinstance(tool, str)
             or not isinstance(call_id, str)
             or not isinstance(pid, int)
@@ -311,10 +351,41 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             or ts is None
         ):
             continue
+        if phase == "redirect":
+            existing = spans.get(call_id)
+            if existing is None or existing.tool != tool:
+                continue
+            to_host = row.get("to_host")
+            if not isinstance(to_host, str) or not to_host.strip():
+                continue
+            redirect_hosts = existing.redirect_hosts | {
+                normalize_egress_host(to_host),
+            }
+            pinned = existing.pinned_ips | _pinned_ips_from_row(row)
+            spans[call_id] = _ToolCallSpan(
+                call_id,
+                tool,
+                pid,
+                existing.start,
+                existing.end,
+                existing.declared_hosts,
+                redirect_hosts,
+                pinned,
+            )
+            continue
         if phase == "start":
             declared = _declared_hosts_from_row(row)
             pinned = _pinned_ips_from_row(row)
-            spans[call_id] = _ToolCallSpan(call_id, tool, pid, ts, None, declared, pinned)
+            spans[call_id] = _ToolCallSpan(
+                call_id,
+                tool,
+                pid,
+                ts,
+                None,
+                declared,
+                frozenset(),
+                pinned,
+            )
             continue
         existing = spans.get(call_id)
         if existing is None or existing.tool != tool:
@@ -326,6 +397,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             existing.start,
             ts,
             existing.declared_hosts,
+            existing.redirect_hosts,
             existing.pinned_ips,
         )
     return spans
@@ -419,6 +491,34 @@ def _destination_labels(row: dict[str, object]) -> list[str]:
         if isinstance(value, str) and value.strip():
             labels.append(normalize_egress_host(value))
     return labels
+
+
+def _is_loopback_label(label: str) -> bool:
+    if label in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    try:
+        return ipaddress.ip_address(label).is_loopback
+    except ValueError:
+        return False
+
+
+def _loopback_connect_allowed(host: str, port: int, labels: list[str]) -> bool:
+    if (normalize_egress_host(host), port) in _ALLOWED_OLLAMA:
+        return True
+    if not labels:
+        return False
+    return all(_is_loopback_label(label) for label in labels)
+
+
+def _effective_declared_hosts(span: _ToolCallSpan) -> frozenset[str]:
+    if span.tool == "search_web":
+        return frozenset(SEARCH_WEB_BACKEND_HOSTS)
+    return span.declared_hosts | span.redirect_hosts
+
+
+def _tool_destination_allowed(span: _ToolCallSpan, labels: list[str]) -> bool:
+    declared = _effective_declared_hosts(span)
+    return _labels_match_declared(labels, declared, span.pinned_ips)
 
 
 def _labels_match_declared(
@@ -539,6 +639,10 @@ def _classify(
     ts = _parse_ts(str(row.get("ts") or ""))
     source = str(row.get("source") or "audit-hook")
     labels = _destination_labels(row)
+    if egress_eval_mode_enabled():
+        if _loopback_connect_allowed(host, port, labels):
+            return True, "eval-loopback"
+        return False, "eval-non-loopback"
     call_id = row.get("tool_call_id")
     if isinstance(call_id, str) and call_id.strip():
         span = spans.get(call_id)
@@ -548,7 +652,9 @@ def _classify(
             and ts is not None
             and _span_open_at(span, ts)
         ):
-            return True, "tool"
+            if _tool_destination_allowed(span, labels):
+                return True, "tool"
+            return False, "tool-destination"
         return False, "unattributed"
     caller = row.get("caller")
     if isinstance(caller, str) and caller.strip() == "telegram":
@@ -561,7 +667,7 @@ def _classify(
             for span in spans.values():
                 if span.root_pid != conn_pid or not _span_open_at(span, ts):
                     continue
-                if _labels_match_declared(labels, span.declared_hosts, span.pinned_ips):
+                if _tool_destination_allowed(span, labels):
                     return True, "tool-sampler"
             matched = _sampler_matches_attributed_caller(row, ts, labels, attributed)
             if matched == "telegram" and _telegram_destination_allowed(

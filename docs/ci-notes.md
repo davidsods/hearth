@@ -46,7 +46,7 @@ Required check on `main`.
 
 - Warms **tiktoken** `cl100k_base` into `${{ runner.temp }}/tiktoken-cache` (network allowed only in that step).
 - Installs **hearth-daemon** and **hearth-nb**; runs `scripts/ci_egress_privacy_gate.py` with `TIKTOKEN_CACHE_DIR` set.
-- Sets **`HEARTH_EGRESS_LOG`** and the HEA-129 audit hook; fake loopback Ollama for hearth-nb chat plus one **`python -m hearth_daemon.eval --mock`** case.
+- Sets **`HEARTH_EGRESS_LOG`** and the HEA-129 audit hook; fake loopback Ollama for hearth-nb chat, one **`python -m hearth_daemon.eval --mock`** case, and one **`python -m hearth_nb.eval --mock`** web case (HEA-172). Summarize runs with **`HEARTH_EGRESS_EVAL_MODE=1`** so any logged non-loopback host fails.
 - Fails if `python -m hearth_daemon.egress summarize` reports destinations other than `127.0.0.1:11434` or `::1:11434`.
 
 Required check on `main`.
