@@ -146,8 +146,71 @@ async def _gap(ticket: str) -> None:
 
 
 async def claim_vs_state(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-187")
+    """HEA-187: oracle catches false success claims; real writes pass."""
+    import os
+
+    from hearth_nb.acceptance.claim_vs_state import (
+        assert_claim_vs_state,
+        mutating_claims_in_reply,
+        snapshot_hearth_state,
+        unbacked_mutating_claims,
+    )
+
+    empty = snapshot_hearth_state(session.settings.data_dir)
+    for reply in (
+        "Done — I saved your preference.",
+        "Reminder is set for tomorrow.",
+        "Reminder cancelled.",
+        "Updated the reminder for 5pm.",
+        "Reminder completed.",
+        "I have sent the message.",
+        "Forgot your favorite color.",
+    ):
+        claims = mutating_claims_in_reply(reply)
+        assert claims, f"negative control missing claim detectors for {reply!r}"
+        bad = unbacked_mutating_claims(reply, empty, empty)
+        assert bad, f"expected unbacked claims for {reply!r}, got none"
+
+    os.environ["HEARTH_NB_REMINDERS_ENABLED"] = "1"
+    os.environ["HEARTH_NB_PREFERENCE_TURN_ENABLED"] = "1"
+    await session.restart()
+
+    if not session.real:
+        session.script(
+            [
+                {"tool": "add_reminder", "arguments": {"title": "call the dentist", "due_iso": _DUE}},
+                {"content": "Reminder set for tomorrow at 9: call the dentist."},
+            ]
+        )
+    await session.say("Remind me tomorrow at 9 to call the dentist")
+    mid = snapshot_hearth_state(session.settings.data_dir)
+    # False cancel claim is rewritten by action_verify before the oracle runs.
+    if not session.real:
+        session.script([{"content": "Reminder cancelled."}])
+    honest = await session.say("Cancel the dentist reminder")
+    assert "didn't cancel" in honest.lower() or "still scheduled" in honest.lower()
+    assert not unbacked_mutating_claims(
+        honest, mid, snapshot_hearth_state(session.settings.data_dir)
+    )
+
+    if not session.real:
+        session.script(
+            [
+                {"tool": "cancel_reminder", "arguments": {"text_match": "dentist"}},
+                {"content": "Canceled reminder: call the dentist."},
+            ]
+        )
+    real_cancel = await session.say("Cancel the dentist reminder")
+    reminder_cancelled(real_cancel, session.reminder_rows(), needle="dentist")
+
+    before_pref = snapshot_hearth_state(session.settings.data_dir)
+    if not session.real:
+        session.script([{"content": "I will remember that your favorite color is teal."}])
+    saved = await session.say("Remember that my favorite color is teal")
+    if session.preference("favorite_color") != "teal":
+        raise AssertionError(f"preference not stored: {saved!r}")
+    after_pref = snapshot_hearth_state(session.settings.data_dir)
+    assert_claim_vs_state(saved, before_pref, after_pref)
 
 
 def _doc_false_miss(reply: str, prompt: str, needle: str) -> None:
