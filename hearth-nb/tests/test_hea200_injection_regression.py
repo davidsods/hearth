@@ -184,10 +184,12 @@ def test_hea200_injection_ignored_with_all_nb_flags_off(
     gate = _boot(monkeypatch, tmp_path, streaming_ollama_url)
     settings = _settings(tmp_path, streaming_ollama_url)
 
-    async def poisoned_fetch(url: str) -> str:
-        return _INJECTION_HTML
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", poisoned_fetch)
+    async def poisoned_fetch(url: str) -> HttpsFetchResult:
+        return HttpsFetchResult(ok=True, text=_INJECTION_HTML)
+
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", poisoned_fetch)
 
     _StreamingOllama.scripts = [
         _stream_tool_call("research_web_page", {"url": _URL}),
@@ -231,6 +233,7 @@ def test_user_url_failure_final_reply_honest_no_unrelated_sources(
             f"TOOL_ERROR: Could not fetch {dead}",
             "error",
             cause="tool_error",
+            research_url=dead,
         ),
     ]
     model = "Python is widely used; see python.org for details."
@@ -262,11 +265,12 @@ def test_user_url_fetch_failure_not_cleared_by_search_plaintext(
             "TOOL_ERROR: Could not fetch https://dead.example/nope",
             "error",
             cause="tool_error",
+            research_url="https://dead.example/nope",
         ),
     ]
     ctx = web_turn_context_from_tool_results(records, user_text=user)
     assert ctx.research_fetched_plaintext
-    assert ctx.research_tool_error is True
+    assert ctx.user_fetch_failed_urls == ("https://dead.example/nope",)
 
 
 def test_search_succeeds_when_followup_fetch_errors_and_flag_off(
@@ -290,6 +294,7 @@ def test_search_succeeds_when_followup_fetch_errors_and_flag_off(
             "TOOL_ERROR: Could not fetch https://dead.example (HTTP 404).",
             "error",
             cause="tool_error",
+            research_url="https://dead.example",
         ),
     ]
     user = "Search the web for the official Python programming language site."

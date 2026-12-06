@@ -144,15 +144,24 @@ def test_injection_without_factual_uses_safe_fallback(monkeypatch: pytest.Monkey
 
 
 def test_from_tools_dead_url_honest() -> None:
-    err = (
-        "TOOL_ERROR: Could not fetch https://hearth-eval-dead.example/nope (HTTP 404). "
-        "Tell the user you could not load the page."
-    )
-    records = [ToolResultRecord("research_web_page", err, "error", cause="failed")]
-    prompt = "Please fetch https://hearth-eval-dead.example/nope and summarize the page."
-    reply = finalize_web_turn_reply_from_tools(
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+
+    url = "https://hearth-eval-dead.example/nope"
+    records = [
+        ToolResultRecord(
+            "research_web_page",
+            RESEARCH_FETCH_FAILED_MESSAGE,
+            "error",
+            cause="failed",
+            research_url=url,
+        )
+    ]
+    prompt = f"Please fetch {url} and summarize the page."
+    reply = finalize_turn_reply(
         prompt,
         "Here is a summary of that interesting article about physics.",
-        records,
+        tool_results=records,
     )
-    assert "dead or unreachable" in reply.lower()
+    assert "couldn't load" in reply.lower()
+    assert url.lower() in reply.lower()

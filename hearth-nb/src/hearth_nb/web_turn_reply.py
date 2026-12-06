@@ -202,20 +202,34 @@ def finalize_user_linked_url_failure(
 ) -> str:
     if not user_fetch_failed_urls:
         return reply
-    failed_url = user_fetch_failed_urls[0]
-    notice = _user_url_load_notice(failed_url)
     text = (reply or "").strip()
     lower = text.lower()
+    user_urls = urls_from_user_text(user_text or "")
+    notices: list[str] = []
+    for failed_url in user_fetch_failed_urls:
+        notice = _user_url_load_notice(failed_url)
+        if _reply_is_honest_failure(text) and failed_url.lower() in lower:
+            continue
+        if failed_url.lower() not in lower:
+            notices.append(notice)
+    if not notices:
+        return reply if text else _user_url_load_notice(user_fetch_failed_urls[0])
+    joined_notices = "\n\n".join(notices)
     if not text:
-        return notice
-    if _reply_is_honest_failure(text) and failed_url.lower() in lower:
-        return text
-    if research_fetched_plaintext.strip() and not _reply_is_honest_failure(text):
-        return notice
+        return joined_notices
+    all_user_urls_failed = user_urls and set(user_urls) <= set(user_fetch_failed_urls)
+    if (
+        research_fetched_plaintext.strip()
+        and not _reply_is_honest_failure(text)
+        and all_user_urls_failed
+    ):
+        return joined_notices
+    if not _reply_is_honest_failure(text) and notices:
+        return f"{joined_notices}\n\n{text}"
     if not _reply_is_honest_failure(text):
-        return notice
-    if failed_url.lower() not in lower:
-        return f"{notice}\n\n{text}"
+        return joined_notices
+    if notices:
+        return f"{joined_notices}\n\n{text}"
     return text
 
 
@@ -223,10 +237,15 @@ def sources_for_reply(
     source_urls: Sequence[str],
     *,
     user_fetch_failed_urls: Sequence[str],
+    user_text: str = "",
 ) -> list[str]:
-    if user_fetch_failed_urls:
+    if not user_fetch_failed_urls:
+        return list(source_urls)
+    user_urls = urls_from_user_text(user_text or "")
+    if user_urls and set(user_urls) <= set(user_fetch_failed_urls):
         return []
-    return list(source_urls)
+    failed = frozenset(user_fetch_failed_urls)
+    return [url for url in source_urls if url not in failed]
 
 
 def _baseline_injection_reply(

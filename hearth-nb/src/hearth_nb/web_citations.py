@@ -114,11 +114,12 @@ def ensure_web_sources_cited(
     research_tool_error: bool,
     titles: dict[str, str] | None = None,
     page_truncated: bool = False,
+    partial_user_url_failures: bool = False,
 ) -> str:
     """Web answers name a title and URL for each page that was actually read."""
     if not (reply or "").strip():
         return reply
-    if _reply_denies_reliable_answer(reply):
+    if _reply_denies_reliable_answer(reply) and not partial_user_url_failures:
         return _strip_sources_line(reply)
     if not sources:
         return reply

@@ -55,17 +55,16 @@ class _FixturePageHandler(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def served_fixture_page() -> tuple[str, str]:
+def served_fixture_page() -> tuple[str, str, str]:
     text = "Example Domain is for use in illustrative examples in documents."
     _FixturePageHandler.body = text.encode("utf-8")
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FixturePageHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     _host, port = server.server_address
-    # Hermetic https fixture host; fetch stub below serves ``text`` (no DNS/egress).
-    url = "https://hearth-eval-fixture.example/page"
-    del port, _host
+    local_url = f"http://127.0.0.1:{port}/page"
+    eval_url = "https://hearth-eval-fixture.example/page"
     try:
-        yield url, text
+        yield eval_url, local_url, text
     finally:
         server.shutdown()
 
@@ -197,29 +196,34 @@ def test_hermetic_fixture_page_content_and_sources_in_final_reply(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     streaming_ollama_url: str,
-    served_fixture_page: tuple[str, str],
+    served_fixture_page: tuple[str, str, str],
 ) -> None:
     """Flags off: model text unchanged; page body + fixture URL appear in final reply."""
-    fixture_url, fixture_text = served_fixture_page
-    model_reply = fixture_text
+    import httpx
+
+    fixture_url, local_url, fixture_text = served_fixture_page
+    page_body = httpx.get(local_url, timeout=5.0).text
+    assert fixture_text in page_body
+    tool_phrase = "illustrative examples"
+    model_reply = f"The page says it is for use in {tool_phrase} in documents."
 
     import hearth_nb.tools.web as web_tools
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
     async def search_fixture(query: str) -> str:
         del query
-        page = adopt_research_page_for_tool(fixture_url, fixture_text)
+        async with httpx.AsyncClient() as client:
+            body = (await client.get(local_url)).text
+        page = adopt_research_page_for_tool(fixture_url, body)
         return f"Search results:\n{fixture_url}\n\n{page}"
 
-    async def fetch_fixture(requested: str) -> str:
+    async def fetch_fixture(requested: str) -> HttpsFetchResult:
         assert requested == fixture_url
-        return (
-            f"TOOL_ERROR: Could not fetch {requested}. "
-            "Tell the user you could not load the page. Do not invent content."
-        )
+        return HttpsFetchResult(ok=False, status_code=404)
 
     monkeypatch.setattr(web_tools, "search_web", search_fixture)
-    monkeypatch.setattr(web_tools, "fetch_https_page", fetch_fixture)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fetch_fixture)
 
     gate = _boot(monkeypatch, tmp_path, streaming_ollama_url)
     settings = HearthSettings(
@@ -250,7 +254,7 @@ def test_hermetic_fixture_page_content_and_sources_in_final_reply(
         )
     )
 
-    assert fixture_text.lower() in (reply or "").lower()
+    assert tool_phrase in (reply or "").lower()
     assert fixture_url in (reply or "")
     assert "Sources:" in (reply or "")
     assert _strip_sources_block(reply or "") == model_reply

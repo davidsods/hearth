@@ -44,19 +44,7 @@ class WebTurnContext:
 
 
 def _tool_failed(rec: ToolResultRecord) -> bool:
-    text = (rec.content or "").strip()
-    low = text.lower()
-    if low.startswith("content from ") and "hearth_untrusted_page_start" in low:
-        return False
-    if rec.status in {"error", "skipped"}:
-        return True
-    if text.startswith("Search returned no URLs."):
-        return True
-    if low.startswith("web research is disabled"):
-        return True
-    if _TOOL_ERROR.match(text):
-        return True
-    return False
+    return rec.status in {"error", "skipped"}
 
 
 def _note_page_source(
@@ -201,8 +189,8 @@ def web_turn_context_from_tool_results(
     source_titles: dict[str, str] = {}
     page_truncated = False
     user_urls = urls_from_user_text(user_text or "")
-    user_research_failed = False
-    user_fetch_failed_urls: list[str] = []
+    user_url_set = set(user_urls)
+    user_fetch_failed_map: dict[str, None] = {}
 
     for rec in tool_results:
         if rec.name not in _WEB_TOOLS:
@@ -211,15 +199,17 @@ def web_turn_context_from_tool_results(
             tools.append(rec.name)
         content = rec.content or ""
         low = content.lower()
+        if rec.name == "research_web_page":
+            norm = (rec.research_url or "").strip()
+            if norm:
+                if rec.status == "ok":
+                    user_fetch_failed_map.pop(norm, None)
+                elif rec.status in {"error", "skipped"} and norm in user_url_set:
+                    user_fetch_failed_map[norm] = None
         if any(marker in low for marker in _NOT_GROUNDED_MARKERS):
             web_search_grounding_failed = True
         if _tool_failed(rec):
             research_tool_error = True
-            if rec.name == "research_web_page" and user_urls:
-                user_research_failed = True
-                for url in user_urls:
-                    if url not in user_fetch_failed_urls:
-                        user_fetch_failed_urls.append(url)
             if "(empty page)" in low:
                 research_failure = "empty"
             continue
@@ -234,8 +224,12 @@ def web_turn_context_from_tool_results(
 
     # Prefer the last successful page fetch (matches typical search -> research chain).
     research_fetched_plaintext = plaintext_parts[-1] if plaintext_parts else ""
-    if research_fetched_plaintext and research_tool_error and not user_research_failed:
-        # A failed follow-up fetch must not void search, unless the user linked a URL we could not read.
+    user_fetch_failed_urls = list(user_fetch_failed_map.keys())
+    if research_fetched_plaintext:
+        # Grounding succeeds whenever any tool returned readable page text.
+        research_tool_error = False
+    elif research_tool_error and not user_fetch_failed_urls:
+        # A failed follow-up fetch must not void search when no user-linked URL failed.
         research_tool_error = False
     return WebTurnContext(
         tools_invoked=tuple(tools),

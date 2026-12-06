@@ -61,14 +61,16 @@ def test_chat_prefetch_reply_includes_source_url(
 
     url = "https://hearth-eval-fixture.example/about"
 
-    async def fake_fetch(fetch_url: str) -> str:
+    from hearth_nb.web_search_runtime import HttpsFetchResult
+
+    async def fake_fetch(fetch_url: str) -> HttpsFetchResult:
         assert fetch_url == url
-        return (
-            f"Content from {url}:\n\n"
-            "Example Domain is for use in illustrative examples in documents."
+        return HttpsFetchResult(
+            ok=True,
+            text="Example Domain is for use in illustrative examples in documents.",
         )
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fake_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fake_fetch)
 
     fake_ollama.state.set_chat_script(
         ChatScript(
