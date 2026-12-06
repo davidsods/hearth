@@ -40,6 +40,7 @@ class WebTurnContext:
     source_urls: tuple[str, ...]
     source_titles: dict[str, str]
     page_truncated: bool
+    user_fetch_failed_urls: tuple[str, ...]
 
 
 def _tool_failed(rec: ToolResultRecord) -> bool:
@@ -92,6 +93,25 @@ def _leading_content_from_url(content: str) -> str | None:
     return match.group(1).rstrip(".,);]")
 
 
+def _source_urls_outside_nonce(content: str) -> list[str]:
+    urls: list[str] = []
+    in_block = False
+    for line in (content or "").splitlines():
+        stripped = line.strip()
+        if _UNTRUSTED_START.match(stripped):
+            in_block = True
+            continue
+        if _UNTRUSTED_END.match(stripped):
+            in_block = False
+            continue
+        if in_block:
+            continue
+        match = re.match(r"^Source:\s*(https?://\S+)", stripped, re.IGNORECASE)
+        if match:
+            urls.append(match.group(1).rstrip(".,);]"))
+    return urls
+
+
 def _content_from_urls_outside_nonce(content: str) -> list[str]:
     urls: list[str] = []
     in_block = False
@@ -127,6 +147,9 @@ def _sources_from_successful_tool(
     if name == "search_web":
         for url in _content_from_urls_outside_nonce(content):
             _note_page_source(url=url, content=content, sources=sources, titles=titles)
+        for url in _source_urls_outside_nonce(content):
+            _note_page_source(url=url, content=content, sources=sources, titles=titles)
+        return truncated
     for match in _SOURCE_URL.finditer(content):
         _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
     return truncated
@@ -179,6 +202,7 @@ def web_turn_context_from_tool_results(
     page_truncated = False
     user_urls = urls_from_user_text(user_text or "")
     user_research_failed = False
+    user_fetch_failed_urls: list[str] = []
 
     for rec in tool_results:
         if rec.name not in _WEB_TOOLS:
@@ -193,6 +217,9 @@ def web_turn_context_from_tool_results(
             research_tool_error = True
             if rec.name == "research_web_page" and user_urls:
                 user_research_failed = True
+                for url in user_urls:
+                    if url not in user_fetch_failed_urls:
+                        user_fetch_failed_urls.append(url)
             if "(empty page)" in low:
                 research_failure = "empty"
             continue
@@ -219,4 +246,5 @@ def web_turn_context_from_tool_results(
         source_urls=tuple(source_urls),
         source_titles=source_titles,
         page_truncated=page_truncated,
+        user_fetch_failed_urls=tuple(user_fetch_failed_urls),
     )

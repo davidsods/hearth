@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 
 from hearth_nb import tracing
-from hearth_nb.action_verify import classify_tool_result
+from hearth_nb.action_verify import ToolResultRecord
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.tools.web import ResearchWebPageTool
@@ -69,6 +69,33 @@ class _PageWrap:
     failed: bool
     empty: bool
     truncated: bool
+
+
+def _execute_indicates_fetch_failure(body: str) -> bool:
+    """Fetcher/tool errors only — not TOOL_ERROR spoof text inside a page body."""
+    text = (body or "").strip()
+    if not text:
+        return True
+    if "HEARTH_UNTRUSTED_PAGE_START:" in text:
+        return False
+    if text in (PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR):
+        return True
+    if not text.upper().startswith("TOOL_ERROR:"):
+        return False
+    low = text.lower()
+    return any(
+        marker in low
+        for marker in (
+            "could not fetch",
+            "could not load",
+            "timed out",
+            "research_web_page failed",
+            "tell the user you could not load",
+            "http 404",
+            "http 403",
+            "http 500",
+        )
+    )
 
 
 def _wrap_page_body(url: str, raw: str, *, tool_failed: bool) -> _PageWrap:
@@ -168,8 +195,7 @@ async def url_prefetch_user_message(
                 timeout=_URL_PREFETCH_TIMEOUT_SEC,
             )
             body = _tool_body(raw_result)
-            rec = classify_tool_result("research_web_page", body)
-            tool_failed = rec.status in {"error", "skipped"}
+            tool_failed = _execute_indicates_fetch_failure(body)
         except asyncio.TimeoutError:
             body = (
                 f"TOOL_ERROR: Timed out fetching {target}. "
@@ -208,7 +234,13 @@ async def url_prefetch_user_message(
         )
     if integrity_state is not None:
         integrity_state.tool_results.append(
-            classify_tool_result("research_web_page", wrapped.shown, source="url_prefetch")
+            ToolResultRecord(
+                "research_web_page",
+                wrapped.shown,
+                "error" if wrapped.failed else "ok",
+                source="url_prefetch",
+                cause="failed" if wrapped.failed else "",
+            )
         )
 
     logger.info("URL prefetch ran ok=%s", not wrapped.failed)

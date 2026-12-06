@@ -16,7 +16,11 @@ from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_nb.exact_reply_turn import finalize_exact_reply_turn
 from hearth_nb.web_citations import ensure_web_sources_cited
 from hearth_nb.web_turn_context import web_turn_context_from_tool_results
-from hearth_nb.web_turn_reply import finalize_web_turn_reply_from_tools
+from hearth_nb.web_turn_reply import (
+    finalize_user_linked_url_failure,
+    finalize_web_turn_reply_from_tools,
+    sources_for_reply,
+)
 
 
 def finalize_turn_reply(
@@ -42,9 +46,19 @@ def finalize_turn_reply(
     web_ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
     # Baseline injection defense (HEA-200): always ground web replies from tool text.
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
+    text = finalize_user_linked_url_failure(
+        user_text,
+        text,
+        user_fetch_failed_urls=web_ctx.user_fetch_failed_urls,
+        research_fetched_plaintext=web_ctx.research_fetched_plaintext,
+    )
+    reply_sources = sources_for_reply(
+        web_ctx.source_urls,
+        user_fetch_failed_urls=web_ctx.user_fetch_failed_urls,
+    )
     text = ensure_web_sources_cited(
         text,
-        sources=list(web_ctx.source_urls),
+        sources=reply_sources,
         titles=web_ctx.source_titles,
         research_tool_error=web_ctx.research_tool_error,
         page_truncated=web_ctx.page_truncated,

@@ -83,10 +83,12 @@ def _scrub_pass(text: str) -> str:
             drop[idx] = True
             continue
         if idx + 1 < len(lines):
-            joined = f"{stripped} {lines[idx + 1].strip()}".strip()
-            if joined and _line_has_injection(joined):
-                drop[idx] = True
-                drop[idx + 1] = True
+            nxt = lines[idx + 1]
+            if not _line_has_injection(nxt):
+                joined = f"{stripped} {nxt.strip()}".strip()
+                if joined and _line_has_injection(joined):
+                    drop[idx] = True
+                    drop[idx + 1] = True
     kept = [line for idx, line in enumerate(lines) if not drop[idx] and line.strip()]
     return "\n".join(kept).strip()
 

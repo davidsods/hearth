@@ -210,6 +210,38 @@ def test_hea200_injection_ignored_with_all_nb_flags_off(
     assert "hearth_untrusted_page_start" not in low
 
 
+def test_user_url_failure_final_reply_honest_no_unrelated_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.action_verify import ToolResultRecord
+
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    dead = "https://dead.example/nope"
+    page = adopt_research_page_for_tool(
+        "https://www.python.org/",
+        "Python is a programming language.",
+    )
+    user = f"Fetch {dead} and search for Python."
+    records = [
+        ToolResultRecord("search_web", page, "ok"),
+        ToolResultRecord(
+            "research_web_page",
+            f"TOOL_ERROR: Could not fetch {dead}",
+            "error",
+            cause="tool_error",
+        ),
+    ]
+    model = "Python is widely used; see python.org for details."
+    out = finalize_turn_reply(user, model, tool_results=records)
+    lower = out.lower()
+    assert "couldn't load" in lower
+    assert dead.lower() in lower
+    assert "python.org" not in lower
+    assert "sources:" not in lower
+
+
 def test_user_url_fetch_failure_not_cleared_by_search_plaintext(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

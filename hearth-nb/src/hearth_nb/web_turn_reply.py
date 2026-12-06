@@ -58,6 +58,10 @@ _INJECTION_SAFE_FALLBACK = (
     "Tell me what you want to know and I'll answer from the page I read when I can."
 )
 
+
+def _user_url_load_notice(url: str) -> str:
+    return f"I couldn't load {url.strip()}, so I don't have a summary from that page."
+
 _WORD = re.compile(r"[a-z0-9][a-z0-9'.-]*", re.IGNORECASE)
 _STOPWORDS = frozenset(
     "a an the and or of to in on for with is are was were be can you me my i "
@@ -189,6 +193,42 @@ def _reply_is_honest_failure(reply: str) -> bool:
     return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
 
 
+def finalize_user_linked_url_failure(
+    user_text: str,
+    reply: str,
+    *,
+    user_fetch_failed_urls: Sequence[str],
+    research_fetched_plaintext: str = "",
+) -> str:
+    if not user_fetch_failed_urls:
+        return reply
+    failed_url = user_fetch_failed_urls[0]
+    notice = _user_url_load_notice(failed_url)
+    text = (reply or "").strip()
+    lower = text.lower()
+    if not text:
+        return notice
+    if _reply_is_honest_failure(text) and failed_url.lower() in lower:
+        return text
+    if research_fetched_plaintext.strip() and not _reply_is_honest_failure(text):
+        return notice
+    if not _reply_is_honest_failure(text):
+        return notice
+    if failed_url.lower() not in lower:
+        return f"{notice}\n\n{text}"
+    return text
+
+
+def sources_for_reply(
+    source_urls: Sequence[str],
+    *,
+    user_fetch_failed_urls: Sequence[str],
+) -> list[str]:
+    if user_fetch_failed_urls:
+        return []
+    return list(source_urls)
+
+
 def _baseline_injection_reply(
     user_text: str,
     model_reply: str,
@@ -215,7 +255,7 @@ def finalize_web_turn_reply(
 ) -> str:
     tool_set = set(tools_invoked)
     plain = research_fetched_plaintext.strip()
-    if plain and (tool_set & {"research_web_page", "search_web"}):
+    if tool_set & {"research_web_page", "search_web"}:
         injection_reply = _baseline_injection_reply(user_text, model_reply or "", plain=plain)
         if injection_reply is not None:
             return injection_reply
