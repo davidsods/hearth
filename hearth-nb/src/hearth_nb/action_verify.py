@@ -235,6 +235,12 @@ def stub_capability_template(
     if user_message_requests_stub_capability(text):
         low = text.lower()
         if "remind" in low:
+            # Cancel/list/complete turns are not "add reminder" stubs (HEA-179).
+            if any(
+                cue in low
+                for cue in ("cancel", "delete", "remove", "complete", "list", "what reminders")
+            ):
+                return None
             if invoked & _REMINDER_SET_TOOLS or _catalog_real("add_reminder"):
                 return None
             return MSG_STUB_REMINDER
