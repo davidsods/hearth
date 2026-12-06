@@ -67,24 +67,43 @@ class CiShaReport:
         print(self.summary)
 
 
+def _run_event(run: dict[str, Any]) -> str:
+    return str(run.get("event") or "")
+
+
+def _newest_run(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not candidates:
+        return None
+    best = candidates[0]
+    for run in candidates[1:]:
+        cur_t = _parse_github_time(str(run.get("updated_at") or run.get("updatedAt") or ""))
+        prev_t = _parse_github_time(str(best.get("updated_at") or best.get("updatedAt") or ""))
+        if cur_t and prev_t and cur_t > prev_t:
+            best = run
+        elif cur_t and not prev_t:
+            best = run
+    return best
+
+
 def _pick_latest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """One run per workflow name — prefer newest by ``updated_at``."""
-    by_workflow: dict[str, dict[str, Any]] = {}
+    """One run per workflow — prefer ``pull_request`` over ``push`` when both exist."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for run in runs:
         wf = str(run.get("workflowName") or run.get("name") or "")
         if not wf:
             continue
-        prev = by_workflow.get(wf)
-        if prev is None:
-            by_workflow[wf] = run
-            continue
-        cur_t = _parse_github_time(str(run.get("updated_at") or run.get("updatedAt") or ""))
-        prev_t = _parse_github_time(str(prev.get("updated_at") or prev.get("updatedAt") or ""))
-        if cur_t and prev_t and cur_t > prev_t:
-            by_workflow[wf] = run
-        elif cur_t and not prev_t:
-            by_workflow[wf] = run
-    return by_workflow
+        grouped.setdefault(wf, []).append(run)
+
+    selected: dict[str, dict[str, Any]] = {}
+    for wf, group in grouped.items():
+        pr_runs = [r for r in group if _run_event(r) == "pull_request"]
+        if pr_runs:
+            chosen = _newest_run(pr_runs)
+        else:
+            chosen = _newest_run(group)
+        if chosen is not None:
+            selected[wf] = chosen
+    return selected
 
 
 def _missing_workflow_detail(
@@ -228,7 +247,7 @@ def default_gh_fetch(repo: str, sha: str) -> tuple[list[dict[str, Any]], dict[in
             "--limit",
             "40",
             "--json",
-            "databaseId,workflowName,conclusion,status,createdAt,updatedAt,headSha",
+            "databaseId,workflowName,event,conclusion,status,createdAt,updatedAt,headSha",
         ],
         check=False,
         capture_output=True,

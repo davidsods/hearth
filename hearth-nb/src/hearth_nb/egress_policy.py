@@ -633,6 +633,103 @@ class _AttributedConnect:
     caller: str
 
 
+# HEA-202: a pooled socket (ddgs/primp keep-alive; primp has no close()) first seen
+# inside a tool span stays attributed to that span only while it is sampled
+# continuously and only up to 300s after the span. Measured on macOS (Dec 6): of 7
+# primp sockets from one backend="auto" search, 6 were closed by the servers within
+# ~240s; one outlived the 240s mark. Anything past the cap FAILs, which is the
+# conservative choice. Known residual risk: rare long-lived pooled sockets.
+_SAMPLER_PIN_MAX_GAP = timedelta(seconds=10)
+_SAMPLER_PIN_MAX_AFTER_SPAN = timedelta(seconds=300)
+
+
+def _sampler_socket_key(
+    row: dict[str, object],
+) -> tuple[int, str, str | None, str, int] | None:
+    """Socket identity: pid, local endpoint, lsof DEVICE (if logged), peer host, port."""
+    pid = row.get("pid")
+    local = row.get("local_endpoint")
+    host = row.get("host")
+    port = int(row.get("port", 0) or 0)
+    if not isinstance(pid, int) or not isinstance(local, str) or not isinstance(host, str):
+        return None
+    local = local.strip()
+    host = normalize_egress_host(host)
+    if not local or not host or not port:
+        return None
+    socket_id = row.get("socket_id")
+    sid = socket_id.strip() if isinstance(socket_id, str) and socket_id.strip() else None
+    return pid, local, sid, host, port
+
+
+def _allowed_open_span(
+    row: dict[str, object],
+    pid: int,
+    ts: datetime,
+    spans: dict[str, _ToolCallSpan],
+    ip_cache: dict[str, frozenset[str]],
+) -> _ToolCallSpan | None:
+    labels = _destination_labels(row)
+    if not labels:
+        return None
+    for span in spans.values():
+        if span.root_pid == pid and _span_open_at(span, ts) and _tool_destination_allowed(
+            span, labels, ip_cache
+        ):
+            return span
+    return None
+
+
+def _build_sampler_socket_index(
+    rows: Iterable[dict[str, object]],
+    spans: dict[str, _ToolCallSpan],
+    ip_cache: dict[str, frozenset[str]],
+) -> dict[int, str]:
+    """Map id(row) -> call_id for post-span sampler rows of a pinned socket.
+
+    A socket is pinned only when its FIRST sighting is inside an open tool span of
+    the same root pid with an allowed destination. The pin ends for good when the
+    gap between sightings exceeds _SAMPLER_PIN_MAX_GAP or the row is more than
+    _SAMPLER_PIN_MAX_AFTER_SPAN past the span end.
+    """
+    pinned_rows: dict[int, str] = {}
+    state: dict[tuple[int, str, str | None, str, int], tuple[_ToolCallSpan | None, datetime]] = {}
+    sampler_rows: list[tuple[datetime, int, dict[str, object]]] = []
+    for order, row in enumerate(rows):
+        if str(row.get("source") or "audit-hook") != "sampler":
+            continue
+        ts = _parse_ts(str(row.get("ts") or ""))
+        if ts is not None:
+            sampler_rows.append((ts, order, row))
+    sampler_rows.sort(key=lambda item: (item[0], item[1]))
+    for ts, _order, row in sampler_rows:
+        key = _sampler_socket_key(row)
+        if key is None:
+            continue
+        in_span = _allowed_open_span(row, key[0], ts, spans, ip_cache)
+        if key not in state:
+            state[key] = (in_span, ts)
+            continue
+        pin, last_seen = state[key]
+        if pin is None:
+            continue
+        if in_span is not None and ts - last_seen <= _SAMPLER_PIN_MAX_GAP:
+            # Pooled socket reused by a later allowed span: the cap restarts there.
+            state[key] = (in_span, ts)
+            continue
+        # Fail closed: a span with no end row (crash, truncated log) never pins.
+        if (
+            pin.end is None
+            or ts - last_seen > _SAMPLER_PIN_MAX_GAP
+            or ts - pin.end > _SAMPLER_PIN_MAX_AFTER_SPAN
+        ):
+            state[key] = (None, ts)
+            continue
+        state[key] = (pin, ts)
+        pinned_rows[id(row)] = pin.call_id
+    return pinned_rows
+
+
 def _build_attributed_connect_index(
     rows: Iterable[dict[str, object]],
 ) -> list[_AttributedConnect]:
@@ -743,6 +840,7 @@ def _classify(
     spans: dict[str, _ToolCallSpan],
     channel_spans: dict[str, _ChannelSpan],
     attributed: list[_AttributedConnect],
+    sampler_sockets: dict[int, str],
     ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
@@ -794,6 +892,9 @@ def _classify(
                     continue
                 if _tool_destination_allowed(span, labels, ip_cache):
                     return True, "tool-sampler"
+            pinned_call = sampler_sockets.get(id(row))
+            if pinned_call is not None:
+                return True, f"tool-sampler-pinned call_id={pinned_call}"
             matched = _sampler_matches_attributed_caller(row, ts, labels, attributed)
             if matched == "telegram" and _telegram_destination_allowed(
                 labels, channel_spans, ts
@@ -824,6 +925,7 @@ def summarize(log_path: Path | str) -> int:
     channel_spans = _load_channel_spans(rows)
     attributed = _build_attributed_connect_index(rows)
     ip_cache: dict[str, frozenset[str]] = {}
+    sampler_sockets = _build_sampler_socket_index(rows, spans, ip_cache)
     old_engine_pids = _load_old_engine_pids(rows)
     connect_rows = [
         row
@@ -844,8 +946,13 @@ def summarize(log_path: Path | str) -> int:
             print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  OUT_OF_SCOPE (old engine)")
             out_of_scope += 1
             continue
-        ok, why = _classify(row, spans, channel_spans, attributed, ip_cache)
-        tag = "PASS" if ok else f"FAIL ({why})"
+        ok, why = _classify(
+            row, spans, channel_spans, attributed, sampler_sockets, ip_cache
+        )
+        if ok:
+            tag = f"PASS ({why})" if why.startswith("tool-sampler-pinned") else "PASS"
+        else:
+            tag = f"FAIL ({why})"
         flag = "" if ok or (host, port) in _ALLOWED_OLLAMA else "  ** unexpected"
         print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  {tag}{flag}")
         if not ok:

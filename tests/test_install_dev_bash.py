@@ -6,6 +6,11 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+# Installer dry runs may clone the repo; _run_bash has its own 600s limit.
+pytestmark = pytest.mark.timeout(630)
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALL = REPO_ROOT / "scripts" / "install-dev.sh"
 UNINSTALL = REPO_ROOT / "scripts" / "uninstall-dev.sh"
