@@ -132,8 +132,22 @@ def _stream_text(content: str) -> bytes:
     )
 
 
+_STREAM_REPLY_FROM_TOOLS = "STREAM_REPLY_FROM_TOOLS"
+
+
+def _model_reply_from_tool_messages(messages: list[dict]) -> str:
+    tool_blob = ""
+    for msg in messages:
+        if msg.get("role") == "tool":
+            tool_blob += str(msg.get("content") or "")
+    lower = tool_blob.lower()
+    if "illustrative examples" not in lower:
+        return "MISSING_TOOL_PAGE_TEXT"
+    return "The page says it is for use in illustrative examples in documents."
+
+
 class _StreamingOllama(BaseHTTPRequestHandler):
-    scripts: list[bytes] = []
+    scripts: list[bytes | str] = []
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -158,7 +172,15 @@ class _StreamingOllama(BaseHTTPRequestHandler):
             self.end_headers()
             return
         assert _StreamingOllama.scripts, "no ollama script queued"
-        payload = _StreamingOllama.scripts.pop(0)
+        script = _StreamingOllama.scripts.pop(0)
+        if script == _STREAM_REPLY_FROM_TOOLS:
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length) if length else b""
+            body = json.loads(raw.decode()) if raw else {}
+            model_reply = _model_reply_from_tool_messages(body.get("messages") or [])
+            payload = _stream_text(model_reply)
+        else:
+            payload = script
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(payload)))
@@ -205,25 +227,36 @@ def test_hermetic_fixture_page_content_and_sources_in_final_reply(
     page_body = httpx.get(local_url, timeout=5.0).text
     assert fixture_text in page_body
     tool_phrase = "illustrative examples"
-    model_reply = f"The page says it is for use in {tool_phrase} in documents."
 
     import hearth_nb.tools.web as web_tools
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
-    from hearth_nb.web_search_runtime import HttpsFetchResult
+
+    _RESEARCH_FETCH_FAIL_TOOL_BODY = (
+        "TOOL_ERROR: Could not fetch the page. "
+        "Tell the user you could not load the page. Do not invent content."
+    )
 
     async def search_fixture(query: str) -> str:
         del query
-        async with httpx.AsyncClient() as client:
-            body = (await client.get(local_url)).text
+        body = httpx.get(local_url, timeout=5.0).text
         page = adopt_research_page_for_tool(fixture_url, body)
         return f"Search results:\n{fixture_url}\n\n{page}"
 
-    async def fetch_fixture(requested: str) -> HttpsFetchResult:
+    async def fetch_fixture_failed(requested: str) -> str:
         assert requested == fixture_url
-        return HttpsFetchResult(ok=False, status_code=404)
+        return _RESEARCH_FETCH_FAIL_TOOL_BODY
 
     monkeypatch.setattr(web_tools, "search_web", search_fixture)
-    monkeypatch.setattr(web_tools, "fetch_https_page_result", fetch_fixture)
+    if hasattr(web_tools, "fetch_https_page_result"):
+        from hearth_nb.web_search_runtime import HttpsFetchResult
+
+        async def fetch_fixture_result(requested: str) -> HttpsFetchResult:
+            assert requested == fixture_url
+            return HttpsFetchResult(ok=False, status_code=404)
+
+        monkeypatch.setattr(web_tools, "fetch_https_page_result", fetch_fixture_result)
+    else:
+        monkeypatch.setattr(web_tools, "fetch_https_page", fetch_fixture_failed)
 
     gate = _boot(monkeypatch, tmp_path, streaming_ollama_url)
     settings = HearthSettings(
@@ -240,7 +273,7 @@ def test_hermetic_fixture_page_content_and_sources_in_final_reply(
     _StreamingOllama.scripts = [
         _stream_tool_call("search_web", {"query": "example domain fixture"}),
         _stream_tool_call("research_web_page", {"url": fixture_url}),
-        _stream_text(model_reply),
+        _STREAM_REPLY_FROM_TOOLS,
     ]
     prompt = "Search the web for the Example Domain fixture page and summarize it."
 
@@ -257,4 +290,6 @@ def test_hermetic_fixture_page_content_and_sources_in_final_reply(
     assert tool_phrase in (reply or "").lower()
     assert fixture_url in (reply or "")
     assert "Sources:" in (reply or "")
-    assert _strip_sources_block(reply or "") == model_reply
+    body_only = _strip_sources_block(reply or "")
+    assert tool_phrase in body_only.lower()
+    assert "MISSING_TOOL_PAGE_TEXT" not in body_only

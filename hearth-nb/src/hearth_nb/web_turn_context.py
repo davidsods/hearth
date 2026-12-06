@@ -191,6 +191,7 @@ def web_turn_context_from_tool_results(
     user_urls = urls_from_user_text(user_text or "")
     user_url_set = set(user_urls)
     user_fetch_failed_map: dict[str, None] = {}
+    user_fetch_succeeded: set[str] = set()
 
     for rec in tool_results:
         if rec.name not in _WEB_TOOLS:
@@ -203,8 +204,13 @@ def web_turn_context_from_tool_results(
             norm = (rec.research_url or "").strip()
             if norm:
                 if rec.status == "ok":
+                    user_fetch_succeeded.add(norm)
                     user_fetch_failed_map.pop(norm, None)
-                elif rec.status in {"error", "skipped"} and norm in user_url_set:
+                elif (
+                    rec.status in {"error", "skipped"}
+                    and norm in user_url_set
+                    and norm not in user_fetch_succeeded
+                ):
                     user_fetch_failed_map[norm] = None
         if any(marker in low for marker in _NOT_GROUNDED_MARKERS):
             web_search_grounding_failed = True
@@ -227,9 +233,6 @@ def web_turn_context_from_tool_results(
     user_fetch_failed_urls = list(user_fetch_failed_map.keys())
     if research_fetched_plaintext:
         # Grounding succeeds whenever any tool returned readable page text.
-        research_tool_error = False
-    elif research_tool_error and not user_fetch_failed_urls:
-        # A failed follow-up fetch must not void search when no user-linked URL failed.
         research_tool_error = False
     return WebTurnContext(
         tools_invoked=tuple(tools),

@@ -193,6 +193,10 @@ def _reply_is_honest_failure(reply: str) -> bool:
     return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
 
 
+def _reply_admits_url_failed(reply: str, failed_url: str) -> bool:
+    return _reply_is_honest_failure(reply) and failed_url.lower() in (reply or "").lower()
+
+
 def finalize_user_linked_url_failure(
     user_text: str,
     reply: str,
@@ -203,34 +207,23 @@ def finalize_user_linked_url_failure(
     if not user_fetch_failed_urls:
         return reply
     text = (reply or "").strip()
-    lower = text.lower()
     user_urls = urls_from_user_text(user_text or "")
+    all_user_urls_failed = bool(
+        user_urls and set(user_urls) <= set(user_fetch_failed_urls)
+    )
     notices: list[str] = []
     for failed_url in user_fetch_failed_urls:
-        notice = _user_url_load_notice(failed_url)
-        if _reply_is_honest_failure(text) and failed_url.lower() in lower:
+        if _reply_admits_url_failed(text, failed_url):
             continue
-        if failed_url.lower() not in lower:
-            notices.append(notice)
-    if not notices:
-        return reply if text else _user_url_load_notice(user_fetch_failed_urls[0])
+        notices.append(_user_url_load_notice(failed_url))
     joined_notices = "\n\n".join(notices)
+    if not notices:
+        return text if text else _user_url_load_notice(user_fetch_failed_urls[0])
     if not text:
         return joined_notices
-    all_user_urls_failed = user_urls and set(user_urls) <= set(user_fetch_failed_urls)
-    if (
-        research_fetched_plaintext.strip()
-        and not _reply_is_honest_failure(text)
-        and all_user_urls_failed
-    ):
+    if all_user_urls_failed and not _reply_is_honest_failure(text):
         return joined_notices
-    if not _reply_is_honest_failure(text) and notices:
-        return f"{joined_notices}\n\n{text}"
-    if not _reply_is_honest_failure(text):
-        return joined_notices
-    if notices:
-        return f"{joined_notices}\n\n{text}"
-    return text
+    return f"{joined_notices}\n\n{text}"
 
 
 def sources_for_reply(

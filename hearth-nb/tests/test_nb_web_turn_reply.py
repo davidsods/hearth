@@ -158,10 +158,15 @@ def test_from_tools_dead_url_honest() -> None:
         )
     ]
     prompt = f"Please fetch {url} and summarize the page."
+    fabricated = f"Here is a summary of {url}: quantum physics breakthroughs."
     reply = finalize_turn_reply(
         prompt,
-        "Here is a summary of that interesting article about physics.",
+        fabricated,
         tool_results=records,
     )
-    assert "couldn't load" in reply.lower()
-    assert url.lower() in reply.lower()
+    lower = reply.lower()
+    assert "couldn't load" in lower
+    assert url.lower() in lower
+    assert "quantum" not in lower
+    assert "breakthrough" not in lower
+    assert fabricated not in reply

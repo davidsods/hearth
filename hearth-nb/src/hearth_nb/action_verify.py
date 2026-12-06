@@ -384,6 +384,15 @@ def classify_tool_result(
             cause="stub_or_disabled",
             research_url=url,
         )
+    if _wrapped_research_page(text):
+        return ToolResultRecord(
+            name,
+            text,
+            "ok",
+            outcome=outcome,
+            source=source,
+            research_url=url,
+        )
     if "approval_required" in low:
         return ToolResultRecord(
             name,
@@ -412,15 +421,6 @@ def classify_tool_result(
             outcome=outcome,
             source=source,
             cause="disabled",
-            research_url=url,
-        )
-    if _wrapped_research_page(text):
-        return ToolResultRecord(
-            name,
-            text,
-            "ok",
-            outcome=outcome,
-            source=source,
             research_url=url,
         )
     if (
