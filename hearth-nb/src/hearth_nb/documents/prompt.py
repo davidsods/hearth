@@ -35,7 +35,9 @@ _DOCUMENT_SUMMARY = re.compile(
     r"what does (?:this |the )?document say(?!\s+about\b)"
     r"|summarize (?:this |the )?(?:document|file|pdf|attachment)"
     r"|summarize (?:this|that)\b"
+    r"|summarize the (?:report|memo|brief|notes?|letter|plan)\b"
     r"|summary of (?:this |the )?(?:document|file|pdf|attachment)"
+    r"|give me a summary\b"
     r"|tell me what (?:this |the )?document says(?!\s+about\b)"
     r")\b",
     re.IGNORECASE,
@@ -69,69 +71,107 @@ _FOLLOWUP_QUESTION = re.compile(
     re.IGNORECASE,
 )
 _STORED_DOC_REF_WITH_URL = re.compile(
-    r"\b(?:this|the|my|your)\s+document\b"
-    r"|\b(?:uploaded|attached)\s+(?:file|document|pdf)\b"
-    r"|\b(?:file|document|pdf|attachment)\b.+\b(?:i|you|we)\s+(?:sent|uploaded|attached)\b",
+    r"\b(?:uploaded|attached)\s+(?:file|document|pdf|attachment)\b"
+    r"|\b(?:i|you|we)\s+sent\b"
+    r"|\bthe\s+file\s+i\s+sent\b"
+    r"|\bfile\s+i\s+(?:sent|uploaded|attached)\b",
     re.IGNORECASE,
 )
 _START_MARK = re.compile(r"^DOCUMENT_START(?:_[0-9a-f]+)?$", re.IGNORECASE)
 _END_MARK = re.compile(r"^DOCUMENT_END(?:_[0-9a-f]+)?$", re.IGNORECASE)
 _QUERY_STOP = frozenset(
     {
-        "the",
+        "a",
+        "an",
         "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "been",
+        "being",
+        "but",
+        "by",
+        "can",
+        "did",
+        "do",
+        "does",
         "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "he",
+        "her",
+        "here",
+        "him",
+        "his",
+        "how",
+        "if",
+        "in",
+        "into",
+        "is",
+        "it",
+        "its",
+        "just",
+        "may",
+        "me",
+        "my",
+        "no",
+        "not",
+        "of",
+        "on",
+        "or",
+        "our",
+        "out",
+        "she",
+        "so",
+        "than",
+        "that",
+        "the",
+        "their",
+        "them",
+        "then",
+        "there",
+        "these",
+        "they",
+        "this",
+        "to",
+        "too",
+        "up",
+        "us",
+        "was",
+        "we",
+        "were",
         "what",
         "when",
         "where",
         "which",
-        "that",
-        "this",
+        "who",
+        "why",
+        "will",
         "with",
-        "from",
+        "would",
+        "you",
         "your",
-        "have",
-        "has",
-        "had",
-        "does",
-        "did",
-        "do",
-        "are",
-        "was",
-        "were",
-        "been",
-        "being",
+        "also",
+        "any",
+        "could",
         "document",
         "file",
-        "please",
-        "reply",
-        "only",
-        "quote",
+        "many",
+        "much",
         "mention",
+        "only",
+        "please",
+        "quote",
+        "reply",
         "say",
         "says",
-        "about",
-        "into",
-        "than",
-        "then",
-        "them",
-        "they",
-        "would",
-        "could",
         "should",
-        "there",
-        "their",
-        "here",
-        "just",
-        "also",
-        "very",
-        "much",
-        "many",
         "some",
-        "any",
-        "can",
-        "will",
-        "may",
+        "very",
+        "about",
     }
 )
 
@@ -279,14 +319,20 @@ def looks_like_document_followup(text: str) -> bool:
 def followup_query_matches_stored_text(
     user_text: str, segments: tuple[str, ...] | list[str]
 ) -> bool:
-    """True when the user asks a question and a query term appears in the stored document."""
-    if not segments or not _FOLLOWUP_QUESTION.search(user_text or ""):
+    """True when enough content terms from a question appear in the stored document."""
+    stripped = user_text or ""
+    if not segments or not _FOLLOWUP_QUESTION.search(stripped):
         return False
-    terms = _query_terms(user_text)
+    if _GENERAL_WORLD_QUESTION.search(stripped):
+        return False
+    terms = _query_terms(stripped)
     if not terms:
         return False
     hay = "\n\n".join(segments).lower()
-    return any(re.search(rf"\b{re.escape(term)}\b", hay) for term in terms)
+    hits = sum(
+        1 for term in terms if re.search(rf"\b{re.escape(term)}\b", hay)
+    )
+    return hits >= 1 and hits * 2 >= len(terms)
 
 
 def should_attach_stored_document(

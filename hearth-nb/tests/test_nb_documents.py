@@ -174,6 +174,12 @@ def test_should_attach_document_fact_followup() -> None:
     )
 
 
+_REALISTIC_STORED_PARAGRAPH = (
+    "You asked who owns this. The project budget is 42 dollars. "
+    "The capital allocation for Q1 is 10 percent. Learn how we plan the rollout."
+)
+
+
 def test_followup_terms_in_stored_text_attach_document() -> None:
     stored = ("Project budget is 42 dollars. Deadline is March 5.",)
     assert prompt_mod.should_attach_stored_document(
@@ -190,6 +196,33 @@ def test_followup_terms_in_stored_text_attach_document() -> None:
         "What is the capital of France?",
         just_ingested=False,
         stored_segments=stored,
+    )
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How do you make pancakes?",
+        "What is the capital of France?",
+        "Who won the Super Bowl?",
+    ],
+)
+def test_followup_term_match_does_not_hijack_unrelated_questions(
+    question: str,
+) -> None:
+    stored = (_REALISTIC_STORED_PARAGRAPH,)
+    assert not prompt_mod.should_attach_stored_document(
+        question,
+        just_ingested=False,
+        stored_segments=stored,
+    )
+
+
+def test_followup_budget_still_attaches_with_noisy_stored_paragraph() -> None:
+    assert prompt_mod.should_attach_stored_document(
+        "What is the budget?",
+        just_ingested=False,
+        stored_segments=(_REALISTIC_STORED_PARAGRAPH,),
     )
 
 
@@ -957,6 +990,60 @@ def test_pdf_page_segments_label_second_page(
         )
     )
     assert "pages 2-3 of 3" in reply.lower()
+
+
+def test_summarize_this_document_url_prefetches_not_stored_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    from hearth_nb.url_prefetch import UrlPrefetchResult
+
+    marker = "DOC-URL-PREFETCH-MARKER"
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+
+    async def _fake_prefetch(user_text: str, **kwargs: object) -> UrlPrefetchResult:
+        del kwargs
+        return UrlPrefetchResult(
+            model_user_text=f"Prefetched:\n{marker}\n\nUser: {user_text}",
+            target_url="https://example.com/annual-report",
+            shown_body=marker,
+        )
+
+    monkeypatch.setattr(
+        "hearth_nb.url_prefetch.url_prefetch_user_message",
+        _fake_prefetch,
+    )
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Summary."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "old.txt"
+    path.write_text("Stale STALE-DOC-BODY", encoding="utf-8")
+    chat_id = "chat-doc-url-sum"
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "Stored earlier.",
+            InboundDocument(
+                filename="old.txt",
+                file_key="old",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    asyncio.run(
+        chat(
+            "Summarize this document: https://example.com/annual-report",
+            settings=settings,
+            chat_id=chat_id,
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    assert marker in combined
+    assert "STALE-DOC-BODY" not in combined
+    assert "DOCUMENT_START" not in combined
 
 
 def test_summarize_this_pdf_url_prefetches_not_stored_document(
