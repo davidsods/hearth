@@ -13,7 +13,7 @@ from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
 
 _WEB_TOOLS = frozenset({"search_web", "research_web_page"})
 _TOOL_ERROR = re.compile(r"^tool_error\b", re.IGNORECASE)
-_CONTENT_FROM = re.compile(r"^Content from (https?://\S+)", re.IGNORECASE)
+_CONTENT_FROM = re.compile(r"^Content from (https?://.+?):\s*$", re.IGNORECASE | re.MULTILINE)
 _SOURCE_URL = re.compile(r"^Source:\s*(https?://\S+)", re.IGNORECASE | re.MULTILINE)
 _NOT_GROUNDED_MARKERS = (
     "did not contain a reliable answer",

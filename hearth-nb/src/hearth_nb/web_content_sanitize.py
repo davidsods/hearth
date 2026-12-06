@@ -129,9 +129,9 @@ def adopt_research_page_for_tool(url: str, body: str) -> str:
     norm_url = (url or "").strip()
     header, payload = _split_content_from_line(body or "")
     if header:
-        match = re.match(r"^content from\s+(\S+)", header, re.IGNORECASE)
+        match = re.match(r"^content from\s+(.+?):\s*$", header.strip(), re.IGNORECASE)
         if match:
-            norm_url = match.group(1).rstrip(":,")
+            norm_url = match.group(1).strip()
 
     had_body = bool(payload.strip())
     inner = _strip_delimiter_block(payload)

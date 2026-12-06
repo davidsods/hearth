@@ -115,10 +115,10 @@ def test_search_web_sanitizes_embedded_page(monkeypatch: pytest.MonkeyPatch) -> 
             "Safe excerpt about Paris."
         )
 
-    import hearth_nb.web_search_runtime as runtime
+    import hearth_nb.tools.web as web_mod
 
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
-    monkeypatch.setattr(runtime, "search_web", fake_search)
+    monkeypatch.setattr(web_mod, "search_web", fake_search)
     from hearth_nb.tools.web import SearchWebTool
 
     body = asyncio.run(SearchWebTool().execute("capital of France"))
