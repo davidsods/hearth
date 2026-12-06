@@ -78,6 +78,37 @@ def test_url_prefetch_runs_through_production_defaults(monkeypatch: pytest.Monke
     assert "Hearth already fetched" in out.model_user_text
 
 
+def test_preference_pattern_save_skipped_with_env_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.document_memory import HearthDbStore
+    from hearth_nb.preference_turn import prepare_preference_turn
+
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
+    store = HearthDbStore(tmp_path / "hearth.db")
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+    )
+    out = asyncio.run(
+        prepare_preference_turn(
+            "Remember that my favorite color is green",
+            settings=settings,
+            registry=None,
+            memory=store,
+        )
+    )
+    assert out is None
+    assert store.get_preference("favorite_color") is None
+
+
 def test_web_injection_finalizer_through_production_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
     page = (
