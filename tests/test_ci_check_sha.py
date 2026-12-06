@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from hearth_daemon.ci_check_sha import (
     REQUIRED_JOBS,
     CiShaReport,
@@ -90,6 +92,41 @@ def test_pull_request_run_wins_over_green_push() -> None:
     pytest_ln = next(ln for ln in report.lines if ln.job == "Python tests (pytest)")
     assert pytest_ln.status == "NOT DONE"
     assert "failure" in pytest_ln.detail
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "exit_code"),
+    [("success", 0), ("skipped", 1), ("neutral", 1), ("cancelled", 1), ("stale", 1)],
+)
+def test_only_success_is_green_beside_green_push(conclusion: str, exit_code: int) -> None:
+    """A skipped PR job is not green, even beside a newer green push run for the same SHA."""
+    sha = "a" * 40
+    runs = [
+        {
+            "databaseId": run_id,
+            "workflowName": workflow,
+            "event": event,
+            "headSha": sha,
+            "status": "completed",
+            "updatedAt": updated,
+        }
+        for run_id, workflow, event, updated in (
+            (31, "CI", "push", "2026-01-01T11:10:00Z"),
+            (32, "CI", "pull_request", "2026-01-01T11:05:00Z"),
+            (33, "macOS build (Hearth.app)", "pull_request", "2026-01-01T11:05:00Z"),
+        )
+    ]
+    pr_jobs = _success_jobs(32)
+    target = next(job for job in pr_jobs if job["name"] == "Python tests (pytest)")
+    target["conclusion"] = conclusion
+    jobs = {31: _success_jobs(31), 32: pr_jobs, 33: _success_jobs(33)}
+
+    report = evaluate_ci_runs(runs=runs, jobs_by_run_id=jobs, now=_now(), sha=sha)
+
+    assert report.exit_code == exit_code
+    line = next(ln for ln in report.lines if ln.job == "Python tests (pytest)")
+    assert line.status == ("PASS" if conclusion == "success" else "NOT DONE")
+    assert line.detail == conclusion
 
 
 def test_pull_request_pending_beats_green_push() -> None:
