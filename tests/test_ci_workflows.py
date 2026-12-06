@@ -53,6 +53,15 @@ def test_macos_release_dispatch_only() -> None:
     assert "    tags:" not in text
 
 
+def test_ci_no_push_only_job_gates() -> None:
+    """Agent-branch push must not enable push-only publish/secret paths."""
+    text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "github.event_name == 'push'" not in text
+    assert 'github.event_name == "push"' not in text
+    assert "write-baseline" not in text
+    assert "upload-artifact" not in text
+
+
 def test_ci_pytest_includes_hermetic_e2e_on_push() -> None:
     ci = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "push:" in ci
