@@ -186,6 +186,7 @@ def log_tool_phase(
         "tool_call_id": call_id,
         "pid": os.getpid() if pid is None else pid,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "engine": "nb",
     }
     if phase == "start" and egress_hosts is not None:
         hosts = sorted({normalize_egress_host(h) for h in egress_hosts if normalize_egress_host(h)})
@@ -223,6 +224,7 @@ def log_tool_redirect(tool: str, from_host: str, to_host: str) -> None:
         "to_host": dst,
         "pid": os.getpid(),
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "engine": "nb",
     }
     pinned = _resolve_host_ips(dst)
     if pinned:
@@ -255,6 +257,7 @@ def log_channel_phase(
         "tool_call_id": call_id,
         "pid": os.getpid() if pid is None else pid,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "engine": "nb",
     }
     if phase == "start" and egress_hosts is not None:
         hosts = sorted({normalize_egress_host(h) for h in egress_hosts if normalize_egress_host(h)})
@@ -683,6 +686,58 @@ def _sampler_matches_attributed_caller(
     return None
 
 
+def _row_is_model_provider_connect(row: dict[str, object]) -> bool:
+    for key in ("host", "resolved"):
+        value = row.get(key)
+        if isinstance(value, str) and is_model_provider_host(value):
+            return True
+    return False
+
+
+def log_old_engine_pid_set(pids: Iterable[int]) -> None:
+    """Record old-engine pid closure for summarize OUT_OF_SCOPE (parity / CI wrappers)."""
+    raw = os.environ.get(_EGRESS_ENV, "").strip()
+    if not raw:
+        return
+    unique = sorted({pid for pid in pids if isinstance(pid, int)})
+    if not unique:
+        return
+    path = Path(raw).expanduser()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record: dict[str, object] = {
+        "kind": "egress_scope",
+        "engine": "old",
+        "old_engine_pids": unique,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+
+def _load_old_engine_pids(rows: Iterable[dict[str, object]]) -> frozenset[int]:
+    pids: set[int] = set()
+    for row in rows:
+        if row.get("kind") != "egress_scope" or row.get("engine") != "old":
+            continue
+        raw = row.get("old_engine_pids")
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if isinstance(item, int):
+                pids.add(item)
+    return frozenset(pids)
+
+
+def _connect_row_is_old_engine(
+    row: dict[str, object],
+    old_engine_pids: frozenset[int],
+) -> bool:
+    if row.get("engine") == "old":
+        return True
+    pid = row.get("pid")
+    return isinstance(pid, int) and pid in old_engine_pids
+
+
 def _classify(
     row: dict[str, object],
     spans: dict[str, _ToolCallSpan],
@@ -769,19 +824,38 @@ def summarize(log_path: Path | str) -> int:
     channel_spans = _load_channel_spans(rows)
     attributed = _build_attributed_connect_index(rows)
     ip_cache: dict[str, frozenset[str]] = {}
-    connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
+    old_engine_pids = _load_old_engine_pids(rows)
+    connect_rows = [
+        row
+        for row in rows
+        if row.get("kind") not in {"tool", "channel", "egress_scope"}
+    ]
     failures = 0
+    out_of_scope = 0
     if not connect_rows:
         print("(no connections logged)")
     for row in connect_rows:
-        ok, why = _classify(row, spans, channel_spans, attributed, ip_cache)
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
+        if (
+            not _row_is_model_provider_connect(row)
+            and _connect_row_is_old_engine(row, old_engine_pids)
+        ):
+            print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  OUT_OF_SCOPE (old engine)")
+            out_of_scope += 1
+            continue
+        ok, why = _classify(row, spans, channel_spans, attributed, ip_cache)
         tag = "PASS" if ok else f"FAIL ({why})"
         flag = "" if ok or (host, port) in _ALLOWED_OLLAMA else "  ** unexpected"
         print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  {tag}{flag}")
         if not ok:
             failures += 1
+
+    if out_of_scope:
+        print(
+            f"OUT_OF_SCOPE: {out_of_scope} connection(s) from old engine "
+            "(excluded from PASS/FAIL verdict)"
+        )
 
     if failures:
         print(

@@ -79,6 +79,7 @@ def test_audit_hook_records_tool_call_id(tmp_path: Path, monkeypatch: pytest.Mon
     connect_rows = [r for r in rows if r.get("kind") != "tool"]
     assert tool_rows[0]["tool_call_id"] == tool_rows[1]["tool_call_id"]
     assert connect_rows[0].get("tool_call_id") == tool_rows[0]["tool_call_id"]
+    assert connect_rows[0].get("engine") == "nb"
     assert summarize(log) == 0
 
 

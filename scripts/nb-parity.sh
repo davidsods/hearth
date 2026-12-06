@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Run one evals/*.yaml on old vs nb engines and print pass-rate delta vs pre-nb baselines.
+# Run one evals/*.yaml on old and nb engines (same process/script) and print pass-rate
+# delta vs pre-nb baselines. This script invokes both engines itself; do not run the old
+# engine separately before or after calling it.
+#
+# Model selection: when HEARTH_OLLAMA_MODEL is set, that model and
+# evals/baselines/pre-nb/<model>/<dataset-stem>.json are used for both runs. When unset,
+# the model comes from evals/baselines/pre-nb/<dataset-stem>.json (llama3.2 reference).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -84,23 +90,34 @@ fi
 
 STEM="$(basename "$DATASET" .yaml)"
 STEM="${STEM%.json}"
-BASELINE="${ROOT}/evals/baselines/pre-nb/${STEM}.json"
+
+PYTHON="$(nb_parity_python)"
+export PYTHONPATH="${ROOT}/src:${ROOT}/hearth-nb/src${PYTHONPATH:+:$PYTHONPATH}"
+
+baseline_model_slug() {
+  local model=$1
+  printf '%s' "${model//:/-}"
+}
+
+if [[ -n "${HEARTH_OLLAMA_MODEL:-}" ]]; then
+  MODEL="${HEARTH_OLLAMA_MODEL}"
+  MODEL_SLUG="$(baseline_model_slug "$MODEL")"
+  BASELINE="${ROOT}/evals/baselines/pre-nb/${MODEL_SLUG}/${STEM}.json"
+else
+  BASELINE="${ROOT}/evals/baselines/pre-nb/${STEM}.json"
+  MODEL="$("$PYTHON" -c "
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+print((data.get('environment') or {}).get('ollama_model') or 'llama3.2')
+" "$BASELINE")"
+fi
 
 if [[ ! -f "$BASELINE" ]]; then
   echo "nb-parity: pre-nb baseline missing: ${BASELINE}" >&2
   echo "nb-parity: capture baselines in the pre-nb baseline PR (evals/baselines/pre-nb/)." >&2
   exit 2
 fi
-
-PYTHON="$(nb_parity_python)"
-export PYTHONPATH="${ROOT}/src:${ROOT}/hearth-nb/src${PYTHONPATH:+:$PYTHONPATH}"
-
-MODEL="$(python3 -c "
-import json, sys
-from pathlib import Path
-data = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
-print((data.get('environment') or {}).get('ollama_model') or 'llama3.2')
-" "$BASELINE")"
 
 REPEAT=5
 SEED=42
@@ -132,7 +149,7 @@ if [[ "$MOCK" -eq 1 ]]; then
   RUN_ARGS+=(--mock)
 fi
 
-BASE_RATE="$(python3 -c "
+BASE_RATE="$("$PYTHON" -c "
 import json, sys
 from pathlib import Path
 data = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
@@ -146,6 +163,9 @@ run_engine() {
   log="$(mktemp)"
   if [[ "$engine" == "nb" ]]; then
     HEARTH_OLLAMA_MODEL="$MODEL" "$PYTHON" -m hearth_nb.eval "${RUN_ARGS[@]}" | tee "$log"
+  elif [[ -n "${HEARTH_EGRESS_LOG:-}" ]]; then
+    HEARTH_OLLAMA_MODEL="$MODEL" "$PYTHON" -m hearth_nb.egress_scope wrap \
+      "$PYTHON" -m hearth_daemon.eval "${RUN_ARGS[@]}" --engine old | tee "$log"
   else
     HEARTH_OLLAMA_MODEL="$MODEL" "$PYTHON" -m hearth_daemon.eval "${RUN_ARGS[@]}" --engine old | tee "$log"
   fi
