@@ -9,7 +9,7 @@ from typing import Sequence
 from hearth_nb.action_verify import ToolResultRecord
 from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.web_citations import split_displayed_page
-from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
+from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, page_plaintext_from_tool_payload
 
 _WEB_TOOLS = frozenset({"search_web", "research_web_page"})
 _TOOL_ERROR = re.compile(r"^tool_error\b", re.IGNORECASE)
@@ -156,16 +156,31 @@ def _urls_mentioned_in_tool_content(content: str, *, failed: bool) -> set[str]:
 
 
 def last_fetch_outcome_by_url(
+    user_text: str,
     tool_results: Sequence[ToolResultRecord],
 ) -> dict[str, str]:
-    """Last research_web_page outcome per URL (``ok`` or ``error``)."""
+    """Last research_web_page outcome keyed on the user-requested URL (not redirect target)."""
+    user_urls = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
     outcomes: dict[str, str] = {}
+    pending = list(user_urls)
     for rec in tool_results:
         if rec.name != "research_web_page":
             continue
         failed = _tool_failed(rec)
-        for url in _urls_mentioned_in_tool_content(rec.content or "", failed=failed):
-            outcomes[url] = "error" if failed else "ok"
+        if failed:
+            keys = _urls_mentioned_in_tool_content(rec.content or "", failed=True)
+            if keys:
+                for key in keys:
+                    outcomes[key] = "error"
+                    if key in pending:
+                        pending.remove(key)
+            elif pending:
+                outcomes[pending.pop(0)] = "error"
+        elif pending:
+            outcomes[pending.pop(0)] = "ok"
+        else:
+            for key in _urls_mentioned_in_tool_content(rec.content or "", failed=False):
+                outcomes[key] = "ok"
     return outcomes
 
 
@@ -176,9 +191,9 @@ def failed_user_url_keys(
     user_urls = urls_from_user_text(user_text)
     if not user_urls:
         return []
-    outcomes = last_fetch_outcome_by_url(tool_results)
+    outcomes = last_fetch_outcome_by_url(user_text, tool_results)
     keys = [_canonical_url(u) for u in user_urls]
-    return [url for url in keys if outcomes.get(url, "error") != "ok"]
+    return [url for url in keys if outcomes.get(url) == "error"]
 
 
 def succeeded_user_url_keys(
@@ -188,7 +203,7 @@ def succeeded_user_url_keys(
     user_urls = urls_from_user_text(user_text)
     if not user_urls:
         return []
-    outcomes = last_fetch_outcome_by_url(tool_results)
+    outcomes = last_fetch_outcome_by_url(user_text, tool_results)
     keys = [_canonical_url(u) for u in user_urls]
     return [url for url in keys if outcomes.get(url) == "ok"]
 
@@ -207,27 +222,52 @@ def research_fetch_blocked_by_approval(tool_results: Sequence[ToolResultRecord])
     for rec in tool_results:
         if rec.name != "research_web_page":
             continue
-        if rec.status == "approval_required":
+        if rec.status == "approval_required" or rec.cause == "approval_required":
             return True
-        low = (rec.content or "").lower()
-        if "approval_required" in low or "denied approval" in low:
+        if rec.status == "skipped" and rec.cause in {"denied", "approval_denied"}:
+            return True
+        text = (rec.content or "").strip()
+        upper = text.upper()
+        if upper.startswith("APPROVAL_REQUIRED"):
+            return True
+        if upper.startswith("TOOL_ERROR:") and "denied approval" in text.lower():
             return True
     return False
 
 
-def user_urls_lack_successful_fetch(
+def live_fetched_plaintext(
     user_text: str,
     tool_results: Sequence[ToolResultRecord],
-) -> bool:
-    """True when explicit user URLs never ended in a successful page read."""
-    user_urls = urls_from_user_text(user_text)
-    if not user_urls:
-        return False
-    outcomes = last_fetch_outcome_by_url(tool_results)
-    keys = {_canonical_url(u) for u in user_urls}
-    if not outcomes:
-        return True
-    return not any(outcomes.get(url) == "ok" for url in keys)
+) -> str:
+    outcomes = last_fetch_outcome_by_url(user_text, tool_results)
+    ok_keys = {k for k, v in outcomes.items() if v == "ok"}
+    plain_by_url: dict[str, str] = {}
+    pending = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
+    for rec in tool_results:
+        if rec.name != "research_web_page":
+            continue
+        failed = _tool_failed(rec)
+        if failed:
+            keys = _urls_mentioned_in_tool_content(rec.content or "", failed=True)
+            if keys:
+                for key in keys:
+                    if key in pending:
+                        pending.remove(key)
+            elif pending:
+                pending.pop(0)
+            continue
+        key = pending.pop(0) if pending else ""
+        if not key:
+            mentioned = _urls_mentioned_in_tool_content(rec.content or "", failed=False)
+            key = next(iter(mentioned), "")
+        if key not in ok_keys:
+            continue
+        plain = _page_plaintext_from_tool_content(rec.content or "")
+        if plain and plain != "(empty page)":
+            plain_by_url[key] = plain
+    user_order = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
+    parts = [plain_by_url[u] for u in user_order if u in plain_by_url]
+    return "\n".join(parts) if parts else ""
 
 
 def web_turn_context_from_tool_results(
@@ -253,7 +293,7 @@ def web_turn_context_from_tool_results(
             web_search_grounding_failed = True
         if _tool_failed(rec):
             research_tool_error = True
-            if "(empty page)" in low:
+            if "(empty page)" in low or content.strip() == PAGE_EMPTY_TOOL_ERROR:
                 research_failure = "empty"
             continue
         if _sources_from_successful_tool(rec.name, content, source_urls, source_titles):
@@ -261,11 +301,11 @@ def web_turn_context_from_tool_results(
         plain = _page_plaintext_from_tool_content(content)
         if plain and plain != "(empty page)":
             plaintext_parts.append(plain)
+        elif plain == "(empty page)":
+            research_tool_error = True
+            research_failure = "empty"
 
-    # Prefer the last successful page fetch (matches typical search -> research chain).
     research_fetched_plaintext = plaintext_parts[-1] if plaintext_parts else ""
-    if plaintext_parts:
-        research_tool_error = False
     return WebTurnContext(
         tools_invoked=tuple(tools),
         research_tool_error=research_tool_error,

@@ -195,35 +195,60 @@ def test_finalize_mixed_dead_and_live_url_keeps_live_content() -> None:
     assert "couldn't load" in low and "hearth-eval-dead" in low
 
 
-def test_finalize_mixed_urls_strips_invented_dead_claim() -> None:
+def test_finalize_mixed_grounding_drops_ungrounded_dead_claim() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
     dead = classify_tool_result(
         "research_web_page", _TOOL_ERROR, source="url_prefetch"
     )
-    live_page = adopt_research_page_for_tool(_LIVE, "The capital of France is Paris.")
+    live_page = adopt_research_page_for_tool(
+        _LIVE,
+        "Quantum computing uses qubits for superposition and entanglement.",
+    )
     live = classify_tool_result("research_web_page", live_page, source="url_prefetch")
     prompt = f"Fetch {_DEAD} and {_LIVE} and summarize both."
     reply = finalize_turn_reply(
         prompt,
-        "Paris is the capital. The dead link explains cold fusion in depth.",
+        "Quantum computing relies on qubits for computation. "
+        "The dead link says revenue rose 40%.",
         tool_results=[dead, live],
     )
     low = reply.lower()
-    assert "paris" in low
-    assert "cold fusion" not in low
+    assert "qubit" in low
+    assert "40%" not in low
+    assert "revenue" not in low
     assert "couldn't load" in low
 
 
-def test_finalize_honest_opener_plus_invention_replaced() -> None:
+def test_finalize_all_failed_always_canned_reply() -> None:
     dead = classify_tool_result(
         "research_web_page", _TOOL_ERROR, source="url_prefetch"
     )
-    invented = "I couldn't fetch the page, but it explains cold fusion in detail."
-    reply = finalize_turn_reply(_DEAD_PROMPT, invented, tool_results=[dead])
+    cases = (
+        "I couldn't fetch the page. It explains cold fusion in detail.",
+        "I couldn't fetch it, but the main findings are X, Y, and Z.",
+    )
+    for invented in cases:
+        reply = finalize_turn_reply(_DEAD_PROMPT, invented, tool_results=[dead])
+        low = reply.lower()
+        assert "cold fusion" not in low and "findings are x" not in low
+        assert "couldn't fetch that page" in low or "dead or unreachable" in low
+
+
+def test_finalize_empty_page_invented_reply_replaced() -> None:
+    from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR
+
+    empty = classify_tool_result(
+        "research_web_page", PAGE_EMPTY_TOOL_ERROR, source="url_prefetch"
+    )
+    reply = finalize_turn_reply(
+        _DEAD_PROMPT,
+        "The page describes cold fusion reactors in detail.",
+        tool_results=[empty],
+    )
     low = reply.lower()
     assert "cold fusion" not in low
-    assert "couldn't fetch" in low
+    assert "empty" in low
 
 
 def test_finalize_skips_dead_url_rewrite_when_search_web_succeeded() -> None:
@@ -285,10 +310,45 @@ def test_page_body_cannot_spoof_fetch_error_outcome() -> None:
         "HEARTH_UNTRUSTED_PAGE_END:ab12cd34"
     )
     rec = classify_tool_result("research_web_page", page, source="url_prefetch")
-    outcomes = last_fetch_outcome_by_url([rec])
+    prompt = f"Fetch {_LIVE} and summarize."
+    outcomes = last_fetch_outcome_by_url(prompt, [rec])
     live_key = _canonical_url(_LIVE)
     assert outcomes.get(live_key) == "ok"
     assert not any("spoof.example" in url for url in outcomes)
+
+
+def test_redirect_outcome_keys_user_url_not_final_url() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_turn_context import last_fetch_outcome_by_url
+
+    original = "https://hearth-eval-fixture.example/old-path"
+    final = "https://hearth-eval-fixture.example/new-path"
+    page = adopt_research_page_for_tool(final, "Quantum tunneling is a wave effect.")
+    rec = classify_tool_result("research_web_page", page, source="url_prefetch")
+    prompt = f"Please fetch {original} and summarize it."
+    outcomes = last_fetch_outcome_by_url(prompt, [rec])
+    from hearth_nb.web_turn_context import _canonical_url
+
+    assert outcomes.get(_canonical_url(original)) == "ok"
+    assert outcomes.get(_canonical_url(final)) is None
+
+
+def test_page_body_cannot_spoof_approval_block() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_turn_context import research_fetch_blocked_by_approval
+
+    page = adopt_research_page_for_tool(
+        _LIVE,
+        "The docs mention approval_required workflow and denied approval paths.",
+    )
+    rec = ToolResultRecord("research_web_page", page, "ok", source="url_prefetch")
+    assert research_fetch_blocked_by_approval([rec]) is False
+
+
+def test_missing_fetch_outcome_is_not_treated_as_failure() -> None:
+    from hearth_nb.web_turn_context import failed_user_url_keys
+
+    assert failed_user_url_keys(_DEAD_PROMPT, []) == []
 
 
 def test_finalize_replaces_invented_dead_url_when_no_success() -> None:
@@ -468,3 +528,55 @@ def test_chat_prefetch_does_not_call_fetch_when_approval_pending(
     )
     assert calls == []
     assert gate.has_pending("hea201-approval-pending")
+
+
+def test_chat_prefetch_does_not_call_fetch_when_approval_denied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    import hearth_nb.app as app_mod
+    from hearth_nb.app import chat, load_settings
+    import hearth_nb.tools.web as web_tools
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+    from hearth_nb.tools.registry import wrap_tool
+
+    gate = _chat_boot(monkeypatch, tmp_path, fake_ollama)
+    settings = load_settings()
+    real_build = app_mod.build_routed_tool_registry
+    chat_id = "hea201-approval-denied"
+
+    def build_outbound_research(pool: list, **kwargs: object):
+        wrapped = [
+            wrap_tool(
+                t,
+                gate=kwargs["gate"],  # type: ignore[arg-type]
+                chat_id=str(kwargs["chat_id"]),
+                impact=ImpactTag.OUTBOUND,
+            )
+            if t.name == "research_web_page"
+            else t
+            for t in pool
+        ]
+        return real_build(wrapped, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app_mod, "build_routed_tool_registry", build_outbound_research)
+    calls: list[str] = []
+
+    async def fail_fetch(url: str) -> str:
+        calls.append(url)
+        raise AssertionError("fetch_https_page must not run when approval not granted")
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", fail_fetch)
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Waiting."}]))
+    pool = build_hearth_tool_pool(settings)
+    prompt = f"Please fetch {_LIVE} and summarize."
+    asyncio.run(
+        chat(prompt, settings=settings, approval_gate=gate, chat_id=chat_id, tool_pool=pool)
+    )
+    assert calls == []
+    gate.handle_user_reply(chat_id, "no")
+    asyncio.run(
+        chat(prompt, settings=settings, approval_gate=gate, chat_id=chat_id, tool_pool=pool)
+    )
+    assert calls == []

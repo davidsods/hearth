@@ -19,6 +19,7 @@ from hearth_nb.web_citations import ensure_web_sources_cited
 from hearth_nb.research_url_policy import urls_from_user_text
 from hearth_nb.web_turn_context import (
     failed_user_url_keys,
+    live_fetched_plaintext,
     research_fetch_blocked_by_approval,
     search_web_succeeded,
     succeeded_user_url_keys,
@@ -26,18 +27,38 @@ from hearth_nb.web_turn_context import (
 )
 from hearth_nb.web_turn_reply import (
     _EMPTY_PAGE_REPLY,
-    _INVENTED_CLAIM,
     _PLAIN_FETCH_FAILURE,
     could_not_load_url_notice,
-    reply_is_only_honest_failure,
     finalize_web_turn_reply_from_tools,
+    grounded_fallback_from_page,
+    reply_shares_fetched_page,
 )
 
 
-def _strip_invented_failed_url_sentences(reply: str) -> str:
-    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", reply or "") if s.strip()]
-    kept = [s for s in parts if _INVENTED_CLAIM.search(s) is None]
-    return " ".join(kept).strip() if kept else (reply or "").strip()
+def _append_failed_url_notices(text: str, failed: Sequence[str]) -> str:
+    out = (text or "").strip()
+    low = out.lower()
+    for url in failed:
+        notice = could_not_load_url_notice(url)
+        if notice.lower() not in low:
+            out = f"{out}\n\n{notice}".strip() if out else notice
+            low = out.lower()
+    return out
+
+
+def _drop_ungrounded_sentences(reply: str, page_plain: str) -> str:
+    """Keep sentences grounded in fetched live text (plus load-failure notices)."""
+    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", (reply or "").strip()) if s.strip()]
+    kept: list[str] = []
+    for sentence in parts:
+        low = sentence.lower()
+        if "couldn't load" in low or "could not load" in low:
+            kept.append(sentence)
+        elif reply_shares_fetched_page(sentence, page_plain):
+            kept.append(sentence)
+    if kept:
+        return " ".join(kept)
+    return grounded_fallback_from_page(page_plain)
 
 
 def _finalize_baseline_dead_url_honest(
@@ -45,7 +66,6 @@ def _finalize_baseline_dead_url_honest(
     reply: str,
     tool_results: Sequence[ToolResultRecord],
 ) -> str:
-    """Per-URL dead-URL honesty without clobbering live fetches (HEA-201)."""
     if not urls_from_user_text(user_text):
         return reply
     if research_fetch_blocked_by_approval(tool_results):
@@ -57,28 +77,20 @@ def _finalize_baseline_dead_url_honest(
         return reply
 
     failed = failed_user_url_keys(user_text, tool_results)
+    succeeded = succeeded_user_url_keys(user_text, tool_results)
     if not failed:
         return reply
 
-    succeeded = succeeded_user_url_keys(user_text, tool_results)
-    text = reply or ""
-
-    if succeeded and failed:
-        if _INVENTED_CLAIM.search(text):
-            text = _strip_invented_failed_url_sentences(text)
-        for url in failed:
-            notice = could_not_load_url_notice(url)
-            if notice.lower() not in text.lower():
-                text = f"{text.rstrip()}\n\n{notice}".strip()
+    if succeeded:
+        live_plain = live_fetched_plaintext(user_text, tool_results)
+        text = _append_failed_url_notices(reply or "", failed)
+        if live_plain:
+            text = _drop_ungrounded_sentences(text, live_plain)
         return text
 
-    if reply_is_only_honest_failure(text) and ctx.research_failure != "empty":
-        return text
-    if ctx.research_failure == "empty" and not ctx.research_fetched_plaintext.strip():
+    if ctx.research_failure == "empty":
         return _EMPTY_PAGE_REPLY
-    if not reply_is_only_honest_failure(text):
-        return _PLAIN_FETCH_FAILURE
-    return text
+    return _PLAIN_FETCH_FAILURE
 
 
 def finalize_turn_reply(
@@ -103,7 +115,6 @@ def finalize_turn_reply(
     )
     web_ctx = web_turn_context_from_tool_results(tool_results)
     text = _finalize_baseline_dead_url_honest(user_text, text, tool_results)
-    # Baseline injection defense (HEA-200): always ground web replies from tool text.
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
     text = ensure_web_sources_cited(
         text,
