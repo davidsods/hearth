@@ -193,6 +193,8 @@ class ToolResultRecord:
     outcome: str = "success"
     source: str = "pydantic"
     cause: str = ""
+    call_id: str = ""
+    request_url: str = ""
 
 
 def _catalog_real(name: str) -> bool:
@@ -340,17 +342,20 @@ def classify_tool_result(
     *,
     outcome: str = "success",
     source: str = "tool",
+    call_id: str = "",
+    request_url: str = "",
 ) -> ToolResultRecord:
     """Map a tool return to ok / error / skipped / approval_required. Never raises."""
     text = (content or "").strip()
     low = text.lower()
+    meta = {"call_id": call_id, "request_url": request_url}
     if outcome in {"failed", "retried", "interrupted"}:
         return ToolResultRecord(
-            name, text, "error", outcome=outcome, source=source, cause=outcome
+            name, text, "error", outcome=outcome, source=source, cause=outcome, **meta
         )
     if outcome == "denied":
         return ToolResultRecord(
-            name, text, "skipped", outcome=outcome, source=source, cause="denied"
+            name, text, "skipped", outcome=outcome, source=source, cause="denied", **meta
         )
     if not _catalog_real(name):
         return ToolResultRecord(
@@ -360,6 +365,7 @@ def classify_tool_result(
             outcome=outcome,
             source=source,
             cause="stub_or_disabled",
+            **meta,
         )
     if "approval_required" in low:
         return ToolResultRecord(
@@ -369,6 +375,7 @@ def classify_tool_result(
             outcome=outcome,
             source=source,
             cause="approval_required",
+            **meta,
         )
     if (
         not text
@@ -380,13 +387,29 @@ def classify_tool_result(
         cause = "empty" if not text else "tool_error"
         status: ToolStatus = "skipped" if "skip" in low else "error"
         return ToolResultRecord(
-            name, text, status, outcome=outcome, source=source, cause=cause
+            name, text, status, outcome=outcome, source=source, cause=cause, **meta
         )
-    return ToolResultRecord(name, text, "ok", outcome=outcome, source=source)
+    return ToolResultRecord(name, text, "ok", outcome=outcome, source=source, **meta)
 
 
 def records_from_model_messages(messages: Sequence[Any]) -> list[ToolResultRecord]:
     """Read tool returns out of a PydanticAI run (``result.new_messages()``)."""
+    from hearth_nb.research_url_policy import research_url_from_tool_arguments
+
+    research_url_by_call_id: dict[str, str] = {}
+    for msg in messages:
+        for part in getattr(msg, "parts", ()) or ():
+            kind = getattr(part, "part_kind", None)
+            if kind != "tool-call":
+                continue
+            name = str(getattr(part, "tool_name", None) or "unknown")
+            call_id = str(getattr(part, "tool_call_id", None) or "")
+            if not call_id:
+                continue
+            url = research_url_from_tool_arguments(name, getattr(part, "args", None))
+            if url:
+                research_url_by_call_id[call_id] = url
+
     records: list[ToolResultRecord] = []
     for msg in messages:
         for part in getattr(msg, "parts", ()) or ():
@@ -414,8 +437,17 @@ def records_from_model_messages(messages: Sequence[Any]) -> list[ToolResultRecor
             except Exception:
                 raw = getattr(part, "content", "")
                 text = raw if isinstance(raw, str) else str(raw)
+            call_id = str(getattr(part, "tool_call_id", None) or "")
+            request_url = research_url_by_call_id.get(call_id, "")
             records.append(
-                classify_tool_result(name, text, outcome=outcome, source="pydantic")
+                classify_tool_result(
+                    name,
+                    text,
+                    outcome=outcome,
+                    source="pydantic",
+                    call_id=call_id,
+                    request_url=request_url,
+                )
             )
     return records
 

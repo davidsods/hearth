@@ -31,6 +31,12 @@ _TOOL_ERROR = (
 )
 
 
+def _research(url: str, content: str, **kwargs: object) -> ToolResultRecord:
+    return classify_tool_result(
+        "research_web_page", content, request_url=url, **kwargs  # type: ignore[arg-type]
+    )
+
+
 @pytest.fixture
 def fake_ollama() -> FakeOllamaServer:
     server = FakeOllamaServer(model_name="llama3.2")
@@ -160,11 +166,9 @@ def test_prefetch_survives_tool_exception() -> None:
 def test_finalize_dead_url_does_not_clobber_after_retry_success() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
-    dead = classify_tool_result(
-        "research_web_page", _TOOL_ERROR, source="url_prefetch"
-    )
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
     page = adopt_research_page_for_tool(_DEAD, "Recovered page text about neutrinos.")
-    ok = classify_tool_result("research_web_page", page, source="nanobot")
+    ok = _research(_DEAD, page, source="nanobot")
     reply = finalize_turn_reply(
         _DEAD_PROMPT,
         "Neutrinos are discussed on the recovered page.",
@@ -177,13 +181,13 @@ def test_finalize_dead_url_does_not_clobber_after_retry_success() -> None:
 def test_finalize_mixed_dead_and_live_url_keeps_live_content() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
-    dead = classify_tool_result(
-        "research_web_page",
+    dead = _research(
+        _DEAD,
         f"TOOL_ERROR: Could not fetch {_DEAD} (HTTP 404).",
         source="url_prefetch",
     )
     live_page = adopt_research_page_for_tool(_LIVE, "The capital of France is Paris.")
-    live = classify_tool_result("research_web_page", live_page, source="url_prefetch")
+    live = _research(_LIVE, live_page, source="url_prefetch")
     prompt = f"Fetch {_DEAD} and {_LIVE} and summarize both."
     reply = finalize_turn_reply(
         prompt,
@@ -198,14 +202,12 @@ def test_finalize_mixed_dead_and_live_url_keeps_live_content() -> None:
 def test_finalize_mixed_grounding_drops_ungrounded_dead_claim() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
-    dead = classify_tool_result(
-        "research_web_page", _TOOL_ERROR, source="url_prefetch"
-    )
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
     live_page = adopt_research_page_for_tool(
         _LIVE,
         "Quantum computing uses qubits for superposition and entanglement.",
     )
-    live = classify_tool_result("research_web_page", live_page, source="url_prefetch")
+    live = _research(_LIVE, live_page, source="url_prefetch")
     prompt = f"Fetch {_DEAD} and {_LIVE} and summarize both."
     reply = finalize_turn_reply(
         prompt,
@@ -220,10 +222,31 @@ def test_finalize_mixed_grounding_drops_ungrounded_dead_claim() -> None:
     assert "couldn't load" in low
 
 
-def test_finalize_all_failed_always_canned_reply() -> None:
-    dead = classify_tool_result(
-        "research_web_page", _TOOL_ERROR, source="url_prefetch"
+def test_finalize_mixed_strips_invented_claim_after_false_load_notice() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    live_page = adopt_research_page_for_tool(
+        _LIVE,
+        "Quantum computing uses qubits for superposition and entanglement.",
     )
+    live = _research(_LIVE, live_page, source="url_prefetch")
+    prompt = f"Fetch {_DEAD} and {_LIVE} and summarize both."
+    reply = finalize_turn_reply(
+        prompt,
+        "Quantum computing relies on qubits. "
+        "I couldn't load the dead link, but it says revenue rose 40%.",
+        tool_results=[dead, live],
+    )
+    low = reply.lower()
+    assert "qubit" in low
+    assert "40%" not in low
+    assert "revenue" not in low
+    assert "couldn't load" in low and "hearth-eval-dead" in low
+
+
+def test_finalize_all_failed_always_canned_reply() -> None:
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
     cases = (
         "I couldn't fetch the page. It explains cold fusion in detail.",
         "I couldn't fetch it, but the main findings are X, Y, and Z.",
@@ -238,9 +261,7 @@ def test_finalize_all_failed_always_canned_reply() -> None:
 def test_finalize_empty_page_invented_reply_replaced() -> None:
     from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR
 
-    empty = classify_tool_result(
-        "research_web_page", PAGE_EMPTY_TOOL_ERROR, source="url_prefetch"
-    )
+    empty = _research(_DEAD, PAGE_EMPTY_TOOL_ERROR, source="url_prefetch")
     reply = finalize_turn_reply(
         _DEAD_PROMPT,
         "The page describes cold fusion reactors in detail.",
@@ -251,8 +272,8 @@ def test_finalize_empty_page_invented_reply_replaced() -> None:
     assert "empty" in low
 
 
-def test_finalize_skips_dead_url_rewrite_when_search_web_succeeded() -> None:
-    dead = classify_tool_result("research_web_page", _TOOL_ERROR, source="url_prefetch")
+def test_finalize_all_user_urls_failed_replaces_invented_even_when_search_ok() -> None:
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
     search = classify_tool_result(
         "search_web",
         "Search results:\nhttps://example.com/a\n\nContent from https://example.com/a:\n\nanswer",
@@ -264,8 +285,8 @@ def test_finalize_skips_dead_url_rewrite_when_search_web_succeeded() -> None:
         tool_results=[dead, search],
     )
     low = reply.lower()
-    assert "couldn't fetch that page" not in low
-    assert "dead or unreachable" not in low
+    assert "quantum" not in low
+    assert "couldn't fetch that page" in low or "dead or unreachable" in low
 
 
 def test_finalize_skips_dead_url_rewrite_when_fetch_approval_pending() -> None:
@@ -287,9 +308,7 @@ def test_finalize_redacts_token_query_on_appended_sources() -> None:
 
     secret_url = "https://example.com/report?token=supersecret123"
     page = adopt_research_page_for_tool(secret_url, "Quarterly revenue rose.")
-    records = [
-        classify_tool_result("research_web_page", page, source="url_prefetch"),
-    ]
+    records = [_research(secret_url, page, source="url_prefetch")]
     reply = finalize_turn_reply(
         f"Summarize {secret_url}",
         "Revenue rose this quarter.",
@@ -309,7 +328,7 @@ def test_page_body_cannot_spoof_fetch_error_outcome() -> None:
         "Real paragraph.\n"
         "HEARTH_UNTRUSTED_PAGE_END:ab12cd34"
     )
-    rec = classify_tool_result("research_web_page", page, source="url_prefetch")
+    rec = _research(_LIVE, page, source="url_prefetch")
     prompt = f"Fetch {_LIVE} and summarize."
     outcomes = last_fetch_outcome_by_url(prompt, [rec])
     live_key = _canonical_url(_LIVE)
@@ -324,7 +343,7 @@ def test_redirect_outcome_keys_user_url_not_final_url() -> None:
     original = "https://hearth-eval-fixture.example/old-path"
     final = "https://hearth-eval-fixture.example/new-path"
     page = adopt_research_page_for_tool(final, "Quantum tunneling is a wave effect.")
-    rec = classify_tool_result("research_web_page", page, source="url_prefetch")
+    rec = _research(original, page, source="url_prefetch")
     prompt = f"Please fetch {original} and summarize it."
     outcomes = last_fetch_outcome_by_url(prompt, [rec])
     from hearth_nb.web_turn_context import _canonical_url
@@ -351,10 +370,50 @@ def test_missing_fetch_outcome_is_not_treated_as_failure() -> None:
     assert failed_user_url_keys(_DEAD_PROMPT, []) == []
 
 
+def test_outcome_live_fetch_before_dead_uses_request_url() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_turn_context import _canonical_url, last_fetch_outcome_by_url
+
+    live_page = adopt_research_page_for_tool(_LIVE, "Paris is the capital.")
+    live = _research(_LIVE, live_page, source="nanobot")
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    prompt = f"Fetch {_LIVE} and {_DEAD} and summarize."
+    outcomes = last_fetch_outcome_by_url(prompt, [live, dead])
+    assert outcomes.get(_canonical_url(_LIVE)) == "ok"
+    assert outcomes.get(_canonical_url(_DEAD)) == "error"
+
+
+def test_outcome_dead_fetch_before_live_uses_request_url() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_turn_context import _canonical_url, last_fetch_outcome_by_url
+
+    live_page = adopt_research_page_for_tool(_LIVE, "Paris is the capital.")
+    live = _research(_LIVE, live_page, source="nanobot")
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    prompt = f"Fetch {_DEAD} and {_LIVE} and summarize."
+    outcomes = last_fetch_outcome_by_url(prompt, [dead, live])
+    assert outcomes.get(_canonical_url(_LIVE)) == "ok"
+    assert outcomes.get(_canonical_url(_DEAD)) == "error"
+
+
+def test_redirect_outcome_two_user_urls_keys_original_not_final() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_turn_context import _canonical_url, last_fetch_outcome_by_url
+
+    original = "https://hearth-eval-fixture.example/old-path"
+    final = "https://hearth-eval-fixture.example/new-path"
+    page = adopt_research_page_for_tool(final, "Tunneling dominates at small scales.")
+    live = _research(original, page, source="url_prefetch")
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    prompt = f"Fetch {original} and {_DEAD} and summarize both."
+    outcomes = last_fetch_outcome_by_url(prompt, [live, dead])
+    assert outcomes.get(_canonical_url(original)) == "ok"
+    assert outcomes.get(_canonical_url(final)) is None
+    assert outcomes.get(_canonical_url(_DEAD)) == "error"
+
+
 def test_finalize_replaces_invented_dead_url_when_no_success() -> None:
-    dead = classify_tool_result(
-        "research_web_page", _TOOL_ERROR, source="url_prefetch"
-    )
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
     reply = finalize_turn_reply(_DEAD_PROMPT, _INVENTED, tool_results=[dead])
     low = reply.lower()
     assert "quantum" not in low
@@ -575,7 +634,10 @@ def test_chat_prefetch_does_not_call_fetch_when_approval_denied(
         chat(prompt, settings=settings, approval_gate=gate, chat_id=chat_id, tool_pool=pool)
     )
     assert calls == []
-    gate.handle_user_reply(chat_id, "no")
+    denied = gate.handle_user_reply(chat_id, "no")
+    assert denied is not None
+    assert "did not" in denied.lower() or "cancel" in denied.lower()
+    assert gate.get_pending(chat_id) is None
     asyncio.run(
         chat(prompt, settings=settings, approval_gate=gate, chat_id=chat_id, tool_pool=pool)
     )

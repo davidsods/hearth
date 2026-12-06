@@ -9,6 +9,7 @@ from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.research_url_policy import research_url_from_tool_arguments
 from hearth_nb.turn_trace import update_turn
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.registry import offered_tool_names
@@ -57,11 +58,20 @@ class HearthIntegrityHook(AgentHook):
         params: Any,
         result: Any,
     ) -> None:
-        del context, tool, params
+        del context, tool
         name = str(getattr(tool_call, "name", "") or "unknown")
         text = "" if result is None else str(result)
+        call_id = str(getattr(tool_call, "id", "") or "")
+        request_url = research_url_from_tool_arguments(name, params)
         self._state.tool_results.append(
-            classify_tool_result(name, text, outcome="success", source="nanobot")
+            classify_tool_result(
+                name,
+                text,
+                outcome="success",
+                source="nanobot",
+                call_id=call_id,
+                request_url=request_url,
+            )
         )
 
     async def on_execute_tool_error(
@@ -72,10 +82,19 @@ class HearthIntegrityHook(AgentHook):
         params: Any,
         error: Any,
     ) -> None:
-        del context, tool, params
+        del context, tool
         name = str(getattr(tool_call, "name", "") or "unknown")
+        call_id = str(getattr(tool_call, "id", "") or "")
+        request_url = research_url_from_tool_arguments(name, params)
         self._state.tool_results.append(
-            classify_tool_result(name, str(error), outcome="failed", source="nanobot")
+            classify_tool_result(
+                name,
+                str(error),
+                outcome="failed",
+                source="nanobot",
+                call_id=call_id,
+                request_url=request_url,
+            )
         )
 
     def finalize_content(self, context: AgentHookContext, content: str | None) -> str | None:

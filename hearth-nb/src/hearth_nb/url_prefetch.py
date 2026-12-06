@@ -197,7 +197,12 @@ async def url_prefetch_user_message(
         )
     if integrity_state is not None:
         integrity_state.tool_results.append(
-            classify_tool_result("research_web_page", wrapped.shown, source="url_prefetch")
+            classify_tool_result(
+                "research_web_page",
+                wrapped.shown,
+                source="url_prefetch",
+                request_url=norm,
+            )
         )
 
     logger.info("URL prefetch ran ok=%s", not wrapped.failed)

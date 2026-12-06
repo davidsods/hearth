@@ -21,6 +21,7 @@ from hearth_nb.web_turn_context import (
     failed_user_url_keys,
     live_fetched_plaintext,
     research_fetch_blocked_by_approval,
+    search_fetched_plaintext,
     search_web_succeeded,
     succeeded_user_url_keys,
     web_turn_context_from_tool_results,
@@ -46,19 +47,13 @@ def _append_failed_url_notices(text: str, failed: Sequence[str]) -> str:
     return out
 
 
-def _drop_ungrounded_sentences(reply: str, page_plain: str) -> str:
-    """Keep sentences grounded in fetched live text (plus load-failure notices)."""
-    parts = [s.strip() for s in re.split(r"(?<=[.!?])\s+", (reply or "").strip()) if s.strip()]
-    kept: list[str] = []
-    for sentence in parts:
-        low = sentence.lower()
-        if "couldn't load" in low or "could not load" in low:
-            kept.append(sentence)
-        elif reply_shares_fetched_page(sentence, page_plain):
-            kept.append(sentence)
-    if kept:
-        return " ".join(kept)
-    return grounded_fallback_from_page(page_plain)
+_SEGMENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _ground_segments(reply: str, page_plain: str) -> str:
+    parts = [s.strip() for s in _SEGMENT_SPLIT.split((reply or "").strip()) if s.strip()]
+    kept = [segment for segment in parts if reply_shares_fetched_page(segment, page_plain)]
+    return " ".join(kept) if kept else ""
 
 
 def _finalize_baseline_dead_url_honest(
@@ -69,8 +64,6 @@ def _finalize_baseline_dead_url_honest(
     if not urls_from_user_text(user_text):
         return reply
     if research_fetch_blocked_by_approval(tool_results):
-        return reply
-    if search_web_succeeded(tool_results):
         return reply
     ctx = web_turn_context_from_tool_results(tool_results)
     if "research_web_page" not in ctx.tools_invoked:
@@ -83,11 +76,16 @@ def _finalize_baseline_dead_url_honest(
 
     if succeeded:
         live_plain = live_fetched_plaintext(user_text, tool_results)
-        text = _append_failed_url_notices(reply or "", failed)
-        if live_plain:
-            text = _drop_ungrounded_sentences(text, live_plain)
-        return text
+        text = _ground_segments(reply or "", live_plain) if live_plain else (reply or "")
+        if not text.strip() and live_plain:
+            text = grounded_fallback_from_page(live_plain)
+        return _append_failed_url_notices(text, failed)
 
+    search_plain = search_fetched_plaintext(tool_results)
+    if search_plain and search_web_succeeded(tool_results):
+        grounded = _ground_segments(reply or "", search_plain)
+        if grounded.strip():
+            return grounded
     if ctx.research_failure == "empty":
         return _EMPTY_PAGE_REPLY
     return _PLAIN_FETCH_FAILURE

@@ -155,32 +155,32 @@ def _urls_mentioned_in_tool_content(content: str, *, failed: bool) -> set[str]:
     return set()
 
 
+def _research_outcome_url(rec: ToolResultRecord) -> str:
+    if rec.name != "research_web_page":
+        return ""
+    if rec.request_url:
+        return _canonical_url(rec.request_url)
+    if _tool_failed(rec):
+        keys = _urls_mentioned_in_tool_content(rec.content or "", failed=True)
+        if keys:
+            return next(iter(keys))
+    return ""
+
+
 def last_fetch_outcome_by_url(
     user_text: str,
     tool_results: Sequence[ToolResultRecord],
 ) -> dict[str, str]:
-    """Last research_web_page outcome keyed on the user-requested URL (not redirect target)."""
-    user_urls = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
+    """Last research_web_page outcome keyed on the tool-call url argument."""
+    del user_text
     outcomes: dict[str, str] = {}
-    pending = list(user_urls)
     for rec in tool_results:
         if rec.name != "research_web_page":
             continue
-        failed = _tool_failed(rec)
-        if failed:
-            keys = _urls_mentioned_in_tool_content(rec.content or "", failed=True)
-            if keys:
-                for key in keys:
-                    outcomes[key] = "error"
-                    if key in pending:
-                        pending.remove(key)
-            elif pending:
-                outcomes[pending.pop(0)] = "error"
-        elif pending:
-            outcomes[pending.pop(0)] = "ok"
-        else:
-            for key in _urls_mentioned_in_tool_content(rec.content or "", failed=False):
-                outcomes[key] = "ok"
+        key = _research_outcome_url(rec)
+        if not key:
+            continue
+        outcomes[key] = "error" if _tool_failed(rec) else "ok"
     return outcomes
 
 
@@ -240,33 +240,29 @@ def live_fetched_plaintext(
     tool_results: Sequence[ToolResultRecord],
 ) -> str:
     outcomes = last_fetch_outcome_by_url(user_text, tool_results)
-    ok_keys = {k for k, v in outcomes.items() if v == "ok"}
     plain_by_url: dict[str, str] = {}
-    pending = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
     for rec in tool_results:
-        if rec.name != "research_web_page":
+        if rec.name != "research_web_page" or _tool_failed(rec):
             continue
-        failed = _tool_failed(rec)
-        if failed:
-            keys = _urls_mentioned_in_tool_content(rec.content or "", failed=True)
-            if keys:
-                for key in keys:
-                    if key in pending:
-                        pending.remove(key)
-            elif pending:
-                pending.pop(0)
-            continue
-        key = pending.pop(0) if pending else ""
-        if not key:
-            mentioned = _urls_mentioned_in_tool_content(rec.content or "", failed=False)
-            key = next(iter(mentioned), "")
-        if key not in ok_keys:
+        key = _research_outcome_url(rec)
+        if not key or outcomes.get(key) != "ok":
             continue
         plain = _page_plaintext_from_tool_content(rec.content or "")
         if plain and plain != "(empty page)":
             plain_by_url[key] = plain
     user_order = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
     parts = [plain_by_url[u] for u in user_order if u in plain_by_url]
+    return "\n".join(parts) if parts else ""
+
+
+def search_fetched_plaintext(tool_results: Sequence[ToolResultRecord]) -> str:
+    parts: list[str] = []
+    for rec in tool_results:
+        if rec.name != "search_web" or _tool_failed(rec):
+            continue
+        plain = _page_plaintext_from_tool_content(rec.content or "")
+        if plain and plain != "(empty page)":
+            parts.append(plain)
     return "\n".join(parts) if parts else ""
 
 
