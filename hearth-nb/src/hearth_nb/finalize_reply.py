@@ -39,7 +39,7 @@ def finalize_turn_reply(
         tool_results=tool_results,
         pattern_saved=pattern_saved,
     )
-    web_ctx = web_turn_context_from_tool_results(tool_results)
+    web_ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
     # Baseline injection defense (HEA-200): always ground web replies from tool text.
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
     text = ensure_web_sources_cited(

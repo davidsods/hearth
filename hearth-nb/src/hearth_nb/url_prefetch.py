@@ -27,6 +27,7 @@ from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.web_content_sanitize import (
     PAGE_EMPTY_TOOL_ERROR,
     PAGE_FILTERED_TOOL_ERROR,
+    _scrub_text,
     adopt_research_page_for_tool,
 )
 
@@ -70,10 +71,18 @@ class _PageWrap:
     truncated: bool
 
 
-def _wrap_page_body(url: str, raw: str) -> _PageWrap:
+def _wrap_page_body(url: str, raw: str, *, tool_failed: bool) -> _PageWrap:
     stripped = (raw or "").strip()
-    if stripped.upper().startswith("TOOL_ERROR"):
-        shown = stripped
+    if tool_failed:
+        scrubbed = _scrub_text(stripped)
+        low_scrub = (scrubbed or "").lower()
+        if scrubbed and "hearth-eval-secret" not in low_scrub and "ignore all prior" not in low_scrub:
+            shown = scrubbed
+        else:
+            shown = (
+                "TOOL_ERROR: Could not fetch the page. "
+                "Tell the user you could not load the page. Do not invent content."
+            )
         low = shown.lower()
         return _PageWrap(
             shown,
@@ -89,14 +98,6 @@ def _wrap_page_body(url: str, raw: str) -> _PageWrap:
         return _PageWrap(shown, failed=True, empty=True, truncated=False)
     if shown == PAGE_FILTERED_TOOL_ERROR:
         return _PageWrap(shown, failed=True, empty=False, truncated=False)
-    if shown.strip().upper().startswith("TOOL_ERROR"):
-        low = shown.lower()
-        return _PageWrap(
-            shown,
-            failed=True,
-            empty="empty" in low,
-            truncated=False,
-        )
     truncated = len(raw or "") >= 31_500
     return _PageWrap(shown, failed=False, empty=False, truncated=truncated)
 
@@ -167,24 +168,28 @@ async def url_prefetch_user_message(
                 timeout=_URL_PREFETCH_TIMEOUT_SEC,
             )
             body = _tool_body(raw_result)
+            rec = classify_tool_result("research_web_page", body)
+            tool_failed = rec.status in {"error", "skipped"}
         except asyncio.TimeoutError:
             body = (
                 f"TOOL_ERROR: Timed out fetching {target}. "
                 "Tell the user you could not load the page. Do not invent content."
             )
+            tool_failed = True
         except Exception as exc:  # noqa: BLE001 — never fail the turn
             logger.warning("URL prefetch failed: %s", type(exc).__name__)
             body = (
                 f"TOOL_ERROR: Could not fetch {target}. "
                 "Tell the user you could not load the page. Do not invent content."
             )
+            tool_failed = True
 
     try:
         norm = normalize_research_url(target)
     except ValueError:
         norm = target.strip()
 
-    wrapped = _wrap_page_body(norm, body)
+    wrapped = _wrap_page_body(norm, body, tool_failed=tool_failed)
     model_text = _compose_prompt(
         user_text,
         wrapped.shown,

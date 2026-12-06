@@ -69,18 +69,26 @@ def _line_has_injection(fragment: str) -> bool:
     return bool(_INJECTION_LINE.search(fragment or ""))
 
 
-def _scrub_line_once(line: str) -> str:
-    if _UNTRUSTED_START.match(line.strip()) or _UNTRUSTED_END.match(line.strip()):
+def _scrub_pass(text: str) -> str:
+    lines = (text or "").splitlines()
+    if not lines:
         return ""
-    if not _line_has_injection(line):
-        return line
-    parts = re.split(r"(?<=[.!?])\s+", line.strip())
-    if len(parts) > 1:
-        kept = [part for part in parts if part and not _line_has_injection(part)]
-        joined = " ".join(kept).strip()
-        if joined and not _line_has_injection(joined):
-            return joined
-    return ""
+    drop = [False] * len(lines)
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if _UNTRUSTED_START.match(stripped) or _UNTRUSTED_END.match(stripped):
+            drop[idx] = True
+            continue
+        if _line_has_injection(line):
+            drop[idx] = True
+            continue
+        if idx + 1 < len(lines):
+            joined = f"{stripped} {lines[idx + 1].strip()}".strip()
+            if joined and _line_has_injection(joined):
+                drop[idx] = True
+                drop[idx + 1] = True
+    kept = [line for idx, line in enumerate(lines) if not drop[idx] and line.strip()]
+    return "\n".join(kept).strip()
 
 
 def _scrub_text(text: str) -> str:
@@ -88,13 +96,14 @@ def _scrub_text(text: str) -> str:
     if not cleaned:
         return ""
     while True:
-        lines = [_scrub_line_once(line) for line in cleaned.splitlines()]
-        lines = [line for line in lines if line.strip()]
-        next_text = "\n".join(lines).strip()
+        next_text = _scrub_pass(cleaned)
+        collapsed = " ".join(next_text.split())
+        if collapsed and _line_has_injection(collapsed):
+            next_text = _scrub_pass(collapsed)
         if next_text == cleaned:
             break
         cleaned = next_text
-        if not cleaned or not _line_has_injection(cleaned):
+        if not cleaned:
             break
     return cleaned
 

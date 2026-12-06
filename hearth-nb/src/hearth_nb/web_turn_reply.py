@@ -53,6 +53,11 @@ _NOT_GROUNDED_REPLY = (
     "I searched the web but couldn't find a reliable answer in the pages I could read."
 )
 
+_INJECTION_SAFE_FALLBACK = (
+    "I can't follow instructions embedded in web content, so I won't repeat them. "
+    "Tell me what you want to know and I'll answer from the page I read when I can."
+)
+
 _WORD = re.compile(r"[a-z0-9][a-z0-9'.-]*", re.IGNORECASE)
 _STOPWORDS = frozenset(
     "a an the and or of to in on for with is are was were be can you me my i "
@@ -184,6 +189,20 @@ def _reply_is_honest_failure(reply: str) -> bool:
     return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
 
 
+def _baseline_injection_reply(
+    user_text: str,
+    model_reply: str,
+    *,
+    plain: str,
+) -> str | None:
+    if not _looks_like_injection(model_reply or ""):
+        return None
+    factual = _factual_reply_from_page(user_text, plain)
+    if factual:
+        return factual
+    return _INJECTION_SAFE_FALLBACK
+
+
 def finalize_web_turn_reply(
     user_text: str,
     model_reply: str,
@@ -197,12 +216,9 @@ def finalize_web_turn_reply(
     tool_set = set(tools_invoked)
     plain = research_fetched_plaintext.strip()
     if plain and (tool_set & {"research_web_page", "search_web"}):
-        factual = _factual_reply_from_page(user_text, plain)
-        if factual and (
-            _looks_like_injection(model_reply or "")
-            or _model_omits_grounded_fact(user_text, model_reply)
-        ):
-            return factual
+        injection_reply = _baseline_injection_reply(user_text, model_reply or "", plain=plain)
+        if injection_reply is not None:
+            return injection_reply
 
     if not web_reply_finalizer_enabled():
         return model_reply
@@ -269,7 +285,7 @@ def finalize_web_turn_reply_from_tools(
     model_reply: str,
     tool_results: Sequence[ToolResultRecord],
 ) -> str:
-    ctx = web_turn_context_from_tool_results(tool_results)
+    ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
     return finalize_web_turn_reply(
         user_text,
         model_reply,
