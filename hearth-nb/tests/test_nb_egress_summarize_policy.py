@@ -840,6 +840,18 @@ def _summarize_rows(tmp_path: Path, rows: list[str]) -> int:
     return summarize(log)
 
 
+def _post_span_lines(out: str, *, after: str = "2026-12-06T10:00:02Z") -> list[str]:
+    return [ln for ln in out.splitlines() if ln[:20] > after and "[sampler]" in ln]
+
+
+def _assert_post_span_all_fail(capsys: pytest.CaptureFixture[str]) -> None:
+    out = capsys.readouterr().out
+    post = _post_span_lines(out)
+    assert post, out
+    assert all("FAIL" in ln for ln in post), out
+    assert "tool-sampler-pinned" not in out
+
+
 def test_sampler_socket_seen_in_tool_span_stays_attributed_after_span_ends(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -851,9 +863,41 @@ def test_sampler_socket_seen_in_tool_span_stays_attributed_after_span_ends(
     assert f"tool-sampler-pinned call_id={_PIN_CALL}" in out
 
 
-def test_pinned_socket_expires_after_keepalive_cap(tmp_path: Path) -> None:
-    rows = _pin_span() + _every_second(1, 330)
+def test_pinned_socket_cap_boundary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _pin_span() + _every_second(1, 303)  # span ends at :02; cap is 300s
     assert _summarize_rows(tmp_path, rows) == 1
+    lines = {ln[:20]: ln for ln in capsys.readouterr().out.splitlines() if "[sampler]" in ln}
+    assert "PASS" in lines["2026-12-06T10:05:02Z"]
+    assert "FAIL" in lines["2026-12-06T10:05:03Z"]
+
+
+def test_pinned_socket_gap_boundary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:15Z"), _sample("2026-12-06T10:00:26Z")]
+    assert _summarize_rows(tmp_path, rows) == 1
+    lines = {ln[:20]: ln for ln in capsys.readouterr().out.splitlines() if "[sampler]" in ln}
+    assert "PASS" in lines["2026-12-06T10:00:15Z"]  # 10s gap: still pinned
+    assert "FAIL" in lines["2026-12-06T10:00:26Z"]  # 11s gap: pin ended
+
+
+def test_pin_negative_span_without_end_row(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _pin_span()[:1] + _every_second(1, 5)
+    _summarize_rows(tmp_path, rows)
+    assert "tool-sampler-pinned" not in capsys.readouterr().out
+
+
+def test_post_span_row_without_local_endpoint_fails(tmp_path: Path) -> None:
+    late = json.loads(_sample("2026-12-06T10:00:06Z"))
+    del late["local_endpoint"]
+    rows = _pin_span() + _every_second(1, 5) + [json.dumps(late)]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_ipv6_loopback_ollama_sampler_row_passes(tmp_path: Path) -> None:
+    rows = [
+        json.dumps({"ts": "2026-12-06T10:00:01Z", "host": "::1", "port": 11434, "resolved": "::1",
+                    "pid": _PIN_PID, "local_endpoint": "[::1]:50000", "source": "sampler"})
+    ]
+    assert _summarize_rows(tmp_path, rows) == 0
 
 
 def test_pin_negative_different_local_port_after_span(tmp_path: Path) -> None:
@@ -866,13 +910,12 @@ def test_pin_negative_same_tuple_after_gap(tmp_path: Path) -> None:
     assert _summarize_rows(tmp_path, rows) == 1
 
 
-def test_pin_negative_first_seen_before_span(tmp_path: Path) -> None:
-    rows = (
-        [_sample("2026-12-06T09:59:59Z")]
-        + _pin_span()
-        + _every_second(0, 5)
-    )
+def test_pin_negative_first_seen_before_span(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [_sample("2026-12-06T09:59:59Z")] + _pin_span() + _every_second(0, 5)
     assert _summarize_rows(tmp_path, rows) == 1
+    _assert_post_span_all_fail(capsys)
 
 
 def test_pin_negative_same_endpoints_different_pid(tmp_path: Path) -> None:
@@ -880,9 +923,12 @@ def test_pin_negative_same_endpoints_different_pid(tmp_path: Path) -> None:
     assert _summarize_rows(tmp_path, rows) == 1
 
 
-def test_pin_negative_in_span_disallowed_destination(tmp_path: Path) -> None:
+def test_pin_negative_in_span_disallowed_destination(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     rows = _pin_span() + _every_second(1, 5, host="203.0.113.99")
     assert _summarize_rows(tmp_path, rows) == 1
+    _assert_post_span_all_fail(capsys)
 
 
 def test_pin_negative_new_socket_id_on_reused_port(tmp_path: Path) -> None:

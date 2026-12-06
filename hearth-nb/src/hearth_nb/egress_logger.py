@@ -304,7 +304,8 @@ def _parse_proc_net_tcp(text: str, pid: int) -> list[tuple[str, int, int, str | 
                 if local_host is not None and local_port is not None
                 else None
             )
-            rows.append((host, port, pid, local_endpoint, None))
+            inode = cols[9] if len(cols) > 9 and cols[9].isdigit() else None
+            rows.append((host, port, pid, local_endpoint, f"inode:{inode}" if inode else None))
     return rows
 
 

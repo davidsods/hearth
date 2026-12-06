@@ -703,8 +703,11 @@ def _build_sampler_socket_index(
         pin, last_seen = state[key]
         if pin is None:
             continue
-        if ts - last_seen > _SAMPLER_PIN_MAX_GAP or (
-            pin.end is not None and ts - pin.end > _SAMPLER_PIN_MAX_AFTER_SPAN
+        # Fail closed: a span with no end row (crash, truncated log) never pins.
+        if (
+            pin.end is None
+            or ts - last_seen > _SAMPLER_PIN_MAX_GAP
+            or ts - pin.end > _SAMPLER_PIN_MAX_AFTER_SPAN
         ):
             state[key] = (None, ts)
             continue
