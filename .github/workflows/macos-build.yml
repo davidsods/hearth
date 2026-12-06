@@ -3,7 +3,10 @@ name: macOS build (Hearth.app)
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "cursor/**"
+      - "dlsotir/**"
     paths-ignore:
       - "docs/**"
       - "**/*.md"
@@ -16,8 +19,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: macos-build-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read

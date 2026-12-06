@@ -66,6 +66,16 @@ PR | sha | CI | eval | flag | ticket | model+fast
 
 At most **five open PRs** may touch [**hot files**](../AGENTS.md#hot-files) at once. Queue or split work if the limit is hit.
 
+### (h) Agent branches — first commit and CI
+
+Cloud and Cursor agents working on **`cursor/**`** (and the same rules for **`dlsotir/**`**) must keep every pushed commit covered by CI:
+
+1. **Open the PR on the first commit** to the branch. Do not batch a second commit with the first push and only then open the PR.
+2. **Never amend or force-push the first SHA** after the PR is open. Add follow-up commits or rebase onto `main` instead so `pull_request` checks attach to new heads without orphaning the opening commit.
+3. **Before the first push**, run `python3 -m pytest hearth-nb/tests -q --tb=short` from the repo root (with the project venv / `pip install -e ".[dev]"` as in [AGENTS.md](../AGENTS.md)), plus any root `tests/` modules your change touches.
+
+CI runs on **push** to `main`, `cursor/**`, and `dlsotir/**` (subject to each workflow’s `paths` / `paths-ignore` filters) and on **pull_request** to `main`, with concurrency so the two events for the same branch do not burn duplicate runners; pushes to **`main`** are never auto-cancelled.
+
 ## Required checks on `main`
 
 Branch protection (and `scripts/ci-check-sha.sh`) expect these **CI** workflow jobs on the merge commit:
