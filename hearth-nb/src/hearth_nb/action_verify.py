@@ -186,29 +186,41 @@ def _outbound_message_request(text: str) -> bool:
     return bool(re.search(r"\bsend\b", low) and re.search(r"\b(?:message|text)\b", low))
 
 
-def stub_capability_template(user_text: str) -> str | None:
+def stub_capability_template(
+    user_text: str,
+    *,
+    tool_results: Sequence[ToolResultRecord] | None = None,
+) -> str | None:
     """Fixed sentence when the user asked for a capability that is not real.
 
-    ``None`` when this is not one of those requests, or the backing tool is real.
+    ``None`` when this is not one of those requests, the backing tool is real, or a
+  tool for that capability already ran this turn (e.g. approval-pending send_email).
     The sentence is a constant, not model text.
     """
     text = user_text or ""
     if user_message_is_in_chat_reply_instruction(text):
         return None
+    invoked = {rec.name for rec in (tool_results or ())}
     if user_message_requests_stub_capability(text):
         low = text.lower()
         if "remind" in low:
-            if _catalog_real("add_reminder"):
+            if invoked & _REMINDER_TOOLS or _catalog_real("add_reminder"):
                 return None
             return MSG_STUB_REMINDER
         if _email_request(text):
             searching = "search" in low
+            email_tools = frozenset({"send_email", "search_email"})
+            if invoked & email_tools:
+                return None
             if searching and _catalog_real("search_email"):
                 return None
             if not searching and _catalog_real("send_email"):
                 return None
             return MSG_STUB_EMAIL
         if "calendar" in low or re.search(r"what(?:'s|s| is)\s+on\s+", low):
+            calendar_tools = _CALENDAR_TOOLS | frozenset({"list_calendar_events"})
+            if invoked & calendar_tools:
+                return None
             if _calendar_write_request(text):
                 if _catalog_real("create_calendar_event"):
                     return None
@@ -218,6 +230,8 @@ def stub_capability_template(user_text: str) -> str | None:
             return MSG_STUB_CALENDAR
         return MSG_STUB_GENERIC
     if _outbound_message_request(text) and not _catalog_real("send_outbound_message"):
+        if "send_outbound_message" in invoked:
+            return None
         return MSG_STUB_SEND
     return None
 
@@ -601,7 +615,7 @@ def verify_claimed_actions(
     sentence. That sentence says the capability is not available yet and that
     nothing was done.
     """
-    templated = stub_capability_template(user_text)
+    templated = stub_capability_template(user_text, tool_results=tool_results)
     if templated is not None:
         if (reply or "") != templated:
             _log_correction(["stub"], "unavailable_capability", tool_results)

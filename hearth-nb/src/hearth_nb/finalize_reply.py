@@ -28,7 +28,9 @@ def finalize_turn_reply(
     memory: Any | None = None,
     pattern_saved: tuple[str, str] | None = None,
 ) -> str:
-    text = finalize_stub_capability_turn_reply(user_text, reply or "")
+    text = finalize_stub_capability_turn_reply(
+        user_text, reply or "", tool_results=tool_results
+    )
     text = sanitize_assistant_reply(text)
     text = redact_secrets(text)
     text = honest_executor_reply(text)

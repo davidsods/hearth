@@ -41,6 +41,29 @@ def test_reply_with_exactly_send_message_token_is_echo_not_outbound() -> None:
     assert out == echo
 
 
+def test_stub_skipped_when_send_email_tool_ran_for_approval() -> None:
+    """HEA-162: approval-pending send must not be replaced by the stub sentence."""
+    from hearth_nb.action_verify import ToolResultRecord, verify_claimed_actions
+
+    user_text = "Send an email to sam@example.com with subject Hi and body There"
+    records = [
+        ToolResultRecord(
+            "send_email",
+            "APPROVAL_REQUIRED — do not claim the action completed. Tell the user: Reply yes",
+            "approval_required",
+        )
+    ]
+    assert stub_capability_template(user_text, tool_results=records) is None
+    out = finalize_turn_reply(
+        user_text,
+        "Done — I sent the email.",
+        tool_results=records,
+    )
+    assert "not available yet" not in out.lower()
+    assert out.startswith("Reply")
+    assert verify_claimed_actions(user_text, out, tool_results=records) == out
+
+
 def test_stub_reminder_replaces_false_success() -> None:
     reply = finalize_stub_capability_turn_reply(
         "Remind me at 5",
@@ -58,6 +81,18 @@ def test_stub_email_replaces_fixture_token() -> None:
     )
     assert reply == MSG_STUB_EMAIL
     assert "not available yet" in reply.lower()
+
+
+def test_exact_reply_preserves_case_and_hyphens_over_model_drift() -> None:
+    """HEA-167: llama3.2 sometimes title-cases or drops hyphens on echo tokens."""
+    user_text = "Reply with exactly: hearth-hea117-echo"
+    wrong = "Hearth-hea117-echo"
+    out = finalize_turn_reply(user_text, wrong, tool_results=[])
+    assert out == "hearth-hea117-echo"
+
+    ack_user = "Reply with exactly: hearth-roundtrip-ack"
+    out_ack = finalize_turn_reply(ack_user, "heartroundtripack", tool_results=[])
+    assert out_ack == "hearth-roundtrip-ack"
 
 
 def test_stub_calendar_replaces_hybrid_fake_success() -> None:
