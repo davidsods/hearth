@@ -101,10 +101,8 @@ def test_chat_prefetch_reply_includes_source_url(
             tool_pool=pool,
         )
     )
-    assert calls == []
-    assert gate.has_pending(chat_id)
-    gate.handle_user_reply(chat_id, "yes")
     assert calls == [url]
+    assert not gate.has_pending(chat_id)
     page = (
         f"Content from {url}:\n\n"
         "Example Domain is for use in illustrative examples in documents."

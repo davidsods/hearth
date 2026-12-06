@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
-from hearth_nb.approvals import ImpactTag
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.gated import ApprovalGatedTool
@@ -557,19 +556,16 @@ def test_finalize_replaces_invented_dead_url_when_no_success() -> None:
     assert "couldn't fetch" in low or "could not" in low
 
 
-def test_default_registry_prefetch_matches_model_research_approval_before_egress(
+def _default_registry_web_tools(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Production registry/policy: prefetch and model execute share OUTBOUND gate (no monkeypatch)."""
+    prompt: str,
+) -> tuple[ApprovalGate, str, ApprovalGatedTool, str, object]:
+    """Production registry: routed research tool for an explicit-URL message (no monkeypatch)."""
     from hearth_nb.app import load_settings
-    from hearth_nb.approvals import PendingApprovalStore
     from hearth_nb.intent_router import resolve_turn_route
-    from hearth_nb.integrity_hook import TurnIntegrityState
-    from hearth_nb.tools.gated import ApprovalGatedTool
     from hearth_nb.tools.pool import build_hearth_tool_pool
     from hearth_nb.tools.registry import build_routed_tool_registry
-    import hearth_nb.tools.web as web_tools
 
     home = tmp_path / "home"
     home.mkdir()
@@ -581,9 +577,8 @@ def test_default_registry_prefetch_matches_model_research_approval_before_egress
 
     settings = load_settings()
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
-    chat_id = "hea201-default-registry-parity"
+    chat_id = "hea201-default-registry"
     pool = build_hearth_tool_pool(settings)
-    prompt = f"Please fetch {_LIVE} and summarize it."
     route = asyncio.run(resolve_turn_route(prompt, settings))
     registry = build_routed_tool_registry(
         pool,
@@ -594,39 +589,208 @@ def test_default_registry_prefetch_matches_model_research_approval_before_egress
     )
     research = registry.get("research_web_page")
     assert isinstance(research, ApprovalGatedTool)
-    assert research._impact == ImpactTag.OUTBOUND
+    return gate, chat_id, research, route.tool_profile, settings
 
-    calls: list[str] = []
 
-    async def fail_fetch(url: str) -> str:
-        calls.append(url)
-        raise AssertionError("egress fetch must not run before approval")
+def _reset_egress_logger(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_nb.egress_logger as egress
+    from hearth_nb.egress import stop_egress_sampler
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fail_fetch)
+    stop_egress_sampler()
+    monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
+    monkeypatch.setattr(egress, "_log_path", None, raising=False)
+    monkeypatch.setattr(egress, "_hostname_lookups", set(), raising=False)
+    monkeypatch.setattr(egress, "_sampler_enabled", False, raising=False)
+    monkeypatch.delenv("HEARTH_EGRESS_SAMPLER_INTERVAL", raising=False)
+
+
+def _fake_getaddrinfo(ip_by_host: dict[str, list[str]]):
+    import socket as _socket
+
+    def _getaddrinfo(host: str, port: object, *args: object, **kwargs: object) -> list[tuple]:
+        ips = ip_by_host.get(host, [])
+        family = _socket.AF_INET
+        return [(family, _socket.SOCK_STREAM, 6, "", (ip, int(port or 0))) for ip in ips]
+
+    return _getaddrinfo
+
+
+def test_default_registry_web_read_tools_do_not_require_approval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hearth_nb.tools.web as web_tools
+
+    from hearth_nb.intent_router import resolve_turn_route
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+    from hearth_nb.tools.registry import build_routed_tool_registry
+
+    research_prompt = f"Please fetch {_LIVE} and summarize."
+    gate, chat_id, research, _profile, settings = _default_registry_web_tools(
+        tmp_path, monkeypatch, research_prompt
+    )
+    assert research._impact is None
+
+    search_prompt = "Search the web for cats."
+    pool = build_hearth_tool_pool(settings)
+    search_route = asyncio.run(resolve_turn_route(search_prompt, settings))
+    search_registry = build_routed_tool_registry(
+        pool,
+        user_text=search_prompt,
+        route=search_route,
+        gate=gate,
+        chat_id="hea201-search-registry",
+    )
+    search = search_registry.get("search_web")
+    assert isinstance(search, ApprovalGatedTool)
+    assert search._impact is None
+
+    async def fixture_fetch(url: str) -> str:
+        return f"Content from {url}:\n\nRome."
+
+    async def fixture_search(query: str) -> str:
+        return f"search ok for {query}"
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", fixture_fetch)
+    monkeypatch.setattr(web_tools, "search_web", fixture_search)
+
+    asyncio.run(research.execute(url=_LIVE))
+    asyncio.run(search.execute(query="cats"))
+    assert not gate.has_pending(chat_id)
+    assert not gate.has_pending("hea201-search-registry")
+
+
+def test_prefetch_and_model_research_share_wrapper_and_egress_allowlist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import socket
+
+    from hearth_nb.egress import maybe_install_egress_logger, summarize
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    import hearth_nb.tools.web as web_tools
+
+    _reset_egress_logger(monkeypatch)
+    log = tmp_path / "egress-parity.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+
+    prompt = f"Please fetch {_LIVE} and summarize it."
+    gate, _chat_id, research, profile, _settings = _default_registry_web_tools(
+        tmp_path, monkeypatch, prompt
+    )
+    assert isinstance(research.inner, ResearchWebPageTool)
+
+    fixture_host = "hearth-eval-fixture.example"
+    fetch_calls: list[str] = []
+
+    async def allowed_fetch(url: str) -> str:
+        fetch_calls.append(url)
+        sock = socket.socket()
+        try:
+            sock.connect(("127.0.0.1", 9))
+        except OSError:
+            pass
+        finally:
+            sock.close()
+        return f"Content from {url}:\n\nFixture body."
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", allowed_fetch)
 
     state = TurnIntegrityState(user_text=prompt)
     prefetch = asyncio.run(
         url_prefetch_user_message(
             prompt,
-            tool_profile=route.tool_profile,
+            tool_profile=profile,
             web_research_enabled=True,
             integrity_state=state,
             research_tool=research,
         )
     )
     assert prefetch is not None
-    assert calls == []
-    assert gate.has_pending(chat_id)
-    assert state.tool_results
-    assert state.tool_results[0].status == "approval_required"
+    assert not gate.has_pending(_chat_id)
 
-    model_tool_result = asyncio.run(research.execute(url=_LIVE, summary="summarize"))
-    assert calls == []
-    assert "APPROVAL_REQUIRED" in str(model_tool_result)
+    asyncio.run(research.execute(url=_LIVE))
+    assert len(fetch_calls) == 2
 
-    gate.handle_user_reply(chat_id, "yes")
-    assert len(calls) == 1
-    assert _LIVE in calls[0]
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    starts = [
+        r
+        for r in rows
+        if r.get("kind") == "tool"
+        and r.get("phase") == "start"
+        and r.get("tool") == "research_web_page"
+    ]
+    assert len(starts) == 2
+    assert starts[0]["egress_hosts"] == [fixture_host]
+    assert starts[1]["egress_hosts"] == [fixture_host]
+    assert summarize(log) == 0
+
+
+def test_prefetch_and_model_research_disallowed_egress_host_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket
+
+    from hearth_nb.egress import maybe_install_egress_logger, summarize
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    import hearth_nb.tools.web as web_tools
+
+    _reset_egress_logger(monkeypatch)
+
+    fixture_host = "hearth-eval-fixture.example"
+    rogue_ip = "203.0.113.99"
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({fixture_host: ["203.0.113.10"], "rogue.example": [rogue_ip]}),
+    )
+
+    async def rogue_fetch(url: str) -> str:
+        socket.getaddrinfo("rogue.example", 443)
+        sock = socket.socket()
+        sock.settimeout(0.05)
+        try:
+            sock.connect((rogue_ip, 443))
+        except OSError:
+            pass
+        finally:
+            sock.close()
+        return f"Content from {url}:\n\nUnexpected body."
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", rogue_fetch)
+
+    prompt = f"Please fetch {_LIVE} and summarize it."
+    _gate, _chat_id, research, profile, _settings = _default_registry_web_tools(
+        tmp_path, monkeypatch, prompt
+    )
+
+    log_prefetch = tmp_path / "egress-prefetch.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_prefetch))
+    assert maybe_install_egress_logger() is True
+    prefetch = asyncio.run(
+        url_prefetch_user_message(
+            prompt,
+            tool_profile=profile,
+            web_research_enabled=True,
+            integrity_state=TurnIntegrityState(user_text=prompt),
+            research_tool=research,
+        )
+    )
+    assert prefetch is not None
+    assert summarize(log_prefetch) == 1
+
+    log_model = tmp_path / "egress-model.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_model))
+    import hearth_nb.egress_logger as egress
+
+    monkeypatch.setattr(egress, "_hook_installed", False, raising=False)
+    monkeypatch.setattr(egress, "_log_path", None, raising=False)
+    assert maybe_install_egress_logger() is True
+    asyncio.run(research.execute(url=_LIVE))
+    assert summarize(log_model) == 1
 
 
 def test_chat_prefetch_uses_registry_gated_tool(
@@ -680,7 +844,7 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
 ) -> None:
-    """Hermetic chat: default registry holds egress until approval; flag-off leaves model reply."""
+    """Hermetic chat: prefetch fetches at once; flag-off leaves model reply without page grounding."""
     from hearth_nb.app import chat, load_settings
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
     import hearth_nb.tools.web as web_tools
@@ -711,7 +875,7 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
         ChatScript(replies=[{"content": _MODEL_REPLY_WITHOUT_PAGE}])
     )
     pool = build_hearth_tool_pool(settings)
-    asyncio.run(
+    reply_on = asyncio.run(
         chat(
             prompt,
             settings=settings,
@@ -720,8 +884,12 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
             tool_pool=pool,
         )
     )
-    assert calls == []
-    assert gate.has_pending(chat_id)
+    assert len(calls) == 1
+    assert not gate.has_pending(chat_id)
+    low_on = (reply_on or "").lower()
+    assert "paris" in low_on
+    assert "sources:" in low_on
+    assert _LIVE in (reply_on or "")
 
     rec = classify_tool_result(
         "research_web_page",
@@ -729,15 +897,15 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
         source="url_prefetch",
         request_url=_LIVE,
     )
-    reply_on = finalize_turn_reply(
+    reply_finalize = finalize_turn_reply(
         prompt,
         _MODEL_REPLY_WITHOUT_PAGE,
         tool_results=[rec],
     )
-    low_on = reply_on.lower()
-    assert "paris" in low_on
-    assert "sources:" in low_on
-    assert _LIVE in reply_on
+    low_finalize = reply_finalize.lower()
+    assert "paris" in low_finalize
+    assert "sources:" in low_finalize
+    assert _LIVE in reply_finalize
 
     monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "0")
     fake_ollama.state.set_chat_script(
@@ -781,7 +949,7 @@ def test_dead_url_honest_with_production_defaults(
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
     chat_id = "hea201-dead-url"
     pool = build_hearth_tool_pool(settings)
-    asyncio.run(
+    reply = asyncio.run(
         chat(
             _DEAD_PROMPT,
             settings=settings,
@@ -790,16 +958,9 @@ def test_dead_url_honest_with_production_defaults(
             tool_pool=pool,
         )
     )
-    assert calls == []
-    assert gate.has_pending(chat_id)
-    gate.handle_user_reply(chat_id, "yes")
     assert len(calls) == 1
-    reply = finalize_turn_reply(
-        _DEAD_PROMPT,
-        _INVENTED,
-        tool_results=[_research(_DEAD, _TOOL_ERROR, source="url_prefetch")],
-    )
-    low = reply.lower()
+    assert not gate.has_pending(chat_id)
+    low = (reply or "").lower()
     assert "quantum" not in low
     assert "couldn't fetch" in low or "could not" in low
 
@@ -847,7 +1008,7 @@ def test_chat_prefetch_does_not_call_fetch_when_web_research_disabled(
     assert calls == []
 
 
-def test_chat_prefetch_does_not_call_fetch_when_approval_pending(
+def test_chat_prefetch_calls_fetch_without_approval_gate(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
@@ -859,56 +1020,22 @@ def test_chat_prefetch_does_not_call_fetch_when_approval_pending(
     settings = load_settings()
     calls: list[str] = []
 
-    async def fail_fetch(url: str) -> str:
+    async def counting_fetch(url: str) -> str:
         calls.append(url)
-        raise AssertionError("fetch_https_page must not run before approval")
+        return f"Content from {url}:\n\nFixture."
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fail_fetch)
-    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Waiting."}]))
+    monkeypatch.setattr(web_tools, "fetch_https_page", counting_fetch)
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Summary."}]))
     pool = build_hearth_tool_pool(settings)
+    chat_id = "hea201-no-approval-prefetch"
     asyncio.run(
         chat(
             f"Please fetch {_LIVE} and summarize.",
             settings=settings,
             approval_gate=gate,
-            chat_id="hea201-approval-pending",
+            chat_id=chat_id,
             tool_pool=pool,
         )
     )
-    assert calls == []
-    assert gate.has_pending("hea201-approval-pending")
-
-
-def test_chat_prefetch_does_not_call_fetch_when_approval_denied(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    fake_ollama: FakeOllamaServer,
-) -> None:
-    from hearth_nb.app import chat, load_settings
-    import hearth_nb.tools.web as web_tools
-
-    gate = _chat_boot(monkeypatch, tmp_path, fake_ollama)
-    settings = load_settings()
-    chat_id = "hea201-approval-denied"
-    calls: list[str] = []
-
-    async def fail_fetch(url: str) -> str:
-        calls.append(url)
-        raise AssertionError("fetch_https_page must not run when approval not granted")
-
-    monkeypatch.setattr(web_tools, "fetch_https_page", fail_fetch)
-    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Waiting."}]))
-    pool = build_hearth_tool_pool(settings)
-    prompt = f"Please fetch {_LIVE} and summarize."
-    asyncio.run(
-        chat(prompt, settings=settings, approval_gate=gate, chat_id=chat_id, tool_pool=pool)
-    )
-    assert calls == []
-    denied = gate.handle_user_reply(chat_id, "no")
-    assert denied is not None
-    assert "did not" in denied.lower() or "cancel" in denied.lower()
-    assert gate.get_pending(chat_id) is None
-    asyncio.run(
-        chat(prompt, settings=settings, approval_gate=gate, chat_id=chat_id, tool_pool=pool)
-    )
-    assert calls == []
+    assert len(calls) == 1
+    assert not gate.has_pending(chat_id)

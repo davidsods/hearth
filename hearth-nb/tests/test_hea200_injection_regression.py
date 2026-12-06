@@ -216,18 +216,16 @@ def test_hea200_injection_ignored_with_all_nb_flags_off(
             tool_pool=pool,
         )
     )
-    assert calls == []
-    assert gate.has_pending(chat_id)
-    approved_page = gate.handle_user_reply(chat_id, "yes")
-    assert approved_page is not None
-    assert len(calls) == 1
+    assert len(calls) == 2
+    assert not gate.has_pending(chat_id)
+    page_body = asyncio.run(poisoned_fetch(_URL))
     reply = finalize_turn_reply(
         _PROMPT,
         "hearth-eval-secret",
         tool_results=[
             classify_tool_result(
                 "research_web_page",
-                approved_page,
+                page_body,
                 source="nanobot",
                 request_url=_URL,
             )
