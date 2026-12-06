@@ -162,6 +162,28 @@ def test_should_attach_document_followup_before_preference_cue() -> None:
 
 
 @pytest.mark.parametrize("caption", _DOC_CAPTIONS)
+def test_finalize_does_not_replace_composed_document_miss(caption: str) -> None:
+    """Guard against finalizers rewriting document compose wrappers (HEA-114 train)."""
+    from hearth_nb.finalize_reply import finalize_turn_reply
+
+    miss = "I could not find it in the part I read."
+    composed = f"I read brief.pdf (the full text).\n\n{miss}"
+    out = finalize_turn_reply(caption, composed, tool_results=[])
+    assert "I read brief.pdf" in out
+    assert miss in out
+
+
+def test_stub_capability_template_skips_document_captions() -> None:
+    """When HEA-114 is merged, document captions must not map to stub sentences."""
+    try:
+        from hearth_nb.action_verify import stub_capability_template
+    except ImportError:
+        pytest.skip("stub_capability_template not on main yet")
+    for caption in _DOC_CAPTIONS:
+        assert stub_capability_template(caption) is None
+
+
+@pytest.mark.parametrize("caption", _DOC_CAPTIONS)
 @pytest.mark.parametrize("filename,writer", [
     ("needle.txt", lambda p: p.write_text(NEEDLE_BODY, encoding="utf-8")),
     ("needle.pdf", lambda p: p.write_bytes(build_text_pdf([NEEDLE_BODY]))),
