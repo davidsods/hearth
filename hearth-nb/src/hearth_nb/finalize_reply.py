@@ -14,6 +14,8 @@ from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_nb.exact_reply_turn import finalize_exact_reply_turn
+from hearth_nb.web_citations import ensure_web_sources_cited
+from hearth_nb.web_turn_context import web_turn_context_from_tool_results
 from hearth_nb.web_turn_reply import (
     finalize_web_turn_reply_from_tools,
     web_reply_finalizer_enabled,
@@ -40,8 +42,16 @@ def finalize_turn_reply(
         tool_results=tool_results,
         pattern_saved=pattern_saved,
     )
+    web_ctx = web_turn_context_from_tool_results(tool_results)
     if web_reply_finalizer_enabled():
         text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
+    text = ensure_web_sources_cited(
+        text,
+        sources=list(web_ctx.source_urls),
+        titles=web_ctx.source_titles,
+        research_tool_error=web_ctx.research_tool_error,
+        page_truncated=web_ctx.page_truncated,
+    )
     text = verify_claimed_actions(
         user_text,
         text,

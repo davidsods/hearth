@@ -7,10 +7,14 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from hearth_nb.action_verify import ToolResultRecord
+from hearth_nb.research_url_policy import normalize_research_url
+from hearth_nb.web_citations import split_displayed_page
 from hearth_nb.web_content_sanitize import sanitize_fetched_page_body
 
 _WEB_TOOLS = frozenset({"search_web", "research_web_page"})
 _TOOL_ERROR = re.compile(r"^tool_error\b", re.IGNORECASE)
+_CONTENT_FROM = re.compile(r"^Content from (https?://\S+)", re.IGNORECASE)
+_SOURCE_URL = re.compile(r"^Source:\s*(https?://\S+)", re.IGNORECASE | re.MULTILINE)
 _NOT_GROUNDED_MARKERS = (
     "did not contain a reliable answer",
     "do not invent an answer",
@@ -29,6 +33,9 @@ class WebTurnContext:
     web_search_grounding_failed: bool
     research_failure: str
     research_fetched_plaintext: str
+    source_urls: tuple[str, ...]
+    source_titles: dict[str, str]
+    page_truncated: bool
 
 
 def _tool_failed(rec: ToolResultRecord) -> bool:
@@ -43,6 +50,47 @@ def _tool_failed(rec: ToolResultRecord) -> bool:
     if text.startswith("Search returned no URLs."):
         return True
     return False
+
+
+def _note_page_source(
+    *,
+    url: str,
+    content: str,
+    sources: list[str],
+    titles: dict[str, str],
+) -> None:
+    try:
+        norm = normalize_research_url(url)
+    except ValueError:
+        norm = url.strip()
+    if not norm:
+        return
+    header = _CONTENT_FROM.search(content)
+    body = content
+    if header:
+        body = content[header.end() :].lstrip(":\n ")
+    title, _shown = split_displayed_page(norm, body)
+    if norm not in sources:
+        sources.append(norm)
+    titles.setdefault(norm, title)
+
+
+def _sources_from_successful_tool(
+    name: str,
+    content: str,
+    sources: list[str],
+    titles: dict[str, str],
+) -> bool:
+    """Record URLs for pages that were read. Returns True when the page was truncated."""
+    truncated = "[content shortened" in content.lower() or len(content) >= 31_500
+    if name == "research_web_page":
+        match = _CONTENT_FROM.search(content)
+        if match:
+            _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
+            return truncated
+    for match in _SOURCE_URL.finditer(content):
+        _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
+    return truncated
 
 
 def _page_plaintext_from_tool_content(content: str) -> str:
@@ -80,6 +128,9 @@ def web_turn_context_from_tool_results(
     web_search_grounding_failed = False
     research_failure = ""
     plaintext_parts: list[str] = []
+    source_urls: list[str] = []
+    source_titles: dict[str, str] = {}
+    page_truncated = False
 
     for rec in tool_results:
         if rec.name not in _WEB_TOOLS:
@@ -95,6 +146,8 @@ def web_turn_context_from_tool_results(
             if "(empty page)" in low:
                 research_failure = "empty"
             continue
+        if _sources_from_successful_tool(rec.name, content, source_urls, source_titles):
+            page_truncated = True
         plain = _page_plaintext_from_tool_content(content)
         if plain and plain != "(empty page)":
             plaintext_parts.append(plain)
@@ -110,4 +163,7 @@ def web_turn_context_from_tool_results(
         web_search_grounding_failed=web_search_grounding_failed,
         research_failure=research_failure,
         research_fetched_plaintext=research_fetched_plaintext,
+        source_urls=tuple(source_urls),
+        source_titles=source_titles,
+        page_truncated=page_truncated,
     )
