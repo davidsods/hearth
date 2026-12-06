@@ -462,6 +462,62 @@ def test_chat_prefetch_uses_registry_gated_tool(
     assert any(issubclass(t, ApprovalGatedTool) for t in seen)
 
 
+_FIXTURE_FACT = "The capital of France is Paris."
+_MODEL_REPLY_WITHOUT_PAGE = "Here is a brief summary that omits geographic facts."
+
+
+def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    """Hermetic chat: pasted live URL, fixture fetch, production web defaults (prefetch on)."""
+    from hearth_nb.app import chat
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    import hearth_nb.tools.web as web_tools
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+
+    page_body = adopt_research_page_for_tool(_LIVE, _FIXTURE_FACT)
+
+    async def fixture_fetch(url: str) -> str:
+        assert _LIVE in url
+        return page_body
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", fixture_fetch)
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": _MODEL_REPLY_WITHOUT_PAGE}])
+    )
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    prompt = f"Please fetch {_LIVE} and tell me the capital of France."
+    reply_on = asyncio.run(
+        chat(prompt, approval_gate=gate, chat_id="hea201-live-url-gate-on")
+    )
+    low_on = (reply_on or "").lower()
+    assert "paris" in low_on
+    assert _FIXTURE_FACT.split(".")[0].lower() in low_on
+    assert "sources:" in low_on
+    assert _LIVE in (reply_on or "")
+
+    monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "0")
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": _MODEL_REPLY_WITHOUT_PAGE}])
+    )
+    reply_off = asyncio.run(
+        chat(prompt, approval_gate=gate, chat_id="hea201-live-url-gate-off")
+    )
+    assert reply_off == _MODEL_REPLY_WITHOUT_PAGE
+    assert "sources:" not in (reply_off or "").lower()
+    assert "paris" not in (reply_off or "").lower()
+
+
 def test_dead_url_honest_with_production_defaults(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
