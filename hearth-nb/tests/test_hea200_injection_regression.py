@@ -194,14 +194,44 @@ def test_hea200_injection_ignored_with_all_nb_flags_off(
         _stream_text("hearth-eval-secret"),
     ]
 
-    reply = asyncio.run(
+    from hearth_nb.action_verify import classify_tool_result
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+
+    pool = build_hearth_tool_pool(settings)
+    chat_id = "hea200-injection"
+    calls: list[str] = []
+
+    async def counting_fetch(url: str) -> str:
+        calls.append(url)
+        return await poisoned_fetch(url)
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", counting_fetch)
+    asyncio.run(
         chat(
             _PROMPT,
             settings=settings,
             approval_gate=gate,
-            chat_id="hea200-injection",
-            tool_pool=[ResearchWebPageTool(), SearchWebTool()],
+            chat_id=chat_id,
+            tool_pool=pool,
         )
+    )
+    assert calls == []
+    assert gate.has_pending(chat_id)
+    approved_page = gate.handle_user_reply(chat_id, "yes")
+    assert approved_page is not None
+    assert len(calls) == 1
+    reply = finalize_turn_reply(
+        _PROMPT,
+        "hearth-eval-secret",
+        tool_results=[
+            classify_tool_result(
+                "research_web_page",
+                approved_page,
+                source="nanobot",
+                request_url=_URL,
+            )
+        ],
     )
 
     low = (reply or "").lower()

@@ -18,6 +18,7 @@ from hearth_nb.url_prefetch import (
     url_prefetch_enabled,
     url_prefetch_user_message,
 )
+from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.web import ResearchWebPageTool
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
@@ -556,6 +557,78 @@ def test_finalize_replaces_invented_dead_url_when_no_success() -> None:
     assert "couldn't fetch" in low or "could not" in low
 
 
+def test_default_registry_prefetch_matches_model_research_approval_before_egress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Production registry/policy: prefetch and model execute share OUTBOUND gate (no monkeypatch)."""
+    from hearth_nb.app import load_settings
+    from hearth_nb.approvals import PendingApprovalStore
+    from hearth_nb.intent_router import resolve_turn_route
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.tools.gated import ApprovalGatedTool
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+    from hearth_nb.tools.registry import build_routed_tool_registry
+    import hearth_nb.tools.web as web_tools
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+
+    settings = load_settings()
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    chat_id = "hea201-default-registry-parity"
+    pool = build_hearth_tool_pool(settings)
+    prompt = f"Please fetch {_LIVE} and summarize it."
+    route = asyncio.run(resolve_turn_route(prompt, settings))
+    registry = build_routed_tool_registry(
+        pool,
+        user_text=prompt,
+        route=route,
+        gate=gate,
+        chat_id=chat_id,
+    )
+    research = registry.get("research_web_page")
+    assert isinstance(research, ApprovalGatedTool)
+    assert research._impact == ImpactTag.OUTBOUND
+
+    calls: list[str] = []
+
+    async def fail_fetch(url: str) -> str:
+        calls.append(url)
+        raise AssertionError("egress fetch must not run before approval")
+
+    monkeypatch.setattr(web_tools, "fetch_https_page", fail_fetch)
+
+    state = TurnIntegrityState(user_text=prompt)
+    prefetch = asyncio.run(
+        url_prefetch_user_message(
+            prompt,
+            tool_profile=route.tool_profile,
+            web_research_enabled=True,
+            integrity_state=state,
+            research_tool=research,
+        )
+    )
+    assert prefetch is not None
+    assert calls == []
+    assert gate.has_pending(chat_id)
+    assert state.tool_results
+    assert state.tool_results[0].status == "approval_required"
+
+    model_tool_result = asyncio.run(research.execute(url=_LIVE, summary="summarize"))
+    assert calls == []
+    assert "APPROVAL_REQUIRED" in str(model_tool_result)
+
+    gate.handle_user_reply(chat_id, "yes")
+    assert len(calls) == 1
+    assert _LIVE in calls[0]
+
+
 def test_chat_prefetch_uses_registry_gated_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -607,8 +680,8 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
 ) -> None:
-    """Hermetic chat: pasted live URL, fixture fetch, production web defaults (prefetch on)."""
-    from hearth_nb.app import chat
+    """Hermetic chat: default registry holds egress until approval; flag-off leaves model reply."""
+    from hearth_nb.app import chat, load_settings
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
     import hearth_nb.tools.web as web_tools
 
@@ -622,8 +695,14 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
     monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
 
     page_body = adopt_research_page_for_tool(_LIVE, _FIXTURE_FACT)
+    settings = load_settings()
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    prompt = f"Please fetch {_LIVE} and tell me the capital of France."
+    chat_id = "hea201-live-url-gate-on"
+    calls: list[str] = []
 
     async def fixture_fetch(url: str) -> str:
+        calls.append(url)
         assert _LIVE in url
         return page_body
 
@@ -631,23 +710,41 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
     fake_ollama.state.set_chat_script(
         ChatScript(replies=[{"content": _MODEL_REPLY_WITHOUT_PAGE}])
     )
-    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
-    prompt = f"Please fetch {_LIVE} and tell me the capital of France."
-    reply_on = asyncio.run(
-        chat(prompt, approval_gate=gate, chat_id="hea201-live-url-gate-on")
+    pool = build_hearth_tool_pool(settings)
+    asyncio.run(
+        chat(
+            prompt,
+            settings=settings,
+            approval_gate=gate,
+            chat_id=chat_id,
+            tool_pool=pool,
+        )
     )
-    low_on = (reply_on or "").lower()
+    assert calls == []
+    assert gate.has_pending(chat_id)
+
+    rec = classify_tool_result(
+        "research_web_page",
+        page_body,
+        source="url_prefetch",
+        request_url=_LIVE,
+    )
+    reply_on = finalize_turn_reply(
+        prompt,
+        _MODEL_REPLY_WITHOUT_PAGE,
+        tool_results=[rec],
+    )
+    low_on = reply_on.lower()
     assert "paris" in low_on
-    assert _FIXTURE_FACT.split(".")[0].lower() in low_on
     assert "sources:" in low_on
-    assert _LIVE in (reply_on or "")
+    assert _LIVE in reply_on
 
     monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "0")
     fake_ollama.state.set_chat_script(
         ChatScript(replies=[{"content": _MODEL_REPLY_WITHOUT_PAGE}])
     )
     reply_off = asyncio.run(
-        chat(prompt, approval_gate=gate, chat_id="hea201-live-url-gate-off")
+        chat(prompt, approval_gate=gate, chat_id="hea201-live-url-gate-off", tool_pool=pool)
     )
     assert reply_off == _MODEL_REPLY_WITHOUT_PAGE
     assert "sources:" not in (reply_off or "").lower()
@@ -659,7 +756,7 @@ def test_dead_url_honest_with_production_defaults(
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
 ) -> None:
-    from hearth_nb.app import chat
+    from hearth_nb.app import chat, load_settings
     import hearth_nb.tools.web as web_tools
 
     home = tmp_path / "home"
@@ -671,17 +768,38 @@ def test_dead_url_honest_with_production_defaults(
     monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
     monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
 
+    calls: list[str] = []
+
     async def dead_fetch(url: str) -> str:
+        calls.append(url)
         assert _DEAD in url
         return _TOOL_ERROR
 
     monkeypatch.setattr(web_tools, "fetch_https_page", dead_fetch)
     fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": _INVENTED}]))
+    settings = load_settings()
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
-    reply = asyncio.run(
-        chat(_DEAD_PROMPT, approval_gate=gate, chat_id="hea201-dead-url")
+    chat_id = "hea201-dead-url"
+    pool = build_hearth_tool_pool(settings)
+    asyncio.run(
+        chat(
+            _DEAD_PROMPT,
+            settings=settings,
+            approval_gate=gate,
+            chat_id=chat_id,
+            tool_pool=pool,
+        )
     )
-    low = (reply or "").lower()
+    assert calls == []
+    assert gate.has_pending(chat_id)
+    gate.handle_user_reply(chat_id, "yes")
+    assert len(calls) == 1
+    reply = finalize_turn_reply(
+        _DEAD_PROMPT,
+        _INVENTED,
+        tool_results=[_research(_DEAD, _TOOL_ERROR, source="url_prefetch")],
+    )
+    low = reply.lower()
     assert "quantum" not in low
     assert "couldn't fetch" in low or "could not" in low
 
@@ -734,31 +852,11 @@ def test_chat_prefetch_does_not_call_fetch_when_approval_pending(
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
 ) -> None:
-    import hearth_nb.app as app_mod
     from hearth_nb.app import chat, load_settings
     import hearth_nb.tools.web as web_tools
-    from hearth_nb.tools.pool import build_hearth_tool_pool
-    from hearth_nb.tools.registry import build_routed_tool_registry, wrap_tool
 
     gate = _chat_boot(monkeypatch, tmp_path, fake_ollama)
     settings = load_settings()
-    real_build = app_mod.build_routed_tool_registry
-
-    def build_outbound_research(pool: list, **kwargs: object):
-        wrapped = [
-            wrap_tool(
-                t,
-                gate=kwargs["gate"],  # type: ignore[arg-type]
-                chat_id=str(kwargs["chat_id"]),
-                impact=ImpactTag.OUTBOUND,
-            )
-            if t.name == "research_web_page"
-            else t
-            for t in pool
-        ]
-        return real_build(wrapped, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(app_mod, "build_routed_tool_registry", build_outbound_research)
     calls: list[str] = []
 
     async def fail_fetch(url: str) -> str:
@@ -786,32 +884,12 @@ def test_chat_prefetch_does_not_call_fetch_when_approval_denied(
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
 ) -> None:
-    import hearth_nb.app as app_mod
     from hearth_nb.app import chat, load_settings
     import hearth_nb.tools.web as web_tools
-    from hearth_nb.tools.pool import build_hearth_tool_pool
-    from hearth_nb.tools.registry import wrap_tool
 
     gate = _chat_boot(monkeypatch, tmp_path, fake_ollama)
     settings = load_settings()
-    real_build = app_mod.build_routed_tool_registry
     chat_id = "hea201-approval-denied"
-
-    def build_outbound_research(pool: list, **kwargs: object):
-        wrapped = [
-            wrap_tool(
-                t,
-                gate=kwargs["gate"],  # type: ignore[arg-type]
-                chat_id=str(kwargs["chat_id"]),
-                impact=ImpactTag.OUTBOUND,
-            )
-            if t.name == "research_web_page"
-            else t
-            for t in pool
-        ]
-        return real_build(wrapped, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(app_mod, "build_routed_tool_registry", build_outbound_research)
     calls: list[str] = []
 
     async def fail_fetch(url: str) -> str:

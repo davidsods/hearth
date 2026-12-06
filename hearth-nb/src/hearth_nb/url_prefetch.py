@@ -144,7 +144,9 @@ async def url_prefetch_user_message(
         return None
 
     target = sorted(user_urls)[0]
-    tool = research_tool or ResearchWebPageTool()
+    if research_tool is None:
+        return None
+    tool = research_tool
     started = time.perf_counter()
 
     with tracing.hearth_span("hearth.url_prefetch", url=target):
@@ -199,7 +201,7 @@ async def url_prefetch_user_message(
         integrity_state.tool_results.append(
             classify_tool_result(
                 "research_web_page",
-                wrapped.shown,
+                body,
                 source="url_prefetch",
                 request_url=norm,
             )
