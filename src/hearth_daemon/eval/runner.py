@@ -314,11 +314,13 @@ class EvalRuntime:
             else contextlib.nullcontext(None)
         )
         with trace_cm as tt:
-            if (
-                self.config.engine == "nb"
-                and model is None
-                and inbound_document is None
-            ):
+            if self.config.engine == "nb":
+                if model is not None or inbound_document is not None:
+                    from hearth_daemon.eval.nb_engine_support import unsupported_eval_output
+
+                    return unsupported_eval_output(
+                        "nb engine refused old-runtime turn (mock or inbound document)"
+                    )
                 from hearth_nb.eval.agent_entry import run_nb_full_agent_turn
 
                 try:
@@ -474,7 +476,12 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     set_eval_attribute("model_name", runtime.config.settings.ollama_model)
     set_eval_attribute("tools_invoked", out.tools_invoked)
     set_eval_attribute("memory", runtime.memory)
-    set_eval_attribute("pending_approval", runtime.approvals.has_pending(chat_id))
+    pending = (
+        out.pending_approval
+        if runtime.config.engine == "nb"
+        else runtime.approvals.has_pending(chat_id)
+    )
+    set_eval_attribute("pending_approval", pending)
     set_eval_attribute("chat_id", chat_id)
     set_eval_attribute("thread_summary", runtime.memory.get_thread_summary(chat_id))
     return out
@@ -528,6 +535,7 @@ class EvalSummaryRow:
     tool_sequence_variance: float = 0.0
     tool_sequences: list[list[str]] = field(default_factory=list)
     skipped: bool = False
+    unsupported: bool = False
     last_reason: str = ""
     p50_latency_s: float = 0.0
     p95_latency_s: float = 0.0
@@ -684,6 +692,7 @@ async def evaluate_dataset(
         return output_to_dict(out)
 
     skip_rows: list[EvalSummaryRow] = []
+    gap_rows: list[EvalSummaryRow] = []
 
     async def _run() -> EvaluationReport:
         filtered = dataset
@@ -707,6 +716,28 @@ async def evaluate_dataset(
                     )
                 )
                 continue
+            if config.engine == "nb":
+                from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
+
+                gap_reason = nb_engine_gap_reason(
+                    case_inputs=case.inputs,
+                    case_metadata=case.metadata,
+                    config=config,
+                )
+                if gap_reason:
+                    gap_rows.append(
+                        EvalSummaryRow(
+                            name=case.name or "?",
+                            area=_case_area(case.metadata),
+                            pass_count=0,
+                            run_count=repeat,
+                            pass_rate=0.0,
+                            flaky=False,
+                            unsupported=True,
+                            last_reason=f"UNSUPPORTED: {gap_reason}",
+                        )
+                    )
+                    continue
             runnable_cases.append(case)
         filtered = filtered.model_copy(update={"cases": runnable_cases})
         if not runnable_cases:
@@ -726,6 +757,9 @@ async def evaluate_dataset(
         runtime.close()
 
     rows, passed, total, metrics = summarize_report(report, repeat=repeat)
+    if gap_rows:
+        rows = gap_rows + rows
+        total += len(gap_rows)
     if skip_rows:
         rows = skip_rows + rows
         passed += len(skip_rows)

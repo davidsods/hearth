@@ -140,6 +140,8 @@ jobs:
           .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \
             --ignore=hearth-nb/tests/test_eval_harness.py \
             --ignore=hearth-nb/tests/test_nb_eval_agent_entry.py \
+            --ignore=hearth-nb/tests/test_nb_eval_engine_guard.py \
+            --ignore=hearth-nb/tests/test_nb_eval_history_chat_id.py \
             --ignore=hearth-nb/tests/test_nb_egress_logger.py \
             --ignore=hearth-nb/tests/acceptance \
             --tb=short -q
@@ -164,7 +166,7 @@ jobs:
           echo "$out" | grep -q GATE_FAIL && exit 1
           test "$code" -eq 5 && exit 1
           .venv-hearth-nb-eval/bin/python -m pip install pytest pytest-asyncio -q
-          .venv-hearth-nb-eval/bin/python -m pytest hearth-nb/tests/test_eval_harness.py hearth-nb/tests/test_nb_eval_agent_entry.py hearth-nb/tests/test_nb_egress_logger.py hearth-nb/tests/test_nb_egress_summarize_policy.py --tb=short -q
+          .venv-hearth-nb-eval/bin/python -m pytest hearth-nb/tests/test_eval_harness.py hearth-nb/tests/test_nb_eval_agent_entry.py hearth-nb/tests/test_nb_eval_engine_guard.py hearth-nb/tests/test_nb_eval_history_chat_id.py hearth-nb/tests/test_nb_egress_logger.py hearth-nb/tests/test_nb_egress_summarize_policy.py --tb=short -q
 
   supply-chain-licenses:
     name: Python dependency licenses (supply chain)

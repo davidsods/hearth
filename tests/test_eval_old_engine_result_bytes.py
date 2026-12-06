@@ -41,15 +41,15 @@ def _graded(out: HearthEvalOutput) -> str:
 
 async def _run(tmp_path: Path, name: str, model: TestModel, parsed: HearthEvalInputs) -> str:
     settings = Settings(data_dir=tmp_path / name, web_research_enabled=True)
-    runtime = EvalRuntime(
-        EvalRunConfig(
-            settings=settings,
-            work_dir=tmp_path / f"{name}-work",
-            mode="full_agent",
-            engine="old",
-            test_model=model,
-        )
-    )
+    cfg_kwargs: dict = {
+        "settings": settings,
+        "work_dir": tmp_path / f"{name}-work",
+        "mode": "full_agent",
+        "test_model": model,
+    }
+    if name != "default-engine":
+        cfg_kwargs["engine"] = "old"
+    runtime = EvalRuntime(EvalRunConfig(**cfg_kwargs))
     try:
         out = await _run_case_inputs(runtime, parsed, name)
     finally:
@@ -85,3 +85,13 @@ async def test_old_engine_preference_result_is_byte_identical(tmp_path: Path) ->
     first = await _run(tmp_path / "a", "pref", model, parsed)
     second = await _run(tmp_path / "b", "pref", model, parsed)
     assert first == second == _PREFERENCE
+
+
+@pytest.mark.asyncio
+async def test_default_engine_graded_output_matches_explicit_old(tmp_path: Path) -> None:
+    """Default ``EvalRunConfig.engine`` is ``old``; graded bytes match ``--engine old``."""
+    model = TestModel(custom_output_text="model-said-this", seed=42)
+    parsed = HearthEvalInputs(prompt="Remember that my favorite color is green")
+    explicit_old = await _run(tmp_path / "explicit", "pref", model, parsed)
+    default_engine = await _run(tmp_path / "default", "default-engine", model, parsed)
+    assert default_engine == explicit_old

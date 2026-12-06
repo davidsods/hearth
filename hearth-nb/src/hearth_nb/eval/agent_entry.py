@@ -70,6 +70,18 @@ def _refuse_public(address: Any) -> None:
             raise OSError(f"nb eval blocked non-loopback connect to {host}")
 
 
+def _prior_messages_from_eval_memory(runtime: EvalRuntime, chat_id: str) -> list[tuple[str, str]]:
+    """Thread history seeded by the shared harness into the throwaway eval DB."""
+    rows = runtime.memory.get_recent_messages(chat_id, limit=50)
+    if len(rows) <= 1:
+        return []
+    prior: list[tuple[str, str]] = []
+    for msg in rows[:-1]:
+        role = msg.role if msg.role in ("user", "assistant", "system") else "user"
+        prior.append((role, msg.content))
+    return prior
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -78,10 +90,9 @@ async def run_nb_full_agent_turn(
     case_timeout_sec: float,
     trace_ctx: Any | None = None,
 ) -> HearthEvalOutput:
-    """Single-turn nb chat; mock/TestModel and documents stay on the old engine path."""
+    """Single-turn nb chat; unsupported cases are filtered before this runs."""
     from hearth_nb.app import chat, load_settings
-
-    del chat_id
+    from hearth_nb.channels.telegram_approvals import approval_gate_for
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     env_keys = {
@@ -96,6 +107,7 @@ async def run_nb_full_agent_turn(
         prev[key] = os.environ.get(key)
         os.environ[key] = str(value)
     nb_settings: Any = None
+    gate: Any = None
     previous_trace_id = ""
     hearth_db_prev = os.environ.get("HEARTH_HEARTH_DB")
     try:
@@ -104,8 +116,16 @@ async def run_nb_full_agent_turn(
             previous_trace_id = _newest_trace_id(nb_settings)
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
             bind_eval_web_fixtures(runtime)
+            gate = approval_gate_for(nb_settings)
+            prior = _prior_messages_from_eval_memory(runtime, chat_id)
             reply = await asyncio.wait_for(
-                chat(prompt, settings=nb_settings),
+                chat(
+                    prompt,
+                    settings=nb_settings,
+                    approval_gate=gate,
+                    chat_id=chat_id,
+                    prior_messages=prior,
+                ),
                 timeout=case_timeout_sec,
             )
     except asyncio.TimeoutError:
@@ -135,10 +155,16 @@ async def run_nb_full_agent_turn(
         trace_ctx.tools_invoked = list(tools)
     if not trace_id and trace_ctx is not None:
         trace_id = str(getattr(trace_ctx, "trace_id", "") or "")
+    pending = False
+    try:
+        pending = gate.has_pending(chat_id)
+    except Exception:
+        pending = False
     return HearthEvalOutput(
         reply=reply,
         tools_invoked=list(tools),
         trace_id=trace_id,
+        pending_approval=pending,
     )
 
 

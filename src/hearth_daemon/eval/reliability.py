@@ -76,7 +76,11 @@ def summarize_suite_consistency(
     seed: int | None = None,
 ) -> SuiteConsistencySummary:
     """Aggregate consistency from eval summary rows (must expose attrs below)."""
-    runnable = [r for r in rows if not getattr(r, "skipped", False)]
+    runnable = [
+        r
+        for r in rows
+        if not getattr(r, "skipped", False) and not getattr(r, "unsupported", False)
+    ]
     if not runnable:
         return SuiteConsistencySummary(
             repeat=repeat,
