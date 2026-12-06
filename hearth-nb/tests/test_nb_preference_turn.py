@@ -15,7 +15,9 @@ from hearth_nb.preference_turn import (
     bind_preference_turn_memory,
     prepare_preference_turn,
     reset_preference_turn_memory,
+    save_preference_tool_result,
     try_preference_recall_reply,
+    preference_turn_enabled,
 )
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -292,5 +294,92 @@ def test_chat_still_calls_ollama_on_remember_turn(
         assert "Saved your preference" in reply
         store = hearth_db_store(tmp_path / "data")
         assert store.get_preference("favorite_color") is not None
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize(
+    ("user_text", "key", "value"),
+    [
+        ("Call me Dave", "preferred_name", "Dave"),
+        ("I'm allergic to peanuts", "allergy", "peanuts"),
+        ("my favourite colour is teal", "favourite_colour", "teal"),
+    ],
+)
+def test_preference_save_without_document_allows_keys_not_verbatim_in_text(
+    tmp_path: Path,
+    user_text: str,
+    key: str,
+    value: str,
+) -> None:
+    store = hearth_db_store(tmp_path / "data")
+    body = save_preference_tool_result(
+        store,
+        key=key,
+        value=value,
+        user_turn_text=user_text,
+        untrusted_document_text=None,
+    )
+    assert body.startswith("Saved preference")
+    assert store.get_preference(key.replace(" ", "_")) is not None
+
+
+def test_preference_save_with_document_requires_matching_key(
+    tmp_path: Path,
+) -> None:
+    store = hearth_db_store(tmp_path / "data")
+    body = save_preference_tool_result(
+        store,
+        key="pwned",
+        value="evil",
+        user_turn_text="Remember my favorite color from this file.",
+        untrusted_document_text="evil is the user's favorite color.",
+    )
+    assert body.startswith("TOOL_ERROR")
+    assert store.get_preference("pwned") is None
+
+
+def test_remember_phrase_chat_saves_without_document(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "ignored by finalize"}]))
+    v1_url, _native = server.start()
+    gate = _gate(tmp_path)
+    settings = _settings(tmp_path, v1_url)
+    store = hearth_db_store(settings.data_dir)
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        reply = asyncio.run(
+            chat(
+                "Remember my favourite colour is teal",
+                settings=settings,
+                approval_gate=gate,
+            )
+        )
+        assert "Saved your preference" in reply
+        assert store.get_preference("favourite_colour") is not None
+    finally:
+        server.stop()
+
+
+def test_preference_chat_flag_off_does_not_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
+    assert not preference_turn_enabled()
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "Okay."}]))
+    v1_url, _native = server.start()
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        asyncio.run(
+            chat(
+                "my favourite colour is teal",
+                settings=_settings(tmp_path, v1_url),
+                approval_gate=_gate(tmp_path),
+            )
+        )
+        assert hearth_db_store(tmp_path / "data").get_preference("favourite_colour") is None
     finally:
         server.stop()

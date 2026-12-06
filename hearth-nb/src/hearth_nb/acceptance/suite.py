@@ -117,13 +117,14 @@ class AcceptanceSession:
         if self.server is not None:
             base = self.server.base_url
         self._env(tmp, data, model, base, flag, flag_on)
-        from hearth_nb.app import HearthSettings
+        from dataclasses import replace
 
-        self.settings = HearthSettings(
-            ollama_base_url=base, ollama_model=model, ollama_num_ctx=4096, ollama_api_key="ollama",
-            ollama_keep_alive="30m", ollama_preload_on_startup=False, ollama_reasoning_effort=None,
-            data_dir=data, intent_router_mode="deterministic", tracing_enabled=True,
-            telegram_allowed_chat_ids=(_CHAT,), telegram_allow_unrestricted=False,
+        from hearth_nb.app import load_settings
+
+        self.settings = replace(
+            load_settings(),
+            telegram_allowed_chat_ids=(_CHAT,),
+            telegram_allow_unrestricted=False,
         )
         self._reset_services()
         self.channel = self._channel()
@@ -175,6 +176,26 @@ class AcceptanceSession:
         """Queue scripted model turns. No-op for --real-model."""
         if self.server is not None:
             self.server.script(steps)
+
+    async def deliver_document(
+        self, path: Path, *, filename: str, caption: str, chat_id: str | None = None
+    ) -> str:
+        """Run the document pipeline with the same data dir as this session."""
+        from hearth_nb.documents.pipeline import deliver_inbound_document_turn
+        from hearth_nb.documents.types import InboundDocument
+
+        cid = chat_id or str(_CHAT)
+        inbound = InboundDocument(
+            filename=filename,
+            file_key=filename,
+            path=path,
+            declared_bytes=path.stat().st_size,
+        )
+        reply = await deliver_inbound_document_turn(
+            self.settings, cid, caption, inbound
+        )
+        self.sent.append(reply)
+        return reply
 
     async def say(self, text: str) -> str:
         from hearth_nb.channels.telegram import accept_telegram_update, dispatch_inbound_once

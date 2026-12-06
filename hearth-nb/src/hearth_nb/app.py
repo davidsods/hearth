@@ -513,6 +513,8 @@ async def chat(
     channel_deliveries: list[str] | None = None,
     trace_channel: str = "hearth-nb",
     model_user_text: str | None = None,
+    inbound_document_view: object | None = None,
+    uploaded_file_context: str | None = None,
     turn_route: TurnRoute | None = None,
     source_message_id: str | None = None,
 ) -> str:
@@ -521,11 +523,55 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     turn_route = turn_route or await resolve_turn_route(user_text, settings)
+    from hearth_nb.documents.prompt import (
+        DocumentView,
+        prepare_uploaded_file_context_message,
+        user_message_needs_uploaded_file_context,
+        user_messages_for_document_view,
+    )
+    from hearth_nb.document_memory import document_memory_store
+    from hearth_nb.document_turn import document_view_for_chat_turn
+
+    doc_view: DocumentView | None = None
+    if inbound_document_view is not None:
+        doc_view = inbound_document_view  # type: ignore[assignment]
+    elif model_user_text is None:
+        doc_view, turn_route = document_view_for_chat_turn(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            turn_route=turn_route,
+        )
+    file_context = uploaded_file_context
+    if file_context is None and doc_view is None and settings.document_qa_enabled:
+        if user_message_needs_uploaded_file_context(user_text):
+            file_context = prepare_uploaded_file_context_message(
+                document_memory_store(settings.data_dir),
+                chat_id,
+                user_text,
+                num_ctx=settings.ollama_num_ctx,
+            )
+    from hearth_nb.documents.pipeline import document_text_tool_route, document_turn_route
+
+    if doc_view is not None:
+        turn_route = document_turn_route(turn_route, user_text)
+    elif file_context:
+        turn_route = document_text_tool_route(turn_route, user_text)
+    untrusted_document_text: str | None = None
+    if doc_view is not None:
+        untrusted_document_text = doc_view.excerpt
+    elif file_context:
+        from hearth_nb.documents.prompt import excerpt_from_rendered_document
+        from hearth_nb.turn_policy import user_message_requests_preference_save
+
+        if user_message_requests_preference_save(user_text):
+            untrusted_document_text = excerpt_from_rendered_document(file_context) or None
     provider = _provider(config, settings)
     set_reminder_turn_context(
         ReminderTurnContext(
             chat_id=chat_id,
             user_turn_text=user_text,
+            untrusted_document_text=untrusted_document_text,
             source_message_id=source_message_id,
         )
     )
@@ -581,10 +627,8 @@ async def chat(
             tool_profile=turn_route.tool_profile,
             intent=intent_label,
         )
-        user_message_for_model = (
-            model_user_text if model_user_text is not None else user_text
-        )
-        if model_user_text is None:
+        user_message_for_model = model_user_text if model_user_text is not None else user_text
+        if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
 
@@ -665,7 +709,20 @@ async def chat(
             text = str(content or "")
             if text:
                 messages.append({"role": role, "content": text})
-        messages.append({"role": "user", "content": user_message_for_model})
+        if doc_view is not None:
+            for content in user_messages_for_document_view(doc_view):
+                messages.append({"role": "user", "content": content})
+        elif file_context:
+            from hearth_nb.documents.prompt import web_plus_document_task_suffix
+
+            messages.append({"role": "user", "content": file_context})
+            web_suffix = web_plus_document_task_suffix(user_text)
+            model_line = user_message_for_model
+            if web_suffix:
+                model_line = f"{model_line}\n\n{web_suffix}"
+            messages.append({"role": "user", "content": model_line})
+        else:
+            messages.append({"role": "user", "content": user_message_for_model})
         spec = AgentRunSpec(
             initial_messages=messages,
             tools=registry,
@@ -687,6 +744,16 @@ async def chat(
             await provider.aclose()
             set_reminder_turn_context(None)
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
+        if doc_view is not None and result.final_content is not None:
+            from hearth_nb.documents.prompt import compose_document_reply
+
+            result.final_content = compose_document_reply(
+                filename=doc_view.filename,
+                part_label_text=doc_view.part_label,
+                model_reply=result.final_content,
+                kept=False,
+                at_end=doc_view.at_end,
+            )
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)

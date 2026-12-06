@@ -8,11 +8,25 @@ from typing import TYPE_CHECKING
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.limits import COULD_NOT_READ, user_message_for_reason
-from hearth_nb.documents.prompt import compose_document_reply, prepare_document_view
+from hearth_nb.documents.prompt import (
+    compose_document_reply,
+    prepare_document_view,
+    prepare_uploaded_file_context_message,
+    should_attach_stored_document,
+    user_message_needs_uploaded_file_context,
+    user_message_requests_non_document_action,
+)
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.pool import build_hearth_tool_pool
-from hearth_nb.turn_policy import TurnRoute, route_turn
+from hearth_nb.tool_prepare import SAVE_PREFERENCE_TOOL_NAME
+from hearth_nb.turn_policy import (
+    TurnRoute,
+    route_turn,
+    user_message_requests_preference_save,
+    user_message_requests_web_research,
+)
+from hearth_nb.documents.prompt import user_message_is_web_plus_document_caption
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -37,7 +51,26 @@ def immediate_document_reply(settings: HearthSettings, document: InboundDocument
     )
 
 
-def _document_route(route: TurnRoute) -> TurnRoute:
+_DOCUMENT_TEXT_TOOLS = frozenset({SAVE_PREFERENCE_TOOL_NAME})
+
+
+def document_text_tool_route(route: TurnRoute, user_text: str) -> TurnRoute:
+    """File context with tools only on explicit remember-intent turns (no web+doc tools)."""
+    lowered = user_text or ""
+    if user_message_is_web_plus_document_caption(lowered):
+        return document_turn_route(route, user_text)
+    if not user_message_requests_preference_save(lowered):
+        return document_turn_route(route, user_text)
+    return TurnRoute(
+        tool_profile="no_web",
+        omit_model_history=route.omit_model_history,
+        tool_allowlist=_DOCUMENT_TEXT_TOOLS,
+        turn_intent=route.turn_intent,
+    )
+
+
+def document_turn_route(route: TurnRoute, user_text: str) -> TurnRoute:
+    del user_text
     return TurnRoute(
         tool_profile="none",
         omit_model_history=route.omit_model_history,
@@ -105,10 +138,49 @@ async def deliver_inbound_document_turn(
         just_ingested=True,
     )
     if doc_view is None:
-        return COULD_NOT_READ
+        if should_attach_stored_document(user_text, just_ingested=True):
+            return COULD_NOT_READ
+        gate = _resolve_document_approval_gate(settings, approval_gate)
+        if gate is None and _tool_pool_needs_approval_gate(settings):
+            return _DOCUMENT_TURN_FAILURE
+        file_context = None
+        if user_message_needs_uploaded_file_context(user_text, just_ingested=True):
+            file_context = prepare_uploaded_file_context_message(
+                memory,
+                chat_id,
+                user_text,
+                num_ctx=settings.ollama_num_ctx,
+            )
+        try:
+            base = route_turn(user_text)
+            if user_message_requests_non_document_action(user_text):
+                routed = document_text_tool_route(base, user_text) if file_context else base
+            else:
+                routed = (
+                    document_text_tool_route(base, user_text)
+                    if file_context
+                    else document_turn_route(base, user_text)
+                )
+            return await chat(
+                user_text,
+                settings=settings,
+                turn_route=routed,
+                chat_id=chat_id,
+                trace_channel="telegram",
+                approval_gate=gate,
+                uploaded_file_context=file_context,
+            )
+        except ValueError as exc:
+            if "approval_gate" in str(exc):
+                logger.error("document caption chat rejected missing approval_gate: %s", exc)
+                return _DOCUMENT_TURN_FAILURE
+            raise
+        except Exception:
+            logger.exception("document caption chat failed")
+            return _DOCUMENT_TURN_FAILURE
 
     base_route = route_turn(user_text)
-    turn_route = _document_route(base_route)
+    turn_route = document_turn_route(base_route, user_text)
     logger.info(
         "Document answer temperature=%.1f window=%d-%d",
         0.2,
@@ -122,7 +194,7 @@ async def deliver_inbound_document_turn(
         model_reply = await chat(
             user_text,
             settings=settings,
-            model_user_text=doc_view.model_text,
+            inbound_document_view=doc_view,
             turn_route=turn_route,
             chat_id=chat_id,
             trace_channel="telegram",
