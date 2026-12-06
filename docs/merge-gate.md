@@ -17,9 +17,16 @@ All of the following must hold on the **exact commit** at the PR head:
 
 Ship new **user-facing** behavior behind **default-off feature flags** when the ticket calls for it. Flag **on** is a post-merge product decision, not a merge blocker.
 
+### Request-path PRs
+
+Any PR that touches **tools, prompts, prefetch, the sanitizer, the finalizer, or the request path** must show all of the following passing **before handoff**:
+
+1. **Injection-not-followed** (blocker 2 above).
+2. **Web gate** — both the hermetic fixture-page test and a Telegram direct-URL citation (send the test bot a direct URL; the reply cites it).
+
 ### Stacked PRs
 
-Stacking is fine when it cuts rebase churn. Keep each layer mergeable on its own; restack when the parent moves.
+Stacking is fine when it cuts merge churn. Keep each layer mergeable on its own; when the parent moves, merge it into the child branch instead of rebasing.
 
 ### Merge record
 
@@ -48,7 +55,7 @@ At most **five open PRs** may touch [**hot files**](../AGENTS.md#hot-files) at o
 Cloud and Cursor agents on **`cursor/**`** (same for **`dlsotir/**`**):
 
 1. **Open the PR on the first commit** to the branch.
-2. **Never amend or force-push the first SHA** after the PR is open; add commits or rebase onto `main` instead.
+2. **Never amend or force-push the first SHA** after the PR is open; add commits instead. To pick up new `main` commits, **merge `main` into the branch; do not rebase**.
 3. **Before the first push**, run `python3 -m pytest hearth-nb/tests -q --tb=short` (hash-pinned nb venv per [AGENTS.md](../AGENTS.md)), plus any root `tests/` your change touches.
 
 The **CI** workflow runs on **push** to `main`, `cursor/**`, and `dlsotir/**` and on **pull_request** to `main`. Concurrency groups include **`github.event_name`** so a push run and a `pull_request` run on the same branch **do not cancel** each other (required checks must not end up cancelled). Within one event type, newer runs on non-`main` refs may still cancel in-progress duplicates. Agent-branch **push** CI is parity testing only (dry-run installs, pytest, egress gate) — no publishing, secret deployment, or baseline writes gated to push alone.
@@ -68,7 +75,7 @@ The **macOS build (Hearth.app)** workflow also reports **`Xcode Release build (a
 
 ## Verification (informational)
 
-These improve confidence but **do not block merge** unless they regress a CI blocker above.
+These improve confidence but **do not block merge** unless they regress a CI blocker above. Exception: [request-path PRs](#request-path-prs) need the web gate before handoff.
 
 ### Mac eval and `--gate`
 

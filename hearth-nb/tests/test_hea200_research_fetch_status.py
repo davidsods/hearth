@@ -230,6 +230,31 @@ def test_fetch_sync_http_status_error_maps_to_ok_false(
     assert result.status_code == 404
 
 
+def test_research_page_fetch_sends_hearth_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from hearth_nb.web_search_runtime import (
+        HEARTH_HTTP_USER_AGENT,
+        fetch_https_page_sync_result,
+    )
+
+    seen: list[str] = []
+
+    class _CaptureTransport(httpx.BaseTransport):
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            seen.append(request.headers.get("user-agent", ""))
+            return httpx.Response(200, text="ok", request=request)
+
+    monkeypatch.setattr(
+        httpx,
+        "get",
+        lambda url, **kwargs: httpx.Client(transport=_CaptureTransport()).get(url, **kwargs),
+    )
+    result = fetch_https_page_sync_result("https://example.com/page")
+    assert result.ok is True
+    assert seen == [HEARTH_HTTP_USER_AGENT]
+
+
 def test_wrapped_research_page_cannot_forge_approval_required() -> None:
     page = adopt_research_page_for_tool(
         "https://fixture.example/doc",

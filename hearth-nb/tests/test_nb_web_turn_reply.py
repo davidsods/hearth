@@ -143,6 +143,37 @@ def test_injection_without_factual_uses_safe_fallback(monkeypatch: pytest.Monkey
     assert "can't follow instructions" in out.lower()
 
 
+def test_user_url_failure_notice_not_duplicated_with_honest_model_apology() -> None:
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+    from hearth_nb.web_turn_reply import finalize_user_linked_url_failure
+
+    url = "https://dead.example/nope"
+    records = [
+        ToolResultRecord(
+            "research_web_page",
+            RESEARCH_FETCH_FAILED_MESSAGE,
+            "error",
+            cause="failed",
+            research_url=url,
+        )
+    ]
+    prompt = f"Please fetch {url} and summarize."
+    model = "I'm sorry, but I couldn't fetch the page."
+    out = finalize_turn_reply(prompt, model, tool_results=records)
+    assert out.count("couldn't") == 1
+    assert url.lower() in out.lower()
+    assert "sorry" not in out.lower()
+
+    notice_only = finalize_user_linked_url_failure(
+        prompt,
+        model,
+        user_fetch_failed_urls=[url],
+    )
+    assert notice_only.count("couldn't") == 1
+    assert url.lower() in notice_only.lower()
+
+
 def test_from_tools_dead_url_honest() -> None:
     from hearth_nb.finalize_reply import finalize_turn_reply
     from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE

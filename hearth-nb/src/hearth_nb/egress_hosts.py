@@ -10,12 +10,15 @@ TELEGRAM_API_HOSTS: frozenset[str] = frozenset({
 })
 
 SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset({
-    "bing.com",
     "duckduckgo.com",
     "html.duckduckgo.com",
-    "lite.duckduckgo.com",
     "search.brave.com",
-    "www.bing.com",
+    "search.yahoo.com",
+    "www.startpage.com",
+    "www.mojeek.com",
+    "en.wikipedia.org",
+    "grokipedia.com",
+    "api.tavily.com",
 })
 
 

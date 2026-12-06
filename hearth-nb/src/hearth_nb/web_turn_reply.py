@@ -223,6 +223,8 @@ def finalize_user_linked_url_failure(
         return joined_notices
     if all_user_urls_failed and not _reply_is_honest_failure(text):
         return joined_notices
+    if _reply_is_honest_failure(text):
+        return joined_notices
     return f"{joined_notices}\n\n{text}"
 
 
