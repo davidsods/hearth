@@ -99,7 +99,16 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
     assert maybe_install_egress_logger() is True
 
-    def _mock_get(url: str, *, follow_redirects: bool = True, timeout: float = 8.0) -> httpx.Response:
+    def _mock_get(
+        url: str,
+        *,
+        follow_redirects: bool = True,
+        timeout: float = 8.0,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        from hearth_nb.web_search_runtime import HEARTH_HTTP_USER_AGENT
+
+        assert headers == {"User-Agent": HEARTH_HTTP_USER_AGENT}
         del follow_redirects, timeout
         first = httpx.Request("GET", "https://example.com/start")
         second = httpx.Request("GET", "https://cdn.example.com/final")
