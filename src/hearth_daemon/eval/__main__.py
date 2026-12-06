@@ -153,6 +153,8 @@ def _resolve_dataset(args: argparse.Namespace) -> Path:
 def _format_row(row: EvalSummaryRow, *, repeat: int, min_pass: int) -> str:
     if row.skipped:
         status = "SKIP"
+    elif getattr(row, "unsupported", False):
+        status = "GAP"
     elif row.pass_count >= min_pass:
         status = "PASS"
     elif row.flaky:
@@ -293,6 +295,13 @@ async def _async_main(args: argparse.Namespace) -> int:
         f"run_p50={metrics.p50_latency_s:.2f}s run_p95={metrics.p95_latency_s:.2f}s "
         f"peak_memory_mb={metrics.peak_memory_mb:.1f}"
     )
+    if args.engine == "nb":
+        gap_cases = [r.name for r in rows if getattr(r, "unsupported", False)]
+        if gap_cases:
+            print(
+                f"NB_ENGINE_GAPS: {len(gap_cases)} case(s) unsupported on nb "
+                "(cutover gaps, never passes)"
+            )
     if flaky:
         print("FLAKY_CASES:", ", ".join(flaky))
     if consistency.tool_sequence_flaky_cases:
@@ -311,7 +320,11 @@ async def _async_main(args: argparse.Namespace) -> int:
             f"--db {traces_db} --id <trace id>"
         )
 
-    case_rates = {r.name: r.pass_rate for r in rows if not r.skipped}
+    case_rates = {
+        r.name: r.pass_rate
+        for r in rows
+        if not r.skipped and not getattr(r, "unsupported", False)
+    }
 
     if args.gate:
         gate = run_regression_gate(

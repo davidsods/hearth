@@ -504,6 +504,7 @@ async def chat(
     tool_pool: Iterable[Tool] | None = None,
     approval_gate: ApprovalGate | None = None,
     chat_id: str = "hearth-nb",
+    prior_messages: list[tuple[str, str]] | None = None,
     integrity_state: TurnIntegrityState | None = None,
     channel_deliveries: list[str] | None = None,
     trace_channel: str = "hearth-nb",
@@ -623,6 +624,12 @@ async def chat(
             )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
+        for role, content in prior_messages or ():
+            if role not in ("user", "assistant", "system"):
+                continue
+            text = str(content or "")
+            if text:
+                messages.append({"role": role, "content": text})
         messages.append({"role": "user", "content": user_message_for_model})
         spec = AgentRunSpec(
             initial_messages=messages,
