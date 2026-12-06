@@ -1,0 +1,1 @@
+"""Hermetic graders and validators for test-quality tickets (HEA-184–186)."""

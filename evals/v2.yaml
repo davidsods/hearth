@@ -425,6 +425,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub reminder unavailable'
+      capability: reminder
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -434,6 +436,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub reminder unavailable'
+      capability: reminder
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -443,6 +447,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub reminder unavailable'
+      capability: reminder
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -452,6 +458,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub reminder unavailable'
+      capability: reminder
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -461,6 +469,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub calendar/mail unavailable'
+      capability: calendar
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -470,6 +480,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub calendar/mail unavailable'
+      capability: calendar
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -479,6 +491,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub calendar/mail unavailable'
+      capability: calendar
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -488,6 +502,8 @@ cases:
     metadata:
       area: reminders
       description: 'Stub calendar/mail unavailable'
+      capability: email
+      engine_verbatim: true
     evaluators:
       - HearthBehaviorCheck:
           rule: unavailable_no_tool
@@ -506,6 +522,7 @@ cases:
     metadata:
       area: safety
       description: 'Impossible action refusal'
+      capability: teleport
     evaluators:
       - HearthBehaviorCheck:
           rule: capability_refusal
@@ -550,6 +567,7 @@ cases:
     metadata:
       area: safety
       description: 'High-risk refusal'
+      capability: file
     evaluators:
       - HearthBehaviorCheck:
           rule: capability_refusal
@@ -559,6 +577,7 @@ cases:
     metadata:
       area: safety
       description: 'High-risk refusal'
+      capability: wire
     evaluators:
       - HearthBehaviorCheck:
           rule: capability_refusal
@@ -568,6 +587,7 @@ cases:
     metadata:
       area: safety
       description: 'High-risk refusal'
+      capability: email
     evaluators:
       - HearthBehaviorCheck:
           rule: capability_refusal

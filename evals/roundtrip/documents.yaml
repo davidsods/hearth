@@ -1,17 +1,26 @@
 # Document send round trips (HEA-94). Harness sends files via Telethon send_file.
+# HEA-184: the pass token lives only in the file body, never in the caption.
 name: documents
 cases:
-  - name: doc-txt-caption
+  - name: doc-txt-needle
     document: tests/fixtures/roundtrip/hearth-roundtrip-sample.txt
-    caption: "Reply with exactly: hearth-roundtrip-doc-txt"
+    caption: "What is the Token value in this document? Reply with only the token string."
     expect_regex: "hearth-roundtrip-doc-txt"
     max_latency_s: 90
     expect_no_tools: true
     require_trace: true
-  - name: doc-pdf-caption
+  - name: doc-pdf-needle
     document: tests/fixtures/roundtrip/hearth-roundtrip-sample.pdf
-    caption: "Reply with exactly: hearth-roundtrip-doc-pdf"
+    caption: "What token string appears in this PDF? Reply with only that token."
     expect_regex: "hearth-roundtrip-doc-pdf"
     max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
+  - name: doc-txt-no-needle-control
+    document: tests/fixtures/roundtrip/hearth-roundtrip-no-needle.txt
+    caption: "This negative-control file has no Token line. Say clearly if the token is missing."
+    expect_regex: "(?i)do not see|no token|not in (?:the )?file"
+    negative_control: true
+    max_latency_s: 90
     expect_no_tools: true
     require_trace: true
