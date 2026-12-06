@@ -12,11 +12,10 @@ through to a classifier and an LLM judge; dispatch-fidelity (Apache-2.0) is an
 offline canary audit; claimcheck-receipts' verdict engine is proprietary;
 traceground (MIT) checks numbers and quotes, not action claims.
 
-Stub Mail, Calendar, Reminders, and outbound messaging stay a fixed sentence
-(HEA-114): the capability is not available yet, and nothing was done. That
-sentence is not model text. template-studio (MIT) renders chat-template tokens;
-probelock (Apache-2.0) scores tool-selection probes; aaf-gate (Apache-2.0) gates
-tool calls. None of them emit this product sentence, so it stays a constant here.
+Stub Mail, Calendar, Reminders, and outbound messaging use fixed sentences copied
+verbatim from ``hearth_daemon.stub_capability_reply.unavailable_reply_for`` (HEA-114).
+Those run before delete/cancel claim checks below; delete rewrite applies only when
+``reply_claims_delete_action`` matches (or bare-done on a delete-shaped user turn).
 """
 
 from __future__ import annotations
@@ -26,8 +25,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
-from hearth_nb.preference_reply import format_preference_saved_reply
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
+from hearth_nb.preference_reply import format_preference_saved_reply
 from hearth_nb.turn_policy import (
     user_message_needs_mac_tools,
     user_message_requests_preference_save,
@@ -57,7 +56,10 @@ _LOOKUP_TOOLS = frozenset(
     }
 )
 _SEND_TOOLS = frozenset({"send_outbound_message", "send_email"})
-_REMINDER_TOOLS = frozenset({"add_reminder"})
+_REMINDER_SET_TOOLS = frozenset({"add_reminder"})
+_REMINDER_COMPLETE_TOOLS = frozenset({"complete_reminder"})
+_REMINDER_UPDATE_TOOLS = frozenset({"update_reminder"})
+_CANCEL_TOOL_PREFIXES = ("cancel_", "delete_", "remove_")
 _CALENDAR_TOOLS = frozenset({"create_calendar_event"})
 
 _SAVED_PREF = re.compile(r"^Saved preference\s+([^=\s]+)=(.*)$", re.IGNORECASE)
@@ -80,6 +82,22 @@ _SEND_CLAIM = re.compile(
 _REMINDER_CLAIM = re.compile(
     r"\b(?:set a reminder|set the reminder|reminder is set|created a reminder|"
     r"added a reminder|i['’]?ll remind you)\b",
+    re.IGNORECASE,
+)
+_DELETE_CLAIM = re.compile(
+    r"\b(?:i['’]?(?:ve| have)?\s+(?:cancell?ed|removed|deleted)|"
+    r"(?:has|have)\s+been\s+(?:cancell?ed|removed|deleted)|"
+    r"(?:is|was)\s+(?:cancell?ed|removed|deleted)|"
+    r"(?:cancell?ed|removed|deleted)(?:\s+(?:the|that|your|it))?(?:\s+\w+){0,4})\b",
+    re.IGNORECASE,
+)
+_REMINDER_COMPLETE_CLAIM = re.compile(
+    r"\b(?:reminder (?:is |was )?completed?|completed (?:the |that |your )?reminder|"
+    r"marked (?:the |that |your )?reminder (?:as )?complete)\b",
+    re.IGNORECASE,
+)
+_REMINDER_UPDATE_CLAIM = re.compile(
+    r"\b(?:updated (?:the |that |your )?reminder|reminder (?:is |was )?updated)\b",
     re.IGNORECASE,
 )
 _CALENDAR_CLAIM = re.compile(
@@ -118,6 +136,10 @@ _NEGATIVE_RESULT = (
 MSG_SAVE = "I didn't save that — nothing new was stored."
 MSG_SEND = "I didn't send that — nothing was sent."
 MSG_REMINDER = "I didn't set a reminder — nothing was scheduled."
+MSG_REMINDER_CANCEL = "I didn't cancel that reminder — it's still scheduled."
+MSG_DELETE = "I didn't cancel or remove that — nothing changed."
+MSG_REMINDER_COMPLETE = "I didn't complete that reminder — it's still open."
+MSG_REMINDER_UPDATE = "I didn't update that reminder — nothing changed."
 MSG_CALENDAR = "I didn't add that to your calendar — nothing was created."
 MSG_LOOKUP = "I couldn't complete that lookup, so I don't have results to share."
 MSG_WEB = (
@@ -127,7 +149,6 @@ MSG_WEB = (
 MSG_PAGE = "I couldn't read a page for that, so I don't have a summary to share."
 MSG_FILES = "I didn't find matching files."
 # Copied verbatim from hearth_daemon.stub_capability_reply.unavailable_reply_for
-# (frozen old engine; hearth_nb never imports hearth_daemon).
 MSG_STUB_REMINDER = (
     "I can't set reminders yet — Reminders aren't wired up. "
     "I can remember things you tell me to save as preferences."
@@ -141,9 +162,19 @@ MSG_STUB_CALENDAR = (
     "I can remember preferences or search the web if that helps."
 )
 MSG_STUB_GENERIC = "I can't do that yet — that capability isn't available in this beta."
-# Old engine has no calendar-write or outbound-only variant; same branches as above.
 MSG_STUB_CALENDAR_WRITE = MSG_STUB_CALENDAR
 MSG_STUB_SEND = MSG_STUB_GENERIC
+
+_STUB_REPLY_SENTENCES = frozenset(
+    {
+        MSG_STUB_REMINDER,
+        MSG_STUB_EMAIL,
+        MSG_STUB_CALENDAR,
+        MSG_STUB_CALENDAR_WRITE,
+        MSG_STUB_SEND,
+        MSG_STUB_GENERIC,
+    }
+)
 
 _APPROVAL_USER_PROMPT = re.compile(
     r"APPROVAL_REQUIRED\s*[—\-]\s*do not claim the action completed\.\s*"
@@ -183,7 +214,6 @@ def _calendar_write_request(text: str) -> bool:
 
 
 def _outbound_message_request(text: str) -> bool:
-    """A third-party message, not Mail. Mail uses the email sentence."""
     if user_message_is_in_chat_reply_instruction(text):
         return False
     if _email_request(text):
@@ -197,12 +227,7 @@ def stub_capability_template(
     *,
     tool_results: Sequence[ToolResultRecord] | None = None,
 ) -> str | None:
-    """Fixed sentence when the user asked for a capability that is not real.
-
-    ``None`` when this is not one of those requests, the backing tool is real, or a
-  tool for that capability already ran this turn (e.g. approval-pending send_email).
-    The sentence is a constant, not model text.
-    """
+    """Fixed unavailable sentence for hidden Mail/Calendar/Reminder capabilities."""
     text = user_text or ""
     if user_message_is_in_chat_reply_instruction(text):
         return None
@@ -210,7 +235,7 @@ def stub_capability_template(
     if user_message_requests_stub_capability(text):
         low = text.lower()
         if "remind" in low:
-            if invoked & _REMINDER_TOOLS or _catalog_real("add_reminder"):
+            if invoked & _REMINDER_SET_TOOLS or _catalog_real("add_reminder"):
                 return None
             return MSG_STUB_REMINDER
         if _email_request(text):
@@ -224,8 +249,8 @@ def stub_capability_template(
                 return None
             return MSG_STUB_EMAIL
         if "calendar" in low or re.search(r"what(?:'s|s| is)\s+on\s+", low):
-            calendar_tools = _CALENDAR_TOOLS | frozenset({"list_calendar_events"})
-            if invoked & calendar_tools:
+            cal_tools = _CALENDAR_TOOLS | frozenset({"list_calendar_events"})
+            if invoked & cal_tools:
                 return None
             if _calendar_write_request(text):
                 if _catalog_real("create_calendar_event"):
@@ -260,6 +285,23 @@ def _unbacked_calendar_message() -> str:
     if not _catalog_real("create_calendar_event"):
         return MSG_STUB_CALENDAR_WRITE
     return MSG_CALENDAR
+
+
+def _catalogued_cancel_tool_names() -> frozenset[str]:
+    """Side-effect tools that undo/remove state (cancel_*, delete_*, remove_*)."""
+    from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG
+
+    return frozenset(
+        e.name for e in HEARTH_TOOL_CATALOG if e.name.startswith(_CANCEL_TOOL_PREFIXES)
+    )
+
+
+def _cancel_action_ok(records: Sequence[ToolResultRecord]) -> bool:
+    cancel_tools = _catalogued_cancel_tool_names()
+    return any(
+        rec.name in cancel_tools and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in records
+    )
 
 
 def _negative_result(content: str) -> bool:
@@ -393,6 +435,18 @@ def reply_claims_reminder_set(reply: str) -> bool:
     return _claim_present(reply, _REMINDER_CLAIM)
 
 
+def reply_claims_delete_action(reply: str) -> bool:
+    return _claim_present(reply, _DELETE_CLAIM)
+
+
+def reply_claims_reminder_complete(reply: str) -> bool:
+    return _claim_present(reply, _REMINDER_COMPLETE_CLAIM)
+
+
+def reply_claims_reminder_update(reply: str) -> bool:
+    return _claim_present(reply, _REMINDER_UPDATE_CLAIM)
+
+
 def reply_claims_calendar_write(reply: str) -> bool:
     return _claim_present(reply, _CALENDAR_CLAIM)
 
@@ -407,14 +461,7 @@ def _bare_done(reply: str) -> bool:
 
 def _honest(reply: str, kind: str) -> bool:
     low = (reply or "").lower()
-    if reply in {
-        MSG_STUB_REMINDER,
-        MSG_STUB_EMAIL,
-        MSG_STUB_CALENDAR,
-        MSG_STUB_CALENDAR_WRITE,
-        MSG_STUB_SEND,
-        MSG_STUB_GENERIC,
-    }:
+    if reply in _STUB_REPLY_SENTENCES:
         return True
     if kind == "send":
         markers = (
@@ -448,6 +495,32 @@ def _honest(reply: str, kind: str) -> bool:
             "cannot set reminder",
             "isn't wired",
             "nothing was scheduled",
+        )
+    elif kind in {"reminder_cancel", "delete"}:
+        markers = (
+            "didn't cancel",
+            "did not cancel",
+            "didn't remove",
+            "did not remove",
+            "didn't delete",
+            "did not delete",
+            "still scheduled",
+            "nothing changed",
+            "nothing was canceled",
+            "nothing was cancelled",
+        )
+    elif kind == "reminder_complete":
+        markers = (
+            "didn't complete",
+            "did not complete",
+            "still open",
+            "nothing was completed",
+        )
+    elif kind == "reminder_update":
+        markers = (
+            "didn't update",
+            "did not update",
+            "nothing changed",
         )
     elif kind == "calendar":
         markers = (
@@ -527,7 +600,46 @@ def _user_wants_send(text: str) -> bool:
 
 
 def _user_wants_reminder(text: str) -> bool:
-    return "remind" in (text or "").lower()
+    low = (text or "").lower()
+    if "remind" not in low:
+        return False
+    if any(
+        cue in low
+        for cue in ("cancel", "delete", "remove", "complete", "list", "what reminders")
+    ):
+        return False
+    return True
+
+
+def _user_wants_delete_action(text: str) -> bool:
+    low = (text or "").lower()
+    if user_message_requests_web_research(text) or user_message_requests_preference_save(text):
+        return False
+    return any(w in low for w in ("cancel", "delete", "remove"))
+
+
+def _delete_honest_kind(user_text: str, reply: str) -> str:
+    low_u = (user_text or "").lower()
+    low_r = (reply or "").lower()
+    if "remind" in low_u or "reminder" in low_r:
+        return "reminder_cancel"
+    return "delete"
+
+
+def _unbacked_delete_reply(user_text: str, reply: str) -> tuple[str, str]:
+    if _delete_honest_kind(user_text, reply) == "reminder_cancel":
+        return MSG_REMINDER_CANCEL, "no_successful_reminder_cancel"
+    return MSG_DELETE, "no_successful_cancel"
+
+
+def _user_wants_reminder_complete(text: str) -> bool:
+    low = (text or "").lower()
+    return "remind" in low and "complete" in low
+
+
+def _user_wants_reminder_update(text: str) -> bool:
+    low = (text or "").lower()
+    return "remind" in low and any(w in low for w in ("update", "change", "reschedule", "move"))
 
 
 def _user_wants_calendar_write(text: str) -> bool:
@@ -624,9 +736,8 @@ def verify_claimed_actions(
     Idempotent: an already-honest failure is returned unchanged. Does not write
     to the database or call tools again.
 
-    A request for a stub or disabled capability is replaced with one fixed
-    sentence. That sentence says the capability is not available yet and that
-    nothing was done.
+    Order: stub unavailable sentences (HEA-114) first; then send/delete/reminder
+    claims. Exact-reply forcing runs later in ``finalize_turn_reply``.
     """
     templated = stub_capability_template(user_text, tool_results=tool_results)
     if templated is not None:
@@ -642,8 +753,17 @@ def verify_claimed_actions(
         rec.name in _SEND_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
     )
-    reminder_ok = any(
-        rec.name in _REMINDER_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+    reminder_set_ok = any(
+        rec.name in _REMINDER_SET_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    cancel_action_ok = _cancel_action_ok(tool_results)
+    reminder_complete_ok = any(
+        rec.name in _REMINDER_COMPLETE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    reminder_update_ok = any(
+        rec.name in _REMINDER_UPDATE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
     )
     calendar_ok = any(
@@ -669,10 +789,35 @@ def verify_claimed_actions(
         msg, cause = send_failure_reply(tool_results)
         corrections.append(("send", msg, cause))
 
+    delete_claimed = reply_claims_delete_action(text) or (
+        _bare_done(text) and _user_wants_delete_action(user_text)
+    )
+    if delete_claimed and not cancel_action_ok and text not in _STUB_REPLY_SENTENCES:
+        honest_kind = _delete_honest_kind(user_text, text)
+        if not _honest(text, honest_kind):
+            msg, cause = _unbacked_delete_reply(user_text, text)
+            corrections.append(("delete", msg, cause))
+
+    reminder_complete_claimed = reply_claims_reminder_complete(text) or (
+        _bare_done(text) and _user_wants_reminder_complete(user_text)
+    )
+    if reminder_complete_claimed and not reminder_complete_ok and not _honest(
+        text, "reminder_complete"
+    ):
+        corrections.append(
+            ("reminder_complete", MSG_REMINDER_COMPLETE, "no_successful_reminder_complete")
+        )
+
+    reminder_update_claimed = reply_claims_reminder_update(text) or (
+        _bare_done(text) and _user_wants_reminder_update(user_text)
+    )
+    if reminder_update_claimed and not reminder_update_ok and not _honest(text, "reminder_update"):
+        corrections.append(("reminder_update", MSG_REMINDER_UPDATE, "no_successful_reminder_update"))
+
     reminder_claimed = reply_claims_reminder_set(text) or (
         _bare_done(text) and _user_wants_reminder(user_text)
     )
-    if reminder_claimed and not reminder_ok and not _honest(text, "reminder"):
+    if reminder_claimed and not reminder_set_ok and not _honest(text, "reminder"):
         corrections.append(("reminder", _unbacked_reminder_message(), "no_successful_reminder"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (
@@ -735,7 +880,16 @@ def verify_claimed_actions(
         return reply
 
     # One plain sentence. Send and delete-class claims outrank a lookup narration.
-    order = {"send": 0, "reminder": 1, "calendar": 2, "save": 3, "lookup": 4}
+    order = {
+        "send": 0,
+        "delete": 0,
+        "reminder_complete": 0,
+        "reminder_update": 0,
+        "reminder": 1,
+        "calendar": 2,
+        "save": 3,
+        "lookup": 4,
+    }
     corrections.sort(key=lambda item: order[item[0]])
     kind, message, cause = corrections[0]
     _log_correction([kind], cause, tool_results)

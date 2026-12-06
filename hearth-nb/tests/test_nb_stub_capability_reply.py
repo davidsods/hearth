@@ -116,6 +116,17 @@ def test_exact_reply_preserves_case_and_hyphens_over_model_drift() -> None:
     assert out_ack == "hearth-roundtrip-ack"
 
 
+def test_stub_reminder_not_rewritten_by_delete_claim_checker() -> None:
+    """Delete verify runs after stub forcing; stub sentences must not become MSG_DELETE."""
+    from hearth_nb.action_verify import MSG_DELETE, verify_claimed_actions
+
+    leaky = "I cancelled that — reminders are not wired up yet."
+    out = verify_claimed_actions("Remind me at 5", leaky, tool_results=[])
+    assert out == MSG_STUB_REMINDER
+    assert out != MSG_DELETE
+    assert verify_claimed_actions("Remind me at 5", MSG_STUB_REMINDER, tool_results=[]) == MSG_STUB_REMINDER
+
+
 def test_stub_calendar_replaces_hybrid_fake_success() -> None:
     hybrid = (
         "I can't access your calendar directly. "
