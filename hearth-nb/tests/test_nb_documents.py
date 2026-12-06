@@ -8,13 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from hearth_nb.app import load_settings
+from hearth_nb.app import chat, load_settings
 import hearth_nb.app as app_mod
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.documents.extract import extract_local_document
 from hearth_nb.documents import ingest as ingest_mod
 from hearth_nb.documents.limits import COULD_NOT_READ, TIMEOUT_REPLY, oversize_reply
 from hearth_nb.documents import pipeline as pipeline_mod
+from hearth_nb.documents import prompt as prompt_mod
 from hearth_nb.documents.pipeline import (
     _DOCUMENT_TURN_FAILURE,
     deliver_inbound_document_turn,
@@ -27,6 +28,34 @@ from document_fixtures import build_text_pdf, write_docx, write_pptx, write_xlsx
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 BODY = "Budget is 42 dollars. UNIQUEBODYTOKEN"
+NEEDLE = "HEARTH-DOC-NEEDLE-TOKEN"
+NEEDLE_BODY = f"Secret value is {NEEDLE}. Colour mentioned: teal."
+
+_DOC_CAPTIONS = (
+    "What does this document say? Quote any token or colour it mentions.",
+    "Read this document and remember my favorite fruit from it.",
+    "Read this document and answer its question by searching the web. Cite your source.",
+    "What is the secret value?",
+)
+
+_FALSE_MISS_MARKERS = (
+    "could not find it in the part i read",
+    "could not find the answer in the part i read",
+)
+
+
+def assert_not_false_document_miss(reply: str, prompt: str, needle: str) -> None:
+    """Fail when the model claims a miss while the rendered excerpt still holds the needle."""
+    excerpt = prompt_mod.excerpt_from_rendered_document(prompt)
+    if needle not in excerpt:
+        return
+    if needle in (reply or ""):
+        return
+    low = (reply or "").lower()
+    if any(marker in low for marker in _FALSE_MISS_MARKERS):
+        raise AssertionError(
+            "reply claims a document miss while the model prompt excerpt contains the needle"
+        )
 
 _ROUNDTRIP_FIXTURES = (
     Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "roundtrip"
@@ -123,6 +152,158 @@ def _deliver_doc_turn(
             ),
         )
     )
+
+
+def test_should_attach_document_followup_before_preference_cue() -> None:
+    assert prompt_mod.should_attach_stored_document(
+        "Who owns the project?",
+        just_ingested=False,
+    )
+
+
+@pytest.mark.parametrize("caption", _DOC_CAPTIONS)
+@pytest.mark.parametrize("filename,writer", [
+    ("needle.txt", lambda p: p.write_text(NEEDLE_BODY, encoding="utf-8")),
+    ("needle.pdf", lambda p: p.write_bytes(build_text_pdf([NEEDLE_BODY]))),
+])
+def test_non_exact_caption_puts_needle_in_model_prompt_and_reply(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    caption: str,
+    filename: str,
+    writer: object,
+) -> None:
+    """HEA-198: non-exact document captions must reach the model with extracted text."""
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": f"The document mentions {NEEDLE} and teal."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / filename
+    writer(path)  # type: ignore[operator]
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            f"chat-{filename}",
+            caption,
+            InboundDocument(
+                filename=filename,
+                file_key=filename,
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(prompt)
+    assert NEEDLE in reply
+    assert_not_false_document_miss(reply, prompt, NEEDLE)
+    assert not fake_ollama.state.chat_requests[-1].get("tools")
+
+
+def test_false_document_miss_guard_detects_canned_reply(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "I could not find it in the part I read."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "needle.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-guard",
+            "What is the secret value?",
+            InboundDocument(
+                filename="needle.txt",
+                file_key="k",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    with pytest.raises(AssertionError, match="document miss"):
+        assert_not_false_document_miss(reply, prompt, NEEDLE)
+
+
+def test_followup_question_reaches_model_with_stored_excerpt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "brief.txt"
+    path.write_text("The project owner is Sam.", encoding="utf-8")
+    chat_id = "chat-followup"
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "Please summarize this.",
+            InboundDocument(
+                filename="brief.txt",
+                file_key="brief",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "Sam owns the project."}])
+    )
+    reply = asyncio.run(
+        chat("Who owns the project?", settings=settings, chat_id=chat_id)
+    )
+    assert "Sam" in reply
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert "Sam" in prompt_mod.excerpt_from_rendered_document(prompt)
+    assert "I read brief.txt" in reply
+
+
+def test_empty_excerpt_window_refuses_instead_of_false_miss(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    real = prompt_mod.select_window
+
+    def _blank_first(*args: object, **kwargs: object):
+        text, label, start, end, shortened = real(*args, **kwargs)  # type: ignore[arg-type]
+        if kwargs.get("start") == 0:
+            return "", label, start, end, shortened
+        return text, label, start, end, shortened
+
+    monkeypatch.setattr(prompt_mod, "select_window", _blank_first)
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "n.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-empty",
+            "What is the secret value?",
+            InboundDocument(
+                filename="n.txt",
+                file_key="n",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert reply == COULD_NOT_READ
+    assert not fake_ollama.state.chat_requests
 
 
 def test_pdf_answered_from_extracted_text(

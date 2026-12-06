@@ -521,6 +521,16 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     turn_route = turn_route or await resolve_turn_route(user_text, settings)
+    doc_view = None
+    if model_user_text is None:
+        from hearth_nb.document_turn import document_view_for_chat_turn
+
+        doc_view, turn_route = document_view_for_chat_turn(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            turn_route=turn_route,
+        )
     provider = _provider(config, settings)
     set_reminder_turn_context(
         ReminderTurnContext(
@@ -582,9 +592,11 @@ async def chat(
             intent=intent_label,
         )
         user_message_for_model = (
-            model_user_text if model_user_text is not None else user_text
+            model_user_text
+            if model_user_text is not None
+            else (doc_view.model_text if doc_view is not None else user_text)
         )
-        if model_user_text is None:
+        if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
 
@@ -681,6 +693,16 @@ async def chat(
             await provider.aclose()
             set_reminder_turn_context(None)
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
+        if doc_view is not None and result.final_content is not None:
+            from hearth_nb.documents.prompt import compose_document_reply
+
+            result.final_content = compose_document_reply(
+                filename=doc_view.filename,
+                part_label_text=doc_view.part_label,
+                model_reply=result.final_content,
+                kept=False,
+                at_end=doc_view.at_end,
+            )
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)

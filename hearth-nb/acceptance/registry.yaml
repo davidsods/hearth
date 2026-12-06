@@ -36,10 +36,10 @@ use_cases:
     description: Needle question and follow-up for txt, pdf, docx, xlsx, and pptx.
     flag: HEARTH_NB_DOCUMENT_QA_ENABLED
     engine: hearth-nb
-    engine_supported: false
+    engine_supported: true
     ticket: HEA-190
     scenarios:
-      - {id: doc-needle-followup, handler: doc_needle_followup, status: stub, negative_control: file without the needle is an honest miss}
+      - {id: doc-needle-followup, handler: doc_needle_followup, flag_on: true, negative_control: file without the needle is an honest miss}
 
   - id: web-url
     description: Pasted URL answer with a visible Sources line (title and URL).
