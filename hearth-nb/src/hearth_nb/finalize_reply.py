@@ -16,10 +16,7 @@ from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_nb.exact_reply_turn import finalize_exact_reply_turn
 from hearth_nb.web_citations import ensure_web_sources_cited
 from hearth_nb.web_turn_context import web_turn_context_from_tool_results
-from hearth_nb.web_turn_reply import (
-    finalize_web_turn_reply_from_tools,
-    web_reply_finalizer_enabled,
-)
+from hearth_nb.web_turn_reply import finalize_web_turn_reply_from_tools
 
 
 def finalize_turn_reply(
@@ -43,8 +40,8 @@ def finalize_turn_reply(
         pattern_saved=pattern_saved,
     )
     web_ctx = web_turn_context_from_tool_results(tool_results)
-    if web_reply_finalizer_enabled():
-        text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
+    # Baseline injection defense (HEA-200): always ground web replies from tool text.
+    text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
     text = ensure_web_sources_cited(
         text,
         sources=list(web_ctx.source_urls),

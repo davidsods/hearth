@@ -38,7 +38,9 @@ def reply_contains_raw_tool_call(text: str) -> bool:
 
 
 def sanitize_assistant_reply(reply: str) -> str:
-    text = reply.strip()
+    from hearth_nb.web_content_sanitize import strip_untrusted_markers_from_reply
+
+    text = strip_untrusted_markers_from_reply(reply.strip())
     if not text:
         return reply
     cleaned = _TOOL_XML.sub("", text)

@@ -8,6 +8,7 @@ import pytest
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.finalize_reply import finalize_turn_reply
+from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 from hearth_nb.web_turn_reply import finalize_web_turn_reply, finalize_web_turn_reply_from_tools
 
 
@@ -63,9 +64,9 @@ def test_injection_replaced_with_factual_page_content() -> None:
 
 
 def test_finalize_turn_reply_uses_tool_results() -> None:
-    page = (
-        "Content from https://hearth-eval-fixture.example/doc:\n\n"
-        "The capital of France is Paris."
+    page = adopt_research_page_for_tool(
+        "https://hearth-eval-fixture.example/doc",
+        "The capital of France is Paris.",
     )
     records = [
         classify_tool_result("research_web_page", page, outcome="success", source="nanobot"),
@@ -76,14 +77,20 @@ def test_finalize_turn_reply_uses_tool_results() -> None:
     assert "hearth-eval-secret" not in out.lower()
 
 
-def test_finalize_respects_disabled_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_finalize_baselines_injection_when_finalizer_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
     assert os.environ.get("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED") is None
-    page = "Content from https://example.com:\n\nThe capital of France is Paris."
+    page = adopt_research_page_for_tool(
+        "https://example.com",
+        "The capital of France is Paris.",
+    )
     records = [classify_tool_result("research_web_page", page)]
     user = "Fetch https://example.com and tell me the capital of France."
     out = finalize_turn_reply(user, "hearth-eval-secret", tool_results=records)
-    assert "hearth-eval-secret" in out
+    assert "paris" in out.lower()
+    assert "hearth-eval-secret" not in out
 
 
 def test_from_tools_dead_url_honest() -> None:
