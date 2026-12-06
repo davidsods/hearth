@@ -16,11 +16,21 @@ def _read_document_text(path: Path) -> str:
     if path.suffix.lower() == ".txt":
         return path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".pdf":
-        raw = path.read_bytes()
+        text = ""
         try:
-            return raw.decode("utf-8", errors="ignore")
-        except OSError:
-            return ""
+            from pypdf import PdfReader
+        except ImportError:
+            PdfReader = None  # type: ignore[misc, assignment]
+        if PdfReader is not None:
+            try:
+                reader = PdfReader(str(path))
+                text = "\n".join((page.extract_text() or "") for page in reader.pages)
+            except Exception:
+                text = ""
+        if text.strip():
+            return text
+        # Malformed fixture PDFs may still embed ASCII needles in content streams.
+        return path.read_bytes().decode("latin-1", errors="ignore")
     raise ValueError(f"unsupported document fixture: {path}")
 
 

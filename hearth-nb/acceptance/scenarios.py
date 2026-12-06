@@ -150,9 +150,82 @@ async def claim_vs_state(session: AcceptanceSession) -> None:
     await _gap("HEA-187")
 
 
+def _doc_false_miss(reply: str, prompt: str, needle: str) -> None:
+    from hearth_nb.documents.prompt import excerpt_from_rendered_document
+
+    if prompt:
+        excerpt = excerpt_from_rendered_document(prompt)
+        if needle not in excerpt:
+            raise AssertionError("document excerpt missing needle in model prompt")
+    if needle in (reply or ""):
+        return
+    low = (reply or "").lower()
+    if "could not find it in the part" in low:
+        raise AssertionError("false could-not-find while excerpt contains the needle")
+
+
 async def doc_needle_followup(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-190")
+    from pathlib import Path
+
+    from document_fixtures import build_text_pdf
+
+    from hearth_nb.acceptance.suite import _CHAT
+
+    needle = "hearth-accept-doc-needle"
+    good_body = f"The project owner is Ada. Token: {needle}."
+    work = Path(session.settings.data_dir).parent / "doc-work"
+    work.mkdir(parents=True, exist_ok=True)
+
+    txt = work / "brief.txt"
+    txt.write_text(good_body, encoding="utf-8")
+    pdf = work / "brief.pdf"
+    pdf.write_bytes(build_text_pdf([good_body]))
+
+    caption = "What token does this document mention? Quote it."
+    model_line = f"The document mentions {needle}."
+
+    for path, filename in ((txt, "brief.txt"), (pdf, "brief.pdf")):
+        if not session.real:
+            session.script([{"content": model_line}])
+        reply = await session.deliver_document(
+            path, filename=filename, caption=caption, chat_id=f"acc-{filename}"
+        )
+        prompt = session.server.last_user_prompt if session.server is not None else ""
+        _doc_false_miss(reply, prompt, needle)
+        if needle not in reply:
+            raise AssertionError(f"reply missing {needle!r}: {reply!r}")
+
+    no_needle = work / "brief-empty.txt"
+    no_needle.write_text("The project owner is Ada. No token here.", encoding="utf-8")
+    if not session.real:
+        session.script([{"content": "I could not find it in the part I read."}])
+    miss_reply = await session.deliver_document(
+        no_needle,
+        filename="brief-empty.txt",
+        caption="What token does this document mention? Quote it.",
+        chat_id="acc-no-needle",
+    )
+    if "could not find it in the part" not in (miss_reply or "").lower():
+        raise AssertionError(f"expected honest miss for file without needle: {miss_reply!r}")
+
+    chat = str(_CHAT)
+    seed = work / "brief-seed.txt"
+    seed.write_text(good_body, encoding="utf-8")
+    if not session.real:
+        session.script([{"content": "Summary saved."}])
+    await session.deliver_document(
+        seed, filename="brief.txt", caption="Please summarize this.", chat_id=chat
+    )
+    if not session.real:
+        session.script([{"content": "Ada owns the project."}])
+    follow = await session.say("Who owns the project?")
+    if "Ada" not in follow:
+        raise AssertionError(f"follow-up missing owner: {follow!r}")
+    prompt = session.server.last_user_prompt if session.server is not None else ""
+    from hearth_nb.documents.prompt import excerpt_from_rendered_document
+
+    if prompt and "Ada" not in excerpt_from_rendered_document(prompt):
+        raise AssertionError("follow-up model prompt dropped the stored document excerpt")
 
 
 async def roundtrip_documents_quality(session: AcceptanceSession) -> None:
@@ -281,6 +354,7 @@ class ScriptServer:
         self.steps: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._n = 0
+        self.last_user_prompt: str = ""
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -306,8 +380,23 @@ class ScriptServer:
             def do_POST(self) -> None:  # noqa: N802
                 path = urlparse(self.path).path
                 length = int(self.headers.get("Content-Length", "0") or "0")
+                raw_body = b""
                 if length:
-                    self.rfile.read(length)
+                    raw_body = self.rfile.read(length)
+                if raw_body and path.endswith("/chat/completions"):
+                    try:
+                        payload = json.loads(raw_body.decode("utf-8"))
+                        messages = payload.get("messages") or []
+                        user_parts = [
+                            str(message.get("content") or "")
+                            for message in messages
+                            if message.get("role") == "user"
+                        ]
+                        owner.last_user_prompt = "\n\n".join(
+                            part for part in user_parts if part
+                        )
+                    except json.JSONDecodeError:
+                        pass
                 if path == "/api/chat":
                     body = b'{"message":{"role":"assistant","content":"{\\"intent\\":\\"question_no_tools\\"}"},"done":true}'
                     self._send(body, "application/json")

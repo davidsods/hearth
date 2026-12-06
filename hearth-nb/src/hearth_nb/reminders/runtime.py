@@ -53,6 +53,7 @@ class ParsedDue:
 class ReminderTurnContext:
     chat_id: str
     user_turn_text: str
+    untrusted_document_text: str | None = None
     source_message_id: str | None = None
 
 
