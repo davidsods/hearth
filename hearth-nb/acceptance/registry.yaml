@@ -141,3 +141,30 @@ use_cases:
     ticket: HEA-195
     scenarios:
       - {id: local-file-search, handler: local_file_search, status: stub}
+
+  - id: test-quality-documents
+    description: Round-trip document cases forbid caption echo; needle only in fixtures (HEA-184).
+    flag: null
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-184
+    scenarios:
+      - {id: roundtrip-yaml-quality, handler: roundtrip_documents_quality}
+
+  - id: test-quality-refusal
+    description: Refusal eval and roundtrip cases must name the requested capability (HEA-185).
+    flag: null
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-185
+    scenarios:
+      - {id: refusal-case-quality, handler: refusal_grader_quality}
+
+  - id: test-quality-url-sources
+    description: Pasted URL tests require visible Sources, not keyword overlap alone (HEA-186).
+    flag: HEARTH_NB_URL_PREFETCH_ENABLED
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-186
+    scenarios:
+      - {id: sources-line-regression, handler: url_prefetch_sources_quality}

@@ -73,7 +73,7 @@ def test_suite_reports_pass_fail_and_gap(tmp_path: Path) -> None:
     report = asyncio.run(run_registry(tmp_path))
     print(report.text)
     assert report.fail == 0, report.text
-    assert report.passed >= 2
+    assert report.passed >= 5
     assert report.gap >= 1
     assert "PASS" in report.text
     assert "GAP" in report.text

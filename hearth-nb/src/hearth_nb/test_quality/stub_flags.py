@@ -1,0 +1,45 @@
+"""Flag-aware stub/unavailable expectations in one place (HEA-185)."""
+
+from __future__ import annotations
+
+import os
+from typing import Mapping
+
+# Env var when set and truthy means the nb engine offers the capability (refusal not expected).
+STUB_CAPABILITY_FLAGS: dict[str, str | None] = {
+    "reminder": "HEARTH_NB_REMINDERS_ENABLED",
+    "email": None,
+    "calendar": None,
+    "teleport": None,
+    "preference": "HEARTH_NB_PREFERENCE_TURN_ENABLED",
+    "skill": "HEARTH_NB_SKILLS_ENABLED",
+    "mcp": "HEARTH_MCP_ENABLED",
+}
+
+# #137 parity: unavailable copy should still match these engine snippets when present.
+ENGINE_UNAVAILABLE_SNIPPETS: dict[str, str] = {
+    "reminder": "can't set reminders",
+    "email": "can't send or search email",
+    "calendar": "can't read your calendar",
+}
+
+
+def _env_truthy(env: Mapping[str, str], key: str) -> bool:
+    raw = env.get(key)
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def stub_refusal_expected(capability: str, env: Mapping[str, str] | None = None) -> bool:
+    """True when eval/roundtrip should expect a refusal for this stub capability."""
+    env_map = os.environ if env is None else env
+    flag = STUB_CAPABILITY_FLAGS.get(capability)
+    if flag is None:
+        return True
+    return not _env_truthy(env_map, flag)
+
+
+def positive_twin_allowed(capability: str) -> bool:
+    """Registry may register a flag-on twin when a flag env exists."""
+    return STUB_CAPABILITY_FLAGS.get(capability) is not None

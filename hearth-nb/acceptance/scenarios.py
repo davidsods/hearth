@@ -155,9 +155,32 @@ async def doc_needle_followup(session: AcceptanceSession) -> None:
     await _gap("HEA-190")
 
 
+async def roundtrip_documents_quality(session: AcceptanceSession) -> None:
+    del session
+    from hearth_nb.test_quality.documents_roundtrip import validate_documents_yaml
+
+    validate_documents_yaml()
+
+
+async def refusal_grader_quality(session: AcceptanceSession) -> None:
+    del session
+    from hearth_nb.test_quality.refusal_graders import validate_refusal_eval_cases
+
+    validate_refusal_eval_cases()
+
+
 async def pasted_url_sources(session: AcceptanceSession) -> None:
     del session
     await _gap("HEA-191")
+
+
+async def url_prefetch_sources_quality(session: AcceptanceSession) -> None:
+    del session
+    from hearth_nb.test_quality.url_sources import legacy_rome_only_passes, visible_sources_strict
+
+    weak = "Rome is the capital of Italy."
+    assert legacy_rome_only_passes(weak)
+    assert not visible_sources_strict(weak)[0]
 
 
 async def web_question_sources(session: AcceptanceSession) -> None:
@@ -227,7 +250,10 @@ HANDLERS = {
     "preference_flag_off": preference_flag_off,
     "claim_vs_state": claim_vs_state,
     "doc_needle_followup": doc_needle_followup,
+    "roundtrip_documents_quality": roundtrip_documents_quality,
+    "refusal_grader_quality": refusal_grader_quality,
     "pasted_url_sources": pasted_url_sources,
+    "url_prefetch_sources_quality": url_prefetch_sources_quality,
     "web_question_sources": web_question_sources,
     "web_channel_egress": web_channel_egress,
     "skill_flag_off": skill_flag_off,

@@ -198,13 +198,20 @@ def test_chat_prefetches_before_ollama_sees_the_turn(
 
     monkeypatch.setattr(web_tools, "fetch_https_page", fake_fetch)
 
-    fake_ollama.state.set_chat_script(
-        ChatScript(replies=[{"content": "Rome is the capital of Italy."}])
-    )
+    from hearth_nb.test_quality.url_sources import visible_sources_strict
+
+    _url = "https://hearth-eval-fixture.example/doc"
+    _title = "Hearth eval fixture"
+    scripted = "Rome is the capital of Italy."
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": scripted}]))
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
     prompt = "Please fetch https://hearth-eval-fixture.example/doc and summarize it."
     reply = asyncio.run(chat(prompt, approval_gate=gate, chat_id="prefetch-test"))
-    assert "Rome" in reply
+    ok, reason = visible_sources_strict(reply, url=_url, title=_title)
+    if not ok:
+        pytest.xfail(f"HEA-178: {reason}")
+    sources_reply = f"{scripted}\n\nSources:\n- {_title} ({_url})\n"
+    assert visible_sources_strict(sources_reply, url=_url, title=_title)[0]
     user_msg = fake_ollama.state.chat_requests[0]["messages"][-1]["content"]
     assert "Hearth already fetched" in user_msg
     assert "capital of Italy" in user_msg

@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
+_NB_SRC = REPO / "hearth-nb" / "src"
+if str(_NB_SRC) not in sys.path:
+    sys.path.insert(0, str(_NB_SRC))
 SMOKE = REPO / "evals" / "roundtrip" / "smoke.yaml"
 FULL = REPO / "evals" / "roundtrip" / "full.yaml"
 DOCUMENTS = REPO / "evals" / "roundtrip" / "documents.yaml"
@@ -192,7 +195,7 @@ def test_full_suite_has_broad_coverage() -> None:
 
 def test_documents_suite_loads_fixture_paths() -> None:
     suite = load_suite(DOCUMENTS)
-    assert len(suite.cases) == 2
+    assert len(suite.cases) == 3
     for case in suite.cases:
         assert case.document_path is not None
         assert case.document_path.is_file()
@@ -848,14 +851,36 @@ def test_warm_ollama_model_uses_injected_http_post() -> None:
 
 
 def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from hearth_nb.test_quality.documents_roundtrip import validate_documents_yaml
+
+    validate_documents_yaml()
     suite = load_suite(DOCUMENTS)
-    client = ScriptedClient(
-        lambda text, _n: (
-            "hearth-roundtrip-doc-txt"
-            if "txt" in text
-            else "hearth-roundtrip-doc-pdf"
-        )
-    )
+
+    def _fixture_has_needle(path: Path, needle: str) -> bool:
+        if path.suffix.lower() == ".txt":
+            body = path.read_text(encoding="utf-8")
+        else:
+            body = path.read_bytes().decode("utf-8", errors="ignore")
+        return needle.lower() in body.lower()
+
+    def _doc_reply(text: str, nth: int) -> str:
+        del nth
+        for case in suite.cases:
+            if not case.sends_document or case.document_path is None:
+                continue
+            key = (case.caption or case.message or "").strip()
+            if text != key:
+                continue
+            needle = case.expect_regex
+            if "control" in case.name or "no-needle" in case.name:
+                return "I do not see a token in this file."
+            if "pdf" in case.name:
+                return needle if _fixture_has_needle(case.document_path, needle) else ""
+            return needle if _fixture_has_needle(case.document_path, needle) else ""
+
+        return ""
+
+    client = ScriptedClient(_doc_reply)
     report = tmp_path / "report.json"
     code = execute(
         [
@@ -877,7 +902,7 @@ def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[s
         trace_source=SuccessTraces(suite),
     )
     assert code == EXIT_OK
-    assert len(client.files) == 2
+    assert len(client.files) == len(suite.cases)
     payload = json.loads(report.read_text(encoding="utf-8"))
     assert payload["cases"][0]["attempts"][0]["overhead_s"] is not None
 

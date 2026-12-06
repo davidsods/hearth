@@ -17,6 +17,9 @@ about two minutes on an M-series Mac), waits for each reply, and checks:
 Nightly coverage: [`evals/roundtrip/full.yaml`](../evals/roundtrip/full.yaml) (`CASES=full`).
 Document sends (Telethon `send_file` + optional caption):
 [`evals/roundtrip/documents.yaml`](../evals/roundtrip/documents.yaml).
+Pass tokens must appear only in the file body (HEA-184), not in the caption; CI
+[`hearth_nb.test_quality.documents_roundtrip`](../hearth-nb/src/hearth_nb/test_quality/documents_roundtrip.py)
+rejects caption-echo grading.
 
 Before the first case, when Ollama is reachable, the harness sends one tiny
 `/api/generate` warm request (`--warm`, default on; `--no-warm` to skip) with
