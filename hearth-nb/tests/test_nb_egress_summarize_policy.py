@@ -307,6 +307,75 @@ def test_sampler_raw_ip_passes_with_pinned_ips_despite_summarize_dns_drift(
     assert summarize(log) == 0
 
 
+def test_sampler_raw_ip_passes_old_log_via_summarize_dns_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pre-HEA-164 logs without egress_resolved_ips resolve declared hosts at summarize."""
+    pid = 9012
+    call_id = "legacy-pass"
+    log = tmp_path / "legacy-pass.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["html.duckduckgo.com"],
+                ),
+                _line("104.16.9.9", 443, ts="2026-12-05T10:00:01Z", pid=pid, source="sampler"),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"html.duckduckgo.com": ["104.16.9.9"]}),
+    )
+    assert summarize(log) == 0
+
+
+def test_sampler_raw_ip_old_log_ignores_pins_when_key_absent_despite_drift_at_pin_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pinned rows win: summarize does not call getaddrinfo when egress_resolved_ips was stored."""
+    pid = 9013
+    call_id = "legacy-no-fallback"
+    log = tmp_path / "legacy-skip.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["html.duckduckgo.com"],
+                    egress_resolved_ips=["104.16.1.1"],
+                ),
+                _line("9.9.9.9", 443, ts="2026-12-05T10:00:01Z", pid=pid, source="sampler"),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def _boom(*_args: object, **_kwargs: object) -> list[tuple]:
+        raise AssertionError("summarize must not resolve DNS when pins are on the span")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _boom)
+    assert summarize(log) == 1
+
+
 def test_sampler_raw_ip_fails_when_only_in_later_dns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

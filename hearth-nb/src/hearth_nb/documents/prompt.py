@@ -62,16 +62,17 @@ def looks_like_document_followup(text: str) -> bool:
 def should_attach_stored_document(
     user_text: str, *, just_ingested: bool
 ) -> bool:
+    # Fresh ingest always attaches excerpt (eval/round-trip uses "Reply with exactly:" captions).
+    if just_ingested:
+        return True
     if user_message_is_standalone(user_text):
         return False
     if user_message_requests_stub_capability(user_text):
         return False
-    if user_message_requests_preference_save(user_text) and not just_ingested:
+    if user_message_requests_preference_save(user_text):
         return False
-    if user_message_requests_web_research(user_text) and not just_ingested:
+    if user_message_requests_web_research(user_text):
         return False
-    if just_ingested:
-        return True
     return looks_like_document_followup(user_text)
 
 

@@ -2,7 +2,8 @@
 
 Declared egress hostnames are resolved with ``socket.getaddrinfo`` when a tool
 span opens; summarize matches sampler rows against that call-time IP set (and the
-hostnames), not a fresh DNS lookup.
+hostnames). Logs without ``egress_resolved_ips`` on the tool-start row fall back
+to summarize-time resolution (pre-HEA-164 behavior).
 """
 
 from __future__ import annotations
@@ -147,6 +148,7 @@ class _ToolCallSpan:
     declared_hosts: frozenset[str]
     redirect_hosts: frozenset[str]
     pinned_ips: frozenset[str]
+    ips_pinned_at_open: bool
 
 
 @dataclass(frozen=True)
@@ -383,6 +385,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
                 existing.declared_hosts,
                 redirect_hosts,
                 pinned,
+                existing.ips_pinned_at_open,
             )
             continue
         if phase == "start":
@@ -397,6 +400,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
                 declared,
                 frozenset(),
                 pinned,
+                "egress_resolved_ips" in row,
             )
             continue
         existing = spans.get(call_id)
@@ -411,6 +415,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             existing.declared_hosts,
             existing.redirect_hosts,
             existing.pinned_ips,
+            existing.ips_pinned_at_open,
         )
     return spans
 
@@ -528,9 +533,15 @@ def _effective_declared_hosts(span: _ToolCallSpan) -> frozenset[str]:
     return span.declared_hosts | span.redirect_hosts
 
 
-def _tool_destination_allowed(span: _ToolCallSpan, labels: list[str]) -> bool:
+def _tool_destination_allowed(
+    span: _ToolCallSpan,
+    labels: list[str],
+    ip_cache: dict[str, frozenset[str]],
+) -> bool:
     declared = _effective_declared_hosts(span)
-    return _labels_match_declared(labels, declared, span.pinned_ips)
+    if span.ips_pinned_at_open:
+        return _labels_match_declared(labels, declared, span.pinned_ips)
+    return _labels_match_declared_with_summarize_resolve(labels, declared, ip_cache)
 
 
 def _labels_match_declared(
@@ -548,6 +559,33 @@ def _labels_match_declared(
         except ValueError:
             continue
         if label in pinned_ips:
+            return True
+    return False
+
+
+def _labels_match_declared_with_summarize_resolve(
+    labels: list[str],
+    declared: frozenset[str],
+    ip_cache: dict[str, frozenset[str]],
+) -> bool:
+    if not declared:
+        return False
+    declared_ips: set[str] = set()
+    for host in declared:
+        if host in ip_cache:
+            declared_ips.update(ip_cache[host])
+        else:
+            resolved = _resolve_host_ips(host)
+            ip_cache[host] = resolved
+            declared_ips.update(resolved)
+    for label in labels:
+        if label in declared or label in declared_ips:
+            return True
+        try:
+            ipaddress.ip_address(label)
+        except ValueError:
+            continue
+        if label in declared_ips:
             return True
     return False
 
@@ -650,6 +688,7 @@ def _classify(
     spans: dict[str, _ToolCallSpan],
     channel_spans: dict[str, _ChannelSpan],
     attributed: list[_AttributedConnect],
+    ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
     port = int(row.get("port", 0) or 0)
@@ -677,7 +716,7 @@ def _classify(
         ):
             if _loopback_connect_allowed(host, port, labels):
                 return True, "tool-loopback"
-            if _tool_destination_allowed(span, labels):
+            if _tool_destination_allowed(span, labels, ip_cache):
                 return True, "tool"
             return False, "tool-destination"
         return False, "unattributed"
@@ -698,7 +737,7 @@ def _classify(
             for span in spans.values():
                 if span.root_pid != conn_pid or not _span_open_at(span, ts):
                     continue
-                if _tool_destination_allowed(span, labels):
+                if _tool_destination_allowed(span, labels, ip_cache):
                     return True, "tool-sampler"
             matched = _sampler_matches_attributed_caller(row, ts, labels, attributed)
             if matched == "telegram" and _telegram_destination_allowed(
@@ -729,12 +768,13 @@ def summarize(log_path: Path | str) -> int:
     spans = _load_tool_spans(rows)
     channel_spans = _load_channel_spans(rows)
     attributed = _build_attributed_connect_index(rows)
+    ip_cache: dict[str, frozenset[str]] = {}
     connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
     failures = 0
     if not connect_rows:
         print("(no connections logged)")
     for row in connect_rows:
-        ok, why = _classify(row, spans, channel_spans, attributed)
+        ok, why = _classify(row, spans, channel_spans, attributed, ip_cache)
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
         tag = "PASS" if ok else f"FAIL ({why})"

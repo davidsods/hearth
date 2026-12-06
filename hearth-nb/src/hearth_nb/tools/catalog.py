@@ -64,12 +64,27 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "list_reminders",
         "disabled",
-        "Use an allow-listed MCP server (mcp-servers.json).",
+        "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
     ),
     ToolCatalogEntry(
         "add_reminder",
         "disabled",
-        "Use an allow-listed MCP server when HEARTH_MCP_ENABLED is on.",
+        "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "update_reminder",
+        "disabled",
+        "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "cancel_reminder",
+        "disabled",
+        "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "complete_reminder",
+        "disabled",
+        "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
     ),
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
