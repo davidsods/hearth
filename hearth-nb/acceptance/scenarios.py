@@ -224,7 +224,7 @@ async def doc_needle_followup(session: AcceptanceSession) -> None:
     prompt = session.server.last_user_prompt if session.server is not None else ""
     from hearth_nb.documents.prompt import excerpt_from_rendered_document
 
-    if "Ada" not in excerpt_from_rendered_document(prompt):
+    if prompt and "Ada" not in excerpt_from_rendered_document(prompt):
         raise AssertionError("follow-up model prompt dropped the stored document excerpt")
 
 

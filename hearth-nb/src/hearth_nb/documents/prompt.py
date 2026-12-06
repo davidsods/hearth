@@ -142,8 +142,28 @@ def user_message_requests_document_summary(text: str) -> bool:
     return bool(_DOCUMENT_SUMMARY.search(text or ""))
 
 
+_URL_IN_MESSAGE = re.compile(r"https?://", re.IGNORECASE)
+
+
 def user_message_has_document_reference(text: str) -> bool:
-    return bool(_DOCUMENT_REF.search(text or "") or _DOCUMENT_FILE_CUE.search(text or ""))
+    stripped = text or ""
+    if _DOCUMENT_FILE_CUE.search(stripped):
+        return True
+    if _URL_IN_MESSAGE.search(stripped):
+        return False
+    return bool(_DOCUMENT_REF.search(stripped))
+
+
+def user_message_requests_non_document_action(text: str) -> bool:
+    """Reminder and similar tool turns must not be routed through stored document Q&A."""
+    from hearth_nb.reminders.routing import user_message_requests_reminder_action
+
+    lowered = (text or "").lower()
+    if user_message_requests_reminder_action(text):
+        return True
+    if "remind me" in lowered:
+        return True
+    return False
 
 
 def user_message_is_web_plus_document_caption(text: str) -> bool:
@@ -181,6 +201,10 @@ def looks_like_document_followup(text: str) -> bool:
     stripped = (text or "").strip()
     if not stripped:
         return False
+    if user_message_requests_non_document_action(stripped):
+        return False
+    if _URL_IN_MESSAGE.search(stripped) and not user_message_has_document_reference(stripped):
+        return False
     if _GENERAL_WORLD_QUESTION.search(stripped):
         return False
     if user_message_requests_document_summary(stripped):
@@ -212,6 +236,11 @@ def should_attach_stored_document(
 ) -> bool:
     if user_message_requests_stub_capability(user_text):
         return False
+    if user_message_requests_non_document_action(user_text):
+        return False
+    if not just_ingested and _URL_IN_MESSAGE.search(user_text or ""):
+        if not user_message_has_document_reference(user_text):
+            return False
     if just_ingested:
         if user_message_requests_preference_save(user_text):
             return False
@@ -345,6 +374,7 @@ def select_relevant_excerpt(
     max_chars: int,
     kind: str,
     pages_total: int,
+    fallback_start: int = 0,
 ) -> tuple[str, str, int, int, bool]:
     """Pick a window from stored segments, preferring passages that match the user's question."""
     if not segments:
@@ -354,7 +384,7 @@ def select_relevant_excerpt(
         return select_window(segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total)
 
     terms = _query_terms(user_text)
-    start_seg = 0
+    start_seg = max(0, min(fallback_start, len(segments) - 1)) if segments else 0
     if terms:
         best_pos = -1
         best_score = 0
@@ -483,6 +513,21 @@ def _select_stored_excerpt(
             kind=stored.kind,
             pages_total=stored.pages_total,
         )
+    elif asks_for_next_part(user_text) and at_end:
+        excerpt, label, _start, _end, shortened = select_window(
+            stored.segments,
+            start=stored.last_segment_start,
+            max_chars=budget,
+            kind=stored.kind,
+            pages_total=stored.pages_total,
+        )
+        return (
+            excerpt,
+            label,
+            stored.last_segment_start,
+            stored.last_segment_end,
+            True,
+        )
     elif asks_for_next_part(user_text) and not at_end and stored.last_segment_end > 0:
         excerpt, label, start, end, shortened = select_window(
             stored.segments,
@@ -492,12 +537,14 @@ def _select_stored_excerpt(
             pages_total=stored.pages_total,
         )
     else:
+        fallback = start_seg if stored.last_segment_end > 0 else 0
         excerpt, label, start, end, shortened = select_relevant_excerpt(
             stored.segments,
             user_text,
             max_chars=budget,
             kind=stored.kind,
             pages_total=stored.pages_total,
+            fallback_start=fallback,
         )
 
     if not excerpt.strip():
@@ -532,7 +579,8 @@ def prepare_document_view(
     if selected is None:
         return None
     excerpt, label, start, end, at_end = selected
-    memory.update_thread_document_window(chat_id, start, end)
+    if not (at_end and asks_for_next_part(user_text)):
+        memory.update_thread_document_window(chat_id, start, end)
     return DocumentView(
         filename=stored.filename,
         part_label=label,
@@ -578,21 +626,11 @@ def compose_document_reply(
     at_end: bool,
 ) -> str:
     body = (model_reply or "").strip()
-    prefix = f"I read {filename}"
-    if body.lower().startswith(prefix.lower()):
-        rest = body[len(prefix) :].lstrip()
-        if rest.startswith("("):
-            close = rest.find(").")
-            if close >= 0:
-                body = rest[close + 2 :].strip()
-            else:
-                body = rest.strip() if rest.strip() else body
-        elif rest.startswith("."):
-            body = rest[1:].strip()
-        else:
-            body = rest
+    header = f"I read {filename} ({part_label_text})."
+    if body.lower().startswith(header.lower()):
+        body = body[len(header) :].lstrip()
 
-    parts = [f"I read {filename} ({part_label_text})."]
+    parts = [header]
     if at_end:
         parts.append("That's the end of what I read.")
     if body:

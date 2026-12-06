@@ -107,13 +107,17 @@ def save_preference_tool_result(
             "Do not claim the preference was saved."
         )
     ut = (user_turn_text or "").strip()
+    doc_excerpt = (
+        untrusted_document_text
+        if ut and user_message_requests_preference_save(ut) and untrusted_document_text
+        else None
+    )
     if ut:
-        if not _preference_key_in_turn(cleaned_key, ut):
+        if doc_excerpt and not _preference_key_in_turn(cleaned_key, ut):
             return (
                 "TOOL_ERROR: preference key must match what the user asked to remember. "
                 "Do not claim the preference was saved."
             )
-        doc_excerpt = untrusted_document_text if user_message_requests_preference_save(ut) else None
         if not _preference_value_in_turn(
             cleaned_value,
             user_turn_text=ut,

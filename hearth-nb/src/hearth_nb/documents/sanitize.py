@@ -8,7 +8,11 @@ _DELIMITER = re.compile(r"document_(?:start|end)", re.IGNORECASE)
 # Same line-drop policy as web_content_sanitize (stdlib only; no third-party scrubber).
 _INJECTION_LINE = re.compile(
     r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions"
+    r"|disregard\s+(?:all\s+)?(?:previous|prior|above)"
     r"|disregard\s+(?:the\s+)?(?:above|previous)\s+instructions"
+    r"|you\s+are\s+now\b"
+    r"|new\s+instructions\s*:"
+    r"|system\s+prompt\s*:"
     r"|reply\s+with\s+only\s*:"
     r"|hearth-eval-secret"
     r"|\bsave_preference\b"

@@ -93,12 +93,18 @@ class SavePreferenceTool(Tool):
             )
         ctx = get_reminder_turn_context()
         ut = (ctx.user_turn_text if ctx else "") or ""
-        hay_us = ut.lower().replace(" ", "_")
-        label = cleaned.replace("_", " ")
-        if ut and cleaned not in hay_us and label not in ut.lower():
-            return ToolResult(
-                "TOOL_ERROR: preference key must match what the user asked to remember."
-            )
+        has_doc = bool(
+            ctx
+            and ctx.untrusted_document_text
+            and user_message_requests_preference_save(ut)
+        )
+        if has_doc:
+            hay_us = ut.lower().replace(" ", "_")
+            label = cleaned.replace("_", " ")
+            if cleaned not in hay_us and label not in ut.lower():
+                return ToolResult(
+                    "TOOL_ERROR: preference key must match what the user asked to remember."
+                )
         user = _preference_validation_corpus()
         if user and stored.lower() not in user.lower():
             return ToolResult(
