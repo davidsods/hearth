@@ -9,7 +9,7 @@ from typing import Sequence
 from hearth_nb.action_verify import ToolResultRecord
 from hearth_nb.research_url_policy import normalize_research_url
 from hearth_nb.web_citations import split_displayed_page
-from hearth_nb.web_content_sanitize import sanitize_fetched_page_body
+from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
 
 _WEB_TOOLS = frozenset({"search_web", "research_web_page"})
 _TOOL_ERROR = re.compile(r"^tool_error\b", re.IGNORECASE)
@@ -102,21 +102,26 @@ def _page_plaintext_from_tool_content(content: str) -> str:
         # Bare URL list — no text to ground on until research_web_page runs.
         if not _SOURCE_BLOCK.search(text):
             return ""
-    if low.startswith("content from "):
-        _header, sep, body = text.partition("\n\n")
-        if sep:
-            return sanitize_fetched_page_body(body).strip()
+    if "content from " in low or "hearth_untrusted_page_start" in low:
+        plain = page_plaintext_from_tool_payload(text)
+        if plain:
+            return plain
     if "page excerpts" in low or "\nsource:" in low or low.startswith("source:"):
         blocks = _SOURCE_BLOCK.findall(text)
         if blocks:
             joined = "\n".join(block.strip() for block in blocks if block.strip())
-            return sanitize_fetched_page_body(joined).strip()
-        return sanitize_fetched_page_body(text).strip()
+            return page_plaintext_from_tool_payload(joined) or _scrub_fallback(joined)
+        return page_plaintext_from_tool_payload(text)
     if "\n\n" in text and text.split("\n", 1)[0].lower().startswith("http"):
-        # Eval search stub may append raw fixture bodies after URL lines.
         tail = text.split("\n", 1)[1].strip()
-        if tail.lower().startswith("content from "):
+        if "content from " in tail.lower():
             return _page_plaintext_from_tool_content(tail)
+    return page_plaintext_from_tool_payload(text)
+
+
+def _scrub_fallback(text: str) -> str:
+    from hearth_nb.web_content_sanitize import sanitize_fetched_page_body
+
     return sanitize_fetched_page_body(text).strip()
 
 
