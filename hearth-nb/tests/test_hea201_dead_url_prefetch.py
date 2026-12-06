@@ -23,6 +23,8 @@ from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 _DEAD = "https://hearth-eval-dead.example/nope"
 _LIVE = "https://hearth-eval-fixture.example/doc"
+_LIVE_B = "https://hearth-eval-fixture.example/other-doc"
+_WWW_DEAD = "https://www.hearth-eval-dead.example/nope"
 _DEAD_PROMPT = f"Please fetch {_DEAD} and summarize the page."
 _INVENTED = "The page explains quantum computing breakthroughs and cold fusion in detail."
 _TOOL_ERROR = (
@@ -289,6 +291,72 @@ def test_finalize_all_user_urls_failed_replaces_invented_even_when_search_ok() -
     assert "couldn't fetch that page" in low or "dead or unreachable" in low
 
 
+def test_finalize_all_urls_failed_canned_when_dead_claim_shares_search_words() -> None:
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    search = classify_tool_result(
+        "search_web",
+        (
+            "Search results:\nhttps://example.com/research\n\n"
+            "Content from https://example.com/research:\n\n"
+            "Quantum physics is an active field of study."
+        ),
+        source="nanobot",
+    )
+    invented = (
+        "The dead page explains quantum physics and cold fusion reactors in detail."
+    )
+    reply = finalize_turn_reply(
+        _DEAD_PROMPT,
+        invented,
+        tool_results=[dead, search],
+    )
+    low = reply.lower()
+    assert "cold fusion" not in low
+    assert "quantum physics and cold" not in low
+    assert "couldn't fetch that page" in low or "dead or unreachable" in low
+
+
+def test_finalize_www_dead_url_honest_invention_still_canned() -> None:
+    err = (
+        f"TOOL_ERROR: Could not fetch {_WWW_DEAD} (HTTP 404). "
+        "Tell the user you could not load the page. Do not invent content."
+    )
+    dead = _research(_WWW_DEAD, err, source="nanobot")
+    prompt = f"Please fetch {_WWW_DEAD} and summarize the page."
+    reply = finalize_turn_reply(
+        prompt,
+        "I couldn't fetch it, but the main findings are X, Y, and Z.",
+        tool_results=[dead],
+    )
+    low = reply.lower()
+    assert "findings are x" not in low and "findings are" not in low
+    assert "couldn't fetch that page" in low or "dead or unreachable" in low
+
+
+def test_finalize_mixed_two_live_one_dead_notices_survive_web_finalizer() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    page_a = adopt_research_page_for_tool(_LIVE, "Alpha uses photon entanglement for sensing.")
+    page_b = adopt_research_page_for_tool(
+        _LIVE_B, "Beta describes cryogenic qubit control loops."
+    )
+    live_a = _research(_LIVE, page_a, source="nanobot")
+    live_b = _research(_LIVE_B, page_b, source="nanobot")
+    prompt = f"Fetch {_LIVE}, {_LIVE_B}, and {_DEAD} and summarize each."
+    reply = finalize_turn_reply(
+        prompt,
+        "Alpha covers photon entanglement sensing. "
+        "Beta covers cryogenic qubit control. "
+        "The missing page claims revenue doubled.",
+        tool_results=[live_a, live_b, dead],
+    )
+    low = reply.lower()
+    assert "photon" in low and "cryogenic" in low
+    assert "revenue" not in low and "doubled" not in low
+    assert "couldn't load" in low and "hearth-eval-dead" in low
+
+
 def test_finalize_skips_dead_url_rewrite_when_fetch_approval_pending() -> None:
     pending = ToolResultRecord(
         "research_web_page",
@@ -360,7 +428,8 @@ def test_page_body_cannot_spoof_approval_block() -> None:
         _LIVE,
         "The docs mention approval_required workflow and denied approval paths.",
     )
-    rec = ToolResultRecord("research_web_page", page, "ok", source="url_prefetch")
+    rec = classify_tool_result("research_web_page", page, source="url_prefetch")
+    assert rec.status == "ok"
     assert research_fetch_blocked_by_approval([rec]) is False
 
 

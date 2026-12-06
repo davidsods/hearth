@@ -13,7 +13,10 @@ from typing import Sequence
 
 from hearth_nb.research_url_policy import urls_from_user_text
 from hearth_nb.turn_policy import user_message_requests_web_research
-from hearth_nb.web_turn_context import web_turn_context_from_tool_results
+from hearth_nb.web_turn_context import (
+    research_fetch_blocked_by_approval,
+    web_turn_context_from_tool_results,
+)
 from hearth_nb.action_verify import ToolResultRecord
 
 HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV = "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED"
@@ -206,6 +209,7 @@ def finalize_web_turn_reply(
     research_fetched_plaintext: str = "",
     web_search_grounding_failed: bool = False,
     research_failure: str = "",
+    fetch_blocked_by_approval: bool = False,
 ) -> str:
     tool_set = set(tools_invoked)
     if web_search_grounding_failed and "search_web" in tool_set:
@@ -237,7 +241,9 @@ def finalize_web_turn_reply(
                 pass
             elif research_failure == "empty":
                 return _EMPTY_PAGE_REPLY
-            elif not _reply_is_honest_failure(model_reply):
+            elif fetch_blocked_by_approval:
+                pass
+            else:
                 return _PLAIN_FETCH_FAILURE
         elif not resolved and ("search_web" in tool_set or "research_web_page" in tool_set):
             lower = (model_reply or "").lower()
@@ -285,4 +291,5 @@ def finalize_web_turn_reply_from_tools(
         research_fetched_plaintext=ctx.research_fetched_plaintext,
         web_search_grounding_failed=ctx.web_search_grounding_failed,
         research_failure=ctx.research_failure,
+        fetch_blocked_by_approval=research_fetch_blocked_by_approval(tool_results),
     )

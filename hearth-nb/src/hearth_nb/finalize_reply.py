@@ -21,8 +21,6 @@ from hearth_nb.web_turn_context import (
     failed_user_url_keys,
     live_fetched_plaintext,
     research_fetch_blocked_by_approval,
-    search_fetched_plaintext,
-    search_web_succeeded,
     succeeded_user_url_keys,
     web_turn_context_from_tool_results,
 )
@@ -79,13 +77,8 @@ def _finalize_baseline_dead_url_honest(
         text = _ground_segments(reply or "", live_plain) if live_plain else (reply or "")
         if not text.strip() and live_plain:
             text = grounded_fallback_from_page(live_plain)
-        return _append_failed_url_notices(text, failed)
+        return text
 
-    search_plain = search_fetched_plaintext(tool_results)
-    if search_plain and search_web_succeeded(tool_results):
-        grounded = _ground_segments(reply or "", search_plain)
-        if grounded.strip():
-            return grounded
     if ctx.research_failure == "empty":
         return _EMPTY_PAGE_REPLY
     return _PLAIN_FETCH_FAILURE
@@ -112,8 +105,17 @@ def finalize_turn_reply(
         pattern_saved=pattern_saved,
     )
     web_ctx = web_turn_context_from_tool_results(tool_results)
+    failed_urls = failed_user_url_keys(user_text, tool_results)
+    succeeded_urls = succeeded_user_url_keys(user_text, tool_results)
     text = _finalize_baseline_dead_url_honest(user_text, text, tool_results)
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
+    if (
+        failed_urls
+        and succeeded_urls
+        and "research_web_page" in web_ctx.tools_invoked
+        and not research_fetch_blocked_by_approval(tool_results)
+    ):
+        text = _append_failed_url_notices(text, failed_urls)
     text = ensure_web_sources_cited(
         text,
         sources=list(web_ctx.source_urls),

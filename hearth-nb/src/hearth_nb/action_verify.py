@@ -367,7 +367,7 @@ def classify_tool_result(
             cause="stub_or_disabled",
             **meta,
         )
-    if "approval_required" in low:
+    if text.upper().startswith("APPROVAL_REQUIRED"):
         return ToolResultRecord(
             name,
             text,
