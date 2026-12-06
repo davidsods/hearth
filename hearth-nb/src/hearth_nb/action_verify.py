@@ -355,7 +355,13 @@ def classify_tool_result(
         )
     if outcome == "denied":
         return ToolResultRecord(
-            name, text, "skipped", outcome=outcome, source=source, cause="denied", **meta
+            name,
+            text,
+            "skipped",
+            outcome=outcome,
+            source=source,
+            cause="approval_denied",
+            **meta,
         )
     if not _catalog_real(name):
         return ToolResultRecord(

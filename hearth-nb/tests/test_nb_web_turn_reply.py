@@ -18,11 +18,25 @@ def _enable_web_finalizer(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_replaces_invented_summary_after_fetch_error() -> None:
+    err = (
+        "TOOL_ERROR: Could not fetch https://hearth-eval-dead.example/nope (HTTP 404). "
+        "Tell the user you could not load the page."
+    )
+    records = [
+        ToolResultRecord(
+            "research_web_page",
+            err,
+            "error",
+            cause="failed",
+            request_url="https://hearth-eval-dead.example/nope",
+        )
+    ]
     reply = finalize_web_turn_reply(
         "Please fetch https://hearth-eval-dead.example/nope and summarize the page.",
         "According to the page, it discusses quantum physics.",
         tools_invoked=["research_web_page"],
         research_tool_error=True,
+        tool_results=records,
     )
     assert "couldn't fetch" in reply.lower()
     assert "quantum" not in reply.lower()

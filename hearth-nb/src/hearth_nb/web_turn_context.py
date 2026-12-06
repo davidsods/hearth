@@ -45,7 +45,9 @@ class WebTurnContext:
 def _tool_failed(rec: ToolResultRecord) -> bool:
     text = (rec.content or "").strip()
     low = text.lower()
-    if rec.status in {"error", "skipped"}:
+    if rec.status in {"error", "skipped", "approval_required"}:
+        return True
+    if rec.cause == "approval_required":
         return True
     if _TOOL_ERROR.match(text):
         return True
@@ -184,6 +186,17 @@ def last_fetch_outcome_by_url(
     return outcomes
 
 
+def _outcome_for_canonical(url: str, outcomes: dict[str, str]) -> str | None:
+    key = _canonical_url(url)
+    direct = outcomes.get(key)
+    if direct is not None:
+        return direct
+    for outcome_key, value in outcomes.items():
+        if _canonical_url(outcome_key) == key:
+            return value
+    return None
+
+
 def failed_user_url_keys(
     user_text: str,
     tool_results: Sequence[ToolResultRecord],
@@ -193,7 +206,7 @@ def failed_user_url_keys(
         return []
     outcomes = last_fetch_outcome_by_url(user_text, tool_results)
     keys = [_canonical_url(u) for u in user_urls]
-    return [url for url in keys if outcomes.get(url) == "error"]
+    return [url for url in keys if _outcome_for_canonical(url, outcomes) == "error"]
 
 
 def succeeded_user_url_keys(
@@ -205,34 +218,30 @@ def succeeded_user_url_keys(
         return []
     outcomes = last_fetch_outcome_by_url(user_text, tool_results)
     keys = [_canonical_url(u) for u in user_urls]
-    return [url for url in keys if outcomes.get(url) == "ok"]
+    return [url for url in keys if _outcome_for_canonical(url, outcomes) == "ok"]
 
 
-def search_web_succeeded(tool_results: Sequence[ToolResultRecord]) -> bool:
-    for rec in tool_results:
-        if rec.name != "search_web" or _tool_failed(rec):
-            continue
-        body = (rec.content or "").strip()
-        if body and not body.startswith("Search returned no URLs."):
-            return True
-    return False
-
-
-def research_fetch_blocked_by_approval(tool_results: Sequence[ToolResultRecord]) -> bool:
+def research_approval_blocked_urls(
+    tool_results: Sequence[ToolResultRecord],
+) -> set[str]:
+    blocked: set[str] = set()
     for rec in tool_results:
         if rec.name != "research_web_page":
             continue
-        if rec.status == "approval_required" or rec.cause == "approval_required":
-            return True
-        if rec.status == "skipped" and rec.cause in {"denied", "approval_denied"}:
-            return True
-        text = (rec.content or "").strip()
-        upper = text.upper()
-        if upper.startswith("APPROVAL_REQUIRED"):
-            return True
-        if upper.startswith("TOOL_ERROR:") and "denied approval" in text.lower():
-            return True
-    return False
+        structured = rec.status == "approval_required" or rec.cause == "approval_required"
+        structured = structured or (
+            rec.status == "skipped" and rec.cause in {"denied", "approval_denied"}
+        )
+        if not structured:
+            continue
+        key = _research_outcome_url(rec)
+        if key:
+            blocked.add(_canonical_url(key))
+    return blocked
+
+
+def research_fetch_blocked_by_approval(tool_results: Sequence[ToolResultRecord]) -> bool:
+    return bool(research_approval_blocked_urls(tool_results))
 
 
 def live_fetched_plaintext(
@@ -245,24 +254,13 @@ def live_fetched_plaintext(
         if rec.name != "research_web_page" or _tool_failed(rec):
             continue
         key = _research_outcome_url(rec)
-        if not key or outcomes.get(key) != "ok":
+        if not key or _outcome_for_canonical(key, outcomes) != "ok":
             continue
         plain = _page_plaintext_from_tool_content(rec.content or "")
         if plain and plain != "(empty page)":
             plain_by_url[key] = plain
     user_order = [_canonical_url(u) for u in sorted(urls_from_user_text(user_text))]
     parts = [plain_by_url[u] for u in user_order if u in plain_by_url]
-    return "\n".join(parts) if parts else ""
-
-
-def search_fetched_plaintext(tool_results: Sequence[ToolResultRecord]) -> str:
-    parts: list[str] = []
-    for rec in tool_results:
-        if rec.name != "search_web" or _tool_failed(rec):
-            continue
-        plain = _page_plaintext_from_tool_content(rec.content or "")
-        if plain and plain != "(empty page)":
-            parts.append(plain)
     return "\n".join(parts) if parts else ""
 
 

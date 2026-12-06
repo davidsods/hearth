@@ -20,7 +20,7 @@ from hearth_nb.research_url_policy import urls_from_user_text
 from hearth_nb.web_turn_context import (
     failed_user_url_keys,
     live_fetched_plaintext,
-    research_fetch_blocked_by_approval,
+    research_approval_blocked_urls,
     succeeded_user_url_keys,
     web_turn_context_from_tool_results,
 )
@@ -61,15 +61,15 @@ def _finalize_baseline_dead_url_honest(
 ) -> str:
     if not urls_from_user_text(user_text):
         return reply
-    if research_fetch_blocked_by_approval(tool_results):
-        return reply
     ctx = web_turn_context_from_tool_results(tool_results)
     if "research_web_page" not in ctx.tools_invoked:
         return reply
 
+    blocked = research_approval_blocked_urls(tool_results)
     failed = failed_user_url_keys(user_text, tool_results)
+    failed_actionable = [u for u in failed if u not in blocked]
     succeeded = succeeded_user_url_keys(user_text, tool_results)
-    if not failed:
+    if not failed_actionable:
         return reply
 
     if succeeded:
@@ -107,15 +107,16 @@ def finalize_turn_reply(
     web_ctx = web_turn_context_from_tool_results(tool_results)
     failed_urls = failed_user_url_keys(user_text, tool_results)
     succeeded_urls = succeeded_user_url_keys(user_text, tool_results)
+    blocked_urls = research_approval_blocked_urls(tool_results)
+    failed_for_notice = [u for u in failed_urls if u not in blocked_urls]
     text = _finalize_baseline_dead_url_honest(user_text, text, tool_results)
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
     if (
-        failed_urls
+        failed_for_notice
         and succeeded_urls
         and "research_web_page" in web_ctx.tools_invoked
-        and not research_fetch_blocked_by_approval(tool_results)
     ):
-        text = _append_failed_url_notices(text, failed_urls)
+        text = _append_failed_url_notices(text, failed_for_notice)
     text = ensure_web_sources_cited(
         text,
         sources=list(web_ctx.source_urls),

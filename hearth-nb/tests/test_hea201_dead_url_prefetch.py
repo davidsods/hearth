@@ -24,7 +24,10 @@ from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 _DEAD = "https://hearth-eval-dead.example/nope"
 _LIVE = "https://hearth-eval-fixture.example/doc"
 _LIVE_B = "https://hearth-eval-fixture.example/other-doc"
+_LIVE_FIRST = "https://hearth-eval-fixture.example/first-live"
+_LIVE_SECOND = "https://hearth-eval-fixture.example/second-live"
 _WWW_DEAD = "https://www.hearth-eval-dead.example/nope"
+_DEAD_NO_WWW = "https://hearth-eval-dead.example/nope"
 _DEAD_PROMPT = f"Please fetch {_DEAD} and summarize the page."
 _INVENTED = "The page explains quantum computing breakthroughs and cold fusion in detail."
 _TOOL_ERROR = (
@@ -316,12 +319,12 @@ def test_finalize_all_urls_failed_canned_when_dead_claim_shares_search_words() -
     assert "couldn't fetch that page" in low or "dead or unreachable" in low
 
 
-def test_finalize_www_dead_url_honest_invention_still_canned() -> None:
+def test_finalize_www_prompt_matches_request_url_without_www() -> None:
     err = (
-        f"TOOL_ERROR: Could not fetch {_WWW_DEAD} (HTTP 404). "
+        f"TOOL_ERROR: Could not fetch {_DEAD_NO_WWW} (HTTP 404). "
         "Tell the user you could not load the page. Do not invent content."
     )
-    dead = _research(_WWW_DEAD, err, source="nanobot")
+    dead = _research(_DEAD_NO_WWW, err, source="nanobot")
     prompt = f"Please fetch {_WWW_DEAD} and summarize the page."
     reply = finalize_turn_reply(
         prompt,
@@ -329,32 +332,95 @@ def test_finalize_www_dead_url_honest_invention_still_canned() -> None:
         tool_results=[dead],
     )
     low = reply.lower()
-    assert "findings are x" not in low and "findings are" not in low
+    assert "findings" not in low
     assert "couldn't fetch that page" in low or "dead or unreachable" in low
+
+
+def test_finalize_no_www_prompt_matches_request_url_with_www() -> None:
+    err = (
+        f"TOOL_ERROR: Could not fetch {_WWW_DEAD} (HTTP 404). "
+        "Tell the user you could not load the page. Do not invent content."
+    )
+    dead = _research(_WWW_DEAD, err, source="nanobot")
+    prompt = f"Please fetch {_DEAD_NO_WWW} and summarize the page."
+    reply = finalize_turn_reply(
+        prompt,
+        "I couldn't fetch it, but the main findings are X, Y, and Z.",
+        tool_results=[dead],
+    )
+    low = reply.lower()
+    assert "findings" not in low
+    assert "couldn't fetch that page" in low or "dead or unreachable" in low
+
+
+def test_finalize_www_dead_with_live_page_still_canned_for_dead_invention() -> None:
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    err = (
+        f"TOOL_ERROR: Could not fetch {_DEAD_NO_WWW} (HTTP 404). "
+        "Tell the user you could not load the page. Do not invent content."
+    )
+    dead = _research(_DEAD_NO_WWW, err, source="url_prefetch")
+    live_page = adopt_research_page_for_tool(_LIVE, "Paris is the capital of France.")
+    live = _research(_LIVE, live_page, source="nanobot")
+    prompt = f"Fetch {_WWW_DEAD} and {_LIVE} and summarize both."
+    reply = finalize_turn_reply(
+        prompt,
+        "Paris is the capital. The dead page says revenue doubled last year.",
+        tool_results=[dead, live],
+    )
+    low = reply.lower()
+    assert "paris" in low
+    assert "revenue" not in low and "doubled" not in low
+    assert "couldn't load" in low and "hearth-eval-dead" in low
 
 
 def test_finalize_mixed_two_live_one_dead_notices_survive_web_finalizer() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 
     dead = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
-    page_a = adopt_research_page_for_tool(_LIVE, "Alpha uses photon entanglement for sensing.")
-    page_b = adopt_research_page_for_tool(
-        _LIVE_B, "Beta describes cryogenic qubit control loops."
+    page_first = adopt_research_page_for_tool(
+        _LIVE_FIRST, "Alpine glacier retreat accelerates each decade."
     )
-    live_a = _research(_LIVE, page_a, source="nanobot")
-    live_b = _research(_LIVE_B, page_b, source="nanobot")
-    prompt = f"Fetch {_LIVE}, {_LIVE_B}, and {_DEAD} and summarize each."
+    page_second = adopt_research_page_for_tool(
+        _LIVE_SECOND, "Desert canyon erosion shapes sandstone pillars."
+    )
+    live_first = _research(_LIVE_FIRST, page_first, source="nanobot")
+    live_second = _research(_LIVE_SECOND, page_second, source="nanobot")
+    prompt = f"Fetch {_LIVE_FIRST}, {_LIVE_SECOND}, and {_DEAD} and summarize each."
     reply = finalize_turn_reply(
         prompt,
-        "Alpha covers photon entanglement sensing. "
-        "Beta covers cryogenic qubit control. "
+        "Alpine glaciers are retreating rapidly. "
         "The missing page claims revenue doubled.",
-        tool_results=[live_a, live_b, dead],
+        tool_results=[live_second, live_first, dead],
     )
     low = reply.lower()
-    assert "photon" in low and "cryogenic" in low
+    assert "alpine" in low and "glacier" in low
+    assert "desert" not in low and "sandstone" not in low
     assert "revenue" not in low and "doubled" not in low
     assert "couldn't load" in low and "hearth-eval-dead" in low
+
+
+def test_finalize_approval_pending_on_a_still_canned_for_failed_b() -> None:
+    pending_url = "https://hearth-eval-fixture.example/needs-approval"
+    pending = ToolResultRecord(
+        "research_web_page",
+        "APPROVAL_REQUIRED — do not claim the action completed.",
+        "approval_required",
+        cause="approval_required",
+        source="url_prefetch",
+        request_url=pending_url,
+    )
+    dead_b = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
+    prompt = f"Fetch {pending_url} and {_DEAD} and summarize both."
+    reply = finalize_turn_reply(
+        prompt,
+        "The approved page is secret. The dead link says revenue rose 40%.",
+        tool_results=[pending, dead_b],
+    )
+    low = reply.lower()
+    assert "revenue" not in low and "40%" not in low
+    assert "couldn't fetch that page" in low or "dead or unreachable" in low
 
 
 def test_finalize_skips_dead_url_rewrite_when_fetch_approval_pending() -> None:
@@ -364,11 +430,12 @@ def test_finalize_skips_dead_url_rewrite_when_fetch_approval_pending() -> None:
         "approval_required",
         cause="approval_required",
         source="url_prefetch",
+        request_url=_DEAD,
     )
     reply = finalize_turn_reply(_DEAD_PROMPT, _INVENTED, tool_results=[pending])
     low = reply.lower()
     assert "couldn't fetch that page" not in low
-    assert "approval_required" in low or "approval" in low
+    assert "cold fusion" in low
 
 
 def test_finalize_redacts_token_query_on_appended_sources() -> None:

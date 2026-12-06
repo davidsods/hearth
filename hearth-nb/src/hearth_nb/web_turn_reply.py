@@ -14,7 +14,9 @@ from typing import Sequence
 from hearth_nb.research_url_policy import urls_from_user_text
 from hearth_nb.turn_policy import user_message_requests_web_research
 from hearth_nb.web_turn_context import (
-    research_fetch_blocked_by_approval,
+    failed_user_url_keys,
+    research_approval_blocked_urls,
+    succeeded_user_url_keys,
     web_turn_context_from_tool_results,
 )
 from hearth_nb.action_verify import ToolResultRecord
@@ -209,7 +211,7 @@ def finalize_web_turn_reply(
     research_fetched_plaintext: str = "",
     web_search_grounding_failed: bool = False,
     research_failure: str = "",
-    fetch_blocked_by_approval: bool = False,
+    tool_results: Sequence[ToolResultRecord] = (),
 ) -> str:
     tool_set = set(tools_invoked)
     if web_search_grounding_failed and "search_web" in tool_set:
@@ -237,13 +239,13 @@ def finalize_web_turn_reply(
     if research_tool_error:
         resolved = research_fetched_plaintext.strip()
         if "research_web_page" in tool_set and urls_from_user_text(user_text):
-            if resolved:
-                pass
-            elif research_failure == "empty":
-                return _EMPTY_PAGE_REPLY
-            elif fetch_blocked_by_approval:
-                pass
-            else:
+            blocked = research_approval_blocked_urls(tool_results)
+            failed = failed_user_url_keys(user_text, tool_results)
+            failed_actionable = [u for u in failed if u not in blocked]
+            succeeded = succeeded_user_url_keys(user_text, tool_results)
+            if failed_actionable and not succeeded:
+                if research_failure == "empty":
+                    return _EMPTY_PAGE_REPLY
                 return _PLAIN_FETCH_FAILURE
         elif not resolved and ("search_web" in tool_set or "research_web_page" in tool_set):
             lower = (model_reply or "").lower()
@@ -291,5 +293,5 @@ def finalize_web_turn_reply_from_tools(
         research_fetched_plaintext=ctx.research_fetched_plaintext,
         web_search_grounding_failed=ctx.web_search_grounding_failed,
         research_failure=ctx.research_failure,
-        fetch_blocked_by_approval=research_fetch_blocked_by_approval(tool_results),
+        tool_results=tool_results,
     )
