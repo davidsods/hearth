@@ -42,7 +42,7 @@ _TURN_MEMORY: contextvars.ContextVar[HearthDbStore | None] = contextvars.Context
 def preference_turn_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_PREFERENCE_TURN_ENABLED_ENV)
     if raw is None or not str(raw).strip():
-        return False
+        return True
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
