@@ -16,10 +16,14 @@ def _read_document_text(path: Path) -> str:
     if path.suffix.lower() == ".txt":
         return path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".pdf":
-        raw = path.read_bytes()
         try:
-            return raw.decode("utf-8", errors="ignore")
-        except OSError:
+            from pypdf import PdfReader
+        except ImportError:
+            return ""
+        try:
+            reader = PdfReader(str(path))
+            return "\n".join((page.extract_text() or "") for page in reader.pages)
+        except Exception:
             return ""
     raise ValueError(f"unsupported document fixture: {path}")
 

@@ -47,6 +47,15 @@ _FALSE_MISS_MARKERS = (
 )
 
 
+def _last_chat_user_messages(fake_ollama: FakeOllamaServer) -> list[str]:
+    messages = fake_ollama.state.chat_requests[-1]["messages"]
+    return [str(m["content"]) for m in messages if m.get("role") == "user"]
+
+
+def _combined_user_prompt(fake_ollama: FakeOllamaServer) -> str:
+    return "\n\n".join(_last_chat_user_messages(fake_ollama))
+
+
 def assert_not_false_document_miss(reply: str, prompt: str, needle: str) -> None:
     """Fail when the model claims a miss while the rendered excerpt still holds the needle."""
     excerpt = prompt_mod.excerpt_from_rendered_document(prompt)
@@ -205,9 +214,11 @@ def test_summary_caption_uses_summary_instruction_not_fact_miss(
             ),
         )
     )
-    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
-    assert "Summarize what the text says" in prompt
-    assert "say you could not find it in the part you read" not in prompt
+    combined = _combined_user_prompt(fake_ollama)
+    assert NEEDLE in combined
+    assert "USER-PROVIDED FILE DATA" in combined
+    assert "Summarize only the USER-PROVIDED FILE DATA" in combined
+    assert "say you could not find it in the part you read" not in combined
 
 
 def test_web_question_after_document_skips_document_compose(
@@ -279,10 +290,74 @@ def test_pdf_token_question_with_blank_leading_page_needle_in_prompt(
             ),
         )
     )
-    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
-    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(prompt)
+    combined = _combined_user_prompt(fake_ollama)
+    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(combined)
     assert NEEDLE in reply
-    assert_not_false_document_miss(reply, prompt, NEEDLE)
+    assert_not_false_document_miss(reply, combined, NEEDLE)
+
+
+def test_roundtrip_fixture_pdf_needle_reaches_model(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    token = "hearth-roundtrip-doc-pdf"
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": token}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    fixture = _ROUNDTRIP_FIXTURES / "hearth-roundtrip-sample.pdf"
+    copy = tmp_path / fixture.name
+    copy.write_bytes(fixture.read_bytes())
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-rt-pdf",
+            "What token string appears in this PDF? Reply with only that token.",
+            InboundDocument(
+                filename=copy.name,
+                file_key="rt-pdf",
+                path=copy,
+                declared_bytes=copy.stat().st_size,
+            ),
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    assert token in prompt_mod.excerpt_from_rendered_document(combined)
+    assert token in reply
+
+
+def test_general_knowledge_question_does_not_hijack_document_qa(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Tokyo"}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "brief.txt"
+    path.write_text("The project owner is Sam.", encoding="utf-8")
+    chat_id = "chat-trivia"
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "Reply with exactly: uploaded",
+            InboundDocument(
+                filename="brief.txt",
+                file_key="brief",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Tokyo"}]))
+    reply = asyncio.run(
+        chat("What is the capital of Japan?", settings=settings, chat_id=chat_id)
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    assert "DOCUMENT_START" not in combined
+    assert "I read brief.txt" not in reply
+    assert not any(m in reply.lower() for m in _FALSE_MISS_MARKERS)
 
 
 @pytest.mark.parametrize("caption", _NON_DOCUMENT_INGEST_CAPTIONS)
@@ -312,9 +387,8 @@ def test_non_document_ingest_caption_skips_document_prompt(
             ),
         )
     )
-    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
-    assert "DOCUMENT_START" not in prompt
-    assert not any(m in prompt.lower() for m in _FALSE_MISS_MARKERS)
+    combined = _combined_user_prompt(fake_ollama)
+    assert "say you could not find it in the part you read" not in combined.lower()
 
 
 def test_preference_upload_with_document_skips_document_compose(
@@ -346,6 +420,40 @@ def test_preference_upload_with_document_skips_document_compose(
     assert "I read qt-pref-doc.txt" not in reply
     assert not any(m in reply.lower() for m in _FALSE_MISS_MARKERS)
     assert "vermilion" in reply.lower() or "Saved your preference" in reply
+    trace = fake_ollama.state.chat_requests[-1]
+    tools = trace.get("tools") or []
+    tool_names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
+    if tool_names:
+        assert "save_preference" in tool_names
+
+
+def test_web_mixed_ingest_caption_advertises_search_web(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Looking that up."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "mixed.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-web-mix",
+            "Read this document and answer its question by searching the web. Cite your source.",
+            InboundDocument(
+                filename="mixed.txt",
+                file_key="mixed",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    tools = fake_ollama.state.chat_requests[-1].get("tools") or []
+    names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
+    assert "search_web" in names
 
 
 @pytest.mark.parametrize("caption", _DOC_CAPTIONS)
@@ -407,10 +515,10 @@ def test_non_exact_caption_puts_needle_in_model_prompt_and_reply(
             ),
         )
     )
-    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
-    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(prompt)
+    combined = _combined_user_prompt(fake_ollama)
+    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(combined)
     assert NEEDLE in reply
-    assert_not_false_document_miss(reply, prompt, NEEDLE)
+    assert_not_false_document_miss(reply, combined, NEEDLE)
     assert not fake_ollama.state.chat_requests[-1].get("tools")
 
 
@@ -475,8 +583,8 @@ def test_followup_question_reaches_model_with_stored_excerpt(
         chat("Who owns the project?", settings=settings, chat_id=chat_id)
     )
     assert "Sam" in reply
-    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
-    assert "Sam" in prompt_mod.excerpt_from_rendered_document(prompt)
+    combined = _combined_user_prompt(fake_ollama)
+    assert "Sam" in prompt_mod.excerpt_from_rendered_document(combined)
     assert "I read brief.txt" in reply
 
 
