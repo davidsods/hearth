@@ -33,6 +33,10 @@ Required check on `main`; see [merge-gate.md](./merge-gate.md).
 - **Bug-fix hint**: `scripts/ci-check-bugfix-regression-eval.py` (warn-only; uses base SHA on PRs).
 - **Full suite**: `python -m pytest --tb=short -q`.
 
+### `hearth-nb tests (pytest)` — use-case acceptance (HEA-182)
+
+After the hash-pinned hearth-nb pytest step, **`pytest -m acceptance`** loads [hearth-nb/acceptance/registry.yaml](../hearth-nb/acceptance/registry.yaml). The job fails when a registered use case has no scenario. The log prints pass, fail, and gap per use case. `engine_supported: false` is a gap, not a pass.
+
 Required check on `main`.
 
 ### `Python dependency licenses (supply chain)`
