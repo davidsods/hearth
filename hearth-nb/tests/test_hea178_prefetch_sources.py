@@ -50,6 +50,7 @@ def test_chat_prefetch_reply_includes_source_url(
     import hearth_nb.tools.web as web_tools
 
     monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "0")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))

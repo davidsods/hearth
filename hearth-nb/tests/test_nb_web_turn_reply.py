@@ -77,8 +77,8 @@ def test_finalize_turn_reply_uses_tool_results() -> None:
 
 
 def test_finalize_respects_disabled_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
-    assert os.environ.get("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED") is None
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "0")
+    assert os.environ.get("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED") == "0"
     page = "Content from https://example.com:\n\nThe capital of France is Paris."
     records = [classify_tool_result("research_web_page", page)]
     user = "Fetch https://example.com and tell me the capital of France."
