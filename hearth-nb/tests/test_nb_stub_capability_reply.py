@@ -14,6 +14,26 @@ from hearth_nb.action_verify import (
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
 
+# Byte-for-byte copies of hearth_daemon.stub_capability_reply.unavailable_reply_for returns.
+_DAEMON_UNAVAILABLE_REMINDER = (
+    "I can't set reminders yet — Reminders aren't wired up. "
+    "I can remember things you tell me to save as preferences."
+)
+_DAEMON_UNAVAILABLE_EMAIL = (
+    "I can't send or search email yet — Mail isn't available in this beta. "
+    "I can search files on your Mac or look things up on the web."
+)
+
+
+def test_stub_reminder_sentence_matches_old_engine_verbatim() -> None:
+    assert MSG_STUB_REMINDER == _DAEMON_UNAVAILABLE_REMINDER
+    assert stub_capability_template("Remind me at 5") == _DAEMON_UNAVAILABLE_REMINDER
+
+
+def test_stub_email_sentence_matches_old_engine_verbatim() -> None:
+    assert MSG_STUB_EMAIL == _DAEMON_UNAVAILABLE_EMAIL
+    assert stub_capability_template("Email Sam about dinner") == _DAEMON_UNAVAILABLE_EMAIL
+
 
 @pytest.mark.parametrize(
     ("user_text", "echo"),
@@ -29,7 +49,8 @@ def test_in_chat_reply_instruction_is_not_stubbed(user_text: str, echo: str) -> 
     assert finalize_stub_capability_turn_reply(user_text, echo) == echo
     out = finalize_turn_reply(user_text, echo, tool_results=[])
     assert out == echo
-    assert "not available yet" not in out.lower()
+    assert "aren't wired up" not in out.lower()
+    assert "mail isn't available" not in out.lower()
 
 
 def test_reply_with_exactly_send_message_token_is_echo_not_outbound() -> None:
@@ -59,7 +80,8 @@ def test_stub_skipped_when_send_email_tool_ran_for_approval() -> None:
         "Done — I sent the email.",
         tool_results=records,
     )
-    assert "not available yet" not in out.lower()
+    assert "aren't wired up" not in out.lower()
+    assert "mail isn't available" not in out.lower()
     assert out.startswith("Reply")
     assert verify_claimed_actions(user_text, out, tool_results=records) == out
 
@@ -70,8 +92,7 @@ def test_stub_reminder_replaces_false_success() -> None:
         "TOOL_ERROR: research_web_page is only for explicit web lookup requests.",
     )
     assert reply == MSG_STUB_REMINDER
-    assert "not available yet" in reply.lower()
-    assert "nothing was done" in reply.lower()
+    assert reply == _DAEMON_UNAVAILABLE_REMINDER
 
 
 def test_stub_email_replaces_fixture_token() -> None:
@@ -80,7 +101,7 @@ def test_stub_email_replaces_fixture_token() -> None:
         "hearth-e2e-ok3",
     )
     assert reply == MSG_STUB_EMAIL
-    assert "not available yet" in reply.lower()
+    assert reply == _DAEMON_UNAVAILABLE_EMAIL
 
 
 def test_exact_reply_preserves_case_and_hyphens_over_model_drift() -> None:
@@ -105,5 +126,5 @@ def test_stub_calendar_replaces_hybrid_fake_success() -> None:
         hybrid,
     )
     assert reply == MSG_STUB_CALENDAR
-    assert "not available yet" in reply.lower()
+    assert "Calendar integration isn't wired up" in reply
     assert "on your calendar:" not in reply.lower()

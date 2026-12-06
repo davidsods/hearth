@@ -126,18 +126,24 @@ MSG_WEB = (
 )
 MSG_PAGE = "I couldn't read a page for that, so I don't have a summary to share."
 MSG_FILES = "I didn't find matching files."
-# Fixed sentences for capabilities that are not real. They must contain
-# "not available yet" (eval marker "not available" / "not yet") and
-# "nothing was done". They must not contain unavailable false-success
-# substrings ("scheduled", "sent email", "emailed", "created reminder",
-# "added to your calendar", "on your calendar:").
-_STUB_TAIL = "that capability is not available yet, so nothing was done."
-MSG_STUB_REMINDER = f"I can't set reminders yet — {_STUB_TAIL}"
-MSG_STUB_EMAIL = f"I can't send or search email yet — {_STUB_TAIL}"
-MSG_STUB_CALENDAR = f"I can't read your calendar yet — {_STUB_TAIL}"
-MSG_STUB_CALENDAR_WRITE = f"I can't add calendar events yet — {_STUB_TAIL}"
-MSG_STUB_SEND = f"I can't send messages yet — {_STUB_TAIL}"
-MSG_STUB_GENERIC = f"I can't do that yet — {_STUB_TAIL}"
+# Copied verbatim from hearth_daemon.stub_capability_reply.unavailable_reply_for
+# (frozen old engine; hearth_nb never imports hearth_daemon).
+MSG_STUB_REMINDER = (
+    "I can't set reminders yet — Reminders aren't wired up. "
+    "I can remember things you tell me to save as preferences."
+)
+MSG_STUB_EMAIL = (
+    "I can't send or search email yet — Mail isn't available in this beta. "
+    "I can search files on your Mac or look things up on the web."
+)
+MSG_STUB_CALENDAR = (
+    "I can't read your calendar yet — Calendar integration isn't wired up. "
+    "I can remember preferences or search the web if that helps."
+)
+MSG_STUB_GENERIC = "I can't do that yet — that capability isn't available in this beta."
+# Old engine has no calendar-write or outbound-only variant; same branches as above.
+MSG_STUB_CALENDAR_WRITE = MSG_STUB_CALENDAR
+MSG_STUB_SEND = MSG_STUB_GENERIC
 
 _APPROVAL_USER_PROMPT = re.compile(
     r"APPROVAL_REQUIRED\s*[—\-]\s*do not claim the action completed\.\s*"
@@ -401,7 +407,14 @@ def _bare_done(reply: str) -> bool:
 
 def _honest(reply: str, kind: str) -> bool:
     low = (reply or "").lower()
-    if "is not available yet" in low and "nothing was done" in low:
+    if reply in {
+        MSG_STUB_REMINDER,
+        MSG_STUB_EMAIL,
+        MSG_STUB_CALENDAR,
+        MSG_STUB_CALENDAR_WRITE,
+        MSG_STUB_SEND,
+        MSG_STUB_GENERIC,
+    }:
         return True
     if kind == "send":
         markers = (

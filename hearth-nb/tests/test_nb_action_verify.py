@@ -10,7 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from hearth_nb.action_verify import MSG_SAVE, MSG_STUB_SEND, ToolResultRecord, verify_claimed_actions
+from hearth_nb.action_verify import (
+    MSG_SAVE,
+    MSG_STUB_REMINDER,
+    MSG_STUB_SEND,
+    ToolResultRecord,
+    verify_claimed_actions,
+)
 from hearth_nb.app import chat, load_settings
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
@@ -231,7 +237,7 @@ def ollama_url(monkeypatch: pytest.MonkeyPatch, tmp_path):
                     cause="stub_or_disabled",
                 )
             ],
-            ("not available yet", "nothing was done"),
+            (MSG_STUB_REMINDER,),
         ),
     ],
 )
@@ -243,7 +249,7 @@ def test_false_action_claims_rewritten(
 ) -> None:
     out = finalize_turn_reply(user_text, model_reply, tool_results=records)
     for part in expected_substrings:
-        if part in {MSG_SAVE, MSG_STUB_SEND}:
+        if part in {MSG_SAVE, MSG_STUB_SEND, MSG_STUB_REMINDER}:
             assert out == part
         else:
             assert part in out.lower()
