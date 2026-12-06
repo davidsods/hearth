@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.limits import COULD_NOT_READ, user_message_for_reason
-from hearth_nb.documents.prompt import compose_document_reply, prepare_document_view
+from hearth_nb.documents.prompt import (
+    compose_document_reply,
+    prepare_document_view,
+    should_attach_stored_document,
+)
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -105,7 +109,28 @@ async def deliver_inbound_document_turn(
         just_ingested=True,
     )
     if doc_view is None:
-        return COULD_NOT_READ
+        if should_attach_stored_document(user_text, just_ingested=True):
+            return COULD_NOT_READ
+        gate = _resolve_document_approval_gate(settings, approval_gate)
+        if gate is None and _tool_pool_needs_approval_gate(settings):
+            return _DOCUMENT_TURN_FAILURE
+        try:
+            return await chat(
+                user_text,
+                settings=settings,
+                turn_route=route_turn(user_text),
+                chat_id=chat_id,
+                trace_channel="telegram",
+                approval_gate=gate,
+            )
+        except ValueError as exc:
+            if "approval_gate" in str(exc):
+                logger.error("document caption chat rejected missing approval_gate: %s", exc)
+                return _DOCUMENT_TURN_FAILURE
+            raise
+        except Exception:
+            logger.exception("document caption chat failed")
+            return _DOCUMENT_TURN_FAILURE
 
     base_route = route_turn(user_text)
     turn_route = _document_route(base_route)

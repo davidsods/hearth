@@ -33,9 +33,12 @@ NEEDLE_BODY = f"Secret value is {NEEDLE}. Colour mentioned: teal."
 
 _DOC_CAPTIONS = (
     "What does this document say? Quote any token or colour it mentions.",
+    "What is the secret value?",
+)
+
+_NON_DOCUMENT_INGEST_CAPTIONS = (
     "Read this document and remember my favorite fruit from it.",
     "Read this document and answer its question by searching the web. Cite your source.",
-    "What is the secret value?",
 )
 
 _FALSE_MISS_MARKERS = (
@@ -154,11 +157,195 @@ def _deliver_doc_turn(
     )
 
 
-def test_should_attach_document_followup_before_preference_cue() -> None:
+def test_should_attach_document_fact_followup() -> None:
     assert prompt_mod.should_attach_stored_document(
         "Who owns the project?",
         just_ingested=False,
     )
+
+
+def test_should_not_attach_preference_or_web_turns() -> None:
+    assert not prompt_mod.should_attach_stored_document(
+        "Remember my favorite color is teal.",
+        just_ingested=False,
+    )
+    assert not prompt_mod.should_attach_stored_document(
+        "Search the web for the latest Mars mission news.",
+        just_ingested=False,
+    )
+    assert not prompt_mod.should_attach_stored_document(
+        "Remember my favorite fruit from this document.",
+        just_ingested=True,
+    )
+
+
+def test_summary_caption_uses_summary_instruction_not_fact_miss(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    """Summary uploads must not steer the model toward 'could not find' fact-miss replies."""
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "The document mentions teal and a secret value."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "note.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-summary",
+            "What does this document say?",
+            InboundDocument(
+                filename="note.txt",
+                file_key="note",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert "Summarize what the text says" in prompt
+    assert "say you could not find it in the part you read" not in prompt
+
+
+def test_web_question_after_document_skips_document_compose(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "Here is what I found about Mars missions."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "brief.txt"
+    path.write_text("Local owner is Sam.", encoding="utf-8")
+    chat_id = "chat-web-after-doc"
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "Reply with exactly: ack",
+            InboundDocument(
+                filename="brief.txt",
+                file_key="brief",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "Latest Mars mission news is on NASA's site."}])
+    )
+    reply = asyncio.run(
+        chat(
+            "Search the web for the latest Mars mission news.",
+            settings=settings,
+            chat_id=chat_id,
+        )
+    )
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert "DOCUMENT_START" not in prompt
+    assert "I read brief.txt" not in reply
+    assert not any(m in reply.lower() for m in _FALSE_MISS_MARKERS)
+
+
+def test_pdf_token_question_with_blank_leading_page_needle_in_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": f"The token is {NEEDLE}."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "token.pdf"
+    path.write_bytes(build_text_pdf(["", NEEDLE_BODY]))
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-pdf-token",
+            "What is the token in this file?",
+            InboundDocument(
+                filename="token.pdf",
+                file_key="token",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(prompt)
+    assert NEEDLE in reply
+    assert_not_false_document_miss(reply, prompt, NEEDLE)
+
+
+@pytest.mark.parametrize("caption", _NON_DOCUMENT_INGEST_CAPTIONS)
+def test_non_document_ingest_caption_skips_document_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    caption: str,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Acknowledged."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "mixed.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-mixed",
+            caption,
+            InboundDocument(
+                filename="mixed.txt",
+                file_key="mixed",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert "DOCUMENT_START" not in prompt
+    assert not any(m in prompt.lower() for m in _FALSE_MISS_MARKERS)
+
+
+def test_preference_upload_with_document_skips_document_compose(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "Done."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "qt-pref-doc.txt"
+    path.write_text("Favorite color in file is vermilion.", encoding="utf-8")
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-pref-doc",
+            "Remember my favorite color is vermilion.",
+            InboundDocument(
+                filename=path.name,
+                file_key="pref",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert "I read qt-pref-doc.txt" not in reply
+    assert not any(m in reply.lower() for m in _FALSE_MISS_MARKERS)
+    assert "vermilion" in reply.lower() or "Saved your preference" in reply
 
 
 @pytest.mark.parametrize("caption", _DOC_CAPTIONS)
