@@ -633,8 +633,20 @@ class _AttributedConnect:
     caller: str
 
 
-def _sampler_socket_key(row: dict[str, object]) -> tuple[int, str, str, int] | None:
-    """Identify a sampled socket across rows without trusting its short-lived span."""
+# HEA-202: a pooled socket (ddgs/primp keep-alive; primp has no close()) first seen
+# inside a tool span stays attributed to that span only while it is sampled
+# continuously and only up to 300s after the span. Measured on macOS (Dec 6): of 7
+# primp sockets from one backend="auto" search, 6 were closed by the servers within
+# ~240s; one outlived the 240s mark. Anything past the cap FAILs, which is the
+# conservative choice. Known residual risk: rare long-lived pooled sockets.
+_SAMPLER_PIN_MAX_GAP = timedelta(seconds=10)
+_SAMPLER_PIN_MAX_AFTER_SPAN = timedelta(seconds=300)
+
+
+def _sampler_socket_key(
+    row: dict[str, object],
+) -> tuple[int, str, str | None, str, int] | None:
+    """Socket identity: pid, local endpoint, lsof DEVICE (if logged), peer host, port."""
     pid = row.get("pid")
     local = row.get("local_endpoint")
     host = row.get("host")
@@ -645,35 +657,60 @@ def _sampler_socket_key(row: dict[str, object]) -> tuple[int, str, str, int] | N
     host = normalize_egress_host(host)
     if not local or not host or not port:
         return None
-    return pid, local, host, port
+    socket_id = row.get("socket_id")
+    sid = socket_id.strip() if isinstance(socket_id, str) and socket_id.strip() else None
+    return pid, local, sid, host, port
 
 
 def _build_sampler_socket_index(
     rows: Iterable[dict[str, object]],
     spans: dict[str, _ToolCallSpan],
     ip_cache: dict[str, frozenset[str]],
-) -> dict[tuple[int, str, str, int], str]:
-    """Pin a sampler socket to the tool span that first observed it while open."""
-    index: dict[tuple[int, str, str, int], str] = {}
-    seen: set[tuple[int, str, str, int]] = set()
-    for row in rows:
+) -> dict[int, str]:
+    """Map id(row) -> call_id for post-span sampler rows of a pinned socket.
+
+    A socket is pinned only when its FIRST sighting is inside an open tool span of
+    the same root pid with an allowed destination. The pin ends for good when the
+    gap between sightings exceeds _SAMPLER_PIN_MAX_GAP or the row is more than
+    _SAMPLER_PIN_MAX_AFTER_SPAN past the span end.
+    """
+    pinned_rows: dict[int, str] = {}
+    state: dict[tuple[int, str, str | None, str, int], tuple[_ToolCallSpan | None, datetime]] = {}
+    sampler_rows: list[tuple[datetime, int, dict[str, object]]] = []
+    for order, row in enumerate(rows):
         if str(row.get("source") or "audit-hook") != "sampler":
             continue
-        key = _sampler_socket_key(row)
         ts = _parse_ts(str(row.get("ts") or ""))
-        labels = _destination_labels(row)
-        if key is None or key in seen:
+        if ts is not None:
+            sampler_rows.append((ts, order, row))
+    sampler_rows.sort(key=lambda item: (item[0], item[1]))
+    for ts, _order, row in sampler_rows:
+        key = _sampler_socket_key(row)
+        if key is None:
             continue
-        seen.add(key)
-        if ts is None or not labels:
+        if key not in state:
+            pin: _ToolCallSpan | None = None
+            labels = _destination_labels(row)
+            if labels:
+                for span in spans.values():
+                    if span.root_pid != key[0] or not _span_open_at(span, ts):
+                        continue
+                    if _tool_destination_allowed(span, labels, ip_cache):
+                        pin = span
+                        break
+            state[key] = (pin, ts)
             continue
-        for span in spans.values():
-            if span.root_pid != key[0] or not _span_open_at(span, ts):
-                continue
-            if _tool_destination_allowed(span, labels, ip_cache):
-                index[key] = span.call_id
-                break
-    return index
+        pin, last_seen = state[key]
+        if pin is None:
+            continue
+        if ts - last_seen > _SAMPLER_PIN_MAX_GAP or (
+            pin.end is not None and ts - pin.end > _SAMPLER_PIN_MAX_AFTER_SPAN
+        ):
+            state[key] = (None, ts)
+            continue
+        state[key] = (pin, ts)
+        pinned_rows[id(row)] = pin.call_id
+    return pinned_rows
 
 
 def _build_attributed_connect_index(
@@ -786,7 +823,7 @@ def _classify(
     spans: dict[str, _ToolCallSpan],
     channel_spans: dict[str, _ChannelSpan],
     attributed: list[_AttributedConnect],
-    sampler_sockets: dict[tuple[int, str, str, int], str],
+    sampler_sockets: dict[int, str],
     ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
@@ -833,13 +870,14 @@ def _classify(
     if source == "sampler" and ts is not None:
         conn_pid = row.get("pid")
         if isinstance(conn_pid, int) and labels:
-            if _sampler_socket_key(row) in sampler_sockets:
-                return True, "tool-sampler"
             for span in spans.values():
                 if span.root_pid != conn_pid or not _span_open_at(span, ts):
                     continue
                 if _tool_destination_allowed(span, labels, ip_cache):
                     return True, "tool-sampler"
+            pinned_call = sampler_sockets.get(id(row))
+            if pinned_call is not None:
+                return True, f"tool-sampler-pinned call_id={pinned_call}"
             matched = _sampler_matches_attributed_caller(row, ts, labels, attributed)
             if matched == "telegram" and _telegram_destination_allowed(
                 labels, channel_spans, ts
@@ -894,7 +932,10 @@ def summarize(log_path: Path | str) -> int:
         ok, why = _classify(
             row, spans, channel_spans, attributed, sampler_sockets, ip_cache
         )
-        tag = "PASS" if ok else f"FAIL ({why})"
+        if ok:
+            tag = f"PASS ({why})" if why.startswith("tool-sampler-pinned") else "PASS"
+        else:
+            tag = f"FAIL ({why})"
         flag = "" if ok or (host, port) in _ALLOWED_OLLAMA else "  ** unexpected"
         print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  {tag}{flag}")
         if not ok:

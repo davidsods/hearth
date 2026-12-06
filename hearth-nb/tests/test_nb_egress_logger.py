@@ -94,13 +94,33 @@ def test_planted_log_line_fails_summarize(tmp_path: Path) -> None:
     assert rows[0]["host"] == "example.com"
 
 
-def test_lsof_parser_records_local_endpoint() -> None:
+def test_lsof_parser_records_local_endpoint_and_device() -> None:
     from hearth_nb.egress_logger import _parse_lsof_output
 
     output = (
         "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
-        "Python 4242 user 12u IPv4 0x0 0t0 TCP 192.0.2.10:49152->198.51.100.20:443 (ESTABLISHED)\n"
+        "Python 4242 user 12u IPv4 0xabc123 0t0 TCP 192.0.2.10:49152->198.51.100.20:443 (ESTABLISHED)\n"
     )
     assert _parse_lsof_output(output) == [
-        ("198.51.100.20", 443, 4242, "192.0.2.10:49152")
+        ("198.51.100.20", 443, 4242, "192.0.2.10:49152", "0xabc123")
     ]
+
+
+def test_lsof_parser_bracketed_ipv6_loopback() -> None:
+    from hearth_nb.egress_logger import _parse_lsof_output
+
+    output = (
+        "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+        "Python 4242 user 13u IPv6 0xdef456 0t0 TCP [::1]:50000->[::1]:11434 (ESTABLISHED)\n"
+    )
+    assert _parse_lsof_output(output) == [("::1", 11434, 4242, "[::1]:50000", "0xdef456")]
+
+
+def test_lsof_parser_keeps_row_when_local_endpoint_unparsable() -> None:
+    from hearth_nb.egress_logger import _parse_lsof_output
+
+    output = (
+        "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+        "Python 4242 user 14u IPv4 0x1 0t0 TCP *->198.51.100.20:443 (ESTABLISHED)\n"
+    )
+    assert _parse_lsof_output(output) == [("198.51.100.20", 443, 4242, None, "0x1")]

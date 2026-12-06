@@ -787,54 +787,104 @@ def test_log_tool_phase_pins_resolved_ips_at_span_open(
     assert start["egress_resolved_ips"] == ["104.16.2.2", "104.16.2.3"]
 
 
+_PIN_PID = 4242
+_PIN_CALL = "pooled-search"
+_PIN_IP = "198.51.100.20"
+_PIN_LOCAL = "192.0.2.10:49152"
+
+
+def _sample(
+    ts: str,
+    *,
+    pid: int = _PIN_PID,
+    host: str = _PIN_IP,
+    local: str = _PIN_LOCAL,
+    socket_id: str | None = "0xabc",
+) -> str:
+    row: dict[str, object] = {
+        "ts": ts,
+        "host": host,
+        "port": 443,
+        "resolved": host,
+        "pid": pid,
+        "local_endpoint": local,
+        "source": "sampler",
+    }
+    if socket_id is not None:
+        row["socket_id"] = socket_id
+    return json.dumps(row)
+
+
+def _pin_span(start: str = "2026-12-06T10:00:00Z", end: str = "2026-12-06T10:00:02Z") -> list[str]:
+    return [
+        _tool(
+            "start",
+            "search_web",
+            ts=start,
+            pid=_PIN_PID,
+            call_id=_PIN_CALL,
+            egress_hosts=["duckduckgo.com"],
+            egress_resolved_ips=[_PIN_IP],
+        ),
+        _tool("end", "search_web", ts=end, pid=_PIN_PID, call_id=_PIN_CALL),
+    ]
+
+
+def _every_second(start_s: int, end_s: int, **kw: object) -> list[str]:
+    return [_sample(f"2026-12-06T10:{s // 60:02d}:{s % 60:02d}Z", **kw) for s in range(start_s, end_s + 1)]  # type: ignore[arg-type]
+
+
+def _summarize_rows(tmp_path: Path, rows: list[str]) -> int:
+    log = tmp_path / "pin.jsonl"
+    log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return summarize(log)
+
+
 def test_sampler_socket_seen_in_tool_span_stays_attributed_after_span_ends(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A pooled search socket inherits its first in-span tool attribution."""
-    pid = 4242
-    call_id = "pooled-search"
-    local = "192.0.2.10:49152"
-    log = tmp_path / "pooled-search.jsonl"
-    log.write_text(
-        "\n".join(
-            [
-                _tool(
-                    "start",
-                    "search_web",
-                    ts="2026-12-06T10:00:00Z",
-                    pid=pid,
-                    call_id=call_id,
-                    egress_hosts=["duckduckgo.com"],
-                    egress_resolved_ips=["198.51.100.20"],
-                ),
-                json.dumps(
-                    {
-                        "ts": "2026-12-06T10:00:01Z",
-                        "host": "198.51.100.20",
-                        "port": 443,
-                        "resolved": "198.51.100.20",
-                        "pid": pid,
-                        "local_endpoint": local,
-                        "source": "sampler",
-                    }
-                ),
-                _tool("end", "search_web", ts="2026-12-06T10:00:02Z", pid=pid, call_id=call_id),
-                json.dumps(
-                    {
-                        "ts": "2026-12-06T10:02:00Z",
-                        "host": "198.51.100.20",
-                        "port": 443,
-                        "resolved": "198.51.100.20",
-                        "pid": pid,
-                        "local_endpoint": local,
-                        "source": "sampler",
-                    }
-                ),
-            ]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    """A pooled search socket sampled continuously keeps its in-span attribution."""
+    rows = _pin_span() + _every_second(1, 60)
+    assert _summarize_rows(tmp_path, rows) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" not in out
+    assert f"tool-sampler-pinned call_id={_PIN_CALL}" in out
 
-    assert summarize(log) == 0
-    assert capsys.readouterr().out.count("PASS") == 2
+
+def test_pinned_socket_expires_after_keepalive_cap(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 330)
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_different_local_port_after_span(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", local="192.0.2.10:49153")]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_same_tuple_after_gap(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:40Z")]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_first_seen_before_span(tmp_path: Path) -> None:
+    rows = (
+        [_sample("2026-12-06T09:59:59Z")]
+        + _pin_span()
+        + _every_second(0, 5)
+    )
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_same_endpoints_different_pid(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", pid=9999)]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_in_span_disallowed_destination(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5, host="203.0.113.99")
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_new_socket_id_on_reused_port(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", socket_id="0xother")]
+    assert _summarize_rows(tmp_path, rows) == 1

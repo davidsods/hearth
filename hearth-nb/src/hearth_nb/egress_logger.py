@@ -35,6 +35,8 @@ _sampler_stop: threading.Event | None = None
 _sampler_enabled = False
 _sampler_atexit_registered = False
 
+# host:port, where host is either a bracketed IPv6 literal ("[::1]") or a run of
+# non-colon, non-space characters (IPv4 or hostname).
 _LSOF_ENDPOINT = re.compile(r"(?P<host>\[[^\]]+\]|[^:\s]+):(?P<port>\d+)")
 
 
@@ -200,7 +202,7 @@ def _sample_once() -> None:
         return
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     lines: list[str] = []
-    for host, port, pid, local_endpoint in connections:
+    for host, port, pid, local_endpoint, socket_id in connections:
         record: dict[str, Any] = {
             "ts": ts,
             "host": host,
@@ -212,13 +214,15 @@ def _sample_once() -> None:
         }
         if local_endpoint is not None:
             record["local_endpoint"] = local_endpoint
+        if socket_id is not None:
+            record["socket_id"] = socket_id
         lines.append(json.dumps(record, separators=(",", ":")) + "\n")
     with _lock:
         with _log_path.open("a", encoding="utf-8") as fh:
             fh.writelines(lines)
 
 
-def _connections_via_lsof(pids: list[int]) -> list[tuple[str, int, int, str | None]] | None:
+def _connections_via_lsof(pids: list[int]) -> list[tuple[str, int, int, str | None, str | None]] | None:
     lsof = _shutil_which("lsof")
     if not lsof or not pids:
         return None if lsof is None else []
@@ -234,8 +238,8 @@ def _connections_via_lsof(pids: list[int]) -> list[tuple[str, int, int, str | No
     return _parse_lsof_output(completed.stdout)
 
 
-def _parse_lsof_output(stdout: str) -> list[tuple[str, int, int, str | None]]:
-    found: list[tuple[str, int, int, str | None]] = []
+def _parse_lsof_output(stdout: str) -> list[tuple[str, int, int, str | None, str | None]]:
+    found: list[tuple[str, int, int, str | None, str | None]] = []
     for line in stdout.splitlines():
         if "->" not in line:
             continue
@@ -246,28 +250,34 @@ def _parse_lsof_output(stdout: str) -> list[tuple[str, int, int, str | None]]:
         if connection is None:
             continue
         host, port, local_endpoint = connection
-        found.append((host, port, int(parts[1]), local_endpoint))
+        # lsof -i columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME.
+        socket_id = parts[5] if len(parts) > 5 and parts[5].startswith("0x") else None
+        found.append((host, port, int(parts[1]), local_endpoint, socket_id))
     return found
 
 
-def _parse_lsof_connection(line: str) -> tuple[str, int, str] | None:
+def _parse_lsof_connection(line: str) -> tuple[str, int, str | None] | None:
+    """Peer host/port plus local endpoint; local is None if lsof's local side is unparsable."""
     arrow = line.find("->")
     if arrow < 0:
         return None
-    local_matches = list(_LSOF_ENDPOINT.finditer(line[:arrow]))
-    peer_match = _LSOF_ENDPOINT.search(line[arrow + 2 :])
-    if not local_matches or peer_match is None:
+    peer_match = _LSOF_ENDPOINT.match(line[arrow + 2 :])
+    if peer_match is None:
         return None
-    local_match = local_matches[-1]
-    local_host = local_match.group("host").strip("[]")
     peer_host = peer_match.group("host").strip("[]")
-    return peer_host, int(peer_match.group("port")), _endpoint_label(
-        local_host, int(local_match.group("port"))
-    )
+    local_matches = list(_LSOF_ENDPOINT.finditer(line[:arrow]))
+    local_endpoint: str | None = None
+    if local_matches:
+        local_match = local_matches[-1]
+        if local_match.end() == arrow:
+            local_endpoint = _endpoint_label(
+                local_match.group("host").strip("[]"), int(local_match.group("port"))
+            )
+    return peer_host, int(peer_match.group("port")), local_endpoint
 
 
-def _connections_via_proc(pids: list[int]) -> list[tuple[str, int, int, str | None]]:
-    found: list[tuple[str, int, int, str | None]] = []
+def _connections_via_proc(pids: list[int]) -> list[tuple[str, int, int, str | None, str | None]]:
+    found: list[tuple[str, int, int, str | None, str | None]] = []
     for pid in pids:
         for path in (f"/proc/{pid}/net/tcp", f"/proc/{pid}/net/tcp6"):
             proc_file = Path(path)
@@ -280,8 +290,8 @@ def _connections_via_proc(pids: list[int]) -> list[tuple[str, int, int, str | No
     return found
 
 
-def _parse_proc_net_tcp(text: str, pid: int) -> list[tuple[str, int, int, str | None]]:
-    rows: list[tuple[str, int, int, str | None]] = []
+def _parse_proc_net_tcp(text: str, pid: int) -> list[tuple[str, int, int, str | None, str | None]]:
+    rows: list[tuple[str, int, int, str | None, str | None]] = []
     for line in text.splitlines()[1:]:
         cols = line.split()
         if len(cols) < 4 or cols[3] != "01":
@@ -294,7 +304,7 @@ def _parse_proc_net_tcp(text: str, pid: int) -> list[tuple[str, int, int, str | 
                 if local_host is not None and local_port is not None
                 else None
             )
-            rows.append((host, port, pid, local_endpoint))
+            rows.append((host, port, pid, local_endpoint, None))
     return rows
 
 
