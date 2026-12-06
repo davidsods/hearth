@@ -12,6 +12,7 @@ from hearth_daemon.roundtrip_daemon import (
     normalize_target,
     peer_label_for_target,
 )
+from hearth_daemon import roundtrip_daemon
 
 
 def test_normalize_target() -> None:
@@ -32,3 +33,11 @@ def test_labels_switch_peer() -> None:
     assert label_for_target("nb") == "com.hearth.nb-test"
     assert peer_label_for_target("nb") == "com.hearth.daemon-test"
     assert default_traces_db_for_target("nb") == Path.home() / ".hearth/nb-test/data/traces.db"
+
+
+@pytest.mark.real_roundtrip_prepare
+def test_env_guard_disables_launchctl(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_ROUNDTRIP_NO_LAUNCHCTL", "1")
+    monkeypatch.setattr(roundtrip_daemon.sys, "platform", "darwin")
+    monkeypatch.setattr(roundtrip_daemon.shutil, "which", lambda _name: "/bin/launchctl")
+    assert roundtrip_daemon._launchctl_available() is False
