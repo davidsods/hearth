@@ -17,6 +17,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
+_NB_SRC = REPO / "hearth-nb" / "src"
+if str(_NB_SRC) not in sys.path:
+    sys.path.insert(0, str(_NB_SRC))
 SMOKE = REPO / "evals" / "roundtrip" / "smoke.yaml"
 FULL = REPO / "evals" / "roundtrip" / "full.yaml"
 DOCUMENTS = REPO / "evals" / "roundtrip" / "documents.yaml"

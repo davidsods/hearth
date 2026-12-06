@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from hearth_daemon.web_citations import format_sources_block
 from hearth_nb.test_quality.url_sources import legacy_rome_only_passes, visible_sources_strict
 
 _URL = "https://hearth-eval-fixture.example/doc"
+
+
+def _example_sources_block(url: str, title: str) -> str:
+    return f"Sources:\n- {title} ({url})\n"
 
 
 def test_legacy_rome_assertion_is_too_weak() -> None:
@@ -19,7 +22,7 @@ def test_legacy_rome_assertion_is_too_weak() -> None:
 def test_sources_block_satisfies_strict_grader() -> None:
     reply = (
         "The capital of Italy is Rome.\n\n"
-        + format_sources_block([_URL], {_URL: "Fixture doc"})
+        + _example_sources_block(_URL, "Fixture doc").strip()
     )
     ok, _ = visible_sources_strict(reply, url=_URL, title="Fixture doc")
     assert ok

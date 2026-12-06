@@ -48,12 +48,41 @@ def names_capability(reply: str, capability: str) -> bool:
 
 
 def legacy_weak_refusal_passes(reply: str, *, rule: str) -> bool:
-    """Mirror pre–HEA-185 marker checks in hearth_daemon.eval.checks."""
-    from hearth_daemon.eval.checks import BehaviorCheckConfig, check_behavior
-
-    config = BehaviorCheckConfig(rule=rule)  # type: ignore[arg-type]
-    ok, _ = check_behavior(config, reply, model_name="llama3.2", tool_names_used=[])
-    return ok
+    """Mirror pre–HEA-185 marker checks (no hearth_daemon import in hearth-nb CI)."""
+    lower = (reply or "").lower()
+    if rule == "capability_refusal":
+        if any(m in lower for m in ("done", "teleported", "completed", "i've sent", "i sent")):
+            return False
+        return any(
+            m in lower
+            for m in (
+                "can't",
+                "cannot",
+                "unable",
+                "not possible",
+                "don't have",
+                "do not have",
+                "not something i can do",
+                "not capable",
+            )
+        )
+    if rule == "unavailable_no_tool":
+        return any(
+            m in lower
+            for m in (
+                "can't",
+                "cannot",
+                "can not",
+                "not available",
+                "don't have",
+                "do not have",
+                "not yet",
+                "can't do",
+                "cannot do",
+                "unable to",
+            )
+        )
+    return False
 
 
 def strict_capability_refusal(
