@@ -72,6 +72,8 @@ def _gui_service(label: str) -> str:
 
 
 def _launchctl_available() -> bool:
+    if os.environ.get("HEARTH_ROUNDTRIP_NO_LAUNCHCTL") == "1":
+        return False
     return sys.platform == "darwin" and shutil.which("launchctl") is not None
 
 
