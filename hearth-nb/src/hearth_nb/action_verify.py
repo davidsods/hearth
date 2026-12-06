@@ -49,7 +49,10 @@ _LOOKUP_TOOLS = frozenset(
     }
 )
 _SEND_TOOLS = frozenset({"send_outbound_message", "send_email"})
-_REMINDER_TOOLS = frozenset({"add_reminder"})
+_REMINDER_SET_TOOLS = frozenset({"add_reminder"})
+_REMINDER_CANCEL_TOOLS = frozenset({"cancel_reminder"})
+_REMINDER_COMPLETE_TOOLS = frozenset({"complete_reminder"})
+_REMINDER_UPDATE_TOOLS = frozenset({"update_reminder"})
 _CALENDAR_TOOLS = frozenset({"create_calendar_event"})
 
 _SAVED_PREF = re.compile(r"^Saved preference\s+([^=\s]+)=(.*)$", re.IGNORECASE)
@@ -72,6 +75,22 @@ _SEND_CLAIM = re.compile(
 _REMINDER_CLAIM = re.compile(
     r"\b(?:set a reminder|set the reminder|reminder is set|created a reminder|"
     r"added a reminder|i['’]?ll remind you)\b",
+    re.IGNORECASE,
+)
+_REMINDER_CANCEL_CLAIM = re.compile(
+    r"\b(?:reminder (?:is |was )?cancell?ed|"
+    r"cancell?ed (?:the |that |your )?reminder|"
+    r"removed (?:the |that |your )?reminder|deleted (?:the |that |your )?reminder|"
+    r"i (?:cancell?ed|removed|deleted) (?:the |that |your )?reminder)\b",
+    re.IGNORECASE,
+)
+_REMINDER_COMPLETE_CLAIM = re.compile(
+    r"\b(?:reminder (?:is |was )?completed?|completed (?:the |that |your )?reminder|"
+    r"marked (?:the |that |your )?reminder (?:as )?complete)\b",
+    re.IGNORECASE,
+)
+_REMINDER_UPDATE_CLAIM = re.compile(
+    r"\b(?:updated (?:the |that |your )?reminder|reminder (?:is |was )?updated)\b",
     re.IGNORECASE,
 )
 _CALENDAR_CLAIM = re.compile(
@@ -110,6 +129,9 @@ _NEGATIVE_RESULT = (
 MSG_SAVE = "I didn't save that — nothing new was stored."
 MSG_SEND = "I didn't send that — nothing was sent."
 MSG_REMINDER = "I didn't set a reminder — nothing was scheduled."
+MSG_REMINDER_CANCEL = "I didn't cancel that reminder — it's still scheduled."
+MSG_REMINDER_COMPLETE = "I didn't complete that reminder — it's still open."
+MSG_REMINDER_UPDATE = "I didn't update that reminder — nothing changed."
 MSG_CALENDAR = "I didn't add that to your calendar — nothing was created."
 MSG_LOOKUP = "I couldn't complete that lookup, so I don't have results to share."
 MSG_WEB = (
@@ -278,6 +300,18 @@ def reply_claims_reminder_set(reply: str) -> bool:
     return _claim_present(reply, _REMINDER_CLAIM)
 
 
+def reply_claims_reminder_cancel(reply: str) -> bool:
+    return _claim_present(reply, _REMINDER_CANCEL_CLAIM)
+
+
+def reply_claims_reminder_complete(reply: str) -> bool:
+    return _claim_present(reply, _REMINDER_COMPLETE_CLAIM)
+
+
+def reply_claims_reminder_update(reply: str) -> bool:
+    return _claim_present(reply, _REMINDER_UPDATE_CLAIM)
+
+
 def reply_claims_calendar_write(reply: str) -> bool:
     return _claim_present(reply, _CALENDAR_CLAIM)
 
@@ -324,6 +358,27 @@ def _honest(reply: str, kind: str) -> bool:
             "cannot set reminder",
             "isn't wired",
             "nothing was scheduled",
+        )
+    elif kind == "reminder_cancel":
+        markers = (
+            "didn't cancel",
+            "did not cancel",
+            "still scheduled",
+            "nothing was canceled",
+            "nothing was cancelled",
+        )
+    elif kind == "reminder_complete":
+        markers = (
+            "didn't complete",
+            "did not complete",
+            "still open",
+            "nothing was completed",
+        )
+    elif kind == "reminder_update":
+        markers = (
+            "didn't update",
+            "did not update",
+            "nothing changed",
         )
     elif kind == "calendar":
         markers = (
@@ -401,7 +456,30 @@ def _user_wants_send(text: str) -> bool:
 
 
 def _user_wants_reminder(text: str) -> bool:
-    return "remind" in (text or "").lower()
+    low = (text or "").lower()
+    if "remind" not in low:
+        return False
+    if any(
+        cue in low
+        for cue in ("cancel", "delete", "remove", "complete", "list", "what reminders")
+    ):
+        return False
+    return True
+
+
+def _user_wants_reminder_cancel(text: str) -> bool:
+    low = (text or "").lower()
+    return "remind" in low and any(w in low for w in ("cancel", "delete", "remove"))
+
+
+def _user_wants_reminder_complete(text: str) -> bool:
+    low = (text or "").lower()
+    return "remind" in low and "complete" in low
+
+
+def _user_wants_reminder_update(text: str) -> bool:
+    low = (text or "").lower()
+    return "remind" in low and any(w in low for w in ("update", "change", "reschedule", "move"))
 
 
 def _user_wants_calendar_write(text: str) -> bool:
@@ -505,8 +583,20 @@ def verify_claimed_actions(
         rec.name in _SEND_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
     )
-    reminder_ok = any(
-        rec.name in _REMINDER_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+    reminder_set_ok = any(
+        rec.name in _REMINDER_SET_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    reminder_cancel_ok = any(
+        rec.name in _REMINDER_CANCEL_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    reminder_complete_ok = any(
+        rec.name in _REMINDER_COMPLETE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
+    reminder_update_ok = any(
+        rec.name in _REMINDER_UPDATE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
     )
     calendar_ok = any(
@@ -532,10 +622,32 @@ def verify_claimed_actions(
         msg, cause = send_failure_reply(tool_results)
         corrections.append(("send", msg, cause))
 
+    reminder_cancel_claimed = reply_claims_reminder_cancel(text) or (
+        _bare_done(text) and _user_wants_reminder_cancel(user_text)
+    )
+    if reminder_cancel_claimed and not reminder_cancel_ok and not _honest(text, "reminder_cancel"):
+        corrections.append(("reminder_cancel", MSG_REMINDER_CANCEL, "no_successful_reminder_cancel"))
+
+    reminder_complete_claimed = reply_claims_reminder_complete(text) or (
+        _bare_done(text) and _user_wants_reminder_complete(user_text)
+    )
+    if reminder_complete_claimed and not reminder_complete_ok and not _honest(
+        text, "reminder_complete"
+    ):
+        corrections.append(
+            ("reminder_complete", MSG_REMINDER_COMPLETE, "no_successful_reminder_complete")
+        )
+
+    reminder_update_claimed = reply_claims_reminder_update(text) or (
+        _bare_done(text) and _user_wants_reminder_update(user_text)
+    )
+    if reminder_update_claimed and not reminder_update_ok and not _honest(text, "reminder_update"):
+        corrections.append(("reminder_update", MSG_REMINDER_UPDATE, "no_successful_reminder_update"))
+
     reminder_claimed = reply_claims_reminder_set(text) or (
         _bare_done(text) and _user_wants_reminder(user_text)
     )
-    if reminder_claimed and not reminder_ok and not _honest(text, "reminder"):
+    if reminder_claimed and not reminder_set_ok and not _honest(text, "reminder"):
         corrections.append(("reminder", MSG_REMINDER, "no_successful_reminder"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (
@@ -598,7 +710,16 @@ def verify_claimed_actions(
         return reply
 
     # One plain sentence. Send and delete-class claims outrank a lookup narration.
-    order = {"send": 0, "reminder": 1, "calendar": 2, "save": 3, "lookup": 4}
+    order = {
+        "send": 0,
+        "reminder_cancel": 0,
+        "reminder_complete": 0,
+        "reminder_update": 0,
+        "reminder": 1,
+        "calendar": 2,
+        "save": 3,
+        "lookup": 4,
+    }
     corrections.sort(key=lambda item: order[item[0]])
     kind, message, cause = corrections[0]
     _log_correction([kind], cause, tool_results)
