@@ -50,11 +50,14 @@ def _reset(monkeypatch) -> None:
 
 def test_429_rotates_to_second_backend_and_closes_every_client(monkeypatch) -> None:
     _reset(monkeypatch)
+    backoffs: list[float] = []
+    monkeypatch.setattr(runtime, "_sleep", backoffs.append)
     _DDGS.outcomes = {"yahoo": RuntimeError("HTTP 429"), "startpage": [{"href": "https://ok.test"}]}
     assert runtime.search_web_sync("hello") == "Search results:\nhttps://ok.test"
     assert _DDGS.calls == ["yahoo", "startpage"]
     assert _DDGS.closed == ["yahoo", "startpage"]
     assert "yahoo" in runtime._BACKEND_COOLDOWNS
+    assert backoffs == [0.5]
 
 
 def test_403_blocks_backend_for_session(monkeypatch) -> None:
@@ -83,6 +86,9 @@ def test_tavily_is_skipped_without_key_and_used_with_env_key(monkeypatch) -> Non
     _reset(monkeypatch)
     calls: list[str] = []
     monkeypatch.setattr(runtime.httpx, "post", lambda *args, **kwargs: calls.append("post"))
+    tavily_key = runtime._tavily_key
+    monkeypatch.delenv("HEARTH_TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr(runtime, "_tavily_key", lambda: None)
     assert runtime.search_web_sync("hello").startswith("TOOL_ERROR:")
     assert not calls
 
@@ -91,6 +97,7 @@ def test_tavily_is_skipped_without_key_and_used_with_env_key(monkeypatch) -> Non
         return httpx.Response(200, request=httpx.Request("POST", url), json={"results": [{"url": "https://tavily.test"}]})
 
     monkeypatch.setenv("HEARTH_TAVILY_API_KEY", "test-key")
+    monkeypatch.setattr(runtime, "_tavily_key", tavily_key)
     monkeypatch.setattr(runtime.httpx, "post", post)
     assert runtime.search_web_sync("hello") == "Search results:\nhttps://tavily.test"
 

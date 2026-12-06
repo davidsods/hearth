@@ -34,8 +34,11 @@ _EVAL_FETCH: contextvars.ContextVar[_FetchHook | None] = contextvars.ContextVar(
 _SEARCH_BACKENDS = ("yahoo", "startpage", "duckduckgo", "brave", "mojeek")
 _SUPPLEMENT_BACKENDS = ("wikipedia", "grokipedia")
 _COOLDOWN_SECONDS = 60.0
+_INITIAL_BACKOFF_SECONDS = 0.5
+_MAX_BACKOFF_SECONDS = 2.0
 _BACKEND_COOLDOWNS: dict[str, float] = {}
 _SESSION_BLOCKED_BACKENDS: set[str] = set()
+_sleep: Callable[[float], None] = time.sleep
 
 
 def install_eval_web_transport(
@@ -62,6 +65,8 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
     q = (query or "").strip()
     if not q:
         return "TOOL_ERROR: empty search query"
+    backoff_total = 0.0
+    rate_limit_count = 0
     for backend in (*_SEARCH_BACKENDS, *_SUPPLEMENT_BACKENDS):
         if (
             backend in _SESSION_BLOCKED_BACKENDS
@@ -79,6 +84,14 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
                 _SESSION_BLOCKED_BACKENDS.add(backend)
             elif status == 429:
                 _BACKEND_COOLDOWNS[backend] = time.monotonic() + _COOLDOWN_SECONDS
+                delay = min(
+                    _INITIAL_BACKOFF_SECONDS * 2**rate_limit_count,
+                    _MAX_BACKOFF_SECONDS - backoff_total,
+                )
+                if delay > 0:
+                    _sleep(delay)
+                    backoff_total += delay
+                rate_limit_count += 1
             continue
         if lines := _result_urls(rows, max_results):
             return "Search results:\n" + "\n".join(lines)
