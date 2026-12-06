@@ -24,9 +24,11 @@ def fake_ollama() -> FakeOllamaServer:
 
 
 def test_finalize_appends_sources_for_prefetch_tool_record() -> None:
-    page = (
-        "Content from https://example.com/about:\n\n"
-        "Example Domain is for use in documentation."
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    page = adopt_research_page_for_tool(
+        "https://example.com/about",
+        "Example Domain is for use in documentation.",
     )
     records = [
         classify_tool_result("research_web_page", page, outcome="success", source="url_prefetch"),
@@ -84,6 +86,6 @@ def test_chat_prefetch_reply_includes_source_url(
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
     prompt = f"Please summarize {url}"
     reply = asyncio.run(chat(prompt, approval_gate=gate, chat_id="hea178-prefetch"))
-    assert "information came from the website" in reply.lower()
     assert "Sources:" in reply
     assert url in reply
+    assert "example domain" in reply.lower()

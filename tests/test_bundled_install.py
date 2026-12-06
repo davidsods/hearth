@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -26,6 +28,7 @@ def test_default_install_output_avoids_gh_auth():
     assert "private repo" not in lower
 
 
+@pytest.mark.timeout(330)  # builds wheels and a venv
 def test_ci_bundled_smoke_script():
     proc = subprocess.run(
         ["bash", str(REPO / "scripts/ci-bundled-daemon-smoke.sh")],

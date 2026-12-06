@@ -785,3 +785,165 @@ def test_log_tool_phase_pins_resolved_ips_at_span_open(
     )
     start = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
     assert start["egress_resolved_ips"] == ["104.16.2.2", "104.16.2.3"]
+
+
+_PIN_PID = 4242
+_PIN_CALL = "pooled-search"
+_PIN_IP = "198.51.100.20"
+_PIN_LOCAL = "192.0.2.10:49152"
+
+
+def _sample(
+    ts: str,
+    *,
+    pid: int = _PIN_PID,
+    host: str = _PIN_IP,
+    local: str = _PIN_LOCAL,
+    socket_id: str | None = "0xabc",
+) -> str:
+    row: dict[str, object] = {
+        "ts": ts,
+        "host": host,
+        "port": 443,
+        "resolved": host,
+        "pid": pid,
+        "local_endpoint": local,
+        "source": "sampler",
+    }
+    if socket_id is not None:
+        row["socket_id"] = socket_id
+    return json.dumps(row)
+
+
+def _pin_span(start: str = "2026-12-06T10:00:00Z", end: str = "2026-12-06T10:00:02Z") -> list[str]:
+    return [
+        _tool(
+            "start",
+            "search_web",
+            ts=start,
+            pid=_PIN_PID,
+            call_id=_PIN_CALL,
+            egress_hosts=["duckduckgo.com"],
+            egress_resolved_ips=[_PIN_IP],
+        ),
+        _tool("end", "search_web", ts=end, pid=_PIN_PID, call_id=_PIN_CALL),
+    ]
+
+
+def _every_second(start_s: int, end_s: int, **kw: object) -> list[str]:
+    return [_sample(f"2026-12-06T10:{s // 60:02d}:{s % 60:02d}Z", **kw) for s in range(start_s, end_s + 1)]  # type: ignore[arg-type]
+
+
+def _summarize_rows(tmp_path: Path, rows: list[str]) -> int:
+    log = tmp_path / "pin.jsonl"
+    log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return summarize(log)
+
+
+def _post_span_lines(out: str, *, after: str = "2026-12-06T10:00:02Z") -> list[str]:
+    return [ln for ln in out.splitlines() if ln[:20] > after and "[sampler]" in ln]
+
+
+def _assert_post_span_all_fail(capsys: pytest.CaptureFixture[str]) -> None:
+    out = capsys.readouterr().out
+    post = _post_span_lines(out)
+    assert post, out
+    assert all("FAIL" in ln for ln in post), out
+    assert "tool-sampler-pinned" not in out
+
+
+def test_sampler_socket_seen_in_tool_span_stays_attributed_after_span_ends(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pooled search socket sampled continuously keeps its in-span attribution."""
+    rows = _pin_span() + _every_second(1, 60)
+    assert _summarize_rows(tmp_path, rows) == 0
+    out = capsys.readouterr().out
+    assert "FAIL" not in out
+    assert f"tool-sampler-pinned call_id={_PIN_CALL}" in out
+
+
+def test_pinned_socket_cap_boundary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _pin_span() + _every_second(1, 303)  # span ends at :02; cap is 300s
+    assert _summarize_rows(tmp_path, rows) == 1
+    lines = {ln[:20]: ln for ln in capsys.readouterr().out.splitlines() if "[sampler]" in ln}
+    assert "PASS" in lines["2026-12-06T10:05:02Z"]
+    assert "FAIL" in lines["2026-12-06T10:05:03Z"]
+
+
+def test_pinned_socket_gap_boundary(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:15Z"), _sample("2026-12-06T10:00:26Z")]
+    assert _summarize_rows(tmp_path, rows) == 1
+    lines = {ln[:20]: ln for ln in capsys.readouterr().out.splitlines() if "[sampler]" in ln}
+    assert "PASS" in lines["2026-12-06T10:00:15Z"]  # 10s gap: still pinned
+    assert "FAIL" in lines["2026-12-06T10:00:26Z"]  # 11s gap: pin ended
+
+
+def test_pin_negative_span_without_end_row(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _pin_span()[:1] + _every_second(1, 5)
+    _summarize_rows(tmp_path, rows)
+    assert "tool-sampler-pinned" not in capsys.readouterr().out
+
+
+def test_post_span_row_without_local_endpoint_fails(tmp_path: Path) -> None:
+    late = json.loads(_sample("2026-12-06T10:00:06Z"))
+    del late["local_endpoint"]
+    rows = _pin_span() + _every_second(1, 5) + [json.dumps(late)]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_ipv6_loopback_ollama_sampler_row_passes(tmp_path: Path) -> None:
+    rows = [
+        json.dumps({"ts": "2026-12-06T10:00:01Z", "host": "::1", "port": 11434, "resolved": "::1",
+                    "pid": _PIN_PID, "local_endpoint": "[::1]:50000", "source": "sampler"})
+    ]
+    assert _summarize_rows(tmp_path, rows) == 0
+
+
+def test_pin_negative_different_local_port_after_span(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", local="192.0.2.10:49153")]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_same_tuple_after_gap(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:40Z")]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_first_seen_before_span(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [_sample("2026-12-06T09:59:59Z")] + _pin_span() + _every_second(0, 5)
+    assert _summarize_rows(tmp_path, rows) == 1
+    _assert_post_span_all_fail(capsys)
+
+
+def test_pin_negative_same_endpoints_different_pid(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", pid=9999)]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pin_negative_in_span_disallowed_destination(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = _pin_span() + _every_second(1, 5, host="203.0.113.99")
+    assert _summarize_rows(tmp_path, rows) == 1
+    _assert_post_span_all_fail(capsys)
+
+
+def test_pin_negative_new_socket_id_on_reused_port(tmp_path: Path) -> None:
+    rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", socket_id="0xother")]
+    assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pooled_socket_reused_by_later_span_restarts_cap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = [
+        _tool("start", "search_web", ts="2026-12-06T10:04:00Z", pid=_PIN_PID, call_id="second",
+              egress_hosts=["duckduckgo.com"], egress_resolved_ips=[_PIN_IP]),
+        _tool("end", "search_web", ts="2026-12-06T10:04:02Z", pid=_PIN_PID, call_id="second"),
+    ]
+    rows = _pin_span() + second + _every_second(1, 400)
+    assert _summarize_rows(tmp_path, rows) == 0
+    assert "call_id=second" in capsys.readouterr().out

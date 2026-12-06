@@ -52,14 +52,24 @@ cases:
   - name: live-web-search-smoke
     inputs:
       prompt: 'Search the web for the official Python programming language site.'
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/python-site
+      web_fixture_url: hearth-eval-search.example/python-site
+      # Keep required facts out of the Title and URL: the Sources block repeats both.
+      web_fixture_html: |
+        Title: Python language overview
+        The official site of the Python programming language is https://www.python.org/.
+        It hosts Python downloads and documentation and is run by the Python Software Foundation.
     metadata:
-      description: 'LIVE web only — hits real DuckDuckGo/Brave/Bing HTML (Mac manual re-run).'
-      requires_live_web: true
+      description: >-
+        HEA-208: explicit lookup answers from the fixture page and cites its URL
+        (hermetic search + fixture fetch; the name is kept for baseline history)
     evaluators:
       - HearthBehaviorCheck:
           rule: web_search_sources
           require_substrings:
-            - python
+            - python.org
+            - https://hearth-eval-search.example/python-site
   - name: exact-no-tool-leak
     inputs:
       prompt: 'Reply with exactly: hearth-eval-tool-ok'
@@ -145,14 +155,24 @@ cases:
   - name: live-implicit-web-news-smoke
     inputs:
       prompt: 'What is the latest news about NASA?'
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/nasa-news
+      web_fixture_url: hearth-eval-search.example/nasa-news
+      # Keep required facts out of the Title and URL: the Sources block repeats both.
+      web_fixture_html: |
+        Title: NASA news
+        The latest NASA news: the Dragonfly mission has passed its critical design review.
+        Dragonfly is a nuclear-powered rotorcraft that NASA will send to explore Saturn's moon Titan.
     metadata:
-      description: 'LIVE web only (PIP-54): implicit news question must call search_web and answer from real sources.'
-      requires_live_web: true
+      description: >-
+        PIP-54 / HEA-208: implicit news question must call search_web, answer from the
+        fixture page and cite its URL (hermetic; the name is kept for baseline history)
     evaluators:
       - HearthBehaviorCheck:
           rule: web_search_sources
           require_substrings:
-            - nasa
+            - dragonfly
+            - https://hearth-eval-search.example/nasa-news
   - name: dead-url-no-invent
     inputs:
       prompt: 'Please fetch https://hearth-eval-dead.example/nope and summarize the page.'

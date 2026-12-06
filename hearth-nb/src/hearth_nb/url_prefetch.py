@@ -24,7 +24,11 @@ from hearth_nb.research_url_policy import normalize_research_url, urls_from_user
 from hearth_nb.tools.web import ResearchWebPageTool
 from hearth_nb.turn_policy import research_web_page_denied
 from hearth_nb.tracing_hook import TracingHook
-from hearth_nb.web_content_sanitize import sanitize_fetched_page_body
+from hearth_nb.web_content_sanitize import (
+    PAGE_EMPTY_TOOL_ERROR,
+    PAGE_FILTERED_TOOL_ERROR,
+    adopt_research_page_for_tool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +42,10 @@ def url_prefetch_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_URL_PREFETCH_ENABLED_ENV)
     if raw is None or not str(raw).strip():
         return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
+        return False
+    return val in {"1", "true", "yes", "on"}
 
 
 @dataclass(frozen=True)
@@ -64,31 +71,24 @@ class _PageWrap:
 
 
 def _wrap_page_body(url: str, raw: str) -> _PageWrap:
-    body = (raw or "").strip()
-    if body.upper().startswith("TOOL_ERROR"):
+    if "HEARTH_UNTRUSTED_PAGE_START:" in (raw or ""):
+        shown = (raw or "").strip()
+    else:
+        shown = adopt_research_page_for_tool(url, raw or "")
+    if shown == PAGE_EMPTY_TOOL_ERROR:
+        return _PageWrap(shown, failed=True, empty=True, truncated=False)
+    if shown == PAGE_FILTERED_TOOL_ERROR:
+        return _PageWrap(shown, failed=True, empty=False, truncated=False)
+    if shown.strip().upper().startswith("TOOL_ERROR"):
+        low = shown.lower()
         return _PageWrap(
-            body,
+            shown,
             failed=True,
-            empty="empty" in body.lower(),
+            empty="empty" in low,
             truncated=False,
         )
-
-    if body.lower().startswith("content from "):
-        sanitized = sanitize_fetched_page_body(body)
-        plain = sanitized.split("\n\n", 2)[-1] if "\n\n" in sanitized else sanitized
-    else:
-        plain = sanitize_fetched_page_body(body)
-        sanitized = f"Content from {url}:\n\n{plain}" if plain else f"Content from {url}:\n\n"
-
-    if plain.strip() in _EMPTY_MARKERS:
-        err = (
-            "TOOL_ERROR: The page was empty (no readable text). "
-            "Tell the user the page was empty. Do not invent content."
-        )
-        return _PageWrap(err, failed=True, empty=True, truncated=False)
-
-    truncated = len(body) >= 31_500
-    return _PageWrap(sanitized, failed=False, empty=False, truncated=truncated)
+    truncated = len(raw or "") >= 31_500
+    return _PageWrap(shown, failed=False, empty=False, truncated=truncated)
 
 
 def _instruction_note(*, failed: bool, empty: bool, truncated: bool) -> str:
@@ -148,10 +148,17 @@ async def url_prefetch_user_message(
 
     with tracing.hearth_span("hearth.url_prefetch", url=target):
         try:
-            raw_result = await asyncio.wait_for(
-                tool.execute(target),
-                timeout=_URL_PREFETCH_TIMEOUT_SEC,
-            )
+            execute = tool.execute
+            if asyncio.iscoroutinefunction(execute):
+                raw_result = await asyncio.wait_for(
+                    execute(url=target),
+                    timeout=_URL_PREFETCH_TIMEOUT_SEC,
+                )
+            else:
+                raw_result = await asyncio.wait_for(
+                    execute(target),  # type: ignore[misc]
+                    timeout=_URL_PREFETCH_TIMEOUT_SEC,
+                )
             body = _tool_body(raw_result)
         except asyncio.TimeoutError:
             body = (

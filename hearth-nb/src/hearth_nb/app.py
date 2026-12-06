@@ -633,12 +633,18 @@ async def chat(
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
 
             if url_prefetch_enabled():
+                research_tool = (
+                    registry.get("research_web_page")
+                    if registry is not None and "research_web_page" in registry.tool_names
+                    else None
+                )
                 prefetch = await url_prefetch_user_message(
                     user_text,
                     tool_profile=turn_route.tool_profile,
                     web_research_enabled=web_research_enabled_from_env(),
                     tracing_hook=tracing_hook,
                     integrity_state=state,
+                    research_tool=research_tool,
                 )
                 if prefetch is not None:
                     user_message_for_model = prefetch.model_user_text

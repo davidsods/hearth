@@ -35,9 +35,14 @@ _sampler_stop: threading.Event | None = None
 _sampler_enabled = False
 _sampler_atexit_registered = False
 
-_LSOF_PEER = re.compile(
-    r"(?:->|->\[)(?P<host>[^\]:]+)(?::(?P<port>\d+))?\]?(?:\s*\(|$)"
-)
+# host:port, where host is either a bracketed IPv6 literal ("[::1]") or a run of
+# non-colon, non-space characters (IPv4 or hostname).
+_LSOF_ENDPOINT = re.compile(r"(?P<host>\[[^\]]+\]|[^:\s]+):(?P<port>\d+)")
+
+
+def _endpoint_label(host: str, port: int) -> str:
+    """Stable local endpoint label; brackets keep IPv6 address/port unambiguous."""
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def clear_egress_audit_session() -> None:
@@ -197,7 +202,7 @@ def _sample_once() -> None:
         return
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     lines: list[str] = []
-    for host, port, pid in connections:
+    for host, port, pid, local_endpoint, socket_id in connections:
         record: dict[str, Any] = {
             "ts": ts,
             "host": host,
@@ -207,13 +212,17 @@ def _sample_once() -> None:
             "source": "sampler",
             "engine": "nb",
         }
+        if local_endpoint is not None:
+            record["local_endpoint"] = local_endpoint
+        if socket_id is not None:
+            record["socket_id"] = socket_id
         lines.append(json.dumps(record, separators=(",", ":")) + "\n")
     with _lock:
         with _log_path.open("a", encoding="utf-8") as fh:
             fh.writelines(lines)
 
 
-def _connections_via_lsof(pids: list[int]) -> list[tuple[str, int, int]] | None:
+def _connections_via_lsof(pids: list[int]) -> list[tuple[str, int, int, str | None, str | None]] | None:
     lsof = _shutil_which("lsof")
     if not lsof or not pids:
         return None if lsof is None else []
@@ -229,43 +238,46 @@ def _connections_via_lsof(pids: list[int]) -> list[tuple[str, int, int]] | None:
     return _parse_lsof_output(completed.stdout)
 
 
-def _parse_lsof_output(stdout: str) -> list[tuple[str, int, int]]:
-    found: list[tuple[str, int, int]] = []
+def _parse_lsof_output(stdout: str) -> list[tuple[str, int, int, str | None, str | None]]:
+    found: list[tuple[str, int, int, str | None, str | None]] = []
     for line in stdout.splitlines():
         if "->" not in line:
             continue
         parts = line.split()
         if len(parts) < 2 or not parts[1].isdigit():
             continue
-        peer = _parse_lsof_peer(line)
-        if peer is None:
+        connection = _parse_lsof_connection(line)
+        if connection is None:
             continue
-        host, port = peer
-        found.append((host, port, int(parts[1])))
+        host, port, local_endpoint = connection
+        # lsof -i columns: COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME.
+        socket_id = parts[5] if len(parts) > 5 and parts[5].startswith("0x") else None
+        found.append((host, port, int(parts[1]), local_endpoint, socket_id))
     return found
 
 
-def _parse_lsof_peer(line: str) -> tuple[str, int] | None:
+def _parse_lsof_connection(line: str) -> tuple[str, int, str | None] | None:
+    """Peer host/port plus local endpoint; local is None if lsof's local side is unparsable."""
     arrow = line.find("->")
     if arrow < 0:
         return None
-    match = _LSOF_PEER.search(line[arrow:])
-    if not match:
+    peer_match = _LSOF_ENDPOINT.match(line[arrow + 2 :])
+    if peer_match is None:
         return None
-    host = match.group("host")
-    port_raw = match.group("port")
-    if not port_raw:
-        return None
-    if host.startswith("[") and host.endswith("]"):
-        host = host[1:-1]
-    try:
-        return host, int(port_raw)
-    except ValueError:
-        return None
+    peer_host = peer_match.group("host").strip("[]")
+    local_matches = list(_LSOF_ENDPOINT.finditer(line[:arrow]))
+    local_endpoint: str | None = None
+    if local_matches:
+        local_match = local_matches[-1]
+        if local_match.end() == arrow:
+            local_endpoint = _endpoint_label(
+                local_match.group("host").strip("[]"), int(local_match.group("port"))
+            )
+    return peer_host, int(peer_match.group("port")), local_endpoint
 
 
-def _connections_via_proc(pids: list[int]) -> list[tuple[str, int, int]]:
-    found: list[tuple[str, int, int]] = []
+def _connections_via_proc(pids: list[int]) -> list[tuple[str, int, int, str | None, str | None]]:
+    found: list[tuple[str, int, int, str | None, str | None]] = []
     for pid in pids:
         for path in (f"/proc/{pid}/net/tcp", f"/proc/{pid}/net/tcp6"):
             proc_file = Path(path)
@@ -278,15 +290,22 @@ def _connections_via_proc(pids: list[int]) -> list[tuple[str, int, int]]:
     return found
 
 
-def _parse_proc_net_tcp(text: str, pid: int) -> list[tuple[str, int, int]]:
-    rows: list[tuple[str, int, int]] = []
+def _parse_proc_net_tcp(text: str, pid: int) -> list[tuple[str, int, int, str | None, str | None]]:
+    rows: list[tuple[str, int, int, str | None, str | None]] = []
     for line in text.splitlines()[1:]:
         cols = line.split()
         if len(cols) < 4 or cols[3] != "01":
             continue
         host, port = _hex_peer(cols[2])
+        local_host, local_port = _hex_peer(cols[1])
         if host is not None and port is not None:
-            rows.append((host, port, pid))
+            local_endpoint = (
+                _endpoint_label(local_host, local_port)
+                if local_host is not None and local_port is not None
+                else None
+            )
+            inode = cols[9] if len(cols) > 9 and cols[9].isdigit() else None
+            rows.append((host, port, pid, local_endpoint, f"inode:{inode}" if inode else None))
     return rows
 
 
