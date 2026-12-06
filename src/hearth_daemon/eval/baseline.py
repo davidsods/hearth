@@ -34,6 +34,12 @@ def baseline_pending(data: dict[str, Any]) -> bool:
     return agg.get("pass_rate") is None
 
 
+def baseline_flaky_cases(data: dict[str, Any] | None) -> frozenset[str]:
+    """Cases marked ``"flaky": true`` in the baseline: reported, never gated."""
+    cases = (data or {}).get("cases") or {}
+    return frozenset(name for name, case in cases.items() if (case or {}).get("flaky") is True)
+
+
 def check_content_hash(data: dict[str, Any], *, dataset_path: Path | None = None) -> BaselineGateResult:
     expected = data.get("content_hash")
     if not expected:
@@ -56,6 +62,7 @@ def check_pass_rates(
     case_pass_rates: dict[str, float],
     overall_pass_rate: float,
 ) -> BaselineGateResult:
+    """Compare rates to the baseline. ``overall_pass_rate`` must already exclude flaky cases."""
     if baseline_pending(data):
         return BaselineGateResult(True, ["baseline metrics pending (Mac capture not recorded yet)"])
 
@@ -65,7 +72,10 @@ def check_pass_rates(
     min_case = float(thresholds.get("per_case_min_pass_rate", DEFAULT_PER_CASE_MIN_PASS_RATE))
 
     baseline_cases = data.get("cases") or {}
+    flaky = baseline_flaky_cases(data)
     for name, rate in case_pass_rates.items():
+        if name in flaky:
+            continue
         if rate < min_case:
             reasons.append(f"case {name!r} pass_rate {rate:.2f} < {min_case}")
         base = baseline_cases.get(name) or {}
