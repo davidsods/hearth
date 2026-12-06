@@ -28,6 +28,10 @@ from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 BODY = "Budget is 42 dollars. UNIQUEBODYTOKEN"
 
+_ROUNDTRIP_FIXTURES = (
+    Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "roundtrip"
+)
+
 
 @pytest.fixture
 def fake_ollama() -> FakeOllamaServer:
@@ -153,6 +157,52 @@ def test_pdf_answered_from_extracted_text(
     assert "UNIQUEBODYTOKEN" in prompt
     assert "DOCUMENT_START" in prompt
     assert "tools" not in fake_ollama.state.chat_requests[0]
+
+
+@pytest.mark.parametrize(
+    ("fixture_name", "caption", "token"),
+    [
+        (
+            "hearth-roundtrip-sample.txt",
+            "Reply with exactly: hearth-roundtrip-doc-txt",
+            "hearth-roundtrip-doc-txt",
+        ),
+        (
+            "hearth-roundtrip-sample.pdf",
+            "Reply with exactly: hearth-roundtrip-doc-pdf",
+            "hearth-roundtrip-doc-pdf",
+        ),
+    ],
+)
+def test_exact_reply_caption_still_reaches_compose(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+    fixture_name: str,
+    caption: str,
+    token: str,
+) -> None:
+    """HEA-180: standalone exact-reply captions must not drop a just-ingested excerpt."""
+    fixture = _ROUNDTRIP_FIXTURES / fixture_name
+    assert fixture.is_file()
+    work = tmp_path / fixture_name
+    work.write_bytes(fixture.read_bytes())
+    expected = f"Reply with exactly: {token}"
+    reply = _deliver_doc_turn(
+        tmp_path,
+        monkeypatch,
+        fake_ollama,
+        path=work,
+        filename=fixture_name,
+        caption=caption,
+        model_reply=expected,
+    )
+    assert reply != COULD_NOT_READ
+    assert f"I read {fixture_name}" in reply
+    assert token in reply
+    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    assert token in prompt
+    assert "DOCUMENT_START" in prompt
 
 
 @pytest.mark.parametrize(
