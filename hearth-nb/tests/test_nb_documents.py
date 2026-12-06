@@ -1328,14 +1328,14 @@ def test_non_exact_caption_puts_needle_in_model_prompt_and_reply(
     assert not fake_ollama.state.chat_requests[-1].get("tools")
 
 
-def test_false_document_miss_guard_detects_canned_reply(
+def _needle_document_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
-) -> None:
-    fake_ollama.state.set_chat_script(
-        ChatScript(replies=[{"content": "I could not find it in the part I read."}])
-    )
+    *,
+    model_reply: str,
+) -> tuple[str, str]:
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": model_reply}]))
     _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
     settings = load_settings()
     path = tmp_path / "needle.txt"
@@ -1353,9 +1353,49 @@ def test_false_document_miss_guard_detects_canned_reply(
             ),
         )
     )
-    prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
+    combined = _combined_user_prompt(fake_ollama)
+    assert NEEDLE in prompt_mod.excerpt_from_rendered_document(combined), (
+        "guard tests must include the DOCUMENT_START…END user message, not the task line only"
+    )
+    return reply, combined
+
+
+def test_false_document_miss_guard_raises_when_prompt_excerpt_contains_needle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    reply, combined = _needle_document_turn(
+        tmp_path,
+        monkeypatch,
+        fake_ollama,
+        model_reply="I could not find it in the part I read.",
+    )
     with pytest.raises(AssertionError, match="document miss"):
-        assert_not_false_document_miss(reply, prompt, NEEDLE)
+        assert_not_false_document_miss(reply, combined, NEEDLE)
+
+
+def test_false_document_miss_guard_passes_when_reply_quotes_needle(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    reply, combined = _needle_document_turn(
+        tmp_path,
+        monkeypatch,
+        fake_ollama,
+        model_reply=f"The secret value is {NEEDLE}.",
+    )
+    assert NEEDLE in reply
+    assert_not_false_document_miss(reply, combined, NEEDLE)
+
+
+def test_false_document_miss_guard_passes_honest_miss_when_prompt_has_no_excerpt() -> None:
+    """Task-only text has no DOCUMENT_START block, so the guard correctly stays silent."""
+    reply = "I could not find it in the part I read."
+    task_only = "What is the secret value?"
+    assert not prompt_mod.excerpt_from_rendered_document(task_only)
+    assert_not_false_document_miss(reply, task_only, NEEDLE)
 
 
 def test_followup_question_reaches_model_with_stored_excerpt(
