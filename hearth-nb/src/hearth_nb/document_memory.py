@@ -209,6 +209,27 @@ class HearthDbStore:
             updated_at=str(row["updated_at"]),
         )
 
+    def list_preferences(self) -> list[PreferenceFact]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, value, source, updated_at FROM preferences ORDER BY key ASC"
+            ).fetchall()
+        return [
+            PreferenceFact(
+                key=str(row["key"]),
+                value=str(row["value"]),
+                source=str(row["source"]),
+                updated_at=str(row["updated_at"]),
+            )
+            for row in rows
+        ]
+
+    def format_preferences_block(self) -> str:
+        prefs = self.list_preferences()
+        if not prefs:
+            return "(none yet)"
+        return "\n".join(f"- {p.key}: {p.value}" for p in prefs)
+
 
 # Backward-compatible alias for document pipeline imports.
 DocumentMemoryStore = HearthDbStore

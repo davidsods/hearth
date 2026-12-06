@@ -89,7 +89,10 @@ def format_user_context_block() -> str:
     )
 
 
-def format_preferences_block() -> str:
+def format_preferences_block(store: Any | None = None) -> str:
+    if store is not None and hasattr(store, "format_preferences_block"):
+        body = store.format_preferences_block()
+        return f"Known preferences (durable):\n{body}"
     return "Known preferences (durable):\n(none yet)"
 
 
@@ -141,6 +144,7 @@ def compose_hearth_system_prompt(
     *,
     offered_tool_names: list[str] | None = None,
     skills_section: str | None = None,
+    hearth_db: Any | None = None,
 ) -> str:
     """Static template plus dynamic blocks for one model turn."""
     parts = [
@@ -148,7 +152,7 @@ def compose_hearth_system_prompt(
         format_runtime_block(settings),
         format_working_tools_block(settings, offered_tool_names=offered_tool_names),
         format_user_context_block(),
-        format_preferences_block(),
+        format_preferences_block(hearth_db),
         format_skills_block(skills_section),
     ]
     return "\n\n".join(parts)

@@ -15,6 +15,7 @@ from hearth_nb.preference_turn import (
     bind_preference_turn_memory,
     prepare_preference_turn,
     reset_preference_turn_memory,
+    try_preference_recall_reply,
 )
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -136,6 +137,138 @@ def test_incomplete_preference_finalize_asks_without_save(
         pattern_saved=None,
     )
     assert final == incomplete_preference_reply()
+
+
+def test_recall_after_save_returns_stored_value(tmp_path: Path) -> None:
+    store = HearthDbStore(tmp_path / "hearth.db")
+    store.set_preference("favorite_color", "teal", source="user")
+    reply = try_preference_recall_reply("What is my favorite color?", store)
+    assert reply is not None
+    assert "teal" in reply
+    assert "Your favorite color is teal." == reply
+
+
+def test_apply_preference_recall_skipped_when_flag_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", raising=False)
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.preference_turn import apply_preference_turn_before_agent
+    from hearth_nb.tracing_hook import TracingHook
+
+    store = HearthDbStore(tmp_path / "hearth.db")
+    store.set_preference("favorite_color", "teal", source="user")
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    state = TurnIntegrityState(user_text="What is my favorite color?")
+    setup = asyncio.run(
+        apply_preference_turn_before_agent(
+            "What is my favorite color?",
+            settings=settings,
+            registry=None,
+            state=state,
+            tracing_hook=TracingHook(
+                None,
+                model_name="llama3.2",
+                num_ctx=4096,
+                registry=None,
+                tool_profile="none",
+                intent="preference_recall",
+            ),
+        )
+    )
+    assert setup.early_reply is None
+    assert setup.store is None
+
+
+def test_chat_recall_uses_model_when_flag_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "I don't know your favorite color."}]))
+    v1_url, _native = server.start()
+    HearthDbStore(tmp_path / "hearth.db").set_preference("favorite_color", "teal", source="user")
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        reply = asyncio.run(
+            chat(
+                "What is my favorite color?",
+                settings=_settings(tmp_path, v1_url),
+                approval_gate=_gate(tmp_path),
+            )
+        )
+        assert len(server.state.chat_requests) == 1
+        assert "don't know" in reply.lower()
+    finally:
+        server.stop()
+
+
+def test_chat_recall_short_circuits_before_ollama_when_flag_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "ignored"}]))
+    v1_url, _native = server.start()
+    store = HearthDbStore(tmp_path / "hearth.db")
+    store.set_preference("favorite_color", "teal", source="user")
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        reply = asyncio.run(
+            chat(
+                "What is my favorite color?",
+                settings=_settings(tmp_path, v1_url),
+                approval_gate=_gate(tmp_path),
+            )
+        )
+        assert server.state.chat_requests == []
+        assert "teal" in reply.lower()
+        assert "Your favorite color is teal." in reply
+    finally:
+        server.stop()
+
+
+def test_save_then_recall_in_later_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(
+        ChatScript(
+            replies=[
+                {"content": "ignored by finalize"},
+                {"content": "ignored"},
+            ]
+        )
+    )
+    v1_url, _native = server.start()
+    settings = _settings(tmp_path, v1_url)
+    gate = _gate(tmp_path)
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        save_reply = asyncio.run(
+            chat(
+                "Remember that my favorite color is teal",
+                settings=settings,
+                approval_gate=gate,
+            )
+        )
+        assert "Saved your preference" in save_reply
+        recall_reply = asyncio.run(
+            chat(
+                "What is my favorite color?",
+                settings=settings,
+                approval_gate=gate,
+            )
+        )
+        assert "teal" in recall_reply.lower()
+        assert len(server.state.chat_requests) == 1
+    finally:
+        server.stop()
 
 
 def test_chat_still_calls_ollama_on_remember_turn(

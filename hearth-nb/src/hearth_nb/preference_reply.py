@@ -34,6 +34,13 @@ _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         "preferred_name",
     ),
+    (
+        re.compile(
+            r"^\s*my\s+(favorite\s+.+?)\s+is\s+(.+?)\s*$",
+            re.IGNORECASE,
+        ),
+        "keyed",
+    ),
 ]
 
 
@@ -68,6 +75,12 @@ def maybe_extract_preference(text: str) -> tuple[str, str] | None:
 def format_preference_saved_reply(key: str, value: str) -> str:
     label = key.replace("_", " ")
     return f"Saved your preference: {label} is {value}."
+
+
+def format_preference_recall_reply(key: str, value: str) -> str:
+    """Deterministic answer for a stored preference (aligned with hearth_daemon)."""
+    label = key.replace("_", " ")
+    return f"Your {label} is {value}."
 
 
 def incomplete_preference_reply() -> str:
