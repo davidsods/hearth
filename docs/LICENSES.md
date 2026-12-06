@@ -155,6 +155,7 @@ Hearth **does not** vendor model weights in the git repo or `.app`; users downlo
 | Component | License | Notes |
 |-----------|---------|-------|
 | **pytest**, **pytest-asyncio** | MIT (typical) | **needs check** — dev extra only |
+| **pytest-timeout** 2.x | **MIT** | Dev extra only. Default per-test timeout (HEA-204). |
 | **hatchling** | MIT (typical) | **needs check** — build backend only |
 | **shellcheck** (CI) | GPL-3.0 | CI runner only, not distributed |
 | **Telethon** 1.46.0 | **MIT** ([upstream LICENSE](https://codeberg.org/Lonami/Telethon/src/branch/v1/LICENSE)) | Optional `roundtrip` extra only. Live user-client for `scripts/telegram_roundtrip.py`. Not installed into `Hearth.app`. Direct deps **pyaes** (MIT) and **rsa** (Apache-2.0). Optional **cryptg** is not required and is not listed. |

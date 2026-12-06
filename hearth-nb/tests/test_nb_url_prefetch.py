@@ -42,7 +42,7 @@ def test_prefetch_skipped_when_flag_disabled(monkeypatch: pytest.MonkeyPatch) ->
             "Fetch https://example.com/x",
             tool_profile="all",
             web_research_enabled=True,
-            research_tool=_StubResearchTool("page"),
+            research_tool=_StubResearchTool("page body text"),
         )
     )
     assert out is None

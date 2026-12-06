@@ -28,7 +28,7 @@ def test_bakeoff_mock_single_model(tmp_path: Path) -> None:
         env={**dict(**__import__("os").environ), "PYTHONPATH": str(REPO / "src")},
         capture_output=True,
         text=True,
-        timeout=280,
+        timeout=45,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr[-4000:] if proc.stderr else proc.stdout[-4000:]

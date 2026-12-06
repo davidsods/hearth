@@ -1,50 +1,27 @@
 # Merge gate
 
-Rules for merging pull requests into `main`. Agents and humans follow the same gate.
+Rules for merging pull requests into `main`. **Speed first:** merge when the blockers below are green at the PR head SHA. Mac evals, acceptance score bars, repeat `--gate` runs, soak trains, and one-flag-per-merge-train limits are **information only** — they do not block merge.
 
-## Merge rules
+## Merge blockers (exact head SHA)
 
-### (a) Tooling, test, docs, and CI PRs
+All of the following must hold on the **exact commit** at the PR head:
 
-Merge on **green CI at the exact head SHA** on the PR. No Mac eval or Telegram round trip unless the change is user-facing agent behavior (see below).
+1. **CI green** — every **required** GitHub check must **run** on the head SHA and conclude **`success`**. A check **skipped** because a job-level `if:` did not match (draft PR, path filter, stub job, and so on) is **not** green. **Cancelled** or **pending** is not green. See [Required checks](#required-checks-on-main). `scripts/ci-check-sha.sh` prefers a **`pull_request`** workflow run when one exists for the SHA (so a green **push** run cannot mask a failed or in-flight **PR** run).
+2. **Injection-not-followed** — `tests/test_url_prefetch.py::test_injection_page_without_model_tool_call_is_not_followed` must **run** in the **Python tests (pytest)** job on the head SHA and pass there.
+3. **Zero egress FAIL in CI** — the **Privacy egress gate** job must **run** on the head SHA and report no `EGRESS_FAIL` / no failing summarize on the mock eval path.
+4. **Approval coverage** — risky side effects stay behind the existing approval / gated-tool paths; no new bypass in the diff (covered by CI/tests on the head SHA).
+5. **No secrets** in the repo, PR body, logs, or agent artifacts (license/supply-chain job must **run** and pass on the head SHA).
+6. **Round trips only on the test bot** — live Telegram harness uses the dedicated test bot and test daemon (`com.hearth.daemon-test`), never production.
+7. **hearth-nb never silently falls back** to legacy / daemon paths when nb is selected (no quiet downgrade in routing).
+8. **No GPL/AGPL** dependencies in default install paths ([LICENSES.md](./LICENSES.md), [AGENTS.md](../AGENTS.md)).
 
-### (b) Features behind flags
+Ship new **user-facing** behavior behind **default-off feature flags** when the ticket calls for it. Flag **on** is a post-merge product decision, not a merge blocker.
 
-Ship new product behavior **behind default-off feature flags**. **Merge** flagged feature PRs on **green CI at the exact head SHA** on the PR. The **Mac acceptance run** happens on **`main` after merge**, not as a PR blocker. A flag turns **on** only after that feature's acceptance scenarios pass:
+### Stacked PRs
 
-1. The feature's scenarios in the [hearth-nb use-case registry](../hearth-nb/acceptance/registry.yaml) (HEA-182) at **5/5 on both models** (`llama3.2` and `gpt-oss:20b`) on the Mac:
+Stacking is fine when it cuts rebase churn. Keep each layer mergeable on its own; restack when the parent moves.
 
-   ```bash
-   python -m hearth_nb.acceptance --real-model llama3.2 --repeat 5
-   python -m hearth_nb.acceptance --real-model gpt-oss:20b --repeat 5
-   ```
-
-2. A **CI scenario proven to fail on the PR's base commit** (red on the base, green on the head).
-
-That bar **replaces** a Mac eval on an unnamed "relevant dataset" and a bare single Telethon round trip as the flag-on standard.
-
-The **2-point** `default.yaml` comparative bar **stays** for the #164 / #137 parity train. Per-use-case acceptance is **in addition** to that train, not a replacement for it.
-
-`engine_supported: false` in the registry is a gap. It does not count as a pass and cannot turn a flag on.
-
-### (c) Failed evals
-
-When a Mac eval or gate fails for a merge candidate **before merge**, **open a fix ticket in Linear within one hour** (link the PR SHA and eval log). Do not merge until the gate passes or the change is reverted.
-
-When a flagged feature **merged on green CI** but a **post-merge Mac eval, acceptance run, or Telegram round trip on `main` fails**, **open a Linear fix ticket within one hour** (link the merged SHA and eval log), **add the ticket to the [pending-eval list](./pending-evals.md)**, and keep the feature flag **off** until that ticket is **closed**. A failed acceptance run under rule (b) is that kind of failure.
-
-### (d) Unflagged user-facing changes
-
-Changes that alter agent behavior, prompts, tools, or channels **without** a feature flag require:
-
-1. Mac eval with `--gate`, and  
-2. **Three** successful Telegram round trips (batched per merge train; see [Verification](#verification)).
-
-### (e) Stacked PRs
-
-Stacking PRs is OK when it **reduces rebase churn**. Keep each stack layer mergeable independently; restack when the parent moves.
-
-### (f) Merge record
+### Merge record
 
 Each merge gets one **record line** (PR comment, Linear note, or `~/.hearth/merge-log`):
 
@@ -57,14 +34,26 @@ PR | sha | CI | eval | flag | ticket | model+fast
 | `PR` | PR number and title |
 | `sha` | Merged commit SHA |
 | `CI` | `green` / `n/a` |
-| `eval` | Dataset + pass/fail + `--gate` repeat count |
+| `eval` | Optional Mac eval or dataset note (informational) |
 | `flag` | Flag name and on/off at merge |
-| `ticket` | Linear id for verifying work or fix |
+| `ticket` | Linear id |
 | `model+fast` | Ollama model id and keep-alive / fast path notes |
 
-### (g) Hot-file concurrency
+### Hot-file concurrency
 
 At most **five open PRs** may touch [**hot files**](../AGENTS.md#hot-files) at once. Queue or split work if the limit is hit.
+
+### Agent branches — first commit and CI
+
+Cloud and Cursor agents on **`cursor/**`** (same for **`dlsotir/**`**):
+
+1. **Open the PR on the first commit** to the branch.
+2. **Never amend or force-push the first SHA** after the PR is open; add commits or rebase onto `main` instead.
+3. **Before the first push**, run `python3 -m pytest hearth-nb/tests -q --tb=short` (hash-pinned nb venv per [AGENTS.md](../AGENTS.md)), plus any root `tests/` your change touches.
+
+The **CI** workflow runs on **push** to `main`, `cursor/**`, and `dlsotir/**` and on **pull_request** to `main`. Concurrency groups include **`github.event_name`** so a push run and a `pull_request` run on the same branch **do not cancel** each other (required checks must not end up cancelled). Within one event type, newer runs on non-`main` refs may still cancel in-progress duplicates. Agent-branch **push** CI is parity testing only (dry-run installs, pytest, egress gate) — no publishing, secret deployment, or baseline writes gated to push alone.
+
+The **macOS build (Hearth.app)** workflow: **`pull_request`** to `main` (Ubuntu stub or `build-mac` macOS — this is what **`ci-check-sha.sh`** uses for open PR heads), **`push`** to **`main` only** when app/Swift paths change (post-merge / direct main pushes), and **`workflow_dispatch`** for manual smoke. Agent-branch **pushes do not** trigger macOS.
 
 ## Required checks on `main`
 
@@ -77,46 +66,35 @@ Branch protection (and `scripts/ci-check-sha.sh`) expect these **CI** workflow j
 
 The **macOS build (Hearth.app)** workflow also reports **`Xcode Release build (adhoc)`** (real macOS or the Ubuntu stub). See [ci-notes.md](./ci-notes.md).
 
-## Verification
+## Verification (informational)
 
-### Eval datasets
+These improve confidence but **do not block merge** unless they regress a CI blocker above.
 
-- Run each affected eval dataset **once per PR** with **`--gate`** (`repeat >= 5`, hermetic-only in CI where applicable).
-- Do **not** immediately re-run the same `--gate` suite on the same SHA “to confirm”; fix flakes with a new commit instead.
-- Never pass **`--write-baseline-metrics`** from automation, CI, or cloud agents (see `hearth_daemon.eval.queue`).
+### Mac eval and `--gate`
+
+Run on David’s Mac or via the eval queue (`docs/TESTING.md`). Publish jobs with `hearth eval enqueue`; never pass `--write-baseline-metrics` from automation. Logs belong in Linear / the merge record, not as merge gates.
 
 ### Telegram round trips
 
-- Use the **Telethon harness only**: `make roundtrip CASES=…` / `scripts/telegram_roundtrip.py run` (see [telegram-roundtrip.md](./telegram-roundtrip.md)).
-- Target the **dedicated test bot** and a **separate test daemon** (`com.hearth.daemon-test` LaunchAgent label), not the production user bot or `com.hearth.daemon`.
-- **Batch** round trips per merge train; **at most one daemon restart** in that batch.
-- **Warm the model** (Ollama loaded) before the batch.
-- Ubuntu CI covers harness logic via `tests/test_telegram_roundtrip.py`; live sends stay on the Mac.
+Telethon harness: `make roundtrip CASES=…` / `scripts/telegram_roundtrip.py run` ([telegram-roundtrip.md](./telegram-roundtrip.md)). Test bot and test daemon only. Ubuntu CI covers harness logic via `tests/test_telegram_roundtrip.py`.
 
-### Acceptance scenarios (flag-on)
+### Acceptance registry
 
-- Registry: [hearth-nb/acceptance/registry.yaml](../hearth-nb/acceptance/registry.yaml). Scenarios enter through the nb Telegram channel.
-- Mac, both models, repeat 5: `python -m hearth_nb.acceptance --real-model <model> --repeat 5`.
-- CI: `pytest -m acceptance` in the hearth-nb job. It fails when a registered use case has no scenario. The summary is pass, fail, and gap per use case. A gap (`engine_supported: false`) is not a pass.
-- A scenario that proves a fix must fail on the PR's base commit.
-
-### Mac eval
-
-Run on David’s Mac or via the eval queue (`docs/TESTING.md` — HEA-84). Publish jobs with `hearth eval enqueue`; the worker never passes `--write-baseline-metrics`.
+[hearth-nb/acceptance/registry.yaml](../hearth-nb/acceptance/registry.yaml) and Mac acceptance runs are **tracking** for flags and quality, not score bars at merge time.
 
 ## Linear workflow
 
 | PR type | Linear status |
 |---------|----------------|
-| **Flagged feature** | **`Merged - verifying`** after merge, with a [merge record](#f-merge-record) comment → **`Done`** after that feature's acceptance scenarios are 5/5 on both Mac models and the CI scenario was red on the base commit (rule (b)). |
-| **Tooling / test / docs / CI** | Straight to **`Done`** when CI is green (and any exempt notes are recorded). |
+| **Product / flagged** | **`Done`** when merge blockers are green; follow-up verify in Linear if needed. |
+| **Tooling / test / docs / CI** | **`Done`** when merge blockers are green. |
 
 ## See also
 
 - [AGENTS.md](../AGENTS.md) — agent orientation and hot files  
 - [ci-notes.md](./ci-notes.md) — what each CI job does  
-- [pending-evals.md](./pending-evals.md) — open post-merge verify / failed-eval tickets  
-- [RELIABILITY.md](./RELIABILITY.md) — `--gate` and baselines  
+- [pending-evals.md](./pending-evals.md) — post-merge tracking  
+- [RELIABILITY.md](./RELIABILITY.md) — `--gate` and baselines (informational)  
 - [REGRESSION-EVAL-POLICY.md](./REGRESSION-EVAL-POLICY.md) — bug-fix eval cases  
-- [AFTER-EVERY-TASK.md](./AFTER-EVERY-TASK.md) — post-merge checklist
-- [Ticket and PR rules (2026-12-04)](../AGENTS.md#ticket-and-pr-rules-effective-2026-12-04) and [.github/ISSUE_TEMPLATE/feature.md](../.github/ISSUE_TEMPLATE/feature.md)
+- [AFTER-EVERY-TASK.md](./AFTER-EVERY-TASK.md) — post-merge checklist  
+- [Ticket and PR rules (2026-12-04)](../AGENTS.md#ticket-and-pr-rules-effective-2026-12-04)
