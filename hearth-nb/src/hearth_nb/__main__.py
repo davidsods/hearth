@@ -16,9 +16,17 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
         command = sys.argv[1]
     if command == "telegram":
-        from hearth_nb.channels.telegram import main as run_telegram
+        import asyncio
 
-        run_telegram()
+        from hearth_nb.channels.telegram import run_telegram_bot
+        from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
+        from hearth_nb.egress_policy import channel_egress_lifecycle
+
+        async def _telegram_with_channel_egress() -> None:
+            async with channel_egress_lifecycle("telegram", egress_hosts=TELEGRAM_API_HOSTS):
+                await run_telegram_bot()
+
+        asyncio.run(_telegram_with_channel_egress())
         return
     raise SystemExit(f"unknown command: {command}")
 

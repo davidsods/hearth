@@ -66,6 +66,18 @@ _TELEGRAM_CALLER_MODULE_PREFIXES = (
     "telegram.",
     "nanobot.channels.telegram.",
 )
+_TELEGRAM_API_RESOLVED_IPS: frozenset[str] | None = None
+
+
+def _telegram_api_resolved_ips() -> frozenset[str]:
+    """Pinned IPs for ``api.telegram.org`` (call-time DNS; used for IP-only connects)."""
+    global _TELEGRAM_API_RESOLVED_IPS
+    if _TELEGRAM_API_RESOLVED_IPS is None:
+        ips: set[str] = set()
+        for host in TELEGRAM_API_HOSTS:
+            ips.update(_resolve_host_ips(host))
+        _TELEGRAM_API_RESOLVED_IPS = frozenset(ips)
+    return _TELEGRAM_API_RESOLVED_IPS
 
 
 def module_indicates_telegram_egress_caller(mod: str) -> bool:
@@ -120,7 +132,7 @@ def peek_egress_caller_for_connect(host: str, port: int) -> str | None:
     if (normalize_egress_host(host), port) in _ALLOWED_OLLAMA:
         return None
     label = normalize_egress_host(host)
-    if label not in TELEGRAM_API_HOSTS:
+    if label not in TELEGRAM_API_HOSTS and label not in _telegram_api_resolved_ips():
         return None
     return infer_egress_caller_from_stack()
 
@@ -540,17 +552,12 @@ def _labels_match_declared(
     return False
 
 
-def _telegram_destination_allowed(
+def _telegram_channel_span_matches(
     labels: list[str],
     channel_spans: dict[str, _ChannelSpan],
-    ts: datetime | None,
+    ts: datetime,
 ) -> bool:
     if not labels:
-        return False
-    for label in labels:
-        if label in TELEGRAM_API_HOSTS:
-            return True
-    if ts is None:
         return False
     for span in channel_spans.values():
         if span.channel != "telegram" or not _span_open_at(span, ts):
@@ -558,6 +565,22 @@ def _telegram_destination_allowed(
         if _labels_match_declared(labels, span.declared_hosts, span.pinned_ips):
             return True
     return False
+
+
+def _telegram_destination_allowed(
+    labels: list[str],
+    channel_spans: dict[str, _ChannelSpan],
+    ts: datetime | None,
+) -> bool:
+    """Destinations allowed once ``caller=telegram`` is already set (audit-hook path)."""
+    if not labels:
+        return False
+    for label in labels:
+        if label in TELEGRAM_API_HOSTS:
+            return True
+    if ts is None:
+        return False
+    return _telegram_channel_span_matches(labels, channel_spans, ts)
 
 
 @dataclass(frozen=True)
@@ -658,6 +681,12 @@ def _classify(
                 return True, "tool"
             return False, "tool-destination"
         return False, "unattributed"
+    if (
+        ts is not None
+        and source == "audit-hook"
+        and _telegram_channel_span_matches(labels, channel_spans, ts)
+    ):
+        return True, "telegram-channel"
     caller = row.get("caller")
     if isinstance(caller, str) and caller.strip() == "telegram":
         if ts is not None and _telegram_destination_allowed(labels, channel_spans, ts):
@@ -676,6 +705,8 @@ def _classify(
                 labels, channel_spans, ts
             ):
                 return True, "telegram-sampler"
+            if _telegram_channel_span_matches(labels, channel_spans, ts):
+                return True, "telegram-channel-sampler"
         return False, "unattributed"
     return False, "unattributed"
 

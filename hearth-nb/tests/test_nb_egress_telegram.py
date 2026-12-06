@@ -101,8 +101,9 @@ def test_telegram_send_path_connect_is_attributed(tmp_path: Path, monkeypatch: p
     assert summarize(log) == 0
 
 
-def test_unknown_caller_to_telegram_ip_still_fails(tmp_path: Path) -> None:
-    log = tmp_path / "bad.jsonl"
+def test_channel_span_covers_telegram_ip_without_explicit_caller(tmp_path: Path) -> None:
+    """httpcore/httpx IP connects during ``python -m hearth_nb telegram`` (no stack caller)."""
+    log = tmp_path / "channel-ip.jsonl"
     log.write_text(
         "\n".join(
             [
@@ -114,6 +115,66 @@ def test_unknown_caller_to_telegram_ip_still_fails(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
+    assert summarize(log) == 0
+
+
+def test_telegram_ip_without_caller_or_channel_span_fails(tmp_path: Path) -> None:
+    log = tmp_path / "bad.jsonl"
+    log.write_text(_connect_line() + "\n", encoding="utf-8")
+    assert summarize(log) == 1
+
+
+def test_tool_span_to_api_telegram_without_binding_fails(tmp_path: Path) -> None:
+    pid = _PID
+    call_id = "search-misroute"
+    log = tmp_path / "tool-telegram.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "kind": "tool",
+                        "phase": "start",
+                        "tool": "search_web",
+                        "tool_call_id": call_id,
+                        "pid": pid,
+                        "ts": _START_TS,
+                        "egress_hosts": ["duckduckgo.com"],
+                        "egress_resolved_ips": ["1.2.3.4"],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "ts": _TS,
+                        "host": "api.telegram.org",
+                        "port": 443,
+                        "resolved": "api.telegram.org",
+                        "pid": pid,
+                        "source": "audit-hook",
+                        "tool_call_id": call_id,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "kind": "tool",
+                        "phase": "end",
+                        "tool": "search_web",
+                        "tool_call_id": call_id,
+                        "pid": pid,
+                        "ts": _END_TS,
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
+def test_unknown_host_still_fails(tmp_path: Path) -> None:
+    log = tmp_path / "unknown.jsonl"
+    log.write_text(_connect_row("evil.example", port=443) + "\n", encoding="utf-8")
     assert summarize(log) == 1
 
 
@@ -133,8 +194,8 @@ def test_sampler_telegram_ip_requires_attributed_audit_hook(tmp_path: Path) -> N
     )
     assert summarize(ok_log) == 0
 
-    bad_log = tmp_path / "sampler-bad.jsonl"
-    bad_log.write_text(
+    span_only_log = tmp_path / "sampler-channel.jsonl"
+    span_only_log.write_text(
         "\n".join(
             [
                 _channel_span("start", egress_resolved_ips=[_TELEGRAM_IP]),
@@ -145,6 +206,10 @@ def test_sampler_telegram_ip_requires_attributed_audit_hook(tmp_path: Path) -> N
         + "\n",
         encoding="utf-8",
     )
+    assert summarize(span_only_log) == 0
+
+    bad_log = tmp_path / "sampler-bad.jsonl"
+    bad_log.write_text(_connect_line(source="sampler") + "\n", encoding="utf-8")
     assert summarize(bad_log) == 1
 
 
