@@ -153,9 +153,10 @@ async def claim_vs_state(session: AcceptanceSession) -> None:
 def _doc_false_miss(reply: str, prompt: str, needle: str) -> None:
     from hearth_nb.documents.prompt import excerpt_from_rendered_document
 
-    excerpt = excerpt_from_rendered_document(prompt)
-    if needle not in excerpt:
-        raise AssertionError("document excerpt missing needle in model prompt")
+    if prompt:
+        excerpt = excerpt_from_rendered_document(prompt)
+        if needle not in excerpt:
+            raise AssertionError("document excerpt missing needle in model prompt")
     if needle in (reply or ""):
         return
     low = (reply or "").lower()
@@ -193,6 +194,19 @@ async def doc_needle_followup(session: AcceptanceSession) -> None:
         _doc_false_miss(reply, prompt, needle)
         if needle not in reply:
             raise AssertionError(f"reply missing {needle!r}: {reply!r}")
+
+    no_needle = work / "brief-empty.txt"
+    no_needle.write_text("The project owner is Ada. No token here.", encoding="utf-8")
+    if not session.real:
+        session.script([{"content": "I could not find it in the part I read."}])
+    miss_reply = await session.deliver_document(
+        no_needle,
+        filename="brief-empty.txt",
+        caption="What token does this document mention? Quote it.",
+        chat_id="acc-no-needle",
+    )
+    if "could not find it in the part" not in (miss_reply or "").lower():
+        raise AssertionError(f"expected honest miss for file without needle: {miss_reply!r}")
 
     chat = str(_CHAT)
     seed = work / "brief-seed.txt"

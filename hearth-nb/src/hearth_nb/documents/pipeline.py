@@ -19,7 +19,13 @@ from hearth_nb.documents.types import InboundDocument
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tool_prepare import SAVE_PREFERENCE_TOOL_NAME
-from hearth_nb.turn_policy import TurnRoute, route_turn
+from hearth_nb.turn_policy import (
+    TurnRoute,
+    route_turn,
+    user_message_requests_preference_save,
+    user_message_requests_web_research,
+)
+from hearth_nb.documents.prompt import user_message_is_web_plus_document_caption
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -47,8 +53,13 @@ def immediate_document_reply(settings: HearthSettings, document: InboundDocument
 _DOCUMENT_TEXT_TOOLS = frozenset({SAVE_PREFERENCE_TOOL_NAME})
 
 
-def document_text_tool_route(route: TurnRoute) -> TurnRoute:
-    """Untrusted file text may not be offered alongside web or other egress tools."""
+def document_text_tool_route(route: TurnRoute, user_text: str) -> TurnRoute:
+    """File context with tools only on explicit remember-intent turns (no web+doc tools)."""
+    lowered = user_text or ""
+    if user_message_is_web_plus_document_caption(lowered):
+        return document_turn_route(route, user_text)
+    if not user_message_requests_preference_save(lowered):
+        return document_turn_route(route, user_text)
     return TurnRoute(
         tool_profile="no_web",
         omit_model_history=route.omit_model_history,
@@ -142,7 +153,7 @@ async def deliver_inbound_document_turn(
         try:
             base = route_turn(user_text)
             routed = (
-                document_text_tool_route(base)
+                document_text_tool_route(base, user_text)
                 if file_context
                 else document_turn_route(base, user_text)
             )

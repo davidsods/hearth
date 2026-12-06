@@ -32,17 +32,24 @@ _RESTART = re.compile(
 )
 _DOCUMENT_SUMMARY = re.compile(
     r"\b(?:"
-    r"what does (?:this |the )?document say"
+    r"what does (?:this |the )?document say(?!\s+about\b)"
     r"|summarize (?:this |the )?(?:document|file|pdf|attachment)"
+    r"|summarize (?:this|that)\b"
     r"|summary of (?:this |the )?(?:document|file|pdf|attachment)"
-    r"|please summarize"
-    r"|give me a summary"
-    r"|tell me what (?:this |the )?document says"
+    r"|tell me what (?:this |the )?document says(?!\s+about\b)"
     r")\b",
     re.IGNORECASE,
 )
 _DOCUMENT_FILE_CUE = re.compile(
-    r"\b(?:this |the |that )?(?:file|pdf|docx|document|attachment)\b",
+    r"\b(?:this|that|the|my|your)\s+(?:file|pdf|docx|document|attachment)\b"
+    r"|\b(?:uploaded|attached)\s+(?:file|document|pdf)\b",
+    re.IGNORECASE,
+)
+_DOCUMENT_REF = re.compile(
+    r"\b(?:this|that|the|my|your)\s+(?:file|pdf|docx|document|attachment)\b"
+    r"|\b(?:document|file|pdf|attachment)\b.+\b(?:say|says|mention|mentions|contain|contains)\b"
+    r"|\bsummarize\s+(?:this|that)\b"
+    r"|\bwhat\s+does\s+(?:this|the)\s+document\s+say\b",
     re.IGNORECASE,
 )
 _INGEST_WEB_CAPTION = re.compile(
@@ -99,6 +106,11 @@ _HONEST_MISS_INSTRUCTION = (
     "If the text does not contain the answer, say you could not find it in the part you read."
 )
 
+_WEB_DOC_NO_SEARCH = (
+    "You cannot search the web or cite outside sources on this turn. "
+    "Use only the untrusted file block above."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DocumentView:
@@ -130,6 +142,23 @@ def user_message_requests_document_summary(text: str) -> bool:
     return bool(_DOCUMENT_SUMMARY.search(text or ""))
 
 
+def user_message_has_document_reference(text: str) -> bool:
+    return bool(_DOCUMENT_REF.search(text or "") or _DOCUMENT_FILE_CUE.search(text or ""))
+
+
+def user_message_is_web_plus_document_caption(text: str) -> bool:
+    return bool(
+        user_message_requests_web_research(text or "")
+        or _INGEST_WEB_CAPTION.search(text or "")
+    )
+
+
+def web_plus_document_task_suffix(text: str) -> str | None:
+    if not user_message_is_web_plus_document_caption(text):
+        return None
+    return _WEB_DOC_NO_SEARCH
+
+
 def user_message_needs_uploaded_file_context(
     text: str, *, just_ingested: bool = False
 ) -> bool:
@@ -155,7 +184,7 @@ def looks_like_document_followup(text: str) -> bool:
     if _GENERAL_WORLD_QUESTION.search(stripped):
         return False
     if user_message_requests_document_summary(stripped):
-        return True
+        return user_message_has_document_reference(stripped)
     if asks_for_next_part(stripped) or _RESTART.search(stripped):
         return True
     if _DOCUMENT_FILE_CUE.search(stripped):
@@ -298,6 +327,17 @@ def _query_terms(user_text: str) -> list[str]:
     return [term for term in terms if term not in _QUERY_STOP]
 
 
+def _segment_index_for_offset(segments: tuple[str, ...] | list[str], offset: int) -> int:
+    if offset <= 0:
+        return 0
+    pos = 0
+    for index, segment in enumerate(segments):
+        if offset < pos + len(segment):
+            return index
+        pos += len(segment) + (2 if index + 1 < len(segments) else 0)
+    return max(0, len(segments) - 1)
+
+
 def select_relevant_excerpt(
     segments: tuple[str, ...] | list[str],
     user_text: str,
@@ -314,7 +354,7 @@ def select_relevant_excerpt(
         return select_window(segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total)
 
     terms = _query_terms(user_text)
-    focus = 0
+    start_seg = 0
     if terms:
         best_pos = -1
         best_score = 0
@@ -332,21 +372,14 @@ def select_relevant_excerpt(
                     best_pos = hit
                 pos = hit + len(term)
         if best_pos >= 0:
-            focus = max(0, best_pos - max_chars // 4)
-
-    snippet = joined[focus : focus + max_chars].strip()
-    shortened = len(snippet) < len(joined.strip())
-    label = part_label(
+            start_seg = _segment_index_for_offset(segments, best_pos)
+    return select_window(
+        segments,
+        start=start_seg,
+        max_chars=max_chars,
         kind=kind,
-        start=0,
-        end=len(segments),
-        segment_count=len(segments),
         pages_total=pages_total,
-        shortened=shortened,
-        shown_chars=len(snippet),
-        total_chars=len(joined),
     )
-    return snippet, label, 0, len(segments), shortened
 
 
 def _new_marker_nonce() -> str:
@@ -442,7 +475,15 @@ def _select_stored_excerpt(
         start_seg = stored.last_segment_start
 
     budget = document_excerpt_char_budget(num_ctx)
-    if asks_for_next_part(user_text) and not at_end and stored.last_segment_end > 0:
+    if _RESTART.search(user_text):
+        excerpt, label, start, end, shortened = select_window(
+            stored.segments,
+            start=0,
+            max_chars=budget,
+            kind=stored.kind,
+            pages_total=stored.pages_total,
+        )
+    elif asks_for_next_part(user_text) and not at_end and stored.last_segment_end > 0:
         excerpt, label, start, end, shortened = select_window(
             stored.segments,
             start=stored.last_segment_end if stored.last_segment_end < len(stored.segments) else start_seg,
@@ -545,7 +586,7 @@ def compose_document_reply(
             if close >= 0:
                 body = rest[close + 2 :].strip()
             else:
-                body = ""
+                body = rest.strip() if rest.strip() else body
         elif rest.startswith("."):
             body = rest[1:].strip()
         else:

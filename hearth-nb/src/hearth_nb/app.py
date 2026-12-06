@@ -556,14 +556,16 @@ async def chat(
     if doc_view is not None:
         turn_route = document_turn_route(turn_route, user_text)
     elif file_context:
-        turn_route = document_text_tool_route(turn_route)
+        turn_route = document_text_tool_route(turn_route, user_text)
     untrusted_document_text: str | None = None
     if doc_view is not None:
         untrusted_document_text = doc_view.excerpt
     elif file_context:
         from hearth_nb.documents.prompt import excerpt_from_rendered_document
+        from hearth_nb.turn_policy import user_message_requests_preference_save
 
-        untrusted_document_text = excerpt_from_rendered_document(file_context) or None
+        if user_message_requests_preference_save(user_text):
+            untrusted_document_text = excerpt_from_rendered_document(file_context) or None
     provider = _provider(config, settings)
     set_reminder_turn_context(
         ReminderTurnContext(
@@ -705,8 +707,14 @@ async def chat(
             for content in user_messages_for_document_view(doc_view):
                 messages.append({"role": "user", "content": content})
         elif file_context:
+            from hearth_nb.documents.prompt import web_plus_document_task_suffix
+
             messages.append({"role": "user", "content": file_context})
-            messages.append({"role": "user", "content": user_message_for_model})
+            web_suffix = web_plus_document_task_suffix(user_text)
+            model_line = user_message_for_model
+            if web_suffix:
+                model_line = f"{model_line}\n\n{web_suffix}"
+            messages.append({"role": "user", "content": model_line})
         else:
             messages.append({"role": "user", "content": user_message_for_model})
         spec = AgentRunSpec(

@@ -19,10 +19,12 @@ from hearth_nb.preference_reply import (
     maybe_extract_preference,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
+from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN
 from hearth_nb.turn_policy import (
     preference_recall_key,
     user_message_preference_incomplete,
     user_message_requests_preference_list,
+    user_message_requests_preference_save,
 )
 
 if TYPE_CHECKING:
@@ -50,6 +52,16 @@ def _turn_memory() -> HearthDbStore | None:
     return _TURN_MEMORY.get()
 
 
+def _preference_key_in_turn(key: str, user_turn_text: str | None) -> bool:
+    cleaned = key.strip().lower().replace(" ", "_")
+    if not cleaned or not (user_turn_text or "").strip():
+        return False
+    hay = (user_turn_text or "").lower()
+    hay_us = hay.replace(" ", "_")
+    label = cleaned.replace("_", " ")
+    return cleaned in hay_us or label in hay
+
+
 def _preference_value_in_turn(
     value: str,
     *,
@@ -59,7 +71,10 @@ def _preference_value_in_turn(
     val = value.strip().lower()
     if not val:
         return False
-    parts = [user_turn_text or "", untrusted_document_text or ""]
+    parts = [user_turn_text or ""]
+    if user_turn_text and user_message_requests_preference_save(user_turn_text):
+        if untrusted_document_text:
+            parts.append(untrusted_document_text)
     corpus = "\n".join(parts).lower()
     if not corpus.strip():
         return True
@@ -80,16 +95,29 @@ def save_preference_tool_result(
     cleaned_key = key.strip().lower().replace(" ", "_")
     if not cleaned_key:
         return "TOOL_ERROR: preference key must not be empty. Do not claim the preference was saved."
-    if not (value or "").strip():
+    cleaned_value = (value or "").strip()
+    if not cleaned_value:
         return (
             "TOOL_ERROR: preference value must not be empty. "
             "Do not claim the preference was saved."
         )
-    if user_turn_text and user_turn_text.strip() or untrusted_document_text:
+    if len(cleaned_value) > MAX_PREFERENCE_VALUE_LEN:
+        return (
+            f"TOOL_ERROR: preference value must be at most {MAX_PREFERENCE_VALUE_LEN} characters. "
+            "Do not claim the preference was saved."
+        )
+    ut = (user_turn_text or "").strip()
+    if ut:
+        if not _preference_key_in_turn(cleaned_key, ut):
+            return (
+                "TOOL_ERROR: preference key must match what the user asked to remember. "
+                "Do not claim the preference was saved."
+            )
+        doc_excerpt = untrusted_document_text if user_message_requests_preference_save(ut) else None
         if not _preference_value_in_turn(
-            value,
-            user_turn_text=user_turn_text,
-            untrusted_document_text=untrusted_document_text,
+            cleaned_value,
+            user_turn_text=ut,
+            untrusted_document_text=doc_excerpt,
         ):
             return (
                 "TOOL_ERROR: preference value must appear in the user's message. "
