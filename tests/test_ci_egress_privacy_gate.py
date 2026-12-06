@@ -13,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 GATE = REPO_ROOT / "scripts" / "ci_egress_privacy_gate.py"
 
 
+@pytest.mark.timeout(210)  # runs the full egress gate script
 def test_ci_egress_privacy_gate_passes_loopback_only() -> None:
     pytest.importorskip("nanobot")
     import tempfile

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -22,6 +23,7 @@ from hearth_daemon.eval.baseline import (
     load_baseline,
 )
 from hearth_daemon.eval.content_hash import compute_eval_content_hash
+from hearth_daemon.eval.fixtures import offline_web
 from hearth_daemon.eval.loader import DEFAULT_DATASET, POISONED_DATASET, V2_DATASET, load_dataset
 from hearth_daemon.eval.reliability import (
     DEFAULT_EVAL_REPEAT,
@@ -96,7 +98,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Use pydantic-ai TestModel (CI smoke; no Ollama).",
+        help="Use pydantic-ai TestModel (CI smoke; no Ollama or web calls).",
     )
     parser.add_argument(
         "--check-schema",
@@ -281,14 +283,15 @@ async def _async_main(args: argparse.Namespace) -> int:
         rows.append(row)
 
     try:
-        _, _, passed, total, metrics = await evaluate_dataset(
-            dataset,
-            run_config,
-            repeat=repeat,
-            case_filter=case_filter,
-            progress=False,
-            on_case_done=_collect,
-        )
+        with offline_web() if args.mock else contextlib.nullcontext():
+            _, _, passed, total, metrics = await evaluate_dataset(
+                dataset,
+                run_config,
+                repeat=repeat,
+                case_filter=case_filter,
+                progress=False,
+                on_case_done=_collect,
+            )
     except asyncio.TimeoutError:
         print(
             f"EVAL_RUN_TIMEOUT after {run_timeout:.0f}s "

@@ -39,6 +39,110 @@ def _ci_gate_jobs_ok() -> list[dict]:
     ]
 
 
+def test_pull_request_run_wins_over_green_push() -> None:
+    """Open PR heads must not pass when only the push workflow succeeded."""
+    now = _now()
+    runs = [
+        {
+            "databaseId": 11,
+            "workflowName": "CI",
+            "event": "push",
+            "updatedAt": "2026-01-01T11:10:00Z",
+        },
+        {
+            "databaseId": 12,
+            "workflowName": "CI",
+            "event": "pull_request",
+            "updatedAt": "2026-01-01T11:05:00Z",
+        },
+        {
+            "databaseId": 13,
+            "workflowName": "macOS build (Hearth.app)",
+            "event": "pull_request",
+            "updatedAt": "2026-01-01T11:05:00Z",
+        },
+    ]
+    jobs = {
+        11: _success_jobs(11),
+        12: [
+            {
+                "name": "install/uninstall scripts (bash -n, shellcheck)",
+                "conclusion": "success",
+                "status": "completed",
+            },
+            {
+                "name": "Python tests (pytest)",
+                "conclusion": "failure",
+                "status": "completed",
+            },
+            *_ci_gate_jobs_ok(),
+        ],
+        13: [
+            {
+                "name": "Xcode Release build (adhoc)",
+                "conclusion": "success",
+                "status": "completed",
+            }
+        ],
+    }
+    report = evaluate_ci_runs(runs=runs, jobs_by_run_id=jobs, now=now)
+    assert report.exit_code == 1
+    pytest_ln = next(ln for ln in report.lines if ln.job == "Python tests (pytest)")
+    assert pytest_ln.status == "NOT DONE"
+    assert "failure" in pytest_ln.detail
+
+
+def test_pull_request_pending_beats_green_push() -> None:
+    now = _now()
+    runs = [
+        {
+            "databaseId": 21,
+            "workflowName": "CI",
+            "event": "push",
+            "updatedAt": "2026-01-01T11:10:00Z",
+        },
+        {
+            "databaseId": 22,
+            "workflowName": "CI",
+            "event": "pull_request",
+            "status": "in_progress",
+            "updatedAt": "2026-01-01T11:06:00Z",
+        },
+        {
+            "databaseId": 23,
+            "workflowName": "macOS build (Hearth.app)",
+            "event": "pull_request",
+            "updatedAt": "2026-01-01T11:06:00Z",
+        },
+    ]
+    jobs = {
+        21: _success_jobs(21),
+        22: [
+            {
+                "name": "install/uninstall scripts (bash -n, shellcheck)",
+                "conclusion": "success",
+                "status": "completed",
+            },
+            {
+                "name": "Python tests (pytest)",
+                "status": "in_progress",
+                "conclusion": None,
+            },
+            *_ci_gate_jobs_ok(),
+        ],
+        23: [
+            {
+                "name": "Xcode Release build (adhoc)",
+                "conclusion": "success",
+                "status": "completed",
+            }
+        ],
+    }
+    report = evaluate_ci_runs(runs=runs, jobs_by_run_id=jobs, now=now)
+    assert report.exit_code == 2
+    assert report.summary == "CI: RUNNING"
+
+
 def test_all_required_jobs_pass() -> None:
     now = _now()
     runs = [
