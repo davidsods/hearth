@@ -1,7 +1,6 @@
 """Which shared-eval cases may run on the nb engine (HEA-196).
 
-PyYAML is not used here; rules are derived from case inputs and metadata so CI
-does not depend on another registry loader. HEA-182 ``engine_supported: false``
+Rules are derived from case inputs and metadata. HEA-182 ``engine_supported: false``
 use-case areas are mirrored in ``_GAP_AREAS`` below.
 """
 
@@ -9,12 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from typing import TYPE_CHECKING
-
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
-
-if TYPE_CHECKING:
-    from hearth_daemon.eval.runner import EvalRunConfig
 
 _UNSUPPORTED_REPLY_PREFIX = "(eval unsupported on nb engine: "
 
@@ -32,10 +26,6 @@ _GAP_AREAS = frozenset(
 )
 
 
-def _parse_inputs(raw: Any) -> HearthEvalInputs:
-    return HearthEvalInputs.parse(raw)
-
-
 def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -> str | None:
     """Return a short reason when ``--engine nb`` must not execute this case."""
     if config.engine != "nb":
@@ -45,7 +35,7 @@ def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -
         return "engine_supported=false"
     if config.test_model is not None:
         return "nb engine does not run pydantic-ai TestModel (--mock)"
-    parsed = _parse_inputs(case_inputs)
+    parsed = HearthEvalInputs.parse(case_inputs)
     if parsed.document or parsed.pre_document:
         return "inbound document eval requires nb document channel (gap)"
     if config.mode == "model_only":

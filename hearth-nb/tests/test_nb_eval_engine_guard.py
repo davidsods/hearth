@@ -52,8 +52,7 @@ def test_document_case_nb_engine_is_gap_not_pass() -> None:
 
 
 def test_nb_eval_engine_support_unit() -> None:
-    from hearth_daemon.eval.runner import EvalRunConfig
-    from hearth_nb.eval.engine_support import nb_engine_gap_reason
+    from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
 
     class _Cfg:
         engine = "nb"

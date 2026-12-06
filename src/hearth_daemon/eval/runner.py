@@ -316,7 +316,7 @@ class EvalRuntime:
         with trace_cm as tt:
             if self.config.engine == "nb":
                 if model is not None or inbound_document is not None:
-                    from hearth_nb.eval.engine_support import unsupported_eval_output
+                    from hearth_daemon.eval.nb_engine_support import unsupported_eval_output
 
                     return unsupported_eval_output(
                         "nb engine refused old-runtime turn (mock or inbound document)"
@@ -717,7 +717,7 @@ async def evaluate_dataset(
                 )
                 continue
             if config.engine == "nb":
-                from hearth_nb.eval.engine_support import nb_engine_gap_reason
+                from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
 
                 gap_reason = nb_engine_gap_reason(
                     case_inputs=case.inputs,
