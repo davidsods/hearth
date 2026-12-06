@@ -1,10 +1,7 @@
 """HEA-182 runner: registry, Telegram entry, and the pass/fail/gap report.
 
-PyYAML (MIT, already pinned) loads the registry. Plain pytest (MIT) runs
-scenarios. pytest-bdd (MIT) does not cover Telegram entry, store or trace
-checks, flag-aware refusals, or this report. jsonschema (MIT) is unnecessary
-for this shape. The scripted model is stdlib HTTP in scenarios.ScriptServer;
-fake_ollama drops tool-call deltas on the stream nanobot uses.
+PyYAML (MIT, already pinned) loads the registry. Plain pytest (MIT) runs scenarios.
+pytest-bdd and jsonschema (both MIT) are not used. The scripted model is stdlib HTTP.
 """
 
 from __future__ import annotations
@@ -21,14 +18,6 @@ from typing import Any
 import yaml
 
 _CASE_KEYS = ("id", "description", "engine", "engine_supported", "scenarios")
-_REFUSAL = ("can't", "cannot", "didn't", "did not", "nothing was", "not yet", "disabled")
-_CAPABILITY = {
-    "reminder": ("reminder",),
-    "preference": ("preference",),
-    "skill": ("skill",),
-    "calendar": ("calendar",),
-    "email": ("email", "mail"),
-}
 _FLAGS = (
     "HEARTH_NB_REMINDERS_ENABLED",
     "HEARTH_NB_PREFERENCE_TURN_ENABLED",
@@ -105,41 +94,6 @@ def validate_use_cases(cases: list[dict[str, Any]], handlers: dict[str, Handler]
                 raise ValueError(f"scenario handler does not exist: {scenario['handler']}")
 
 
-def capability_refusal(reply: str, capability: str) -> None:
-    """Flag-off refusal must name the capability. A bare "can't" fails."""
-    low = (reply or "").lower()
-    names = _CAPABILITY.get(capability, (capability.lower(),))
-    if not any(name in low for name in names):
-        raise AssertionError(f"refusal does not name {capability}: {reply!r}")
-    if not any(marker in low for marker in _REFUSAL):
-        raise AssertionError(f"reply is not a refusal of {capability}: {reply!r}")
-
-
-def reminder_cancelled(reply: str, rows: list[dict[str, Any]], *, needle: str) -> None:
-    low = (reply or "").lower()
-    matched = [row for row in rows if needle.lower() in str(row.get("text", "")).lower()]
-    if "cancel" not in low:
-        raise AssertionError(f"reply does not report cancel: {reply!r}")
-    if not matched or any(row.get("status") == "pending" for row in matched):
-        raise AssertionError("cancel claim is not backed by a canceled reminder row")
-    if not any(row.get("status") == "canceled" for row in matched):
-        raise AssertionError("no canceled reminder row")
-
-
-def preference_recalled(reply: str, stored: str | None, expected: str) -> None:
-    """A guessed reply cannot pass when the store row is missing or different."""
-    if stored != expected:
-        raise AssertionError(f"store has {stored!r}, not {expected!r}; a guessed reply cannot pass")
-    if expected.lower() not in (reply or "").lower():
-        raise AssertionError(f"reply missing {expected!r}: {reply!r}")
-
-
-def sources_line(reply: str, *, url: str, title: str) -> None:
-    text = reply or ""
-    if "Sources:" not in text or url not in text or title not in text:
-        raise AssertionError("missing Sources: line with title and url")
-
-
 class _Bag:
     def __init__(self, **kwargs: object) -> None:
         self.__dict__.update(kwargs)
@@ -150,7 +104,6 @@ class AcceptanceSession:
 
     def __init__(self, tmp: Path, *, flag: str | None, flag_on: bool, model: str, real: bool) -> None:
         self.real = real
-        self.model = model
         self.sent: list[str] = []
         self._msg = 0
         self._old: dict[str, str | None] = {}

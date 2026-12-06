@@ -3,20 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 
 import pytest
 
-from hearth_nb.acceptance.suite import (
-    capability_refusal,
-    load_handlers,
-    load_registry,
-    preference_recalled,
-    reminder_cancelled,
-    run_registry,
-    sources_line,
-    validate_use_cases,
-)
+from hearth_nb.acceptance.suite import load_handlers, load_registry, run_registry, validate_use_cases
 
 pytestmark = pytest.mark.acceptance
 
@@ -63,18 +55,18 @@ def test_checked_in_registry_has_a_scenario_and_a_handler() -> None:
 
 
 def test_negative_controls_can_fail() -> None:
+    load_handlers()
+    checks = sys.modules["hearth_nb_acceptance_scenarios"]
     with pytest.raises(AssertionError):
-        capability_refusal("I can't do that.", "reminder")
+        checks.capability_refusal("I can't do that.", "reminder")
     with pytest.raises(AssertionError):
-        preference_recalled("Your favorite color is green.", None, "green")
+        checks.preference_recalled("Your favorite color is green.", None, "green")
     with pytest.raises(AssertionError):
-        reminder_cancelled(
+        checks.reminder_cancelled(
             "Reminder cancelled.",
             [{"text": "call the dentist", "status": "pending"}],
             needle="dentist",
         )
-    with pytest.raises(AssertionError):
-        sources_line("Rome is the capital of Italy.", url="https://example.test/rome", title="Rome")
 
 
 def test_suite_reports_pass_fail_and_gap(tmp_path: Path) -> None:

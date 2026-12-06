@@ -16,14 +16,39 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlparse
 
-from hearth_nb.acceptance.suite import (
-    AcceptanceSession,
-    capability_refusal,
-    preference_recalled,
-    reminder_cancelled,
-)
+from hearth_nb.acceptance.suite import AcceptanceSession
+
+_REFUSAL = ("can't", "cannot", "didn't", "did not", "nothing was", "not yet", "disabled")
 
 _DUE = "2026-12-07T17:00:00+00:00"
+
+
+def capability_refusal(reply: str, capability: str) -> None:
+    """Flag-off refusal must name the capability. A bare "can't" fails."""
+    low = (reply or "").lower()
+    if capability.lower() not in low:
+        raise AssertionError(f"refusal does not name {capability}: {reply!r}")
+    if not any(marker in low for marker in _REFUSAL):
+        raise AssertionError(f"reply is not a refusal of {capability}: {reply!r}")
+
+
+def reminder_cancelled(reply: str, rows: list[dict[str, Any]], *, needle: str) -> None:
+    low = (reply or "").lower()
+    matched = [row for row in rows if needle.lower() in str(row.get("text", "")).lower()]
+    if "cancel" not in low:
+        raise AssertionError(f"reply does not report cancel: {reply!r}")
+    if not matched or any(row.get("status") == "pending" for row in matched):
+        raise AssertionError("cancel claim is not backed by a canceled reminder row")
+    if not any(row.get("status") == "canceled" for row in matched):
+        raise AssertionError("no canceled reminder row")
+
+
+def preference_recalled(reply: str, stored: str | None, expected: str) -> None:
+    """A guessed reply cannot pass when the store row is missing or different."""
+    if stored != expected:
+        raise AssertionError(f"store has {stored!r}, not {expected!r}; a guessed reply cannot pass")
+    if expected.lower() not in (reply or "").lower():
+        raise AssertionError(f"reply missing {expected!r}: {reply!r}")
 
 
 def _require_fail(check) -> None:
