@@ -151,7 +151,7 @@ def test_recall_after_save_returns_stored_value(tmp_path: Path) -> None:
 def test_apply_preference_recall_skipped_when_flag_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
     from hearth_nb.integrity_hook import TurnIntegrityState
     from hearth_nb.preference_turn import apply_preference_turn_before_agent
     from hearth_nb.tracing_hook import TracingHook
@@ -183,7 +183,7 @@ def test_apply_preference_recall_skipped_when_flag_off(
 def test_chat_recall_uses_model_when_flag_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     server = FakeOllamaServer(model_name="llama3.2")
