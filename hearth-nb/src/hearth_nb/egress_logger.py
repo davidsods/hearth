@@ -130,6 +130,11 @@ def _shutil_which(cmd: str) -> str | None:
     return None
 
 
+def pid_tree(root: int) -> frozenset[int]:
+    """Process tree for ``root`` (root plus descendants); for old-engine scope sampling."""
+    return frozenset(_pid_tree(root))
+
+
 def _pid_tree(root: int) -> set[int]:
     pending = [root]
     seen: set[int] = set()
@@ -200,6 +205,7 @@ def _sample_once() -> None:
             "resolved": host,
             "pid": pid,
             "source": "sampler",
+            "engine": "nb",
         }
         lines.append(json.dumps(record, separators=(",", ":")) + "\n")
     with _lock:
@@ -334,6 +340,7 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
         "resolved": resolved,
         "pid": os.getpid(),
         "source": "audit-hook",
+        "engine": "nb",
     }
     call_id = current_tool_call_id()
     if call_id:

@@ -38,6 +38,17 @@ def _line(
     return json.dumps(row)
 
 
+def _old_engine_scope(pids: list[int], *, ts: str = "2026-12-05T09:59:59Z") -> str:
+    return json.dumps(
+        {
+            "kind": "egress_scope",
+            "engine": "old",
+            "old_engine_pids": pids,
+            "ts": ts,
+        }
+    )
+
+
 def _tool(
     phase: str,
     tool: str,
@@ -606,6 +617,147 @@ def test_eval_mode_fails_declared_search_host(
                 ),
                 _line("duckduckgo.com", 443, ts="2026-12-05T10:00:01Z", pid=pid, call_id=call_id),
                 _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=pid, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
+def test_untagged_nb_child_pid_is_graded_not_out_of_scope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nb_root = 4242
+    nb_child = 4243
+    call_id = "nb-child"
+    log = tmp_path / "nb-child.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=nb_root,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _line("evil.example", 443, ts="2026-12-05T10:00:01Z", pid=nb_child),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=nb_root, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+    printed = capsys.readouterr().out
+    assert "OUT_OF_SCOPE" not in printed
+    assert "FAIL (unattributed)" in printed
+
+
+def test_old_engine_pid_and_descendant_out_of_scope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old_root = 8181
+    old_child = 8182
+    log = tmp_path / "old-scope.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _old_engine_scope([old_root, old_child]),
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=4242,
+                    call_id="nb-span",
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _line("tracker.old", 443, ts="2026-12-05T10:00:00Z", pid=old_root),
+                json.dumps(
+                    {
+                        "ts": "2026-12-05T10:00:00Z",
+                        "host": "helper.old",
+                        "port": 443,
+                        "resolved": "helper.old",
+                        "pid": old_child,
+                        "source": "audit-hook",
+                        "engine": "old",
+                    }
+                ),
+                _line("duckduckgo.com", 443, ts="2026-12-05T10:00:01Z", pid=4242, call_id="nb-span"),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=4242, call_id="nb-span"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 0
+    printed = capsys.readouterr().out
+    assert printed.count("OUT_OF_SCOPE (old engine)") == 2
+    assert "tracker.old:443" in printed
+    assert "helper.old:443" in printed
+
+
+def test_nb_root_descendant_stays_in_scope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nb_root = 5000
+    nb_child = 5001
+    call_id = "nb-descendant"
+    log = tmp_path / "nb-descendant.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=nb_root,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _line(
+                    "duckduckgo.com",
+                    443,
+                    ts="2026-12-05T10:00:01Z",
+                    pid=nb_root,
+                    call_id=call_id,
+                ),
+                _line("evil.example", 443, ts="2026-12-05T10:00:01Z", pid=nb_child),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=nb_root, call_id=call_id),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+    printed = capsys.readouterr().out
+    assert "OUT_OF_SCOPE" not in printed
+    assert "FAIL (unattributed)" in printed
+
+
+def test_mixed_log_model_provider_from_old_engine_still_fails(tmp_path: Path) -> None:
+    old_pid = 8181
+    nb_pid = 4242
+    call_id = "nb-ok"
+    log = tmp_path / "mixed-provider.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _old_engine_scope([old_pid]),
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-05T10:00:00Z",
+                    pid=nb_pid,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                ),
+                _line("api.openai.com", 443, ts="2026-12-05T10:00:00Z", pid=old_pid),
+                _line("duckduckgo.com", 443, ts="2026-12-05T10:00:01Z", pid=nb_pid, call_id=call_id),
+                _tool("end", "search_web", ts="2026-12-05T10:00:02Z", pid=nb_pid, call_id=call_id),
             ]
         )
         + "\n",

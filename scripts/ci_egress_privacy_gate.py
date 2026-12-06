@@ -127,6 +127,10 @@ def _run_mock_eval() -> None:
     cmd = [
         sys.executable,
         "-m",
+        "hearth_nb.egress_scope",
+        "wrap",
+        sys.executable,
+        "-m",
         "hearth_daemon.eval",
         "--mock",
         "--dataset",
@@ -136,6 +140,10 @@ def _run_mock_eval() -> None:
         "--repeat",
         "1",
     ]
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT / 'hearth-nb' / 'src'}{os.pathsep}{REPO_ROOT / 'src'}"
+        f"{os.pathsep}{env.get('PYTHONPATH', '')}"
+    )
     # Pass/fail of evaluators is irrelevant; this step only exercises the agent loop.
     subprocess.run(cmd, cwd=REPO_ROOT, env=env, check=False, timeout=120)
 
