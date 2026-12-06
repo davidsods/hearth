@@ -218,11 +218,15 @@ def finalize_web_turn_reply(
             if not any(m in lower for m in honest_markers):
                 return _NOT_GROUNDED_REPLY
     if research_tool_error:
+        resolved = research_fetched_plaintext.strip()
         if "research_web_page" in tool_set and urls_from_user_text(user_text):
-            if research_failure == "empty":
+            if resolved:
+                pass
+            elif research_failure == "empty":
                 return _EMPTY_PAGE_REPLY
-            return _PLAIN_FETCH_FAILURE
-        if "search_web" in tool_set or "research_web_page" in tool_set:
+            elif not _reply_is_honest_failure(model_reply):
+                return _PLAIN_FETCH_FAILURE
+        elif not resolved and ("search_web" in tool_set or "research_web_page" in tool_set):
             lower = (model_reply or "").lower()
             if not any(m in lower for m in _FETCH_FAILURE_MARKERS):
                 if user_message_requests_web_research(user_text):

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from hearth_nb.action_verify import ToolResultRecord
-from hearth_nb.research_url_policy import normalize_research_url
+from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.web_citations import split_displayed_page
 from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
 
@@ -23,6 +23,10 @@ _NOT_GROUNDED_MARKERS = (
 _SOURCE_BLOCK = re.compile(
     r"^Source:\s*.+\n(.+)",
     re.MULTILINE | re.DOTALL,
+)
+_FETCH_URL_IN_ERROR = re.compile(
+    r"tool_error:\s*could not fetch\s+(https?://\S+)",
+    re.IGNORECASE,
 )
 
 
@@ -123,6 +127,55 @@ def _scrub_fallback(text: str) -> str:
     from hearth_nb.web_content_sanitize import sanitize_fetched_page_body
 
     return sanitize_fetched_page_body(text).strip()
+
+
+def _canonical_url(url: str) -> str:
+    try:
+        return normalize_research_url(url)
+    except ValueError:
+        return url.strip().rstrip(".,);]")
+
+
+def _urls_mentioned_in_tool_content(content: str) -> set[str]:
+    text = (content or "").strip()
+    if not text:
+        return set()
+    urls: set[str] = set()
+    match = _CONTENT_FROM.search(text)
+    if match:
+        urls.add(_canonical_url(match.group(1)))
+    err = _FETCH_URL_IN_ERROR.search(text.lower())
+    if err:
+        urls.add(_canonical_url(err.group(1)))
+    return urls
+
+
+def last_fetch_outcome_by_url(
+    tool_results: Sequence[ToolResultRecord],
+) -> dict[str, str]:
+    """Last research_web_page outcome per URL (``ok`` or ``error``)."""
+    outcomes: dict[str, str] = {}
+    for rec in tool_results:
+        if rec.name != "research_web_page":
+            continue
+        for url in _urls_mentioned_in_tool_content(rec.content or ""):
+            outcomes[url] = "error" if _tool_failed(rec) else "ok"
+    return outcomes
+
+
+def user_urls_lack_successful_fetch(
+    user_text: str,
+    tool_results: Sequence[ToolResultRecord],
+) -> bool:
+    """True when explicit user URLs never ended in a successful page read."""
+    user_urls = urls_from_user_text(user_text)
+    if not user_urls:
+        return False
+    outcomes = last_fetch_outcome_by_url(tool_results)
+    keys = {_canonical_url(u) for u in user_urls}
+    if not outcomes:
+        return True
+    return not any(outcomes.get(url) == "ok" for url in keys)
 
 
 def web_turn_context_from_tool_results(
