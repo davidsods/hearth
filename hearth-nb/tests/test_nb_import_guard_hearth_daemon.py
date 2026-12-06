@@ -32,7 +32,8 @@ def test_runtime_modules_do_not_import_hearth_daemon() -> None:
     violations: list[str] = []
     for path in _iter_py_files():
         mod = _module_name(path)
-        if mod.startswith("hearth_nb.eval"):
+        # eval capture + test_quality graders may import frozen hearth_daemon check helpers.
+        if mod.startswith("hearth_nb.eval") or mod.startswith("hearth_nb.test_quality"):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for imported in sorted(_collect_imports(tree)):
