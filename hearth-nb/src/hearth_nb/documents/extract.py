@@ -194,12 +194,12 @@ def _read_pdf(
     cleaned, reason = _clean_parts(raw_pages, max_stored_chars=max_stored_chars)
     if reason != "ok":
         return [], total, reason, ""
-    joined = "\n\n".join(part for part in cleaned if part.strip())
+    segments_list = [part for part in cleaned]
+    joined = "\n\n".join(part for part in segments_list if part.strip())
     if not joined.strip():
         return [], total, "empty", ""
-    clipped = joined[: max(1, max_stored_chars)]
-    segments = split_segments(clipped)
-    return segments, total, "ok", ""
+    segments = tuple(segments_list)
+    return list(segments), total, "ok", ""
 
 
 def _read_text(path: Path, *, max_stored_chars: int) -> tuple[list[str], int, str, str]:

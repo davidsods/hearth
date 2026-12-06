@@ -33,7 +33,7 @@ use_cases:
       - {id: preference-flag-off-refusal, handler: preference_flag_off, flag_on: false}
 
   - id: documents
-    description: Needle question and follow-up for txt, pdf, docx, xlsx, and pptx.
+    description: Needle question and follow-up for txt and pdf (office formats covered in pytest).
     flag: HEARTH_NB_DOCUMENT_QA_ENABLED
     engine: hearth-nb
     engine_supported: true

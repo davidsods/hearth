@@ -170,6 +170,26 @@ def test_should_attach_document_fact_followup() -> None:
     assert prompt_mod.should_attach_stored_document(
         "Who owns the project?",
         just_ingested=False,
+        stored_segments=("Ada owns the project.",),
+    )
+
+
+def test_followup_terms_in_stored_text_attach_document() -> None:
+    stored = ("Project budget is 42 dollars. Deadline is March 5.",)
+    assert prompt_mod.should_attach_stored_document(
+        "What is the budget?",
+        just_ingested=False,
+        stored_segments=stored,
+    )
+    assert prompt_mod.should_attach_stored_document(
+        "When is the deadline?",
+        just_ingested=False,
+        stored_segments=stored,
+    )
+    assert not prompt_mod.should_attach_stored_document(
+        "What is the capital of France?",
+        just_ingested=False,
+        stored_segments=stored,
     )
 
 
@@ -801,6 +821,196 @@ def test_remind_with_document_mention_keeps_reminder_tools_not_doc_qa(
     tools = fake_ollama.state.chat_requests[-1].get("tools") or []
     names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
     assert "add_reminder" in names
+
+
+def test_upload_reminder_caption_keeps_reminder_tools(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Reminder set."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "sign.txt"
+    path.write_text("Sign on line 2.", encoding="utf-8")
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-upload-remind",
+            "Remind me to sign this document tomorrow at 9",
+            InboundDocument(
+                filename="sign.txt",
+                file_key="sign",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert "I read sign.txt" not in reply
+    combined = _combined_user_prompt(fake_ollama)
+    assert "DOCUMENT_START" not in combined
+    tools = fake_ollama.state.chat_requests[-1].get("tools") or []
+    names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
+    assert "add_reminder" in names
+
+
+def test_followup_budget_question_reaches_stored_excerpt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "42 dollars."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "plan.txt"
+    path.write_text("The project budget is 42 dollars. Deadline is March 5.", encoding="utf-8")
+    chat_id = "chat-budget-followup"
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "Reply with exactly: stored",
+            InboundDocument(
+                filename="plan.txt",
+                file_key="plan",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "The budget is 42 dollars."}]))
+    reply = asyncio.run(chat("What is the budget?", settings=settings, chat_id=chat_id))
+    combined = _combined_user_prompt(fake_ollama)
+    assert "42" in prompt_mod.excerpt_from_rendered_document(combined)
+    assert "budget" in reply.lower()
+
+
+def test_long_document_summary_starts_at_opening(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    opening = "OPENING-SUMMARY-LEAD " + ("intro " * 800)
+    tail = "closing " * 800
+    body = f"{opening}\n\n{tail}"
+    monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "2048")
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Summary."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "long-sum.txt"
+    path.write_text(body, encoding="utf-8")
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-long-sum",
+            "Please summarize this.",
+            InboundDocument(
+                filename="long-sum.txt",
+                file_key="sum",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    excerpt = prompt_mod.excerpt_from_rendered_document(_combined_user_prompt(fake_ollama))
+    assert excerpt.startswith("OPENING-SUMMARY-LEAD")
+
+
+def test_select_relevant_excerpt_matches_whole_words_only() -> None:
+    segments = ("The essay is long and dry.", "Budget is 99 dollars.")
+    _text, _label, start, _end, _short = prompt_mod.select_relevant_excerpt(
+        segments,
+        "What is the budget?",
+        max_chars=40,
+        kind="text",
+        pages_total=2,
+    )
+    assert start == 1
+
+
+def test_pdf_page_segments_label_second_page(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "PAGE-TWO-NEEDLE appears on page two."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "pages.pdf"
+    path.write_bytes(
+        build_text_pdf(["", "PAGE-TWO-NEEDLE is on this page.", "PAGE-THREE tail"])
+    )
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-pdf-page-label",
+            "Where is PAGE-TWO-NEEDLE?",
+            InboundDocument(
+                filename="pages.pdf",
+                file_key="pages",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert "pages 2-3 of 3" in reply.lower()
+
+
+def test_summarize_this_pdf_url_prefetches_not_stored_document(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    from hearth_nb.url_prefetch import UrlPrefetchResult
+
+    marker = "PDF-URL-PREFETCH-MARKER"
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+
+    async def _fake_prefetch(user_text: str, **kwargs: object) -> UrlPrefetchResult:
+        del kwargs
+        return UrlPrefetchResult(
+            model_user_text=f"Prefetched:\n{marker}\n\nUser: {user_text}",
+            target_url="https://example.com/whitepaper.pdf",
+            shown_body=marker,
+        )
+
+    monkeypatch.setattr(
+        "hearth_nb.url_prefetch.url_prefetch_user_message",
+        _fake_prefetch,
+    )
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Summary from the link."}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "old.pdf"
+    path.write_bytes(build_text_pdf(["Stale body STALE-PDF-BODY"]))
+    chat_id = "chat-pdf-url-sum"
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "Stored earlier.",
+            InboundDocument(
+                filename="old.pdf",
+                file_key="old",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    asyncio.run(
+        chat(
+            "Summarize this pdf: https://example.com/whitepaper.pdf",
+            settings=settings,
+            chat_id=chat_id,
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    assert marker in combined
+    assert "STALE-PDF-BODY" not in combined
+    assert "DOCUMENT_START" not in combined
 
 
 def test_summarize_url_prefetches_instead_of_stored_document(

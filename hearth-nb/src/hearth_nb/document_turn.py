@@ -23,9 +23,14 @@ def document_view_for_chat_turn(
     if not settings.document_qa_enabled:
         return None, turn_route
     memory = document_memory_store(settings.data_dir)
-    if memory.get_thread_document(chat_id) is None:
+    stored = memory.get_thread_document(chat_id)
+    if stored is None:
         return None, turn_route
-    if not should_attach_stored_document(user_text, just_ingested=False):
+    if not should_attach_stored_document(
+        user_text,
+        just_ingested=False,
+        stored_segments=stored.segments,
+    ):
         return None, turn_route
     doc_view = prepare_document_view(
         memory,

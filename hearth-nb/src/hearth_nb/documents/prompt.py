@@ -64,8 +64,14 @@ _GENERAL_WORLD_QUESTION = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-_DOCUMENT_OWNER_QUESTION = re.compile(
-    r"\bwho\b.+\b(?:owns?|owner)\b.+\bproject\b",
+_FOLLOWUP_QUESTION = re.compile(
+    r"\?|\b(?:what|when|where|who|how|which)\b",
+    re.IGNORECASE,
+)
+_STORED_DOC_REF_WITH_URL = re.compile(
+    r"\b(?:this|the|my|your)\s+document\b"
+    r"|\b(?:uploaded|attached)\s+(?:file|document|pdf)\b"
+    r"|\b(?:file|document|pdf|attachment)\b.+\b(?:i|you|we)\s+(?:sent|uploaded|attached)\b",
     re.IGNORECASE,
 )
 _START_MARK = re.compile(r"^DOCUMENT_START(?:_[0-9a-f]+)?$", re.IGNORECASE)
@@ -85,7 +91,16 @@ _QUERY_STOP = frozenset(
         "from",
         "your",
         "have",
+        "has",
+        "had",
         "does",
+        "did",
+        "do",
+        "are",
+        "was",
+        "were",
+        "been",
+        "being",
         "document",
         "file",
         "please",
@@ -93,6 +108,30 @@ _QUERY_STOP = frozenset(
         "only",
         "quote",
         "mention",
+        "say",
+        "says",
+        "about",
+        "into",
+        "than",
+        "then",
+        "them",
+        "they",
+        "would",
+        "could",
+        "should",
+        "there",
+        "their",
+        "here",
+        "just",
+        "also",
+        "very",
+        "much",
+        "many",
+        "some",
+        "any",
+        "can",
+        "will",
+        "may",
     }
 )
 
@@ -147,23 +186,31 @@ _URL_IN_MESSAGE = re.compile(r"https?://", re.IGNORECASE)
 
 def user_message_has_document_reference(text: str) -> bool:
     stripped = text or ""
+    if _URL_IN_MESSAGE.search(stripped):
+        return bool(_STORED_DOC_REF_WITH_URL.search(stripped))
     if _DOCUMENT_FILE_CUE.search(stripped):
         return True
-    if _URL_IN_MESSAGE.search(stripped):
-        return False
     return bool(_DOCUMENT_REF.search(stripped))
 
 
 def user_message_requests_non_document_action(text: str) -> bool:
-    """Reminder and similar tool turns must not be routed through stored document Q&A."""
-    from hearth_nb.reminders.routing import user_message_requests_reminder_action
+    """Tool-bearing turns (reminders, prefs, web, skills, …) must not use document Q&A routing."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if "remind me" in stripped.lower():
+        return True
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 
-    lowered = (text or "").lower()
-    if user_message_requests_reminder_action(text):
-        return True
-    if "remind me" in lowered:
-        return True
-    return False
+    return classify_turn_intent(stripped) in (
+        TurnIntent.REMINDER,
+        TurnIntent.SKILL,
+        TurnIntent.GATED_SEND,
+        TurnIntent.WEB_RESEARCH,
+        TurnIntent.PREFERENCE_SAVE,
+        TurnIntent.PREFERENCE_INCOMPLETE,
+        TurnIntent.PREFERENCE_LIST,
+    )
 
 
 def user_message_is_web_plus_document_caption(text: str) -> bool:
@@ -213,8 +260,6 @@ def looks_like_document_followup(text: str) -> bool:
         return True
     if _DOCUMENT_FILE_CUE.search(stripped):
         return True
-    if _DOCUMENT_OWNER_QUESTION.search(stripped):
-        return True
     # Token/value questions must name the file, not bare keywords.
     if re.search(
         r"\b(?:token|secret|needle)\b.+\b(?:file|document|pdf|attachment)\b",
@@ -231,8 +276,24 @@ def looks_like_document_followup(text: str) -> bool:
     return False
 
 
+def followup_query_matches_stored_text(
+    user_text: str, segments: tuple[str, ...] | list[str]
+) -> bool:
+    """True when the user asks a question and a query term appears in the stored document."""
+    if not segments or not _FOLLOWUP_QUESTION.search(user_text or ""):
+        return False
+    terms = _query_terms(user_text)
+    if not terms:
+        return False
+    hay = "\n\n".join(segments).lower()
+    return any(re.search(rf"\b{re.escape(term)}\b", hay) for term in terms)
+
+
 def should_attach_stored_document(
-    user_text: str, *, just_ingested: bool
+    user_text: str,
+    *,
+    just_ingested: bool,
+    stored_segments: tuple[str, ...] | None = None,
 ) -> bool:
     if user_message_requests_stub_capability(user_text):
         return False
@@ -257,6 +318,8 @@ def should_attach_stored_document(
         return False
     if user_message_is_standalone(user_text):
         return False
+    if stored_segments and followup_query_matches_stored_text(user_text, stored_segments):
+        return True
     return looks_like_document_followup(user_text)
 
 
@@ -312,6 +375,10 @@ def select_window(
         max_chars = 32
     if start < 0 or start >= count:
         start = 0
+    while start < count and not (segments[start] or "").strip():
+        start += 1
+    if start >= count:
+        start = max(0, count - 1)
     pieces: list[str] = []
     used = 0
     end = start
@@ -356,6 +423,13 @@ def _query_terms(user_text: str) -> list[str]:
     return [term for term in terms if term not in _QUERY_STOP]
 
 
+def _next_whole_word(haystack: str, term: str, offset: int) -> int | None:
+    match = re.search(rf"\b{re.escape(term)}\b", haystack[offset:], re.IGNORECASE)
+    if not match:
+        return None
+    return offset + match.start()
+
+
 def _segment_index_for_offset(segments: tuple[str, ...] | list[str], offset: int) -> int:
     if offset <= 0:
         return 0
@@ -379,6 +453,10 @@ def select_relevant_excerpt(
     """Pick a window from stored segments, preferring passages that match the user's question."""
     if not segments:
         return "", "the full text", 0, 0, False
+    if user_message_requests_document_summary(user_text):
+        return select_window(
+            segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total
+        )
     joined = "\n\n".join(segments)
     if len(joined) <= max_chars:
         return select_window(segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total)
@@ -392,11 +470,15 @@ def select_relevant_excerpt(
         for term in terms:
             pos = 0
             while True:
-                hit = lower.find(term, pos)
-                if hit < 0:
+                hit = _next_whole_word(lower, term, pos)
+                if hit is None:
                     break
                 window = lower[max(0, hit - 64) : hit + 64]
-                score = sum(1 for other in terms if other in window)
+                score = sum(
+                    1
+                    for other in terms
+                    if re.search(rf"\b{re.escape(other)}\b", window)
+                )
                 if score > best_score:
                     best_score = score
                     best_pos = hit
@@ -570,10 +652,14 @@ def prepare_document_view(
     num_ctx: int,
     just_ingested: bool,
 ) -> DocumentView | None:
-    if not should_attach_stored_document(user_text, just_ingested=just_ingested):
-        return None
     stored = memory.get_thread_document(chat_id)
     if stored is None:
+        return None
+    if not should_attach_stored_document(
+        user_text,
+        just_ingested=just_ingested,
+        stored_segments=stored.segments,
+    ):
         return None
     selected = _select_stored_excerpt(stored, user_text, num_ctx=num_ctx)
     if selected is None:

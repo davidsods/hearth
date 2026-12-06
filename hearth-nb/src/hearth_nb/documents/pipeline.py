@@ -14,6 +14,7 @@ from hearth_nb.documents.prompt import (
     prepare_uploaded_file_context_message,
     should_attach_stored_document,
     user_message_needs_uploaded_file_context,
+    user_message_requests_non_document_action,
 )
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.channels.telegram_approvals import approval_gate_for
@@ -152,11 +153,14 @@ async def deliver_inbound_document_turn(
             )
         try:
             base = route_turn(user_text)
-            routed = (
-                document_text_tool_route(base, user_text)
-                if file_context
-                else document_turn_route(base, user_text)
-            )
+            if user_message_requests_non_document_action(user_text):
+                routed = document_text_tool_route(base, user_text) if file_context else base
+            else:
+                routed = (
+                    document_text_tool_route(base, user_text)
+                    if file_context
+                    else document_turn_route(base, user_text)
+                )
             return await chat(
                 user_text,
                 settings=settings,
