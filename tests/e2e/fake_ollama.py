@@ -164,31 +164,98 @@ class FakeOllamaServer:
                     message["content"] = reply.get("content", "hermetic-ok")
 
                 if body.get("stream"):
-                    text = message.get("content") or ""
-                    chunk = {
-                        "id": "chatcmpl-hermetic",
-                        "object": "chat.completion.chunk",
-                        "created": int(time.time()),
-                        "model": state.model_name,
-                        "choices": [
+                    chunks: list[dict[str, Any]] = []
+                    if reply.get("tool_calls"):
+                        first = reply["tool_calls"][0]
+                        fn = first.get("function") or {}
+                        name = str(fn.get("name") or "")
+                        arguments = fn.get("arguments")
+                        if not isinstance(arguments, str):
+                            arguments = json.dumps(arguments or {})
+                        chunks.append(
                             {
-                                "index": 0,
-                                "delta": {"role": "assistant", "content": text},
-                                "finish_reason": None,
+                                "id": "chatcmpl-hermetic",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": state.model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {
+                                            "role": "assistant",
+                                            "tool_calls": [
+                                                {
+                                                    "index": 0,
+                                                    "id": first.get("id", "call_hermetic"),
+                                                    "type": "function",
+                                                    "function": {"name": name, "arguments": ""},
+                                                }
+                                            ],
+                                        },
+                                        "finish_reason": None,
+                                    }
+                                ],
                             }
-                        ],
-                    }
-                    done = {
-                        "id": "chatcmpl-hermetic",
-                        "object": "chat.completion.chunk",
-                        "created": int(time.time()),
-                        "model": state.model_name,
-                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
-                    }
-                    payload = (
-                        f"data: {json.dumps(chunk)}\n\n"
-                        f"data: {json.dumps(done)}\n\ndata: [DONE]\n\n"
-                    ).encode("utf-8")
+                        )
+                        chunks.append(
+                            {
+                                "id": "chatcmpl-hermetic",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": state.model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {
+                                            "tool_calls": [
+                                                {"index": 0, "function": {"arguments": arguments}}
+                                            ]
+                                        },
+                                        "finish_reason": None,
+                                    }
+                                ],
+                            }
+                        )
+                        chunks.append(
+                            {
+                                "id": "chatcmpl-hermetic",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": state.model_name,
+                                "choices": [
+                                    {"index": 0, "delta": {}, "finish_reason": "tool_calls"}
+                                ],
+                            }
+                        )
+                    else:
+                        text = message.get("content") or ""
+                        chunks.append(
+                            {
+                                "id": "chatcmpl-hermetic",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": state.model_name,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"role": "assistant", "content": text},
+                                        "finish_reason": None,
+                                    }
+                                ],
+                            }
+                        )
+                        chunks.append(
+                            {
+                                "id": "chatcmpl-hermetic",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": state.model_name,
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                            }
+                        )
+                    payload = "".join(
+                        f"data: {json.dumps(chunk)}\n\n" for chunk in chunks
+                    ).encode() + b"data: [DONE]\n\n"
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
                     self.send_header("Content-Length", str(len(payload)))

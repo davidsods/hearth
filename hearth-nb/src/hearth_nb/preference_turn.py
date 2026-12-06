@@ -19,10 +19,12 @@ from hearth_nb.preference_reply import (
     maybe_extract_preference,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
+from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN
 from hearth_nb.turn_policy import (
     preference_recall_key,
     user_message_preference_incomplete,
     user_message_requests_preference_list,
+    user_message_requests_preference_save,
 )
 
 if TYPE_CHECKING:
@@ -50,6 +52,37 @@ def _turn_memory() -> HearthDbStore | None:
     return _TURN_MEMORY.get()
 
 
+def _preference_key_in_turn(key: str, user_turn_text: str | None) -> bool:
+    cleaned = key.strip().lower().replace(" ", "_")
+    if not cleaned or not (user_turn_text or "").strip():
+        return False
+    hay = (user_turn_text or "").lower()
+    hay_us = hay.replace(" ", "_")
+    label = cleaned.replace("_", " ")
+    return cleaned in hay_us or label in hay
+
+
+def _preference_value_in_turn(
+    value: str,
+    *,
+    user_turn_text: str | None,
+    untrusted_document_text: str | None = None,
+) -> bool:
+    val = value.strip().lower()
+    if not val:
+        return False
+    parts = [user_turn_text or ""]
+    if user_turn_text and user_message_requests_preference_save(user_turn_text):
+        if untrusted_document_text:
+            parts.append(untrusted_document_text)
+    corpus = "\n".join(parts).lower()
+    if not corpus.strip():
+        return True
+    compact = corpus.replace(" ", "").replace("_", "")
+    val_compact = val.replace(" ", "").replace("_", "")
+    return val in corpus or val_compact in compact
+
+
 def save_preference_tool_result(
     memory: HearthDbStore,
     *,
@@ -57,19 +90,39 @@ def save_preference_tool_result(
     value: str,
     source: str = "agent",
     user_turn_text: str | None = None,
+    untrusted_document_text: str | None = None,
 ) -> str:
     cleaned_key = key.strip().lower().replace(" ", "_")
     if not cleaned_key:
         return "TOOL_ERROR: preference key must not be empty. Do not claim the preference was saved."
-    if not (value or "").strip():
+    cleaned_value = (value or "").strip()
+    if not cleaned_value:
         return (
             "TOOL_ERROR: preference value must not be empty. "
             "Do not claim the preference was saved."
         )
-    if user_turn_text and user_turn_text.strip():
-        val = value.strip().lower()
-        low = user_turn_text.lower()
-        if val not in low and val.replace(" ", "").replace("_", "") not in low.replace(" ", "").replace("_", ""):
+    if len(cleaned_value) > MAX_PREFERENCE_VALUE_LEN:
+        return (
+            f"TOOL_ERROR: preference value must be at most {MAX_PREFERENCE_VALUE_LEN} characters. "
+            "Do not claim the preference was saved."
+        )
+    ut = (user_turn_text or "").strip()
+    doc_excerpt = (
+        untrusted_document_text
+        if ut and user_message_requests_preference_save(ut) and untrusted_document_text
+        else None
+    )
+    if ut:
+        if doc_excerpt and not _preference_key_in_turn(cleaned_key, ut):
+            return (
+                "TOOL_ERROR: preference key must match what the user asked to remember. "
+                "Do not claim the preference was saved."
+            )
+        if not _preference_value_in_turn(
+            cleaned_value,
+            user_turn_text=ut,
+            untrusted_document_text=doc_excerpt,
+        ):
             return (
                 "TOOL_ERROR: preference value must appear in the user's message. "
                 "Do not claim the preference was saved."
@@ -160,8 +213,14 @@ class SavePreferenceTool(Tool):
             mem = hearth_db_store(load_settings().data_dir)
         ctx = get_reminder_turn_context()
         ut = ctx.user_turn_text if ctx else ""
+        doc_excerpt = ctx.untrusted_document_text if ctx else None
         body = save_preference_tool_result(
-            mem, key=key, value=value, source="agent", user_turn_text=ut or None
+            mem,
+            key=key,
+            value=value,
+            source="agent",
+            user_turn_text=ut or None,
+            untrusted_document_text=doc_excerpt,
         )
         return ToolResult(body)
 

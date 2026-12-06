@@ -10,7 +10,9 @@ from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN
 from hearth_nb.reminders.runtime import get_reminder_turn_context
+from hearth_nb.turn_policy import user_message_requests_preference_save
 
 _LOCK = threading.RLock()
 _CONNS: dict[str, sqlite3.Connection] = {}
@@ -19,6 +21,18 @@ _CONNS: dict[str, sqlite3.Connection] = {}
 def _user_text() -> str:
     ctx = get_reminder_turn_context()
     return ctx.user_turn_text if ctx is not None else ""
+
+
+def _preference_validation_corpus() -> str:
+    ctx = get_reminder_turn_context()
+    if ctx is None:
+        return ""
+    parts = [ctx.user_turn_text or ""]
+    if ctx.untrusted_document_text and user_message_requests_preference_save(
+        ctx.user_turn_text or ""
+    ):
+        parts.append(ctx.untrusted_document_text)
+    return "\n".join(parts)
 
 
 def _db_path() -> Path:
@@ -73,7 +87,25 @@ class SavePreferenceTool(Tool):
             return ToolResult("TOOL_ERROR: preference key must not be empty.")
         if not stored:
             return ToolResult("TOOL_ERROR: preference value must not be empty.")
-        user = _user_text()
+        if len(stored) > MAX_PREFERENCE_VALUE_LEN:
+            return ToolResult(
+                f"TOOL_ERROR: preference value must be at most {MAX_PREFERENCE_VALUE_LEN} characters."
+            )
+        ctx = get_reminder_turn_context()
+        ut = (ctx.user_turn_text if ctx else "") or ""
+        has_doc = bool(
+            ctx
+            and ctx.untrusted_document_text
+            and user_message_requests_preference_save(ut)
+        )
+        if has_doc:
+            hay_us = ut.lower().replace(" ", "_")
+            label = cleaned.replace("_", " ")
+            if cleaned not in hay_us and label not in ut.lower():
+                return ToolResult(
+                    "TOOL_ERROR: preference key must match what the user asked to remember."
+                )
+        user = _preference_validation_corpus()
         if user and stored.lower() not in user.lower():
             return ToolResult(
                 "TOOL_ERROR: preference value must appear in the user's message."
