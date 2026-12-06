@@ -70,6 +70,12 @@ def format_preference_saved_reply(key: str, value: str) -> str:
     return f"Saved your preference: {label} is {value}."
 
 
+def format_preference_recall_reply(key: str, value: str) -> str:
+    """Deterministic answer for a stored preference (aligned with hearth_daemon)."""
+    label = key.replace("_", " ")
+    return f"Your {label} is {value}."
+
+
 def incomplete_preference_reply() -> str:
     return _ASK_PREFERENCE_VALUE
 

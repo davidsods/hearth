@@ -15,10 +15,15 @@ from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
+    format_preference_recall_reply,
     maybe_extract_preference,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
-from hearth_nb.turn_policy import user_message_preference_incomplete
+from hearth_nb.turn_policy import (
+    preference_recall_key,
+    user_message_preference_incomplete,
+    user_message_requests_preference_list,
+)
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -76,6 +81,57 @@ def save_preference_tool_result(
     return f"Saved preference {fact.key}={fact.value}"
 
 
+def list_preferences_tool_result(memory: HearthDbStore) -> str:
+    prefs = memory.list_preferences()
+    if not prefs:
+        return "No preferences stored yet."
+    return "\n".join(f"{p.key}: {p.value}" for p in prefs)
+
+
+def preference_list_model_user_text(user_text: str, memory: HearthDbStore) -> str:
+    block = memory.format_preferences_block()
+    return (
+        "[Hearth already read saved preferences for this message. "
+        "Answer in plain text from this list only. If it says none yet, "
+        "say that no preferences are saved. Do not invent any.]\n"
+        f"Saved preferences:\n{block}\n\n"
+        f"User's message: {user_text}"
+    )
+
+
+def try_preference_recall_reply(user_text: str, memory: HearthDbStore) -> str | None:
+    recall_key = preference_recall_key(user_text)
+    if recall_key is None:
+        return None
+    fact = memory.get_preference(recall_key)
+    if fact is None or not fact.value.strip():
+        return None
+    logger.info("Recalled stored preference key=%s", fact.key)
+    return format_preference_recall_reply(fact.key, fact.value)
+
+
+class ListPreferencesTool(Tool):
+    @property
+    def name(self) -> str:
+        return "list_preferences"
+
+    @property
+    def description(self) -> str:
+        return "List all durable preferences currently stored for this user."
+
+    @property
+    def parameters(self) -> dict:
+        return {"type": "object", "properties": {}, "required": []}
+
+    async def execute(self) -> ToolResult:
+        mem = _turn_memory()
+        if mem is None:
+            from hearth_nb.app import load_settings
+
+            mem = hearth_db_store(load_settings().data_dir)
+        return ToolResult(list_preferences_tool_result(mem))
+
+
 class SavePreferenceTool(Tool):
     @property
     def name(self) -> str:
@@ -115,6 +171,14 @@ class PreferenceTurnResult:
     pattern_saved: tuple[str, str] | None = None
     tool_results: list[ToolResultRecord] | None = None
     tools_invoked: list[str] | None = None
+
+
+@dataclass
+class PreferenceTurnSetup:
+    memory_token: contextvars.Token[HearthDbStore | None] | None = None
+    store: HearthDbStore | None = None
+    early_reply: str | None = None
+    model_user_text: str | None = None
 
 
 async def _invoke_save_preference(
@@ -170,22 +234,33 @@ async def apply_preference_turn_before_agent(
     registry: ToolRegistry | None,
     state: TurnIntegrityState,
     tracing_hook: TracingHook,
-) -> contextvars.Token[HearthDbStore | None] | None:
+) -> PreferenceTurnSetup:
     if not preference_turn_enabled():
-        return None
+        return PreferenceTurnSetup()
     store = hearth_db_store(settings.data_dir)
     state.memory = store
     token = _TURN_MEMORY.set(store)
+    setup = PreferenceTurnSetup(memory_token=token, store=store)
+
     pref = await prepare_preference_turn(user_text, settings=settings, registry=registry, memory=store)
-    if pref is None:
-        return token
-    if pref.tool_results:
-        state.tool_results.extend(pref.tool_results)
-    state.pattern_saved = pref.pattern_saved
-    for name in pref.tools_invoked or []:
-        content = next((r.content for r in (pref.tool_results or []) if r.name == name), "")
-        tracing_hook.record_deterministic_tool(name, result=content)
-    return token
+    if pref is not None:
+        if pref.tool_results:
+            state.tool_results.extend(pref.tool_results)
+        state.pattern_saved = pref.pattern_saved
+        for name in pref.tools_invoked or []:
+            content = next((r.content for r in (pref.tool_results or []) if r.name == name), "")
+            tracing_hook.record_deterministic_tool(name, result=content)
+
+    recalled = try_preference_recall_reply(user_text, store)
+    if recalled is not None:
+        setup.early_reply = recalled
+        return setup
+
+    if user_message_requests_preference_list(user_text):
+        block = list_preferences_tool_result(store)
+        tracing_hook.record_deterministic_tool("list_preferences", result=block)
+        setup.model_user_text = preference_list_model_user_text(user_text, store)
+    return setup
 
 
 def bind_preference_turn_memory(store: HearthDbStore) -> contextvars.Token[HearthDbStore | None]:
@@ -220,4 +295,4 @@ def finalize_preference_turn_reply_if_enabled(
 def preference_tools() -> list[Tool]:
     if not preference_turn_enabled():
         return []
-    return [SavePreferenceTool()]
+    return [SavePreferenceTool(), ListPreferencesTool()]

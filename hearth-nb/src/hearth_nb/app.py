@@ -46,6 +46,7 @@ from hearth_nb.ollama_defaults import (
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
+from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.preference_turn import (
     apply_preference_turn_before_agent,
@@ -591,13 +592,33 @@ async def chat(
                     user_message_for_model = prefetch.model_user_text
         from hearth_nb.tools.gated import bind_agent_event_loop
 
-        mem_token = await apply_preference_turn_before_agent(
+        pref_setup = await apply_preference_turn_before_agent(
             user_text,
             settings=settings,
             registry=registry,
             state=state,
             tracing_hook=tracing_hook,
         )
+        mem_token = pref_setup.memory_token
+
+        if pref_setup.early_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                pref_setup.early_reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
+
+        if pref_setup.model_user_text is not None:
+            user_message_for_model = pref_setup.model_user_text
 
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         hook = CompositeHook([integrity, tracing_hook])
@@ -620,6 +641,7 @@ async def chat(
                 settings,
                 offered_tool_names=wire_tools,
                 skills_section=skills_section,
+                hearth_db=pref_setup.store,
             )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
