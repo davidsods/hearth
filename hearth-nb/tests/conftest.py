@@ -7,6 +7,14 @@ from pathlib import Path
 
 import pytest
 
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "acceptance: hearth-nb use-case acceptance suite (HEA-182)",
+    )
+
+
 _ROOT = Path(__file__).resolve().parents[2]
 _TESTS = Path(__file__).resolve().parent
 for path in (_ROOT, _TESTS):

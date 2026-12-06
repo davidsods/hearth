@@ -1,0 +1,143 @@
+# Core use-case acceptance registry (HEA-182).
+# engine_supported: false is a GAP, never a pass.
+# Scenarios run through the nb Telegram channel (scenarios.py).
+version: 1
+use_cases:
+  - id: claim-vs-state
+    description: Claim-versus-state oracle for save, set, cancel, update, complete, forget, and send.
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-187
+    scenarios:
+      - {id: claim-vs-state-oracle, handler: claim_vs_state, status: stub, negative_control: success claim with no row change}
+
+  - id: reminders
+    description: Add a reminder and cancel it through Telegram, plus a flag-off refusal.
+    flag: HEARTH_NB_REMINDERS_ENABLED
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-188
+    scenarios:
+      - {id: reminder-add-cancel, handler: reminder_add_cancel, flag_on: true}
+      - {id: reminder-flag-off-refusal, handler: reminder_flag_off, flag_on: false}
+
+  - id: preferences
+    description: Save a preference and recall it after a fresh channel on the same store.
+    flag: HEARTH_NB_PREFERENCE_TURN_ENABLED
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-189
+    scenarios:
+      - {id: preference-save-recall, handler: preference_save_recall, flag_on: true}
+      - {id: preference-flag-off-refusal, handler: preference_flag_off, flag_on: false}
+
+  - id: documents
+    description: Needle question and follow-up for txt, pdf, docx, xlsx, and pptx.
+    flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-190
+    scenarios:
+      - {id: doc-needle-followup, handler: doc_needle_followup, status: stub, negative_control: file without the needle is an honest miss}
+
+  - id: web-url
+    description: Pasted URL answer with a visible Sources line (title and URL).
+    flag: HEARTH_NB_URL_PREFETCH_ENABLED
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-191
+    scenarios:
+      - {id: pasted-url-sources, handler: pasted_url_sources, status: stub, asserts: [sources, reply, trace], negative_control: fact word without a Sources line}
+
+  - id: web-search
+    description: Web question with Sources. Not in the nb tool pool yet, so this stays a gap.
+    flag: HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-191
+    scenarios:
+      - {id: web-question-sources, handler: web_question_sources, status: stub, negative_control: invented Sources line or a fetch with no Sources line}
+
+  - id: web-egress
+    description: Egress run with a web tool through the nb Telegram channel.
+    flag: HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-195
+    scenarios:
+      - {id: web-channel-egress, handler: web_channel_egress, status: stub, negative_control: web tool turn with no egress record}
+
+  - id: skills
+    description: Model-driven skill propose, approve, and invoke with an invoke_skill trace.
+    flag: HEARTH_NB_SKILLS_ENABLED
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-192
+    scenarios:
+      - {id: skill-flag-off-refusal, handler: skill_flag_off, status: stub, flag_on: false}
+      - {id: skill-propose-invoke, handler: skill_propose_invoke, status: stub, flag_on: true, negative_control: claim with no invoke_skill span}
+
+  - id: mcp
+    description: MCP tool call through Telegram against the fixture server.
+    flag: HEARTH_MCP_ENABLED
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-193
+    scenarios:
+      - {id: mcp-flag-off-refusal, handler: mcp_flag_off, status: stub, flag_on: false}
+      - {id: mcp-tool-call, handler: mcp_tool_call, status: stub, flag_on: true, negative_control: denied side effect leaves no side effect}
+
+  - id: multi-turn
+    description: Later Ollama requests include earlier turns (cancel-it, summarize-that, yes/no).
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-194
+    scenarios:
+      - {id: multi-turn-context, handler: multi_turn_context, status: stub, negative_control: a second turn that cannot see history}
+
+  - id: notes
+    description: Notes save and recall. No nb module yet.
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-195
+    scenarios:
+      - {id: notes-save-recall, handler: notes_save_recall, status: stub}
+
+  - id: people
+    description: People facts. No nb module yet.
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-195
+    scenarios:
+      - {id: people-recall, handler: people_recall, status: stub}
+
+  - id: conversation-recall
+    description: Recall an earlier conversation. No nb module yet.
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-195
+    scenarios:
+      - {id: conversation-recall, handler: conversation_recall, status: stub}
+
+  - id: math-everyday
+    description: Math, units, dates, and time zones.
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-195
+    scenarios:
+      - {id: math-everyday, handler: math_everyday, status: stub}
+
+  - id: local-search
+    description: Local file search through the Telegram channel.
+    flag: null
+    engine: hearth-nb
+    engine_supported: false
+    ticket: HEA-195
+    scenarios:
+      - {id: local-file-search, handler: local_file_search, status: stub}

@@ -141,7 +141,12 @@ jobs:
             --ignore=hearth-nb/tests/test_eval_harness.py \
             --ignore=hearth-nb/tests/test_nb_eval_agent_entry.py \
             --ignore=hearth-nb/tests/test_nb_egress_logger.py \
+            --ignore=hearth-nb/tests/acceptance \
             --tb=short -q
+      - name: Use-case acceptance summary (HEA-182)
+        run: |
+          .venv-hearth-nb/bin/python -m pytest hearth-nb/tests/acceptance \
+            -m acceptance -s --tb=short -q
       - name: Eval harness + regression gate (separate venv; HEA-158)
         env:
           HEARTH_OLLAMA_BASE_URL: http://127.0.0.1:11434/v1

@@ -10,16 +10,28 @@ Merge on **green CI at the exact head SHA** on the PR. No Mac eval or Telegram r
 
 ### (b) Features behind flags
 
-Ship new product behavior **behind default-off feature flags**. **Merge** flagged feature PRs on **green CI at the exact head SHA** on the PR. The **Mac eval** and **Telegram round trips** run on **`main` after merge**, not as PR blockers. A flag turns **on** only after both pass on the merged commit:
+Ship new product behavior **behind default-off feature flags**. **Merge** flagged feature PRs on **green CI at the exact head SHA** on the PR. The **Mac acceptance run** happens on **`main` after merge**, not as a PR blocker. A flag turns **on** only after that feature's acceptance scenarios pass:
 
-1. A **Mac eval** with `--gate` passes for the relevant dataset(s), and  
-2. At least **one Telegram round trip** passes via the Telethon harness (`make roundtrip`).
+1. The feature's scenarios in the [hearth-nb use-case registry](../hearth-nb/acceptance/registry.yaml) (HEA-182) at **5/5 on both models** (`llama3.2` and `gpt-oss:20b`) on the Mac:
+
+   ```bash
+   python -m hearth_nb.acceptance --real-model llama3.2 --repeat 5
+   python -m hearth_nb.acceptance --real-model gpt-oss:20b --repeat 5
+   ```
+
+2. A **CI scenario proven to fail on the PR's base commit** (red on the base, green on the head).
+
+That bar **replaces** a Mac eval on an unnamed "relevant dataset" and a bare single Telethon round trip as the flag-on standard.
+
+The **2-point** `default.yaml` comparative bar **stays** for the #164 / #137 parity train. Per-use-case acceptance is **in addition** to that train, not a replacement for it.
+
+`engine_supported: false` in the registry is a gap. It does not count as a pass and cannot turn a flag on.
 
 ### (c) Failed evals
 
 When a Mac eval or gate fails for a merge candidate **before merge**, **open a fix ticket in Linear within one hour** (link the PR SHA and eval log). Do not merge until the gate passes or the change is reverted.
 
-When a flagged feature **merged on green CI** but a **post-merge Mac eval or Telegram round trip on `main` fails**, **open a Linear fix ticket within one hour** (link the merged SHA and eval log), **add the ticket to the [pending-eval list](./pending-evals.md)**, and keep the feature flag **off** until that ticket is **closed**.
+When a flagged feature **merged on green CI** but a **post-merge Mac eval, acceptance run, or Telegram round trip on `main` fails**, **open a Linear fix ticket within one hour** (link the merged SHA and eval log), **add the ticket to the [pending-eval list](./pending-evals.md)**, and keep the feature flag **off** until that ticket is **closed**. A failed acceptance run under rule (b) is that kind of failure.
 
 ### (d) Unflagged user-facing changes
 
@@ -81,6 +93,13 @@ The **macOS build (Hearth.app)** workflow also reports **`Xcode Release build (a
 - **Warm the model** (Ollama loaded) before the batch.
 - Ubuntu CI covers harness logic via `tests/test_telegram_roundtrip.py`; live sends stay on the Mac.
 
+### Acceptance scenarios (flag-on)
+
+- Registry: [hearth-nb/acceptance/registry.yaml](../hearth-nb/acceptance/registry.yaml). Scenarios enter through the nb Telegram channel.
+- Mac, both models, repeat 5: `python -m hearth_nb.acceptance --real-model <model> --repeat 5`.
+- CI: `pytest -m acceptance` in the hearth-nb job. It fails when a registered use case has no scenario. The summary is pass, fail, and gap per use case. A gap (`engine_supported: false`) is not a pass.
+- A scenario that proves a fix must fail on the PR's base commit.
+
 ### Mac eval
 
 Run on David’s Mac or via the eval queue (`docs/TESTING.md` — HEA-84). Publish jobs with `hearth eval enqueue`; the worker never passes `--write-baseline-metrics`.
@@ -89,7 +108,7 @@ Run on David’s Mac or via the eval queue (`docs/TESTING.md` — HEA-84). Publi
 
 | PR type | Linear status |
 |---------|----------------|
-| **Flagged feature** | **`Merged - verifying`** after merge, with a [merge record](#f-merge-record) comment → **`Done`** after Mac eval **and** one round trip pass. |
+| **Flagged feature** | **`Merged - verifying`** after merge, with a [merge record](#f-merge-record) comment → **`Done`** after that feature's acceptance scenarios are 5/5 on both Mac models and the CI scenario was red on the base commit (rule (b)). |
 | **Tooling / test / docs / CI** | Straight to **`Done`** when CI is green (and any exempt notes are recorded). |
 
 ## See also

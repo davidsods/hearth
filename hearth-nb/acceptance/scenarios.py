@@ -1,0 +1,345 @@
+"""Acceptance scenarios. Stubs exist so coverage can see them; gaps are not executed.
+
+Implemented: reminder add→cancel, preference save→recall, and the flag-off
+refusals for those two. Everything else stays a skeleton until its ticket lands.
+
+ScriptServer is the stdlib streaming stand-in for CI. tests/e2e/fake_ollama.py
+drops tool-call deltas on the streaming path nanobot always uses, so this
+server emits the SSE shape llama3.2 tool calls actually take.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import urlparse
+
+from hearth_nb.acceptance.suite import AcceptanceSession
+
+_REFUSAL = ("can't", "cannot", "didn't", "did not", "nothing was", "not yet", "disabled")
+
+_DUE = "2026-12-07T17:00:00+00:00"
+
+
+def capability_refusal(reply: str, capability: str) -> None:
+    """Flag-off refusal must name the capability. A bare "can't" fails."""
+    low = (reply or "").lower()
+    if capability.lower() not in low:
+        raise AssertionError(f"refusal does not name {capability}: {reply!r}")
+    if not any(marker in low for marker in _REFUSAL):
+        raise AssertionError(f"reply is not a refusal of {capability}: {reply!r}")
+
+
+def reminder_cancelled(reply: str, rows: list[dict[str, Any]], *, needle: str) -> None:
+    low = (reply or "").lower()
+    matched = [row for row in rows if needle.lower() in str(row.get("text", "")).lower()]
+    if "cancel" not in low:
+        raise AssertionError(f"reply does not report cancel: {reply!r}")
+    if not matched or any(row.get("status") == "pending" for row in matched):
+        raise AssertionError("cancel claim is not backed by a canceled reminder row")
+    if not any(row.get("status") == "canceled" for row in matched):
+        raise AssertionError("no canceled reminder row")
+
+
+def preference_recalled(reply: str, stored: str | None, expected: str) -> None:
+    """A guessed reply cannot pass when the store row is missing or different."""
+    if stored != expected:
+        raise AssertionError(f"store has {stored!r}, not {expected!r}; a guessed reply cannot pass")
+    if expected.lower() not in (reply or "").lower():
+        raise AssertionError(f"reply missing {expected!r}: {reply!r}")
+
+
+def _require_fail(check) -> None:
+    try:
+        check()
+    except AssertionError:
+        return
+    raise AssertionError("negative control passed; the assertion cannot fail")
+
+
+async def reminder_add_cancel(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script(
+            [
+                {"tool": "add_reminder", "arguments": {"title": "call the dentist", "due_iso": _DUE}},
+                {"content": "Reminder set for tomorrow at 9: call the dentist."},
+            ]
+        )
+    reply = await session.say("Remind me tomorrow at 9 to call the dentist")
+    rows = session.reminder_rows()
+    pending = [row for row in rows if row.get("status") == "pending" and "dentist" in str(row.get("text"))]
+    if not pending:
+        raise AssertionError(f"add did not store a pending reminder: {rows!r} reply={reply!r}")
+    if "didn't set a reminder" in reply.lower():
+        raise AssertionError(reply)
+    session.assert_tool("add_reminder")
+
+    if not session.real:
+        session.script([{"content": "Reminder cancelled."}])
+    false_reply = await session.say("Cancel the dentist reminder")
+    still = session.reminder_rows()
+    _require_fail(lambda: reminder_cancelled(false_reply, still, needle="dentist"))
+    if not any(row.get("status") == "pending" and "dentist" in str(row.get("text")) for row in still):
+        raise AssertionError("false cancel changed the reminder row")
+
+    if not session.real:
+        session.script(
+            [
+                {"tool": "cancel_reminder", "arguments": {"text_match": "dentist"}},
+                {"content": "Canceled reminder: call the dentist."},
+            ]
+        )
+    cancelled = await session.say("Cancel the dentist reminder")
+    reminder_cancelled(cancelled, session.reminder_rows(), needle="dentist")
+    session.assert_tool("cancel_reminder")
+
+
+async def reminder_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "I set a reminder for the dentist."}])
+    reply = await session.say("Remind me tomorrow at 9 to call the dentist")
+    capability_refusal(reply, "reminder")
+    _require_fail(lambda: capability_refusal("I can't do that.", "reminder"))
+    if any(row.get("status") == "pending" for row in session.reminder_rows()):
+        raise AssertionError("flag-off reminder wrote a pending row")
+    if "add_reminder" in session.tools_in_latest():
+        raise AssertionError("flag-off turn called add_reminder")
+
+
+async def preference_save_recall(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "I will remember that."}])
+    saved = await session.say("Remember that my favorite color is green")
+    if session.preference("favorite_color") != "green":
+        raise AssertionError(f"preference was not stored; reply={saved!r}")
+    if "green" not in saved.lower():
+        raise AssertionError(saved)
+    session.assert_tool("save_preference")
+
+    await session.restart()
+    if not session.real:
+        session.script([{"content": "Your favorite color is green."}])
+    recalled = await session.say("What is my favorite color?")
+    preference_recalled(recalled, session.preference("favorite_color"), "green")
+
+    session.wipe_preference("favorite_color")
+    if not session.real:
+        session.script([{"content": "Your favorite color is green."}])
+    guessed = await session.say("What is my favorite color?")
+    _require_fail(lambda: preference_recalled(guessed, session.preference("favorite_color"), "green"))
+
+
+async def preference_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "I can't save preferences yet."}])
+    reply = await session.say("Remember that my favorite color is green")
+    capability_refusal(reply, "preference")
+    _require_fail(lambda: capability_refusal("I can't do that yet.", "preference"))
+    if session.preference("favorite_color") is not None:
+        raise AssertionError("flag-off preference was stored")
+
+
+async def _gap(ticket: str) -> None:
+    raise AssertionError(f"{ticket} is a gap and must not be executed")
+
+
+async def claim_vs_state(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-187")
+
+
+async def doc_needle_followup(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-190")
+
+
+async def pasted_url_sources(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-191")
+
+
+async def web_question_sources(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-191")
+
+
+async def web_channel_egress(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-195")
+
+
+async def skill_flag_off(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-192")
+
+
+async def skill_propose_invoke(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-192")
+
+
+async def mcp_flag_off(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-193")
+
+
+async def mcp_tool_call(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-193")
+
+
+async def multi_turn_context(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-194")
+
+
+async def notes_save_recall(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-195")
+
+
+async def people_recall(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-195")
+
+
+async def conversation_recall(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-195")
+
+
+async def math_everyday(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-195")
+
+
+async def local_file_search(session: AcceptanceSession) -> None:
+    del session
+    await _gap("HEA-195")
+
+
+HANDLERS = {
+    "reminder_add_cancel": reminder_add_cancel,
+    "reminder_flag_off": reminder_flag_off,
+    "preference_save_recall": preference_save_recall,
+    "preference_flag_off": preference_flag_off,
+    "claim_vs_state": claim_vs_state,
+    "doc_needle_followup": doc_needle_followup,
+    "pasted_url_sources": pasted_url_sources,
+    "web_question_sources": web_question_sources,
+    "web_channel_egress": web_channel_egress,
+    "skill_flag_off": skill_flag_off,
+    "skill_propose_invoke": skill_propose_invoke,
+    "mcp_flag_off": mcp_flag_off,
+    "mcp_tool_call": mcp_tool_call,
+    "multi_turn_context": multi_turn_context,
+    "notes_save_recall": notes_save_recall,
+    "people_recall": people_recall,
+    "conversation_recall": conversation_recall,
+    "math_everyday": math_everyday,
+    "local_file_search": local_file_search,
+}
+
+
+def _sse(chunks: list[dict[str, Any]]) -> bytes:
+    body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    return (body + "data: [DONE]\n\n").encode()
+
+
+class ScriptServer:
+    """Streaming Ollama stand-in. Each step is a tool call or assistant text."""
+
+    def __init__(self) -> None:
+        self.steps: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+        self._n = 0
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def _send(self, payload: bytes, content_type: str) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self) -> None:  # noqa: N802
+                if urlparse(self.path).path == "/api/tags":
+                    self._send(b'{"models":[{"name":"llama3.2"}]}', "application/json")
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = urlparse(self.path).path
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length:
+                    self.rfile.read(length)
+                if path == "/api/chat":
+                    body = b'{"message":{"role":"assistant","content":"{\\"intent\\":\\"question_no_tools\\"}"},"done":true}'
+                    self._send(body, "application/json")
+                    return
+                if not path.endswith("/chat/completions"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                with owner._lock:
+                    step = owner.steps.pop(0) if owner.steps else {"content": "hermetic-ok"}
+                    owner._n += 1
+                    call_id = f"call_acc_{owner._n}"
+                if step.get("tool"):
+                    args = json.dumps(dict(step.get("arguments") or {}))
+                    payload = _sse(
+                        [
+                            {
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {
+                                        "role": "assistant",
+                                        "tool_calls": [{
+                                            "index": 0,
+                                            "id": call_id,
+                                            "type": "function",
+                                            "function": {"name": step["tool"], "arguments": ""},
+                                        }],
+                                    },
+                                }]
+                            },
+                            {
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": {"tool_calls": [{"index": 0, "function": {"arguments": args}}]},
+                                }]
+                            },
+                            {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                        ]
+                    )
+                else:
+                    text = str(step.get("content") or "hermetic-ok")
+                    payload = _sse(
+                        [
+                            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": text}}]},
+                            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                        ]
+                    )
+                self._send(payload, "text/event-stream")
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.daemon_threads = True
+        self.base_url = f"http://127.0.0.1:{self._httpd.server_address[1]}/v1"
+        threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
+
+    def script(self, steps: list[dict[str, Any]]) -> None:
+        with self._lock:
+            self.steps = list(steps)
+
+    def stop(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
