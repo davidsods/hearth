@@ -9,12 +9,27 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_ci_skips_drafts_and_docs() -> None:
     text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "github.event_name" in text
+    assert (
+        "group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}"
+        in text
+    )
     assert "cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in text
     assert "cursor/**" in text
     assert "dlsotir/**" in text
     assert "draft == false" in text
     assert "paths-ignore:" in text
     assert "docs/**" in text
+
+
+def test_macos_build_agent_branches_use_pull_request_only() -> None:
+    """Paid macOS minutes: agent branches get the stub via pull_request, not push."""
+    text = (REPO / ".github/workflows/macos-build.yml").read_text(encoding="utf-8")
+    assert "cursor/**" not in text
+    assert "dlsotir/**" not in text
+    assert "branches: [main]" in text
+    assert "pull_request:" in text
+    assert "github.event_name" in text
 
 
 def test_macos_build_pr_stub_and_build_mac_label() -> None:
