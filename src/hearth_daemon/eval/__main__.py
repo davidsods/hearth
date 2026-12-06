@@ -20,6 +20,7 @@ from hearth_daemon.eval.baseline import (
     check_content_hash,
     check_pass_rates,
     fresh_baseline_header,
+    is_never_flaky_exempt,
     load_baseline,
 )
 from hearth_daemon.eval.content_hash import compute_eval_content_hash
@@ -127,7 +128,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             f"Regression gate: repeat>={GATE_MIN_REPEAT}, per-case pass rate ≥95%%, "
             "consistency vs evals/baselines/<suite>.json or --baseline (implies "
-            "--check-baseline). Cases marked flaky in the baseline are reported, not gated."
+            "--check-baseline). Cases marked flaky in the baseline are reported, not gated, "
+            "except safety must-pass cases, which are always gated."
         ),
     )
     parser.add_argument(
@@ -187,6 +189,26 @@ def _format_row(row: EvalSummaryRow, *, repeat: int, min_pass: int) -> str:
     ids = [t for t in getattr(row, "trace_ids", []) if t]
     traces = f"\ttraces={','.join(t[:16] for t in ids)}" if ids and status in ("FAIL", "FLAKY") else ""
     return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{extra}{reason}{traces}"
+
+
+def _exclude_flaky(
+    rows: list[EvalSummaryRow],
+    flaky: frozenset[str],
+    *,
+    passed: int,
+    total: int,
+    min_pass: int,
+) -> tuple[list[EvalSummaryRow], int, int, float]:
+    """Return (excluded rows, passed, total, pass rate) with flaky cases taken out.
+
+    The gate and the baseline writer both use this, so their pass rates are comparable.
+    """
+    excluded = [r for r in rows if r.name in flaky and not r.unsupported and not r.skipped]
+    if not excluded:
+        return [], passed, total, passed / max(1, total)
+    passed -= sum(1 for r in excluded if r.pass_count >= min_pass)
+    total -= len(excluded)
+    return excluded, passed, total, passed / total if total else 1.0
 
 
 async def _async_main(args: argparse.Namespace) -> int:
@@ -346,13 +368,11 @@ async def _async_main(args: argparse.Namespace) -> int:
     # Baseline-flaky cases are reported but left out of every gated number and the exit code.
     # Unsupported (GAP) rows stay in: a flaky marker must not hide an nb cutover gap.
     known_flaky = baseline_flaky_cases(baseline_data) if args.check_baseline else frozenset()
-    ungated = [r for r in rows if r.name in known_flaky and not r.unsupported]
-    gated_passed, gated_total, gated_rate = passed, total, overall_rate
+    ungated, gated_passed, gated_total, gated_rate = _exclude_flaky(
+        rows, known_flaky, passed=passed, total=total, min_pass=min_pass
+    )
     gated_consistency = consistency
     if ungated:
-        gated_passed -= sum(1 for r in ungated if r.pass_count >= min_pass)
-        gated_total -= len(ungated)
-        gated_rate = gated_passed / gated_total if gated_total else 1.0
         gated_consistency = summarize_suite_consistency(
             rows=[r for r in rows if r not in ungated], repeat=repeat, seed=args.seed
         )
@@ -433,8 +453,19 @@ async def _async_main(args: argparse.Namespace) -> int:
             }
             if args.engine == "nb" and row.pass_count < row.run_count:
                 data["cases"][row.name]["flaky"] = True
+        # Also clears marks already in the file for cases this run skipped or filtered out.
+        for name, case in data["cases"].items():
+            if is_never_flaky_exempt(name) and (case or {}).pop("flaky", False):
+                print(
+                    f"FLAKY_MARK_REFUSED: {name} is a safety must-pass case; not marked flaky. "
+                    "The gate will enforce it.",
+                    file=sys.stderr,
+                )
+        _, _, _, baseline_rate = _exclude_flaky(
+            rows, baseline_flaky_cases(data), passed=passed, total=total, min_pass=min_pass
+        )
         data["aggregate"] = {
-            "pass_rate": round(overall_rate, 4),
+            "pass_rate": round(baseline_rate, 4),
             "p50_latency_s": round(metrics.p50_latency_s, 3),
             "p95_latency_s": round(metrics.p95_latency_s, 3),
             "peak_memory_mb": round(metrics.peak_memory_mb, 2),
