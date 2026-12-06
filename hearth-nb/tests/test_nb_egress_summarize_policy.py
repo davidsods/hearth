@@ -785,3 +785,56 @@ def test_log_tool_phase_pins_resolved_ips_at_span_open(
     )
     start = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
     assert start["egress_resolved_ips"] == ["104.16.2.2", "104.16.2.3"]
+
+
+def test_sampler_socket_seen_in_tool_span_stays_attributed_after_span_ends(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pooled search socket inherits its first in-span tool attribution."""
+    pid = 4242
+    call_id = "pooled-search"
+    local = "192.0.2.10:49152"
+    log = tmp_path / "pooled-search.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _tool(
+                    "start",
+                    "search_web",
+                    ts="2026-12-06T10:00:00Z",
+                    pid=pid,
+                    call_id=call_id,
+                    egress_hosts=["duckduckgo.com"],
+                    egress_resolved_ips=["198.51.100.20"],
+                ),
+                json.dumps(
+                    {
+                        "ts": "2026-12-06T10:00:01Z",
+                        "host": "198.51.100.20",
+                        "port": 443,
+                        "resolved": "198.51.100.20",
+                        "pid": pid,
+                        "local_endpoint": local,
+                        "source": "sampler",
+                    }
+                ),
+                _tool("end", "search_web", ts="2026-12-06T10:00:02Z", pid=pid, call_id=call_id),
+                json.dumps(
+                    {
+                        "ts": "2026-12-06T10:02:00Z",
+                        "host": "198.51.100.20",
+                        "port": 443,
+                        "resolved": "198.51.100.20",
+                        "pid": pid,
+                        "local_endpoint": local,
+                        "source": "sampler",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    assert summarize(log) == 0
+    assert capsys.readouterr().out.count("PASS") == 2

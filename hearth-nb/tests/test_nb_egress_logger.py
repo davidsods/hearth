@@ -92,3 +92,15 @@ def test_planted_log_line_fails_summarize(tmp_path: Path) -> None:
     assert summarize(log) == 1
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert rows[0]["host"] == "example.com"
+
+
+def test_lsof_parser_records_local_endpoint() -> None:
+    from hearth_nb.egress_logger import _parse_lsof_output
+
+    output = (
+        "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+        "Python 4242 user 12u IPv4 0x0 0t0 TCP 192.0.2.10:49152->198.51.100.20:443 (ESTABLISHED)\n"
+    )
+    assert _parse_lsof_output(output) == [
+        ("198.51.100.20", 443, 4242, "192.0.2.10:49152")
+    ]

@@ -633,6 +633,49 @@ class _AttributedConnect:
     caller: str
 
 
+def _sampler_socket_key(row: dict[str, object]) -> tuple[int, str, str, int] | None:
+    """Identify a sampled socket across rows without trusting its short-lived span."""
+    pid = row.get("pid")
+    local = row.get("local_endpoint")
+    host = row.get("host")
+    port = int(row.get("port", 0) or 0)
+    if not isinstance(pid, int) or not isinstance(local, str) or not isinstance(host, str):
+        return None
+    local = local.strip()
+    host = normalize_egress_host(host)
+    if not local or not host or not port:
+        return None
+    return pid, local, host, port
+
+
+def _build_sampler_socket_index(
+    rows: Iterable[dict[str, object]],
+    spans: dict[str, _ToolCallSpan],
+    ip_cache: dict[str, frozenset[str]],
+) -> dict[tuple[int, str, str, int], str]:
+    """Pin a sampler socket to the tool span that first observed it while open."""
+    index: dict[tuple[int, str, str, int], str] = {}
+    seen: set[tuple[int, str, str, int]] = set()
+    for row in rows:
+        if str(row.get("source") or "audit-hook") != "sampler":
+            continue
+        key = _sampler_socket_key(row)
+        ts = _parse_ts(str(row.get("ts") or ""))
+        labels = _destination_labels(row)
+        if key is None or key in seen:
+            continue
+        seen.add(key)
+        if ts is None or not labels:
+            continue
+        for span in spans.values():
+            if span.root_pid != key[0] or not _span_open_at(span, ts):
+                continue
+            if _tool_destination_allowed(span, labels, ip_cache):
+                index[key] = span.call_id
+                break
+    return index
+
+
 def _build_attributed_connect_index(
     rows: Iterable[dict[str, object]],
 ) -> list[_AttributedConnect]:
@@ -743,6 +786,7 @@ def _classify(
     spans: dict[str, _ToolCallSpan],
     channel_spans: dict[str, _ChannelSpan],
     attributed: list[_AttributedConnect],
+    sampler_sockets: dict[tuple[int, str, str, int], str],
     ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
@@ -789,6 +833,8 @@ def _classify(
     if source == "sampler" and ts is not None:
         conn_pid = row.get("pid")
         if isinstance(conn_pid, int) and labels:
+            if _sampler_socket_key(row) in sampler_sockets:
+                return True, "tool-sampler"
             for span in spans.values():
                 if span.root_pid != conn_pid or not _span_open_at(span, ts):
                     continue
@@ -824,6 +870,7 @@ def summarize(log_path: Path | str) -> int:
     channel_spans = _load_channel_spans(rows)
     attributed = _build_attributed_connect_index(rows)
     ip_cache: dict[str, frozenset[str]] = {}
+    sampler_sockets = _build_sampler_socket_index(rows, spans, ip_cache)
     old_engine_pids = _load_old_engine_pids(rows)
     connect_rows = [
         row
@@ -844,7 +891,9 @@ def summarize(log_path: Path | str) -> int:
             print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  OUT_OF_SCOPE (old engine)")
             out_of_scope += 1
             continue
-        ok, why = _classify(row, spans, channel_spans, attributed, ip_cache)
+        ok, why = _classify(
+            row, spans, channel_spans, attributed, sampler_sockets, ip_cache
+        )
         tag = "PASS" if ok else f"FAIL ({why})"
         flag = "" if ok or (host, port) in _ALLOWED_OLLAMA else "  ** unexpected"
         print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  {tag}{flag}")
