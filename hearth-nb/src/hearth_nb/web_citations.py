@@ -120,7 +120,7 @@ def ensure_web_sources_cited(
         return reply
     if _reply_denies_reliable_answer(reply):
         return _strip_sources_line(reply)
-    if research_tool_error or not sources:
+    if not sources:
         return reply
     text = reply.rstrip()
     if page_truncated and "context budget" not in text.lower() and PAGE_READ_NOTE.lower() not in text.lower():

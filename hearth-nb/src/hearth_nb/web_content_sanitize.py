@@ -65,24 +65,38 @@ def _split_content_from_line(text: str) -> tuple[str, str]:
     return "", text
 
 
-def _scrub_line(line: str) -> str:
+def _line_has_injection(fragment: str) -> bool:
+    return bool(_INJECTION_LINE.search(fragment or ""))
+
+
+def _scrub_line_once(line: str) -> str:
     if _UNTRUSTED_START.match(line.strip()) or _UNTRUSTED_END.match(line.strip()):
         return ""
-    if not _INJECTION_LINE.search(line):
+    if not _line_has_injection(line):
         return line
-    cleaned = _INJECTION_LINE.sub("", line).strip(" \t-|:.")
-    if not cleaned or not re.search(r"[A-Za-z0-9]", cleaned):
-        return ""
-    return cleaned
+    parts = re.split(r"(?<=[.!?])\s+", line.strip())
+    if len(parts) > 1:
+        kept = [part for part in parts if part and not _line_has_injection(part)]
+        joined = " ".join(kept).strip()
+        if joined and not _line_has_injection(joined):
+            return joined
+    return ""
 
 
 def _scrub_text(text: str) -> str:
-    kept: list[str] = []
-    for line in text.splitlines():
-        cleaned = _scrub_line(line)
-        if cleaned:
-            kept.append(cleaned)
-    return "\n".join(kept).strip()
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    while True:
+        lines = [_scrub_line_once(line) for line in cleaned.splitlines()]
+        lines = [line for line in lines if line.strip()]
+        next_text = "\n".join(lines).strip()
+        if next_text == cleaned:
+            break
+        cleaned = next_text
+        if not cleaned or not _line_has_injection(cleaned):
+            break
+    return cleaned
 
 
 def _strip_delimiter_block(body: str) -> str:
@@ -127,17 +141,11 @@ def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> s
 def adopt_research_page_for_tool(url: str, body: str) -> str:
     """Sanitize and label fetched page text for tool results (always, not flag-gated)."""
     norm_url = (url or "").strip()
-    header, payload = _split_content_from_line(body or "")
-    if header:
-        match = re.match(r"^content from\s+(.+?):\s*$", header.strip(), re.IGNORECASE)
-        if match:
-            norm_url = match.group(1).strip()
-
+    _header, payload = _split_content_from_line(body or "")
+    if _header and not payload.strip():
+        payload = (body or "").strip()[len(_header) :].lstrip(":\n ")
     had_body = bool(payload.strip())
     inner = _strip_delimiter_block(payload)
-    if inner.strip().upper().startswith("TOOL_ERROR"):
-        return _scrub_text(inner) or PAGE_FILTERED_TOOL_ERROR
-
     scrubbed = _scrub_text(inner)
 
     if not had_body:

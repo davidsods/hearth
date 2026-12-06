@@ -59,6 +59,18 @@ def test_prefetch_skipped_without_https_url(url_prefetch_on: None) -> None:
     assert out is None
 
 
+def test_prefetch_skipped_when_research_tool_missing(url_prefetch_on: None) -> None:
+    out = asyncio.run(
+        url_prefetch_user_message(
+            "Fetch https://example.com/x",
+            tool_profile="all",
+            web_research_enabled=True,
+            research_tool=None,
+        )
+    )
+    assert out is None
+
+
 def test_prefetch_skipped_when_web_research_off(url_prefetch_on: None) -> None:
     out = asyncio.run(
         url_prefetch_user_message(
@@ -134,6 +146,43 @@ def test_dead_url_tool_error_is_passed_to_the_model(url_prefetch_on: None) -> No
     assert out is not None
     assert "couldn't fetch" in out.model_user_text.lower()
     assert err in out.model_user_text
+
+
+def test_prefetch_invokes_user_egress_tool(
+    url_prefetch_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+
+    import hearth_nb.tools.web as web_mod
+
+    seen: list[str] = []
+    real = web_mod.user_egress_tool
+
+    @contextlib.contextmanager
+    def _recording(tool: str, *, declared_hosts: object = ()) -> object:
+        seen.append(tool)
+        with real(tool, declared_hosts=declared_hosts):  # type: ignore[arg-type]
+            yield
+
+    monkeypatch.setattr(web_mod, "user_egress_tool", _recording)
+
+    async def fake_fetch(fetch_url: str) -> str:
+        return f"Content from {fetch_url}:\n\nNASA announced a new Mars rover mission."
+
+    monkeypatch.setattr(web_mod, "fetch_https_page", fake_fetch)
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+
+    out = asyncio.run(
+        url_prefetch_user_message(
+            "What is the latest news about NASA? https://example.com/nasa",
+            tool_profile="all",
+            web_research_enabled=True,
+            research_tool=ResearchWebPageTool(),
+        )
+    )
+    assert out is not None
+    assert seen == ["research_web_page"]
+    assert "mars rover" in out.model_user_text.lower()
 
 
 def test_injection_lines_are_stripped_from_prefetched_body(url_prefetch_on: None) -> None:

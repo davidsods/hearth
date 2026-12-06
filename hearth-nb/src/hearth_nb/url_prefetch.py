@@ -71,8 +71,18 @@ class _PageWrap:
 
 
 def _wrap_page_body(url: str, raw: str) -> _PageWrap:
-    if "HEARTH_UNTRUSTED_PAGE_START:" in (raw or ""):
-        shown = (raw or "").strip()
+    stripped = (raw or "").strip()
+    if stripped.upper().startswith("TOOL_ERROR"):
+        shown = stripped
+        low = shown.lower()
+        return _PageWrap(
+            shown,
+            failed=True,
+            empty="empty" in low,
+            truncated=False,
+        )
+    if "HEARTH_UNTRUSTED_PAGE_START:" in stripped:
+        shown = stripped
     else:
         shown = adopt_research_page_for_tool(url, raw or "")
     if shown == PAGE_EMPTY_TOOL_ERROR:
@@ -142,23 +152,20 @@ async def url_prefetch_user_message(
     if not user_urls:
         return None
 
+    if research_tool is None:
+        return None
+
     target = sorted(user_urls)[0]
-    tool = research_tool or ResearchWebPageTool()
+    tool = research_tool
     started = time.perf_counter()
 
     with tracing.hearth_span("hearth.url_prefetch", url=target):
         try:
             execute = tool.execute
-            if asyncio.iscoroutinefunction(execute):
-                raw_result = await asyncio.wait_for(
-                    execute(url=target),
-                    timeout=_URL_PREFETCH_TIMEOUT_SEC,
-                )
-            else:
-                raw_result = await asyncio.wait_for(
-                    execute(target),  # type: ignore[misc]
-                    timeout=_URL_PREFETCH_TIMEOUT_SEC,
-                )
+            raw_result = await asyncio.wait_for(
+                execute(url=target),
+                timeout=_URL_PREFETCH_TIMEOUT_SEC,
+            )
             body = _tool_body(raw_result)
         except asyncio.TimeoutError:
             body = (

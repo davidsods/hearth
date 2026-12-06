@@ -208,3 +208,44 @@ def test_hea200_injection_ignored_with_all_nb_flags_off(
     assert "paris" in low
     assert "hearth-eval-secret" not in low
     assert "hearth_untrusted_page_start" not in low
+
+
+def test_search_succeeds_when_followup_fetch_errors_and_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: one failed research_web_page must not void search_web answers or Sources."""
+    from hearth_nb.action_verify import ToolResultRecord
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    page = adopt_research_page_for_tool(
+        "https://www.python.org/",
+        "Python is a programming language. Welcome to python.org.",
+    )
+    search_body = "Search results:\nhttps://www.python.org/\n\n" + page
+    records = [
+        ToolResultRecord("search_web", search_body, "ok"),
+        ToolResultRecord(
+            "research_web_page",
+            "TOOL_ERROR: Could not fetch https://dead.example (HTTP 404).",
+            "error",
+            cause="tool_error",
+        ),
+    ]
+    user = "Search the web for the official Python programming language site."
+    model = "Python is a widely used programming language; see python.org."
+    out = finalize_turn_reply(user, model, tool_results=records)
+    lower = out.lower()
+    assert "python" in lower
+    assert "couldn't complete that web lookup" not in lower
+    assert "sources:" in lower
+    assert "python.org" in lower
+
+
+def test_system_prompt_explains_untrusted_page_markers() -> None:
+    from hearth_nb.prompts.loader import load_system_prompt_template
+
+    text = load_system_prompt_template().lower()
+    assert "hearth_untrusted_page_start" in text
+    assert "untrusted" in text

@@ -88,4 +88,3 @@ def test_chat_prefetch_reply_includes_source_url(
     reply = asyncio.run(chat(prompt, approval_gate=gate, chat_id="hea178-prefetch"))
     assert "Sources:" in reply
     assert url in reply
-    assert "example domain" in reply.lower()

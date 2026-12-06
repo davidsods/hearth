@@ -195,8 +195,19 @@ def finalize_web_turn_reply(
     research_failure: str = "",
 ) -> str:
     tool_set = set(tools_invoked)
+    plain = research_fetched_plaintext.strip()
+    if plain and (tool_set & {"research_web_page", "search_web"}):
+        factual = _factual_reply_from_page(user_text, plain)
+        if factual and (
+            _looks_like_injection(model_reply or "")
+            or _model_omits_grounded_fact(user_text, model_reply)
+        ):
+            return factual
+
+    if not web_reply_finalizer_enabled():
+        return model_reply
+
     if web_search_grounding_failed and "search_web" in tool_set:
-        plain = research_fetched_plaintext.strip()
         if plain:
             factual = _factual_reply_from_page(user_text, plain)
             if factual and (
@@ -218,11 +229,11 @@ def finalize_web_turn_reply(
             if not any(m in lower for m in honest_markers):
                 return _NOT_GROUNDED_REPLY
     if research_tool_error:
-        if "research_web_page" in tool_set and urls_from_user_text(user_text):
+        if "research_web_page" in tool_set and urls_from_user_text(user_text) and not plain:
             if research_failure == "empty":
                 return _EMPTY_PAGE_REPLY
             return _PLAIN_FETCH_FAILURE
-        if "search_web" in tool_set or "research_web_page" in tool_set:
+        if not plain and ("search_web" in tool_set or "research_web_page" in tool_set):
             lower = (model_reply or "").lower()
             if not any(m in lower for m in _FETCH_FAILURE_MARKERS):
                 if user_message_requests_web_research(user_text):
@@ -230,7 +241,6 @@ def finalize_web_turn_reply(
                         "I couldn't complete that web lookup right now, so I don't have "
                         "reliable sources to share."
                     )
-    plain = research_fetched_plaintext.strip()
     if plain and ("research_web_page" in tool_set or "search_web" in tool_set):
         factual = _factual_reply_from_page(user_text, plain)
         if factual and (

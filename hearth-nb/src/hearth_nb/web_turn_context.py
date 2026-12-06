@@ -40,15 +40,18 @@ class WebTurnContext:
 
 def _tool_failed(rec: ToolResultRecord) -> bool:
     text = (rec.content or "").strip()
-    low = text.lower()
     if rec.status in {"error", "skipped"}:
-        return True
-    if _TOOL_ERROR.match(text):
-        return True
-    if "tool_error:" in low:
         return True
     if text.startswith("Search returned no URLs."):
         return True
+    if "web research is disabled" in text.lower():
+        return True
+    if _TOOL_ERROR.match(text):
+        return True
+    # Wrapped page payloads start with Content from; embedded TOOL_ERROR spoof text is not a failure.
+    low = text.lower()
+    if low.startswith("content from ") and "hearth_untrusted_page_start" in low:
+        return False
     return False
 
 
@@ -83,10 +86,15 @@ def _sources_from_successful_tool(
 ) -> bool:
     """Record URLs for pages that were read. Returns True when the page was truncated."""
     truncated = "[content shortened" in content.lower() or len(content) >= 31_500
-    if name == "research_web_page":
-        match = _CONTENT_FROM.search(content)
-        if match:
-            _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
+    if name in {"research_web_page", "search_web"}:
+        for match in _CONTENT_FROM.finditer(content):
+            _note_page_source(
+                url=match.group(1).rstrip(".,);]"),
+                content=content,
+                sources=sources,
+                titles=titles,
+            )
+        if name == "research_web_page" and sources:
             return truncated
     for match in _SOURCE_URL.finditer(content):
         _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
@@ -162,6 +170,9 @@ def web_turn_context_from_tool_results(
 
     # Prefer the last successful page fetch (matches typical search -> research chain).
     research_fetched_plaintext = plaintext_parts[-1] if plaintext_parts else ""
+    if research_fetched_plaintext and research_tool_error:
+        # One failed follow-up fetch must not void a successful search/page read.
+        research_tool_error = False
     return WebTurnContext(
         tools_invoked=tuple(tools),
         research_tool_error=research_tool_error,
