@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from hearth_daemon.config import Settings
+from hearth_daemon.eval.fixtures import offline_web
 from hearth_daemon.eval.loader import (
     DEFAULT_DATASET,
     POISONED_DATASET,
@@ -131,6 +133,8 @@ async def run_suite(
     )
     test_model = None
     if mock:
+        # The default hybrid router asks Ollama about ambiguous turns (30s timeout each).
+        settings = settings.model_copy(update={"intent_router_mode": "deterministic"})
         test_model = TestModel(
             custom_output_text="Hearth bakeoff mock reply.",
             call_tools=[],
@@ -148,14 +152,15 @@ async def run_suite(
         eval_seed=seed,
     )
 
-    ps_before = ollama_ps_snapshot()
-    _, rows, passed, total, metrics = await evaluate_dataset(
-        dataset,
-        run_config,
-        repeat=repeat,
-        progress=False,
-    )
-    ps_after = ollama_ps_snapshot()
+    ps_before = {} if mock else ollama_ps_snapshot()
+    with offline_web() if mock else contextlib.nullcontext():
+        _, rows, passed, total, metrics = await evaluate_dataset(
+            dataset,
+            run_config,
+            repeat=repeat,
+            progress=False,
+        )
+    ps_after = {} if mock else ollama_ps_snapshot()
     ollama_peak = max(max_ollama_ps_mb(ps_before), max_ollama_ps_mb(ps_after))
 
     latencies = [lat for row in rows for lat in row.latencies_s if lat > 0]
@@ -463,7 +468,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mock",
         action="store_true",
-        help="Use TestModel (CI / dry orchestration without Ollama).",
+        help="Use TestModel (CI / dry orchestration; no Ollama or network calls).",
     )
     parser.add_argument(
         "--dry-run",

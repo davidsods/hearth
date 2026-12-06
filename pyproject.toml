@@ -34,6 +34,7 @@ dependencies = [
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
+    "pytest-timeout>=2.3",
     "pip-licenses>=5.0",
 ]
 # Mac-only live Telegram user client. Not installed into Hearth.app.
@@ -67,3 +68,5 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["src"]
+# Hung tests fail fast (HEA-204). Slow installer tests opt out with @pytest.mark.timeout(N).
+timeout = 60

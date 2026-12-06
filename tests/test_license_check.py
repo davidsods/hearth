@@ -9,6 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,7 @@ def test_license_policy_blocks_gpl_json():
     assert "GPL" in proc.stderr
 
 
+@pytest.mark.timeout(630)  # installs the runtime tree into a fresh venv
 def test_license_check_passes_runtime_tree():
     proc = _run(["bash", str(LICENSE_CHECK)], env={"HEARTH_LICENSE_CHECK_SKIP_INSTALL": ""})
     assert proc.returncode == 0, proc.stderr or proc.stdout
@@ -97,6 +99,7 @@ def test_license_check_passes_runtime_tree():
 
 
 
+@pytest.mark.timeout(630)  # installs the runtime tree into a fresh venv
 def test_license_check_blocks_fake_gpl_dependency():
     venv_dir = tempfile.mkdtemp()
     try:
