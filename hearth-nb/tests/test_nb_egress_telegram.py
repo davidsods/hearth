@@ -172,6 +172,69 @@ def test_tool_span_to_api_telegram_without_binding_fails(tmp_path: Path) -> None
     assert summarize(log) == 1
 
 
+def test_open_channel_span_and_tool_pinned_ips_both_enforced(tmp_path: Path) -> None:
+    """HEA-168 channel attribution + HEA-164 tool IP pins in one summarize pass."""
+    pid = _PID
+    tool_call = "search-pins"
+    search_ip = "104.16.1.1"
+    log = tmp_path / "channel-and-tool.jsonl"
+    log.write_text(
+        "\n".join(
+            [
+                _channel_span("start", egress_resolved_ips=[_TELEGRAM_IP]),
+                json.dumps(
+                    {
+                        "kind": "tool",
+                        "phase": "start",
+                        "tool": "search_web",
+                        "tool_call_id": tool_call,
+                        "pid": pid,
+                        "ts": _START_TS,
+                        "egress_hosts": ["html.duckduckgo.com"],
+                        "egress_resolved_ips": [search_ip],
+                    }
+                ),
+                _connect_line(),
+                json.dumps(
+                    {
+                        "ts": _TS,
+                        "host": search_ip,
+                        "port": 443,
+                        "resolved": search_ip,
+                        "pid": pid,
+                        "source": "sampler",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "ts": _TS,
+                        "host": "api.telegram.org",
+                        "port": 443,
+                        "resolved": "api.telegram.org",
+                        "pid": pid,
+                        "source": "audit-hook",
+                        "tool_call_id": tool_call,
+                    }
+                ),
+                json.dumps(
+                    {
+                        "kind": "tool",
+                        "phase": "end",
+                        "tool": "search_web",
+                        "tool_call_id": tool_call,
+                        "pid": pid,
+                        "ts": _END_TS,
+                    }
+                ),
+                _channel_span("end", egress_resolved_ips=[_TELEGRAM_IP]),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(log) == 1
+
+
 def test_unknown_host_still_fails(tmp_path: Path) -> None:
     log = tmp_path / "unknown.jsonl"
     log.write_text(_connect_row("evil.example", port=443) + "\n", encoding="utf-8")
