@@ -6,7 +6,7 @@ template-studio (MIT) only renders chat tokens; it does not enforce exact user e
 
 from __future__ import annotations
 
-from hearth_nb.turn_policy import user_message_exact_reply_payload
+from hearth_nb.in_chat_reply import user_message_exact_reply_payload
 
 
 def finalize_exact_reply_turn(user_text: str, model_reply: str) -> str:

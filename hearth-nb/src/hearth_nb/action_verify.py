@@ -27,8 +27,8 @@ from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
 from hearth_nb.preference_reply import format_preference_saved_reply
+from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
 from hearth_nb.turn_policy import (
-    user_message_is_in_chat_reply_instruction,
     user_message_needs_mac_tools,
     user_message_requests_preference_save,
     user_message_requests_stub_capability,
