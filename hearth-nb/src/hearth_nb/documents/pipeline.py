@@ -9,7 +9,6 @@ from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.limits import COULD_NOT_READ, user_message_for_reason
 from hearth_nb.documents.prompt import (
-    _INGEST_WEB_CAPTION,
     compose_document_reply,
     prepare_document_view,
     prepare_uploaded_file_context_message,
@@ -19,12 +18,8 @@ from hearth_nb.documents.prompt import (
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.pool import build_hearth_tool_pool
-from hearth_nb.turn_policy import (
-    TurnRoute,
-    route_turn,
-    user_message_requests_preference_save,
-    user_message_requests_web_research,
-)
+from hearth_nb.tool_prepare import SAVE_PREFERENCE_TOOL_NAME
+from hearth_nb.turn_policy import TurnRoute, route_turn
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -49,26 +44,21 @@ def immediate_document_reply(settings: HearthSettings, document: InboundDocument
     )
 
 
+_DOCUMENT_TEXT_TOOLS = frozenset({SAVE_PREFERENCE_TOOL_NAME})
+
+
+def document_text_tool_route(route: TurnRoute) -> TurnRoute:
+    """Untrusted file text may not be offered alongside web or other egress tools."""
+    return TurnRoute(
+        tool_profile="no_web",
+        omit_model_history=route.omit_model_history,
+        tool_allowlist=_DOCUMENT_TEXT_TOOLS,
+        turn_intent=route.turn_intent,
+    )
+
+
 def document_turn_route(route: TurnRoute, user_text: str) -> TurnRoute:
-    """Pure document Q&A turns omit tools; web/preference captions keep routed tools (#164)."""
-    if _INGEST_WEB_CAPTION.search(user_text or ""):
-        return TurnRoute(
-            tool_profile="all",
-            omit_model_history=route.omit_model_history,
-            tool_allowlist=None,
-            turn_intent=route.turn_intent,
-        )
-    if user_message_requests_web_research(user_text):
-        if route.tool_profile == "no_web":
-            return TurnRoute(
-                tool_profile="all",
-                omit_model_history=route.omit_model_history,
-                tool_allowlist=None,
-                turn_intent=route.turn_intent,
-            )
-        return route
-    if user_message_requests_preference_save(user_text):
-        return route
+    del user_text
     return TurnRoute(
         tool_profile="none",
         omit_model_history=route.omit_model_history,
@@ -142,7 +132,7 @@ async def deliver_inbound_document_turn(
         if gate is None and _tool_pool_needs_approval_gate(settings):
             return _DOCUMENT_TURN_FAILURE
         file_context = None
-        if user_message_needs_uploaded_file_context(user_text):
+        if user_message_needs_uploaded_file_context(user_text, just_ingested=True):
             file_context = prepare_uploaded_file_context_message(
                 memory,
                 chat_id,
@@ -151,10 +141,15 @@ async def deliver_inbound_document_turn(
             )
         try:
             base = route_turn(user_text)
+            routed = (
+                document_text_tool_route(base)
+                if file_context
+                else document_turn_route(base, user_text)
+            )
             return await chat(
                 user_text,
                 settings=settings,
-                turn_route=document_turn_route(base, user_text),
+                turn_route=routed,
                 chat_id=chat_id,
                 trace_channel="telegram",
                 approval_gate=gate,

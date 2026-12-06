@@ -373,10 +373,14 @@ class ScriptServer:
                     try:
                         payload = json.loads(raw_body.decode("utf-8"))
                         messages = payload.get("messages") or []
-                        for message in reversed(messages):
-                            if message.get("role") == "user":
-                                owner.last_user_prompt = str(message.get("content") or "")
-                                break
+                        user_parts = [
+                            str(message.get("content") or "")
+                            for message in messages
+                            if message.get("role") == "user"
+                        ]
+                        owner.last_user_prompt = "\n\n".join(
+                            part for part in user_parts if part
+                        )
                     except json.JSONDecodeError:
                         pass
                 if path == "/api/chat":

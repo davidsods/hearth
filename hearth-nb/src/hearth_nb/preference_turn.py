@@ -50,6 +50,24 @@ def _turn_memory() -> HearthDbStore | None:
     return _TURN_MEMORY.get()
 
 
+def _preference_value_in_turn(
+    value: str,
+    *,
+    user_turn_text: str | None,
+    untrusted_document_text: str | None = None,
+) -> bool:
+    val = value.strip().lower()
+    if not val:
+        return False
+    parts = [user_turn_text or "", untrusted_document_text or ""]
+    corpus = "\n".join(parts).lower()
+    if not corpus.strip():
+        return True
+    compact = corpus.replace(" ", "").replace("_", "")
+    val_compact = val.replace(" ", "").replace("_", "")
+    return val in corpus or val_compact in compact
+
+
 def save_preference_tool_result(
     memory: HearthDbStore,
     *,
@@ -57,6 +75,7 @@ def save_preference_tool_result(
     value: str,
     source: str = "agent",
     user_turn_text: str | None = None,
+    untrusted_document_text: str | None = None,
 ) -> str:
     cleaned_key = key.strip().lower().replace(" ", "_")
     if not cleaned_key:
@@ -66,10 +85,12 @@ def save_preference_tool_result(
             "TOOL_ERROR: preference value must not be empty. "
             "Do not claim the preference was saved."
         )
-    if user_turn_text and user_turn_text.strip():
-        val = value.strip().lower()
-        low = user_turn_text.lower()
-        if val not in low and val.replace(" ", "").replace("_", "") not in low.replace(" ", "").replace("_", ""):
+    if user_turn_text and user_turn_text.strip() or untrusted_document_text:
+        if not _preference_value_in_turn(
+            value,
+            user_turn_text=user_turn_text,
+            untrusted_document_text=untrusted_document_text,
+        ):
             return (
                 "TOOL_ERROR: preference value must appear in the user's message. "
                 "Do not claim the preference was saved."
@@ -160,8 +181,14 @@ class SavePreferenceTool(Tool):
             mem = hearth_db_store(load_settings().data_dir)
         ctx = get_reminder_turn_context()
         ut = ctx.user_turn_text if ctx else ""
+        doc_excerpt = ctx.untrusted_document_text if ctx else None
         body = save_preference_tool_result(
-            mem, key=key, value=value, source="agent", user_turn_text=ut or None
+            mem,
+            key=key,
+            value=value,
+            source="agent",
+            user_turn_text=ut or None,
+            untrusted_document_text=doc_excerpt,
         )
         return ToolResult(body)
 

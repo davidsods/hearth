@@ -551,11 +551,25 @@ async def chat(
                 user_text,
                 num_ctx=settings.ollama_num_ctx,
             )
+    from hearth_nb.documents.pipeline import document_text_tool_route, document_turn_route
+
+    if doc_view is not None:
+        turn_route = document_turn_route(turn_route, user_text)
+    elif file_context:
+        turn_route = document_text_tool_route(turn_route)
+    untrusted_document_text: str | None = None
+    if doc_view is not None:
+        untrusted_document_text = doc_view.excerpt
+    elif file_context:
+        from hearth_nb.documents.prompt import excerpt_from_rendered_document
+
+        untrusted_document_text = excerpt_from_rendered_document(file_context) or None
     provider = _provider(config, settings)
     set_reminder_turn_context(
         ReminderTurnContext(
             chat_id=chat_id,
             user_turn_text=user_text,
+            untrusted_document_text=untrusted_document_text,
             source_message_id=source_message_id,
         )
     )

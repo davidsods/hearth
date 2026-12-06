@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from hearth_nb.document_memory import document_memory_store
-from hearth_nb.documents.pipeline import document_turn_route
 from hearth_nb.documents.prompt import DocumentView, prepare_document_view, should_attach_stored_document
 
 if TYPE_CHECKING:
@@ -37,4 +36,4 @@ def document_view_for_chat_turn(
     )
     if doc_view is None:
         return None, turn_route
-    return doc_view, document_turn_route(turn_route, user_text)
+    return doc_view, turn_route

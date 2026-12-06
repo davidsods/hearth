@@ -21,6 +21,16 @@ def _user_text() -> str:
     return ctx.user_turn_text if ctx is not None else ""
 
 
+def _preference_validation_corpus() -> str:
+    ctx = get_reminder_turn_context()
+    if ctx is None:
+        return ""
+    parts = [ctx.user_turn_text or ""]
+    if ctx.untrusted_document_text:
+        parts.append(ctx.untrusted_document_text)
+    return "\n".join(parts)
+
+
 def _db_path() -> Path:
     root = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser() / "nb"
     root.mkdir(parents=True, exist_ok=True)
@@ -73,7 +83,7 @@ class SavePreferenceTool(Tool):
             return ToolResult("TOOL_ERROR: preference key must not be empty.")
         if not stored:
             return ToolResult("TOOL_ERROR: preference value must not be empty.")
-        user = _user_text()
+        user = _preference_validation_corpus()
         if user and stored.lower() not in user.lower():
             return ToolResult(
                 "TOOL_ERROR: preference value must appear in the user's message."
