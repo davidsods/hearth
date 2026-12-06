@@ -24,8 +24,8 @@ _SOURCE_BLOCK = re.compile(
     r"^Source:\s*.+\n(.+)",
     re.MULTILINE | re.DOTALL,
 )
-_FETCH_URL_IN_ERROR = re.compile(
-    r"tool_error:\s*could not fetch\s+(https?://\S+)",
+_TOOL_FETCH_ERROR = re.compile(
+    r"^TOOL_ERROR:\s*Could not fetch\s+(https?://\S+)",
     re.IGNORECASE,
 )
 
@@ -49,9 +49,9 @@ def _tool_failed(rec: ToolResultRecord) -> bool:
         return True
     if _TOOL_ERROR.match(text):
         return True
-    if "tool_error:" in low:
-        return True
     if text.startswith("Search returned no URLs."):
+        return True
+    if "tool_error:" in low and "content from " not in low and "hearth_untrusted" not in low:
         return True
     return False
 
@@ -136,18 +136,23 @@ def _canonical_url(url: str) -> str:
         return url.strip().rstrip(".,);]")
 
 
-def _urls_mentioned_in_tool_content(content: str) -> set[str]:
+def _urls_mentioned_in_tool_content(content: str, *, failed: bool) -> set[str]:
     text = (content or "").strip()
     if not text:
         return set()
-    urls: set[str] = set()
+    if failed:
+        match = _TOOL_FETCH_ERROR.match(text)
+        if match:
+            return {_canonical_url(match.group(1).rstrip(".,);]"))}
+        return set()
     match = _CONTENT_FROM.search(text)
     if match:
-        urls.add(_canonical_url(match.group(1)))
-    err = _FETCH_URL_IN_ERROR.search(text.lower())
-    if err:
-        urls.add(_canonical_url(err.group(1)))
-    return urls
+        return {_canonical_url(match.group(1).rstrip(".,);]"))}
+    first = text.split("\n", 1)[0].strip()
+    header = re.match(r"^Content from (https?://\S+):", first, re.IGNORECASE)
+    if header:
+        return {_canonical_url(header.group(1).rstrip(".,);]"))}
+    return set()
 
 
 def last_fetch_outcome_by_url(
@@ -158,9 +163,56 @@ def last_fetch_outcome_by_url(
     for rec in tool_results:
         if rec.name != "research_web_page":
             continue
-        for url in _urls_mentioned_in_tool_content(rec.content or ""):
-            outcomes[url] = "error" if _tool_failed(rec) else "ok"
+        failed = _tool_failed(rec)
+        for url in _urls_mentioned_in_tool_content(rec.content or "", failed=failed):
+            outcomes[url] = "error" if failed else "ok"
     return outcomes
+
+
+def failed_user_url_keys(
+    user_text: str,
+    tool_results: Sequence[ToolResultRecord],
+) -> list[str]:
+    user_urls = urls_from_user_text(user_text)
+    if not user_urls:
+        return []
+    outcomes = last_fetch_outcome_by_url(tool_results)
+    keys = [_canonical_url(u) for u in user_urls]
+    return [url for url in keys if outcomes.get(url, "error") != "ok"]
+
+
+def succeeded_user_url_keys(
+    user_text: str,
+    tool_results: Sequence[ToolResultRecord],
+) -> list[str]:
+    user_urls = urls_from_user_text(user_text)
+    if not user_urls:
+        return []
+    outcomes = last_fetch_outcome_by_url(tool_results)
+    keys = [_canonical_url(u) for u in user_urls]
+    return [url for url in keys if outcomes.get(url) == "ok"]
+
+
+def search_web_succeeded(tool_results: Sequence[ToolResultRecord]) -> bool:
+    for rec in tool_results:
+        if rec.name != "search_web" or _tool_failed(rec):
+            continue
+        body = (rec.content or "").strip()
+        if body and not body.startswith("Search returned no URLs."):
+            return True
+    return False
+
+
+def research_fetch_blocked_by_approval(tool_results: Sequence[ToolResultRecord]) -> bool:
+    for rec in tool_results:
+        if rec.name != "research_web_page":
+            continue
+        if rec.status == "approval_required":
+            return True
+        low = (rec.content or "").lower()
+        if "approval_required" in low or "denied approval" in low:
+            return True
+    return False
 
 
 def user_urls_lack_successful_fetch(
@@ -209,12 +261,11 @@ def web_turn_context_from_tool_results(
         plain = _page_plaintext_from_tool_content(content)
         if plain and plain != "(empty page)":
             plaintext_parts.append(plain)
-        elif plain == "(empty page)":
-            research_tool_error = True
-            research_failure = "empty"
 
     # Prefer the last successful page fetch (matches typical search -> research chain).
     research_fetched_plaintext = plaintext_parts[-1] if plaintext_parts else ""
+    if plaintext_parts:
+        research_tool_error = False
     return WebTurnContext(
         tools_invoked=tuple(tools),
         research_tool_error=research_tool_error,

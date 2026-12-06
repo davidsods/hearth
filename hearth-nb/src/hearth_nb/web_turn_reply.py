@@ -184,6 +184,30 @@ def _reply_is_honest_failure(reply: str) -> bool:
     return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
 
 
+_HONEST_BUT_INVENTED = re.compile(
+    r"\b(?:but|however|although)\b.+\b(?:explains|discusses|describes|covers|says|shows|mentions)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def reply_is_only_honest_failure(reply: str) -> bool:
+    """Honest failure wording only — not an honest opener plus invented page content."""
+    text = reply or ""
+    if not _reply_is_honest_failure(text):
+        return False
+    return _HONEST_BUT_INVENTED.search(text) is None
+
+
+def could_not_load_url_notice(url: str) -> str:
+    return f"I couldn't load {url}."
+
+
+_INVENTED_CLAIM = re.compile(
+    r"\b(?:explains|discusses|describes|covers|mentions)\b.+\b(?:cold fusion|quantum|physics|article|page)\b",
+    re.IGNORECASE,
+)
+
+
 def finalize_web_turn_reply(
     user_text: str,
     model_reply: str,
@@ -224,7 +248,7 @@ def finalize_web_turn_reply(
                 pass
             elif research_failure == "empty":
                 return _EMPTY_PAGE_REPLY
-            elif not _reply_is_honest_failure(model_reply):
+            elif not reply_is_only_honest_failure(model_reply):
                 return _PLAIN_FETCH_FAILURE
         elif not resolved and ("search_web" in tool_set or "research_web_page" in tool_set):
             lower = (model_reply or "").lower()
