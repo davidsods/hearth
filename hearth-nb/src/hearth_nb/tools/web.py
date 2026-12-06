@@ -7,6 +7,7 @@ from typing import Any
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
 from hearth_nb.web_search_runtime import fetch_https_page
 from hearth_nb.web_search_runtime import search_web
 from nanobot.agent.tools.base import Tool, ToolResult
@@ -32,7 +33,9 @@ class SearchWebTool(Tool):
             return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
         with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
             try:
-                body = await search_web(query)
+                from hearth_nb.web_content_sanitize import sanitize_search_web_tool_body
+
+                body = sanitize_search_web_tool_body(await search_web(query))
             except Exception as exc:  # noqa: BLE001 — user-facing tool error
                 body = f"TOOL_ERROR: search_web failed ({type(exc).__name__})"
             return ToolResult(body)
@@ -62,7 +65,8 @@ class ResearchWebPageTool(Tool):
             if not host:
                 return ToolResult("TOOL_ERROR: research_web_page requires an https URL")
             try:
-                body = await fetch_https_page(url)
+                raw = await fetch_https_page(url)
+                body = adopt_research_page_for_tool(url, raw)
             except Exception as exc:  # noqa: BLE001
                 body = f"TOOL_ERROR: research_web_page failed ({type(exc).__name__})"
             return ToolResult(body)
