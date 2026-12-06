@@ -662,6 +662,24 @@ def _sampler_socket_key(
     return pid, local, sid, host, port
 
 
+def _allowed_open_span(
+    row: dict[str, object],
+    pid: int,
+    ts: datetime,
+    spans: dict[str, _ToolCallSpan],
+    ip_cache: dict[str, frozenset[str]],
+) -> _ToolCallSpan | None:
+    labels = _destination_labels(row)
+    if not labels:
+        return None
+    for span in spans.values():
+        if span.root_pid == pid and _span_open_at(span, ts) and _tool_destination_allowed(
+            span, labels, ip_cache
+        ):
+            return span
+    return None
+
+
 def _build_sampler_socket_index(
     rows: Iterable[dict[str, object]],
     spans: dict[str, _ToolCallSpan],
@@ -688,20 +706,16 @@ def _build_sampler_socket_index(
         key = _sampler_socket_key(row)
         if key is None:
             continue
+        in_span = _allowed_open_span(row, key[0], ts, spans, ip_cache)
         if key not in state:
-            pin: _ToolCallSpan | None = None
-            labels = _destination_labels(row)
-            if labels:
-                for span in spans.values():
-                    if span.root_pid != key[0] or not _span_open_at(span, ts):
-                        continue
-                    if _tool_destination_allowed(span, labels, ip_cache):
-                        pin = span
-                        break
-            state[key] = (pin, ts)
+            state[key] = (in_span, ts)
             continue
         pin, last_seen = state[key]
         if pin is None:
+            continue
+        if in_span is not None and ts - last_seen <= _SAMPLER_PIN_MAX_GAP:
+            # Pooled socket reused by a later allowed span: the cap restarts there.
+            state[key] = (in_span, ts)
             continue
         # Fail closed: a span with no end row (crash, truncated log) never pins.
         if (

@@ -934,3 +934,16 @@ def test_pin_negative_in_span_disallowed_destination(
 def test_pin_negative_new_socket_id_on_reused_port(tmp_path: Path) -> None:
     rows = _pin_span() + _every_second(1, 5) + [_sample("2026-12-06T10:00:06Z", socket_id="0xother")]
     assert _summarize_rows(tmp_path, rows) == 1
+
+
+def test_pooled_socket_reused_by_later_span_restarts_cap(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    second = [
+        _tool("start", "search_web", ts="2026-12-06T10:04:00Z", pid=_PIN_PID, call_id="second",
+              egress_hosts=["duckduckgo.com"], egress_resolved_ips=[_PIN_IP]),
+        _tool("end", "search_web", ts="2026-12-06T10:04:02Z", pid=_PIN_PID, call_id="second"),
+    ]
+    rows = _pin_span() + second + _every_second(1, 400)
+    assert _summarize_rows(tmp_path, rows) == 0
+    assert "call_id=second" in capsys.readouterr().out
