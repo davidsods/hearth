@@ -34,6 +34,13 @@ _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         "preferred_name",
     ),
+    (
+        re.compile(
+            r"^\s*my\s+(favorite\s+.+?)\s+is\s+(.+?)\s*$",
+            re.IGNORECASE,
+        ),
+        "keyed",
+    ),
 ]
 
 
