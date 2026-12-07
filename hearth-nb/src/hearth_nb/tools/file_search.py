@@ -97,6 +97,24 @@ def expand_search_roots(extra: list[Path] | None = None) -> list[Path]:
     return [Path.cwd().resolve()]
 
 
+def _hearth_secret_roots(home: Path) -> tuple[Path, ...]:
+    return (
+        (home / ".hearth").resolve(),
+        (home / "Library" / "Application Support" / "Hearth" / "secrets").resolve(),
+        (home / "Library" / "Keychains").resolve(),
+    )
+
+
+def _under_forbidden_hearth_path(resolved: Path, home: Path) -> bool:
+    try:
+        for forbidden in _hearth_secret_roots(home):
+            if resolved == forbidden or forbidden in resolved.parents:
+                return True
+    except OSError:
+        return True
+    return False
+
+
 def _skip_dir(name: str, dir_path: Path, home: Path) -> bool:
     if name in _DENIED_DIR_NAMES or name.startswith("."):
         return True
@@ -105,9 +123,15 @@ def _skip_dir(name: str, dir_path: Path, home: Path) -> bool:
         resolved = dir_path.resolve()
         if resolved == library or library in resolved.parents:
             return True
+        if _under_forbidden_hearth_path(resolved, home):
+            return True
     except OSError:
         return True
     return False
+
+
+def _skip_file_basename(name: str) -> bool:
+    return name.startswith(".") or _basename_denied(name)
 
 
 def _basename_denied(name: str) -> bool:
@@ -121,6 +145,8 @@ def _path_components_denied(path: Path) -> bool:
     for part in path.parts:
         if part in _DENIED_DIR_NAMES:
             return True
+        if part.startswith(".") and part not in {".", ".."}:
+            return True
         if _basename_denied(part):
             return True
     return False
@@ -128,17 +154,22 @@ def _path_components_denied(path: Path) -> bool:
 
 def path_allowed_for_read(path: Path, roots: list[Path]) -> Path | None:
     """Resolve ``path`` and ensure it stays under an allowed root (no symlink escape)."""
+    home = Path.home()
+    if any(part == ".." for part in path.parts):
+        return None
+    if path.name and _skip_file_basename(path.name):
+        return None
     try:
         resolved = path.expanduser().resolve(strict=False)
     except OSError:
         return None
-    if ".." in path.parts:
-        return None
     if _path_components_denied(resolved):
+        return None
+    if _under_forbidden_hearth_path(resolved, home):
         return None
     for root in roots:
         try:
-            resolved.relative_to(root)
+            resolved.relative_to(root.resolve())
             return resolved
         except ValueError:
             continue
@@ -225,6 +256,8 @@ def search_files_walk(
                     if scanned >= max_entries or time.monotonic() - started > max_wall:
                         break
                     if entry.is_symlink():
+                        continue
+                    if _skip_file_basename(entry.name):
                         continue
                     try:
                         if entry.is_dir(follow_symlinks=False):

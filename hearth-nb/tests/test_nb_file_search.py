@@ -171,6 +171,116 @@ def test_tool_disabled_returns_error(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "disabled" in str(out).lower()
 
 
+def test_file_search_refuses_dotfile_in_user_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
+    (tmp_path / ".hidden-budget.txt").write_text("budget", encoding="utf-8")
+    (tmp_path / "visible-budget.txt").write_text("budget", encoding="utf-8")
+    hits = search_files_walk("budget", limit=10)
+    paths = {h.path.name for h in hits}
+    assert "visible-budget.txt" in paths
+    assert ".hidden-budget.txt" not in paths
+
+
+def test_file_search_refuses_dot_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
+    hidden_dir = tmp_path / ".vault"
+    hidden_dir.mkdir()
+    (hidden_dir / "budget.txt").write_text("budget", encoding="utf-8")
+    (tmp_path / "budget.txt").write_text("budget", encoding="utf-8")
+    hits = search_files_walk("budget", limit=10)
+    assert all(".vault" not in str(h.path) for h in hits)
+    assert any(h.path.name == "budget.txt" for h in hits)
+
+
+def test_file_search_refuses_hearth_home_dot_hearth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(home))
+    hearth_dir = home / ".hearth"
+    hearth_dir.mkdir()
+    (hearth_dir / "budget.txt").write_text("budget", encoding="utf-8")
+    (home / "budget-safe.txt").write_text("budget", encoding="utf-8")
+    hits = search_files_walk("budget", limit=10)
+    assert all(".hearth" not in str(h.path) for h in hits)
+    assert any(h.path.name == "budget-safe.txt" for h in hits)
+
+
+def test_file_search_refuses_hearth_application_support_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    secrets = home / "Library" / "Application Support" / "Hearth" / "secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "budget.txt").write_text("budget", encoding="utf-8")
+    user_root = tmp_path / "work"
+    user_root.mkdir()
+    (user_root / "budget-safe.txt").write_text("budget", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", f"{user_root},{home}")
+    hits = search_files_walk("budget", limit=20)
+    assert all("Hearth" not in str(h.path) or "secrets" not in str(h.path) for h in hits)
+    assert any(h.path.name == "budget-safe.txt" for h in hits)
+
+
+def test_file_search_refuses_keychain_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    keychains = home / "Library" / "Keychains"
+    keychains.mkdir(parents=True)
+    (keychains / "login.keychain-db").write_text("budget", encoding="utf-8")
+    user_root = tmp_path / "work"
+    user_root.mkdir()
+    (user_root / "budget-safe.txt").write_text("budget", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", f"{user_root},{home}")
+    hits = search_files_walk("budget", limit=20)
+    assert all("Keychains" not in str(h.path) for h in hits)
+    assert any(h.path.name == "budget-safe.txt" for h in hits)
+
+
+def test_file_search_refuses_symlink_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
+    outside = tmp_path.parent / "outside-budget.txt"
+    outside.write_text("x", encoding="utf-8")
+    link = tmp_path / "link-budget.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    hits = search_files_walk("budget", limit=10)
+    assert all("outside-budget" not in str(h.path) for h in hits)
+
+
+def test_file_search_refuses_parent_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
+    roots = [tmp_path]
+    evil = tmp_path / ".." / "evil-budget.txt"
+    assert path_allowed_for_read(evil, roots) is None
+
+
+def test_file_search_refuses_absolute_path_outside_user_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(tmp_path))
+    outside = tmp_path.parent / "abs-outside-budget.txt"
+    outside.write_text("budget", encoding="utf-8")
+    assert path_allowed_for_read(outside, [tmp_path]) is None
+    hits = search_files_walk("budget", limit=10)
+    assert all("abs-outside-budget" not in str(h.path) for h in hits)
+
+
 def test_eval_agent_entry_enables_file_search(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
