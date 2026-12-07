@@ -170,6 +170,13 @@ _RE_READ = re.compile(
     re.I,
 )
 _RE_CLEAR = re.compile(rf"\b(?:clear|delete|empty)\s+(?:my\s+)?(?:the\s+)?({_LNAME})(?:\s+list)?\b", re.I)
+# Bare "my to-do list" has no what's/show/list verb. Same shape as calendar_read._TODO_LIST.
+_RE_TODO_LIST = re.compile(r"\bto[\s-]?do\s+list\b", re.I)
+# Same shape as calendar_read._MEETING_LIST: these are calendar reads, not named lists.
+_RE_MEETING_LIST = re.compile(
+    r"\blist\s+(?:of\s+)?(?:my\s+)?(?:meetings|events|appointments)\b",
+    re.I,
+)
 
 
 def user_message_requests_list_action(text: str) -> bool:
@@ -186,8 +193,12 @@ def user_message_requests_list_action(text: str) -> bool:
     if re.search(r"\blist\s+(?:my\s+)?skills\b", low):
         return False
     has_write = bool(_RE_ADD.search(t) or _RE_REM.search(t) or _RE_CLEAR.search(t))
+    if _RE_MEETING_LIST.search(t) and not has_write:
+        return False
     has_read = bool(
-        _RE_READ.search(t) or re.search(r"\blist\b.+\bitems?\b", t, re.I)
+        _RE_READ.search(t)
+        or _RE_TODO_LIST.search(t)
+        or re.search(r"\blist\b.+\bitems?\b", t, re.I)
     )
     if has_read and not has_write and (
         "calendar" in low
@@ -208,4 +219,6 @@ def list_tool_allowlist(user_text: str) -> frozenset[str]:
         return frozenset({"remove_from_list", "read_list"})
     if _RE_ADD.search(user_text):
         return frozenset({"add_to_list", "read_list"})
+    if _RE_TODO_LIST.search(user_text):
+        return frozenset({"read_list"})
     return LIST_TOOL_NAMES

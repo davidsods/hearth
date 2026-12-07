@@ -38,12 +38,25 @@ _READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
 _AT_TIME = re.compile(
     r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+(?:noon|\d{1,2}(?::\d{2})?\s*[ap]\.?m)\b", re.I
 )
-_MEETING_LIST = re.compile(rf"\blist\s+of\s+(?:my\s+)?(?:meetings|events|appointments)\b.*?\b{_CUE}\b", re.I)
+# "list of meetings" and "list my meetings today" are calendar reads with no extra cue.
+# Same shape as hearth_nb.lists.runtime._RE_MEETING_LIST.
+_MEETING_LIST = re.compile(
+    r"\blist\s+(?:of\s+)?(?:my\s+)?(?:meetings|events|appointments)\b",
+    re.I,
+)
+# "to-do" / "todo" / "to do". A hyphen is a word boundary, so "to" in "to-do" is not
+# the preposition excluded below.
+_TODO_LIST = re.compile(r"\bto[\s-]?do\s+list\b", re.I)
 # Only a list that is the thing asked "on" (not "work on the guest list").
 _ON_LIST = re.compile(
     r"\b(?:what(?:'s|s| is)|what\s+do\s+i\s+have|anything)\s+(?:(?:still|left|currently)\s+)?"
-    r"on\s+(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+(?:(?!(?:for|to|about)\b)[\w'-]+\s+){0,3}?list\b", re.I
+    r"on\s+(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+"
+    r"(?:(?!(?:for|about)\b)(?!to\b(?!-))[\w'-]+\s+){0,3}?list\b",
+    re.I,
 )
+# Verbs the list detector also treats as a list action. "read" is omitted: the
+# list matcher does not recognize it, so it must not block a calendar sentence.
+_LIST_VERB = re.compile(r"\b(?:add|show|clear|empty|delete)\b.+\blist\b", re.I)
 # Two characters before the period keep "p.m." in one piece.
 _SENTENCE_END = re.compile(r"(?<=[?!;])\s+|(?<=[^.\s]{2}\.)\s+|\n")
 # "Dec. 12" is a date, not a sentence end.
@@ -84,15 +97,55 @@ def nb_calendar_read_enabled() -> bool:
     return v in {"1", "true", "yes", "on"}
 
 
+def _prepare_calendar_text(text: str) -> str:
+    return _MONTH_DOT.sub(r"\1", text.replace("’", "'"))
+
+
+def _calendar_sentences(text: str) -> list[str]:
+    prepared = _prepare_calendar_text(text)
+    parts = [s.strip() for s in _SENTENCE_END.split(prepared) if s.strip()]
+    return parts or [prepared.strip()]
+
+
+def _sentence_is_list_request(text: str) -> bool:
+    """True when this sentence asks about a named list, not the calendar."""
+    if _MEETING_LIST.search(text):
+        return False
+    if "calendar" in text.lower():
+        return False
+    if _ON_LIST.search(text):
+        return True
+    # A free-check in this same sentence stays a calendar question
+    # ("am I free Friday to work on the guest list?").
+    if _FREE.search(text):
+        return False
+    return bool(_LIST_VERB.search(text) or _TODO_LIST.search(text))
+
+
+def _sentence_free_check_only(text: str) -> bool:
+    """True when this sentence's only calendar signal is a free-time check."""
+    if not _FREE.search(text):
+        return False
+    if _READ.search(text) or _AT_TIME.search(text) or _MEETING_LIST.search(text):
+        return False
+    return "calendar" not in text.lower()
+
+
 def user_message_requests_calendar_read(text: str) -> bool:
-    text = _MONTH_DOT.sub(r"\1", text.replace("’", "'"))
-    return any(_sentence_requests_calendar_read(s) for s in _SENTENCE_END.split(text))
+    sentences = _calendar_sentences(text)
+    has_list = any(_sentence_is_list_request(s) for s in sentences)
+    for sentence in sentences:
+        # A list sentence must not pick up "am I free" from a neighbor.
+        if has_list and _sentence_free_check_only(sentence):
+            continue
+        if _sentence_requests_calendar_read(sentence):
+            return True
+    return False
 
 
 def _sentence_requests_calendar_read(text: str) -> bool:
     low = text.lower()
-    # A named list wins over day words ("my list for tomorrow") unless calendar is named.
-    if "calendar" not in low and _ON_LIST.search(text):
+    if _sentence_is_list_request(text):
         return False
     if any(p.search(text) for p in (_FREE, _READ, _AT_TIME, _MEETING_LIST)):
         return True
@@ -101,6 +154,21 @@ def _sentence_requests_calendar_read(text: str) -> bool:
     if "calendar" in low and any(c in low for c in ("today", "tomorrow", "mon", "tue", "wed", "thu", "fri", "sat", "sun")):
         return True
     return any(p in low for p in _PARTS) and any(w in low for w in _WD)
+
+
+def _message_free_check(text: str) -> bool:
+    """Free-time is per sentence. A list sentence does not inherit it from another."""
+    sentences = _calendar_sentences(text)
+    has_list = any(_sentence_is_list_request(s) for s in sentences)
+    for sentence in sentences:
+        if not _FREE.search(sentence):
+            continue
+        if _sentence_is_list_request(sentence):
+            continue
+        if has_list and _sentence_free_check_only(sentence):
+            continue
+        return True
+    return False
 
 
 def parse_calendar_query(
@@ -134,7 +202,7 @@ def parse_calendar_query(
         if end_h >= 24
         else datetime.combine(day, dt_time(end_h), tzinfo=tz)
     )
-    return CalendarQuery(start, end, f"{lbl or day.strftime('%A')}{part_lbl}".strip(), bool(_FREE.search(low)))
+    return CalendarQuery(start, end, f"{lbl or day.strftime('%A')}{part_lbl}".strip(), _message_free_check(text))
 
 
 class CalendarReadBackend(Protocol):
