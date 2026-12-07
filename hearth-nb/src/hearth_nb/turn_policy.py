@@ -286,6 +286,11 @@ def user_message_implies_web_research(text: str) -> bool:
 
 def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
+    from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
+
+    if nb_calendar_read_enabled() and user_message_requests_calendar_read(text):
+        return False
+
     if user_message_requests_preference_recall(text):
         return False
     lowered = text.lower()
@@ -378,7 +383,13 @@ def _looks_like_skill_request(text: str) -> bool:
         "list skills",
         "run skill",
     )
-    return any(c in lowered for c in clues)
+    if any(c in lowered for c in clues):
+        return True
+    if re.search(r"\b(?:make|create|build)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?skill\b", lowered):
+        return True
+    if re.search(r"\buse my .+ skill\b", lowered):
+        return True
+    return False
 
 
 _LOOKS_LIKE_SKILL_REQUEST = _looks_like_skill_request
