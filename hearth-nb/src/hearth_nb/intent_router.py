@@ -63,6 +63,7 @@ class TurnIntent(str, Enum):
     STUB_CAPABILITY = "stub_capability"
     CAPABILITIES_HELP = "capabilities_help"
     REMINDER = "reminder"
+    CALENDAR_READ = "calendar_read"
     GATED_SEND = "gated_send"
 
 
@@ -87,6 +88,11 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if nb_reminders_enabled() and user_message_requests_reminder_action(stripped):
         return TurnIntent.REMINDER
+
+    from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
+
+    if nb_calendar_read_enabled() and user_message_requests_calendar_read(stripped):
+        return TurnIntent.CALENDAR_READ
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
@@ -211,6 +217,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=reminder_tool_allowlist(stripped),
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.CALENDAR_READ:
+        from hearth_nb.calendar_read import CALENDAR_READ_TOOL_NAMES
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=CALENDAR_READ_TOOL_NAMES,
             turn_intent=intent,
         )
 

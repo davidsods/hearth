@@ -17,6 +17,7 @@ from hearth_nb.tools.gated_send import SendOutboundMessageTool, gated_send_enabl
 from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
 from hearth_nb.tools.local import SearchLocalFilesTool
+from hearth_nb.tools.calendar_read import calendar_read_tools
 from hearth_nb.tools.reminders import reminder_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 
@@ -39,6 +40,10 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
     )
     if nb_reminders_enabled():
         tools.extend(reminder_tools())
+    from hearth_nb.calendar_read import nb_calendar_read_enabled
+
+    if nb_calendar_read_enabled():
+        tools.extend(calendar_read_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
     return tools

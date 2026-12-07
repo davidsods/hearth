@@ -15,6 +15,7 @@ ToolImplementationStatus = Literal["real", "stub", "disabled"]
 _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
+_CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 
 
@@ -54,7 +55,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "list_calendar_events",
         "disabled",
-        "Use an allow-listed MCP server (calendar MCP entry in mcp-servers.json).",
+        "Read macOS Calendar when HEARTH_NB_CALENDAR_READ_ENABLED (EventKit via PyObjC, MIT).",
     ),
     ToolCatalogEntry(
         "create_calendar_event",
@@ -110,6 +111,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         return False
     if entry.name in _REMINDER_TOOLS:
         return nb_reminders_enabled()
+    if entry.name in _CALENDAR_READ_TOOLS:
+        from hearth_nb.calendar_read import nb_calendar_read_enabled
+
+        return nb_calendar_read_enabled()
     if entry.name == "send_outbound_message":
         from hearth_nb.tools.gated_send import gated_send_enabled
 
