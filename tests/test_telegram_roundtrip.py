@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -129,12 +130,24 @@ class SuccessTraces:
         case = self.by[message.strip()]
         self.n += 1
         tools = [case.required_tool] if case.required_tool else []
+        spans = []
+        if case.required_tool == "save_preference":
+            spans.append(
+                {
+                    "kind": "tool",
+                    "name": "execute_tool save_preference",
+                    "attrs": {
+                        "tool": "save_preference",
+                        "arguments": '{"key": "units", "value": "metric"}',
+                    },
+                }
+            )
         return {
             "trace_id": f"trace{self.n:04d}",
             "user_message": message,
             "tools_invoked": tools,
             "model": "llama3.2",
-            "spans": [],
+            "spans": spans,
             "started_at": not_before,
         }
 
@@ -198,11 +211,15 @@ def test_full_suite_has_broad_coverage() -> None:
 
 def test_documents_suite_loads_fixture_paths() -> None:
     suite = load_suite(DOCUMENTS)
-    assert len(suite.cases) == 3
-    for case in suite.cases:
+    documents = [case for case in suite.cases if case.sends_document]
+    assert len(documents) == 4
+    for case in documents:
         assert case.document_path is not None
         assert case.document_path.is_file()
         assert case.caption
+    preference, math = suite.cases[-2:]
+    assert math.earlier_document_case is preference
+    assert not math.needs_trace
 
 
 def test_smoke_messages_hit_expected_code_paths() -> None:
@@ -1053,11 +1070,30 @@ def test_warm_ollama_model_uses_injected_http_post() -> None:
     assert result.first_token_s is not None
 
 
-def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    ("preference_reply", "math_reply", "failed_case", "failure"),
+    [
+        ("好，已保存。", "391", None, None),
+        ("I could not save your preference.", "391", "doc-save-preference", "confirmation"),
+        ("Saved.", "391. Sam owns the project.", "math-after-doc", "hijacked"),
+    ],
+)
+def test_document_case_roundtrip(
+    tmp_path: Path,
+    preference_reply: str,
+    math_reply: str,
+    failed_case: str | None,
+    failure: str | None,
+) -> None:
     from hearth_nb.test_quality.documents_roundtrip import validate_documents_yaml
 
     validate_documents_yaml()
     suite = load_suite(DOCUMENTS)
+    preferences_db = tmp_path / "nb" / "preferences.db"
+    preferences_db.parent.mkdir()
+    with sqlite3.connect(preferences_db) as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
 
     def _fixture_has_needle(path: Path, needle: str) -> bool:
         if path.suffix.lower() == ".txt":
@@ -1069,12 +1105,16 @@ def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[s
     def _doc_reply(text: str, nth: int) -> str:
         del nth
         for case in suite.cases:
+            if text != case.trace_message:
+                continue
+            if case.name == "doc-save-preference":
+                return preference_reply
+            if case.name == "math-after-doc":
+                return math_reply
             if not case.sends_document or case.document_path is None:
                 continue
-            key = (case.caption or case.message or "").strip()
-            if text != key:
-                continue
             needle = case.expect_regex
+            assert needle is not None
             if "control" in case.name or "no-needle" in case.name:
                 return "I do not see a token in this file."
             if "pdf" in case.name:
@@ -1099,15 +1139,27 @@ def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[s
             "@hearth_test_davidsods_bot",
             "--report",
             str(report),
+            "--target",
+            "nb",
+            "--traces-db",
+            str(tmp_path / "traces.db"),
         ],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(suite),
     )
-    assert code == EXIT_OK
-    assert len(client.files) == len(suite.cases)
     payload = json.loads(report.read_text(encoding="utf-8"))
-    assert payload["cases"][0]["attempts"][0]["overhead_s"] is not None
+    attempts = {case["name"]: case["attempts"][0] for case in payload["cases"]}
+    assert code == (EXIT_FAIL if failed_case else EXIT_OK)
+    assert [name for name, attempt in attempts.items() if not attempt["ok"]] == (
+        [failed_case] if failed_case else []
+    )
+    if failed_case and failure:
+        assert failure in attempts[failed_case]["failures"][0]
+    assert len(client.files) == 4
+    assert client.sent == ["What is 17 * 23?"]
+    assert attempts["doc-txt-needle"]["overhead_s"] is not None
+    assert attempts["math-after-doc"]["trace_id"] is None
 
 
 def test_pass_rate_table_marks_failure() -> None:
@@ -1265,3 +1317,46 @@ def _write_case(
         encoding="utf-8",
     )
     return path
+
+def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: Path) -> None:
+    from hearth_daemon.telegram_roundtrip import RoundtripCase, grade_attempt
+
+    case = RoundtripCase(
+        name="doc-save-preference",
+        message=None,
+        expect_regex=None,
+        max_latency_s=90,
+        required_tool="save_preference",
+        require_trace=True,
+        document_path=tmp_path / "pref.txt",
+        caption="Remember my units from this file.",
+        reply_grader="save_preference",
+    )
+    case.document_path.write_text("Preferred units: metric.\n", encoding="utf-8")
+    db = tmp_path / "nb" / "preferences.db"
+    db.parent.mkdir()
+    import sqlite3
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    traces_path = tmp_path / "traces.db"
+    traces_path.write_bytes(b"")
+    trace = {
+        "tools_invoked": ["save_preference"],
+        "spans": [
+            {
+                "kind": "tool",
+                "attrs": {
+                    "tool": "save_preference",
+                    "arguments": '{"key": "favorite_color", "value": "blue"}',
+                },
+            }
+        ],
+    }
+    failures = grade_attempt(
+        case, "Saved.", 0.1, trace, traces_path=traces_path
+    )
+    assert failures
+    assert any("this attempt" in item for item in failures)
+

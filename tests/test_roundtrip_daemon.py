@@ -109,6 +109,7 @@ def test_labels_switch_peer(monkeypatch: pytest.MonkeyPatch) -> None:
     assert label_for_target("nb") == "com.hearth.nb-test"
     assert peer_label_for_target("nb") == "com.hearth.daemon-test"
     assert default_traces_db_for_target("nb") == Path.home() / ".hearth/nb-test/data/traces.db"
+    assert default_traces_db_for_target("old") == Path.home() / ".hearth/daemon-test/data/traces.db"
 
 
 @pytest.mark.real_roundtrip_prepare
