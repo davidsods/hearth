@@ -244,6 +244,7 @@ def user_message_requests_non_document_action(text: str) -> bool:
 
     return classify_turn_intent(stripped) in (
         TurnIntent.REMINDER,
+        TurnIntent.BRIEFING,
         TurnIntent.SKILL,
         TurnIntent.GATED_SEND,
         TurnIntent.WEB_RESEARCH,

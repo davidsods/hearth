@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING
 from nanobot.agent.tools.base import Tool
 
 from hearth_nb.preference_turn import preference_tools, preference_turn_enabled
+from hearth_nb.briefing.runtime import nb_briefing_enabled
 from hearth_nb.reminders.runtime import nb_reminders_enabled
+from hearth_nb.tools.briefing import briefing_tools
 from hearth_nb.tools.gated_send import SendOutboundMessageTool, gated_send_enabled
 from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
@@ -39,6 +41,8 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
     )
     if nb_reminders_enabled():
         tools.extend(reminder_tools())
+    if nb_briefing_enabled():
+        tools.extend(briefing_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
     return tools

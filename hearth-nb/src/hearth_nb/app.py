@@ -54,6 +54,11 @@ from hearth_nb.preference_turn import (
 )
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
+from hearth_nb.briefing.runtime import (
+    BriefingTurnContext,
+    nb_briefing_enabled,
+    set_briefing_turn_context,
+)
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
     nb_reminders_enabled,
@@ -575,6 +580,10 @@ async def chat(
             source_message_id=source_message_id,
         )
     )
+    if nb_briefing_enabled():
+        set_briefing_turn_context(
+            BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text)
+        )
     if registry is None:
         pool = list(tool_pool if tool_pool is not None else build_hearth_tool_pool(settings))
         if approval_gate is None and (pool or skill_loader.skills_enabled_from_env()):
@@ -670,6 +679,8 @@ async def chat(
             reset_preference_turn_memory(mem_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
@@ -743,6 +754,8 @@ async def chat(
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
         if doc_view is not None and result.final_content is not None:
             from hearth_nb.documents.prompt import compose_document_reply

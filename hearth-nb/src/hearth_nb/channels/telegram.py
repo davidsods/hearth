@@ -37,6 +37,7 @@ from telegram import BotCommand, Update
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
+from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import get_reminder_service, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_commands import (
@@ -546,6 +547,10 @@ async def run_telegram_bot() -> None:
     if reminders is not None:
         reminders._deliver = _telegram_deliver  # noqa: SLF001
         await reminders.start()
+    briefing = get_briefing_service(settings, reminder_service=reminders)
+    if briefing is not None:
+        briefing._deliver = _telegram_deliver  # noqa: SLF001
+        await briefing.start()
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     worker = asyncio.create_task(serve_inbound(channel, settings, token))
@@ -565,6 +570,7 @@ async def run_telegram_bot() -> None:
             await worker
         with contextlib.suppress(Exception):
             await channel.stop()
+        await stop_briefing_cron()
         await stop_reminder_cron()
 
 
