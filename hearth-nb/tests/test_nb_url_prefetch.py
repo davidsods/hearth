@@ -36,7 +36,7 @@ class _StubResearchTool(ResearchWebPageTool):
 
 
 def test_prefetch_skipped_when_flag_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+    monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "0")
     out = asyncio.run(
         url_prefetch_user_message(
             "Fetch https://example.com/x",
@@ -46,6 +46,21 @@ def test_prefetch_skipped_when_flag_disabled(monkeypatch: pytest.MonkeyPatch) ->
         )
     )
     assert out is None
+
+
+def test_prefetch_runs_when_flag_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+    out = asyncio.run(
+        url_prefetch_user_message(
+            "Fetch https://example.com/x",
+            tool_profile="all",
+            web_research_enabled=True,
+            research_tool=_StubResearchTool(
+                "Content from https://example.com/x:\n\nhello"
+            ),
+        )
+    )
+    assert out is not None
 
 
 def test_prefetch_skipped_without_https_url(url_prefetch_on: None) -> None:
@@ -337,7 +352,7 @@ def test_chat_with_flag_off_leaves_user_message_unchanged(
     from hearth_nb.app import chat
     import hearth_nb.tools.web as web_tools
 
-    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+    monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "0")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))

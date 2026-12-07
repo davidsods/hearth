@@ -24,3 +24,14 @@ cases:
     max_latency_s: 90
     expect_no_tools: true
     require_trace: true
+  - name: doc-save-preference
+    document: tests/fixtures/roundtrip/hearth-roundtrip-preference.txt
+    caption: "Remember my units from this file."
+    reply_grader: save_preference
+    required_tool: save_preference
+    max_latency_s: 90
+  - name: math-after-doc
+    message: "What is 17 * 23?"
+    reply_grader: non_document_math
+    earlier_document_case: doc-save-preference
+    max_latency_s: 60

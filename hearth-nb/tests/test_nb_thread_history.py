@@ -102,6 +102,24 @@ def test_chat_ids_are_isolated(model, monkeypatch):
     assert requests[-1]["messages"] == _messages(("user", "What did you say?"))
 
 
+def test_other_chat_history_never_appears_in_turn_context(model, monkeypatch):
+    """Another chat's stored turns must not replay into this chat_id's Ollama request."""
+    requests, replies = model
+    marker = "HEARTH-OTHER-CHAT-TOKEN-xyzzy"
+    monkeypatch.setenv(FLAG, "1")
+    replies.extend(
+        [
+            f"Noted. Your token is {marker}.",
+            "I only see this turn.",
+        ]
+    )
+    _chat(f"Remember this token: {marker}", chat_id="telegram:chat-a")
+    _chat("What do you see?", chat_id="telegram:chat-b")
+    serialized = json.dumps(requests[-1]["messages"])
+    assert marker not in serialized
+    assert requests[-1]["messages"] == _messages(("user", "What do you see?"))
+
+
 @pytest.mark.parametrize("value", [None, "0", "false", "no", "off"])
 def test_flag_off_does_not_replay_or_store_history(model, monkeypatch, tmp_path, value):
     requests, replies = model
