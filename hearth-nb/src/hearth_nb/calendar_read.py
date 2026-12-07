@@ -22,7 +22,18 @@ _WD = {
 }
 _PARTS = {"morning": (8, 12), "afternoon": (12, 17), "evening": (17, 21), "night": (21, 23)}
 _FREE = re.compile(r"\bam\s+i\s+free\b", re.I)
-_READ = re.compile(r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?", re.I)
+# HEA-247: "what's on" needs a calendar, day or time word, else it swallows named lists.
+# Stdlib re: dateparser (BSD) search_dates is too fuzzy for intent routing.
+_CUE = (
+    r"(?:calendar|schedule|agenda|today|tonight|tomorrow|week|weekend|morning|afternoon|evening|"
+    + "|".join(_WD)
+    + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m)"
+)
+_READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
+_AT_TIME = re.compile(
+    r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+\d{1,2}(?::\d{2})?\s*[ap]\.?m\b", re.I
+)
+_NAMED_LIST = re.compile(r"\b(?:my|the)\s+(?:[\w'-]+\s+){0,3}?list\b", re.I)
 CALENDAR_READ_TOOL_NAMES = frozenset({"list_calendar_events"})
 _MSG_DENIED = (
     "Calendar access isn't granted yet. Open System Settings → Privacy & Security → "
@@ -61,7 +72,10 @@ def nb_calendar_read_enabled() -> bool:
 
 def user_message_requests_calendar_read(text: str) -> bool:
     low = text.lower()
-    if _FREE.search(text) or _READ.search(text):
+    # A named list wins over day words ("my list for tomorrow") unless calendar is named.
+    if "calendar" not in low and _NAMED_LIST.search(text):
+        return False
+    if _FREE.search(text) or _READ.search(text) or _AT_TIME.search(text):
         return True
     if "tomorrow" in low and any(c in low for c in ("calendar", "what", "on my")):
         return True
