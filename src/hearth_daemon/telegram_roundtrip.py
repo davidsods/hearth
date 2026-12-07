@@ -1041,7 +1041,10 @@ class TelethonRoundTripClient:
         """Pin ``bot`` to its chat after checking the numeric id Telegram reports for it."""
         entity = await self._raw.get_entity(bot)
         try:
-            username = assert_allowed_test_bot_id(getattr(entity, "id", None))
+            username = assert_allowed_test_bot_id(
+                getattr(entity, "id", None),
+                getattr(entity, "username", None),
+            )
         except ValueError as exc:
             raise RoundtripUsage(f"Refusing {bot}: {exc}") from exc
         if username != normalize_bot_username(bot):

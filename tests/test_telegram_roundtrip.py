@@ -813,8 +813,16 @@ class LaneRaw:
     ``leaky`` set, get_messages returns every chat's messages, as a shared inbox would.
     """
 
-    def __init__(self, reply_order: list[int], *, leaky: bool = False, ids: dict | None = None) -> None:
+    def __init__(
+        self,
+        reply_order: list[int],
+        *,
+        leaky: bool = False,
+        ids: dict | None = None,
+        usernames: dict | None = None,
+    ) -> None:
         self.ids = {name: bot_id for bot_id, name in (ids or LANE_IDS).items()}
+        self.usernames = usernames or {}
         self.pending = list(reply_order)
         self.lanes = len(reply_order)
         self.leaky = leaky
@@ -834,7 +842,10 @@ class LaneRaw:
         self.disconnects += 1
 
     async def get_entity(self, bot: str) -> SimpleNamespace:
-        return SimpleNamespace(id=self.ids[bot])
+        return SimpleNamespace(
+            id=self.ids[bot],
+            username=self.usernames.get(bot, bot.lstrip("@")),
+        )
 
     def _add(self, chat_id: int, text: str, *, out: bool) -> None:
         self.inbox.append(
@@ -928,6 +939,22 @@ def test_lane_refuses_an_entity_with_the_wrong_id_before_sending(
 ) -> None:
     raw = LaneRaw([111], ids={wrong_id: LANE_IDS[111]})
     with pytest.raises(RoundtripUsage):
+        _run_lanes(raw, [_lane(tmp_path, 111)])
+    assert raw.sent == []
+    assert raw.disconnects == 1
+
+
+def test_lane_refuses_prod_entity_aliased_to_a_test_username(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test_bot = LANE_IDS[111]
+    monkeypatch.setenv("HEARTH_ALLOWED_TEST_BOT_IDS", f"999:{test_bot.lstrip('@')}")
+    raw = LaneRaw(
+        [111],
+        ids={999: test_bot},
+        usernames={test_bot: "hearth_davidsods_bot"},
+    )
+    with pytest.raises(RoundtripUsage, match="does not match"):
         _run_lanes(raw, [_lane(tmp_path, 111)])
     assert raw.sent == []
     assert raw.disconnects == 1
