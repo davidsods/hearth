@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import yaml
 
@@ -64,6 +65,83 @@ def legacy_caption_echo_would_pass(reply: str, *, needle: str, caption: str | No
     if not re.search(re.escape(needle), reply or "", re.IGNORECASE):
         return False
     return caption_echoes_needle(caption=caption, needle=needle)
+
+
+def grade_save_preference_reply(
+    reply: str,
+    *,
+    tools_invoked: Sequence[str],
+    preferences_db: Path,
+) -> tuple[bool, str]:
+    """Grade the document preference round trip from its durable side effect.
+
+    The wording of a successful confirmation is deliberately unconstrained: the
+    trace and SQLite state, rather than a canned reply phrase, prove the save.
+    """
+    if "save_preference" not in tools_invoked:
+        return False, "save_preference was not invoked"
+    if not _preference_is_metric(preferences_db):
+        return False, "preferences.db does not contain units=metric"
+    if not _is_natural_confirmation(reply):
+        return False, "reply did not contain a natural confirmation"
+    return True, "save_preference persisted units=metric with confirmation"
+
+
+def _preference_is_metric(preferences_db: Path) -> bool:
+    """Read the test harness preference database without creating or changing it."""
+    if not preferences_db.is_file():
+        return False
+    try:
+        with sqlite3.connect(f"file:{preferences_db}?mode=ro", uri=True) as conn:
+            row = conn.execute(
+                "SELECT value FROM preferences WHERE key = ?", ("units",)
+            ).fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None and str(row[0]).strip().lower() == "metric"
+
+
+def _is_natural_confirmation(reply: str) -> bool:
+    """Require actual confirmation text, without prescribing its phrasing."""
+    return bool((reply or "").strip() and re.search(r"[A-Za-z]", reply))
+
+
+def grade_non_document_math_reply(
+    reply: str,
+    *,
+    earlier_document_needle: str,
+    earlier_document_text: str = "",
+) -> tuple[bool, str]:
+    """Grade 17 * 23 after a document turn without accepting document hijacking."""
+    response = (reply or "").strip()
+    if _reply_is_about_earlier_document(
+        response,
+        needle=earlier_document_needle,
+        document_text=earlier_document_text,
+    ):
+        return False, "reply was hijacked by the earlier document"
+    if not re.search(r"(?<!\d)391(?!\d)", response):
+        return False, "reply did not answer 17 * 23 with 391"
+    return True, "correct non-document math answer"
+
+
+def _reply_is_about_earlier_document(
+    reply: str,
+    *,
+    needle: str,
+    document_text: str,
+) -> bool:
+    lowered = reply.lower()
+    if needle and needle.lower() in lowered:
+        return True
+    if re.search(r"\b(?:document|file|attachment|uploaded|earlier)\b", lowered):
+        return True
+    # A copied nontrivial document line is a document answer even without its token.
+    return any(
+        len(line) >= 12 and line.lower() in lowered
+        for line in document_text.splitlines()
+        if line.strip()
+    )
 
 
 def load_documents_cases(path: Path | None = None) -> list[dict[str, Any]]:
