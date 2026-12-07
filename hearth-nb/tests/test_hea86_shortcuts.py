@@ -24,6 +24,7 @@ from hearth_nb.tools.shortcuts import (
     validate_shortcut_name,
 )
 from hearth_nb.action_verify import MSG_STUB_LISTS, ToolResultRecord, stub_capability_template
+from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.lists.runtime import user_message_requests_list_action
 from hearth_nb.turn_policy import route_turn
@@ -172,6 +173,37 @@ def test_shortcut_list_phrases_route_to_shortcut_intent(
     monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
     assert classify_turn_intent(phrase) == TurnIntent.SHORTCUT
     assert not user_message_requests_list_action(phrase)
+
+
+def test_finalize_list_shortcuts_shows_names_not_tool_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    records = [
+        ToolResultRecord(
+            "list_shortcuts",
+            "HearthIntegHarmless\nLights On\n",
+            "success",
+        ),
+    ]
+    model_reply = "• list_shortcuts"
+    out = finalize_turn_reply("list my shortcuts", model_reply, tool_results=records)
+    assert "HearthIntegHarmless" in out
+    assert "Lights On" in out
+    assert out.strip() != model_reply.strip()
+    assert "• list_shortcuts" not in out
+
+
+def test_finalize_list_shortcuts_flag_off_leaves_model_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    records = [
+        ToolResultRecord("list_shortcuts", "HearthIntegHarmless\n", "success"),
+    ]
+    model_reply = "• list_shortcuts"
+    out = finalize_turn_reply("list my shortcuts", model_reply, tool_results=records)
+    assert out.strip() == model_reply.strip()
 
 
 def test_list_stub_skipped_when_list_shortcuts_ran(monkeypatch: pytest.MonkeyPatch) -> None:
