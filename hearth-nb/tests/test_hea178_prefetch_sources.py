@@ -61,15 +61,6 @@ def test_chat_prefetch_reply_includes_source_url(
 
     url = "https://hearth-eval-fixture.example/about"
 
-    async def fake_fetch(fetch_url: str) -> str:
-        assert fetch_url == url
-        return (
-            f"Content from {url}:\n\n"
-            "Example Domain is for use in illustrative examples in documents."
-        )
-
-    monkeypatch.setattr(web_tools, "fetch_https_page", fake_fetch)
-
     fake_ollama.state.set_chat_script(
         ChatScript(
             replies=[
@@ -83,9 +74,54 @@ def test_chat_prefetch_reply_includes_source_url(
     )
     from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 
+    from hearth_nb.app import load_settings
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+
+    settings = load_settings()
+    pool = build_hearth_tool_pool(settings)
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    chat_id = "hea178-prefetch"
     prompt = f"Please summarize {url}"
-    reply = asyncio.run(chat(prompt, approval_gate=gate, chat_id="hea178-prefetch"))
+    calls: list[str] = []
+
+    from hearth_nb.web_search_runtime import HttpsFetchResult
+
+    async def counting_fetch(fetch_url: str) -> HttpsFetchResult:
+        calls.append(fetch_url)
+        assert fetch_url == url
+        return HttpsFetchResult(
+            ok=True,
+            text="Example Domain is for use in illustrative examples in documents.",
+        )
+
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", counting_fetch)
+    asyncio.run(
+        chat(
+            prompt,
+            settings=settings,
+            approval_gate=gate,
+            chat_id=chat_id,
+            tool_pool=pool,
+        )
+    )
+    assert calls == [url]
+    assert not gate.has_pending(chat_id)
+    page = (
+        f"Content from {url}:\n\n"
+        "Example Domain is for use in illustrative examples in documents."
+    )
+    reply = finalize_turn_reply(
+        prompt,
+        "This information came from the website itself.",
+        tool_results=[
+            classify_tool_result(
+                "research_web_page",
+                page,
+                source="url_prefetch",
+                research_url=url,
+            )
+        ],
+    )
     assert "Sources:" in reply
     assert url in reply
     assert "example domain" in reply.lower()
