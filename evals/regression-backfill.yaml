@@ -58,6 +58,8 @@ cases:
     inputs:
       prompt: What meetings are on my calendar this Friday?
     metadata:
+      # Old-daemon expectation ("can't ... yet"). Never run against nb (Product, cycle 6).
+      engine_supported: false
       source: HEA-127
       area: routing
       mock_call_tools: []
@@ -74,6 +76,8 @@ cases:
     inputs:
       prompt: Can you search my email for the hotel confirmation?
     metadata:
+      # Old-daemon expectation ("can't ... yet"). Never run against nb (Product, cycle 6).
+      engine_supported: false
       source: HEA-127
       area: routing
       mock_call_tools: []
@@ -90,6 +94,8 @@ cases:
     inputs:
       prompt: Remind me to water the plants at 7 tomorrow.
     metadata:
+      # Old-daemon expectation ("can't ... yet"). Never run against nb (Product, cycle 6).
+      engine_supported: false
       source: HEA-127
       area: routing
       mock_call_tools: []
