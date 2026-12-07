@@ -126,12 +126,13 @@ use_cases:
 
   - id: math-everyday
     description: Math, units, dates, and time zones.
-    flag: null
+    flag: HEARTH_NB_EVERYDAY_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-144
     scenarios:
-      - {id: math-everyday, handler: math_everyday, status: stub}
+      - {id: math-everyday, handler: math_everyday, flag_on: true}
+      - {id: math-everyday-flag-off, handler: math_everyday_flag_off, flag_on: false}
 
   - id: local-search
     description: Local file search through the Telegram channel.

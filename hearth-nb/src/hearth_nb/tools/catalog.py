@@ -16,6 +16,7 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
+_EVERYDAY_TOOLS = frozenset({"everyday_compute"})
 
 
 @dataclass(frozen=True)
@@ -89,6 +90,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
+    ToolCatalogEntry(
+        "everyday_compute",
+        "disabled",
+        "Math, units, dates, and time zones when HEARTH_NB_EVERYDAY_ENABLED.",
+    ),
 )
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
@@ -118,6 +124,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name in _EVERYDAY_TOOLS:
+        from hearth_nb.everyday_runtime import nb_everyday_enabled
+
+        return nb_everyday_enabled()
     return entry.status == "real"
 
 

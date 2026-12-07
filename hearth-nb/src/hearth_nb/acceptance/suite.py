@@ -25,6 +25,7 @@ _FLAGS = (
     "HEARTH_NB_URL_PREFETCH_ENABLED",
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+    "HEARTH_NB_EVERYDAY_ENABLED",
     "HEARTH_MCP_ENABLED",
 )
 _BLOCKED = ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")

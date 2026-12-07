@@ -18,6 +18,17 @@ def _ensure_engine_nb(argv: list[str]) -> list[str]:
     return ["--engine", "nb", *argv]
 
 
+def _maybe_enable_everyday_eval(argv: list[str]) -> None:
+    for i, arg in enumerate(argv):
+        if arg == "--dataset" and i + 1 < len(argv):
+            if "reliability-everyday" in argv[i + 1]:
+                os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
+            return
+        if arg.startswith("--dataset=") and "reliability-everyday" in arg:
+            os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
+            return
+
+
 def _ensure_nb_eval_egress() -> None:
     os.environ["HEARTH_EGRESS_EVAL_MODE"] = "1"
     if os.environ.get("HEARTH_EGRESS_LOG", "").strip():
@@ -33,6 +44,7 @@ def main() -> None:
     _ensure_nb_eval_egress()
     maybe_install_egress_logger()
     raw = list(sys.argv[1:])
+    _maybe_enable_everyday_eval(raw)
     if raw and raw[0] == "capture":
         from hearth_nb.eval.capture import run_capture
 
