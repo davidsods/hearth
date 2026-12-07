@@ -333,6 +333,13 @@ class HearthTelegramChannel(TelegramChannel):
         if document is not None:
             await self._process_inbound_document(message, int(chat_id), document)
             return
+        voice = getattr(message, "voice", None)
+        if voice is not None:
+            from hearth_nb.voice import voice_notes_enabled
+
+            if voice_notes_enabled():
+                await self._process_inbound_voice(message, int(chat_id), voice)
+            return
         text = str(getattr(message, "text", None) or "").strip()
         if not text or text.startswith("/"):
             return
@@ -344,6 +351,67 @@ class HearthTelegramChannel(TelegramChannel):
             metadata={"message_id": getattr(message, "message_id", None)},
             is_dm=is_private,
         )
+
+    async def _process_inbound_voice(
+        self, message: object, chat_id: int, voice: object
+    ) -> None:
+        from hearth_nb.voice.telegram_voice import (
+            make_voice_download_dir,
+            prepare_voice_turn,
+            voice_temp_cleanup,
+        )
+
+        duration = getattr(voice, "duration", None)
+        file_size = getattr(voice, "file_size", None)
+        tmp_dir: Path | None = None
+        path: Path | None = None
+        try:
+            if self._app is None:
+                from hearth_nb.voice.telegram_voice import VOICE_DOWNLOAD_ERROR_REPLY
+
+                await self.send(
+                    OutboundMessage(
+                        channel="telegram", chat_id=str(chat_id), content=VOICE_DOWNLOAD_ERROR_REPLY
+                    )
+                )
+                return
+            tmp_dir = make_voice_download_dir(self._settings)
+            path = tmp_dir / "voice.ogg"
+            tg_file = await self._app.bot.get_file(getattr(voice, "file_id"))
+            await tg_file.download_to_drive(custom_path=str(path))
+            transcript, meta, immediate = await prepare_voice_turn(
+                self._settings,
+                download_path=path,
+                duration_sec=int(duration) if duration is not None else None,
+                declared_bytes=int(file_size) if file_size is not None else None,
+            )
+            if immediate is not None:
+                await self.send(
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=immediate)
+                )
+                return
+            if not transcript:
+                return
+            is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
+            meta["message_id"] = getattr(message, "message_id", None)
+            await self._handle_message(
+                sender_id=str(chat_id),
+                chat_id=str(chat_id),
+                content=transcript,
+                metadata=meta,
+                is_dm=is_private,
+            )
+        except Exception:
+            from hearth_nb.voice.telegram_voice import VOICE_DOWNLOAD_ERROR_REPLY
+
+            logger.warning("Telegram voice download failed", exc_info=True)
+            await self.send(
+                OutboundMessage(
+                    channel="telegram", chat_id=str(chat_id), content=VOICE_DOWNLOAD_ERROR_REPLY
+                )
+            )
+        finally:
+            voice_temp_cleanup(tmp_dir)
 
     async def _process_inbound_document(
         self, message: object, chat_id: int, document: object
@@ -472,8 +540,8 @@ async def deliver_turn(
             )
         return
     deliveries: list[str] = []
+    meta = dict(message.metadata or {})
     try:
-        meta = dict(message.metadata or {})
         raw_msg_id = meta.get("message_id")
         source_message_id = (
             str(raw_msg_id) if raw_msg_id is not None and str(raw_msg_id).strip() else None
@@ -492,6 +560,11 @@ async def deliver_turn(
         reply = "Sorry, I could not complete that turn."
     if not reply:
         return
+    heard = (meta or {}).get("voice_heard_for_note")
+    if isinstance(heard, str) and heard.strip():
+        from hearth_nb.voice.telegram_voice import low_confidence_prefix
+
+        reply = low_confidence_prefix(heard) + reply
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
     await channel.send(
         OutboundMessage(
