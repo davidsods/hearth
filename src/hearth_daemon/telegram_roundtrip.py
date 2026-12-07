@@ -602,10 +602,12 @@ def grade_attempt(
         if traces_path is None:
             failures.append("cannot locate preferences.db without the traces database path")
         else:
-            ok, reason = _document_roundtrip_graders().grade_save_preference_reply(
+            graders = _document_roundtrip_graders()
+            ok, reason = graders.grade_save_preference_reply(
                 reply,
                 tools_invoked=trace.get("tools_invoked") or [],
                 preferences_db=traces_path.parent / "nb" / "preferences.db",
+                save_calls=graders.save_preference_calls_from_trace(trace),
             )
             if not ok:
                 failures.append(reason)

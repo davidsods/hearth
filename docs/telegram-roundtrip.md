@@ -21,7 +21,8 @@ Pass tokens must appear only in the file body (HEA-184), not in the caption; CI
 [`hearth_nb.test_quality.documents_roundtrip`](../hearth-nb/src/hearth_nb/test_quality/documents_roundtrip.py)
 rejects caption-echo grading.
 
-The nb document suite uses the test daemon with `HEARTH_NB_DOCUMENT_QA_ENABLED=1`
+The nb document suite uses the `com.hearth.nb-test` LaunchAgent, which sets
+`HEARTH_NB_DOCUMENT_QA_ENABLED=1` in `scripts/com.hearth.nb-test.plist.template`,
 and the default preference storage (`HEARTH_NB_PREFERENCE_TURN_ENABLED` off).
 Run it with `make roundtrip CASES=documents TARGET=nb`. The preference upload checks
 the trace for `save_preference` and reads `units=metric` from `nb/preferences.db`

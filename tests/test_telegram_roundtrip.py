@@ -127,12 +127,24 @@ class SuccessTraces:
         case = self.by[message.strip()]
         self.n += 1
         tools = [case.required_tool] if case.required_tool else []
+        spans = []
+        if case.required_tool == "save_preference":
+            spans.append(
+                {
+                    "kind": "tool",
+                    "name": "execute_tool save_preference",
+                    "attrs": {
+                        "tool": "save_preference",
+                        "arguments": '{"key": "units", "value": "metric"}',
+                    },
+                }
+            )
         return {
             "trace_id": f"trace{self.n:04d}",
             "user_message": message,
             "tools_invoked": tools,
             "model": "llama3.2",
-            "spans": [],
+            "spans": spans,
             "started_at": not_before,
         }
 
@@ -1102,3 +1114,46 @@ def _write_case(
         encoding="utf-8",
     )
     return path
+
+def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: Path) -> None:
+    from hearth_daemon.telegram_roundtrip import RoundtripCase, grade_attempt
+
+    case = RoundtripCase(
+        name="doc-save-preference",
+        message=None,
+        expect_regex=None,
+        max_latency_s=90,
+        required_tool="save_preference",
+        require_trace=True,
+        document_path=tmp_path / "pref.txt",
+        caption="Remember my units from this file.",
+        reply_grader="save_preference",
+    )
+    case.document_path.write_text("Preferred units: metric.\n", encoding="utf-8")
+    db = tmp_path / "nb" / "preferences.db"
+    db.parent.mkdir()
+    import sqlite3
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    traces_path = tmp_path / "traces.db"
+    traces_path.write_bytes(b"")
+    trace = {
+        "tools_invoked": ["save_preference"],
+        "spans": [
+            {
+                "kind": "tool",
+                "attrs": {
+                    "tool": "save_preference",
+                    "arguments": '{"key": "favorite_color", "value": "blue"}',
+                },
+            }
+        ],
+    }
+    failures = grade_attempt(
+        case, "Saved.", 0.1, trace, traces_path=traces_path
+    )
+    assert failures
+    assert any("this attempt" in item for item in failures)
+

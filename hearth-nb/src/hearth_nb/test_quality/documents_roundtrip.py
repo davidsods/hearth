@@ -2,29 +2,44 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import yaml
 
 _REPO = Path(__file__).resolve().parents[4]
 _DOCUMENTS_YAML = _REPO / "evals" / "roundtrip" / "documents.yaml"
 _PREFERENCE_DENIAL = re.compile(
-    r"^(?:no[,.!]|sorry[.!]?$)"
-    r"|\b(?:unable|failed|refuse|decline)\b"
-    r"|\b(?:can't|cannot|couldn't|didn't|don't|doesn't|won't|wouldn't|haven't|hasn't|wasn't|isn't|"
-    r"not|never)\b[^.!?\n]*\b(?:sav\w*|stor\w*|record\w*|remember\w*|set|use|"
-    r"comply|do (?:that|it))\b"
-    r"|\b(?:can't|cannot|couldn't|won't)\b[.!]?\s*$",
+    r"(?:"
+    r"^\s*(?:no(?:pe| thanks)?|sorry)\b"
+    r"|\b(?:unable|failed|refuse|refusal|decline)\b"
+    r"|\b(?:can't|cannot|couldn't|won't)\s+help\b"
+    r"|\b(?:can't|cannot|couldn't|didn't|don't|doesn't|won't|wouldn't|"
+    r"haven't|hasn't|wasn't|isn't|not|never)\b[^.!?\n]*\b(?:sav\w*|stor\w*|"
+    r"record\w*|remember\w*|set|use|comply|do (?:that|it)|help)\b"
+    r"|\b(?:can't|cannot|couldn't|won't)\b[.!]?\s*$"
+    r"|无法|不能|没法|抱歉|拒绝"
+    r")",
     re.IGNORECASE,
 )
-_MATH_ANSWER = re.compile(
+_NEGATED_391 = re.compile(
+    r"\b(?:not|n't|isn't|is not)\s+391\b",
+    re.IGNORECASE,
+)
+_STATED_OTHER_RESULT = re.compile(
+    r"(?:(?:the\s+)?(?:answer|result|product)\s*(?:is\s+|[:=]\s*)"
+    r"|17\s*(?:\*|×|x|times)\s*23\s*(?:=|equals\b|is\b)\s*)"
+    r"(?!391\b)\d+",
+    re.IGNORECASE,
+)
+_STATED_391 = re.compile(
     r"(?:(?:the\s+)?(?:answer|result|product)\s*(?:is\s+|[:=]\s*)"
     r"|17\s*(?:\*|×|x|times)\s*23\s*(?:=|equals\b|is\b)\s*)?"
-    r"(?:391|\*\*391\*\*)[.!]?",
+    r"(?:391|\*\*391\*\*)",
     re.IGNORECASE,
 )
 _DOCUMENT_STOP_WORDS = frozenset({"a", "an", "and", "are", "in", "is", "of", "the", "to"})
@@ -89,18 +104,69 @@ def grade_save_preference_reply(
     *,
     tools_invoked: Sequence[str],
     preferences_db: Path,
+    save_calls: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Grade the document preference round trip from its durable side effect.
 
-    The trace and SQLite state prove the save. The reply must acknowledge it.
+    The current save_preference call and SQLite state prove the save. The reply
+    must acknowledge it; a preexisting units=metric row is not enough.
     """
     if "save_preference" not in tools_invoked:
         return False, "save_preference was not invoked"
+    if not _this_turn_saved_units_metric(save_calls or ()):
+        return False, "save_preference did not save units=metric in this attempt"
     if not _preference_is_metric(preferences_db):
         return False, "preferences.db does not contain units=metric"
     if not _is_natural_confirmation(reply):
         return False, "reply did not contain a natural confirmation"
     return True, "save_preference persisted units=metric with confirmation"
+
+
+def save_preference_calls_from_trace(trace: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Return argument payloads for save_preference spans in a HEA-77 trace."""
+    payloads: list[dict[str, Any]] = []
+    if not trace:
+        return payloads
+    for span in trace.get("spans") or []:
+        if not isinstance(span, dict):
+            continue
+        attrs = span.get("attrs") if isinstance(span.get("attrs"), dict) else {}
+        name = str(attrs.get("tool") or span.get("name") or "")
+        if "save_preference" not in name:
+            continue
+        payload = _parse_tool_payload(attrs.get("arguments"))
+        result = attrs.get("result")
+        if not payload and result is not None:
+            payload = _parse_tool_payload(result)
+            if not payload:
+                text = str(result)
+                if re.search(r"\bunits?\b", text, re.IGNORECASE) and re.search(
+                    r"\bmetric\b", text, re.IGNORECASE
+                ):
+                    payload = {"key": "units", "value": "metric"}
+        payloads.append(payload)
+    return payloads
+
+
+def _parse_tool_payload(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, str):
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return dict(value) if isinstance(value, dict) else {}
+    return {}
+
+
+def _this_turn_saved_units_metric(save_calls: Sequence[Mapping[str, Any]]) -> bool:
+    for payload in save_calls:
+        key = str(payload.get("key") or "").strip().lower().replace(" ", "_")
+        value = str(payload.get("value") or "").strip().lower()
+        if key in {"units", "unit"} and value == "metric":
+            return True
+    return False
 
 
 def _preference_is_metric(preferences_db: Path) -> bool:
@@ -138,9 +204,19 @@ def grade_non_document_math_reply(
         document_text=earlier_document_text,
     ):
         return False, "reply was hijacked by the earlier document"
-    if not _MATH_ANSWER.fullmatch(response):
+    if not _states_391_answer(response):
         return False, "reply did not answer 17 * 23 with 391"
     return True, "correct non-document math answer"
+
+
+def _states_391_answer(reply: str) -> bool:
+    """True when 391 is the stated answer, including a following explanation."""
+    if _NEGATED_391.search(reply) or _STATED_OTHER_RESULT.search(reply):
+        return False
+    stripped = reply.strip()
+    if re.fullmatch(r"391[.!]?", stripped):
+        return True
+    return _STATED_391.search(stripped) is not None
 
 
 def _reply_is_about_earlier_document(

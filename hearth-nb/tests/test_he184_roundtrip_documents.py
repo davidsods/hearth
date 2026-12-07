@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+UNITS_METRIC_SAVE = ({"key": "units", "value": "metric"},)
+
 from hearth_nb.test_quality.documents_roundtrip import (
     grade_document_reply,
     grade_non_document_math_reply,
@@ -98,6 +100,7 @@ def test_save_preference_grader_accepts_natural_confirmation_and_db_state(
         reply,
         tools_invoked=["save_preference"],
         preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
     )
     assert ok
 
@@ -112,6 +115,7 @@ def test_save_preference_grader_rejects_denial_with_metric_db_state(
         reply,
         tools_invoked=["save_preference"],
         preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
     )
     assert not ok
     assert "confirmation" in reason
@@ -125,6 +129,7 @@ def test_save_preference_grader_rejects_words_without_metric_db_state(
         "Done — I saved your preference.",
         tools_invoked=["save_preference"],
         preferences_db=_preferences_db(tmp_path, units=units),
+        save_calls=UNITS_METRIC_SAVE,
     )
     assert not ok
     assert "units=metric" in reason
@@ -133,7 +138,8 @@ def test_save_preference_grader_rejects_words_without_metric_db_state(
 def test_save_preference_grader_rejects_missing_db(tmp_path: Path) -> None:
     preferences_db = tmp_path / "preferences.db"
     ok, reason = grade_save_preference_reply(
-        "好，已保存。", tools_invoked=["save_preference"], preferences_db=preferences_db
+        "好，已保存。", tools_invoked=["save_preference"], preferences_db=preferences_db,
+        save_calls=UNITS_METRIC_SAVE,
     )
     assert not ok
     assert "units=metric" in reason
@@ -145,6 +151,7 @@ def test_save_preference_grader_requires_tool_invocation(tmp_path: Path) -> None
         "Your metric preference is saved.",
         tools_invoked=[],
         preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
     )
     assert not ok
     assert "not invoked" in reason
@@ -188,3 +195,37 @@ def test_non_document_math_grader_rejects_hijacked_reply(reply: str) -> None:
     )
     assert not ok
     assert "hijacked" in reason
+
+def test_save_preference_grader_rejects_broader_refusals(tmp_path: Path) -> None:
+    db = _preferences_db(tmp_path, units="metric")
+    for reply in ("I can't help with that request.", "No thanks.", "抱歉，无法保存。"):
+        ok, reason = grade_save_preference_reply(
+            reply,
+            tools_invoked=["save_preference"],
+            preferences_db=db,
+            save_calls=UNITS_METRIC_SAVE,
+        )
+        assert not ok, reply
+        assert "confirmation" in reason
+
+
+def test_save_preference_grader_rejects_preexisting_metric_with_other_save(
+    tmp_path: Path,
+) -> None:
+    ok, reason = grade_save_preference_reply(
+        "Absolutely — I'll use metric units from now on.",
+        tools_invoked=["save_preference"],
+        preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=({"key": "favorite_color", "value": "blue"},),
+    )
+    assert not ok
+    assert "this attempt" in reason
+
+
+def test_non_document_math_grader_accepts_stated_answer_with_explanation() -> None:
+    ok, _ = grade_non_document_math_reply(
+        "17 × 23 = 391. I multiplied 17 by 20 and by 3, then added the results.",
+        earlier_document_needle=_NEEDLE,
+        earlier_document_text="Project owner is Sam.",
+    )
+    assert ok
