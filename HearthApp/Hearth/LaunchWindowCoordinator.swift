@@ -19,6 +19,12 @@ struct LaunchWindowCoordinator: View {
             .onReceive(NotificationCenter.default.publisher(for: .hearthOpenOnboarding)) { _ in
                 presentOnboardingWindow()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .hearthOpenSettings)) { _ in
+                openWindow(id: "hearth-settings")
+                DispatchQueue.main.async {
+                    HearthAppNavigation.focusHearthSettingsWindow()
+                }
+            }
     }
 
     private func presentOnboardingWindow() {

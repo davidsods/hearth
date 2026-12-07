@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Bootstrap hearth-nb into Application Support (separate venv from legacy hearth-daemon).
+set -euo pipefail
+
+REPO_ROOT="${1:?Usage: hearth-nb-bootstrap.sh <repo_root> <app_support_dir>}"
+APP_SUPPORT="${2:?Usage: hearth-nb-bootstrap.sh <repo_root> <app_support_dir>}"
+
+NB_PKG="${REPO_ROOT}/hearth-nb"
+LOCK="${NB_PKG}/requirements.hashes.lock"
+if [[ ! -f "${LOCK}" ]]; then
+  echo "error: hearth-nb requirements lock missing at ${LOCK}" >&2
+  exit 1
+fi
+if [[ ! -d "${NB_PKG}/src/hearth_nb" ]]; then
+  echo "error: hearth_nb sources not found under ${NB_PKG}" >&2
+  exit 1
+fi
+
+VENV="${APP_SUPPORT}/venv-nb"
+PYTHON_HINT="${APP_SUPPORT}/.python-for-venv"
+if [[ -f "${PYTHON_HINT}" ]]; then
+  PYTHON="$(tr -d '[:space:]' < "${PYTHON_HINT}")"
+  if [[ ! -x "${PYTHON}" ]]; then
+    echo "warning: ${PYTHON_HINT} points to missing interpreter; falling back to python3" >&2
+    PYTHON="$(command -v python3)"
+  fi
+else
+  PYTHON="$(command -v python3)"
+fi
+
+if [[ ! -x "${VENV}/bin/python" ]]; then
+  echo "Creating hearth-nb virtualenv at ${VENV}"
+  "${PYTHON}" -m venv "${VENV}"
+fi
+
+"${VENV}/bin/pip" install --upgrade pip wheel >/dev/null
+"${VENV}/bin/pip" install --require-hashes -r "${LOCK}"
+"${VENV}/bin/pip" install --no-deps -e "${NB_PKG}"
+echo "hearth-nb ready at ${VENV}/bin/python"

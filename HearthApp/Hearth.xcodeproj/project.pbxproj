@@ -37,6 +37,10 @@
 		E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003C /* StatusMenuModelTests.swift */; };
 		E1000000000000000000003F /* MacPreflightService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000003E /* MacPreflightService.swift */; };
 		E1000000000000000000004A /* HearthUninstallService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000004B /* HearthUninstallService.swift */; };
+		E10000000000000000000060 /* HearthEngineStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000061 /* HearthEngineStore.swift */; };
+		E10000000000000000000062 /* LaunchctlRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000063 /* LaunchctlRunner.swift */; };
+		E10000000000000000000064 /* HearthSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000065 /* HearthSettingsView.swift */; };
+		E10000000000000000000066 /* HearthEngineStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000067 /* HearthEngineStoreTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -74,6 +78,10 @@
 		E1000000000000000000003C /* StatusMenuModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusMenuModelTests.swift; sourceTree = "<group>"; };
 		E1000000000000000000003E /* MacPreflightService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPreflightService.swift; sourceTree = "<group>"; };
 		E1000000000000000000004B /* HearthUninstallService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthUninstallService.swift; sourceTree = "<group>"; };
+		E10000000000000000000061 /* HearthEngineStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthEngineStore.swift; sourceTree = "<group>"; };
+		E10000000000000000000063 /* LaunchctlRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchctlRunner.swift; sourceTree = "<group>"; };
+		E10000000000000000000065 /* HearthSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthSettingsView.swift; sourceTree = "<group>"; };
+		E10000000000000000000067 /* HearthEngineStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthEngineStoreTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -114,6 +122,9 @@
 				E10000000000000000000016 /* OllamaService.swift */,
 				E1000000000000000000003E /* MacPreflightService.swift */,
 				E1000000000000000000004B /* HearthUninstallService.swift */,
+				E10000000000000000000061 /* HearthEngineStore.swift */,
+				E10000000000000000000063 /* LaunchctlRunner.swift */,
+				E10000000000000000000065 /* HearthSettingsView.swift */,
 				E10000000000000000000017 /* OnboardingStore.swift */,
 				E10000000000000000000035 /* InstallState.swift */,
 				E10000000000000000000036 /* OnboardingDetection.swift */,
@@ -147,6 +158,7 @@
 				E10000000000000000000038 /* InstallStateTests.swift */,
 				E1000000000000000000005D /* HearthStatusTests.swift */,
 				E1000000000000000000003C /* StatusMenuModelTests.swift */,
+				E10000000000000000000067 /* HearthEngineStoreTests.swift */,
 			);
 			path = HearthTests;
 			sourceTree = "<group>";
@@ -295,6 +307,9 @@
 				E1000000000000000000000B /* AutoUpdateController.swift in Sources */,
 				E1000000000000000000000C /* IMessagePermissionChecker.swift in Sources */,
 				E1000000000000000000000D /* IMessageOnboardingStepView.swift in Sources */,
+				E10000000000000000000060 /* HearthEngineStore.swift in Sources */,
+				E10000000000000000000062 /* LaunchctlRunner.swift in Sources */,
+				E10000000000000000000064 /* HearthSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -306,6 +321,7 @@
 				E10000000000000000000034 /* InstallStateTests.swift in Sources */,
 				E1000000000000000000005B /* HearthStatusTests.swift in Sources */,
 				E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */,
+				E10000000000000000000066 /* HearthEngineStoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

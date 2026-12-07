@@ -529,8 +529,26 @@ async def serve_inbound(
             logger.exception("telegram delivery failed")
 
 
+def _resolve_telegram_token() -> str:
+    if os.environ.get("HEARTH_NB_TEST_DAEMON", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        return require_test_bot_token()
+    from hearth_nb.telegram_token_vault import find_token_in_sources
+
+    token = find_token_in_sources()
+    if not token:
+        raise RuntimeError(
+            "No Telegram bot token configured. Paste it in the Hearth setup wizard "
+            "or install the token vault under ~/Library/Application Support/Hearth/secrets/."
+        )
+    return token
+
+
 async def run_telegram_bot() -> None:
-    token = require_test_bot_token()
+    token = _resolve_telegram_token()
     install_log_redaction(token)
     logging.basicConfig(level=os.environ.get("HEARTH_LOG_LEVEL", "INFO"))
     install_log_redaction(token)

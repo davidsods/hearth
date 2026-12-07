@@ -71,8 +71,37 @@ final class AppState: ObservableObject {
         await runStatus(refreshOnly: false)
     }
 
+    private func activeVenvPython() -> URL {
+        HearthEngineConfig.current().venvPython(appSupport: paths.appSupportDirectory)
+    }
+
+    func applyEngineSelection(_ kind: HearthEngineKind) async {
+        let prior = HearthEngineStore.readKind()
+        guard prior != kind else { return }
+        let wasRunning = daemonRunning
+        if wasRunning {
+            stopDaemon()
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        HearthEngineStore.writeKind(kind)
+        if wasRunning {
+            if kind == .nb, let repo = paths.defaultRepoRootFromBundle()
+                ?? InstallState.load(from: paths.appSupportDirectory).map({
+                    URL(fileURLWithPath: $0.repoPath, isDirectory: true)
+                }) {
+                do {
+                    try await daemon.bootstrapNbEnvironment(repoRoot: repo)
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            }
+            startDaemon()
+        }
+        await runStatus(refreshOnly: true)
+    }
+
     private func runStatus(refreshOnly: Bool) async {
-        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
+        guard FileManager.default.fileExists(atPath: activeVenvPython().path) else {
             hearthStatus = HearthStatusSnapshot(
                 state: daemonRunning ? .starting : .off,
                 summary: "Hearth environment is not installed yet.",

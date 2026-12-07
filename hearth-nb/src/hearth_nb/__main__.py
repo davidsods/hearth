@@ -10,11 +10,15 @@ def main() -> None:
 
     maybe_install_egress_logger()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: python -m hearth_nb [telegram]")
+        print("usage: python -m hearth_nb [telegram|status]")
         raise SystemExit(0)
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
         command = sys.argv[1]
+    if command in ("status", "--status"):
+        from hearth_nb.status_cli import run_status
+
+        raise SystemExit(run_status())
     if command == "telegram":
         import asyncio
 
