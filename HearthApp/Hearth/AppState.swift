@@ -267,7 +267,7 @@ final class AppState: ObservableObject {
     }
 
     func revealEnv() {
-        NSWorkspace.shared.open(paths.appSupportDirectory)
+        NSWorkspace.shared.activateFileViewerSelecting([paths.envFile])
     }
 
     /// Opens the Welcome onboarding window from the menu bar, even after setup has completed.

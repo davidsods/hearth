@@ -121,6 +121,7 @@ def test_bootstrap_allowed_when_only_production_exists_but_run_uses_test_policy(
     assert_nb_bootstrap_allowed(tmp_path)
 
 
-def test_cutover_env_enables_cutover(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cutover_env_does_not_enable_cutover(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Application Support ``.env`` may set HEARTH_NB_CUTOVER; it must be ignored."""
     monkeypatch.setenv("HEARTH_NB_CUTOVER", "1")
-    assert nb_cutover_enabled() is True
+    assert nb_cutover_enabled() is False

@@ -126,6 +126,7 @@ final class DaemonManager {
           source "${SUP}/.env"
           set +a
         fi
+        unset HEARTH_NB_CUTOVER
         exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
         """
         let data = Data(script.utf8)

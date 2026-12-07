@@ -26,6 +26,13 @@ else
   GUARD_PYTHON="$(command -v python3)"
 fi
 export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
+if [[ -f "${APP_SUPPORT}/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "${APP_SUPPORT}/.env"
+  set +a
+fi
+unset HEARTH_NB_CUTOVER
 if ! "${GUARD_PYTHON}" -m hearth_nb cutover bootstrap-guard; then
   echo "error: hearth-nb bootstrap refused (production Telegram token source without cutover)." >&2
   exit 1

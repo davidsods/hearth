@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +13,8 @@ from hearth_nb.telegram_token_source import (
 
 HEARTH_APP_BUNDLE_ID = "com.hearth.app"
 CUTOVER_DEFAULTS_KEY = "hearthNbCutoverEnabled"
+# Intentionally not read from process environment: Application Support `.env` is sourced
+# by hearth-nb launch/bootstrap wrappers and must not be able to enable cutover.
 CUTOVER_ENV_VAR = "HEARTH_NB_CUTOVER"
 
 
@@ -22,8 +23,6 @@ def _truthy(value: str) -> bool:
 
 
 def nb_cutover_enabled() -> bool:
-    if _truthy(os.environ.get(CUTOVER_ENV_VAR, "")):
-        return True
     if sys.platform != "darwin":
         return False
     try:
@@ -49,7 +48,7 @@ def assert_resolved_source_allowed(home: Path | None = None) -> None:
         raise RuntimeError(
             "hearth-nb refuses the production Telegram token source "
             f"{ref.identifier} until cutover "
-            f"({CUTOVER_ENV_VAR}=1 or {CUTOVER_DEFAULTS_KEY} in {HEARTH_APP_BUNDLE_ID})."
+            f"({CUTOVER_DEFAULTS_KEY} in {HEARTH_APP_BUNDLE_ID}; {CUTOVER_ENV_VAR} in .env is ignored)."
         )
 
 
