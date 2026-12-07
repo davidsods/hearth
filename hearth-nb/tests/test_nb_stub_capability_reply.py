@@ -25,7 +25,10 @@ _DAEMON_UNAVAILABLE_EMAIL = (
 )
 
 
-def test_stub_reminder_sentence_matches_old_engine_verbatim() -> None:
+def test_stub_reminder_sentence_matches_old_engine_verbatim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
     assert MSG_STUB_REMINDER == _DAEMON_UNAVAILABLE_REMINDER
     assert stub_capability_template("Remind me at 5") == _DAEMON_UNAVAILABLE_REMINDER
 
@@ -86,7 +89,8 @@ def test_stub_skipped_when_send_email_tool_ran_for_approval() -> None:
     assert verify_claimed_actions(user_text, out, tool_results=records) == out
 
 
-def test_stub_reminder_replaces_false_success() -> None:
+def test_stub_reminder_replaces_false_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
     reply = finalize_stub_capability_turn_reply(
         "Remind me at 5",
         "TOOL_ERROR: research_web_page is only for explicit web lookup requests.",
@@ -116,10 +120,13 @@ def test_exact_reply_preserves_case_and_hyphens_over_model_drift() -> None:
     assert out_ack == "hearth-roundtrip-ack"
 
 
-def test_stub_reminder_not_rewritten_by_delete_claim_checker() -> None:
+def test_stub_reminder_not_rewritten_by_delete_claim_checker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Delete verify runs after stub forcing; stub sentences must not become MSG_DELETE."""
     from hearth_nb.action_verify import MSG_DELETE, verify_claimed_actions
 
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
     leaky = "I cancelled that — reminders are not wired up yet."
     out = verify_claimed_actions("Remind me at 5", leaky, tool_results=[])
     assert out == MSG_STUB_REMINDER
