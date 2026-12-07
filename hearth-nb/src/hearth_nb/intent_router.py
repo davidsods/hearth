@@ -65,6 +65,7 @@ class TurnIntent(str, Enum):
     REMINDER = "reminder"
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
+    UNDO = "undo"
 
 
 def classify_turn_intent(user_text: str) -> TurnIntent:
@@ -82,6 +83,12 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
+
+    from hearth_nb.action_journal import undo_enabled
+    from hearth_nb.undo_turn import user_message_requests_undo
+
+    if undo_enabled() and user_message_requests_undo(stripped):
+        return TurnIntent.UNDO
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
@@ -150,6 +157,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         TurnIntent.CAPABILITIES_HELP,
         TurnIntent.QUESTION_NO_TOOLS,
         TurnIntent.CHITCHAT_NO_TOOLS,
+        TurnIntent.UNDO,
     ):
         return no_tools_history_omit
 
