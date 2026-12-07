@@ -12,6 +12,17 @@ CASES ?= smoke
 REPEATS ?= 5
 TARGET ?= old
 REPORT ?= $(HOME)/.hearth/roundtrip-report.json
+NB_PYTHON ?= .venv-hearth-nb/bin/python
+
+.PHONY: eval-smoke eval-postmerge eval-nightly
+eval-smoke:
+	"$(PYTHON)" scripts/eval-tier.py smoke
+
+eval-postmerge:
+	"$(NB_PYTHON)" scripts/eval-tier.py postmerge
+
+eval-nightly:
+	"$(PYTHON)" scripts/eval-tier.py nightly
 
 .PHONY: roundtrip
 roundtrip:

@@ -74,7 +74,13 @@ async def _add(title: str, due_iso: str | None = None, **kw: Any):
     due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
     if isinstance(due, str):
         return due.removeprefix("CLARIFY:").strip()
-    _, msg = await _svc().create(chat_id=cid, source_message_id=sid, text=title, due=due, tz=default_user_timezone())
+    row, msg = await _svc().create(
+        chat_id=cid, source_message_id=sid, text=title, due=due, tz=default_user_timezone()
+    )
+    if msg.startswith("Reminder set"):
+        from hearth_nb.action_journal import record_reminder_create
+
+        record_reminder_create(chat_id=cid, reminder=row, source_message_id=sid)
     return msg
 
 
@@ -90,8 +96,18 @@ async def _status(reminder_id: str | None, text_match: str | None, status: str, 
     row = _find(svc, cid, reminder_id, text_match)
     if row is None:
         return "TOOL_ERROR: No matching open reminder."
+    prior_status = row.status
     svc.unschedule(row.id)
     svc.store.set_status(row.id, status)
+    if status == "canceled" and prior_status == "pending":
+        from hearth_nb.action_journal import record_reminder_cancel
+
+        _, sid, _ = _ctx()
+        record_reminder_cancel(
+            chat_id=cid,
+            prior=row,
+            source_message_id=sid,
+        )
     verb = "Canceled" if status == "canceled" else "Completed"
     return f"{verb} reminder: {row.text}."
 
