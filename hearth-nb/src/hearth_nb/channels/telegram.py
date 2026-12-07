@@ -44,6 +44,7 @@ from hearth_nb.channels.telegram_confirm import (
     callback_store_for_gate,
     confirm_buttons_enabled_from_env,
     decode_confirm_button,
+    merge_deterministic_approval_reply,
 )
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
@@ -708,6 +709,8 @@ async def deliver_turn(
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
             await progress.finish()
+    if confirm_buttons_enabled_from_env() and gate.has_pending(chat_id):
+        reply = merge_deterministic_approval_reply(reply, gate, chat_id)
     if not reply:
         return
     heard = (meta or {}).get("voice_heard_for_note")

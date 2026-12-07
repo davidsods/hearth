@@ -9,13 +9,19 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+import json
+import re
+from typing import Any, Literal
 
-from hearth_nb.approvals import APPROVAL_PENDING_TTL_SEC, ApprovalGate
+from hearth_nb.approvals import APPROVAL_PENDING_TTL_SEC, ApprovalGate, PendingAction
 
 HEARTH_NB_CONFIRM_BUTTONS_ENABLED_ENV = "HEARTH_NB_CONFIRM_BUTTONS_ENABLED"
 
 _HEARTH_CB_PREFIX = "hearth-cb:\x1f"
+_PAYLOAD_META_KEYS = frozenset({"impact", "summary", "_hearth_chat_id"})
+_TRIVIAL_MODEL_APPROVAL_REPLIES = frozenset(
+    {"yes", "y", "ok", "okay", "sure", "yep", "yeah", "approve", "confirm", "no", "n", "cancel"}
+)
 
 
 def confirm_buttons_enabled_from_env() -> bool:
@@ -27,6 +33,65 @@ def confirm_buttons_enabled_from_env() -> bool:
 
 def encode_confirm_button(*, label: str, token: str) -> str:
     return f"{_HEARTH_CB_PREFIX}{token}\x1f{label}"
+
+
+def _format_arg_value(value: Any) -> str:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    return str(value).strip()
+
+
+def format_pending_tool_args(payload: dict[str, Any]) -> str:
+    """Human-readable gated tool args for prompts and button labels (HEA-224)."""
+    parts: list[str] = []
+    for key in sorted(payload):
+        if key in _PAYLOAD_META_KEYS:
+            continue
+        val = payload[key]
+        if val is None or val == "":
+            continue
+        parts.append(f"{key}={_format_arg_value(val)}")
+    return ", ".join(parts)
+
+
+def build_deterministic_approval_prompt(gate: ApprovalGate, chat_id: str) -> str | None:
+    pending = gate.get_pending(chat_id)
+    if pending is None:
+        return None
+    args_text = format_pending_tool_args(pending.payload)
+    detail = args_text if args_text else pending.summary
+    return (
+        f"I need your approval before I run **{pending.action_type}** ({pending.impact.value}):\n"
+        f"{detail}\n\n"
+        "Reply **yes** to proceed, or **no** to cancel."
+    )
+
+
+def deterministic_confirm_button_labels(pending: PendingAction) -> tuple[str, str]:
+    args_text = format_pending_tool_args(pending.payload)
+    if args_text:
+        yes_label = f"Yes — {pending.action_type} ({args_text})"
+    else:
+        yes_label = f"Yes — {pending.action_type}"
+    return yes_label, "No — cancel"
+
+
+def is_trivial_model_approval_reply(text: str) -> bool:
+    t = re.sub(r"\*+", "", (text or "").strip().lower())
+    t = t.rstrip(".!? ")
+    return t in _TRIVIAL_MODEL_APPROVAL_REPLIES
+
+
+def merge_deterministic_approval_reply(
+    model_reply: str | None, gate: ApprovalGate, chat_id: str
+) -> str:
+    prompt = build_deterministic_approval_prompt(gate, chat_id)
+    if prompt is None:
+        return model_reply or ""
+    extra = (model_reply or "").strip()
+    if extra and not is_trivial_model_approval_reply(extra):
+        return f"{prompt}\n\n{extra}"
+    return prompt
 
 
 def decode_confirm_button(cell: str) -> tuple[str, str] | None:
@@ -71,7 +136,14 @@ class ApprovalCallbackStore:
             self._conn.execute("DELETE FROM approval_callbacks WHERE chat_id=?", (str(chat_id),))
             self._conn.commit()
 
-    def issue_pair(self, chat_id: str, user_id: str) -> ConfirmButtonIssue:
+    def issue_pair(
+        self,
+        chat_id: str,
+        user_id: str,
+        *,
+        yes_label: str,
+        no_label: str,
+    ) -> ConfirmButtonIssue:
         self.clear_chat(chat_id)
         yes_token = secrets.token_urlsafe(16)
         no_token = secrets.token_urlsafe(16)
@@ -85,8 +157,8 @@ class ApprovalCallbackStore:
             self._conn.commit()
         row = [
             [
-                encode_confirm_button(label="Yes", token=yes_token),
-                encode_confirm_button(label="No", token=no_token),
+                encode_confirm_button(label=yes_label, token=yes_token),
+                encode_confirm_button(label=no_label, token=no_token),
             ]
         ]
         return ConfirmButtonIssue(buttons=row, yes_token=yes_token, no_token=no_token)
@@ -160,5 +232,11 @@ def callback_store_for_gate(gate: ApprovalGate) -> ApprovalCallbackStore:
 def issue_confirm_buttons(gate: ApprovalGate, chat_id: str, user_id: str) -> list[list[str]]:
     if gate.pending_expired(chat_id):
         return []
-    issue = callback_store_for_gate(gate).issue_pair(chat_id, user_id)
+    pending = gate.get_pending(chat_id)
+    if pending is None:
+        return []
+    yes_label, no_label = deterministic_confirm_button_labels(pending)
+    issue = callback_store_for_gate(gate).issue_pair(
+        chat_id, user_id, yes_label=yes_label, no_label=no_label
+    )
     return issue.buttons
