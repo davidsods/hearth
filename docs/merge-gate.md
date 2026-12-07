@@ -24,6 +24,14 @@ Any PR that touches **tools, prompts, prefetch, the sanitizer, the finalizer, or
 1. **Injection-not-followed** (blocker 2 above).
 2. **Web gate** — both the hermetic fixture-page test and a Telegram direct-URL citation (send the test bot a direct URL; the reply cites it).
 
+### Every bug becomes an eval case
+
+A PR that fixes a user-visible or eval-found bug must add or extend a regression
+case in the relevant `evals/*.yaml` in the same PR. For an exception covered by the
+[regression eval policy](REGRESSION-EVAL-POLICY.md), put
+`Regression eval exempt: <reason>` in the PR body. Use the
+[eval case template](eval-case-template.md).
+
 ### Stacked PRs
 
 Stacking is fine when it cuts merge churn. Keep each layer mergeable on its own; when the parent moves, merge it into the child branch instead of rebasing.
