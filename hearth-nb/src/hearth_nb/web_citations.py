@@ -11,6 +11,10 @@ import html as html_module
 import re
 from urllib.parse import urlsplit
 
+from hearth_nb.citation_markers import (
+    HEARTH_NB_STRIP_CITATION_MARKERS_ENABLED_ENV,
+    strip_stray_citation_markers_from_reply_if_enabled,
+)
 from hearth_nb.research_url_policy import normalize_research_url
 
 PAGE_READ_NOTE = (
@@ -117,6 +121,7 @@ def ensure_web_sources_cited(
     partial_user_url_failures: bool = False,
 ) -> str:
     """Web answers name a title and URL for each page that was actually read."""
+    reply = strip_stray_citation_markers_from_reply_if_enabled(reply or "")
     if not (reply or "").strip():
         return reply
     if _reply_denies_reliable_answer(reply) and not partial_user_url_failures:
