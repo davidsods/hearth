@@ -64,6 +64,7 @@ class TurnIntent(str, Enum):
     CAPABILITIES_HELP = "capabilities_help"
     REMINDER = "reminder"
     CALENDAR_READ = "calendar_read"
+    BRIEFING = "briefing"
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
 
@@ -99,6 +100,11 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if nb_calendar_read_enabled() and user_message_requests_calendar_read(stripped):
         return TurnIntent.CALENDAR_READ
+
+    from hearth_nb.briefing.runtime import nb_briefing_enabled, user_message_requests_briefing_action
+
+    if nb_briefing_enabled() and user_message_requests_briefing_action(stripped):
+        return TurnIntent.BRIEFING
 
     from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
 
@@ -233,6 +239,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=CALENDAR_READ_TOOL_NAMES,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.BRIEFING:
+        from hearth_nb.briefing.runtime import briefing_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=briefing_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

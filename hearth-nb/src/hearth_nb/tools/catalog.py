@@ -16,6 +16,7 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
+_BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 _NOTEBOOK_TOOLS = frozenset({
@@ -97,6 +98,16 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "disabled",
         "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
     ),
+    ToolCatalogEntry(
+        "configure_daily_briefing",
+        "disabled",
+        "Daily briefing when HEARTH_NB_BRIEFING_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "stop_daily_briefing",
+        "disabled",
+        "Daily briefing when HEARTH_NB_BRIEFING_ENABLED.",
+    ),
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
@@ -165,6 +176,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.calendar_read import nb_calendar_read_enabled
 
         return nb_calendar_read_enabled()
+    if entry.name in _BRIEFING_TOOLS:
+        from hearth_nb.briefing.runtime import nb_briefing_enabled
+
+        return nb_briefing_enabled()
     if entry.name in _LIST_TOOLS:
         return nb_lists_enabled()
     if entry.name == "send_outbound_message":
