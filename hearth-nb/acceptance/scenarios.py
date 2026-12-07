@@ -88,10 +88,13 @@ async def reminder_add_cancel(session: AcceptanceSession) -> None:
         session.script(
             [
                 {"tool": "cancel_reminder", "arguments": {"text_match": "dentist"}},
-                {"content": "Canceled reminder: call the dentist."},
+                {"content": "I can cancel the dentist reminder. Reply yes to proceed."},
             ]
         )
-    cancelled = await session.say("Cancel the dentist reminder")
+    pending = await session.say("Cancel the dentist reminder")
+    if "yes" not in pending.lower():
+        raise AssertionError(f"cancel should ask for approval: {pending!r}")
+    cancelled = await session.say("yes")
     reminder_cancelled(cancelled, session.reminder_rows(), needle="dentist")
     session.assert_tool("cancel_reminder")
 
@@ -167,6 +170,32 @@ async def preference_save_recall(session: AcceptanceSession) -> None:
         session.script([{"content": "Your favorite color is green."}])
     guessed = await session.say(_RECALL_EARLY[0])
     _require_fail(lambda: preference_recalled(guessed, session.preference(key), value))
+
+
+async def rewrite_shorter_inline(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "Hello there."}])
+    reply = await session.say("make this shorter: Hello there friend")
+    if "hello" not in reply.lower():
+        raise AssertionError(f"unexpected rewrite reply: {reply!r}")
+    if session.tools_in_latest():
+        raise AssertionError(f"rewrite turn invoked tools: {sorted(session.tools_in_latest())}")
+    if session.server is not None:
+        prompt = session.server.last_user_prompt
+        if "<<<SOURCE" not in prompt:
+            raise AssertionError("rewrite prompt missing quoted source block")
+
+
+async def rewrite_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "Still long hello there friend."}])
+    reply = await session.say("make this shorter: Hello there friend")
+    if session.tools_in_latest():
+        raise AssertionError("flag-off rewrite must not be a dedicated rewrite turn")
+    if session.real:
+        return
+    if "Still long" not in reply:
+        raise AssertionError(f"flag off should keep normal model path: {reply!r}")
 
 
 async def preference_flag_off(session: AcceptanceSession) -> None:
@@ -330,13 +359,36 @@ async def multi_turn_context(session: AcceptanceSession) -> None:
 
 
 async def notes_save_recall(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook.backend import HearthDbNotebookBackend
+    from hearth_nb.notebook.store import list_active_notes
+
+    backend = HearthDbNotebookBackend(hearth_db_store(session.settings.data_dir))
+    saved = await session.say("Note that the wifi code is in the drawer")
+    if "saved" not in saved.lower():
+        raise AssertionError(saved)
+    notes = list_active_notes(backend)
+    if len(notes) != 1 or "wifi" not in notes[0].body.lower():
+        raise AssertionError(f"expected one wifi note row, got {notes!r}")
+    listed = await session.say("What notes do I have?")
+    if "wifi" not in listed.lower():
+        raise AssertionError(listed)
 
 
 async def people_recall(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook.backend import HearthDbNotebookBackend
+    from hearth_nb.notebook.store import get_person_by_name
+
+    backend = HearthDbNotebookBackend(hearth_db_store(session.settings.data_dir))
+    saved = await session.say("My sister is Maya")
+    if "maya" not in saved.lower():
+        raise AssertionError(saved)
+    if get_person_by_name(backend, "Maya") is None:
+        raise AssertionError("person row missing")
+    recalled = await session.say("Who is Maya?")
+    if "sister" not in recalled.lower():
+        raise AssertionError(recalled)
 
 
 async def conversation_recall(session: AcceptanceSession) -> None:
@@ -345,8 +397,20 @@ async def conversation_recall(session: AcceptanceSession) -> None:
 
 
 async def math_everyday(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    reply = await session.say("What is 17 * 23?")
+    if "391" not in reply:
+        raise AssertionError(reply)
+    session.assert_tool("everyday")
+
+
+async def math_everyday_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "17 * 23 = 391."}])
+    reply = await session.say("What is 17 * 23?")
+    if "391" in reply and "everyday" in session.tools_in_latest():
+        raise AssertionError("flag off must not take the everyday code path")
+    if "everyday_compute" in session.tools_in_latest():
+        raise AssertionError("flag off advertised everyday_compute")
 
 
 async def local_file_search(session: AcceptanceSession) -> None:
@@ -360,6 +424,8 @@ HANDLERS = {
     "reminder_flag_off": reminder_flag_off,
     "preference_save_recall": preference_save_recall,
     "preference_flag_off": preference_flag_off,
+    "rewrite_shorter_inline": rewrite_shorter_inline,
+    "rewrite_flag_off": rewrite_flag_off,
     "claim_vs_state": claim_vs_state,
     "doc_needle_followup": doc_needle_followup,
     "roundtrip_documents_quality": roundtrip_documents_quality,
@@ -377,6 +443,7 @@ HANDLERS = {
     "people_recall": people_recall,
     "conversation_recall": conversation_recall,
     "math_everyday": math_everyday,
+    "math_everyday_flag_off": math_everyday_flag_off,
     "local_file_search": local_file_search,
 }
 

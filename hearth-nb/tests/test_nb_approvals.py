@@ -21,6 +21,7 @@ GATED = [
     ("create_calendar_event", {"title": "T", "start_iso": "2026-06-01T10:00:00", "end_iso": "2026-06-01T11:00:00", "attendees": ["x@y.com"]}),
     ("propose_skill", {"name": "n", "description": "d", "instructions": "i"}),
     ("send_outbound_message", {"recipient": "Sam", "body": "hi"}),
+    ("cancel_reminder", {"text_match": "dentist"}),
     ("clear_list", {"list_name": "groceries"}),
 ]
 
@@ -72,7 +73,7 @@ def test_tagged_pause_count(gate: ApprovalGate) -> None:
         return runs, paused
 
     runs, paused = asyncio.run(_run())
-    assert runs == 0 and paused == len(TOOL_IMPACT)
+    assert runs == 0 and paused == len(GATED)
 
 
 def test_runs_after_yes(gate: ApprovalGate) -> None:
