@@ -62,7 +62,9 @@ Proprietary product code; optional extras (e.g. Telethon for round-trip only) st
 
 1. Every new **user-facing** ticket ships behind a **default-off feature flag**. Turn the flag **on** only after the **Mac eval** and **test-bot round trips** pass.
 2. A ticket or PR touches **at most one** [hot file](#hot-files) and about **400 changed lines**. Split anything bigger.
+   - **Cutover exception (temporary):** a PR labeled `cutover` is exempt from the ~400-line and one-hot-file limits **only when most (>50%) of its changed lines are renames or deletions** (git rename detection, `-M`). New or rewritten code in a cutover PR still counts and still splits at ~400 lines. The `Cutover guard` CI job (`scripts/ci-cutover-guard.py`) reports the split. **Expires when `src/hearth_daemon` is deleted**; remove this bullet and the guard in that PR.
 3. Every merge gets its **record line** (`PR | sha | CI | eval | flag | ticket | model+fast`) plus a **test-bot smoke run within 10 minutes** (see [merge gate](docs/merge-gate.md#f-merge-record)).
+4. **`src/hearth_daemon` is frozen** (hearth-nb cutover). The `Cutover guard` CI job fails any PR that changes files under `src/hearth_daemon/` unless it has the `cutover` label; under the label, deletions and moves out of hearth_daemon are the expected change. Port fixes to `hearth-nb` instead. Expires with the directory.
 
 Use the [feature ticket template](.github/ISSUE_TEMPLATE/feature.md) on GitHub (same checklist in Linear).
 
