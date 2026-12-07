@@ -214,4 +214,5 @@ async def deliver_inbound_document_turn(
         model_reply=model_reply,
         kept=ingested.kept,
         at_end=doc_view.at_end,
+        read_was_partial=doc_view.read_was_partial,
     )
