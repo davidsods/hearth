@@ -7,8 +7,6 @@ without this module importing hearth_daemon. Production leaves the hooks unset.
 from __future__ import annotations
 
 import contextvars
-import os
-import subprocess
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -76,13 +74,10 @@ def eval_fetch_hook() -> _FetchHook | None:
     return _EVAL_FETCH.get()
 
 
-def search_web_sync(query: str, *, max_results: int = 5) -> str:
-    """Sync no-account search with one context-managed DDGS client per attempt."""
+def _free_engine_search_sync(query: str, *, max_results: int) -> list[str]:
+    """No-account DDGS rotation (unchanged free-engine cap and backends)."""
     from ddgs import DDGS
 
-    q = (query or "").strip()
-    if not q:
-        return "TOOL_ERROR: empty search query"
     backoff_total = 0.0
     rate_limit_count = 0
     for backend in (*_SEARCH_BACKENDS, *_SUPPLEMENT_BACKENDS):
@@ -95,7 +90,7 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
             # DDGS has no close() (its primp client does not expose one); __exit__ is
             # still mandatory so future DDGS releases cannot outlive this tool span.
             with DDGS(timeout=5) as client:
-                rows = client.text(q, max_results=max_results, backend=backend) or []
+                rows = client.text(query, max_results=max_results, backend=backend) or []
         except Exception as exc:  # DDGS exposes backend HTTP status only in some failures.
             status = _http_status(exc)
             if status == 403:
@@ -112,8 +107,23 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
                 rate_limit_count += 1
             continue
         if lines := _result_urls(rows, max_results):
-            return "Search results:\n" + "\n".join(lines)
-    if lines := _tavily_urls(q, max_results):
+            return lines
+    return []
+
+
+def search_web_sync(query: str, *, max_results: int = 5) -> str:
+    """Sync search: optional Tavily slot, then no-account engines."""
+    from hearth_nb.tavily_search import tavily_enabled, tavily_search_urls
+
+    q = (query or "").strip()
+    if not q:
+        return "TOOL_ERROR: empty search query"
+    if tavily_enabled():
+        urls, _reason = tavily_search_urls(q, max_results=max_results)
+        if urls:
+            return "Search results:\n" + "\n".join(urls)
+    lines = _free_engine_search_sync(q, max_results=max_results)
+    if lines:
         return "Search results:\n" + "\n".join(lines)
     return "TOOL_ERROR: web search failed across all available backends"
 
@@ -136,43 +146,6 @@ def _http_status(exc: Exception) -> int | None:
         if str(status) in text:
             return status
     return None
-
-
-def _tavily_key() -> str | None:
-    if key := os.environ.get("HEARTH_TAVILY_API_KEY", "").strip():
-        return key
-    try:
-        result = subprocess.run(
-            ["security", "find-generic-password", "-s", "hearth-tavily", "-w"],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=2,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode == 0 and (key := result.stdout.strip()):
-        return key
-    return None
-
-
-def _tavily_urls(query: str, max_results: int) -> list[str]:
-    """Use Tavily only after DDGS failed, and never probe it without a key."""
-    key = _tavily_key()
-    if not key:
-        return []
-    try:
-        response = httpx.post(
-            "https://api.tavily.com/search",
-            json={"api_key": key, "query": query, "max_results": max_results},
-            timeout=5.0,
-        )
-        response.raise_for_status()
-        payload = response.json()
-    except (httpx.HTTPError, ValueError):
-        return []
-    rows = payload.get("results") if isinstance(payload, dict) else None
-    return _result_urls(rows, max_results)
 
 
 async def search_web(query: str, *, max_results: int = 5) -> str:

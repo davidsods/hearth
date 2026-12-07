@@ -1,0 +1,181 @@
+"""Optional Tavily web search slot (HEARTH_NB_TAVILY_ENABLED; plain httpx, no SDK).
+
+Tavily's Python SDK is MIT but adds a dependency; this module uses stdlib + httpx
+like the rest of hearth-nb web search.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import threading
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from hearth_nb import tracing
+
+HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
+HEARTH_NB_TAVILY_API_KEY_ENV = "HEARTH_NB_TAVILY_API_KEY"
+_TAVILY_KEYCHAIN_SERVICE = "hearth-tavily"
+_TAVILY_SEARCH_URL = "https://api.tavily.com/search"
+_DEFAULT_DAILY_CAP = 30
+_COUNTER_NAME = "tavily_daily.json"
+_REGISTERED_KEYS: set[str] = set()
+_REGISTERED_LOCK = threading.Lock()
+_COUNTER_LOCK = threading.Lock()
+
+
+def tavily_enabled() -> bool:
+    raw = os.environ.get(HEARTH_NB_TAVILY_ENABLED_ENV)
+    if raw is None or not str(raw).strip():
+        return False
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
+        return False
+    return val in {"1", "true", "yes", "on"}
+
+
+def _nb_data_dir() -> Path:
+    root = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+    nb = root / "nb"
+    nb.mkdir(parents=True, exist_ok=True)
+    return nb
+
+
+def _daily_cap() -> int:
+    raw = (os.environ.get("HEARTH_NB_TAVILY_DAILY_CAP") or "").strip()
+    if raw.isdigit():
+        return max(1, int(raw))
+    return _DEFAULT_DAILY_CAP
+
+
+def _counter_path() -> Path:
+    return _nb_data_dir() / _COUNTER_NAME
+
+
+def _read_counter() -> tuple[str, int]:
+    path = _counter_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return date.today().isoformat(), 0
+    if not isinstance(payload, dict):
+        return date.today().isoformat(), 0
+    day = str(payload.get("day") or "")
+    count = int(payload.get("count") or 0)
+    today = date.today().isoformat()
+    if day != today:
+        return today, 0
+    return today, max(0, count)
+
+
+def _write_counter(day: str, count: int) -> None:
+    path = _counter_path()
+    path.write_text(json.dumps({"day": day, "count": count}), encoding="utf-8")
+
+
+def _reserve_tavily_call() -> str | None:
+    """Return None when a call is allowed, or a fallback reason when capped."""
+    cap = _daily_cap()
+    with _COUNTER_LOCK:
+        day, count = _read_counter()
+        if count >= cap:
+            return f"tavily daily cap reached ({cap}/day)"
+        _write_counter(day, count + 1)
+    return None
+
+
+def load_tavily_api_key() -> str | None:
+    if key := os.environ.get(HEARTH_NB_TAVILY_API_KEY_ENV, "").strip():
+        return key
+    try:
+        result = subprocess.run(
+            ["security", "find-generic-password", "-s", _TAVILY_KEYCHAIN_SERVICE, "-w"],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode == 0 and (key := result.stdout.strip()):
+        return key
+    return None
+
+
+def register_tavily_key_redaction(api_key: str) -> None:
+    cleaned = str(api_key).strip()
+    if len(cleaned) < 6:
+        return
+    with _REGISTERED_LOCK:
+        if cleaned in _REGISTERED_KEYS:
+            return
+        _REGISTERED_KEYS.add(cleaned)
+    turn = tracing.current_turn()
+    if turn is not None and turn.runtime is not None:
+        turn.runtime.redactor.add_secret(cleaned)
+    with tracing._RUNTIMES_LOCK:
+        for runtime in tracing._RUNTIMES.values():
+            runtime.redactor.add_secret(cleaned)
+
+
+def _result_urls(rows: object, max_results: int) -> list[str]:
+    if not isinstance(rows, list):
+        return []
+    urls: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if href := str(row.get("href") or row.get("url") or "").strip():
+            urls.append(href)
+    return urls[:max_results]
+
+
+def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] | None, str | None]:
+    """Try Tavily when enabled. Returns (urls, None) on success or (None, fallback_reason)."""
+    if not tavily_enabled():
+        return None, None
+    key = load_tavily_api_key()
+    if not key:
+        reason = "tavily enabled but no API key configured"
+        tracing.trace_event("web_search.tavily.fallback", reason=reason)
+        return None, reason
+    register_tavily_key_redaction(key)
+    if cap_reason := _reserve_tavily_call():
+        tracing.trace_event("web_search.tavily.fallback", reason=cap_reason)
+        return None, cap_reason
+    tracing.trace_event("web_search.tavily.attempt", query=query, max_results=max_results)
+    try:
+        response = httpx.post(
+            _TAVILY_SEARCH_URL,
+            json={"query": query, "max_results": max_results},
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=5.0,
+        )
+        response.raise_for_status()
+        payload: Any = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        reason = f"tavily error: {type(exc).__name__}"
+        tracing.trace_event("web_search.tavily.fallback", reason=reason)
+        return None, reason
+    rows = payload.get("results") if isinstance(payload, dict) else None
+    urls = _result_urls(rows, max_results)
+    if urls:
+        tracing.trace_event("web_search.tavily.ok", url_count=len(urls))
+        return urls, None
+    reason = "tavily returned no results"
+    tracing.trace_event("web_search.tavily.fallback", reason=reason)
+    return None, reason
+
+
+def reset_tavily_daily_counter_for_tests() -> None:
+    """Hermetic tests only."""
+    with _COUNTER_LOCK:
+        path = _counter_path()
+        with contextlib.suppress(OSError):
+            path.unlink()
