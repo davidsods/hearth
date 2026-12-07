@@ -539,8 +539,9 @@ def _remember_turn(
     state: TurnIntegrityState | None = None,
     doc_view: object | None = None,
     file_context: str | None = None,
+    carry_untrusted: bool = False,
 ) -> None:
-    """Store one completed turn. Document and uploaded-file text are untrusted."""
+    """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
     sources = _tool_output_text(state) if state is not None else []
@@ -553,7 +554,20 @@ def _remember_turn(
         user_text,
         reply,
         tool_outputs=sources,
-        untrusted=doc_view is not None or bool(file_context and file_context.strip()),
+        untrusted=(
+            doc_view is not None
+            or bool(file_context and file_context.strip())
+            or carry_untrusted
+        ),
+    )
+
+
+def remember_channel_turn(settings: HearthSettings, chat_id: str, user_text: str, reply: str) -> None:
+    """Store a completed turn that never entered ``chat`` (approval, help)."""
+    if not settings.thread_history_enabled or not (reply or "").strip():
+        return
+    ThreadHistory(settings.data_dir / "nb", str(chat_id), settings.ollama_num_ctx).append(
+        user_text, reply
     )
 
 
@@ -673,6 +687,7 @@ async def chat(
             memory=_hearth_db_for_undo(settings.data_dir),
         )
         set_reminder_turn_context(None)
+        _remember_turn(history, user_text, finalized)
         return finalized
     if nb_briefing_enabled():
         set_briefing_turn_context(
@@ -966,12 +981,15 @@ async def chat(
             workspace=config.workspace_path,
             session_key="hearth-nb",
         )
+        saw_untrusted_history = False
         try:
             # One replay source. Stored thread history wins so prior rows are not sent again.
             if history is not None and history.messages(10**12):
                 used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
                 room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
-                replay = history.messages(max(0, estimated_tokens_to_chars(room)))
+                budget_chars = max(0, estimated_tokens_to_chars(room))
+                replay = history.messages(budget_chars)
+                saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
             else:
                 replay = replay_text_messages(prior_messages or ())
             if replay:
@@ -1017,6 +1035,7 @@ async def chat(
                     state=state,
                     doc_view=doc_view,
                     file_context=file_context,
+                    carry_untrusted=saw_untrusted_history,
                 )
             return result.final_content
         if result.error:

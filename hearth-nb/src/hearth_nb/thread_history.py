@@ -25,6 +25,7 @@ MAX_TURNS = 8
 MAX_CHARS = 8192
 _UNTRUSTED = "untrusted"
 _REPLAY_LABEL = "replayed-tool-output"
+_FILTERED_NOTE = "[content filtered]"
 
 _TOOL_NARRATION = re.compile(
     r"\b(?:research_web_page|search_web)\b[^\n]{0,60}\breturned\b",
@@ -62,11 +63,18 @@ def _is_tool_output_derived(text: str) -> bool:
 
 
 def _plain_tool_text(text: str) -> str:
-    """Page text with any existing fence removed, so truncation cannot slice a wrapper."""
+    """Page text with any existing fence removed, so truncation cannot slice a wrapper.
+
+    When the sanitizer removes everything, return a fixed note. Falling back to the
+    raw text would let a later length cut drop the trigger and store the rest.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return ""
     from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
 
-    plain = page_plaintext_from_tool_payload(text).strip()
-    return plain or (text or "").strip()
+    plain = page_plaintext_from_tool_payload(raw).strip()
+    return plain or _FILTERED_NOTE
 
 
 def fence_untrusted_tool_output(text: str) -> str:
@@ -251,6 +259,20 @@ class ThreadHistory:
             elif role == "assistant":
                 replayed.extend(replay_stored_assistant(message))
         return replayed
+
+    def replay_contains_untrusted(self, available_chars: int) -> bool:
+        """True when the same window ``messages`` would replay includes an untrusted record."""
+        session = self._store.load(self._key)
+        if session is None:
+            return False
+        window = _recent_turns(session.messages, min(self._max_chars, max(0, available_chars)))
+        for message in window:
+            if message.get(_UNTRUSTED) is not True:
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content.strip() and fence_is_closed(content):
+                return True
+        return False
 
     def forget(self) -> None:
         """Delete this chat's stored turns. Other chats in the directory stay."""
