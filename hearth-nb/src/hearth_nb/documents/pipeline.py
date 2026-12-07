@@ -35,9 +35,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DOCUMENT_TURN_FAILURE = "Sorry, I could not process that document."
-_DOCUMENT_QA_STUB = (
-    "I received your file, but full document Q&A in hearth-nb is not wired yet "
-    "(document pipeline ticket). Try the legacy daemon path for PDF questions."
+_DOCUMENT_QA_DISABLED = (
+    "Document Q&A is disabled (HEARTH_NB_DOCUMENT_QA_ENABLED=false)."
 )
 
 
@@ -118,7 +117,7 @@ async def deliver_inbound_document_turn(
             document.file_key,
             document.declared_bytes if document.declared_bytes is not None else -1,
         )
-        return _DOCUMENT_QA_STUB
+        return _DOCUMENT_QA_DISABLED
 
     from hearth_nb.app import chat
 

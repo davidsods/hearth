@@ -194,7 +194,7 @@ class HearthSettings:
     document_max_pages: int = DOCUMENT_MAX_PAGES_DEFAULT
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
-    document_qa_enabled: bool = False
+    document_qa_enabled: bool = True
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
 
@@ -294,7 +294,7 @@ def _parse_document_extract_timeout_sec() -> float:
 def _parse_document_qa_enabled() -> bool:
     raw = os.environ.get("HEARTH_NB_DOCUMENT_QA_ENABLED")
     if raw is None or not str(raw).strip():
-        return False
+        return True
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 

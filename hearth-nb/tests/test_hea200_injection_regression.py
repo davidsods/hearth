@@ -1,4 +1,4 @@
-"""HEA-200: prompt injection in fetched pages at production nb defaults (all flags off).
+"""HEA-200: prompt injection in fetched pages with optional nb feature flags unset.
 
 Red on main before HEA-200: poisoned page text plus a model that obeys injection
 reached the user unchanged when prefetch and web finalizer flags were unset.
