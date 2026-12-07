@@ -71,6 +71,11 @@ _FOLLOWUP_QUESTION = re.compile(
     r"\?|\b(?:what|when|where|who|how|which)\b",
     re.IGNORECASE,
 )
+_DOCUMENT_STRUCTURE_REF = re.compile(
+    r"\b(?:section|chapter|part|article|appendix|paragraph|clause)\s+"
+    r"(?:\d+(?:\.\d+)*|[ivxlc]+)\b",
+    re.IGNORECASE,
+)
 _STORED_DOC_REF_WITH_URL = re.compile(
     r"\b(?:uploaded|attached)\s+(?:file|document|pdf|attachment)\b"
     r"|\b(?:i|you|we)\s+sent\b"
@@ -363,6 +368,7 @@ def should_attach_stored_document(
     *,
     just_ingested: bool,
     stored_segments: tuple[str, ...] | None = None,
+    doc_followup_enabled: bool = False,
 ) -> bool:
     if user_message_requests_stub_capability(user_text):
         return False
@@ -389,6 +395,15 @@ def should_attach_stored_document(
         return False
     if stored_segments and followup_query_matches_stored_text(user_text, stored_segments):
         return True
+    if doc_followup_enabled and stored_segments:
+        stripped = (user_text or "").strip()
+        if (
+            stripped
+            and _DOCUMENT_STRUCTURE_REF.search(stripped)
+            and _FOLLOWUP_QUESTION.search(stripped)
+            and not _GENERAL_WORLD_QUESTION.search(stripped)
+        ):
+            return True
     return looks_like_document_followup(user_text)
 
 
@@ -793,14 +808,17 @@ def prepare_document_view(
     *,
     num_ctx: int,
     just_ingested: bool,
+    attach_already_verified: bool = False,
+    doc_followup_enabled: bool = False,
 ) -> DocumentView | None:
     stored = memory.get_thread_document(chat_id)
     if stored is None:
         return None
-    if not should_attach_stored_document(
+    if not attach_already_verified and not should_attach_stored_document(
         user_text,
         just_ingested=just_ingested,
         stored_segments=stored.segments,
+        doc_followup_enabled=doc_followup_enabled,
     ):
         return None
     selected = _select_stored_excerpt(stored, user_text, num_ctx=num_ctx)

@@ -200,6 +200,7 @@ class HearthSettings:
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
     document_qa_enabled: bool = False
+    nb_doc_followup_enabled: bool = False
     sheets_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
@@ -251,6 +252,7 @@ def load_settings() -> HearthSettings:
         document_max_stored_chars=_parse_document_max_stored_chars(),
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
+        nb_doc_followup_enabled=_parse_nb_doc_followup_enabled(),
         sheets_enabled=sheets_enabled_from_env(),
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
@@ -300,6 +302,13 @@ def _parse_document_extract_timeout_sec() -> float:
 
 def _parse_document_qa_enabled() -> bool:
     raw = os.environ.get("HEARTH_NB_DOCUMENT_QA_ENABLED")
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_nb_doc_followup_enabled() -> bool:
+    raw = os.environ.get("HEARTH_NB_DOC_FOLLOWUP_ENABLED")
     if raw is None or not str(raw).strip():
         return False
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
