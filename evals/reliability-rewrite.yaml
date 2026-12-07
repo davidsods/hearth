@@ -1,0 +1,14 @@
+# HEA-107 — rewrite / translate (nb engine; route tests in hearth-nb/tests/test_nb_rewrite_turn.py).
+name: hearth-reliability-rewrite
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea107_rewrite_dataset_registered
+    inputs:
+      prompt: "make this shorter: The committee will convene tomorrow at nine."
+    metadata:
+      area: rewrite
+      ticket: HEA-107
+      flag: HEARTH_NB_REWRITE_ENABLED
+    evaluators:
+      - NoToolSyntaxInReply: {}

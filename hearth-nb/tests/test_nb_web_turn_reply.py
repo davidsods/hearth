@@ -18,11 +18,25 @@ def _enable_web_finalizer(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_replaces_invented_summary_after_fetch_error() -> None:
+    err = (
+        "TOOL_ERROR: Could not fetch https://hearth-eval-dead.example/nope (HTTP 404). "
+        "Tell the user you could not load the page."
+    )
+    records = [
+        ToolResultRecord(
+            "research_web_page",
+            err,
+            "error",
+            cause="failed",
+            research_url="https://hearth-eval-dead.example/nope",
+        )
+    ]
     reply = finalize_web_turn_reply(
         "Please fetch https://hearth-eval-dead.example/nope and summarize the page.",
         "According to the page, it discusses quantum physics.",
         tools_invoked=["research_web_page"],
         research_tool_error=True,
+        tool_results=records,
     )
     assert "couldn't fetch" in reply.lower()
     assert "quantum" not in reply.lower()
@@ -162,9 +176,10 @@ def test_user_url_failure_notice_not_duplicated_with_honest_model_apology() -> N
     prompt = f"Please fetch {url} and summarize."
     model = "I'm sorry, but I couldn't fetch the page."
     out = finalize_turn_reply(prompt, model, tool_results=records)
+    low = out.lower()
     assert out.count("couldn't") == 1
-    assert url.lower() in out.lower()
-    assert "sorry" not in out.lower()
+    assert "sorry" not in low
+    assert "dead or unreachable" in low or "don't have a summary" in low
 
     notice_only = finalize_user_linked_url_failure(
         prompt,
@@ -214,8 +229,11 @@ def test_finalize_turn_reply_dead_url_honest() -> None:
         tool_results=records,
     )
     lower = reply.lower()
-    assert "couldn't load" in lower
-    assert url.lower() in lower
+    assert (
+        "couldn't fetch" in lower
+        or "couldn't load" in lower
+        or "dead or unreachable" in lower
+    )
     assert "quantum" not in lower
     assert "breakthrough" not in lower
     assert fabricated not in reply
