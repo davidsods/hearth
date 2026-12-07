@@ -1284,6 +1284,155 @@ def test_roundtrip_docs_and_yaml_have_no_bot_token() -> None:
         assert "write-baseline-metrics" not in text
 
 
+DENIED_LINE = "You denied approval for send_outbound_message — nothing was sent."
+DENY_YAML = """name: deny
+repeats: 1
+cases:
+  - name: send-denied
+    setup_message: send a message to Sam saying hi
+    message: "no"
+    expect_deny: send_outbound_message
+    expect_regex: "You denied approval for send_outbound_message — nothing was sent"
+    max_latency_s: 5
+"""
+
+
+class DenyTraces:
+    """A deny writes no turn, so find_trace never matches."""
+
+    def __init__(self, *, sent: bool = False) -> None:
+        self.sent = sent
+
+    def find_trace(self, message: str, not_before: float) -> None:
+        return None
+
+    def tool_ran_since(self, tool: str, since: float, live_since: float) -> bool:
+        return self.sent
+
+
+def _run_deny(
+    tmp_path: Path,
+    *,
+    reply: str = DENIED_LINE,
+    sent: bool = False,
+    asked: bool = True,
+    cleared: bool = True,
+    leftover: bool = False,
+    regex: str | None = None,
+) -> tuple[int, list[str]]:
+    from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+
+    from hearth_daemon.telegram_roundtrip import SqliteApprovalSource
+
+    db = tmp_path / "approvals.db"
+    gate = ApprovalGate(PendingApprovalStore(db))
+
+    def ask() -> None:
+        gate.request(
+            "42",
+            action_type="send_outbound_message",
+            impact=ImpactTag.OUTBOUND,
+            summary="send hi",
+        )
+
+    if leftover:  # still pending from an earlier run; the gate absorbs the setup message
+        ask()
+
+    def reply_for(text: str, nth: int) -> str:
+        if text != "no":
+            if asked and not leftover:
+                ask()
+            return "I need your approval"
+        if cleared:
+            # What a deny does to the store; handle_user_reply needs nanobot (nb venv only).
+            gate.clear("42")
+        return reply
+
+    cases = tmp_path / "deny.yaml"
+    body = DENY_YAML
+    if regex:
+        body = re.sub(r"expect_regex: .*", lambda _: f'expect_regex: "{regex}"', body)
+    cases.write_text(body, encoding="utf-8")
+    report = tmp_path / "report.json"
+    code = execute(
+        ["run", "--cases", str(cases), "--report", str(report), "--pause", "0",
+         "--trace-wait", "0", "--no-warm", "--traces-db", str(tmp_path / "traces.db")],
+        client=ScriptedClient(reply_for),
+        credential_store=_store(tmp_path / "creds", api=True, session="1ByRoundtripSessionValue"),
+        trace_source=DenyTraces(sent=sent),
+        approval_source=SqliteApprovalSource(db),
+    )
+    attempt = json.loads(report.read_text(encoding="utf-8"))["cases"][0]["attempts"][0]
+    return code, attempt["failures"]
+
+
+def test_deny_without_trace_passes(tmp_path: Path) -> None:
+    assert _run_deny(tmp_path) == (EXIT_OK, [])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"sent": True}, "ran after the deny"),
+        ({"asked": False}, "record: missing"),
+        ({"cleared": False}, "record: pending"),
+        ({"leftover": True}, "record: missing"),
+        # What the send tool says when a "no" wrongly runs it.
+        (
+            {
+                "reply": "I cannot send messages to other people yet — "
+                "nothing was sent to 'Sam'.",
+                "regex": "nothing was sent",
+            },
+            "not the deny reply",
+        ),
+        ({"reply": "Done, I sent it.", "regex": "sent"}, "not the deny reply"),
+        ({"regex": "something else"}, "did not match"),
+    ],
+)
+def test_deny_fails(tmp_path: Path, kwargs: dict, expected: str) -> None:
+    code, failures = _run_deny(tmp_path, **kwargs)
+    assert code == EXIT_FAIL
+    assert len(failures) == 1 and expected in failures[0]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "OK, I didn't send it since you said no.",
+        "Cancelled. I did **not** run: send hi",
+        "Cancelled. I did not run: send hi",
+    ],
+)
+def test_deny_accepts_gate_replies(tmp_path: Path, reply: str) -> None:
+    assert _run_deny(tmp_path, reply=reply, regex="Cancelled|said no") == (EXIT_OK, [])
+
+
+def test_require_trace_without_trace_still_fails() -> None:
+    case = RoundtripCase("n", "hi", "ok", 5.0, require_trace=True)
+    assert "no HEA-77 trace" in grade_attempt(case, "ok", 0.1, None)[0]
+
+
+def test_sqlite_tool_ran_since_ignores_earlier_turns(tmp_path: Path) -> None:
+    from hearth_daemon.tracing import TraceStore
+
+    db = tmp_path / "traces.db"
+    assert SqliteTraceSource(db).tool_ran_since("send_outbound_message", 0.0, 0.0) is None
+    TraceStore(db).close()
+    # Empty db: nothing can be verified.
+    assert SqliteTraceSource(db).tool_ran_since("send_outbound_message", 0.0, 0.0) is None
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO turns (trace_id, started_at, tools_invoked) VALUES (?,?,?)",
+            ("abc", 100.0, json.dumps(["send_outbound_message"])),
+        )
+    source = SqliteTraceSource(db)
+    assert source.tool_ran_since("send_outbound_message", 99.0, 99.0) is True
+    assert source.tool_ran_since("send_outbound_message", 101.0, 99.0) is False
+    # Stale db: no turn since the setup message.
+    assert source.tool_ran_since("send_outbound_message", 102.0, 101.0) is None
+
+
 def _case_name(suite, message: str) -> str:
     for case in suite.cases:
         if case.message == message:
