@@ -16,6 +16,11 @@ from hearth_nb.documents.prompt import (
     user_message_needs_uploaded_file_context,
     user_message_requests_non_document_action,
 )
+from hearth_nb.documents.sheets import (
+    maybe_deliver_spreadsheet_turn,
+    try_parse_before_ingest,
+    user_message_requests_sheet_aggregate,
+)
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -122,12 +127,34 @@ async def deliver_inbound_document_turn(
 
     from hearth_nb.app import chat
 
+    tabular = try_parse_before_ingest(
+        document,
+        max_bytes=settings.document_max_bytes,
+    )
     memory = document_memory_store(settings.data_dir)
     ingested = await ingest_inbound_document(
         settings, memory, chat_id, caption, document
     )
     if not ingested.ok:
         return ingested.user_message
+
+    if (
+        tabular is not None
+        and not tabular.ok
+        and user_message_requests_sheet_aggregate(caption)
+        and tabular.user_message
+    ):
+        return tabular.user_message
+
+    sheet_reply = await maybe_deliver_spreadsheet_turn(
+        settings,
+        chat_id,
+        caption,
+        document,
+        tabular=tabular,
+    )
+    if sheet_reply is not None:
+        return sheet_reply
 
     user_text = (caption or "").strip() or "What does this document say?"
     doc_view = prepare_document_view(
