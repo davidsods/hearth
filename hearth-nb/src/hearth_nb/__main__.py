@@ -10,11 +10,22 @@ def main() -> None:
 
     maybe_install_egress_hooks()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: python -m hearth_nb [telegram|status|cutover …]")
+        print("usage: python -m hearth_nb [telegram|status|doctor|--version|cutover …]")
         raise SystemExit(0)
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
         command = sys.argv[1]
+    if command in ("--version", "-V", "version"):
+        from hearth_nb import __version__
+        from hearth_nb.python_runtime import require_supported_python
+
+        require_supported_python()
+        print(__version__)
+        raise SystemExit(0)
+    if command in ("doctor", "--doctor"):
+        from hearth_nb.doctor import run_doctor
+
+        raise SystemExit(run_doctor())
     if command == "cutover":
         from hearth_nb.cutover import assert_nb_bootstrap_allowed, assert_nb_may_use_telegram_source
 

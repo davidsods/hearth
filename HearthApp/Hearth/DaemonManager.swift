@@ -65,17 +65,16 @@ final class DaemonManager {
                 executable: "/bin/bash",
                 arguments: [script.path, bundleRoot.path, paths.appSupportDirectory.path]
             )
-            return
+        } else {
+            let script = repoRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap.sh")
+            if !FileManager.default.isExecutableFile(atPath: script.path) {
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            }
+            try await runProcess(
+                executable: "/bin/bash",
+                arguments: [script.path, repoRoot.path, paths.appSupportDirectory.path]
+            )
         }
-        let script = repoRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap.sh")
-        if !FileManager.default.isExecutableFile(atPath: script.path) {
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        }
-
-        try await runProcess(
-            executable: "/bin/bash",
-            arguments: [script.path, repoRoot.path, paths.appSupportDirectory.path]
-        )
         if cutoverEnabled(), activeEngineConfig().kind == .nb {
             try await bootstrapNbEnvironment(repoRoot: repoRoot)
         }
@@ -84,6 +83,20 @@ final class DaemonManager {
     func bootstrapNbEnvironment(repoRoot: URL) async throws {
         guard cutoverEnabled() else {
             throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap requires cutover to be enabled")
+        }
+        if let bundled = paths.bundledNbRoot() {
+            let script = bundled.appendingPathComponent("scripts/hearth-nb-bootstrap-bundled.sh")
+            guard FileManager.default.fileExists(atPath: script.path) else {
+                throw DaemonManagerError.bootstrapFailed("bundled hearth-nb bootstrap script missing")
+            }
+            if !FileManager.default.isExecutableFile(atPath: script.path) {
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+            }
+            try await runProcess(
+                executable: "/bin/bash",
+                arguments: [script.path, bundled.path, paths.appSupportDirectory.path]
+            )
+            return
         }
         let script = repoRoot.appendingPathComponent("scripts/hearth-nb-bootstrap.sh")
         guard FileManager.default.fileExists(atPath: script.path) else {
@@ -171,6 +184,8 @@ final class DaemonManager {
         fi
         unset HEARTH_NB_CUTOVER
         unset HEARTH_NB_TEST_DAEMON
+        export HEARTH_DATA_DIR="${HOME}/Library/Application Support/Hearth/data/nb"
+        mkdir -p "${SUP}/data/nb"
         exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
         """
         let data = Data(script.utf8)
@@ -229,12 +244,9 @@ final class DaemonManager {
             throw DaemonManagerError.bootstrapFailed("hearth-nb venv missing — run onboarding first")
         }
         try ensureNbLaunchWrapper()
-        if let repo = resolvedRepoRoot() {
-            let template = repo.appendingPathComponent("scripts/com.hearth.nb.plist.template")
-            if FileManager.default.fileExists(atPath: template.path),
-               let rendered = try? renderNbLaunchAgentPlist(templateURL: template, engine: engine) {
-                return rendered
-            }
+        if let template = nbPlistTemplateURL(),
+           let rendered = try? renderNbLaunchAgentPlist(templateURL: template, engine: engine) {
+            return rendered
         }
         let wrapper = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
         let stdout = paths.logsDirectory.appendingPathComponent(engine.stdoutLogFileName).path
@@ -249,6 +261,7 @@ final class DaemonManager {
             "EnvironmentVariables": [
                 "PYTHONUNBUFFERED": "1",
                 "HEARTH_LAUNCH_AGENT_LABEL": engine.launchAgentLabel,
+                "HEARTH_DATA_DIR": paths.nbDataDirectory.path,
             ],
             "RunAtLoad": true,
             "KeepAlive": true,
@@ -268,6 +281,7 @@ final class DaemonManager {
             .replacingOccurrences(of: "__HEARTH_LAUNCH_WRAPPER__", with: wrapper)
             .replacingOccurrences(of: "__HEARTH_APP_SUPPORT__", with: paths.appSupportDirectory.path)
             .replacingOccurrences(of: "__HEARTH_LOGS_DIR__", with: paths.logsDirectory.path)
+            .replacingOccurrences(of: "__HEARTH_DATA_DIR__", with: paths.nbDataDirectory.path)
         guard let plist = try PropertyListSerialization.propertyList(
             from: Data(text.utf8),
             options: [],
@@ -525,12 +539,23 @@ final class DaemonManager {
 
     func runDoctor() async throws -> String {
         let engine = activeEngineConfig()
+        let nbPython = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        if FileManager.default.fileExists(atPath: nbPython.path) {
+            let nbReport = try await runProcessCapture(
+                executable: nbPython.path,
+                arguments: ["-m", "hearth_nb", "doctor"],
+                environment: nbProcessEnvironment(),
+                workingDirectory: paths.appSupportDirectory
+            )
+            if engine.kind == .nb {
+                return nbReport
+            }
+        } else if engine.kind == .nb {
+            throw DaemonManagerError.doctorFailed("venv-nb Python is missing")
+        }
         let python = engine.venvPython(appSupport: paths.appSupportDirectory)
         guard FileManager.default.fileExists(atPath: python.path) else {
             throw DaemonManagerError.bootstrapFailed("venv not installed")
-        }
-        if engine.kind == .nb {
-            return try await runStatus()
         }
         EnvConfigStore.shared.loadIntoProcessEnvironment()
         return try await runProcessCapture(
@@ -539,6 +564,30 @@ final class DaemonManager {
             environment: processEnvironmentWithEnvFile(),
             workingDirectory: paths.appSupportDirectory
         )
+    }
+
+    private func nbPlistTemplateURL() -> URL? {
+        if let bundled = paths.bundledNbRoot() {
+            let template = bundled.appendingPathComponent("scripts/com.hearth.nb.plist.template")
+            if FileManager.default.fileExists(atPath: template.path) {
+                return template
+            }
+        }
+        if let repo = resolvedRepoRoot() {
+            let template = repo.appendingPathComponent("scripts/com.hearth.nb.plist.template")
+            if FileManager.default.fileExists(atPath: template.path) {
+                return template
+            }
+        }
+        return nil
+    }
+
+    private func nbProcessEnvironment() -> [String: String] {
+        EnvConfigStore.shared.loadIntoProcessEnvironment()
+        var env = processEnvironmentWithEnvFile()
+        env["HEARTH_LAUNCH_AGENT_LABEL"] = HearthEngineConfig.nbLaunchAgentLabel
+        env["HEARTH_DATA_DIR"] = paths.nbDataDirectory.path
+        return env
     }
 
     func runStatus() async throws -> String {
@@ -551,6 +600,7 @@ final class DaemonManager {
         var env = processEnvironmentWithEnvFile()
         if engine.kind == .nb {
             env["HEARTH_LAUNCH_AGENT_LABEL"] = engine.launchAgentLabel
+            env["HEARTH_DATA_DIR"] = paths.nbDataDirectory.path
         }
         return try await runProcessCapture(
             executable: python.path,

@@ -44,7 +44,7 @@ What it does:
 
 - Installs **Ollama** (Homebrew formula if available; starts **`brew services start ollama`** and waits for the API before pulling) and builds a **`hearth-llama3.2`** variant with RAM-tier **`num_ctx`** (see `docs/context-budget.md`). On 8 GB machines use `HEARTH_OLLAMA_BASE_MODEL=llama3.2:1b` or `HEARTH_OLLAMA_SKIP_VARIANT=1`.
 - Updates **`install-receipt.json` after each step** (Ollama, model, Python, clone, app) so a partial install can still be uninstalled safely
-- Verifies **Python** for the daemon venv (on **Python 3.14**, may install `python@3.12` via Homebrew only for the venv — recorded in the install receipt)
+- Verifies **Python** for the daemon venv (`.python-for-venv` is pinned to **Python 3.13**; on 3.14 or 3.15 it installs `python@3.13` via Homebrew only for the venv — recorded in the install receipt)
 - Downloads the latest **Hearth.app** release via `gh`
 - Clones **`~/hearth`** (shallow, installer-managed) for the daemon
 - Writes **`~/Library/Application Support/Hearth/install-receipt.json`** for a safe uninstall
@@ -146,7 +146,7 @@ First launch: if Gatekeeper blocks Hearth, **Right-click → Open** in Applicati
 | “Ollama is not reachable” | Open Ollama; or `ollama serve` |
 | Gatekeeper | Right-click **Open**, or `xattr -cr /Applications/Hearth.app` |
 | Telegram silent | Token set? Daemon running? **Allow any chat** on for solo test |
-| Python / venv errors on 3.14 | Re-run install; it may add `brew install python@3.12` for the venv only |
+| Python / venv errors on 3.14 or 3.15 | Re-run install; it may add `brew install python@3.13` for the venv only |
 
 More: [private-beta-onboarding.md](private-beta-onboarding.md), [RISKS.md](RISKS.md).
 

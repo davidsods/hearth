@@ -18,9 +18,10 @@ final class AppState: ObservableObject {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
         // Unit tests construct AppState. Skip launchd so a test run does not bootout
-        // a developer's com.hearth.nb. The real app still rolls nb back when cutover is off.
+        // a developer's LaunchAgent. The real app writes the nb defaults and applies them.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            try? daemon.rollbackNbEngineIfCutoverOff()
+            HearthEngineStore.applyFactoryDefaultsIfNeeded()
+            Task { await applyEngineSelection(HearthEngineStore.effectiveKind()) }
         }
         if completed {
             refreshStatus()
@@ -81,27 +82,43 @@ final class AppState: ObservableObject {
     }
 
     func applyEngineSelection(_ kind: HearthEngineKind) async {
-        guard HearthNbCutoverStore.isEnabled() else { return }
-        let prior = HearthEngineStore.effectiveKind()
-        guard prior != kind else { return }
-        let wasRunning = daemonRunning
-        if wasRunning {
-            stopDaemon()
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let resolved: HearthEngineKind = HearthNbCutoverStore.isEnabled() ? kind : .legacy
+        let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
+        if resolved == .legacy {
+            try? daemon.rollbackToLegacyEngine()
+            if onboardingDone {
+                try? daemon.loadLaunchAgent()
+            }
+            await runStatus(refreshOnly: true)
+            return
         }
-        HearthEngineStore.writeKind(kind)
-        if wasRunning {
-            if kind == .nb, let repo = paths.defaultRepoRootFromBundle()
-                ?? InstallState.load(from: paths.appSupportDirectory).map({
+        do {
+            try daemon.enforceExclusiveEngine(keeping: HearthEngineConfig.nbLaunchAgentLabel)
+        } catch {
+            lastError = error.localizedDescription
+        }
+        let nbPython = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        if !FileManager.default.fileExists(atPath: nbPython.path), onboardingDone {
+            let root = paths.bundledNbRoot()
+                ?? InstallState.load(from: paths.appSupportDirectory).map {
                     URL(fileURLWithPath: $0.repoPath, isDirectory: true)
-                }) {
+                }
+                ?? paths.defaultRepoRootFromBundle()
+            if let root {
                 do {
-                    try await daemon.bootstrapNbEnvironment(repoRoot: repo)
+                    try await daemon.bootstrapNbEnvironment(repoRoot: root)
                 } catch {
                     lastError = error.localizedDescription
+                    return
                 }
             }
-            startDaemon()
+        }
+        if onboardingDone, FileManager.default.fileExists(atPath: nbPython.path) {
+            do {
+                try daemon.loadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
         await runStatus(refreshOnly: true)
     }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Bootstrap hearth-nb into Application Support (separate venv from legacy hearth-daemon).
+# Dev/repo path: .python-for-venv is pinned to python3.13. Interpreter must be >=3.11,<3.15.
 set -euo pipefail
 
 REPO_ROOT="${1:?Usage: hearth-nb-bootstrap.sh <repo_root> <app_support_dir>}"
@@ -16,15 +17,10 @@ if [[ ! -d "${NB_PKG}/src/hearth_nb" ]]; then
   exit 1
 fi
 
-PYTHON_HINT_EARLY="${APP_SUPPORT}/.python-for-venv"
-if [[ -f "${PYTHON_HINT_EARLY}" ]]; then
-  GUARD_PYTHON="$(tr -d '[:space:]' < "${PYTHON_HINT_EARLY}")"
-  if [[ ! -x "${GUARD_PYTHON}" ]]; then
-    GUARD_PYTHON="$(command -v python3)"
-  fi
-else
-  GUARD_PYTHON="$(command -v python3)"
-fi
+# shellcheck source=lib/hearth-nb-python.sh
+source "${REPO_ROOT}/scripts/lib/hearth-nb-python.sh"
+PYTHON="$(hearth_nb_resolve_repo_python "${APP_SUPPORT}")"
+GUARD_PYTHON="${PYTHON}"
 export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
 # shellcheck source=lib/hearth-nb-cutover-env.sh
 source "${REPO_ROOT}/scripts/lib/hearth-nb-cutover-env.sh"
@@ -36,17 +32,6 @@ if ! "${GUARD_PYTHON}" -m hearth_nb cutover bootstrap-guard; then
 fi
 
 VENV="${APP_SUPPORT}/venv-nb"
-PYTHON_HINT="${APP_SUPPORT}/.python-for-venv"
-if [[ -f "${PYTHON_HINT}" ]]; then
-  PYTHON="$(tr -d '[:space:]' < "${PYTHON_HINT}")"
-  if [[ ! -x "${PYTHON}" ]]; then
-    echo "warning: ${PYTHON_HINT} points to missing interpreter; falling back to python3" >&2
-    PYTHON="$(command -v python3)"
-  fi
-else
-  PYTHON="$(command -v python3)"
-fi
-
 if [[ ! -x "${VENV}/bin/python" ]]; then
   echo "Creating hearth-nb virtualenv at ${VENV}"
   "${PYTHON}" -m venv "${VENV}"

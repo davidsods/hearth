@@ -19,6 +19,12 @@ def _fake_hearth_home(base: Path) -> None:
     data = app_support / "data"
     data.mkdir(parents=True)
     (data / "hearth.db").write_text("sqlite-placeholder", encoding="utf-8")
+    nb_data = data / "nb"
+    nb_data.mkdir()
+    (nb_data / "hearth.db").write_text("nb-placeholder", encoding="utf-8")
+    venv_nb = app_support / "venv-nb"
+    venv_nb.mkdir()
+    (venv_nb / "pyvenv.cfg").write_text("home = /tmp/python\n", encoding="utf-8")
     secrets = app_support / "secrets"
     secrets.mkdir(parents=True)
     (secrets / "telegram-bot-token").write_text(FAKE_TOKEN + "\n", encoding="utf-8")
@@ -112,6 +118,10 @@ def test_keep_data_removes_app_and_agent_only():
         assert "com.hearth.nb" in calls
         assert "com.hearth.daemon" in calls
         assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
+        assert (home / "Library/Application Support/Hearth/data/nb/hearth.db").is_file()
+        assert (home / "Library/Application Support/Hearth/venv-nb/pyvenv.cfg").is_file()
+        assert "data/nb" in proc.stdout
+        assert "venv-nb" in proc.stdout
         assert (home / "Library/Application Support/Hearth/secrets/telegram-bot-token").is_file()
         assert (home / "Library/Preferences/com.hearth.app.plist").is_file()
 
@@ -157,7 +167,10 @@ def test_plan_only_prints_paths_without_deleting():
         )
         assert proc.returncode == 0, proc.stderr or proc.stdout
         assert "Will remove" in proc.stdout
+        assert "data/nb" in proc.stdout
+        assert "venv-nb" in proc.stdout
         assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
+        assert (home / "Library/Application Support/Hearth/data/nb").is_dir()
 
 
 def test_remove_everything_plan_ignores_orphan_clone_marker():

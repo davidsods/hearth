@@ -70,6 +70,7 @@ REPO_URL="${HEARTH_REPO_URL:-https://github.com/${REPO_SLUG}.git}"
 CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
 BUNDLED_DAEMON_ROOT="${APP_INSTALL}/Contents/Resources/hearth-daemon"
+BUNDLED_NB_ROOT="${APP_INSTALL}/Contents/Resources/hearth-nb"
 OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-llama3.2}"
 HEARTH_OLLAMA_SKIP_VARIANT="${HEARTH_OLLAMA_SKIP_VARIANT:-0}"
 MODEL="${HEARTH_OLLAMA_MODEL:-}"
@@ -201,44 +202,58 @@ python_supports_hearth_venv() {
 }
 
 select_python_for_venv() {
+  # .python-for-venv is pinned to Python 3.13. hearth-nb rejects >=3.15 (and <3.11).
   local candidates=()
-  if has_cmd python3; then
-    candidates+=("$(command -v python3)")
+  local brew_py=""
+  if has_cmd python3.13; then
+    candidates+=("$(command -v python3.13)")
   fi
   if has_cmd brew; then
-    for formula in python@3.12 python@3.13; do
-      local brew_py
-      brew_py="$(brew --prefix "${formula}" 2>/dev/null)/bin/python3"
-      if [[ -x "${brew_py}" ]]; then
-        candidates+=("${brew_py}")
-      fi
-    done
+    brew_py="$(brew --prefix python@3.13 2>/dev/null)/bin/python3.13"
+    if [[ -x "${brew_py}" ]]; then
+      candidates+=("${brew_py}")
+    fi
+    brew_py="$(brew --prefix python@3.13 2>/dev/null)/bin/python3"
+    if [[ -x "${brew_py}" ]]; then
+      candidates+=("${brew_py}")
+    fi
   fi
   local py ver
-  for py in $(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++'); do
-    [[ -x "${py}" ]] || continue
-    ver="$(python_version_triple "${py}")"
-    log "Checking Python ${ver} for daemon venv (${py})"
-    if python_supports_hearth_venv "${py}"; then
-      RECEIPT_PYTHON_FOR_VENV="${py}"
-      log "Using Python ${ver} for hearth-daemon venv"
-      return 0
-    fi
-    warn "Python ${ver} failed venv/pydantic-ai smoke test"
-  done
+  if [[ ${#candidates[@]} -gt 0 ]]; then
+    for py in $(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++'); do
+      [[ -x "${py}" ]] || continue
+      ver="$(python_version_triple "${py}")"
+      case "${ver}" in
+        3.13.*) ;;
+        *)
+          warn "Skipping ${py} (${ver}); .python-for-venv is pinned to Python 3.13"
+          continue
+          ;;
+      esac
+      log "Checking Python ${ver} for .python-for-venv (${py})"
+      if python_supports_hearth_venv "${py}"; then
+        RECEIPT_PYTHON_FOR_VENV="${py}"
+        log "Using Python ${ver} for .python-for-venv"
+        return 0
+      fi
+      warn "Python ${ver} failed venv/pydantic-ai smoke test"
+    done
+  fi
 
   if has_cmd brew; then
-    log "Installing python@3.12 via Homebrew for daemon venv (system Python unsuitable)"
-    hearth_brew_install python@3.12
+    log "Installing python@3.13 via Homebrew (.python-for-venv pin)"
+    hearth_brew_install python@3.13
     RECEIPT_BREW_PYTHON=1
-    local brew_py
-    brew_py="$(brew --prefix python@3.12)/bin/python3"
+    brew_py="$(brew --prefix python@3.13)/bin/python3.13"
+    if [[ ! -x "${brew_py}" ]]; then
+      brew_py="$(brew --prefix python@3.13)/bin/python3"
+    fi
     if python_supports_hearth_venv "${brew_py}"; then
       RECEIPT_PYTHON_FOR_VENV="${brew_py}"
       return 0
     fi
   fi
-  die "No working Python 3.11+ found for hearth-daemon venv. Install Xcode CLT or: brew install python@3.12"
+  die "Python 3.13 is required for .python-for-venv (hearth-nb needs >=3.11,<3.15). Install: brew install python@3.13"
 }
 
 write_install_receipt() {
@@ -614,6 +629,7 @@ install_hearth_app_from_zip() {
   [[ -d "${app}" ]] || die "Hearth.app not found inside release zip"
 
   quit_hearth_app_before_replace
+  unload_legacy_daemon_for_nb_upgrade
 
   if [[ -d "${APP_INSTALL}" ]]; then
     log "Replacing existing ${APP_INSTALL}"
@@ -673,6 +689,50 @@ install_hearth_app() {
   install_hearth_app_from_zip "${zip}"
 }
 
+unload_legacy_daemon_for_nb_upgrade() {
+  local engine="nb"
+  if has_cmd defaults; then
+    engine="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || true)"
+  fi
+  case "${engine}" in
+    daemon|legacy)
+      log "Keeping com.hearth.daemon loaded (hearthEngine=${engine})"
+      return 0
+      ;;
+  esac
+  local label="com.hearth.daemon"
+  local plist="${HOME}/Library/LaunchAgents/${label}.plist"
+  local domain="gui/$(id -u)/${label}"
+  if [[ -f "${plist}" ]]; then
+    log "Unloading ${label} (upgrade default is com.hearth.nb)"
+  fi
+  if has_cmd launchctl; then
+    launchctl bootout "${domain}" 2>/dev/null || true
+    launchctl disable "${domain}" 2>/dev/null || true
+  fi
+  if [[ -f "${plist}" ]]; then
+    rm -f "${plist}"
+  fi
+}
+
+write_default_nb_engine_defaults() {
+  if ! has_cmd defaults; then
+    return 0
+  fi
+  log "Default engine: hearth-nb (rollback: defaults write ${APP_BUNDLE_ID} hearthEngine -string daemon)"
+  defaults write "${APP_BUNDLE_ID}" hearthNbCutoverEnabled -bool true
+  local current=""
+  current="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || true)"
+  case "${current}" in
+    daemon|legacy)
+      log "Keeping hearthEngine=${current} (rollback)"
+      ;;
+    *)
+      defaults write "${APP_BUNDLE_ID}" hearthEngine -string nb
+      ;;
+  esac
+}
+
 write_python_hint_for_bootstrap() {
   mkdir -p "${HOME}/Library/Application Support/Hearth"
   if [[ -n "${RECEIPT_PYTHON_FOR_VENV}" ]]; then
@@ -681,18 +741,45 @@ write_python_hint_for_bootstrap() {
 }
 
 sync_launch_agent_if_ready() {
-  local sync="${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
-  if [[ ! -x "${sync}" ]]; then
-    warn "LaunchAgent sync script missing under ${CLONE_DIR} (skip until repo is on main with HEA-22)"
+  local sup="${HOME}/Library/Application Support/Hearth"
+  local nb_py="${sup}/venv-nb/bin/python"
+  local legacy_py="${sup}/venv/bin/python"
+  local engine="nb"
+  local sync_legacy="${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
+  local sync_nb="${CLONE_DIR}/scripts/hearth-sync-nb-launch-agent.sh"
+  if [[ ! -f "${sync_nb}" && -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
+    sync_nb=""
+  fi
+  if has_cmd defaults; then
+    engine="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || echo nb)"
+  fi
+  case "${engine}" in
+    daemon|legacy)
+      if [[ ! -x "${sync_legacy}" ]]; then
+        warn "LaunchAgent sync script missing under ${CLONE_DIR}"
+        return 0
+      fi
+      if [[ ! -x "${legacy_py}" ]]; then
+        log "com.hearth.daemon sync deferred until the legacy venv exists"
+        return 0
+      fi
+      log "Syncing com.hearth.daemon LaunchAgent (hearthEngine=${engine})"
+      HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_legacy}" || warn "LaunchAgent sync failed (non-fatal)"
+      return 0
+      ;;
+  esac
+  unload_legacy_daemon_for_nb_upgrade
+  if [[ ! -x "${nb_py}" ]]; then
+    log "com.hearth.nb sync deferred until venv-nb exists (${nb_py})"
+    log "After Install & start, Hearth.app loads com.hearth.nb"
     return 0
   fi
-  if [[ ! -x "${HOME}/Library/Application Support/Hearth/venv/bin/python" ]]; then
-    log "LaunchAgent sync deferred until Hearth.app onboarding creates the venv"
-    log "After Install & start, run: ${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
+  if [[ ! -f "${sync_nb}" ]]; then
+    warn "hearth-nb LaunchAgent sync script missing (Hearth.app still applies com.hearth.nb)"
     return 0
   fi
-  log "Syncing LaunchAgent plist to hearth-daemon-launch wrapper"
-  HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync}" || warn "LaunchAgent sync failed (non-fatal)"
+  log "Syncing com.hearth.nb LaunchAgent for venv-nb"
+  HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_nb}" || warn "hearth-nb LaunchAgent sync failed (non-fatal)"
 }
 
 launch_hearth() {
@@ -711,7 +798,7 @@ print_next_steps() {
 Hearth install finished
 
   • Hearth.app:     ${APP_INSTALL}
-  • Daemon:         bundled inside the app (no git checkout)
+  • Daemon:         bundled hearth-nb inside the app (${BUNDLED_NB_ROOT})
   • Ollama model:   ${MODEL}
   • Receipt:        $(hearth_receipt_path)
 
@@ -810,6 +897,7 @@ main() {
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     write_python_hint_for_bootstrap
   fi
+  write_default_nb_engine_defaults
   configure_dev_test_app_defaults
   ensure_telegram_token_preserved
   sync_install_receipt

@@ -1,0 +1,136 @@
+"""Repo bootstrap refuses a venv-nb Python outside >=3.11,<3.15."""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _write_fake_python(directory: Path, version: str, *, probe_exit: int = 0) -> Path:
+    parts = tuple(int(piece) for piece in version.split("."))
+    gate_exit = 0 if (3, 11) <= parts[:2] < (3, 15) else 1
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "python3.13"
+    path.write_text(
+        textwrap.dedent(
+            f"""\
+            #!/bin/sh
+            if [ "$1" = "-c" ]; then
+              case "$2" in
+                *print*)
+                  printf '%s\\n' '{version}'
+                  exit {probe_exit}
+                  ;;
+              esac
+              exit {gate_exit}
+            fi
+            exit 1
+            """
+        ),
+        encoding="utf-8",
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def test_shell_gate_rejects_python_315_even_when_the_probe_exits_nonzero(tmp_path: Path) -> None:
+    fake = _write_fake_python(tmp_path, "3.15.0", probe_exit=1)
+    script = textwrap.dedent(
+        f"""\
+        set -euo pipefail
+        # shellcheck source=lib/hearth-nb-python.sh
+        source "{REPO / "scripts/lib/hearth-nb-python.sh"}"
+        hearth_nb_require_python "{fake}"
+        """
+    )
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "3.15.0" in proc.stderr
+    assert ">=3.11,<3.15" in proc.stderr
+
+
+def test_shell_gate_accepts_the_running_interpreter() -> None:
+    script = textwrap.dedent(
+        f"""\
+        set -euo pipefail
+        # shellcheck source=lib/hearth-nb-python.sh
+        source "{REPO / "scripts/lib/hearth-nb-python.sh"}"
+        hearth_nb_require_python "{sys.executable}"
+        """
+    )
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_repo_python_hint_is_used_and_out_of_range_fails(tmp_path: Path) -> None:
+    app = tmp_path / "Application Support" / "Hearth"
+    app.mkdir(parents=True)
+    fake = _write_fake_python(tmp_path / "bin", "3.15.0")
+    (app / ".python-for-venv").write_text(str(fake) + "\n", encoding="utf-8")
+    script = textwrap.dedent(
+        f"""\
+        set -euo pipefail
+        # shellcheck source=lib/hearth-nb-python.sh
+        source "{REPO / "scripts/lib/hearth-nb-python.sh"}"
+        hearth_nb_resolve_repo_python "{app}"
+        """
+    )
+    env = os.environ.copy()
+    env["PATH"] = "/usr/bin:/bin"
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert proc.returncode == 1
+    assert "3.15.0" in proc.stderr
+
+
+def test_missing_hint_discovers_python313_and_writes_it(tmp_path: Path) -> None:
+    app = tmp_path / "Hearth"
+    app.mkdir()
+    fake = _write_fake_python(tmp_path / "bin", "3.13.1")
+    script = textwrap.dedent(
+        f"""\
+        set -euo pipefail
+        # shellcheck source=lib/hearth-nb-python.sh
+        source "{REPO / "scripts/lib/hearth-nb-python.sh"}"
+        hearth_nb_resolve_repo_python "{app}"
+        """
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{tmp_path / 'bin'}:/usr/bin:/bin"
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == str(fake)
+    assert (app / ".python-for-venv").read_text(encoding="utf-8").strip() == str(fake)
+
+
+def test_install_dev_pins_python_for_venv_to_313() -> None:
+    text = (REPO / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    start = text.index("select_python_for_venv()")
+    body = text[start : text.index("\nwrite_install_receipt()", start)]
+    assert "python3.13" in body
+    assert "python@3.13" in body
+    assert "python@3.12" not in body

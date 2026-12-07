@@ -36,8 +36,25 @@ final class HearthEngineStoreTests: XCTestCase {
         super.tearDown()
     }
 
-    func testDefaultsToLegacyWhenUnset() {
+    func testDefaultsToNbWhenUnset() {
+        XCTAssertEqual(HearthEngineStore.readKind(defaults: defaults), .nb)
+        XCTAssertTrue(HearthNbCutoverStore.isEnabled(defaults: defaults))
+        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .nb)
+    }
+
+    func testDaemonRollbackValueSelectsLegacy() {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineStore.rollbackDefaultsValue, forKey: HearthEngineStore.userDefaultsKey)
         XCTAssertEqual(HearthEngineStore.readKind(defaults: defaults), .legacy)
+        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
+    }
+
+    func testFactoryDefaultsDoNotOverwriteRollback() {
+        defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineStore.rollbackDefaultsValue, forKey: HearthEngineStore.userDefaultsKey)
+        HearthEngineStore.applyFactoryDefaultsIfNeeded(defaults: defaults)
+        XCTAssertFalse(HearthNbCutoverStore.isEnabled(defaults: defaults))
+        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
     }
 
     func testRoundTripPersistence() {
@@ -75,11 +92,13 @@ final class HearthEngineStoreTests: XCTestCase {
     }
 
     func testEngineToggleUnavailableWhenCutoverOff() {
+        defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
         XCTAssertFalse(HearthNbCutoverStore.isEnabled(defaults: defaults))
         XCTAssertFalse(HearthEngineStore.engineToggleAvailable(defaults: defaults))
     }
 
     func testEffectiveKindLockedToLegacyWhenCutoverOff() {
+        defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
         HearthEngineStore.writeKind(.nb, defaults: defaults)
         XCTAssertFalse(HearthNbCutoverStore.isEnabled(defaults: defaults))
         XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)

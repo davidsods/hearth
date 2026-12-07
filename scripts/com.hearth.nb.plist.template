@@ -20,6 +20,8 @@
 		<string>1</string>
 		<key>HEARTH_LAUNCH_AGENT_LABEL</key>
 		<string>com.hearth.nb</string>
+		<key>HEARTH_DATA_DIR</key>
+		<string>__HEARTH_DATA_DIR__</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

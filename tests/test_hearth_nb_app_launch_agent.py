@@ -13,6 +13,8 @@ def test_nb_production_plist_template_paths() -> None:
     assert "com.hearth.daemon" not in plist
     assert "__HEARTH_LAUNCH_WRAPPER__" in plist
     assert "hearth-nb.stdout.log" in plist
+    assert "HEARTH_DATA_DIR" in plist
+    assert "__HEARTH_DATA_DIR__" in plist
 
 
 def test_nb_bootstrap_script_uses_separate_venv() -> None:
@@ -66,11 +68,15 @@ def test_nb_launch_wrapper_unsets_cutover_after_sourcing_env() -> None:
     assert section.index('source "$1"') < section.index("unset HEARTH_NB_CUTOVER")
     assert section.index("unset HEARTH_NB_CUTOVER") < section.index("/usr/bin/env")
     assert section.index("/usr/bin/env") < section.index('exec "${SUP}/venv-nb/bin/python"')
+    assert 'export HEARTH_DATA_DIR="${HOME}/Library/Application Support/Hearth/data/nb"' in section
+    assert 'mkdir -p "${SUP}/data/nb"' in section
+    assert section.index("HEARTH_DATA_DIR") < section.index('exec "${SUP}/venv-nb/bin/python"')
 
 
 def test_pip_and_wheel_versions_are_pinned() -> None:
     for relative in (
         "scripts/hearth-nb-bootstrap.sh",
+        "scripts/hearth-nb-bootstrap-bundled.sh",
         "scripts/hearth-daemon-bootstrap.sh",
         "scripts/hearth-daemon-bootstrap-bundled.sh",
     ):
@@ -106,6 +112,22 @@ def test_engine_store_tests_do_not_write_userdefaults_standard() -> None:
     assert "UserDefaults.standard" not in text
     assert 'suiteName: suiteName' in text or "suiteName" in text
     assert "HearthEngineStoreTests" in text
+
+
+def test_app_launch_applies_engine_selection() -> None:
+    swift = (REPO / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
+    assert "applyFactoryDefaultsIfNeeded()" in swift
+    assert "applyEngineSelection(HearthEngineStore.effectiveKind())" in swift
+    assert "hearthEngine" not in (REPO / "HearthApp/Hearth/HearthSettingsView.swift").read_text(encoding="utf-8")
+
+
+def test_app_doctor_checks_venv_nb_before_legacy_doctor() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    start = swift.index("func runDoctor()")
+    body = swift[start : swift.index("func runStatus()", start)]
+    assert '"-m", "hearth_nb", "doctor"' in body
+    assert '"-m", "hearth_daemon", "--doctor"' in body
+    assert body.index("hearth_nb") < body.index("hearth_daemon")
 
 
 def test_settings_view_has_no_engine_toggle() -> None:

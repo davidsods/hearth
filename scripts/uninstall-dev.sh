@@ -253,11 +253,14 @@ remove_ollama_if_installed_by_hearth() {
 
 remove_brew_python_if_installed() {
   [[ "${BREW_PYTHON_INSTALLED}" == "1" ]] && has_cmd brew || return 0
-  if brew list python@3.12 >/dev/null 2>&1; then
-    log "Removing python@3.12 installed for Hearth venv"
-    HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --formula python@3.12 2>/dev/null || warn "brew uninstall python@3.12 failed"
-    removed "python@3.12 (brew)"
-  fi
+  local formula
+  for formula in python@3.13 python@3.12; do
+    if brew list "${formula}" >/dev/null 2>&1; then
+      log "Removing ${formula} installed for Hearth venv"
+      HOMEBREW_NO_AUTO_UPDATE=1 brew uninstall --formula "${formula}" 2>/dev/null || warn "brew uninstall ${formula} failed"
+      removed "${formula} (brew)"
+    fi
+  done
 }
 
 remove_legacy_token_files() {

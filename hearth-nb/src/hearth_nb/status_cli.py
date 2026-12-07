@@ -297,6 +297,9 @@ async def build_menu_status() -> RuntimeStatusDocument:
 
 
 def run_status() -> int:
+    from hearth_nb.python_runtime import require_supported_python
+
+    require_supported_python()
     doc = asyncio.run(build_menu_status())
     json.dump(doc.to_dict(), sys.stdout, indent=2)
     sys.stdout.write("\n")

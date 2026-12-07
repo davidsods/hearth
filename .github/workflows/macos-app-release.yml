@@ -139,11 +139,15 @@ jobs:
             esac
           done
 
-      - name: Bundle hearth-daemon into Hearth.app
+      - name: Bundle hearth-daemon and hearth-nb into Hearth.app
         run: |
           set -euo pipefail
           bash scripts/package-bundled-daemon.sh "$APP_PATH"
           test -f "$APP_PATH/Contents/Resources/hearth-daemon/manifest.json"
+          test -f "$APP_PATH/Contents/Resources/hearth-nb/manifest.json"
+          test -x "$APP_PATH/Contents/Resources/hearth-nb/python-arm64/bin/python3"
+          test -x "$APP_PATH/Contents/Resources/hearth-nb/python-x86_64/bin/python3"
+          test -d "$APP_PATH/Contents/Resources/hearth-nb/wheels"
           test -s "$APP_PATH/Contents/Resources/NOTICE"
 
       - name: Zip release archive

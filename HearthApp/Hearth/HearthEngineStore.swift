@@ -5,35 +5,65 @@ enum HearthEngineKind: String, Equatable, CaseIterable {
     case nb
 }
 
-/// Product cutover gate — no UI; David enables when nb may use the production bot token.
+/// Product cutover gate — no UI. A missing key defaults on. The installer and
+/// first launch write true so `defaults read` agrees. Explicit false stays off.
 enum HearthNbCutoverStore {
     static let userDefaultsKey = "hearthNbCutoverEnabled"
 
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: userDefaultsKey)
+        if defaults.object(forKey: userDefaultsKey) == nil {
+            return true
+        }
+        return defaults.bool(forKey: userDefaultsKey)
     }
 }
 
-/// User preference for which daemon engine Hearth.app supervises (default: legacy).
+/// Engine Hearth.app supervises. A missing key defaults to nb.
+/// Rollback only: `defaults write com.hearth.app hearthEngine -string daemon`.
 enum HearthEngineStore {
     static let userDefaultsKey = "hearthEngine"
+    static let rollbackDefaultsValue = "daemon"
 
     static func readKind(defaults: UserDefaults = .standard) -> HearthEngineKind {
-        guard let raw = defaults.string(forKey: userDefaultsKey),
-              let kind = HearthEngineKind(rawValue: raw) else {
-            return .legacy
+        guard let raw = defaults.string(forKey: userDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+              !raw.isEmpty else {
+            return .nb
         }
-        return kind
+        switch raw {
+        case rollbackDefaultsValue, "legacy", "old":
+            return .legacy
+        case HearthEngineKind.nb.rawValue:
+            return .nb
+        default:
+            return .nb
+        }
     }
 
-    /// Engine used for LaunchAgent wiring; locked to legacy until cutover is enabled.
+    /// Locked to the legacy daemon when cutover is explicitly off.
     static func effectiveKind(defaults: UserDefaults = .standard) -> HearthEngineKind {
         guard HearthNbCutoverStore.isEnabled(defaults: defaults) else { return .legacy }
         return readKind(defaults: defaults)
     }
 
     static func writeKind(_ kind: HearthEngineKind, defaults: UserDefaults = .standard) {
-        defaults.set(kind.rawValue, forKey: userDefaultsKey)
+        switch kind {
+        case .legacy:
+            defaults.set(rollbackDefaultsValue, forKey: userDefaultsKey)
+        case .nb:
+            defaults.set(kind.rawValue, forKey: userDefaultsKey)
+        }
+    }
+
+    /// Persist the factory defaults only when those keys have never been set.
+    static func applyFactoryDefaultsIfNeeded(defaults: UserDefaults = .standard) {
+        if defaults.object(forKey: HearthNbCutoverStore.userDefaultsKey) == nil {
+            defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        }
+        if defaults.object(forKey: userDefaultsKey) == nil {
+            defaults.set(HearthEngineKind.nb.rawValue, forKey: userDefaultsKey)
+        }
     }
 
     static func engineToggleAvailable(defaults: UserDefaults = .standard) -> Bool {

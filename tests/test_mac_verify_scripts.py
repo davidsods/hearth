@@ -11,6 +11,9 @@ REPO = Path(__file__).resolve().parents[1]
 # Top-level scripts invoked directly (not sourced from scripts/lib).
 RUNNABLE_SHELL_SCRIPTS = [
     "scripts/ci-bundled-daemon-smoke.sh",
+    "scripts/ci-bundled-nb-smoke.sh",
+    "scripts/hearth-nb-bootstrap-bundled.sh",
+    "scripts/hearth-sync-nb-launch-agent.sh",
     "scripts/ci-check-sha.sh",
     "scripts/ci-verify-notice-packaging.sh",
     "scripts/e2e-dev.sh",

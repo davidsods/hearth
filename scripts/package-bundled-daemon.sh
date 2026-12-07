@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Stage hearth-daemon (relocatable Python + wheels) into Hearth.app/Contents/Resources.
-# Reuse: astral python-build-standalone + pip wheelhouse (see docs/build-vs-buy.md).
+# Stage hearth-daemon and hearth-nb into Hearth.app/Contents/Resources.
+# Reuse: astral python-build-standalone (MPL-2.0 project, PSF CPython, no GPL readline/gdbm)
+# plus pip's hash-checked wheelhouse (MIT). See docs/build-vs-buy.md.
+# Not used: PyInstaller (GPL-2.0), Briefcase (BSD-3-Clause, replaces the Swift app),
+# cx_Freeze (MIT), shiv/pex (Apache-2.0 zipapps), Nuitka (Apache-2.0 compiler).
 set -euo pipefail
 
 APP_PATH="${1:?Usage: package-bundled-daemon.sh /path/to/Hearth.app}"
@@ -17,6 +20,84 @@ PY_STANDALONE_RELEASE="${HEARTH_PYTHON_BUILD_STANDALONE_RELEASE:-20250205}"
 PY312_TAG="3.12.9"
 
 log() { printf '==> %s\n' "$*"; }
+
+stage_cloned_python() {
+  local src="$1"
+  local dest="$2"
+  rm -rf "${dest}"
+  if cp -cR "${src}" "${dest}" 2>/dev/null; then
+    return 0
+  fi
+  cp -a "${src}" "${dest}"
+}
+
+stage_hearth_nb_bundle() {
+  local nb="${APP_PATH}/Contents/Resources/hearth-nb"
+  local lock="${REPO_ROOT}/hearth-nb/requirements.hashes.lock"
+  local platform wheel_path="" candidate wheel_name wheel_sha
+  log "Staging hearth-nb (bundled Python ${PY312_TAG} + hash-pinned wheels)"
+  if [[ ! -f "${lock}" ]]; then
+    echo "error: missing ${lock}" >&2
+    exit 1
+  fi
+  mkdir -p "${nb}/wheels" "${nb}/scripts/lib"
+  rm -rf "${nb}/python-arm64" "${nb}/python-x86_64"
+  stage_cloned_python "${BUNDLE}/python-arm64" "${nb}/python-arm64"
+  stage_cloned_python "${BUNDLE}/python-x86_64" "${nb}/python-x86_64"
+  for platform in macosx_12_0_arm64 macosx_12_0_x86_64; do
+    log "Downloading hearth-nb wheels for ${platform}"
+    "${PIP}" download -q -d "${nb}/wheels" \
+      --require-hashes \
+      --only-binary=:all: \
+      --platform "${platform}" \
+      --python-version 3.12 \
+      --implementation cp \
+      -r "${lock}"
+  done
+  "${PIP}" download -q -d "${nb}/wheels" --only-binary=:all: 'pip==26.3' 'wheel==0.48.0'
+  "${PIP}" wheel -q --no-deps -w "${nb}/wheels" "${REPO_ROOT}/hearth-nb"
+  "${PY_BUILD}" "${REPO_ROOT}/scripts/verify_nb_wheelhouse.py" \
+    --require-macos-archs \
+    "${lock}" "${nb}/wheels"
+  cp "${REPO_ROOT}/scripts/hearth-nb-bootstrap.sh" "${nb}/scripts/"
+  cp "${REPO_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${nb}/scripts/"
+  cp "${REPO_ROOT}/scripts/com.hearth.nb.plist.template" "${nb}/scripts/"
+  cp "${REPO_ROOT}/scripts/lib/hearth-nb-cutover-env.sh" "${nb}/scripts/lib/"
+  cp "${REPO_ROOT}/scripts/lib/hearth-nb-python.sh" "${nb}/scripts/lib/"
+  cp "${lock}" "${nb}/requirements.hashes.lock"
+  chmod +x "${nb}/scripts/hearth-nb-bootstrap.sh" "${nb}/scripts/hearth-nb-bootstrap-bundled.sh"
+  for candidate in "${nb}/wheels"/hearth_nb-*.whl; do
+    if [[ -f "${candidate}" ]]; then
+      if [[ -n "${wheel_path}" ]]; then
+        echo "error: multiple hearth-nb wheels in ${nb}/wheels" >&2
+        exit 1
+      fi
+      wheel_path="${candidate}"
+    fi
+  done
+  if [[ -z "${wheel_path}" ]]; then
+    echo "error: hearth-nb wheel was not built" >&2
+    exit 1
+  fi
+  wheel_name="$(basename "${wheel_path}")"
+  wheel_sha="$("${PY_BUILD}" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${wheel_path}")"
+  "${PY_BUILD}" -c "
+import json
+from pathlib import Path
+payload = {
+    'bundle_version': 1,
+    'engine': 'hearth-nb',
+    'python_version': '${PY312_TAG}',
+    'python_build_standalone_release': '${PY_STANDALONE_RELEASE}',
+    'requires_python': '>=3.11,<3.15',
+    'hearth_nb_wheel': '${wheel_name}',
+    'hearth_nb_wheel_sha256': '${wheel_sha}',
+    'platforms': ['arm64', 'x86_64'],
+}
+Path('${nb}/manifest.json').write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
+"
+  log "Bundled hearth-nb staged at ${nb}"
+}
 
 mkdir -p "${BUNDLE}/wheels" "${BUNDLE}/scripts"
 rm -rf "${BUNDLE}/python-arm64" "${BUNDLE}/python-x86_64"
@@ -94,5 +175,7 @@ Path('${BUNDLE}/manifest.json').write_text(json.dumps(payload, indent=2) + '\n',
 
 cp "${REPO_ROOT}/NOTICE" "${APP_PATH}/Contents/Resources/NOTICE"
 log "NOTICE copied to ${APP_PATH}/Contents/Resources/NOTICE"
+
+stage_hearth_nb_bundle
 
 log "Bundled daemon staged at ${BUNDLE}"
