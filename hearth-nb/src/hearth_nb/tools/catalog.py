@@ -50,7 +50,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "search_local_files",
         "real",
-        "Spotlight on macOS; bounded walk fallback off-Mac/CI.",
+        "Bounded walk search when HEARTH_NB_FILE_SEARCH_ENABLED.",
     ),
     ToolCatalogEntry("search_web", "real", "Public web search when HEARTH_WEB_RESEARCH_ENABLED."),
     ToolCatalogEntry("research_web_page", "real", "Fetch public https pages when web research on."),
