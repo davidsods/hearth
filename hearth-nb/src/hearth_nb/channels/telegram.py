@@ -33,12 +33,17 @@ from pathlib import Path
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
-from telegram import BotCommand, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
 from hearth_nb.reminders.runtime import get_reminder_service, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
+from hearth_nb.channels.telegram_confirm import (
+    callback_store_for_gate,
+    confirm_buttons_enabled_from_env,
+    decode_confirm_button,
+)
 from hearth_nb.channels.telegram_commands import (
     build_telegram_help_reply,
     build_telegram_start_reply,
@@ -202,6 +207,24 @@ class HearthTelegramChannel(TelegramChannel):
             build_telegram_help_reply(web_research_enabled=web_research_enabled_from_env())
         )
 
+    def _build_keyboard(self, buttons: list[list[str]]) -> InlineKeyboardMarkup | None:
+        if not buttons or not self.config.inline_keyboards:
+            return None
+        if confirm_buttons_enabled_from_env():
+            keyboard: list[list[InlineKeyboardButton]] = []
+            for row in buttons:
+                kb_row: list[InlineKeyboardButton] = []
+                for cell in row:
+                    parsed = decode_confirm_button(cell)
+                    if parsed is None:
+                        return super()._build_keyboard(buttons)
+                    token, label = parsed
+                    kb_row.append(InlineKeyboardButton(label, callback_data=token))
+                if kb_row:
+                    keyboard.append(kb_row)
+            return InlineKeyboardMarkup(keyboard) if keyboard else None
+        return super()._build_keyboard(buttons)
+
     async def _on_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
         query = update.callback_query
@@ -216,15 +239,49 @@ class HearthTelegramChannel(TelegramChannel):
             int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
         ):
             return
-        label = str(query.data or "")
+        token = str(query.data or "")
+        if confirm_buttons_enabled_from_env():
+            await self._handle_confirm_callback(query, user, int(chat_id), token)
+            return
         await query.answer()
         await self._handle_message(
-            sender_id=str(chat_id),
+            sender_id=str(user.id),
             chat_id=str(chat_id),
-            content=label,
-            metadata={"is_callback": True, "button_label": label},
+            content=token,
+            metadata={"is_callback": True, "button_label": token},
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
         )
+
+    async def _handle_confirm_callback(
+        self, query: object, user: object, chat_id: int, token: str
+    ) -> None:
+        answer = getattr(query, "answer", None)
+        if callable(answer):
+            await answer()
+        gate = approval_gate_for(self._settings)
+        store = callback_store_for_gate(gate)
+        choice = store.consume(
+            token,
+            chat_id=str(chat_id),
+            user_id=str(getattr(user, "id", "")),
+            gate=gate,
+        )
+        message = getattr(query, "message", None)
+        if choice == "approve":
+            outcome = gate.handle_user_reply(str(chat_id), "yes")
+        elif choice == "deny":
+            outcome = gate.handle_user_reply(str(chat_id), "no")
+        else:
+            outcome = "That confirmation is not valid anymore."
+        if message is not None and outcome:
+            edit = getattr(message, "edit_text", None)
+            if callable(edit):
+                with contextlib.suppress(Exception):
+                    await edit(str(outcome).replace("**", ""), reply_markup=None)
+            elif outcome and choice in {"approve", "deny"}:
+                await self.send(
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=outcome)
+                )
 
     async def _hearth_on_badreply(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -467,6 +524,7 @@ async def deliver_turn(
     if gate.has_pending(chat_id):
         decision = gate.handle_user_reply(chat_id, message.content)
         if decision:
+            callback_store_for_gate(gate).clear_chat(chat_id)
             await channel.send(
                 OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
             )
@@ -498,7 +556,7 @@ async def deliver_turn(
             channel="telegram",
             chat_id=chat_id,
             content=reply,
-            buttons=approval_reply_buttons(gate, chat_id),
+            buttons=approval_reply_buttons(gate, chat_id, str(message.sender_id)),
         )
     )
 

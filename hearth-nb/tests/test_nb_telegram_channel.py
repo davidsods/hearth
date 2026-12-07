@@ -335,7 +335,10 @@ def test_badreply_writes_loadable_draft(tmp_path: Path, monkeypatch: pytest.Monk
 def test_approval_yes_no_text_and_buttons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from hearth_nb.channels.telegram_confirm import HEARTH_NB_CONFIRM_BUTTONS_ENABLED_ENV
+
     _home_with_token(tmp_path, monkeypatch)
+    monkeypatch.setenv(HEARTH_NB_CONFIRM_BUTTONS_ENABLED_ENV, "1")
     settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
     channel = build_telegram_channel(settings, TOKEN)
     gate = tg_mod.approval_gate_for(settings)
@@ -428,7 +431,10 @@ def test_approval_yes_no_text_and_buttons(
 def test_callback_query_routes_button_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from hearth_nb.channels.telegram_confirm import HEARTH_NB_CONFIRM_BUTTONS_ENABLED_ENV
+
     _home_with_token(tmp_path, monkeypatch)
+    monkeypatch.delenv(HEARTH_NB_CONFIRM_BUTTONS_ENABLED_ENV, raising=False)
     settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
     channel = build_telegram_channel(settings, TOKEN)
     gate = tg_mod.approval_gate_for(settings)

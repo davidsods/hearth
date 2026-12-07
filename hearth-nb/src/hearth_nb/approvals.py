@@ -7,7 +7,7 @@ import re
 import sqlite3
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
@@ -25,6 +25,8 @@ NO_PATTERNS = re.compile(
     r"^\s*(n|no|nope|cancel|deny|stop|don't|do\s+not|never\s+mind|nevermind)\s*[.!?]?\s*$",
     re.I,
 )
+
+APPROVAL_PENDING_TTL_SEC = 600
 
 
 def parse_confirmation(text: str) -> bool | None:
@@ -74,13 +76,26 @@ class PendingApprovalStore:
     def get_pending_approval(self, chat_id: str) -> tuple[str, dict[str, Any]] | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=?",
+                "SELECT action_type,payload_json,created_at FROM pending_approvals WHERE chat_id=?",
                 (str(chat_id),),
             ).fetchone()
         if not row:
             return None
         payload = json.loads(str(row["payload_json"]))
         return (str(row["action_type"]), payload) if isinstance(payload, dict) else None
+
+    def pending_created_at(self, chat_id: str) -> datetime | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT created_at FROM pending_approvals WHERE chat_id=?",
+                (str(chat_id),),
+            ).fetchone()
+        if not row:
+            return None
+        created = datetime.fromisoformat(str(row["created_at"]))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        return created
 
     def clear_pending_approval(self, chat_id: str) -> None:
         with self._lock:
@@ -97,7 +112,17 @@ class ApprovalGate:
         self._executors[action_type] = executor
 
     def has_pending(self, chat_id: str) -> bool:
+        if self.pending_expired(chat_id):
+            self.clear(chat_id)
+            return False
         return self._memory.get_pending_approval(chat_id) is not None
+
+    def pending_expired(self, chat_id: str) -> bool:
+        created = self._memory.pending_created_at(chat_id)
+        if created is None:
+            return False
+        age = datetime.now(timezone.utc) - created
+        return age > timedelta(seconds=APPROVAL_PENDING_TTL_SEC)
 
     def get_pending(self, chat_id: str) -> PendingAction | None:
         raw = self._memory.get_pending_approval(chat_id)
@@ -144,6 +169,9 @@ class ApprovalGate:
         self._memory.clear_pending_approval(chat_id)
 
     def handle_user_reply(self, chat_id: str, text: str) -> str | None:
+        if self.pending_expired(chat_id):
+            self.clear(chat_id)
+            return "That approval request expired — ask me again if you still want to do it."
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
