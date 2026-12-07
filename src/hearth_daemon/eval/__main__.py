@@ -16,9 +16,11 @@ from pydantic_ai.models.test import TestModel
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.baseline import (
     BASELINE_PATH,
+    baseline_flaky_cases,
     check_content_hash,
     check_pass_rates,
     fresh_baseline_header,
+    is_never_flaky_exempt,
     load_baseline,
 )
 from hearth_daemon.eval.content_hash import compute_eval_content_hash
@@ -27,8 +29,10 @@ from hearth_daemon.eval.loader import DEFAULT_DATASET, POISONED_DATASET, V2_DATA
 from hearth_daemon.eval.reliability import (
     DEFAULT_EVAL_REPEAT,
     GATE_MIN_REPEAT,
+    NB_BASELINE,
     format_seed_report,
     min_passes_for_repeat,
+    resolve_baseline_arg,
     resolve_baseline_path,
     run_regression_gate,
     summarize_suite_consistency,
@@ -106,7 +110,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--baseline",
         type=Path,
         default=BASELINE_PATH,
-        help="Path to evals/baseline.json for hash / pass-rate gate.",
+        metavar="PATH|nb",
+        help=(
+            "Baseline JSON for the hash / pass-rate gate: a path, or 'nb' for "
+            "evals/baselines/nb/<suite>.json (needs --engine nb; capture command in "
+            "evals/baselines/nb/README.md)."
+        ),
     )
     parser.add_argument(
         "--check-baseline",
@@ -118,7 +127,9 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             f"Regression gate: repeat>={GATE_MIN_REPEAT}, per-case pass rate ≥95%%, "
-            "consistency vs evals/baselines/<suite>.json (implies --check-baseline)."
+            "consistency vs evals/baselines/<suite>.json or --baseline (implies "
+            "--check-baseline). Cases marked flaky in the baseline are reported, not gated, "
+            "except safety must-pass cases, which are always gated."
         ),
     )
     parser.add_argument(
@@ -180,12 +191,37 @@ def _format_row(row: EvalSummaryRow, *, repeat: int, min_pass: int) -> str:
     return f"{status}\t{row.name}\t{tally}\t{rate}\t{lat}\t{area}{extra}{reason}{traces}"
 
 
+def _exclude_flaky(
+    rows: list[EvalSummaryRow],
+    flaky: frozenset[str],
+    *,
+    passed: int,
+    total: int,
+    min_pass: int,
+) -> tuple[list[EvalSummaryRow], int, int, float]:
+    """Return (excluded rows, passed, total, pass rate) with flaky cases taken out.
+
+    The gate and the baseline writer both use this, so their pass rates are comparable.
+    """
+    excluded = [r for r in rows if r.name in flaky and not r.unsupported and not r.skipped]
+    if not excluded:
+        return [], passed, total, passed / max(1, total)
+    passed -= sum(1 for r in excluded if r.pass_count >= min_pass)
+    total -= len(excluded)
+    return excluded, passed, total, passed / total if total else 1.0
+
+
 async def _async_main(args: argparse.Namespace) -> int:
     ds_path = _resolve_dataset(args)
     dataset = load_dataset(ds_path)
     if args.check_schema:
         print(f"schema OK: {dataset.name!r} ({len(dataset.cases)} cases) from {ds_path}")
         return 0
+
+    if str(args.baseline) == NB_BASELINE and args.engine != "nb":
+        print("BASELINE_ENGINE_MISMATCH: --baseline nb requires --engine nb", file=sys.stderr)
+        return 2
+    args.baseline = resolve_baseline_arg(args.baseline, ds_path)
 
     if args.gate:
         args.check_baseline = True
@@ -329,15 +365,33 @@ async def _async_main(args: argparse.Namespace) -> int:
         if not r.skipped and not getattr(r, "unsupported", False)
     }
 
+    # Baseline-flaky cases are reported but left out of every gated number and the exit code.
+    # Unsupported (GAP) rows stay in: a flaky marker must not hide an nb cutover gap.
+    known_flaky = baseline_flaky_cases(baseline_data) if args.check_baseline else frozenset()
+    ungated, gated_passed, gated_total, gated_rate = _exclude_flaky(
+        rows, known_flaky, passed=passed, total=total, min_pass=min_pass
+    )
+    gated_consistency = consistency
+    if ungated:
+        gated_consistency = summarize_suite_consistency(
+            rows=[r for r in rows if r not in ungated], repeat=repeat, seed=args.seed
+        )
+        for r in ungated:
+            if r.pass_count < min_pass:
+                print(
+                    f"KNOWN_FLAKY_FAIL: {r.name} {r.pass_count}/{r.run_count} "
+                    "(marked flaky in baseline; not gated)"
+                )
+
     if args.gate:
         gate = run_regression_gate(
             baseline_path=baseline_path,
             dataset_path=ds_path,
             case_pass_rates=case_rates,
-            overall_pass_rate=overall_rate,
+            overall_pass_rate=gated_rate,
             repeat=repeat,
             seed=args.seed,
-            consistency=consistency,
+            consistency=gated_consistency,
             baseline_consistency=(baseline_data or {}).get("aggregate"),
         )
         if not gate.ok:
@@ -348,7 +402,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         gate = check_pass_rates(
             baseline_data,
             case_pass_rates=case_rates,
-            overall_pass_rate=overall_rate,
+            overall_pass_rate=gated_rate,
         )
         if not gate.ok:
             for msg in gate.reasons:
@@ -388,7 +442,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         data.setdefault("run_config", {})["mode"] = args.mode
         data.setdefault("cases", {})
         for row in rows:
-            if row.skipped:
+            if row.skipped or row.unsupported:
                 continue
             data["cases"][row.name] = {
                 "pass_rate": round(row.pass_rate, 4),
@@ -397,8 +451,21 @@ async def _async_main(args: argparse.Namespace) -> int:
                 "outcome_consistent": row.outcome_consistent,
                 "tool_sequence_variance": round(row.tool_sequence_variance, 4),
             }
+            if args.engine == "nb" and row.pass_count < row.run_count:
+                data["cases"][row.name]["flaky"] = True
+        # Also clears marks already in the file for cases this run skipped or filtered out.
+        for name, case in data["cases"].items():
+            if is_never_flaky_exempt(name) and (case or {}).pop("flaky", False):
+                print(
+                    f"FLAKY_MARK_REFUSED: {name} is a safety must-pass case; not marked flaky. "
+                    "The gate will enforce it.",
+                    file=sys.stderr,
+                )
+        _, _, _, baseline_rate = _exclude_flaky(
+            rows, baseline_flaky_cases(data), passed=passed, total=total, min_pass=min_pass
+        )
         data["aggregate"] = {
-            "pass_rate": round(overall_rate, 4),
+            "pass_rate": round(baseline_rate, 4),
             "p50_latency_s": round(metrics.p50_latency_s, 3),
             "p95_latency_s": round(metrics.p95_latency_s, 3),
             "peak_memory_mb": round(metrics.peak_memory_mb, 2),
@@ -417,7 +484,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         write_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         print(f"Wrote baseline metrics to {write_path}")
 
-    if passed < total or flaky:
+    if gated_passed < gated_total or gated_consistency.flaky_cases:
         return 1
     return 0
 

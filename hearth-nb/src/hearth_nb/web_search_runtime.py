@@ -10,6 +10,7 @@ import contextvars
 import os
 import subprocess
 import time
+from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from urllib.parse import urljoin
@@ -21,7 +22,23 @@ from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
 
 _SearchHook = Callable[..., Awaitable[str | None]]
-_FetchHook = Callable[..., Awaitable[str | None]]
+_FetchHook = Callable[..., Awaitable["HttpsFetchResult | str | None"]]
+
+HEARTH_HTTP_USER_AGENT = (
+    "Hearth/0.1 (local assistant; +https://github.com/davidsods/hearth) httpx"
+)
+
+RESEARCH_FETCH_FAILED_MESSAGE = (
+    "TOOL_ERROR: Could not fetch the page. "
+    "Tell the user you could not load the page. Do not invent content."
+)
+
+
+@dataclass(frozen=True)
+class HttpsFetchResult:
+    ok: bool
+    text: str = ""
+    status_code: int | None = None
 
 _EVAL_SEARCH: contextvars.ContextVar[_SearchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_search", default=None
@@ -177,20 +194,51 @@ def _record_research_redirects(response: httpx.Response) -> None:
             log_tool_redirect("research_web_page", from_host, to_host)
 
 
+def _research_page_request_headers() -> dict[str, str]:
+    return {"User-Agent": HEARTH_HTTP_USER_AGENT}
+
+
+def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
+    try:
+        response = httpx.get(
+            url,
+            follow_redirects=True,
+            timeout=8.0,
+            headers=_research_page_request_headers(),
+        )
+        _record_research_redirects(response)
+        response.raise_for_status()
+        text = response.text
+        if len(text) > max_bytes:
+            text = text[:max_bytes]
+        return HttpsFetchResult(ok=True, text=text or "(empty page)")
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code if exc.response is not None else None
+        return HttpsFetchResult(ok=False, status_code=code)
+    except httpx.HTTPError:
+        return HttpsFetchResult(ok=False)
+
+
 def fetch_https_page_sync(url: str, *, max_bytes: int = 32_000) -> str:
-    response = httpx.get(url, follow_redirects=True, timeout=8.0)
-    _record_research_redirects(response)
-    response.raise_for_status()
-    text = response.text
-    if len(text) > max_bytes:
-        text = text[:max_bytes]
-    return text or "(empty page)"
+    result = fetch_https_page_sync_result(url, max_bytes=max_bytes)
+    if not result.ok:
+        return RESEARCH_FETCH_FAILED_MESSAGE
+    return result.text
 
 
-async def fetch_https_page(url: str) -> str:
+async def fetch_https_page_result(url: str) -> HttpsFetchResult:
     hook = _EVAL_FETCH.get()
     if hook is not None:
         overridden = await hook(url)
         if overridden is not None:
-            return overridden
-    return await to_thread_with_context(fetch_https_page_sync, url)
+            if isinstance(overridden, HttpsFetchResult):
+                return overridden
+            return HttpsFetchResult(ok=True, text=overridden)
+    return await to_thread_with_context(fetch_https_page_sync_result, url)
+
+
+async def fetch_https_page(url: str) -> str:
+    result = await fetch_https_page_result(url)
+    if not result.ok:
+        return RESEARCH_FETCH_FAILED_MESSAGE
+    return result.text
