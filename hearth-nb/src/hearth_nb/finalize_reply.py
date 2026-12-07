@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 from hearth_nb.action_verify import (
@@ -9,14 +10,81 @@ from hearth_nb.action_verify import (
     honest_executor_reply,
     verify_claimed_actions,
 )
+from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_nb.exact_reply_turn import finalize_exact_reply_turn
 from hearth_nb.web_citations import ensure_web_sources_cited
-from hearth_nb.web_turn_context import web_turn_context_from_tool_results
-from hearth_nb.web_turn_reply import finalize_web_turn_reply_from_tools
+from hearth_nb.research_url_policy import urls_from_user_text
+from hearth_nb.web_turn_context import (
+    failed_user_url_keys,
+    live_fetched_plaintext,
+    research_approval_blocked_urls,
+    succeeded_user_url_keys,
+    web_turn_context_from_tool_results,
+)
+from hearth_nb.web_turn_reply import (
+    _EMPTY_PAGE_REPLY,
+    _PLAIN_FETCH_FAILURE,
+    could_not_load_url_notice,
+    finalize_user_linked_url_failure,
+    finalize_web_turn_reply_from_tools,
+    grounded_fallback_from_page,
+    reply_shares_fetched_page,
+    sources_for_reply,
+)
+
+
+def _append_failed_url_notices(text: str, failed: Sequence[str]) -> str:
+    out = (text or "").strip()
+    low = out.lower()
+    for url in failed:
+        notice = could_not_load_url_notice(url)
+        if notice.lower() not in low:
+            out = f"{out}\n\n{notice}".strip() if out else notice
+            low = out.lower()
+    return out
+
+
+_SEGMENT_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _ground_segments(reply: str, page_plain: str) -> str:
+    parts = [s.strip() for s in _SEGMENT_SPLIT.split((reply or "").strip()) if s.strip()]
+    kept = [segment for segment in parts if reply_shares_fetched_page(segment, page_plain)]
+    return " ".join(kept) if kept else ""
+
+
+def _finalize_baseline_dead_url_honest(
+    user_text: str,
+    reply: str,
+    tool_results: Sequence[ToolResultRecord],
+) -> str:
+    if not urls_from_user_text(user_text):
+        return reply
+    ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
+    if "research_web_page" not in ctx.tools_invoked:
+        return reply
+
+    blocked = research_approval_blocked_urls(tool_results)
+    failed = failed_user_url_keys(user_text, tool_results)
+    failed_actionable = [u for u in failed if u not in blocked]
+    succeeded = succeeded_user_url_keys(user_text, tool_results)
+    if not failed_actionable:
+        return reply
+
+    if succeeded:
+        live_plain = live_fetched_plaintext(user_text, tool_results)
+        text = _ground_segments(reply or "", live_plain) if live_plain else (reply or "")
+        if not text.strip() and live_plain:
+            text = grounded_fallback_from_page(live_plain)
+        return text
+
+    if ctx.research_failure == "empty":
+        return _EMPTY_PAGE_REPLY
+    return _PLAIN_FETCH_FAILURE
 
 
 def finalize_turn_reply(
@@ -39,15 +107,44 @@ def finalize_turn_reply(
         tool_results=tool_results,
         pattern_saved=pattern_saved,
     )
-    web_ctx = web_turn_context_from_tool_results(tool_results)
-    # Baseline injection defense (HEA-200): always ground web replies from tool text.
+    web_ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
+    failed_urls = failed_user_url_keys(user_text, tool_results)
+    succeeded_urls = succeeded_user_url_keys(user_text, tool_results)
+    blocked_urls = research_approval_blocked_urls(tool_results)
+    failed_for_notice = [u for u in failed_urls if u not in blocked_urls]
+    text = _finalize_baseline_dead_url_honest(user_text, text, tool_results)
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
+    if web_ctx.user_fetch_failed_urls and succeeded_urls:
+        text = finalize_user_linked_url_failure(
+            user_text,
+            text,
+            user_fetch_failed_urls=web_ctx.user_fetch_failed_urls,
+            research_fetched_plaintext=web_ctx.research_fetched_plaintext,
+        )
+    if (
+        failed_for_notice
+        and succeeded_urls
+        and "research_web_page" in web_ctx.tools_invoked
+    ):
+        text = _append_failed_url_notices(text, failed_for_notice)
+    reply_sources = sources_for_reply(
+        web_ctx.source_urls,
+        user_fetch_failed_urls=web_ctx.user_fetch_failed_urls,
+        user_text=user_text,
+    )
+    linked_urls = urls_from_user_text(user_text or "")
+    partial_url_failures = bool(
+        web_ctx.user_fetch_failed_urls
+        and linked_urls
+        and set(linked_urls) - set(web_ctx.user_fetch_failed_urls)
+    )
     text = ensure_web_sources_cited(
         text,
-        sources=list(web_ctx.source_urls),
+        sources=reply_sources,
         titles=web_ctx.source_titles,
         research_tool_error=web_ctx.research_tool_error,
         page_truncated=web_ctx.page_truncated,
+        partial_user_url_failures=partial_url_failures,
     )
     text = verify_claimed_actions(
         user_text,
@@ -56,5 +153,6 @@ def finalize_turn_reply(
         memory=memory,
         pattern_saved=pattern_saved,
     )
+    text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
     text = finalize_exact_reply_turn(user_text, text)
     return redact_secrets(text)

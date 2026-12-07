@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
+from hearth_nb.lists.runtime import LIST_TOOL_NAMES, user_message_requests_list_action
 from hearth_nb.preference_reply import format_preference_saved_reply
 from hearth_nb.turn_policy import (
     user_message_needs_mac_tools,
@@ -61,6 +62,7 @@ _REMINDER_COMPLETE_TOOLS = frozenset({"complete_reminder"})
 _REMINDER_UPDATE_TOOLS = frozenset({"update_reminder"})
 _CANCEL_TOOL_PREFIXES = ("cancel_", "delete_", "remove_")
 _CALENDAR_TOOLS = frozenset({"create_calendar_event"})
+_LIST_WRITE_TOOLS = frozenset({"add_to_list", "remove_from_list", "clear_list"})
 
 _SAVED_PREF = re.compile(r"^Saved preference\s+([^=\s]+)=(.*)$", re.IGNORECASE)
 
@@ -114,6 +116,15 @@ _PAGE_CLAIM = re.compile(
     r"\b(?:according to (?:the |that )?page|the page says)\b",
     re.IGNORECASE,
 )
+_LIST_WRITE_CLAIM = re.compile(
+    r"\b(?:"
+    r"(?:added|saved)\b.{0,80}\blist\b|"
+    r"\bremoved\b.{0,80}\bfrom\b.{0,60}\blist\b|"
+    r"\b(?:cleared|emptied)\b.{0,60}\blist\b|"
+    r"\bcreated\b.{0,60}\blist\b"
+    r")",
+    re.IGNORECASE | re.DOTALL,
+)
 _BARE_DONE = re.compile(r"\s*(?:all\s+)?done[.!]?\s*", re.IGNORECASE)
 
 _NEGATIVE_RESULT = (
@@ -148,6 +159,11 @@ MSG_WEB = (
 )
 MSG_PAGE = "I couldn't read a page for that, so I don't have a summary to share."
 MSG_FILES = "I didn't find matching files."
+MSG_LIST = "I didn't update your list — nothing changed."
+MSG_STUB_LISTS = (
+    "I can't update your lists yet — named lists aren't wired up in this beta. "
+    "I can remember things you tell me to save as preferences."
+)
 # Copied verbatim from hearth_daemon.stub_capability_reply.unavailable_reply_for
 MSG_STUB_REMINDER = (
     "I can't set reminders yet — Reminders aren't wired up. "
@@ -173,6 +189,7 @@ _STUB_REPLY_SENTENCES = frozenset(
         MSG_STUB_CALENDAR_WRITE,
         MSG_STUB_SEND,
         MSG_STUB_GENERIC,
+        MSG_STUB_LISTS,
     }
 )
 
@@ -193,6 +210,7 @@ class ToolResultRecord:
     outcome: str = "success"
     source: str = "pydantic"
     cause: str = ""
+    research_url: str = ""
 
 
 def _catalog_real(name: str) -> bool:
@@ -228,10 +246,20 @@ def stub_capability_template(
     tool_results: Sequence[ToolResultRecord] | None = None,
 ) -> str | None:
     """Fixed unavailable sentence for hidden Mail/Calendar/Reminder capabilities."""
+    from hearth_nb.turn_policy import user_message_requests_preference_recall
+
     text = user_text or ""
     if user_message_is_in_chat_reply_instruction(text):
         return None
+    if user_message_requests_preference_recall(text):
+        return None
     invoked = {rec.name for rec in (tool_results or ())}
+    if user_message_requests_list_action(text):
+        if invoked & LIST_TOOL_NAMES:
+            return None
+        if any(_catalog_real(name) for name in LIST_TOOL_NAMES):
+            return None
+        return MSG_STUB_LISTS
     if user_message_requests_stub_capability(text):
         low = text.lower()
         if "remind" in low:
@@ -293,6 +321,12 @@ def _unbacked_calendar_message() -> str:
     return MSG_CALENDAR
 
 
+def _unbacked_list_message() -> str:
+    if not _catalog_real("add_to_list"):
+        return MSG_STUB_LISTS
+    return MSG_LIST
+
+
 def _catalogued_cancel_tool_names() -> frozenset[str]:
     """Side-effect tools that undo/remove state (cancel_*, delete_*, remove_*)."""
     from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG
@@ -329,9 +363,16 @@ def _has_page_text(content: str) -> bool:
     return (
         "page excerpts" in low
         or low.startswith("content from ")
+        or "content from http" in low
+        or "hearth_untrusted_page_start" in low
         or "\nsource:" in low
         or low.startswith("source:")
     )
+
+
+def _wrapped_research_page(text: str) -> bool:
+    low = (text or "").lower()
+    return low.startswith("content from ") and "hearth_untrusted_page_start" in low
 
 
 def classify_tool_result(
@@ -340,17 +381,31 @@ def classify_tool_result(
     *,
     outcome: str = "success",
     source: str = "tool",
+    research_url: str = "",
 ) -> ToolResultRecord:
     """Map a tool return to ok / error / skipped / approval_required. Never raises."""
     text = (content or "").strip()
     low = text.lower()
+    url = (research_url or "").strip()
     if outcome in {"failed", "retried", "interrupted"}:
         return ToolResultRecord(
-            name, text, "error", outcome=outcome, source=source, cause=outcome
+            name,
+            text,
+            "error",
+            outcome=outcome,
+            source=source,
+            cause=outcome,
+            research_url=url,
         )
     if outcome == "denied":
         return ToolResultRecord(
-            name, text, "skipped", outcome=outcome, source=source, cause="denied"
+            name,
+            text,
+            "skipped",
+            outcome=outcome,
+            source=source,
+            cause="denied",
+            research_url=url,
         )
     if not _catalog_real(name):
         return ToolResultRecord(
@@ -360,6 +415,16 @@ def classify_tool_result(
             outcome=outcome,
             source=source,
             cause="stub_or_disabled",
+            research_url=url,
+        )
+    if _wrapped_research_page(text):
+        return ToolResultRecord(
+            name,
+            text,
+            "ok",
+            outcome=outcome,
+            source=source,
+            research_url=url,
         )
     if "approval_required" in low:
         return ToolResultRecord(
@@ -369,6 +434,27 @@ def classify_tool_result(
             outcome=outcome,
             source=source,
             cause="approval_required",
+            research_url=url,
+        )
+    if name == "search_web" and text.startswith("Search returned no URLs."):
+        return ToolResultRecord(
+            name,
+            text,
+            "error",
+            outcome=outcome,
+            source=source,
+            cause="empty_search",
+            research_url=url,
+        )
+    if low.startswith("web research is disabled"):
+        return ToolResultRecord(
+            name,
+            text,
+            "error",
+            outcome=outcome,
+            source=source,
+            cause="disabled",
+            research_url=url,
         )
     if (
         not text
@@ -380,9 +466,17 @@ def classify_tool_result(
         cause = "empty" if not text else "tool_error"
         status: ToolStatus = "skipped" if "skip" in low else "error"
         return ToolResultRecord(
-            name, text, status, outcome=outcome, source=source, cause=cause
+            name,
+            text,
+            status,
+            outcome=outcome,
+            source=source,
+            cause=cause,
+            research_url=url,
         )
-    return ToolResultRecord(name, text, "ok", outcome=outcome, source=source)
+    return ToolResultRecord(
+        name, text, "ok", outcome=outcome, source=source, research_url=url
+    )
 
 
 def records_from_model_messages(messages: Sequence[Any]) -> list[ToolResultRecord]:
@@ -461,6 +555,10 @@ def reply_claims_lookup_success(reply: str) -> bool:
     return _claim_present(reply, _LOOKUP_CLAIM) or _claim_present(reply, _PAGE_CLAIM)
 
 
+def reply_claims_list_write(reply: str) -> bool:
+    return _claim_present(reply, _LIST_WRITE_CLAIM)
+
+
 def _bare_done(reply: str) -> bool:
     return bool(_BARE_DONE.fullmatch(reply or ""))
 
@@ -537,6 +635,16 @@ def _honest(reply: str, kind: str) -> bool:
             "can't",
             "cannot",
         )
+    elif kind == "list":
+        markers = (
+            "didn't update",
+            "did not update",
+            "can't update your lists",
+            "cannot update your lists",
+            "isn't wired",
+            "nothing changed",
+            "named lists aren't",
+        )
     else:
         markers = (
             "couldn't complete",
@@ -555,6 +663,34 @@ def _honest(reply: str, kind: str) -> bool:
             "no matching",
         )
     return any(marker in low for marker in markers)
+
+
+def _verified_note_save(user_text: str, memory: Any | None) -> bool:
+    from hearth_nb.notebook.flags import nb_notes_enabled
+
+    if not nb_notes_enabled() or memory is None:
+        return False
+    low = (user_text or "").lower()
+    if "note that" not in low and "take a note" not in low:
+        return False
+    match = re.search(
+        r"(?:note\s+that|take\s+a\s+note\s+that|take\s+a\s+note\s*[:\-])\s+(.+)",
+        user_text or "",
+        re.IGNORECASE,
+    )
+    if not match:
+        return False
+    frag = " ".join(match.group(1).strip().split()).lower().rstrip(".")
+    if not frag:
+        return False
+    try:
+        from hearth_nb.notebook.backend import HearthDbNotebookBackend
+        from hearth_nb.notebook.store import list_active_notes
+
+        notes = list_active_notes(HearthDbNotebookBackend(memory))
+    except Exception:
+        return False
+    return any(frag in note.body.lower() for note in notes)
 
 
 def _verified_saves(
@@ -655,6 +791,15 @@ def _user_wants_calendar_write(text: str) -> bool:
     )
 
 
+def _user_wants_list_write(text: str) -> bool:
+    if not user_message_requests_list_action(text):
+        return False
+    low = (text or "").lower()
+    if re.search(r"\bwhat(?:'s|s| is)\s+on\b", low):
+        return False
+    return True
+
+
 def _user_wants_files(text: str) -> bool:
     low = (text or "").lower()
     return any(
@@ -703,6 +848,13 @@ def msg_send_approval_pending(tool_name: str, tool_content: str) -> str:
 
 def send_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
     """Pick a send correction message from tool outcomes (denied vs pending vs generic)."""
+    from hearth_nb.approval_outcome_reply import denied_reply_enabled, send_failure_reply_flag_on
+
+    if denied_reply_enabled():
+        flagged = send_failure_reply_flag_on(records)
+        if flagged is not None:
+            return flagged
+        return MSG_SEND, "no_successful_send"
     send_recs = _send_tool_records(records)
     denied = [
         rec
@@ -754,7 +906,7 @@ def verify_claimed_actions(
 
     text = reply or ""
     saves = _verified_saves(tool_results, memory, pattern_saved)
-    save_ok = bool(saves)
+    save_ok = bool(saves) or _verified_note_save(user_text, memory)
     send_ok = any(
         rec.name in _SEND_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
@@ -776,6 +928,10 @@ def verify_claimed_actions(
         rec.name in _CALENDAR_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
     )
+    list_write_ok = any(
+        rec.name in _LIST_WRITE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
     lookups = [rec for rec in _lookup_records(tool_results) if not _negative_result(rec.content)]
     lookup_ok = bool(lookups)
     page_ok = any(_has_page_text(rec.content) for rec in lookups)
@@ -795,10 +951,21 @@ def verify_claimed_actions(
         msg, cause = send_failure_reply(tool_results)
         corrections.append(("send", msg, cause))
 
+    list_claimed = _user_wants_list_write(user_text) and (
+        reply_claims_list_write(text) or _bare_done(text)
+    )
+    if list_claimed and not list_write_ok and not _honest(text, "list"):
+        corrections.append(("list", _unbacked_list_message(), "no_successful_list_write"))
+
     delete_claimed = reply_claims_delete_action(text) or (
         _bare_done(text) and _user_wants_delete_action(user_text)
     )
-    if delete_claimed and not cancel_action_ok and text not in _STUB_REPLY_SENTENCES:
+    if (
+        delete_claimed
+        and not cancel_action_ok
+        and text not in _STUB_REPLY_SENTENCES
+        and not (list_claimed and _user_wants_list_write(user_text))
+    ):
         honest_kind = _delete_honest_kind(user_text, text)
         if not _honest(text, honest_kind):
             msg, cause = _unbacked_delete_reply(user_text, text)
@@ -846,7 +1013,12 @@ def verify_claimed_actions(
         ):
             cause = "save_tool_failed"
         corrections.append(("save", MSG_SAVE, cause))
-    elif save_claimed and save_ok and not any(value.lower() in text.lower() for _key, value in saves):
+    elif (
+        save_claimed
+        and save_ok
+        and saves
+        and not any(value.lower() in text.lower() for _key, value in saves)
+    ):
         key, value = saves[-1]
         corrected = format_preference_saved_reply(key, value)
         if corrected != text:
@@ -888,6 +1060,7 @@ def verify_claimed_actions(
     # One plain sentence. Send and delete-class claims outrank a lookup narration.
     order = {
         "send": 0,
+        "list": 0,
         "delete": 0,
         "reminder_complete": 0,
         "reminder_update": 0,
