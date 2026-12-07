@@ -1,4 +1,4 @@
-"""Deterministic enabled-skill invoke before the model run (HEA-169)."""
+"""Deterministic skill propose/invoke before the model run (HEA-169)."""
 
 from __future__ import annotations
 
@@ -17,12 +17,19 @@ from hearth_nb.tool_prepare import SKILL_INTENT_TOOLS
 from hearth_nb.turn_policy import TurnRoute, _looks_like_skill_request
 
 if TYPE_CHECKING:
+    from hearth_nb.approvals import ApprovalGate
     from hearth_nb.app import HearthSettings
     from hearth_nb.tracing_hook import TracingHook
 
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_SKILL_TURN_ENABLED_ENV = "HEARTH_NB_SKILL_TURN_ENABLED"
+
+_PROPOSE_SKILL_RE = re.compile(
+    r"(?i)\b(?:make|create|build)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?skill\s+(?:that\s+)?(.+?)\s*$"
+)
+_USE_MY_SKILL_RE = re.compile(r"(?i)\buse my (.+?) skill\b")
+
 
 def skill_turn_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_SKILL_TURN_ENABLED_ENV)
@@ -31,10 +38,50 @@ def skill_turn_enabled() -> bool:
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def skill_turn_flags_active() -> bool:
+    return skill_turn_enabled() and skills_enabled_from_env()
+
+
 def _whole_word(haystack: str, needle: str) -> bool:
     if not needle:
         return False
     return re.search(rf"\b{re.escape(needle)}\b", haystack, flags=re.IGNORECASE) is not None
+
+
+def maybe_extract_skill_proposal(text: str) -> tuple[str, str, str] | None:
+    """Parse name, description, instructions from 'make/create a skill that …' phrasing."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return None
+    match = _PROPOSE_SKILL_RE.search(stripped)
+    if match is None:
+        return None
+    instructions = match.group(1).strip().rstrip(".")
+    if not instructions:
+        return None
+    name = _derive_skill_name(instructions)
+    description = instructions
+    return name, description, instructions
+
+
+def _derive_skill_name(instructions: str) -> str:
+    words = re.sub(r"[^\w\s]", " ", instructions).split()
+    while words and words[0].lower() in {
+        "write",
+        "writes",
+        "writing",
+        "help",
+        "helps",
+        "that",
+        "to",
+        "a",
+        "an",
+        "the",
+    }:
+        words.pop(0)
+    if not words:
+        return "Custom Skill"
+    return " ".join(words[:4]).title()
 
 
 def match_skill_for_turn(user_text: str, registry: SkillRegistry) -> SkillRecord | None:
@@ -71,12 +118,22 @@ def match_enabled_skill(user_text: str, enabled: list[SkillRecord]) -> SkillReco
         _whole_word(lowered, rec.skill_id) or _whole_word(lowered, rec.name.strip().lower())
         for rec in enabled
     ):
-        return None
+        use_my = _USE_MY_SKILL_RE.search(text)
+        if use_my is None:
+            return None
 
     matches: list[SkillRecord] = []
+    use_my_label = None
+    use_my_match = _USE_MY_SKILL_RE.search(text)
+    if use_my_match:
+        use_my_label = use_my_match.group(1).strip().lower()
+
     for rec in enabled:
         sid = rec.skill_id.lower()
         name = rec.name.strip().lower()
+        if use_my_label and (use_my_label == sid or use_my_label == name or use_my_label in name):
+            matches.append(rec)
+            continue
         if any(
             phrase in lowered
             for phrase in (
@@ -102,7 +159,7 @@ def match_enabled_skill(user_text: str, enabled: list[SkillRecord]) -> SkillReco
 
 
 def skill_route_for_message(user_text: str, registry: SkillRegistry) -> TurnRoute | None:
-    if not skills_enabled_from_env():
+    if not skill_turn_flags_active():
         return None
     if match_skill_for_turn(user_text, registry) is None:
         return None
@@ -117,9 +174,20 @@ def skill_playbook_model_user_text(user_text: str, playbook: str) -> str:
     )
 
 
+def _approval_prompt_from_propose_result(body: str) -> str | None:
+    marker = "Tell the user: "
+    idx = body.find(marker)
+    if idx >= 0:
+        return body[idx + len(marker) :].strip()
+    if "need your approval" in body.lower():
+        return body
+    return None
+
+
 @dataclass
 class SkillTurnSetup:
     model_user_text: str | None = None
+    early_reply: str | None = None
 
 
 async def _invoke_via_registry(
@@ -137,6 +205,64 @@ async def _invoke_via_registry(
     return str(await InvokeSkillTool(skill_registry).execute(skill_id=skill_id))
 
 
+async def _propose_via_registry(
+    registry: ToolRegistry | None,
+    skill_registry: SkillRegistry,
+    *,
+    gate: ApprovalGate | None,
+    chat_id: str,
+    name: str,
+    description: str,
+    instructions: str,
+) -> str:
+    if registry is not None and registry.get("propose_skill") is not None:
+        tool = registry.get("propose_skill")
+        out = await tool.execute(name=name, description=description, instructions=instructions)  # type: ignore[union-attr]
+        return str(getattr(out, "content", None) or out or "")
+    from hearth_nb.skills.loader import ProposeSkillTool
+
+    if gate is None:
+        raise ValueError("propose_skill requires approval_gate")
+    return str(
+        await ProposeSkillTool(skill_registry, gate, chat_id).execute(
+            name=name, description=description, instructions=instructions
+        )
+    )
+
+
+async def _prepare_skill_propose_turn(
+    user_text: str,
+    *,
+    registry: ToolRegistry | None,
+    skill_registry: SkillRegistry,
+    gate: ApprovalGate | None,
+    chat_id: str,
+    tracing_hook: TracingHook,
+) -> SkillTurnSetup | None:
+    extracted = maybe_extract_skill_proposal(user_text)
+    if extracted is None:
+        return None
+    name, description, instructions = extracted
+    try:
+        body = await _propose_via_registry(
+            registry,
+            skill_registry,
+            gate=gate,
+            chat_id=chat_id,
+            name=name,
+            description=description,
+            instructions=instructions,
+        )
+    except Exception:
+        logger.exception("deterministic propose_skill failed")
+        return None
+    tracing_hook.record_deterministic_tool("propose_skill", result=body)
+    prompt = _approval_prompt_from_propose_result(body)
+    if prompt:
+        return SkillTurnSetup(early_reply=prompt)
+    return SkillTurnSetup(early_reply=body)
+
+
 async def apply_skill_turn_before_agent(
     user_text: str,
     *,
@@ -144,9 +270,23 @@ async def apply_skill_turn_before_agent(
     registry: ToolRegistry | None,
     skill_registry: SkillRegistry,
     tracing_hook: TracingHook,
+    approval_gate: ApprovalGate | None = None,
+    chat_id: str = "hearth-nb",
 ) -> SkillTurnSetup:
-    if not skill_turn_enabled() or not skills_enabled_from_env():
+    if not skill_turn_flags_active():
         return SkillTurnSetup()
+
+    propose_setup = await _prepare_skill_propose_turn(
+        user_text,
+        registry=registry,
+        skill_registry=skill_registry,
+        gate=approval_gate,
+        chat_id=chat_id,
+        tracing_hook=tracing_hook,
+    )
+    if propose_setup is not None:
+        return propose_setup
+
     matched = match_skill_for_turn(user_text, skill_registry)
     if matched is None:
         return SkillTurnSetup()
@@ -166,6 +306,8 @@ def augment_turn_route_for_enabled_skill(
     registry: SkillRegistry,
 ) -> TurnRoute:
     """Offer invoke_skill on turns that target an approved enabled skill."""
+    if not skill_turn_flags_active():
+        return route
     skill_route = skill_route_for_message(user_text, registry)
     if skill_route is None:
         return route

@@ -18,11 +18,15 @@ from hearth_nb.skills.loader import (
 )
 from hearth_nb.skills import loader as skills_loader
 from hearth_nb.skills.registry import SkillRegistry
+from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.skill_turn import (
     apply_skill_turn_before_agent,
+    augment_turn_route_for_enabled_skill,
     match_enabled_skill,
+    maybe_extract_skill_proposal,
     skill_turn_enabled,
 )
+from hearth_nb.turn_policy import route_turn
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.integrity_hook import TurnIntegrityState
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
@@ -218,3 +222,112 @@ def test_format_enabled_skills_prompt_after_approval(tmp_path: Path) -> None:
 def test_skill_turn_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_SKILL_TURN_ENABLED", raising=False)
     assert not skill_turn_enabled()
+
+
+def test_classify_make_skill_as_skill_intent() -> None:
+    text = "make a skill that writes a haiku about the weather"
+    assert classify_turn_intent(text) == TurnIntent.SKILL
+
+
+def test_maybe_extract_skill_proposal_weather_haiku() -> None:
+    extracted = maybe_extract_skill_proposal(
+        "make a skill that writes a haiku about the weather"
+    )
+    assert extracted is not None
+    name, description, instructions = extracted
+    assert "haiku" in instructions.lower()
+    assert name
+
+
+def test_match_enabled_skill_use_my_phrasing(tmp_path: Path) -> None:
+    nb = tmp_path / "nb"
+    nb.mkdir()
+    registry = SkillRegistry(nb / "skills.db", nb / "skills")
+    registry.create_draft(name="Haiku", description="d", instructions_md="x")
+    registry.enable("haiku")
+    rec = match_enabled_skill("use my haiku skill for rain", registry.list_enabled())
+    assert rec is not None
+    assert rec.skill_id == "haiku"
+
+
+def test_augment_route_requires_skill_turn_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = _approve_haiku_skill(tmp_path)
+    base = route_turn("Write a haiku about moss")
+    monkeypatch.delenv("HEARTH_NB_SKILL_TURN_ENABLED", raising=False)
+    assert augment_turn_route_for_enabled_skill(
+        "Write a haiku about moss", base, registry
+    ) == base
+
+
+def test_hermetic_propose_approve_invoke_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "mist on wet stone"}]))
+    server.start()
+    try:
+        _boot(monkeypatch, tmp_path, server.base_url)
+        settings = _settings(tmp_path, server.base_url)
+        from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+        gate = approval_gate_for(settings)
+        propose = asyncio.run(
+            chat(
+                "make a skill that writes a haiku about the weather",
+                settings=settings,
+                approval_gate=gate,
+                chat_id="roundtrip",
+            )
+        )
+        assert "approval" in propose.lower()
+        assert gate.has_pending("roundtrip")
+        approved = asyncio.run(
+            chat("yes", settings=settings, approval_gate=gate, chat_id="roundtrip")
+        )
+        assert "enabled" in approved.lower()
+        assert not gate.has_pending("roundtrip")
+        invoke = asyncio.run(
+            chat(
+                "use my haiku skill about rain",
+                settings=settings,
+                approval_gate=gate,
+                chat_id="roundtrip",
+            )
+        )
+        assert invoke
+        body = server.state.chat_requests[-1]
+        user_blob = "\n".join(
+            str(m.get("content") or "") for m in body["messages"] if m.get("role") == "user"
+        )
+        assert "invoke_skill" in user_blob.lower()
+        assert "5-7-5" in user_blob or "haiku" in user_blob.lower()
+    finally:
+        server.stop()
+
+
+def test_skill_turn_flags_off_skips_deterministic_propose_and_invoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_SKILL_TURN_ENABLED", raising=False)
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "plain chat"}]))
+    server.start()
+    try:
+        _boot(monkeypatch, tmp_path, server.base_url)
+        settings = _settings(tmp_path, server.base_url)
+        _approve_haiku_skill(tmp_path)
+        reply = asyncio.run(
+            chat("Write a haiku about moss", settings=_settings(tmp_path, server.base_url))
+        )
+        assert reply
+        body = server.state.chat_requests[-1]
+        tool_names = [t["function"]["name"] for t in body.get("tools") or []]
+        user_blob = "\n".join(
+            str(m.get("content") or "") for m in body["messages"] if m.get("role") == "user"
+        )
+        assert "invoke_skill" not in user_blob.lower()
+        assert "invoke_skill" not in tool_names
+    finally:
+        server.stop()

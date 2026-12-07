@@ -523,9 +523,18 @@ async def chat(
     source_message_id: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
+    settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.skills import loader as skill_loader
 
-    settings, config = bootstrap_hearth_nb(settings)
+    if approval_gate is None and skill_loader.skills_enabled_from_env():
+        from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+        approval_gate = approval_gate_for(settings)
+    if approval_gate is not None and approval_gate.has_pending(chat_id):
+        pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
+        if pending_reply is not None:
+            return pending_reply
+
     turn_route = turn_route or await resolve_turn_route(user_text, settings)
     from hearth_nb.documents.prompt import (
         DocumentView,
@@ -695,7 +704,24 @@ async def chat(
                 registry=registry,
                 skill_registry=skill_rt.registry,
                 tracing_hook=tracing_hook,
+                approval_gate=approval_gate,
+                chat_id=chat_id,
             )
+            if skill_setup.early_reply is not None:
+                finalized = finalize_turn_reply(
+                    user_text,
+                    skill_setup.early_reply,
+                    tool_results=state.tool_results,
+                    memory=state.memory,
+                    pattern_saved=state.pattern_saved,
+                )
+                reset_preference_turn_memory(mem_token)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if traced.enabled:
+                    traced.final_reply = finalized
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                return finalized
             if skill_setup.model_user_text is not None:
                 user_message_for_model = skill_setup.model_user_text
 
