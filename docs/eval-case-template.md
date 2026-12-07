@@ -50,9 +50,14 @@ HEA-209's query expansion is already on this checkout. The hermetic nb test
 checks the query received by the search backend because the shared eval search
 fixture returns the same URLs for any query. When updating the baseline, move
 the case to `evals/reliability-web-search.yaml` and update the test's dataset path.
+Keep that test after the move: the case's graders cannot tell an expanded query
+from an unexpanded one.
 
-Once HEA-210 lands and the nb eval runner can exercise inbound attachments,
-verify both document cases with nb and move them to
-`evals/reliability-telegram-documents.yaml`. Point the hermetic nb tests at
-that suite, remove the expected-failure handling for the stub, and update the
-destination suite's baseline per the [regression eval policy](REGRESSION-EVAL-POLICY.md).
+The HEA-210 nb tests run both uploads with `HEARTH_NB_DOCUMENT_QA_ENABLED=1`
+and check the default-off stub separately. They replace the model call, so they
+cover ingest, extraction, and reply composition, not model answers.
+
+Once the nb eval runner can exercise inbound attachments, verify both document
+cases with nb and move them to `evals/reliability-telegram-documents.yaml`.
+Point the hermetic nb tests at that suite and update the destination suite's
+baseline per the [regression eval policy](REGRESSION-EVAL-POLICY.md).

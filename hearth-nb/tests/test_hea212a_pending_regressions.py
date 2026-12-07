@@ -52,10 +52,10 @@ def test_sf_weather_search_dispatches_san_francisco(
         assert phrase in str(result)
 
 
-@pytest.mark.parametrize("case", _cases("HEA-210"), ids=lambda case: case["name"])
-def test_document_reply_uses_the_uploaded_needle(
+def _upload(
     case: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+) -> tuple[InboundDocument, str, str, str]:
+    """Write the case's upload and isolate settings; return it with its expectations."""
     inputs = case["inputs"]
     spec = inputs["document"]
     caption = inputs["prompt"]
@@ -76,7 +76,15 @@ def test_document_reply_uses_the_uploaded_needle(
     monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "4096")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
-    monkeypatch.delenv("HEARTH_NB_DOCUMENT_QA_ENABLED", raising=False)
+    return document, caption, needle, stub
+
+
+@pytest.mark.parametrize("case", _cases("HEA-210"), ids=lambda case: case["name"])
+def test_document_reply_uses_the_uploaded_needle(
+    case: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, caption, needle, stub = _upload(case, tmp_path, monkeypatch)
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
 
     async def chat(prompt: str, *, inbound_document_view=None, **kwargs) -> str:
         assert prompt == caption
@@ -89,10 +97,27 @@ def test_document_reply_uses_the_uploaded_needle(
     reply = asyncio.run(deliver_inbound_document_turn(settings, chat_id, caption, document))
     stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
 
-    if stub in reply and needle not in reply and stored is None:
-        pytest.xfail("HEA-210 default settings return the document stub before writing thread_documents")
-
     assert stub not in reply
     assert needle in reply
     assert stored is not None
     assert needle in "\n".join(stored.segments)
+
+
+@pytest.mark.parametrize("case", _cases("HEA-210"), ids=lambda case: case["name"])
+def test_document_flag_default_off_returns_stub_without_ingest(
+    case: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, caption, needle, stub = _upload(case, tmp_path, monkeypatch)
+    monkeypatch.delenv("HEARTH_NB_DOCUMENT_QA_ENABLED", raising=False)
+
+    async def chat(*args, **kwargs) -> str:
+        pytest.fail("model must not be called while document Q&A is off")
+
+    monkeypatch.setattr(app, "chat", chat)
+    settings = app.load_settings()
+    chat_id = "document-flag-off"
+    reply = asyncio.run(deliver_inbound_document_turn(settings, chat_id, caption, document))
+
+    assert stub in reply
+    assert needle not in reply
+    assert document_memory_store(settings.data_dir).get_thread_document(chat_id) is None
