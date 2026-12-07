@@ -63,6 +63,7 @@ class TurnIntent(str, Enum):
     STUB_CAPABILITY = "stub_capability"
     CAPABILITIES_HELP = "capabilities_help"
     REMINDER = "reminder"
+    NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
     SHORTCUT = "shortcut"
 
@@ -98,6 +99,11 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if nb_shortcuts_enabled() and user_message_requests_shortcut(stripped):
         return TurnIntent.SHORTCUT
+
+    from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
+
+    if nb_lists_enabled() and user_message_requests_list_action(stripped):
+        return TurnIntent.NAMED_LIST
 
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
@@ -219,6 +225,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=reminder_tool_allowlist(stripped),
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.NAMED_LIST:
+        from hearth_nb.lists.runtime import list_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=list_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

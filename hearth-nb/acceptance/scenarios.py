@@ -96,6 +96,18 @@ async def reminder_add_cancel(session: AcceptanceSession) -> None:
     session.assert_tool("cancel_reminder")
 
 
+async def list_add_read(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script(
+            [
+                {"tool": "add_to_list", "arguments": {"list_name": "groceries", "items": ["milk"]}},
+                {"content": "Added milk to groceries."},
+            ]
+        )
+    await session.say("Add milk to groceries")
+    session.assert_tool("add_to_list")
+
+
 async def reminder_flag_off(session: AcceptanceSession) -> None:
     if not session.real:
         session.script([{"content": "I set a reminder for the dentist."}])
@@ -343,6 +355,7 @@ async def local_file_search(session: AcceptanceSession) -> None:
 
 
 HANDLERS = {
+    "list_add_read": list_add_read,
     "reminder_add_cancel": reminder_add_cancel,
     "reminder_flag_off": reminder_flag_off,
     "preference_save_recall": preference_save_recall,
