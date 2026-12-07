@@ -52,6 +52,7 @@ from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import require_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
+from hearth_nb.why_command import telegram_why_reply, why_enabled
 from hearth_nb import tracing as trace_db
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,8 @@ class HearthTelegramChannel(TelegramChannel):
             return
         self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)
         self._app.add_handler(CommandHandler("traces", self._hearth_on_traces), group=0)
+        if why_enabled():
+            self._app.add_handler(CommandHandler("why", self._hearth_on_why), group=0)
 
     async def _on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -267,6 +270,27 @@ class HearthTelegramChannel(TelegramChannel):
             reply = "Could not read traces (see daemon log)."
         if reply is None:
             logger.info("Ignoring /traces from a non-owner chat")
+            return
+        await message.reply_text(reply)
+
+    async def _hearth_on_why(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        del context
+        message = update.effective_message
+        chat = update.effective_chat
+        if message is None or chat is None:
+            return
+        if not telegram_chat_allowed(
+            int(chat.id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        try:
+            reply = telegram_why_reply(self._settings, int(chat.id))
+        except Exception:
+            logger.warning("/why failed", exc_info=True)
+            reply = "Could not explain the last reply (see daemon log)."
+        if not reply:
             return
         await message.reply_text(reply)
 

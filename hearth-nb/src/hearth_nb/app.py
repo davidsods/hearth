@@ -70,6 +70,7 @@ from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_na
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
+from hearth_nb.why_command import record_why_for_completed_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -673,6 +674,13 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            record_why_for_completed_turn(
+                user_text=user_text,
+                tool_results=state.tool_results,
+                pref_store=pref_setup.store,
+                early_reply=True,
+                doc_filename=doc_view.filename if doc_view is not None else None,
+            )
             return finalized
 
         if pref_setup.model_user_text is not None:
@@ -757,6 +765,13 @@ async def chat(
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)
+        record_why_for_completed_turn(
+            user_text=user_text,
+            tool_results=state.tool_results,
+            pref_store=pref_setup.store,
+            early_reply=False,
+            doc_filename=doc_view.filename if doc_view is not None else None,
+        )
         if result.final_content:
             return result.final_content
         if result.error:
