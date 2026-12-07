@@ -31,6 +31,7 @@ _FLAGS = (
     "HEARTH_NB_REWRITE_ENABLED",
     "HEARTH_NB_DENIED_REPLY_ENABLED",
     "HEARTH_NB_LISTS_ENABLED",
+    "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
     "HEARTH_MCP_ENABLED",
 )
 _BLOCKED = ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")
