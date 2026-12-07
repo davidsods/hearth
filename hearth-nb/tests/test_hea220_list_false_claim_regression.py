@@ -149,7 +149,7 @@ def _boot(
     if lists_enabled:
         monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "true")
     else:
-        monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+        monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "0")
 
 
 @pytest.mark.parametrize("lists_enabled", [False, True])

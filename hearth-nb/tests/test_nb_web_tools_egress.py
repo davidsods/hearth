@@ -147,3 +147,40 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
         encoding="utf-8",
     )
     assert summarize(log) == 0
+
+
+def test_web_tools_restore_egress_host_scope_after_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """user_egress_tool must end (tool_call_id unset) even when fetch/search raises."""
+    from hearth_nb.egress_policy import current_tool_call_id
+    import hearth_nb.web_search_runtime as runtime
+
+    log = tmp_path / "egress-revert.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    assert maybe_install_egress_logger() is True
+
+    def boom_search(query: str, *, max_results: int = 5) -> str:
+        _connect_loopback_discard()
+        raise RuntimeError("search blew up")
+
+    async def boom_fetch(url: str):
+        _connect_loopback_discard()
+        raise RuntimeError("fetch blew up")
+
+    monkeypatch.setattr(runtime, "search_web_sync", boom_search)
+    monkeypatch.setattr(runtime, "fetch_https_page_result", boom_fetch)
+    assert current_tool_call_id() is None
+    search_out = asyncio.run(SearchWebTool().execute("cats"))
+    assert current_tool_call_id() is None
+    assert "TOOL_ERROR" in str(search_out)
+    research_out = asyncio.run(ResearchWebPageTool().execute("https://example.com/x"))
+    assert current_tool_call_id() is None
+    assert "could not fetch" in str(research_out).lower() or "TOOL_ERROR" in str(research_out)
+
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    ends = [r for r in rows if r.get("kind") == "tool" and r.get("phase") == "end"]
+    assert len(ends) >= 2
+    assert summarize(log) == 0

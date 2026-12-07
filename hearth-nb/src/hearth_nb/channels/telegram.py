@@ -37,8 +37,14 @@ from telegram import BotCommand, Update
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
-from hearth_nb.reminders.runtime import get_reminder_service, stop_reminder_cron
+from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
+from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
+from hearth_nb.channels.telegram_batching import (
+    ChatTurnCoordinator,
+    message_batching_enabled,
+    serve_inbound_batched,
+)
 from hearth_nb.channels.telegram_commands import (
     build_telegram_help_reply,
     build_telegram_start_reply,
@@ -52,6 +58,13 @@ from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import require_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
+from hearth_nb.why_command import telegram_why_reply, why_enabled
+from hearth_nb.channels.telegram_progress import (
+    TelegramTurnProgress,
+    bind_telegram_turn_progress,
+    nb_telegram_progress_enabled,
+    reset_telegram_turn_progress,
+)
 from hearth_nb import tracing as trace_db
 
 logger = logging.getLogger(__name__)
@@ -172,6 +185,8 @@ class HearthTelegramChannel(TelegramChannel):
             return
         self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)
         self._app.add_handler(CommandHandler("traces", self._hearth_on_traces), group=0)
+        if why_enabled():
+            self._app.add_handler(CommandHandler("why", self._hearth_on_why), group=0)
 
     async def _on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -270,6 +285,27 @@ class HearthTelegramChannel(TelegramChannel):
             return
         await message.reply_text(reply)
 
+    async def _hearth_on_why(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        del context
+        message = update.effective_message
+        chat = update.effective_chat
+        if message is None or chat is None:
+            return
+        if not telegram_chat_allowed(
+            int(chat.id), allowed=self._allowed, unrestricted=self._unrestricted
+        ):
+            return
+        try:
+            reply = telegram_why_reply(self._settings, int(chat.id))
+        except Exception:
+            logger.warning("/why failed", exc_info=True)
+            reply = "Could not explain the last reply (see daemon log)."
+        if not reply:
+            return
+        await message.reply_text(reply)
+
     async def _process_forward_command(self, update: object) -> None:
         """Nanobot agent slash commands never enter the Hearth bus."""
         del update
@@ -333,17 +369,94 @@ class HearthTelegramChannel(TelegramChannel):
         if document is not None:
             await self._process_inbound_document(message, int(chat_id), document)
             return
+        voice = getattr(message, "voice", None)
+        if voice is not None:
+            from hearth_nb.voice import voice_notes_enabled
+
+            if voice_notes_enabled():
+                await self._process_inbound_voice(message, int(chat_id), voice)
+            return
         text = str(getattr(message, "text", None) or "").strip()
         if not text or text.startswith("/"):
             return
+        reply_target_text: str | None = None
+        reply_to = getattr(message, "reply_to_message", None)
+        if reply_to is not None:
+            reply_target_text = str(
+                getattr(reply_to, "text", None) or getattr(reply_to, "caption", None) or ""
+            ).strip() or None
         is_private = getattr(chat, "type", "private") == "private"
+        meta: dict[str, object] = {"message_id": getattr(message, "message_id", None)}
+        if reply_target_text:
+            meta["reply_target_text"] = reply_target_text
         await self._handle_message(
             sender_id=str(chat_id),
             chat_id=str(chat_id),
             content=text,
-            metadata={"message_id": getattr(message, "message_id", None)},
+            metadata=meta,
             is_dm=is_private,
         )
+
+    async def _process_inbound_voice(
+        self, message: object, chat_id: int, voice: object
+    ) -> None:
+        from hearth_nb.voice.telegram_voice import (
+            make_voice_download_dir,
+            prepare_voice_turn,
+            voice_temp_cleanup,
+        )
+
+        duration = getattr(voice, "duration", None)
+        file_size = getattr(voice, "file_size", None)
+        tmp_dir: Path | None = None
+        path: Path | None = None
+        try:
+            if self._app is None:
+                from hearth_nb.voice.telegram_voice import VOICE_DOWNLOAD_ERROR_REPLY
+
+                await self.send(
+                    OutboundMessage(
+                        channel="telegram", chat_id=str(chat_id), content=VOICE_DOWNLOAD_ERROR_REPLY
+                    )
+                )
+                return
+            tmp_dir = make_voice_download_dir(self._settings)
+            path = tmp_dir / "voice.ogg"
+            tg_file = await self._app.bot.get_file(getattr(voice, "file_id"))
+            await tg_file.download_to_drive(custom_path=str(path))
+            transcript, meta, immediate = await prepare_voice_turn(
+                self._settings,
+                download_path=path,
+                duration_sec=int(duration) if duration is not None else None,
+                declared_bytes=int(file_size) if file_size is not None else None,
+            )
+            if immediate is not None:
+                await self.send(
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=immediate)
+                )
+                return
+            if not transcript:
+                return
+            is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
+            meta["message_id"] = getattr(message, "message_id", None)
+            await self._handle_message(
+                sender_id=str(chat_id),
+                chat_id=str(chat_id),
+                content=transcript,
+                metadata=meta,
+                is_dm=is_private,
+            )
+        except Exception:
+            from hearth_nb.voice.telegram_voice import VOICE_DOWNLOAD_ERROR_REPLY
+
+            logger.warning("Telegram voice download failed", exc_info=True)
+            await self.send(
+                OutboundMessage(
+                    channel="telegram", chat_id=str(chat_id), content=VOICE_DOWNLOAD_ERROR_REPLY
+                )
+            )
+        finally:
+            voice_temp_cleanup(tmp_dir)
 
     async def _process_inbound_document(
         self, message: object, chat_id: int, document: object
@@ -459,25 +572,63 @@ async def deliver_turn(
     settings: HearthSettings,
     token: str,
     message: InboundMessage,
+    *,
+    integrity_out: list | None = None,
 ) -> None:
     """Run one bus message through chat() and send the finalized reply once."""
     remember_token_for_traces(settings, token)
     chat_id = str(message.chat_id)
     gate = approval_gate_for(settings)
     if gate.has_pending(chat_id):
-        decision = gate.handle_user_reply(chat_id, message.content)
+        from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
+
+        set_reminder_turn_context(
+            ReminderTurnContext(
+                chat_id=chat_id,
+                user_turn_text=message.content,
+                source_message_id=None,
+            )
+        )
+        try:
+            decision = gate.handle_user_reply(chat_id, message.content)
+        finally:
+            set_reminder_turn_context(None)
         if decision:
             await channel.send(
                 OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
             )
         return
     deliveries: list[str] = []
+    progress: TelegramTurnProgress | None = None
+    if nb_telegram_progress_enabled():
+        progress = TelegramTurnProgress(channel, chat_id)
+        await progress.start()
+    progress_token = bind_telegram_turn_progress(progress) if progress is not None else None
+    meta = dict(message.metadata or {})
     try:
-        meta = dict(message.metadata or {})
+        from hearth_nb.integrity_hook import TurnIntegrityState
+
+        integrity_state = TurnIntegrityState(user_text=message.content)
+        if integrity_out is not None:
+            integrity_out.clear()
+            integrity_out.append(integrity_state)
         raw_msg_id = meta.get("message_id")
         source_message_id = (
             str(raw_msg_id) if raw_msg_id is not None and str(raw_msg_id).strip() else None
         )
+        raw_reply_target = meta.get("reply_target_text")
+        reply_target_text = (
+            str(raw_reply_target).strip()
+            if raw_reply_target is not None and str(raw_reply_target).strip()
+            else None
+        )
+
+        async def _proactive_deliver(target_chat: str, body: str) -> None:
+            await channel.send(
+                OutboundMessage(channel="telegram", chat_id=str(target_chat), content=body)
+            )
+
+        await ensure_reminder_delivery(settings, _proactive_deliver)
         reply = await chat(
             message.content,
             settings=settings,
@@ -486,12 +637,24 @@ async def deliver_turn(
             trace_channel="telegram",
             approval_gate=gate,
             source_message_id=source_message_id,
+            reply_target_text=reply_target_text,
+            integrity_state=integrity_state,
         )
     except Exception:
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
+    finally:
+        if progress_token is not None:
+            reset_telegram_turn_progress(progress_token)
+        if progress is not None:
+            await progress.finish()
     if not reply:
         return
+    heard = (meta or {}).get("voice_heard_for_note")
+    if isinstance(heard, str) and heard.strip():
+        from hearth_nb.voice.telegram_voice import low_confidence_prefix
+
+        reply = low_confidence_prefix(heard) + reply
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
     await channel.send(
         OutboundMessage(
@@ -542,13 +705,34 @@ async def run_telegram_bot() -> None:
             OutboundMessage(channel="telegram", chat_id=str(chat_id), content=body)
         )
 
-    reminders = get_reminder_service(settings)
-    if reminders is not None:
-        reminders._deliver = _telegram_deliver  # noqa: SLF001
-        await reminders.start()
+    reminders = await ensure_reminder_delivery(settings, _telegram_deliver)
+    briefing = get_briefing_service(settings, reminder_service=reminders)
+    if briefing is not None:
+        briefing._deliver = _telegram_deliver  # noqa: SLF001
+        await briefing.start()
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
-    worker = asyncio.create_task(serve_inbound(channel, settings, token))
+    gate = approval_gate_for(settings)
+
+    async def _deliver_batched(
+        message: InboundMessage,
+        integrity_out: list | None,
+    ) -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            token,
+            message,
+            integrity_out=integrity_out,
+        )
+
+    if message_batching_enabled():
+        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
+        worker = asyncio.create_task(
+            serve_inbound_batched(channel.bus.consume_inbound, coordinator)
+        )
+    else:
+        worker = asyncio.create_task(serve_inbound(channel, settings, token))
     loop = asyncio.get_running_loop()
 
     def _request_stop() -> None:
@@ -565,6 +749,7 @@ async def run_telegram_bot() -> None:
             await worker
         with contextlib.suppress(Exception):
             await channel.stop()
+        await stop_briefing_cron()
         await stop_reminder_cron()
 
 
