@@ -764,6 +764,13 @@ def msg_send_approval_pending(tool_name: str, tool_content: str) -> str:
 
 def send_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
     """Pick a send correction message from tool outcomes (denied vs pending vs generic)."""
+    from hearth_nb.approval_outcome_reply import denied_reply_enabled, send_failure_reply_flag_on
+
+    if denied_reply_enabled():
+        flagged = send_failure_reply_flag_on(records)
+        if flagged is not None:
+            return flagged
+        return MSG_SEND, "no_successful_send"
     send_recs = _send_tool_records(records)
     denied = [
         rec
