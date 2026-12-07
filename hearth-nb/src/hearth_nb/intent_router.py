@@ -65,6 +65,8 @@ class TurnIntent(str, Enum):
     REMINDER = "reminder"
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
+    BACKUP = "backup"
+    BACKUP_RESTORE = "backup_restore"
 
 
 def classify_turn_intent(user_text: str) -> TurnIntent:
@@ -82,6 +84,18 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
+
+    from hearth_nb.backup.routing import (
+        user_message_requests_backup,
+        user_message_requests_restore_from_backup,
+    )
+    from hearth_nb.backup.service import nb_backup_enabled
+
+    if nb_backup_enabled():
+        if user_message_requests_backup(stripped):
+            return TurnIntent.BACKUP
+        if user_message_requests_restore_from_backup(stripped):
+            return TurnIntent.BACKUP_RESTORE
 
     if user_message_preference_incomplete(stripped):
         return TurnIntent.PREFERENCE_INCOMPLETE
@@ -150,6 +164,8 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         TurnIntent.CAPABILITIES_HELP,
         TurnIntent.QUESTION_NO_TOOLS,
         TurnIntent.CHITCHAT_NO_TOOLS,
+        TurnIntent.BACKUP,
+        TurnIntent.BACKUP_RESTORE,
     ):
         return no_tools_history_omit
 

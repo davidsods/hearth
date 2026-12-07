@@ -659,10 +659,37 @@ async def chat(
         )
         mem_token = pref_setup.memory_token
 
+        from hearth_nb.backup.service import nb_backup_enabled
+        from hearth_nb.backup.turn import register_restore_executor, try_backup_turn
+
         if pref_setup.early_reply is not None:
             finalized = finalize_turn_reply(
                 user_text,
                 pref_setup.early_reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
+
+        if nb_backup_enabled() and approval_gate is not None:
+            register_restore_executor(approval_gate, data_dir=settings.data_dir)
+        backup_setup = try_backup_turn(
+            user_text,
+            settings=settings,
+            approval_gate=approval_gate,
+            chat_id=chat_id,
+        )
+        if backup_setup.early_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                backup_setup.early_reply,
                 tool_results=state.tool_results,
                 memory=state.memory,
                 pattern_saved=state.pattern_saved,
