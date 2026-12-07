@@ -59,6 +59,43 @@ def classify_document(filename: str, mime_type: str | None) -> str | None:
     return SUPPORTED_MIME_TYPES.get(mime)
 
 
+def _page_indices_for_char_budget(page_texts: list[str], max_chars: int) -> list[int]:
+    """Choose page indices when the full PDF exceeds the stored-char cap (last page prioritized)."""
+    count = len(page_texts)
+    if count == 0:
+        return []
+    lengths = [len(part) for part in page_texts]
+    if sum(lengths) <= max(max_chars, 1):
+        return list(range(count))
+
+    order: list[int] = []
+    if count > 1:
+        order.append(count - 1)
+    order.append(0)
+    middle = sorted(
+        (index for index in range(1, count - 1)),
+        key=lambda index: min(index, count - 1 - index),
+    )
+    for index in middle:
+        if index not in order:
+            order.append(index)
+
+    selected: list[int] = []
+    used = 0
+    for index in order:
+        if selected and used + lengths[index] > max_chars:
+            continue
+        if index in selected:
+            continue
+        selected.append(index)
+        used += lengths[index]
+        if used >= max_chars:
+            break
+    if not selected:
+        return [count - 1]
+    return sorted(selected)
+
+
 def split_segments(text: str, size: int = DOCUMENT_SEGMENT_CHARS) -> list[str]:
     if size < 1:
         size = DOCUMENT_SEGMENT_CHARS
@@ -177,18 +214,20 @@ def _read_pdf(
         total = len(reader.pages)
     except Exception as exc:
         return [], 0, "corrupt", type(exc).__name__
-    raw_pages: list[str] = []
-    chars = 0
     page_cap = max(1, max_pages)
+    all_raw: list[str] = []
     for index, page in enumerate(reader.pages):
-        if index >= page_cap or chars >= max_stored_chars:
+        if index >= page_cap:
             break
         try:
             raw = page.extract_text() or ""
         except Exception as exc:
             return [], total, "corrupt", type(exc).__name__
-        raw_pages.append(raw)
-        chars += len(raw)
+        all_raw.append(raw)
+    if not "".join(all_raw).strip():
+        return [], total, "image_only", ""
+    pick = _page_indices_for_char_budget(all_raw, max_stored_chars)
+    raw_pages = [all_raw[i] for i in pick]
     if not "".join(raw_pages).strip():
         return [], total, "image_only", ""
     cleaned, reason = _clean_parts(raw_pages, max_stored_chars=max_stored_chars)
