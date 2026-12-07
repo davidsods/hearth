@@ -147,6 +147,7 @@ jobs:
             --ignore=hearth-nb/tests/test_eval_harness.py \
             --ignore=hearth-nb/tests/test_nb_eval_agent_entry.py \
             --ignore=hearth-nb/tests/test_nb_eval_engine_guard.py \
+            --ignore=hearth-nb/tests/test_nb_eval_everyday.py \
             --ignore=hearth-nb/tests/test_nb_eval_history_chat_id.py \
             --ignore=hearth-nb/tests/test_nb_egress_logger.py \
             --ignore=hearth-nb/tests/acceptance \

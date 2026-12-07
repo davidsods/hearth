@@ -232,6 +232,8 @@ class TracingHook(AgentHook):
         traced = _trace_tool_name(name)
         if traced and traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if self._turn is None:
+            return
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         self._insert_span(
             name="running tool",

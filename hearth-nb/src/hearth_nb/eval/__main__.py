@@ -39,10 +39,10 @@ def _ensure_nb_eval_egress() -> None:
 
 
 def main() -> None:
-    from hearth_nb.egress import maybe_install_egress_logger
+    from hearth_nb.egress import maybe_install_egress_hooks
 
     _ensure_nb_eval_egress()
-    maybe_install_egress_logger()
+    maybe_install_egress_hooks()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
     if raw and raw[0] == "capture":

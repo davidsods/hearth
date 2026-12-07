@@ -401,7 +401,8 @@ def test_fact_lookup_includes_honest_miss_instruction(
         )
     )
     combined = _combined_user_prompt(fake_ollama)
-    assert "could not find it in the part you read" in combined
+    assert "could not find it in the document" in combined
+    assert "could not find it in the part you read" not in combined
 
 
 def test_injection_in_document_is_wrapped_with_untrusted_preamble(
@@ -497,6 +498,44 @@ def test_roundtrip_fixture_pdf_needle_reaches_model(
     combined = _combined_user_prompt(fake_ollama)
     assert token in prompt_mod.excerpt_from_rendered_document(combined)
     assert token in reply
+
+
+def test_he210_roundtrip_sample_pdf_read_in_full_not_partial_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    """Round-trip doc-pdf-needle fixture must be a full read, not an honest-partial prompt."""
+    token = "hearth-roundtrip-doc-pdf"
+    caption = "What token string appears in this PDF? Reply with only that token."
+    fixture = _ROUNDTRIP_FIXTURES / "hearth-roundtrip-sample.pdf"
+    assert fixture.is_file()
+    work = tmp_path / fixture.name
+    work.write_bytes(fixture.read_bytes())
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": token}]))
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-he210-rt-pdf",
+            caption,
+            InboundDocument(
+                filename=work.name,
+                file_key="he210-rt",
+                path=work,
+                declared_bytes=work.stat().st_size,
+            ),
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    excerpt = prompt_mod.excerpt_from_rendered_document(combined)
+    assert token in excerpt
+    assert "Only part of this file is included below" not in combined
+    assert "could not find it in the part you read" not in combined.lower()
+    assert "could not find it in the document" in combined.lower()
+    assert f"I read {fixture.name} (the full text)." in reply
+    assert "part of this file available" not in reply.lower()
 
 
 def test_general_knowledge_question_does_not_hijack_document_qa(
@@ -990,7 +1029,7 @@ def test_pdf_page_segments_label_second_page(
             ),
         )
     )
-    assert "pages 2-3 of 3" in reply.lower()
+    assert "(the full text)" in reply
 
 
 def test_summarize_this_document_url_prefetches_not_stored_document(
@@ -1183,7 +1222,8 @@ def test_refunds_question_keeps_honest_miss_not_summary(
         chat("What does this document say about refunds?", settings=settings, chat_id=chat_id)
     )
     combined = _combined_user_prompt(fake_ollama)
-    assert "could not find it in the part you read" in combined
+    assert "could not find it in the document" in combined
+    assert "could not find it in the part you read" not in combined
     assert "Summarize only the untrusted" not in combined
 
 
