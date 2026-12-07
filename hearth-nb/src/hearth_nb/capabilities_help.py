@@ -58,6 +58,17 @@ def user_message_requests_capabilities_help(text: str) -> bool:
     return False
 
 
+def capabilities_help_turn_reply(user_text: str) -> str | None:
+    """Same reply as ``/help`` for plain-text help turns (HEA-246); else ``None``."""
+    if not user_message_requests_capabilities_help(user_text):
+        return None
+    from hearth_nb.prompts.loader import web_research_enabled_from_env
+
+    return build_capabilities_help_reply(
+        web_research_enabled=web_research_enabled_from_env()
+    )
+
+
 def _real_tool_names(*, web_research_enabled: bool) -> list[str]:
     from hearth_nb.tools.catalog import tool_name_offered_to_model
 

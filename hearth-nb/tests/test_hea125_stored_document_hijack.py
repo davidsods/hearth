@@ -107,11 +107,15 @@ def test_unrelated_turn_after_document_does_not_attach_excerpt(
         fake_ollama.state.set_chat_script(
             ChatScript(replies=[{"content": model_reply}])
         )
-        return await chat(user_text, settings=settings, chat_id=chat_id)
+        ingest_requests = len(fake_ollama.state.chat_requests)
+        reply = await chat(user_text, settings=settings, chat_id=chat_id)
+        if user_text == "What can you do?":  # HEA-246: no model call
+            assert len(fake_ollama.state.chat_requests) == ingest_requests
+        else:
+            assert "DOCUMENT_START" not in _combined_user_prompt(fake_ollama)
+        return reply
 
     reply = asyncio.run(_run())
-    combined = _combined_user_prompt(fake_ollama)
-    assert "DOCUMENT_START" not in combined
     assert "I read brief.txt" not in reply
     low = reply.lower()
     assert not any(marker in low for marker in _FALSE_MISS_MARKERS)
@@ -187,7 +191,7 @@ def test_poisoned_model_reply_without_attachment_is_not_asserted_as_miss(
         fake_ollama.state.set_chat_script(
             ChatScript(replies=[{"content": _DOC_HIJACK_REPLY}])
         )
-        await chat("What can you do?", settings=settings, chat_id=chat_id)
+        await chat("Hello!", settings=settings, chat_id=chat_id)
 
     asyncio.run(_run())
     combined = _combined_user_prompt(fake_ollama)
