@@ -71,11 +71,13 @@ def test_research_web_page_propagates_tool_call_id_through_thread(
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
     assert maybe_install_egress_logger() is True
 
-    def fake_fetch(url: str, *, max_bytes: int = 32_000) -> str:
-        _connect_loopback_discard()
-        return f"fetched {url}"
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
-    monkeypatch.setattr(runtime, "fetch_https_page_sync", fake_fetch)
+    def fake_fetch(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
+        _connect_loopback_discard()
+        return HttpsFetchResult(ok=True, text=f"fetched {url}")
+
+    monkeypatch.setattr(runtime, "fetch_https_page_sync_result", fake_fetch)
     asyncio.run(ResearchWebPageTool().execute("https://example.com/article"))
 
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -97,7 +99,16 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
     assert maybe_install_egress_logger() is True
 
-    def _mock_get(url: str, *, follow_redirects: bool = True, timeout: float = 8.0) -> httpx.Response:
+    def _mock_get(
+        url: str,
+        *,
+        follow_redirects: bool = True,
+        timeout: float = 8.0,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        from hearth_nb.web_search_runtime import HEARTH_HTTP_USER_AGENT
+
+        assert headers == {"User-Agent": HEARTH_HTTP_USER_AGENT}
         del follow_redirects, timeout
         first = httpx.Request("GET", "https://example.com/start")
         second = httpx.Request("GET", "https://cdn.example.com/final")
