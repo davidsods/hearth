@@ -7,7 +7,7 @@ from typing import Any
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
-from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
 from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
 from hearth_nb.web_search_runtime import fetch_https_page_result
 from hearth_nb.web_search_runtime import search_web
@@ -69,7 +69,7 @@ class ResearchWebPageTool(Tool):
                 fetched = await fetch_https_page_result(url)
                 if not fetched.ok:
                     return ToolResult(RESEARCH_FETCH_FAILED_MESSAGE)
-                body = adopt_research_page_for_tool(url, fetched.text)
+                body = prepare_fetched_page_tool_payload(url, fetched.text)
             except Exception as exc:  # noqa: BLE001
                 body = RESEARCH_FETCH_FAILED_MESSAGE
                 del exc
