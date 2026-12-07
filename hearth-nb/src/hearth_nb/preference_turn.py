@@ -44,11 +44,19 @@ _TURN_MEMORY: contextvars.ContextVar[HearthDbStore | None] = contextvars.Context
 def preference_turn_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_PREFERENCE_TURN_ENABLED_ENV)
     if raw is None or not str(raw).strip():
+        return True
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
         return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    return val in {"1", "true", "yes", "on"}
 
 
 def _turn_memory() -> HearthDbStore | None:
+    return _TURN_MEMORY.get()
+
+
+def active_preference_memory() -> HearthDbStore | None:
+    """Bound hearth.db for this turn (preference save/list tools)."""
     return _TURN_MEMORY.get()
 
 
@@ -131,6 +139,12 @@ def save_preference_tool_result(
         fact = memory.set_preference(key, value, source=source)
     except ValueError as exc:
         return f"TOOL_ERROR: {exc} Do not claim the preference was saved."
+    verified = memory.get_preference(fact.key)
+    if verified is None or verified.value != fact.value:
+        return (
+            "TOOL_ERROR: preference was not persisted to the store. "
+            "Do not claim the preference was saved."
+        )
     return f"Saved preference {fact.key}={fact.value}"
 
 

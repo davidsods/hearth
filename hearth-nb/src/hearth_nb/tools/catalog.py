@@ -15,7 +15,17 @@ ToolImplementationStatus = Literal["real", "stub", "disabled"]
 _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
+_LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
+_NOTEBOOK_TOOLS = frozenset({
+    "add_note",
+    "list_notes",
+    "search_notes",
+    "delete_note",
+    "remember_person",
+    "recall_person",
+    "forget_person",
+})
 
 
 @dataclass(frozen=True)
@@ -89,6 +99,45 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
+    ToolCatalogEntry(
+        "add_note",
+        "disabled",
+        "Local nb notes in hearth.db when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "list_notes",
+        "disabled",
+        "Local nb notes when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "search_notes",
+        "disabled",
+        "Local nb notes when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "delete_note",
+        "disabled",
+        "Delete nb note when HEARTH_NB_NOTES_ENABLED (approval-gated).",
+    ),
+    ToolCatalogEntry(
+        "remember_person",
+        "disabled",
+        "People memory in hearth.db when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "recall_person",
+        "disabled",
+        "People memory when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "forget_person",
+        "disabled",
+        "Forget saved person when HEARTH_NB_NOTES_ENABLED (approval-gated).",
+    ),
+    ToolCatalogEntry("add_to_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
+    ToolCatalogEntry("remove_from_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
+    ToolCatalogEntry("read_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
+    ToolCatalogEntry("clear_list", "disabled", "HEARTH_NB_LISTS_ENABLED destructive."),
 )
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
@@ -100,6 +149,7 @@ def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
 
 def tool_name_offered_to_model(tool_name: str) -> bool:
     """True when this registered tool may be sent to Ollama for a turn."""
+    from hearth_nb.lists.runtime import nb_lists_enabled
     from hearth_nb.reminders.runtime import nb_reminders_enabled
 
     if tool_name.startswith("mcp_"):
@@ -110,6 +160,8 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         return False
     if entry.name in _REMINDER_TOOLS:
         return nb_reminders_enabled()
+    if entry.name in _LIST_TOOLS:
+        return nb_lists_enabled()
     if entry.name == "send_outbound_message":
         from hearth_nb.tools.gated_send import gated_send_enabled
 
@@ -118,6 +170,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name in _NOTEBOOK_TOOLS:
+        from hearth_nb.notebook.flags import nb_notes_enabled
+
+        return nb_notes_enabled()
     return entry.status == "real"
 
 
