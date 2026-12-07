@@ -12,6 +12,17 @@ class _EvalWorkDir(Protocol):
     config: Any
 
 
+def _eval_work_dir(runtime: _EvalWorkDir) -> Path | None:
+    cfg = getattr(runtime, "config", None)
+    work_dir = getattr(cfg, "work_dir", None) if cfg is not None else None
+    if work_dir is not None:
+        return Path(work_dir)
+    db_path = getattr(runtime, "db_path", None)
+    if db_path is not None:
+        return Path(db_path).parent
+    return None
+
+
 def eval_file_search_fixture_root(work_dir: Path) -> Path:
     root = work_dir / "local-search-fixtures"
     root.mkdir(parents=True, exist_ok=True)
@@ -31,9 +42,12 @@ def enable_eval_file_search(runtime: _EvalWorkDir):
     roots_key = "HEARTH_FILE_SEARCH_ROOTS"
     prev_flag = os.environ.get(flag_key)
     prev_roots = os.environ.get(roots_key)
-    fixture_root = str(eval_file_search_fixture_root(Path(runtime.config.work_dir)))
+    work_dir = _eval_work_dir(runtime)
+    fixture_root = (
+        str(eval_file_search_fixture_root(work_dir)) if work_dir is not None else None
+    )
     os.environ[flag_key] = "1"
-    if not (prev_roots or "").strip():
+    if fixture_root and not (prev_roots or "").strip():
         os.environ[roots_key] = fixture_root
     try:
         yield
