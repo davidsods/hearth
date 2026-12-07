@@ -756,6 +756,28 @@ def _build_sampler_socket_index(
     return pinned_rows
 
 
+def _build_sampler_first_sight_index(
+    rows: Iterable[dict[str, object]],
+) -> dict[tuple[int, str, str | None, str, int], datetime]:
+    """Earliest sampler timestamp per socket identity (pid, local, device, peer)."""
+    first: dict[tuple[int, str, str | None, str, int], datetime] = {}
+    sampler_rows: list[tuple[datetime, int, dict[str, object]]] = []
+    for order, row in enumerate(rows):
+        if str(row.get("source") or "audit-hook") != "sampler":
+            continue
+        ts = _parse_ts(str(row.get("ts") or ""))
+        if ts is not None:
+            sampler_rows.append((ts, order, row))
+    sampler_rows.sort(key=lambda item: (item[0], item[1]))
+    for ts, _order, row in sampler_rows:
+        key = _sampler_socket_key(row)
+        if key is None:
+            continue
+        if key not in first:
+            first[key] = ts
+    return first
+
+
 def _build_attributed_connect_index(
     rows: Iterable[dict[str, object]],
 ) -> list[_AttributedConnect]:
@@ -867,6 +889,7 @@ def _classify(
     channel_spans: dict[str, _ChannelSpan],
     attributed: list[_AttributedConnect],
     sampler_sockets: dict[int, str],
+    sampler_first_sight: dict[tuple[int, str, str | None, str, int], datetime],
     ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
@@ -919,7 +942,12 @@ def _classify(
                 if span.tool in LOCAL_ONLY_EGRESS_TOOLS:
                     if _loopback_connect_allowed(host, port, labels):
                         return True, "local-tool-sampler-loopback"
-                    return False, "local-tool-sampler-egress"
+                    socket_key = _sampler_socket_key(row)
+                    if socket_key is not None:
+                        first_seen = sampler_first_sight.get(socket_key)
+                        if first_seen is not None and first_seen >= span.start:
+                            return False, "local-tool-sampler-egress"
+                    continue
                 if _tool_destination_allowed(span, labels, ip_cache):
                     return True, "tool-sampler"
             pinned_call = sampler_sockets.get(id(row))
@@ -956,6 +984,7 @@ def summarize(log_path: Path | str) -> int:
     attributed = _build_attributed_connect_index(rows)
     ip_cache: dict[str, frozenset[str]] = {}
     sampler_sockets = _build_sampler_socket_index(rows, spans, ip_cache)
+    sampler_first_sight = _build_sampler_first_sight_index(rows)
     old_engine_pids = _load_old_engine_pids(rows)
     connect_rows = [
         row
@@ -977,7 +1006,13 @@ def summarize(log_path: Path | str) -> int:
             out_of_scope += 1
             continue
         ok, why = _classify(
-            row, spans, channel_spans, attributed, sampler_sockets, ip_cache
+            row,
+            spans,
+            channel_spans,
+            attributed,
+            sampler_sockets,
+            sampler_first_sight,
+            ip_cache,
         )
         if ok:
             tag = f"PASS ({why})" if why.startswith("tool-sampler-pinned") else "PASS"

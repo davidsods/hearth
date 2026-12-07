@@ -220,6 +220,98 @@ def test_named_list_stub_still_applies_for_real_list_read(monkeypatch: pytest.Mo
     assert stub_capability_template("list my groceries") == MSG_STUB_LISTS
 
 
+_EGRESS_PID = 44001
+_EGRESS_TG_CALL = "hea86-tg"
+_EGRESS_LIST_CALL = "hea86-list"
+_TELEGRAM_SAMPLER_IP = "149.154.166.110"
+_TG_LOCAL = "192.0.2.10:49152"
+
+
+def _egress_channel_span(phase: str, *, ts: str) -> str:
+    return json.dumps(
+        {
+            "kind": "channel",
+            "phase": phase,
+            "channel": "telegram",
+            "tool_call_id": _EGRESS_TG_CALL,
+            "pid": _EGRESS_PID,
+            "ts": ts,
+            "egress_hosts": ["api.telegram.org"],
+            "egress_resolved_ips": [_TELEGRAM_SAMPLER_IP],
+        }
+    )
+
+
+def _egress_list_shortcuts_span(phase: str, *, ts: str) -> str:
+    return json.dumps(
+        {
+            "kind": "tool",
+            "phase": phase,
+            "tool": "list_shortcuts",
+            "tool_call_id": _EGRESS_LIST_CALL,
+            "pid": _EGRESS_PID,
+            "ts": ts,
+        }
+    )
+
+
+def _egress_sampler_row(
+    ts: str,
+    *,
+    host: str = _TELEGRAM_SAMPLER_IP,
+    local: str = _TG_LOCAL,
+    socket_id: str = "0xtg",
+) -> str:
+    row: dict[str, object] = {
+        "ts": ts,
+        "host": host,
+        "port": 443,
+        "resolved": host,
+        "pid": _EGRESS_PID,
+        "local_endpoint": local,
+        "source": "sampler",
+        "socket_id": socket_id,
+    }
+    return json.dumps(row)
+
+
+def test_local_only_sampler_preexisting_telegram_socket_passes_during_list_span(
+    tmp_path: Path,
+) -> None:
+    """Long-lived Telegram poll sampled during a zero-length list_shortcuts span -> PASS."""
+    span_ts = "2026-12-07T10:00:01Z"
+    rows = [
+        _egress_channel_span("start", ts="2026-12-07T10:00:00Z"),
+        _egress_sampler_row("2026-12-07T10:00:00Z"),
+        _egress_list_shortcuts_span("start", ts=span_ts),
+        _egress_list_shortcuts_span("end", ts=span_ts),
+        _egress_sampler_row(span_ts),
+        _egress_channel_span("end", ts="2026-12-07T10:00:05Z"),
+    ]
+    log = tmp_path / "tg-during-list.jsonl"
+    log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert summarize(log) == 0
+
+
+def test_local_only_sampler_new_socket_during_list_span_fails(tmp_path: Path) -> None:
+    """Non-loopback socket first seen inside list_shortcuts span -> FAIL."""
+    span_ts = "2026-12-07T10:00:01Z"
+    evil_ip = "203.0.113.50"
+    rows = [
+        _egress_list_shortcuts_span("start", ts=span_ts),
+        _egress_list_shortcuts_span("end", ts=span_ts),
+        _egress_sampler_row(
+            span_ts,
+            host=evil_ip,
+            local="192.0.2.11:49153",
+            socket_id="0xeve",
+        ),
+    ]
+    log = tmp_path / "evil-in-list-span.jsonl"
+    log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assert summarize(log) == 1
+
+
 def test_local_only_egress_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
