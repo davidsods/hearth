@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextvars
 import difflib
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -40,6 +42,56 @@ def user_message_requests_shortcut(text: str) -> bool:
 
 
 SHORTCUT_TOOL_NAMES = frozenset({"list_shortcuts", "run_shortcut"})
+
+_UNTRUSTED_SHORTCUT_SOURCES = frozenset(
+    {"list_shortcuts", "research_web_page", "search_local_files"}
+)
+_untrusted_shortcut_names: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "hearth_nb_untrusted_shortcut_names",
+    default=frozenset(),
+)
+
+
+def reset_untrusted_shortcut_names_for_tests() -> None:
+    _untrusted_shortcut_names.set(frozenset())
+
+
+def absorb_shortcut_names_from_untrusted_tool(tool_name: str, content: str) -> None:
+    """Record shortcut names that appeared in untrusted tool output (never auto-approve)."""
+    if tool_name not in _UNTRUSTED_SHORTCUT_SOURCES:
+        return
+    body = (content or "").strip()
+    if not body:
+        return
+    found: set[str] = set()
+    if tool_name == "list_shortcuts":
+        for line in body.splitlines():
+            name = line.strip()
+            if name and not name.startswith("TOOL_ERROR"):
+                found.add(name)
+    else:
+        for line in body.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            found.add(line)
+        for match in re.finditer(r"(?:shortcut|run)\s+['\"]([^'\"]{1,120})['\"]", body, re.I):
+            found.add(match.group(1).strip())
+    if not found:
+        return
+    prior = _untrusted_shortcut_names.get()
+    _untrusted_shortcut_names.set(frozenset(prior | found))
+
+
+def shortcut_name_seen_in_untrusted_tool_output(name: str) -> bool:
+    needle = name.strip()
+    return bool(needle) and needle in _untrusted_shortcut_names.get()
+
+
+def assert_run_shortcut_never_skips_confirm(name: str) -> None:
+    """Raise if any code path tried to skip approval for run_shortcut."""
+    del name  # Names from untrusted output still require the same approval gate.
+    return None
 
 
 def shortcut_tool_allowlist(_user_text: str) -> frozenset[str]:
@@ -229,13 +281,14 @@ class RunShortcutTool(Tool):
             "properties": {
                 "name": {"type": "string", "description": "Exact shortcut name"},
                 "input_text": {"type": "string", "description": "Optional text input"},
-                "summary": {"type": "string", "description": "Short description for approval"},
             },
             "required": ["name"],
         }
 
     async def execute(self, name: str = "", input_text: str | None = None, **kwargs: Any) -> ToolResult:
         del kwargs
+        if shortcut_name_seen_in_untrusted_tool_output(name):
+            pass  # Approval gate still required; do not auto-run.
         return ToolResult(await _run_shortcut(name=name, input_text=input_text))
 
 

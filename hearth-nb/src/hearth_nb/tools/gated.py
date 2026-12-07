@@ -10,6 +10,7 @@ from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.approval_prompt import approval_summary_for_gated_tool
 from hearth_nb.approvals import ApprovalGate, ImpactTag
 from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES
 
@@ -57,6 +58,8 @@ class ApprovalGatedTool(Tool):
         return self._inner.parameters
 
     def _impact_for(self, kwargs: dict[str, Any]) -> ImpactTag | None:
+        if self._inner.name == "run_shortcut":
+            return ImpactTag.OUTBOUND
         if self._impact is None:
             return None
         if self._inner.name == "create_calendar_event" and not (kwargs.get("attendees") or []):
@@ -97,9 +100,14 @@ class ApprovalGatedTool(Tool):
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
-        summary = str(kwargs.get("summary") or f"Run {self._inner.name} ({impact.value})")
+        summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
+        stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
+        if self._inner.name == "run_shortcut":
+            from hearth_nb.tools.shortcuts import assert_run_shortcut_never_skips_confirm
+
+            assert_run_shortcut_never_skips_confirm(str(kwargs.get("name") or ""))
         prompt = self._gate.request(
             self._chat_id,
             action_type=self._inner.name,
