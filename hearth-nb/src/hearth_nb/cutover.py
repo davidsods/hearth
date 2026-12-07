@@ -9,7 +9,6 @@ from pathlib import Path
 
 from hearth_nb.telegram_token_source import (
     TokenSourceKind,
-    locate_production_token_source,
     resolve_nb_telegram_token_source,
 )
 
@@ -41,30 +40,9 @@ def nb_cutover_enabled() -> bool:
     return _truthy(proc.stdout.strip())
 
 
-def _test_daemon_mode() -> bool:
-    return _truthy(os.environ.get("HEARTH_NB_TEST_DAEMON", ""))
-
-
-def assert_nb_may_use_telegram_source(home: Path | None = None) -> None:
-    """Refuse production token *sources* until cutover (identifiers only, no secret reads)."""
-    if nb_cutover_enabled() or _test_daemon_mode():
-        return
-    prod = locate_production_token_source(home)
-    if prod is not None:
-        raise RuntimeError(
-            "hearth-nb refuses the production Telegram token source "
-            f"{prod.identifier} until cutover "
-            f"({CUTOVER_ENV_VAR}=1 or {CUTOVER_DEFAULTS_KEY} in {HEARTH_APP_BUNDLE_ID})."
-        )
-
-
-def assert_nb_bootstrap_allowed(home: Path | None = None) -> None:
-    assert_nb_may_use_telegram_source(home)
-
-
 def assert_resolved_source_allowed(home: Path | None = None) -> None:
-    """After resolving which source nb would use, enforce cutover for production."""
-    if nb_cutover_enabled() or _test_daemon_mode():
+    """Block only when this run's resolved token source is production without cutover."""
+    if nb_cutover_enabled():
         return
     ref = resolve_nb_telegram_token_source(home)
     if ref is not None and ref.kind == TokenSourceKind.PRODUCTION:
@@ -73,3 +51,11 @@ def assert_resolved_source_allowed(home: Path | None = None) -> None:
             f"{ref.identifier} until cutover "
             f"({CUTOVER_ENV_VAR}=1 or {CUTOVER_DEFAULTS_KEY} in {HEARTH_APP_BUNDLE_ID})."
         )
+
+
+def assert_nb_may_use_telegram_source(home: Path | None = None) -> None:
+    assert_resolved_source_allowed(home)
+
+
+def assert_nb_bootstrap_allowed(home: Path | None = None) -> None:
+    assert_resolved_source_allowed(home)

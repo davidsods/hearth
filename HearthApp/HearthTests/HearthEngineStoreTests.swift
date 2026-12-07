@@ -55,6 +55,50 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertTrue(nbPlist.path.hasSuffix("com.hearth.nb.plist"))
     }
 
+    func testEngineToggleUnavailableWhenCutoverOff() {
+        XCTAssertFalse(HearthNbCutoverStore.isEnabled(defaults: defaults))
+        XCTAssertFalse(HearthEngineStore.engineToggleAvailable(defaults: defaults))
+    }
+
+    func testEffectiveKindLockedToLegacyWhenCutoverOff() {
+        HearthEngineStore.writeKind(.nb, defaults: defaults)
+        XCTAssertFalse(HearthNbCutoverStore.isEnabled(defaults: defaults))
+        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
+        XCTAssertEqual(HearthEngineConfig.current(defaults: defaults).kind, .legacy)
+        XCTAssertEqual(
+            HearthEngineConfig.current(defaults: defaults).launchAgentLabel,
+            HearthEngineConfig.legacyLaunchAgentLabel
+        )
+    }
+
+    func testEffectiveKindFollowsStoredKindWhenCutoverOn() {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        HearthEngineStore.writeKind(.nb, defaults: defaults)
+        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .nb)
+    }
+
+    func testDaemonManagerStaysLegacyWhenCutoverOff() {
+        UserDefaults.standard.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
+        UserDefaults.standard.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        defer {
+            UserDefaults.standard.removeObject(forKey: HearthNbCutoverStore.userDefaultsKey)
+            UserDefaults.standard.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        }
+        XCTAssertEqual(DaemonManager.shared.activeEngineConfig().kind, .legacy)
+    }
+
+    func testPeerUnloadSkippedWhenCutoverOff() {
+        let fake = FakeLaunchctlRunner()
+        DaemonManager.launchctlRunner = fake
+        defer { DaemonManager.launchctlRunner = SystemLaunchctlRunner.shared }
+
+        UserDefaults.standard.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defer { UserDefaults.standard.removeObject(forKey: HearthNbCutoverStore.userDefaultsKey) }
+
+        DaemonManager.shared.unloadPeerEngineIfLoaded()
+        XCTAssertTrue(fake.calls.isEmpty)
+    }
+
     func testDaemonManagerUsesInjectedLaunchctlRunner() {
         let fake = FakeLaunchctlRunner()
         fake.responses["gui/\(getuid())/com.hearth.daemon"] = "program = /tmp/hearth-daemon-launch"
