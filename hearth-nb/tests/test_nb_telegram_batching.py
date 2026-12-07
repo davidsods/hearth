@@ -24,8 +24,12 @@ def _msg(chat_id: str, text: str) -> InboundMessage:
     )
 
 
-def test_flag_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flag_default_on_env_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_MESSAGE_BATCHING_ENABLED", raising=False)
+    assert message_batching_enabled() is True
+    monkeypatch.setenv("HEARTH_NB_MESSAGE_BATCHING_ENABLED", "0")
+    assert message_batching_enabled() is False
+    monkeypatch.setenv("HEARTH_NB_MESSAGE_BATCHING_ENABLED", "false")
     assert message_batching_enabled() is False
     monkeypatch.setenv("HEARTH_NB_MESSAGE_BATCHING_ENABLED", "1")
     assert message_batching_enabled() is True

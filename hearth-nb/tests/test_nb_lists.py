@@ -41,17 +41,20 @@ def test_store_and_sanitize(tmp_path: Path) -> None:
     assert cleared == 1
 
 
-def test_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flag_default_on_env_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
-    off = {t.name for t in build_hearth_tool_pool()}
-    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    assert nb_lists_enabled() is True
     on = {t.name for t in build_hearth_tool_pool()}
-    assert on - off == {"add_to_list", "remove_from_list", "read_list", "clear_list"}
-    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
-    assert not nb_lists_enabled()
-    assert classify_turn_intent("Add milk to groceries") != TurnIntent.NAMED_LIST
-    tool = next(t for t in named_list_tools() if t.name == "add_to_list")
-    assert "disabled" in str(asyncio.run(tool.execute(list_name="x", items=["y"]))).lower()
+    list_tools = {"add_to_list", "remove_from_list", "read_list", "clear_list"}
+    assert list_tools <= on
+    for raw in ("0", "false"):
+        monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", raw)
+        assert nb_lists_enabled() is False
+        off = {t.name for t in build_hearth_tool_pool()}
+        assert on - off == list_tools
+        assert classify_turn_intent("Add milk to groceries") != TurnIntent.NAMED_LIST
+        tool = next(t for t in named_list_tools() if t.name == "add_to_list")
+        assert "disabled" in str(asyncio.run(tool.execute(list_name="x", items=["y"]))).lower()
 
 
 def test_approval_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

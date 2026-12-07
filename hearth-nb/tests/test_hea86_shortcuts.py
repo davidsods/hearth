@@ -215,7 +215,7 @@ def test_list_stub_skipped_when_list_shortcuts_ran(monkeypatch: pytest.MonkeyPat
 
 
 def test_named_list_stub_still_applies_for_real_list_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "0")
     assert user_message_requests_list_action("list my groceries")
     assert stub_capability_template("list my groceries") == MSG_STUB_LISTS
 

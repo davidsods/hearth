@@ -34,8 +34,11 @@ ClockFn = Callable[[], float]
 def message_batching_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_MESSAGE_BATCHING_ENABLED_ENV)
     if raw is None or not str(raw).strip():
+        return True
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
         return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    return val in {"1", "true", "yes", "on"}
 
 
 def batch_window_ms() -> int:
