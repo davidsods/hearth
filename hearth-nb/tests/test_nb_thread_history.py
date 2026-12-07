@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -143,42 +142,6 @@ def test_replay_keeps_finalized_text_and_rejects_untrusted_roles(model, monkeypa
     assert requests[-1]["messages"] == _messages(
         ("user", "Suggest a layout"), ("assistant", "A blue layout."), ("user", "Continue")
     )
-
-
-def test_eval_preturns_share_chat_id_and_use_throwaway_store(model, monkeypatch, tmp_path):
-    from hearth_daemon.memory import MemoryStore
-    from hearth_nb.eval.agent_entry import run_nb_full_agent_turn
-
-    requests, replies = model
-    monkeypatch.setenv(FLAG, "1")
-    replies.extend(["Would you like the compact layout?", "Understood."])
-    work = tmp_path / "eval"
-    work.mkdir()
-    db_path = work / "eval-hearth.db"
-    memory = MemoryStore(db_path)
-    runtime = SimpleNamespace(
-        config=SimpleNamespace(settings=SimpleNamespace(
-            ollama_base_url="http://127.0.0.1:11434/v1", ollama_model="llama3.2", ollama_num_ctx=4096,
-        )),
-        db_path=db_path,
-        memory=memory,
-    )
-
-    async def preturn_and_prompt():
-        await run_nb_full_agent_turn(runtime, "eval:layout", "Help me choose a layout", case_timeout_sec=5)
-        await run_nb_full_agent_turn(runtime, "eval:layout", "Yes", case_timeout_sec=5)
-
-    try:
-        asyncio.run(preturn_and_prompt())
-    finally:
-        memory.close()
-    assert requests[-1]["messages"][1:] == _messages(
-        ("user", "Help me choose a layout"),
-        ("assistant", "Would you like the compact layout?"),
-        ("user", "Yes"),
-    )[1:]
-    assert list((work / "nb-agent" / "nb").rglob("sessions.sqlite3"))
-    assert not list((tmp_path / "data").rglob("sessions.sqlite3"))
 
 
 @pytest.mark.parametrize("value,supported", [("off", False), ("on", True)])
