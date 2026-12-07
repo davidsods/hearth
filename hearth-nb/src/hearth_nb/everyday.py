@@ -42,16 +42,6 @@ from decimal import (
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from simpleeval import (
-    FeatureNotAvailable,
-    FunctionNotDefined,
-    InvalidExpression,
-    NameNotDefined,
-    NumberTooHigh,
-    OperatorNotDefined,
-    SimpleEval,
-)
-
 from hearth_nb.turn_policy import (
     user_message_needs_mac_tools,
     user_message_requests_preference_save,
@@ -70,14 +60,52 @@ _MAX_EXPONENT = 1000
 _MAX_RESULT_DIGITS = 2000
 _SIG_FIGS = 6
 
-_PARSE_ERRORS = (
-    SyntaxError,
-    InvalidExpression,
-    FeatureNotAvailable,
-    NameNotDefined,
-    FunctionNotDefined,
-    OperatorNotDefined,
-)
+_decimal_eval_cls: type[Any] | None = None
+_parse_errors_cache: tuple[type[BaseException], ...] | None = None
+
+
+def _parse_errors() -> tuple[type[BaseException], ...]:
+    global _parse_errors_cache
+    if _parse_errors_cache is None:
+        from simpleeval import (
+            FeatureNotAvailable,
+            FunctionNotDefined,
+            InvalidExpression,
+            NameNotDefined,
+            OperatorNotDefined,
+        )
+
+        _parse_errors_cache = (
+            SyntaxError,
+            InvalidExpression,
+            FeatureNotAvailable,
+            NameNotDefined,
+            FunctionNotDefined,
+            OperatorNotDefined,
+        )
+    return _parse_errors_cache
+
+
+def _decimal_eval_class() -> type[Any]:
+    global _decimal_eval_cls
+    if _decimal_eval_cls is not None:
+        return _decimal_eval_cls
+    from simpleeval import FeatureNotAvailable, SimpleEval
+
+    class _DecimalEval(SimpleEval):
+        """simpleeval with Decimal literals and no names or functions."""
+
+        def _eval_constant(self, node: ast.AST) -> Decimal:
+            value = getattr(node, "value", None)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise FeatureNotAvailable("only numbers")
+            segment = ast.get_source_segment(self.expr, node)
+            if segment is None or not re.fullmatch(r"\d+(?:\.\d+)?", segment):
+                raise FeatureNotAvailable("only numbers")
+            return Decimal(segment)
+
+    _decimal_eval_cls = _DecimalEval
+    return _decimal_eval_cls
 
 
 class EverydayError(Exception):
@@ -147,6 +175,8 @@ def _guard_decimal(value: Decimal) -> Decimal:
 
 
 def _safe_power(left: Decimal, right: Decimal) -> Decimal:
+    from simpleeval import NumberTooHigh
+
     if not isinstance(left, Decimal) or not isinstance(right, Decimal):
         raise EverydayParseError("not_number", "I don't know how to evaluate that expression.")
     if right != right.to_integral_value():
@@ -160,19 +190,6 @@ def _safe_power(left: Decimal, right: Decimal) -> Decimal:
         return _guard_decimal(left ** exponent)
     except (InvalidOperation, OverflowError, MemoryError) as exc:
         raise EverydayComputeError("result_too_large", "The result is too large to show.") from exc
-
-
-class _DecimalEval(SimpleEval):
-    """simpleeval with Decimal literals and no names or functions."""
-
-    def _eval_constant(self, node: ast.AST) -> Decimal:
-        value = getattr(node, "value", None)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise FeatureNotAvailable("only numbers")
-        segment = ast.get_source_segment(self.expr, node)
-        if segment is None or not re.fullmatch(r"\d+(?:\.\d+)?", segment):
-            raise FeatureNotAvailable("only numbers")
-        return Decimal(segment)
 
 
 def _math_operators() -> dict[type, Any]:
@@ -232,6 +249,8 @@ _BARE_MATH = re.compile(r"^[\d\s.+\-*/%()^×÷]+$")
 
 
 def _eval_arithmetic(expr: str) -> Decimal:
+    from simpleeval import NumberTooHigh
+
     cleaned = expr.strip()
     if not cleaned or len(cleaned) > _MAX_EXPR_LEN:
         raise EverydayParseError("incomplete_expression", "The expression is incomplete.")
@@ -240,12 +259,13 @@ def _eval_arithmetic(expr: str) -> Decimal:
             "unsupported_expression",
             "I don't know how to evaluate that expression.",
         )
-    evaluator = _DecimalEval(operators=_math_operators(), functions={}, names={})
+    evaluator_cls = _decimal_eval_class()
+    evaluator = evaluator_cls(operators=_math_operators(), functions={}, names={})
     try:
         value = evaluator.eval(cleaned)
     except NumberTooHigh as exc:
         raise EverydayComputeError("exponent_too_large", "That exponent is too large.") from exc
-    except _PARSE_ERRORS as exc:
+    except _parse_errors() as exc:
         raise EverydayParseError("incomplete_expression", "The expression is incomplete.") from exc
     except (DivisionByZero, ZeroDivisionError) as exc:
         raise EverydayComputeError("division_by_zero", "Division by zero.") from exc

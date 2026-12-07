@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -69,3 +70,40 @@ def test_flag_off_tool_returns_disabled(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
     out = asyncio.run(EverydayComputeTool().execute(query="1+1"))
     assert "disabled" in str(out).lower()
+
+
+_EVERYDAY_OPTIONAL_MODULES = (
+    "simpleeval",
+    "pint",
+    "pint.errors",
+    "dateparser",
+)
+
+
+def _evict_hearth_nb_modules_with_everyday() -> None:
+    roots = (
+        "hearth_nb.everyday",
+        "hearth_nb.everyday_runtime",
+        "hearth_nb.everyday_turn",
+        "hearth_nb.tools.everyday",
+        "hearth_nb.tools.pool",
+        "hearth_nb.app",
+    )
+    for name in list(sys.modules):
+        if any(name == root or name.startswith(f"{root}.") for root in roots):
+            sys.modules.pop(name, None)
+
+
+def test_flag_off_imports_without_everyday_optional_deps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flag off must not require simpleeval/pint/dateparser at import or pool build time."""
+    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    for mod in _EVERYDAY_OPTIONAL_MODULES:
+        monkeypatch.setitem(sys.modules, mod, None)
+    _evict_hearth_nb_modules_with_everyday()
+
+    import hearth_nb.everyday as everyday_mod
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+
+    assert everyday_mod.EVERYDAY_PATH_MARKER == "everyday"
+    names = {t.name for t in build_hearth_tool_pool()}
+    assert "everyday_compute" not in names
