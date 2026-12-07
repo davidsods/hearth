@@ -35,11 +35,11 @@ def _ensure_nb_eval_file_search() -> None:
 
 
 def main() -> None:
-    from hearth_nb.egress import maybe_install_egress_logger
+    from hearth_nb.egress import maybe_install_egress_hooks
 
     _ensure_nb_eval_egress()
     _ensure_nb_eval_file_search()
-    maybe_install_egress_logger()
+    maybe_install_egress_hooks()
     raw = list(sys.argv[1:])
     if raw and raw[0] == "capture":
         from hearth_nb.eval.capture import run_capture

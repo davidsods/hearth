@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hearth_nb.documents.limits import SUPPORTED_EXTENSIONS, SUPPORTED_MIME_TYPES
+from hearth_nb.documents.limits import (
+    SHEETS_EXTENSIONS,
+    SHEETS_MIME_TYPES,
+    SUPPORTED_EXTENSIONS,
+    SUPPORTED_MIME_TYPES,
+)
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 
 _MIME_EXTENSION = {
     "application/pdf": ".pdf",
@@ -36,11 +42,23 @@ def safe_display_name(filename: str) -> str:
     return name[:120]
 
 
+def _extension_map() -> dict[str, str]:
+    if sheets_enabled_from_env():
+        return {**SUPPORTED_EXTENSIONS, **SHEETS_EXTENSIONS}
+    return dict(SUPPORTED_EXTENSIONS)
+
+
+def _mime_map() -> dict[str, str]:
+    if sheets_enabled_from_env():
+        return {**SUPPORTED_MIME_TYPES, **SHEETS_MIME_TYPES}
+    return dict(SUPPORTED_MIME_TYPES)
+
+
 def classify_document(filename: str, mime_type: str | None) -> str | None:
     suffix = Path(filename or "").suffix.lower()
     if suffix:
-        return SUPPORTED_EXTENSIONS.get(suffix)
+        return _extension_map().get(suffix)
     mime = (mime_type or "").split(";", 1)[0].strip().lower()
     if not mime:
         return None
-    return SUPPORTED_MIME_TYPES.get(mime)
+    return _mime_map().get(mime)

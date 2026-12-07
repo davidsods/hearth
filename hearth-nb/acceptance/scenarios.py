@@ -330,13 +330,36 @@ async def multi_turn_context(session: AcceptanceSession) -> None:
 
 
 async def notes_save_recall(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook.backend import HearthDbNotebookBackend
+    from hearth_nb.notebook.store import list_active_notes
+
+    backend = HearthDbNotebookBackend(hearth_db_store(session.settings.data_dir))
+    saved = await session.say("Note that the wifi code is in the drawer")
+    if "saved" not in saved.lower():
+        raise AssertionError(saved)
+    notes = list_active_notes(backend)
+    if len(notes) != 1 or "wifi" not in notes[0].body.lower():
+        raise AssertionError(f"expected one wifi note row, got {notes!r}")
+    listed = await session.say("What notes do I have?")
+    if "wifi" not in listed.lower():
+        raise AssertionError(listed)
 
 
 async def people_recall(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook.backend import HearthDbNotebookBackend
+    from hearth_nb.notebook.store import get_person_by_name
+
+    backend = HearthDbNotebookBackend(hearth_db_store(session.settings.data_dir))
+    saved = await session.say("My sister is Maya")
+    if "maya" not in saved.lower():
+        raise AssertionError(saved)
+    if get_person_by_name(backend, "Maya") is None:
+        raise AssertionError("person row missing")
+    recalled = await session.say("Who is Maya?")
+    if "sister" not in recalled.lower():
+        raise AssertionError(recalled)
 
 
 async def conversation_recall(session: AcceptanceSession) -> None:
