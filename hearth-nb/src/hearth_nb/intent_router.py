@@ -82,14 +82,17 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
 
+    if user_message_preference_incomplete(stripped):
+        return TurnIntent.PREFERENCE_INCOMPLETE
+    if user_message_requests_preference_recall(stripped):
+        return TurnIntent.PREFERENCE_RECALL
+
     from hearth_nb.reminders.runtime import nb_reminders_enabled
     from hearth_nb.reminders.routing import user_message_requests_reminder_action
 
     if nb_reminders_enabled() and user_message_requests_reminder_action(stripped):
         return TurnIntent.REMINDER
 
-    if user_message_preference_incomplete(stripped):
-        return TurnIntent.PREFERENCE_INCOMPLETE
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
     from hearth_nb.tools.gated_send import gated_send_enabled, user_message_requests_gated_send
@@ -106,12 +109,11 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.PREFERENCE_SAVE
     if user_message_requests_preference_list(stripped):
         return TurnIntent.PREFERENCE_LIST
+
     if _LOOKS_LIKE_SKILL_REQUEST(stripped):
         return TurnIntent.SKILL
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
-    if user_message_requests_preference_recall(stripped):
-        return TurnIntent.PREFERENCE_RECALL
 
     # Plain factual / chit-chat: model only, no tools.
     return TurnIntent.QUESTION_NO_TOOLS

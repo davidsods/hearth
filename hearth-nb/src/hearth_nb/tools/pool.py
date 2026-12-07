@@ -29,9 +29,9 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
     tools: list[Tool] = list(preference_tools())
     if not preference_turn_enabled():
         tools.append(LocalSavePreferenceTool())
+        tools.append(ListPreferencesTool())
     tools.extend(
         [
-            ListPreferencesTool(),
             SearchLocalFilesTool(),
             SearchWebTool(),
             ResearchWebPageTool(),
