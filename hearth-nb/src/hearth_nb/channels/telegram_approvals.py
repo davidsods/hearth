@@ -29,9 +29,14 @@ def approval_reply_buttons(gate: ApprovalGate, chat_id: str) -> list[list[str]]:
     pending = gate.get_pending(str(chat_id))
     if pending is None:
         return []
-    action_id = pending.action_id
-    if not action_id:
-        return [["yes"], ["no"]]
-    # Label and callback are the same string (nanobot). The id binds the tap
-    # to this pending action; a later replacement will not match it.
-    return [[f"yes:{action_id}"], [f"no:{action_id}"]]
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+    # Bound ids are only for an enabled shortcut run. Every other pending
+    # action, and every action while the flag is off, stays plain yes/no.
+    if (
+        pending.action_type == "run_shortcut"
+        and nb_shortcuts_enabled()
+        and pending.action_id
+    ):
+        return [[f"yes:{pending.action_id}"], [f"no:{pending.action_id}"]]
+    return [["yes"], ["no"]]

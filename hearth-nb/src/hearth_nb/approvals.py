@@ -77,6 +77,19 @@ def _approval_prompt_text(
     )
 
 
+def _run_shortcut_binding(action_type: str) -> bool:
+    """Action-id confirms apply only while Apple Shortcuts are enabled.
+
+    Other gated tools keep the plain yes/no path, including when the shortcut
+    flag is off, so their prompts and buttons stay the same as before.
+    """
+    if action_type != "run_shortcut":
+        return False
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+    return nb_shortcuts_enabled()
+
+
 def _stale_approval_reply(pending: "PendingAction") -> str:
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
     if prompt and "no longer valid" in prompt and "not run" in prompt:
@@ -193,22 +206,31 @@ class ApprovalGate:
         summary: str,
         payload: dict[str, Any] | None = None,
     ) -> str:
-        existing = self.get_pending(chat_id)
-        action_id = secrets.token_hex(8)
         body = dict(payload or {})
         body.pop("_hearth_shortcut_approved", None)
         body["impact"] = impact.value
         body["summary"] = summary
-        body["action_id"] = action_id
-        body["confirm_shown"] = False
         replaced: str | None = None
-        if existing is not None:
-            body["supersedes_action_id"] = existing.action_id or "previous"
-            replaced = existing.summary
+        if _run_shortcut_binding(action_type):
+            existing = self.get_pending(chat_id)
+            body["action_id"] = secrets.token_hex(8)
+            body["confirm_shown"] = False
+            if existing is not None and existing.action_type == "run_shortcut":
+                body["supersedes_action_id"] = existing.action_id or "previous"
+                replaced = existing.summary
+            else:
+                body.pop("supersedes_action_id", None)
+            prompt = _approval_prompt_text(impact, summary, replaced_summary=replaced)
+            body["confirm_prompt"] = prompt
         else:
-            body.pop("supersedes_action_id", None)
-        prompt = _approval_prompt_text(impact, summary, replaced_summary=replaced)
-        body["confirm_prompt"] = prompt
+            for key in (
+                "action_id",
+                "confirm_shown",
+                "supersedes_action_id",
+                "confirm_prompt",
+            ):
+                body.pop(key, None)
+            prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
         self._memory.save_pending_approval(chat_id, action_type, body)
         return prompt
 
@@ -232,6 +254,8 @@ class ApprovalGate:
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
+        if not _run_shortcut_binding(pending.action_type):
+            return self._handle_plain_reply(chat_id, pending, text)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
             return (
@@ -240,21 +264,36 @@ class ApprovalGate:
             )
         approved, bound_id = parsed
         if bound_id is not None and bound_id != pending.action_id:
-            # A button for a replaced action must not run or cancel the new one.
+            # A button for a replaced shortcut must not run or cancel the new one.
             self.mark_confirm_shown(chat_id)
             return _stale_approval_reply(pending)
         if not approved:
-            self.clear(chat_id)
-            from hearth_nb.approval_outcome_reply import (
-                approval_denied_reply_for_action,
-                denied_reply_enabled,
-            )
-
-            if denied_reply_enabled():
-                return approval_denied_reply_for_action(pending.action_type)
-            return f"Cancelled. I did **not** run: {pending.summary}"
+            return self._deny_pending(chat_id, pending)
         if pending.supersedes_action_id and not pending.confirm_shown:
             # Plain "yes" arrived before the replacement confirm was shown.
             self.mark_confirm_shown(chat_id)
             return _stale_approval_reply(pending)
         return self.execute_approved(chat_id)
+
+    def _handle_plain_reply(self, chat_id: str, pending: PendingAction, text: str) -> str:
+        """Yes/no handling used by every gated tool except an enabled shortcut run."""
+        decision = parse_confirmation(text)
+        if decision is True:
+            return self.execute_approved(chat_id)
+        if decision is False:
+            return self._deny_pending(chat_id, pending)
+        return (
+            f"I still need an explicit yes or no before I ({pending.impact.value}): "
+            f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
+        )
+
+    def _deny_pending(self, chat_id: str, pending: PendingAction) -> str:
+        self.clear(chat_id)
+        from hearth_nb.approval_outcome_reply import (
+            approval_denied_reply_for_action,
+            denied_reply_enabled,
+        )
+
+        if denied_reply_enabled():
+            return approval_denied_reply_for_action(pending.action_type)
+        return f"Cancelled. I did **not** run: {pending.summary}"

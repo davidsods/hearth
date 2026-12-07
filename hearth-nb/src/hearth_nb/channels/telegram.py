@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -33,7 +35,7 @@ from pathlib import Path
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
-from telegram import BotCommand, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
@@ -142,6 +144,13 @@ def remember_token_for_traces(settings: HearthSettings, token: str) -> None:
         runtime.redactor.add_secret(token)
 
 
+_LITERAL_SHORTCUT_CONFIRM: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hearth_literal_shortcut_confirm",
+    default=False,
+)
+_BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9a-fA-F]+)$")
+
+
 class HearthTelegramChannel(TelegramChannel):
     """Nanobot Telegram transport with Hearth allow rules and pairing left off."""
 
@@ -163,6 +172,67 @@ class HearthTelegramChannel(TelegramChannel):
 
     def __repr__(self) -> str:
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
+
+    async def send(self, msg: OutboundMessage) -> None:
+        from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
+
+        literal = telegram_outbound_is_literal_shortcut_confirm(msg.content or "")
+        token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
+        try:
+            await super().send(msg)
+        finally:
+            _LITERAL_SHORTCUT_CONFIRM.reset(token)
+
+    async def _send_text(
+        self,
+        chat_id: int,
+        text: str,
+        reply_params: object = None,
+        thread_kwargs: dict[str, int] | None = None,
+        render_as_blockquote: bool = False,
+        reply_markup: object = None,
+    ) -> None:
+        if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
+            app = self._require_app()
+            await self._call_with_retry(
+                app.bot.send_message,
+                chat_id=chat_id,
+                text=text,
+                reply_parameters=reply_params,
+                reply_markup=reply_markup,
+                **(thread_kwargs or {}),
+            )
+            return
+        await super()._send_text(
+            chat_id,
+            text,
+            reply_params,
+            thread_kwargs,
+            render_as_blockquote=render_as_blockquote,
+            reply_markup=reply_markup,
+        )
+
+    def _build_keyboard(self, buttons: list[list[str]]) -> InlineKeyboardMarkup | None:
+        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+        if not nb_shortcuts_enabled():
+            return super()._build_keyboard(buttons)
+        if not any(
+            _BOUND_SHORTCUT_BUTTON.fullmatch(label) for row in buttons for label in row
+        ):
+            return super()._build_keyboard(buttons)
+        if not buttons or not self.config.inline_keyboards:
+            return None
+
+        def _button(label: str) -> InlineKeyboardButton:
+            match = _BOUND_SHORTCUT_BUTTON.fullmatch(label)
+            # The callback keeps the action id. The label the user sees is yes/no.
+            display = match.group(1) if match else label
+            return InlineKeyboardButton(
+                display, callback_data=self._safe_callback_data(label)
+            )
+
+        return InlineKeyboardMarkup([[_button(label) for label in row] for row in buttons])
 
     def is_allowed(self, sender_id: str) -> bool:
         # Chat id only. Do not consult nanobot's pairing store (that creates

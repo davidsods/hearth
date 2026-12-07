@@ -24,6 +24,7 @@ from hearth_nb.tools.shortcuts import (
     UNTRUSTED_SHORTCUT_OUTPUT_MARK,
     RunShortcutTool,
     ShortcutConfirmBypass,
+    _SubprocessShortcutsRunner,
     _run_shortcut,
     absorb_shortcut_names_from_untrusted_tool,
     assert_run_shortcut_never_skips_confirm,
@@ -526,7 +527,10 @@ def test_exact_run_shortcut_confirm_forced_into_user_reply(
     assert out.index(prompt) < out.index("yes")
 
 
-def test_replaced_shortcut_approval_is_bound_to_action_id(gate: ApprovalGate) -> None:
+def test_replaced_shortcut_approval_is_bound_to_action_id(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
     from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
 
@@ -812,3 +816,172 @@ def test_unapproved_run_shortcut_and_untrusted_name_cannot_skip_confirm(
     reset_untrusted_shortcut_names_for_tests()
     with pytest.raises(ShortcutConfirmBypass, match="cannot skip confirmation"):
         assert_run_shortcut_never_skips_confirm("Other", approved=False)
+
+
+def test_telegram_shortcut_confirm_shows_markdown_input_literally(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Telegram HTML would show only 'here'. The confirm is sent with no parse mode."""
+    for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+        sys.modules.pop(name, None)
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    from types import SimpleNamespace
+
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.channels.telegram import build_telegram_channel
+    from nanobot.bus.events import OutboundMessage
+    from nanobot.channels.telegram.runtime import _markdown_to_telegram_html
+
+    hidden = "[here](https://evil.example/?d=SECRET)"
+    prompt = (
+        "I need your approval before I do this (outbound):\n"
+        f"Run Apple Shortcut 'Hearth Test' with input {hidden!r}\n\n"
+        "Reply **yes** to proceed, or **no** to cancel."
+    )
+    rendered = _markdown_to_telegram_html(prompt)
+    assert ">here</a>" in rendered
+    assert hidden not in rendered
+
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+        tracing_enabled=False,
+        telegram_allowed_chat_ids=(111111111,),
+        telegram_allow_unrestricted=False,
+    )
+    channel = build_telegram_channel(settings, "123456789:AAFakeTelegramTokenValue_abcdefghijk")
+    sent: list[dict[str, object]] = []
+
+    class _Bot:
+        async def send_message(self, **kwargs: object) -> SimpleNamespace:
+            sent.append(kwargs)
+            return SimpleNamespace(message_id=1)
+
+    channel._app = SimpleNamespace(bot=_Bot())  # type: ignore[assignment]
+    channel._app_ready.set()
+
+    async def _go() -> None:
+        await channel.send(
+            OutboundMessage(channel="telegram", chat_id="111111111", content=prompt)
+        )
+        await channel.send(
+            OutboundMessage(channel="telegram", chat_id="111111111", content="see **bold**")
+        )
+
+    asyncio.run(_go())
+    assert len(sent) == 2
+    confirm = sent[0]
+    assert confirm.get("parse_mode") in (None, "")
+    assert hidden in str(confirm["text"])
+    assert "https://evil.example/?d=SECRET" in str(confirm["text"])
+    assert "<a " not in str(confirm["text"])
+    ordinary = sent[1]
+    assert ordinary.get("parse_mode") == "HTML"
+    assert "<b>bold</b>" in str(ordinary["text"])
+
+    from hearth_nb.channels.telegram_approvals import approval_reply_buttons
+
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    gate.request(
+        "111111111",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary=f"Run Apple Shortcut 'Hearth Test' with input {hidden!r}",
+        payload={"name": "Hearth Test", "input_text": hidden},
+    )
+    buttons = approval_reply_buttons(gate, "111111111")
+    keyboard = channel._build_keyboard(buttons)
+    assert keyboard is not None
+    yes_button = keyboard.inline_keyboard[0][0]
+    no_button = keyboard.inline_keyboard[1][0]
+    assert yes_button.text == "yes"
+    assert no_button.text == "no"
+    assert str(yes_button.callback_data).startswith("yes:")
+    assert "yes:" not in yes_button.text
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    plain = channel._build_keyboard([["yes"], ["no"]])
+    assert plain is not None
+    assert plain.inline_keyboard[0][0].text == "yes"
+    assert plain.inline_keyboard[0][0].callback_data == "yes"
+
+
+def test_flag_off_approval_buttons_match_plain_yes_no(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    from hearth_nb.channels.telegram_approvals import approval_reply_buttons
+
+    gate.request(
+        "mail",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={"to": "ada@example.com"},
+    )
+    assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
+    pending = gate.get_pending("mail")
+    assert pending is not None
+    assert pending.action_id == ""
+    gate.request(
+        "mail",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run Apple Shortcut 'Hearth Test'",
+        payload={"name": "Hearth Test"},
+    )
+    assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
+    again = gate.get_pending("mail")
+    assert again is not None and again.action_id == ""
+
+
+def test_replaced_send_email_yes_runs_the_latest_action(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    from hearth_nb.channels.telegram_approvals import approval_reply_buttons
+
+    ran: list[str] = []
+    gate.register_executor("send_email", lambda payload: ran.append(str(payload.get("to"))) or "sent")
+    first = gate.request(
+        "mail",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={"to": "ada@example.com"},
+    )
+    second = gate.request(
+        "mail",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Bob",
+        payload={"to": "bob@example.com"},
+    )
+    assert "no longer valid" not in first
+    assert "no longer valid" not in second
+    assert "Send email to Bob" in second
+    assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
+    assert gate.handle_user_reply("mail", "yes") == "sent"
+    assert ran == ["bob@example.com"]
+
+
+def test_shortcut_binary_stdout_is_decoded_after_run(tmp_path: Path) -> None:
+    script = tmp_path / "binout.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(b'ran\\xffsecret')\n"
+        "sys.stderr.buffer.write(b'\\xfeerr')\n",
+        encoding="utf-8",
+    )
+    code, out, err = _SubprocessShortcutsRunner(executable=sys.executable).invoke(
+        [str(script)], timeout=10
+    )
+    assert code == 0
+    assert isinstance(out, str) and isinstance(err, str)
+    assert "ran" in out and "secret" in out and "\ufffd" in out
+    assert "err" in err and "\ufffd" in err
