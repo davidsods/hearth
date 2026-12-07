@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import DocumentMemoryStore
 from hearth_nb.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
+from hearth_nb.documents.retrieve import bm25_best_segment_index
 from hearth_nb.turn_policy import (
     user_message_is_standalone,
     user_message_requests_preference_save,
@@ -185,6 +186,22 @@ _HONEST_MISS_INSTRUCTION = (
     "If the text does not contain the answer, say you could not find it in the part you read."
 )
 
+_PARTIAL_READ_CONTEXT_NOTE = (
+    "Only part of this file is included below (limits on stored pages or context). "
+    "Do not claim you read the entire document."
+)
+
+_FULL_DOC_CLAIM = re.compile(
+    r"(?im)^[^\n]*\b(?:i\s+)?(?:have|'?ve)\s+(?:read|reviewed)\s+"
+    r"(?:the\s+)?(?:full|entire)\s+(?:document|file|pdf|attachment)\b[^\n]*\n?"
+)
+
+_FULL_DOC_CLAIM_INLINE = re.compile(
+    r"\b(?:i\s+)?(?:have|'?ve)\s+(?:read|reviewed)\s+"
+    r"(?:the\s+)?(?:full|entire)\s+(?:document|file|pdf|attachment)\b",
+    re.IGNORECASE,
+)
+
 _WEB_DOC_NO_SEARCH = (
     "You cannot search the web or cite outside sources on this turn. "
     "Use only the untrusted file block above."
@@ -202,6 +219,8 @@ class DocumentView:
     start_segment: int
     end_segment: int
     at_end: bool
+    read_was_partial: bool = False
+    shortened: bool = False
 
     @property
     def model_text(self) -> str:
@@ -385,7 +404,12 @@ def part_label(
         return "the full text"
     if shown_chars <= 0:
         return "no readable text"
-    full = start == 0 and end >= segment_count and not shortened
+    full = (
+        start == 0
+        and end >= segment_count
+        and not shortened
+        and segment_count >= (pages_total or segment_count)
+    )
     if kind == "pdf":
         total = pages_total or segment_count
         if full and segment_count >= total:
@@ -508,30 +532,34 @@ def select_relevant_excerpt(
     if len(joined) <= max_chars:
         return select_window(segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total)
 
-    terms = _query_terms(user_text)
     start_seg = max(0, min(fallback_start, len(segments) - 1)) if segments else 0
-    if terms:
-        best_pos = -1
-        best_score = 0
-        lower = joined.lower()
-        for term in terms:
-            pos = 0
-            while True:
-                hit = _next_whole_word(lower, term, pos)
-                if hit is None:
-                    break
-                window = lower[max(0, hit - 64) : hit + 64]
-                score = sum(
-                    1
-                    for other in terms
-                    if re.search(rf"\b{re.escape(other)}\b", window)
-                )
-                if score > best_score:
-                    best_score = score
-                    best_pos = hit
-                pos = hit + len(term)
-        if best_pos >= 0:
-            start_seg = _segment_index_for_offset(segments, best_pos)
+    bm25_hit = bm25_best_segment_index(user_text, segments)
+    if bm25_hit is not None:
+        start_seg = bm25_hit
+    else:
+        terms = _query_terms(user_text)
+        if terms:
+            best_pos = -1
+            best_score = 0
+            lower = joined.lower()
+            for term in terms:
+                pos = 0
+                while True:
+                    hit = _next_whole_word(lower, term, pos)
+                    if hit is None:
+                        break
+                    window = lower[max(0, hit - 64) : hit + 64]
+                    score = sum(
+                        1
+                        for other in terms
+                        if re.search(rf"\b{re.escape(other)}\b", window)
+                    )
+                    if score > best_score:
+                        best_score = score
+                        best_pos = hit
+                    pos = hit + len(term)
+            if best_pos >= 0:
+                start_seg = _segment_index_for_offset(segments, best_pos)
     return select_window(
         segments,
         start=start_seg,
@@ -560,6 +588,34 @@ def render_file_data_message(
     )
 
 
+def document_read_was_partial(
+    *,
+    kind: str,
+    part_label: str,
+    start_segment: int,
+    end_segment: int,
+    segment_count: int,
+    pages_total: int,
+    shortened: bool,
+) -> bool:
+    if shortened:
+        return True
+    if start_segment > 0 or end_segment < segment_count:
+        return True
+    if kind == "pdf" and segment_count < pages_total:
+        return True
+    if part_label.strip().lower() != "the full text":
+        return True
+    return False
+
+
+def strip_false_full_document_claims(text: str) -> str:
+    """Remove model claims of reading an entire document when context was partial."""
+    cleaned = _FULL_DOC_CLAIM.sub("", text or "")
+    cleaned = _FULL_DOC_CLAIM_INLINE.sub("", cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
 def user_messages_for_document_view(view: DocumentView) -> list[str]:
     file_msg = render_file_data_message(
         filename=view.filename,
@@ -581,6 +637,8 @@ def user_messages_for_document_view(view: DocumentView) -> list[str]:
             f"{_HONEST_MISS_INSTRUCTION}\n\n"
             f"User's message: {view.user_text}"
         )
+    if view.read_was_partial:
+        task = f"{_PARTIAL_READ_CONTEXT_NOTE}\n\n{task}"
     return [file_msg, task]
 
 
@@ -618,7 +676,7 @@ def _select_stored_excerpt(
     user_text: str,
     *,
     num_ctx: int,
-) -> tuple[str, str, int, int, bool] | None:
+) -> tuple[str, str, int, int, bool, bool] | None:
     from hearth_nb.documents.types import StoredDocument
 
     if not isinstance(stored, StoredDocument) or not stored.segments:
@@ -656,6 +714,7 @@ def _select_stored_excerpt(
             stored.last_segment_start,
             stored.last_segment_end,
             True,
+            shortened,
         )
     elif asks_for_next_part(user_text) and not at_end and stored.last_segment_end > 0:
         excerpt, label, start, end, shortened = select_window(
@@ -688,7 +747,7 @@ def _select_stored_excerpt(
             )
     if not excerpt.strip():
         return None
-    return excerpt, label, start, end, at_end
+    return excerpt, label, start, end, at_end, shortened
 
 
 def prepare_document_view(
@@ -711,9 +770,18 @@ def prepare_document_view(
     selected = _select_stored_excerpt(stored, user_text, num_ctx=num_ctx)
     if selected is None:
         return None
-    excerpt, label, start, end, at_end = selected
+    excerpt, label, start, end, at_end, shortened = selected
     if not (at_end and asks_for_next_part(user_text)):
         memory.update_thread_document_window(chat_id, start, end)
+    read_was_partial = document_read_was_partial(
+        kind=stored.kind,
+        part_label=label,
+        start_segment=start,
+        end_segment=end,
+        segment_count=len(stored.segments),
+        pages_total=stored.pages_total,
+        shortened=shortened,
+    )
     return DocumentView(
         filename=stored.filename,
         part_label=label,
@@ -724,6 +792,8 @@ def prepare_document_view(
         start_segment=start,
         end_segment=end,
         at_end=at_end,
+        read_was_partial=read_was_partial,
+        shortened=shortened,
     )
 
 
@@ -740,7 +810,7 @@ def prepare_uploaded_file_context_message(
     selected = _select_stored_excerpt(stored, user_text, num_ctx=num_ctx)
     if selected is None:
         return None
-    excerpt, label, start, end, _at_end = selected
+    excerpt, label, start, end, _at_end, _shortened = selected
     memory.update_thread_document_window(chat_id, start, end)
     return render_file_data_message(
         filename=stored.filename,
@@ -757,8 +827,13 @@ def compose_document_reply(
     model_reply: str,
     kept: bool,
     at_end: bool,
+    read_was_partial: bool = False,
 ) -> str:
     body = (model_reply or "").strip()
+    if read_was_partial:
+        body = strip_false_full_document_claims(body)
+        if part_label_text.strip().lower() == "the full text":
+            part_label_text = "part of the text"
     header = f"I read {filename} ({part_label_text})."
     if body.lower().startswith(header.lower()):
         body = body[len(header) :].lstrip()
@@ -766,6 +841,8 @@ def compose_document_reply(
     parts = [header]
     if at_end:
         parts.append("That's the end of what I read.")
+    if read_was_partial and not at_end:
+        parts.append("I only had part of this file available for that answer.")
     if body:
         parts.append(body)
     if kept:
