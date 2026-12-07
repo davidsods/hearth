@@ -246,7 +246,10 @@ def test_false_action_claims_rewritten(
     model_reply: str,
     records: list[ToolResultRecord],
     expected_substrings: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    if "remind" in user_text.lower():
+        monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
     out = finalize_turn_reply(user_text, model_reply, tool_results=records)
     for part in expected_substrings:
         if part in {MSG_SAVE, MSG_STUB_SEND, MSG_STUB_REMINDER}:

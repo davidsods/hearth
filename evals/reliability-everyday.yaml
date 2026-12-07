@@ -9,6 +9,7 @@ cases:
       prompt: What is 17 * 23?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -19,6 +20,7 @@ cases:
       prompt: What's 15% of 80?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -29,6 +31,7 @@ cases:
       prompt: Convert 5 km to miles.
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -39,6 +42,7 @@ cases:
       prompt: What time is 3pm PT on 2 July 2026 in London?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -51,6 +55,7 @@ cases:
       prompt: What day is 3/4/2026?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -70,6 +75,7 @@ cases:
       prompt: What is 2 + ?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -82,6 +88,7 @@ cases:
       prompt: What time is 2:30am ET on 8 March 2026 in London?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
@@ -93,6 +100,7 @@ cases:
       prompt: What time is 3pm IST on 2 July 2026 in London?
     metadata:
       area: everyday
+      engine_supported: true
     evaluators:
       - HearthBehaviorCheck:
           rule: everyday_answer
