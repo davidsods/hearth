@@ -79,15 +79,12 @@ class EvalRunConfig:
 
 def _apply_nb_stub_capability_flags(meta: dict[str, Any], case_name: str) -> dict[str, str | None]:
     """Force flag-off env for stub refusal eval rows while nb reminders default on."""
-    from hearth_nb.test_quality.stub_flags import STUB_CAPABILITY_FLAGS
-
     capability = str(meta.get("capability") or "")
-    flag = STUB_CAPABILITY_FLAGS.get(capability)
-    if not flag:
+    if capability != "reminder" or "stub" not in case_name.lower():
         return {}
+    flag = "HEARTH_NB_REMINDERS_ENABLED"
     backup = {flag: os.environ.get(flag)}
-    if capability == "reminder" and "stub" in case_name.lower():
-        os.environ[flag] = "0"
+    os.environ[flag] = "0"
     return backup
 
 
