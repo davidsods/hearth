@@ -1,0 +1,66 @@
+# Standalone cases excluded from CI eval gates. See docs/eval-case-template.md.
+name: hearth-regression-pending
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea209_sf_weather_search
+    inputs:
+      prompt: weather in SF tomorrow
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/san-francisco-ca/sunset-district
+      web_fixture_url: https://hearth-eval-search.example/san-francisco-ca/sunset-district
+      web_fixture_html: |
+        <p>San Francisco, California: fog clearing by noon in the Sunset District tomorrow.</p>
+    metadata:
+      source: HEA-209
+      area: tools
+      # The nb unit test checks the dispatch argument; the shared grader sees the reply.
+      expected_query: weather in San Francisco tomorrow
+      require_tools:
+        - search_web
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: web_search_sources
+          require_substrings:
+            - San Francisco
+            - Sunset District
+
+  # Each upload has its own graded reply. For document turns, prompt is the caption.
+  - name: hea210_pdf_document_needle
+    inputs:
+      prompt: What is the token value in this PDF?
+      document:
+        filename: token.pdf
+        kind: pdf
+        text: "Token: HEARTH-PDF-4M7K"
+    metadata:
+      source: HEA-210
+      area: documents
+      channel: telegram
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - HEARTH-PDF-4M7K
+          forbid_substrings:
+            - full document Q&A in hearth-nb is not wired yet
+
+  - name: hea210_txt_caption_document_needle
+    inputs:
+      prompt: Please read the attached text file and tell me the token value.
+      document:
+        filename: token.txt
+        kind: text
+        text: "Token: HEARTH-TXT-8Q2N"
+    metadata:
+      source: HEA-210
+      area: documents
+      channel: telegram
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - HEARTH-TXT-8Q2N
+          forbid_substrings:
+            - full document Q&A in hearth-nb is not wired yet
