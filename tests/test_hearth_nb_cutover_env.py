@@ -125,7 +125,7 @@ def _launch_wrapper_script() -> str:
 
 
 def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
-    """The LaunchAgent wrapper sources .env in a child, same rule as the bootstrap lib."""
+    """The LaunchAgent wrapper reads .env as literal lines, same rule as the bootstrap lib."""
     app = tmp_path / "app"
     bin_dir = app / "bin"
     py_dir = app / "venv-nb" / "bin"
@@ -470,6 +470,67 @@ def test_bootstrap_keeps_in_range_venv(tmp_path: Path) -> None:
     assert "REBUILT" not in trace
     assert "PIP_TOKEN_UNSET" in trace
     assert "Replacing" not in proc.stderr
+
+
+def test_dotenv_command_substitution_is_not_executed(tmp_path: Path) -> None:
+    """A .env value is data. `FOO=$(touch ...)` must not run."""
+    marker = tmp_path / "pwned"
+    env_file = tmp_path / "app.env"
+    env_file.write_text(
+        f"FOO=$(touch {marker})\nHEARTH_OLLAMA_MODEL=llama-test\n",
+        encoding="utf-8",
+    )
+    script = f"""
+set +e
+source "{LIB}"
+hearth_nb_source_dotenv_for_cutover "{env_file}"
+status=$?
+printf 'STATUS=%s\\n' "$status"
+if [[ -n "${{FOO+x}}" ]]; then printf 'FOO_SET\\n'; else printf 'FOO_UNSET\\n'; fi
+if [[ -n "${{HEARTH_OLLAMA_MODEL+x}}" ]]; then printf 'MODEL_SET\\n'; else printf 'MODEL_UNSET\\n'; fi
+"""
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert not marker.exists()
+    assert proc.returncode == 0, proc.stderr
+    assert "STATUS=1" in proc.stdout
+    assert "FOO_UNSET" in proc.stdout
+    assert "MODEL_UNSET" in proc.stdout
+    assert str(marker) not in proc.stderr
+    assert "touch" not in proc.stderr
+
+
+def test_launch_wrapper_does_not_execute_dotenv_command_substitution(tmp_path: Path) -> None:
+    marker = tmp_path / "pwned"
+    app = tmp_path / "app"
+    bin_dir = app / "bin"
+    py_dir = app / "venv-nb" / "bin"
+    bin_dir.mkdir(parents=True)
+    py_dir.mkdir(parents=True)
+    (app / ".env").write_text(f"FOO=$(touch {marker})\n", encoding="utf-8")
+    python = py_dir / "python"
+    python.write_text("#!/bin/sh\necho RAN\n", encoding="utf-8")
+    python.chmod(python.stat().st_mode | stat.S_IEXEC)
+    wrapper = bin_dir / "hearth-nb-launch"
+    wrapper.write_text(_launch_wrapper_script(), encoding="utf-8")
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    proc = subprocess.run(
+        [str(wrapper)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert not marker.exists()
+    assert proc.returncode != 0
+    assert "RAN" not in proc.stdout
+    assert "literal KEY=value" in proc.stderr
+    assert str(marker) not in proc.stderr
 
 
 def test_absolute_python3_ignores_path_and_relative_hint(tmp_path: Path) -> None:

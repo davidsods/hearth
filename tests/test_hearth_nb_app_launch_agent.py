@@ -55,17 +55,17 @@ def test_bootstrap_script_sources_app_support_env_then_unsets_cutover() -> None:
     assert script.index("GUARD_PYTHON") < source_idx
 
 
-def test_nb_launch_wrapper_unsets_cutover_after_sourcing_env() -> None:
+def test_nb_launch_wrapper_reads_env_without_sourcing_it() -> None:
     section = _nb_launch_wrapper_source()
-    assert 'source "$1"' in section
+    assert "source " not in section
     assert '"${SUP}/.env"' in section
+    assert "literal KEY=value" in section
     assert "unset HEARTH_NB_CUTOVER" in section
     assert "unset HEARTH_NB_TEST_DAEMON" in section
-    assert "/bin/bash" in section
-    assert "/usr/bin/env" in section
-    assert section.index('source "$1"') < section.index("unset HEARTH_NB_CUTOVER")
-    assert section.index("unset HEARTH_NB_CUTOVER") < section.index("/usr/bin/env")
-    assert section.index("/usr/bin/env") < section.index('exec "${SUP}/venv-nb/bin/python"')
+    assert section.index('"${SUP}/.env"') < section.index("unset HEARTH_NB_CUTOVER")
+    assert section.index("unset HEARTH_NB_CUTOVER") < section.index(
+        'exec "${SUP}/venv-nb/bin/python"'
+    )
 
 
 def test_pip_and_wheel_versions_are_pinned() -> None:

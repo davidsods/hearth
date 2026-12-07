@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from hearth_nb.app import HearthSettings, load_settings
+from hearth_nb.app import HearthSettings, load_settings, require_loopback_ollama_url
 from hearth_nb.secret_redaction import redact_secrets
 
 FIX_NONE = "none"
@@ -110,14 +110,24 @@ def read_launchd_snapshot(label: str | None = None) -> LaunchdSnapshot:
     return LaunchdSnapshot(registered=True, pid=pid, runs=runs, last_exit_status=last_exit)
 
 
-async def check_ollama_model(settings: HearthSettings) -> tuple[CheckDetail, CheckDetail]:
-    base = settings.ollama_base_url.rstrip("/")
+def _loopback_ollama_root(url: str) -> str:
+    """Host must be 127.0.0.1, ::1, or localhost before any request is made."""
+    base = require_loopback_ollama_url(url).rstrip("/")
     if base.endswith("/v1"):
-        root = base[: -len("/v1")]
-    else:
-        root = base
+        return base[: -len("/v1")]
+    return base
+
+
+async def check_ollama_model(settings: HearthSettings) -> tuple[CheckDetail, CheckDetail]:
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        root = _loopback_ollama_root(settings.ollama_base_url)
+    except ValueError:
+        msg = "Ollama base URL must be loopback (127.0.0.1, ::1, or localhost)."
+        return CheckDetail(ok=False, detail=msg), CheckDetail(ok=False, detail=msg)
+    try:
+        # trust_env stays off so HTTP_PROXY cannot send this request off-box.
+        # Redirects stay off so a loopback response cannot name another host.
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
             response = await client.get(f"{root}/api/tags")
             response.raise_for_status()
             payload = response.json()

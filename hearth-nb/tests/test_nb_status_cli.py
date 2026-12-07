@@ -166,6 +166,84 @@ def test_run_status_emits_json(capsys) -> None:
     assert payload["state"] == "working"
 
 
+def test_status_ollama_check_does_not_request_non_loopback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from hearth_nb.status_cli import check_ollama_model
+
+    host = "203.0.113.10"
+    created: list[str] = []
+
+    class _Client:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            created.append("client")
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def get(self, url: str) -> object:
+            created.append(url)
+            raise AssertionError("status must not request a non-loopback Ollama URL")
+
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    settings = SimpleNamespace(
+        ollama_base_url=f"http://{host}:11434/v1",
+        ollama_model="llama3.2",
+    )
+    ollama, model = asyncio.run(check_ollama_model(settings))
+    assert created == []
+    assert ollama.ok is False
+    assert model.ok is False
+    assert "loopback" in ollama.detail
+    assert host not in ollama.detail
+    assert host not in model.detail
+
+
+def test_status_ollama_check_requests_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from hearth_nb.status_cli import check_ollama_model
+
+    seen: list[str] = []
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, object]:
+            return {"models": [{"name": "llama3.2:latest"}]}
+
+    class _Client:
+        def __init__(self, *_args: object, **kwargs: object) -> None:
+            assert kwargs.get("follow_redirects") is False
+            assert kwargs.get("trust_env") is False
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def get(self, url: str) -> _Response:
+            seen.append(url)
+            return _Response()
+
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    settings = SimpleNamespace(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+    )
+    ollama, model = asyncio.run(check_ollama_model(settings))
+    assert seen == ["http://127.0.0.1:11434/api/tags"]
+    assert ollama.ok is True
+    assert model.ok is True
+
+
 def test_status_getme_debug_logs_omit_the_token(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

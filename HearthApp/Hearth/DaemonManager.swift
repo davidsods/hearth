@@ -134,58 +134,69 @@ final class DaemonManager {
         let engine = HearthEngineConfig(kind: .nb)
         let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
-        // Keep in sync with scripts/lib/hearth-nb-cutover-env.sh: .env is sourced
-        // in a child process so it cannot change HEARTH_NB_CUTOVER,
-        // HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS, PATH, HOME,
-        // proxy or certificate variables, or names starting with _hearth_ or hearth_nb_.
+        // Keep in sync with scripts/lib/hearth-nb-cutover-env.sh: .env is read as
+        // literal KEY=value lines and is never sourced. Shell syntax is rejected.
+        // HEARTH_NB_CUTOVER, HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS,
+        // PATH, HOME, proxy and certificate variables, and names starting with
+        // _hearth_ or hearth_nb_ are not imported.
         let script = """
         #!/bin/bash
         set -euo pipefail
         SUP="$(cd "$(dirname "$0")/.." && pwd)"
         if [[ -f "${SUP}/.env" ]]; then
-          _hearth_saw_ok=0
-          _hearth_line=""
-          while IFS= read -r _hearth_line || [[ -n "${_hearth_line}" ]]; do
-            if [[ "${_hearth_saw_ok}" -eq 0 ]]; then
-              [[ "${_hearth_line}" == "HEARTH_DOTENV_IMPORT_OK=1" ]] || exit 1
-              _hearth_saw_ok=1
-              continue
-            fi
-            [[ "${_hearth_line}" == *=* ]] || continue
-            _hearth_key="${_hearth_line%%=*}"
-            case "${_hearth_key}" in
-              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
-                continue
-                ;;
-              *[!A-Za-z0-9_]*|[0-9]*)
-                continue
-                ;;
-            esac
-            export "${_hearth_line}"
-          done < <(/bin/bash -c '
-            set -euo pipefail
-            set -a
-            # shellcheck disable=SC1090
-            source "$1"
-            set +a
-            unset HEARTH_NB_CUTOVER
-            unset HEARTH_NB_TEST_DAEMON
-            unset HEARTH_NB_PRODUCTION_TOKEN
-            unset HEARTH_LAUNCH_AGENT_LABEL
-            unset HEARTH_ALLOWED_TEST_BOT_IDS
-            unset PATH PYTHONPATH PYTHONHOME PYTHONEXECUTABLE HOME
-            unset LD_LIBRARY_PATH LD_PRELOAD
-            unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-            unset SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
-            unset BASH_ENV PYTHONSTARTUP
-            while IFS= read -r name; do
-              [ -n "${name}" ] || continue
-              unset "${name}"
-            done < <(/usr/bin/env | /usr/bin/awk -F= "/^(DYLD_|LD_|_hearth_|hearth_nb_)/ {print \\$1}")
-            printf "%s\\n" "HEARTH_DOTENV_IMPORT_OK=1"
-            /usr/bin/env
-          ' _ "${SUP}/.env")
-          [[ "${_hearth_saw_ok}" -eq 1 ]] || exit 1
+          # Literal KEY=value only. Do not source: a value like $(...) would run.
+          _hearth_dotenv_ok=1
+          _hearth_pass=0
+          while [[ "${_hearth_pass}" -lt 2 ]]; do
+            while IFS= read -r _hearth_line || [[ -n "${_hearth_line}" ]]; do
+              _hearth_line="${_hearth_line%$'\\r'}"
+              _hearth_line="${_hearth_line#"${_hearth_line%%[![:space:]]*}"}"
+              [[ -z "${_hearth_line}" ]] && continue
+              case "${_hearth_line}" in
+                "#"*) continue ;;
+              esac
+              if [[ "${_hearth_line}" == export[[:space:]]* ]]; then
+                _hearth_line="${_hearth_line#export}"
+                _hearth_line="${_hearth_line#"${_hearth_line%%[![:space:]]*}"}"
+              fi
+              case "${_hearth_line}" in
+                *=*) ;;
+                *) _hearth_dotenv_ok=0 ;;
+              esac
+              [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+              _hearth_key="${_hearth_line%%=*}"
+              _hearth_value="${_hearth_line#*=}"
+              case "${_hearth_key}" in
+                [A-Za-z_][A-Za-z0-9_]*) ;;
+                *) _hearth_dotenv_ok=0 ;;
+              esac
+              case "${_hearth_key}" in
+                *[!A-Za-z0-9_]*) _hearth_dotenv_ok=0 ;;
+              esac
+              [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+              if printf '%s' "${_hearth_value}" | /usr/bin/grep -q '[$`\\\\;&|<>()]'; then
+                _hearth_dotenv_ok=0
+                break
+              fi
+              if [[ "${_hearth_pass}" -eq 1 ]]; then
+                case "${_hearth_key}" in
+                  PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
+                    continue
+                    ;;
+                  *[!A-Za-z0-9_]*|[0-9]*)
+                    continue
+                    ;;
+                esac
+                export "${_hearth_key}=${_hearth_value}"
+              fi
+            done < "${SUP}/.env"
+            [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+            _hearth_pass=$((_hearth_pass + 1))
+          done
+          if [[ "${_hearth_dotenv_ok}" -ne 1 ]]; then
+            echo "error: refusing Application Support .env because a line is not a literal KEY=value." >&2
+            exit 1
+          fi
         fi
         unset HEARTH_NB_CUTOVER
         unset HEARTH_NB_TEST_DAEMON
