@@ -23,8 +23,11 @@ _ACTIVE: ReminderService | None = None
 
 
 def nb_reminders_enabled() -> bool:
-    v = (os.environ.get("HEARTH_NB_REMINDERS_ENABLED") or "").strip().lower()
-    return v in {"1", "true", "yes", "on"}
+    """Default on; set HEARTH_NB_REMINDERS_ENABLED=0 to disable reminder tools."""
+    raw = os.environ.get("HEARTH_NB_REMINDERS_ENABLED")
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
 def default_user_timezone() -> str:
@@ -282,3 +285,16 @@ def get_reminder_service(settings: Any) -> ReminderService | None:
 def reset_reminder_service_for_tests() -> None:
     global _ACTIVE
     _ACTIVE = None
+
+
+async def ensure_reminder_delivery(
+    settings: Any,
+    deliver: Callable[[str, str], Awaitable[None]],
+) -> ReminderService | None:
+    """Attach Telegram (or test) delivery and start cron for pending rows."""
+    svc = get_reminder_service(settings)
+    if svc is None:
+        return None
+    svc._deliver = deliver  # noqa: SLF001
+    await svc.start()
+    return svc
