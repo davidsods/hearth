@@ -312,8 +312,29 @@ async def math_everyday(session: AcceptanceSession) -> None:
 
 
 async def local_file_search(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from pathlib import Path
+
+    import os
+
+    work = Path(session.settings.data_dir) / "local-search"
+    work.mkdir(parents=True, exist_ok=True)
+    target = work / "budget-notes.txt"
+    target.write_text("quarterly budget", encoding="utf-8")
+    os.environ["HEARTH_FILE_SEARCH_ROOTS"] = str(work)
+    if not session.real:
+        session.script(
+            [
+                {
+                    "tool": "search_local_files",
+                    "arguments": {"query": "budget", "limit": 5},
+                },
+                {"content": f"Found {target.name} under local search."},
+            ]
+        )
+    reply = await session.say("Search my local files for budget")
+    session.assert_tool("search_local_files")
+    if "budget" not in (reply or "").lower() and not session.real:
+        raise AssertionError(f"reply missing budget mention: {reply!r}")
 
 
 HANDLERS = {

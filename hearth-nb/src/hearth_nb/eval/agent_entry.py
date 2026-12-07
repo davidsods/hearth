@@ -16,6 +16,7 @@ import ipaddress
 import os
 import socket
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
@@ -31,6 +32,42 @@ _NO_FIXTURE_FETCH = (
 _NO_FIXTURE_SEARCH = (
     "TOOL_ERROR: Web search is hermetic in eval and this case has no search fixture."
 )
+
+
+def _eval_file_search_fixture_root(runtime: "EvalRuntime") -> Path:
+    root = runtime.config.work_dir / "local-search-fixtures"
+    root.mkdir(parents=True, exist_ok=True)
+    readme = root / "README-eval-fixture.md"
+    if not readme.is_file():
+        readme.write_text(
+            "# eval fixture README\nLocal file search nb eval roots.\n",
+            encoding="utf-8",
+        )
+    return root
+
+
+@contextmanager
+def enable_eval_file_search(runtime: "EvalRuntime"):
+    """Turn on nb file search for shared eval turns and scope roots to the work dir."""
+    flag_key = "HEARTH_NB_FILE_SEARCH_ENABLED"
+    roots_key = "HEARTH_FILE_SEARCH_ROOTS"
+    prev_flag = os.environ.get(flag_key)
+    prev_roots = os.environ.get(roots_key)
+    fixture_root = str(_eval_file_search_fixture_root(runtime))
+    os.environ[flag_key] = "1"
+    if not (prev_roots or "").strip():
+        os.environ[roots_key] = fixture_root
+    try:
+        yield
+    finally:
+        if prev_flag is None:
+            os.environ.pop(flag_key, None)
+        else:
+            os.environ[flag_key] = prev_flag
+        if prev_roots is None:
+            os.environ.pop(roots_key, None)
+        else:
+            os.environ[roots_key] = prev_roots
 
 
 def _host_is_loopback(host: str) -> bool:
@@ -111,7 +148,7 @@ async def run_nb_full_agent_turn(
     previous_trace_id = ""
     hearth_db_prev = os.environ.get("HEARTH_HEARTH_DB")
     try:
-        with block_non_loopback_connects():
+        with block_non_loopback_connects(), enable_eval_file_search(runtime):
             nb_settings = load_settings()
             previous_trace_id = _newest_trace_id(nb_settings)
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)

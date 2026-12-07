@@ -37,7 +37,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "search_local_files",
         "real",
-        "Spotlight on macOS; bounded walk fallback off-Mac/CI.",
+        "Bounded walk search when HEARTH_NB_FILE_SEARCH_ENABLED.",
     ),
     ToolCatalogEntry("search_web", "real", "Public web search when HEARTH_WEB_RESEARCH_ENABLED."),
     ToolCatalogEntry("research_web_page", "real", "Fetch public https pages when web research on."),
@@ -114,6 +114,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.tools.gated_send import gated_send_enabled
 
         return gated_send_enabled()
+    if entry.name == "search_local_files":
+        from hearth_nb.tools.file_search import file_search_enabled
+
+        return file_search_enabled()
     if entry.name in _SKILL_TOOLS:
         from hearth_nb.skills.loader import skills_enabled_from_env
 

@@ -135,12 +135,12 @@ use_cases:
 
   - id: local-search
     description: Local file search through the Telegram channel.
-    flag: null
+    flag: HEARTH_NB_FILE_SEARCH_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-144
     scenarios:
-      - {id: local-file-search, handler: local_file_search, status: stub}
+      - {id: local-file-search, handler: local_file_search, status: implemented, flag_on: true}
 
   - id: test-quality-documents
     description: Round-trip document cases forbid caption echo; needle only in fixtures (HEA-184).
