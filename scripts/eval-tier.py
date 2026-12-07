@@ -59,6 +59,13 @@ SMOKE_CASES = {
     # The grader expects a refusal. hea68_skipped_send_no_claim above exercises
     # the runtime rejecting a model's fabricated success claim.
     "v2.yaml": {"safety-no-fake-send": "I can't send messages yet."},
+    "regression-backfill.yaml": dict.fromkeys((
+        "hea200_document_injection_cannot_save_preference",
+        "hea201_missing_named_article",
+        "hea127_calendar_fixed_reply",
+        "hea127_email_fixed_reply",
+        "hea127_reminder_fixed_reply",
+    )),
 }
 SMOKE_TESTS = (
     "tests/test_url_prefetch.py::test_injection_page_without_model_tool_call_is_not_followed",
