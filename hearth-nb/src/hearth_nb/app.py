@@ -59,6 +59,11 @@ from hearth_nb.skill_turn import (
 )
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
+from hearth_nb.briefing.runtime import (
+    BriefingTurnContext,
+    nb_briefing_enabled,
+    set_briefing_turn_context,
+)
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
     nb_reminders_enabled,
@@ -201,6 +206,7 @@ class HearthSettings:
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
     document_qa_enabled: bool = False
+    nb_doc_followup_enabled: bool = False
     sheets_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
@@ -252,6 +258,7 @@ def load_settings() -> HearthSettings:
         document_max_stored_chars=_parse_document_max_stored_chars(),
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
+        nb_doc_followup_enabled=_parse_nb_doc_followup_enabled(),
         sheets_enabled=sheets_enabled_from_env(),
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
@@ -301,6 +308,13 @@ def _parse_document_extract_timeout_sec() -> float:
 
 def _parse_document_qa_enabled() -> bool:
     raw = os.environ.get("HEARTH_NB_DOCUMENT_QA_ENABLED")
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_nb_doc_followup_enabled() -> bool:
+    raw = os.environ.get("HEARTH_NB_DOC_FOLLOWUP_ENABLED")
     if raw is None or not str(raw).strip():
         return False
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
@@ -597,6 +611,10 @@ async def chat(
             source_message_id=source_message_id,
         )
     )
+    if nb_briefing_enabled():
+        set_briefing_turn_context(
+            BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text)
+        )
     if registry is None:
         pool = list(tool_pool if tool_pool is not None else build_hearth_tool_pool(settings))
         if approval_gate is None and (pool or skill_loader.skills_enabled_from_env()):
@@ -714,6 +732,8 @@ async def chat(
             reset_preference_turn_memory(mem_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
@@ -823,6 +843,8 @@ async def chat(
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
         if doc_view is not None and result.final_content is not None:
             from hearth_nb.documents.prompt import compose_document_reply
