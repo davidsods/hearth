@@ -28,8 +28,10 @@ from hearth_nb.turn_policy import user_message_requests_stub_capability
 @pytest.fixture(autouse=True)
 def _reset_backend() -> None:
     reset_calendar_backend_for_tests()
+    set_reminder_turn_context(None)
     yield
     reset_calendar_backend_for_tests()
+    set_reminder_turn_context(None)
 
 
 def test_parse_tomorrow_and_free_thursday() -> None:
