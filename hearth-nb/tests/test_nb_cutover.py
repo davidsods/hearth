@@ -98,11 +98,15 @@ def test_resolved_production_blocked_without_cutover(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("HEARTH_NB_CUTOVER", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
     _production_vault(tmp_path)
-    ref = resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
+    vault = tmp_path / "Library/Application Support/Hearth/secrets/telegram-bot-token"
+    monkeypatch.setenv(TOKEN_FILE_ENV, str(vault))
+    ref = resolve_nb_telegram_token_source(tmp_path)
     assert ref is not None
     assert ref.kind == TokenSourceKind.PRODUCTION
+    assert ref.identifier == PRODUCTION_VAULT_ID
     with pytest.raises(RuntimeError, match=PRODUCTION_VAULT_ID):
         assert_resolved_source_allowed(tmp_path)
 
