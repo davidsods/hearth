@@ -21,7 +21,7 @@ daemon's system prompt and tool catalog, not hearth-nb's own prompt or catalog.
 ```bash
 HEARTH_EVAL_HERMETIC_ONLY=1 HEARTH_INTENT_ROUTER=deterministic \
 python -m hearth_daemon.eval --dataset evals/<suite>.yaml --engine nb \
-  --baseline nb --repeat 3 --seed 42 --write-baseline-metrics
+  --baseline nb --repeat 5 --seed 42 --write-baseline-metrics
 ```
 
 The two variables match what `--gate` sets. Capture exits 1 if any case failed, but still writes the file.
@@ -29,10 +29,10 @@ To recapture, delete the old file first: an existing file keeps its old `content
 
 ## Flaky cases
 
-Capture records each case's pass rate and adds `"flaky": true` to any case under 3/3, including 0/3:
+Capture records each case's pass rate and adds `"flaky": true` to any case under 5/5, including 0/5:
 
 ```json
-"cases": {"some-case": {"pass_rate": 0.6667, "flaky": true}}
+"cases": {"some-case": {"pass_rate": 0.8, "flaky": true}}
 ```
 
 The gate prints a flaky case's failure as `KNOWN_FLAKY_FAIL` and leaves that case out of the per-case,
