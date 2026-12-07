@@ -52,6 +52,10 @@ from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import require_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
+from hearth_nb.channels.telegram_progress import (
+    TelegramTurnProgress,
+    nb_telegram_progress_enabled,
+)
 from hearth_nb import tracing as trace_db
 
 logger = logging.getLogger(__name__)
@@ -472,6 +476,10 @@ async def deliver_turn(
             )
         return
     deliveries: list[str] = []
+    progress: TelegramTurnProgress | None = None
+    if nb_telegram_progress_enabled():
+        progress = TelegramTurnProgress(channel, chat_id)
+        await progress.start()
     try:
         meta = dict(message.metadata or {})
         raw_msg_id = meta.get("message_id")
@@ -486,10 +494,14 @@ async def deliver_turn(
             trace_channel="telegram",
             approval_gate=gate,
             source_message_id=source_message_id,
+            telegram_progress=progress,
         )
     except Exception:
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
+    finally:
+        if progress is not None:
+            await progress.finish()
     if not reply:
         return
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.

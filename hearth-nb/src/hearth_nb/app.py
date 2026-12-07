@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hearth_nb.channels.telegram_progress import TelegramTurnProgress
 from urllib.parse import urlparse
 
 from nanobot.agent.hook import CompositeHook
@@ -517,6 +520,7 @@ async def chat(
     uploaded_file_context: str | None = None,
     turn_route: TurnRoute | None = None,
     source_message_id: str | None = None,
+    telegram_progress: TelegramTurnProgress | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     from hearth_nb.skills import loader as skill_loader
@@ -679,7 +683,12 @@ async def chat(
             user_message_for_model = pref_setup.model_user_text
 
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
-        hook = CompositeHook([integrity, tracing_hook])
+        hook_parts: list[Any] = [integrity, tracing_hook]
+        if telegram_progress is not None:
+            from hearth_nb.channels.telegram_progress import TelegramProgressHook
+
+            hook_parts.append(TelegramProgressHook(telegram_progress))  # type: ignore[arg-type]
+        hook = CompositeHook(hook_parts)
         runtime = LLMRuntime.capture(
             provider,
             config.agents.defaults.model,
