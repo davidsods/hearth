@@ -750,6 +750,29 @@ async def chat(
         )
         mem_token = pref_setup.memory_token
 
+        from hearth_nb.everyday_turn import apply_everyday_turn_before_agent
+
+        everyday_setup = apply_everyday_turn_before_agent(
+            user_text,
+            data_dir=settings.data_dir,
+            tracing_hook=tracing_hook,
+        )
+        if everyday_setup.early_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                everyday_setup.early_reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
+
         if pref_setup.early_reply is not None:
             finalized = finalize_turn_reply(
                 user_text,

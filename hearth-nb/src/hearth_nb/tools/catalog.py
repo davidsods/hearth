@@ -18,6 +18,7 @@ _REMINDER_TOOLS = frozenset(
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
+_EVERYDAY_TOOLS = frozenset({"everyday_compute"})
 _NOTEBOOK_TOOLS = frozenset({
     "add_note",
     "list_notes",
@@ -111,6 +112,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
     ToolCatalogEntry(
+        "everyday_compute",
+        "disabled",
+        "Math, units, dates, and time zones when HEARTH_NB_EVERYDAY_ENABLED.",
+    ),
+    ToolCatalogEntry(
         "add_note",
         "disabled",
         "Local nb notes in hearth.db when HEARTH_NB_NOTES_ENABLED.",
@@ -185,6 +191,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name in _EVERYDAY_TOOLS:
+        from hearth_nb.everyday_runtime import nb_everyday_enabled
+
+        return nb_everyday_enabled()
     if entry.name in _NOTEBOOK_TOOLS:
         from hearth_nb.notebook.flags import nb_notes_enabled
 
