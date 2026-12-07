@@ -1,4 +1,4 @@
-"""Hermetic read-only calendar tests (HEA-51)."""
+"""Hermetic read-only calendar tests (HEA-51). No network; fake EventKit backend."""
 
 from __future__ import annotations
 
