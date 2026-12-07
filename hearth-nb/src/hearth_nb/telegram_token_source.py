@@ -4,8 +4,16 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from enum import StrEnum
+from enum import Enum
 from pathlib import Path
+
+try:
+    from enum import StrEnum
+except ImportError:  # Python 3.9 and 3.10 have no StrEnum
+    class StrEnum(str, Enum):  # type: ignore[no-redef]
+        """Stand-in so the bootstrap guard can run before venv-nb exists."""
+
+        pass
 
 from hearth_nb.telegram_token_vault import (
     ENV_VAR,

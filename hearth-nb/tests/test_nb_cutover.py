@@ -199,9 +199,7 @@ cutover.nb_cutover_enabled = lambda: True
 import hearth_nb.test_bot_token as tokens
 tokens.verify_test_bot_token = forbid
 tokens._fetch_get_me = forbid
-from hearth_nb.__main__ import main
-import sys
-sys.argv = ["hearth_nb", "cutover", "bootstrap-guard"]
+from hearth_nb.bootstrap_guard import main
 main()
 """
     env = {
@@ -222,6 +220,73 @@ main()
     assert "loaded-token" not in proc.stdout
     assert probe not in proc.stderr
     assert probe not in proc.stdout
+
+
+def test_bootstrap_guard_refusal_is_exit_2_and_does_not_load_token(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    probe = "999999999:FAKE_BOOTSTRAP_VAULT"
+    vault = tmp_path / "Library/Application Support/Hearth/secrets"
+    vault.mkdir(parents=True)
+    token_file = vault / "telegram-bot-token"
+    token_file.write_text(probe + "\n", encoding="utf-8")
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": str(src),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HEARTH_NB_TOKEN_FILE": str(token_file),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-m", "hearth_nb.bootstrap_guard"],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 2, proc.stderr
+    assert "cutover" in proc.stderr
+    assert "could not start" not in proc.stderr
+    assert probe not in proc.stderr
+    assert probe not in proc.stdout
+
+
+def test_bootstrap_guard_does_not_import_third_party(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    code = """
+import sys
+
+class _Block:
+    def find_spec(self, fullname, path, target=None):
+        root = fullname.split(".")[0]
+        if root in sys.stdlib_module_names or root == "hearth_nb":
+            return None
+        raise ImportError("third-party " + fullname)
+
+sys.meta_path.insert(0, _Block())
+from hearth_nb.bootstrap_guard import main
+main()
+"""
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": str(src),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "third-party" not in proc.stderr
 
 
 def test_bootstrap_allowed_when_only_production_exists_but_run_uses_test_policy(

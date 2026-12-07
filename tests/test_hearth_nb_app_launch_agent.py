@@ -33,7 +33,7 @@ def test_swift_engine_store_key_documented() -> None:
 
 def test_bootstrap_script_runs_cutover_guard() -> None:
     script = (REPO / "scripts/hearth-nb-bootstrap.sh").read_text(encoding="utf-8")
-    assert "hearth_nb cutover bootstrap-guard" in script
+    assert "hearth_nb.bootstrap_guard" in script
 
 
 def _nb_launch_wrapper_source() -> str:
@@ -49,7 +49,7 @@ def test_bootstrap_script_sources_app_support_env_then_unsets_cutover() -> None:
     assert "hearth_nb_source_dotenv_for_cutover" in script
     assert "unset HEARTH_NB_CUTOVER" in lib
     source_idx = script.index("hearth_nb_source_dotenv_for_cutover")
-    guard_idx = script.index("hearth_nb cutover bootstrap-guard")
+    guard_idx = script.index("hearth_nb.bootstrap_guard")
     assert source_idx < guard_idx
     # The interpreter used for the guard is chosen before .env can change PATH.
     assert script.index("GUARD_PYTHON") < source_idx

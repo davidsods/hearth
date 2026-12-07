@@ -28,8 +28,18 @@ GUARD_PYTHON="$(hearth_nb_absolute_python3 "${PYTHON_HINT_VALUE}")"
 export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
 # Drops HEARTH_NB_CUTOVER, HEARTH_NB_TEST_DAEMON, and PATH-style overrides before the guard.
 hearth_nb_source_dotenv_for_cutover "${APP_SUPPORT}/.env"
-if ! "${GUARD_PYTHON}" -m hearth_nb cutover bootstrap-guard; then
+# Exit 2 is a cutover refusal. Any other failure is the interpreter (old Python,
+# a missing standard-library import), not a refusal.
+set +e
+"${GUARD_PYTHON}" -m hearth_nb.bootstrap_guard
+guard_status=$?
+set -e
+if [[ "${guard_status}" -eq 2 ]]; then
   echo "error: hearth-nb bootstrap refused (production Telegram token source without cutover)." >&2
+  exit 1
+fi
+if [[ "${guard_status}" -ne 0 ]]; then
+  echo "error: hearth-nb bootstrap guard could not run on ${GUARD_PYTHON} (interpreter error, not a cutover refusal)." >&2
   exit 1
 fi
 

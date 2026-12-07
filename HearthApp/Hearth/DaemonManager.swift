@@ -136,7 +136,7 @@ final class DaemonManager {
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
         // Keep in sync with scripts/lib/hearth-nb-cutover-env.sh: .env is sourced
         // in a child process so it cannot change HEARTH_NB_CUTOVER,
-        // HEARTH_NB_TEST_DAEMON, PATH, HOME, or loader variables.
+        // HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS, PATH, HOME, or loader variables.
         let script = """
         #!/bin/bash
         set -euo pipefail
@@ -153,7 +153,7 @@ final class DaemonManager {
             [[ "${_hearth_line}" == *=* ]] || continue
             _hearth_key="${_hearth_line%%=*}"
             case "${_hearth_key}" in
-              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|DYLD_LIBRARY_PATH|DYLD_FRAMEWORK_PATH|DYLD_INSERT_LIBRARIES|DYLD_FALLBACK_LIBRARY_PATH|LD_LIBRARY_PATH|LD_PRELOAD|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL)
+              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|DYLD_LIBRARY_PATH|DYLD_FRAMEWORK_PATH|DYLD_INSERT_LIBRARIES|DYLD_FALLBACK_LIBRARY_PATH|LD_LIBRARY_PATH|LD_PRELOAD|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS)
                 continue
                 ;;
               *[!A-Za-z0-9_]*|[0-9]*)
@@ -171,6 +171,7 @@ final class DaemonManager {
             unset HEARTH_NB_TEST_DAEMON
             unset HEARTH_NB_PRODUCTION_TOKEN
             unset HEARTH_LAUNCH_AGENT_LABEL
+            unset HEARTH_ALLOWED_TEST_BOT_IDS
             unset PATH PYTHONPATH PYTHONHOME PYTHONEXECUTABLE HOME
             unset DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_INSERT_LIBRARIES
             unset DYLD_FALLBACK_LIBRARY_PATH LD_LIBRARY_PATH LD_PRELOAD
@@ -796,6 +797,7 @@ final class DaemonManager {
             "HEARTH_NB_CUTOVER",
             "HEARTH_NB_PRODUCTION_TOKEN",
             "HEARTH_LAUNCH_AGENT_LABEL",
+            "HEARTH_ALLOWED_TEST_BOT_IDS",
         ]
         for key in Array(env.keys) {
             if denied.contains(key) || key.hasPrefix("DYLD_") || key.hasPrefix("LD_") {

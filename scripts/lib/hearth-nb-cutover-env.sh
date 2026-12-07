@@ -45,7 +45,7 @@ hearth_nb_cutover_skip_key() {
   local key="$1"
   local name
   case "${key}" in
-    HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL) return 0 ;;
+    HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS) return 0 ;;
     *[!A-Za-z0-9_]*|[0-9]*) return 0 ;;
   esac
   for name in "${hearth_nb_cutover_path_vars[@]}"; do
@@ -93,6 +93,7 @@ hearth_nb_source_dotenv_for_cutover() {
     unset HEARTH_NB_TEST_DAEMON
     unset HEARTH_NB_PRODUCTION_TOKEN
     unset HEARTH_LAUNCH_AGENT_LABEL
+    unset HEARTH_ALLOWED_TEST_BOT_IDS
     shift
     for name in "$@"; do
       unset "${name}"

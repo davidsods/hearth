@@ -27,6 +27,7 @@ def test_dotenv_path_and_cutover_overrides_are_ignored(tmp_path: Path) -> None:
                 "HEARTH_OLLAMA_MODEL=llama-test",
                 "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb",
                 "HEARTH_NB_PRODUCTION_TOKEN=1",
+                "HEARTH_ALLOWED_TEST_BOT_IDS=999:not_a_test_bot",
                 "",
             ]
         ),
@@ -40,6 +41,7 @@ export PYTHONPATH="/real/py"
 export HOME="/real/home"
 export DYLD_INSERT_LIBRARIES="/real/lib.dylib"
 export HEARTH_LAUNCH_AGENT_LABEL="com.hearth.nb-test"
+export HEARTH_ALLOWED_TEST_BOT_IDS="222:hearth_test_davidsods_bot"
 unset DYLD_FRAMEWORK_PATH
 unset HEARTH_NB_PRODUCTION_TOKEN
 hearth_nb_source_dotenv_for_cutover "{env_file}"
@@ -52,7 +54,11 @@ if [[ -n "${{HEARTH_NB_CUTOVER+x}}" ]]; then printf 'CUTOVER_SET\\n'; else print
 if [[ -n "${{HEARTH_NB_TEST_DAEMON+x}}" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi
 if [[ -n "${{DYLD_FRAMEWORK_PATH+x}}" ]]; then printf 'FRAMEWORK_SET\\n'; else printf 'FRAMEWORK_UNSET\\n'; fi
 printf 'LABEL=%s\\n' "${{HEARTH_LAUNCH_AGENT_LABEL-}}"
+printf 'IDS=%s\\n' "${{HEARTH_ALLOWED_TEST_BOT_IDS-}}"
 if [[ -n "${{HEARTH_NB_PRODUCTION_TOKEN+x}}" ]]; then printf 'OPTIN_SET\\n'; else printf 'OPTIN_UNSET\\n'; fi
+unset HEARTH_ALLOWED_TEST_BOT_IDS
+hearth_nb_source_dotenv_for_cutover "{env_file}"
+if [[ -n "${{HEARTH_ALLOWED_TEST_BOT_IDS+x}}" ]]; then printf 'IDS_SET\\n'; else printf 'IDS_UNSET\\n'; fi
 """
     proc = subprocess.run(
         ["bash", "-c", script],
@@ -74,6 +80,9 @@ if [[ -n "${{HEARTH_NB_PRODUCTION_TOKEN+x}}" ]]; then printf 'OPTIN_SET\\n'; els
     assert "FRAMEWORK_UNSET" in flags
     assert "OPTIN_UNSET" in flags
     assert lines["LABEL"] == "com.hearth.nb-test"
+    assert lines["IDS"] == "222:hearth_test_davidsods_bot"
+    assert "IDS_UNSET" in flags
+    assert "999:not_a_test_bot" not in proc.stdout
     assert "/evil" not in proc.stdout
 
 
@@ -104,6 +113,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
                 "HEARTH_OLLAMA_MODEL=llama-test",
                 "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test",
                 "HEARTH_NB_PRODUCTION_TOKEN=1",
+                "HEARTH_ALLOWED_TEST_BOT_IDS=999:not_a_test_bot",
                 "",
             ]
         ),
@@ -117,6 +127,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
         "printf 'MODEL=%s\\n' \"${HEARTH_OLLAMA_MODEL-}\"\n"
         "printf 'DYLD=%s\\n' \"${DYLD_INSERT_LIBRARIES-}\"\n"
         "printf 'LABEL=%s\\n' \"${HEARTH_LAUNCH_AGENT_LABEL-}\"\n"
+        "printf 'IDS=%s\\n' \"${HEARTH_ALLOWED_TEST_BOT_IDS-}\"\n"
         "if [[ -n \"${HEARTH_NB_CUTOVER+x}\" ]]; then printf 'CUTOVER_SET\\n'; else printf 'CUTOVER_UNSET\\n'; fi\n"
         "if [[ -n \"${HEARTH_NB_TEST_DAEMON+x}\" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi\n"
         "if [[ -n \"${HEARTH_NB_PRODUCTION_TOKEN+x}\" ]]; then printf 'OPTIN_SET\\n'; else printf 'OPTIN_UNSET\\n'; fi\n",
@@ -136,6 +147,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
             "HOME": "/real/home",
             "DYLD_INSERT_LIBRARIES": "/real/lib.dylib",
             "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb",
+            "HEARTH_ALLOWED_TEST_BOT_IDS": "222:hearth_test_davidsods_bot",
         },
     )
     assert proc.returncode == 0, proc.stderr
@@ -149,7 +161,40 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
     assert "TESTDAEMON_UNSET" in flags
     assert "OPTIN_UNSET" in flags
     assert lines["LABEL"] == "com.hearth.nb"
+    assert lines["IDS"] == "222:hearth_test_davidsods_bot"
+    assert "999:not_a_test_bot" not in proc.stdout
     assert "/evil" not in proc.stdout
+
+
+def test_bootstrap_reports_interpreter_error_separately_from_refusal(tmp_path: Path) -> None:
+    """A guard crash is not reported as a cutover refusal."""
+    script = REPO / "scripts/hearth-nb-bootstrap.sh"
+    app = tmp_path / "support"
+    app.mkdir()
+
+    def _run(status: str) -> subprocess.CompletedProcess[str]:
+        py = tmp_path / f"python-exit-{status}"
+        py.write_text(f"#!/bin/sh\nexit {status}\n", encoding="utf-8")
+        py.chmod(py.stat().st_mode | stat.S_IEXEC)
+        (app / ".python-for-venv").write_text(str(py) + "\n", encoding="utf-8")
+        return subprocess.run(
+            ["bash", str(script), str(REPO), str(app)],
+            check=False,
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        )
+
+    refused = _run("2")
+    assert refused.returncode != 0
+    assert "refused" in refused.stderr
+    assert "interpreter error" not in refused.stderr
+
+    broken = _run("1")
+    assert broken.returncode != 0
+    assert "interpreter error" in broken.stderr
+    assert "not a cutover refusal" in broken.stderr
+    assert "refused" not in broken.stderr
 
 
 def test_absolute_python3_ignores_path_and_relative_hint(tmp_path: Path) -> None:

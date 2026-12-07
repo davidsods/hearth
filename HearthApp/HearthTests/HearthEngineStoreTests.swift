@@ -279,6 +279,7 @@ final class HearthEngineStoreTests: XCTestCase {
             "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test",
             "HEARTH_NB_TEST_DAEMON=1",
             "HEARTH_NB_PRODUCTION_TOKEN=1",
+            "HEARTH_ALLOWED_TEST_BOT_IDS=999:not_a_test_bot",
             "DYLD_INSERT_LIBRARIES=/evil/lib.dylib",
             "HEARTH_OLLAMA_MODEL=llama-test",
             "",
@@ -290,6 +291,7 @@ final class HearthEngineStoreTests: XCTestCase {
                 "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb-test",
                 "HEARTH_NB_TEST_DAEMON": "1",
                 "HEARTH_NB_PRODUCTION_TOKEN": "1",
+                "HEARTH_ALLOWED_TEST_BOT_IDS": "222:hearth_test_davidsods_bot",
                 "HEARTH_OLLAMA_MODEL": "from-process",
             ],
             envFile: envFile
@@ -300,6 +302,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertNotEqual(env["HOME"], "/evil/home")
         XCTAssertNil(env["HEARTH_NB_TEST_DAEMON"])
         XCTAssertNil(env["HEARTH_NB_PRODUCTION_TOKEN"])
+        XCTAssertNil(env["HEARTH_ALLOWED_TEST_BOT_IDS"])
         XCTAssertNil(env["PYTHONPATH"])
         XCTAssertNil(env["DYLD_INSERT_LIBRARIES"])
         XCTAssertEqual(env["HEARTH_OLLAMA_MODEL"], "llama-test")
