@@ -161,7 +161,8 @@ _LNAME = r"[\w][\w\s\-']{0,48}"
 _RE_ADD = re.compile(rf"\badd\b.+?\bto\b\s+(?:my\s+)?(?:the\s+)?({_LNAME})\b", re.I)
 _RE_REM = re.compile(rf"\bremove\b.+?\bfrom\b\s+(?:my\s+)?(?:the\s+)?({_LNAME})\b", re.I)
 _RE_READ = re.compile(
-    rf"(?:what(?:'s| is)\s+on\s+(?:my\s+)?|show\s+(?:my\s+)?|list\s+)(?:the\s+)?({_LNAME})(?:\s+list)?\??",
+    rf"(?:what(?:'s| is)\s+on\s+(?:my\s+)?|show\s+(?:my\s+)?|list\s+(?:my\s+)?)"
+    rf"(?:the\s+)?({_LNAME})(?:\s+list)?\??",
     re.I,
 )
 _RE_CLEAR = re.compile(rf"\b(?:clear|delete|empty)\s+(?:my\s+)?(?:the\s+)?({_LNAME})(?:\s+list)?\b", re.I)
@@ -179,6 +180,8 @@ def user_message_requests_list_action(text: str) -> bool:
     if re.search(r"\blist\s+(?:my\s+)?(?:saved\s+)?preferences\b", low):
         return False
     if re.search(r"\blist\s+(?:my\s+)?skills\b", low):
+        return False
+    if "shortcut" in low:
         return False
     has_write = bool(_RE_ADD.search(t) or _RE_REM.search(t) or _RE_CLEAR.search(t))
     has_read = bool(

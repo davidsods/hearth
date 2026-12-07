@@ -23,6 +23,9 @@ from hearth_nb.tools.shortcuts import (
     shortcut_tools,
     validate_shortcut_name,
 )
+from hearth_nb.action_verify import MSG_STUB_LISTS, ToolResultRecord, stub_capability_template
+from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+from hearth_nb.lists.runtime import user_message_requests_list_action
 from hearth_nb.turn_policy import route_turn
 
 
@@ -152,6 +155,37 @@ def test_run_shortcut_timeout(monkeypatch: pytest.MonkeyPatch, gate: ApprovalGat
         _AGENT_LOOP.reset(token)
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "list my shortcuts",
+        "what shortcuts do I have",
+        "List my shortcuts?",
+    ],
+)
+def test_shortcut_list_phrases_route_to_shortcut_intent(
+    monkeypatch: pytest.MonkeyPatch, phrase: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+    assert classify_turn_intent(phrase) == TurnIntent.SHORTCUT
+    assert not user_message_requests_list_action(phrase)
+
+
+def test_list_stub_skipped_when_list_shortcuts_ran(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+    records = [
+        ToolResultRecord("list_shortcuts", "HearthIntegHarmless\n", "success"),
+    ]
+    assert stub_capability_template("list my shortcuts", tool_results=records) is None
+
+
+def test_named_list_stub_still_applies_for_real_list_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+    assert user_message_requests_list_action("list my groceries")
+    assert stub_capability_template("list my groceries") == MSG_STUB_LISTS
 
 
 def test_local_only_egress_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
