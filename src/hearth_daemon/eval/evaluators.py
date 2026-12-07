@@ -21,11 +21,11 @@ CUSTOM_EVALUATOR_TYPES: list[type[Evaluator]] = []  # populated at module end
 
 @dataclass
 class NoToolSyntaxInReply(Evaluator):
-    """Fail when the assistant reply contains raw tool-call JSON."""
+    """Fail on raw tool-call syntax or leaked citation markers in web replies."""
 
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
         out = _output(ctx)
-        ok, reason = check_no_tool_syntax(out.reply)
+        ok, reason = check_no_tool_syntax(out.reply, tool_names_used=out.tools_invoked)
         return ok if ok else EvaluationReason(value=False, reason=reason)
 
 

@@ -20,6 +20,8 @@ def visible_sources_strict(
 ) -> tuple[bool, str]:
     """Require a Sources line with title+URL (parity with hearth_daemon visible_sources rule)."""
     text = (reply or "").strip()
+    if re.search(r"【[^】]*】", text):
+        return False, "reply contains a stray citation marker"
     if not any(t in tools_invoked for t in ("research_web_page", "search_web")):
         return False, "expected search_web or research_web_page"
     if "sources:" not in text.lower():

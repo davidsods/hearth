@@ -38,6 +38,12 @@ def _ensure_nb_eval_egress() -> None:
     os.environ["HEARTH_EGRESS_LOG"] = log_name
 
 
+def _ensure_nb_eval_file_search() -> None:
+    raw = (os.environ.get("HEARTH_NB_FILE_SEARCH_ENABLED") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return
+    os.environ.setdefault("HEARTH_NB_FILE_SEARCH_ENABLED", "1")
+
 
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
@@ -76,6 +82,7 @@ def main() -> None:
     from hearth_nb.egress import maybe_install_egress_hooks
 
     _ensure_nb_eval_egress()
+    _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
