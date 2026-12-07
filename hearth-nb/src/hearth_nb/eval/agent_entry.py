@@ -15,6 +15,7 @@ import asyncio
 import ipaddress
 import os
 import socket
+import uuid
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -125,6 +126,7 @@ async def run_nb_full_agent_turn(
                     approval_gate=gate,
                     chat_id=chat_id,
                     prior_messages=prior,
+                    source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
                 ),
                 timeout=case_timeout_sec,
             )

@@ -18,7 +18,7 @@ from hearth_nb.reminders.runtime import (
     resolve_due_time,
 )
 
-_OFF = "Reminders are disabled (HEARTH_NB_REMINDERS_ENABLED=false)."
+_OFF = "Reminders are disabled (set HEARTH_NB_REMINDERS_ENABLED=0)."
 
 
 def _svc():
@@ -31,9 +31,12 @@ def _svc():
     return s
 
 
-def _ctx():
+def _ctx(**kw: Any) -> tuple[str, str, str | None]:
     t = get_reminder_turn_context()
-    return (t.chat_id, t.user_turn_text, t.source_message_id) if t else ("", "", None)
+    if t:
+        return (t.chat_id, t.user_turn_text, t.source_message_id)
+    fallback = str(kw.get("_hearth_chat_id") or "").strip()
+    return (fallback, "", None)
 
 
 class _T(Tool):
@@ -56,15 +59,18 @@ class _T(Tool):
         return ToolResult(_OFF if not nb_reminders_enabled() else await self._fn(**kw))
 
 
-async def _list(**_):
-    cid, _, _ = _ctx()
+async def _list(**kw: Any):
+    cid, _, _ = _ctx(**kw)
     return format_reminder_list(_svc().store.list_for_chat(cid))
 
 
-async def _add(title: str, due_iso: str | None = None, **_):
-    cid, txt, sid = _ctx()
+async def _add(title: str, due_iso: str | None = None, **kw: Any):
+    cid, txt, sid = _ctx(**kw)
     if not sid:
-        return "TOOL_ERROR: Cannot create reminder without a source message id."
+        return (
+            "TOOL_ERROR: I could not anchor this reminder to your message. "
+            "Ask again from Telegram or retry this turn."
+        )
     due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
     if isinstance(due, str):
         return due.removeprefix("CLARIFY:").strip()
@@ -78,9 +84,9 @@ def _find(svc, cid: str, rid: str | None, match: str | None) -> Reminder | None:
     return svc.store.find_match(cid, match or "") if match else None
 
 
-async def _status(reminder_id: str | None, text_match: str | None, status: str, **_):
+async def _status(reminder_id: str | None, text_match: str | None, status: str, **kw: Any):
     svc = _svc()
-    cid, _, _ = _ctx()
+    cid, _, _ = _ctx(**kw)
     row = _find(svc, cid, reminder_id, text_match)
     if row is None:
         return "TOOL_ERROR: No matching open reminder."
@@ -90,12 +96,12 @@ async def _status(reminder_id: str | None, text_match: str | None, status: str, 
     return f"{verb} reminder: {row.text}."
 
 
-async def _cancel(reminder_id: str | None = None, text_match: str | None = None, **_):
-    return await _status(reminder_id, text_match, status="canceled")
+async def _cancel(reminder_id: str | None = None, text_match: str | None = None, **kw: Any):
+    return await _status(reminder_id, text_match, status="canceled", **kw)
 
 
-async def _complete(reminder_id: str | None = None, text_match: str | None = None, **_):
-    return await _status(reminder_id, text_match, status="completed")
+async def _complete(reminder_id: str | None = None, text_match: str | None = None, **kw: Any):
+    return await _status(reminder_id, text_match, status="completed", **kw)
 
 
 async def _update(
@@ -103,10 +109,10 @@ async def _update(
     text_match: str | None = None,
     due_iso: str | None = None,
     new_title: str | None = None,
-    **_,
+    **kw: Any,
 ):
     svc = _svc()
-    cid, txt, _ = _ctx()
+    cid, txt, _ = _ctx(**kw)
     target = _find(svc, cid, reminder_id, text_match)
     if target is None:
         return "TOOL_ERROR: No matching open reminder."

@@ -11,6 +11,7 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.approvals import ApprovalGate, ImpactTag
+from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES
 
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hearth-nb-approval")
 _AGENT_LOOP: contextvars.ContextVar[asyncio.AbstractEventLoop | None] = contextvars.ContextVar(
@@ -63,7 +64,11 @@ class ApprovalGatedTool(Tool):
         return self._impact
 
     async def _run_inner(self, **kwargs: Any) -> str:
-        out = self._inner.execute(**kwargs)
+        hearth_chat = kwargs.get("_hearth_chat_id")
+        inner_kw = {k: v for k, v in kwargs.items() if k != "_hearth_chat_id"}
+        if hearth_chat and self._inner.name in REMINDER_TOOL_NAMES:
+            inner_kw["_hearth_chat_id"] = hearth_chat
+        out = self._inner.execute(**inner_kw)
         if inspect.isawaitable(out):
             out = await out
         return str(out)
@@ -84,16 +89,20 @@ class ApprovalGatedTool(Tool):
         return loop.run_until_complete(coro)
 
     async def execute(self, **kwargs: Any) -> ToolResult:
+        kwargs = dict(kwargs)
+        kwargs.setdefault("_hearth_chat_id", self._chat_id)
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
         summary = str(kwargs.get("summary") or f"Run {self._inner.name} ({impact.value})")
+        stored = dict(kwargs)
+        stored["_hearth_chat_id"] = self._chat_id
         prompt = self._gate.request(
             self._chat_id,
             action_type=self._inner.name,
             impact=impact,
             summary=summary,
-            payload=dict(kwargs),
+            payload=stored,
         )
         return ToolResult(
             "APPROVAL_REQUIRED — do not claim the action completed. "

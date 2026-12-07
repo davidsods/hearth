@@ -37,7 +37,7 @@ from telegram import BotCommand, Update
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
-from hearth_nb.reminders.runtime import get_reminder_service, stop_reminder_cron
+from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_commands import (
     build_telegram_help_reply,
@@ -465,7 +465,19 @@ async def deliver_turn(
     chat_id = str(message.chat_id)
     gate = approval_gate_for(settings)
     if gate.has_pending(chat_id):
-        decision = gate.handle_user_reply(chat_id, message.content)
+        from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
+
+        set_reminder_turn_context(
+            ReminderTurnContext(
+                chat_id=chat_id,
+                user_turn_text=message.content,
+                source_message_id=None,
+            )
+        )
+        try:
+            decision = gate.handle_user_reply(chat_id, message.content)
+        finally:
+            set_reminder_turn_context(None)
         if decision:
             await channel.send(
                 OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
@@ -478,6 +490,13 @@ async def deliver_turn(
         source_message_id = (
             str(raw_msg_id) if raw_msg_id is not None and str(raw_msg_id).strip() else None
         )
+
+        async def _proactive_deliver(target_chat: str, body: str) -> None:
+            await channel.send(
+                OutboundMessage(channel="telegram", chat_id=str(target_chat), content=body)
+            )
+
+        await ensure_reminder_delivery(settings, _proactive_deliver)
         reply = await chat(
             message.content,
             settings=settings,
@@ -542,10 +561,7 @@ async def run_telegram_bot() -> None:
             OutboundMessage(channel="telegram", chat_id=str(chat_id), content=body)
         )
 
-    reminders = get_reminder_service(settings)
-    if reminders is not None:
-        reminders._deliver = _telegram_deliver  # noqa: SLF001
-        await reminders.start()
+    await ensure_reminder_delivery(settings, _telegram_deliver)
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     worker = asyncio.create_task(serve_inbound(channel, settings, token))

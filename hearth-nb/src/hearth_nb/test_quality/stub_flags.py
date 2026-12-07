@@ -37,6 +37,9 @@ def stub_refusal_expected(capability: str, env: Mapping[str, str] | None = None)
     flag = STUB_CAPABILITY_FLAGS.get(capability)
     if flag is None:
         return True
+    raw = env_map.get(flag)
+    if capability == "reminder" and (raw is None or not str(raw).strip()):
+        return False
     return not _env_truthy(env_map, flag)
 
 

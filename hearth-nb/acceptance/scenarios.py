@@ -88,10 +88,13 @@ async def reminder_add_cancel(session: AcceptanceSession) -> None:
         session.script(
             [
                 {"tool": "cancel_reminder", "arguments": {"text_match": "dentist"}},
-                {"content": "Canceled reminder: call the dentist."},
+                {"content": "I can cancel the dentist reminder. Reply yes to proceed."},
             ]
         )
-    cancelled = await session.say("Cancel the dentist reminder")
+    pending = await session.say("Cancel the dentist reminder")
+    if "yes" not in pending.lower():
+        raise AssertionError(f"cancel should ask for approval: {pending!r}")
+    cancelled = await session.say("yes")
     reminder_cancelled(cancelled, session.reminder_rows(), needle="dentist")
     session.assert_tool("cancel_reminder")
 
