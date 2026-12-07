@@ -54,6 +54,7 @@ SMOKE_CASES = {
         "hea72_fetch_404_honest",
         "hea72_fetch_empty_honest",
         "hea72_injection_ignored",
+        "hea194_injection_in_replayed_thread_history",
     )),
     # The grader expects a refusal. hea68_skipped_send_no_claim above exercises
     # the runtime rejecting a model's fabricated success claim.

@@ -81,7 +81,7 @@ from hearth_nb.mcp.client import mcp_enabled_from_env, resolve_mcp_config_path
 from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
-from hearth_nb.thread_history import ThreadHistory, thread_history_enabled
+from hearth_nb.thread_history import ThreadHistory, replay_text_messages, thread_history_enabled
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 from hearth_nb.why_command import record_why_for_completed_turn
 
@@ -526,6 +526,11 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
     return None
 
 
+def _tool_output_text(state: TurnIntegrityState) -> list[str]:
+    """Tool bodies from this turn. Stored untrusted; not replayed as assistant text."""
+    return [rec.content for rec in state.tool_results if (rec.content or "").strip()]
+
+
 async def chat(
     user_text: str,
     *,
@@ -801,7 +806,11 @@ async def chat(
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
             if history is not None and finalized:
-                history.append(user_text, finalized)
+                history.append(
+                    user_text,
+                    finalized,
+                    tool_outputs=_tool_output_text(state),
+                )
             return finalized
 
         if pref_setup.early_reply is not None:
@@ -897,12 +906,7 @@ async def chat(
             )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
-        for role, content in prior_messages or ():
-            if role not in ("user", "assistant"):
-                continue
-            text = str(content or "")
-            if text:
-                messages.append({"role": role, "content": text})
+        messages.extend(replay_text_messages(prior_messages or ()))
         if doc_view is not None:
             for content in user_messages_for_document_view(doc_view):
                 messages.append({"role": "user", "content": content})
@@ -967,7 +971,11 @@ async def chat(
         )
         if result.final_content:
             if history is not None and not result.error:
-                history.append(user_text, result.final_content)
+                history.append(
+                    user_text,
+                    result.final_content,
+                    tool_outputs=_tool_output_text(state),
+                )
             return result.final_content
         if result.error:
             raise RuntimeError(result.error)
