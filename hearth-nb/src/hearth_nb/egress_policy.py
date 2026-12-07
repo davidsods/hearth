@@ -31,7 +31,7 @@ from hearth_nb.egress_hosts import normalize_egress_host
 
 _T = TypeVar("_T")
 
-USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page"})
+USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page", "weather_lookup"})
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
@@ -210,6 +210,9 @@ def log_tool_redirect(tool: str, from_host: str, to_host: str) -> None:
     dst = normalize_egress_host(to_host)
     if not src or not dst:
         return
+    from hearth_nb.egress_enforce import note_tool_redirect as _enforce_redirect
+
+    _enforce_redirect(tool, dst)
     raw = os.environ.get(_EGRESS_ENV, "").strip()
     if not raw:
         return
@@ -278,16 +281,19 @@ async def channel_egress_lifecycle(
     egress_hosts: Iterable[str],
 ) -> AsyncIterator[None]:
     call_id = secrets.token_hex(8)
+    from hearth_nb.egress_enforce import channel_enforce_context
+
     log_channel_phase(
         "start",
         channel,
         call_id=call_id,
         egress_hosts=egress_hosts,
     )
-    try:
-        yield
-    finally:
-        log_channel_phase("end", channel, call_id=call_id)
+    with channel_enforce_context(channel, declared_hosts=egress_hosts):
+        try:
+            yield
+        finally:
+            log_channel_phase("end", channel, call_id=call_id)
 
 
 @contextmanager
@@ -307,14 +313,17 @@ def user_egress_tool(
     *,
     declared_hosts: Iterable[str] | None = None,
 ) -> Iterator[None]:
+    from hearth_nb.egress_enforce import tool_enforce_context
+
     call_id = secrets.token_hex(8)
     log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
     token = _TOOL_CALL_ID.set(call_id)
-    try:
-        yield
-    finally:
-        _TOOL_CALL_ID.reset(token)
-        log_tool_phase("end", tool, call_id=call_id)
+    with tool_enforce_context(tool, declared_hosts=declared_hosts):
+        try:
+            yield
+        finally:
+            _TOOL_CALL_ID.reset(token)
+            log_tool_phase("end", tool, call_id=call_id)
 
 
 async def to_thread_with_context(func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:

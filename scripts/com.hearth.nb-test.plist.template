@@ -23,6 +23,8 @@
 		<string>__HEARTH_NB_TEST_DIR__</string>
 		<key>HEARTH_OLLAMA_BASE_URL</key>
 		<string>__HEARTH_OLLAMA_BASE_URL__</string>
+		<key>HEARTH_NB_DOCUMENT_QA_ENABLED</key>
+		<string>1</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
