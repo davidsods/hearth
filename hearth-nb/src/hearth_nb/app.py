@@ -82,6 +82,7 @@ from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 from hearth_nb.why_command import record_why_for_completed_turn
+from hearth_nb.capabilities_help import capabilities_help_turn_reply
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -682,6 +683,18 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        # HEA-246: answer help turns without the model, so it cannot name itself.
+        if model_user_text is None and doc_view is None and not file_context:
+            help_reply = capabilities_help_turn_reply(user_text)
+            if help_reply is not None:
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                if traced.enabled:
+                    traced.final_reply = help_reply
+                return help_reply
+
         from hearth_nb.fetch_relevance import bind_fetch_turn_context, reset_fetch_turn_context
 
         fetch_ctx = bind_fetch_turn_context(
