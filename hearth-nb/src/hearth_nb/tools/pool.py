@@ -18,12 +18,9 @@ from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.preference_turn import preference_tools, preference_turn_enabled
 from hearth_nb.briefing.runtime import nb_briefing_enabled
 from hearth_nb.reminders.runtime import nb_reminders_enabled
-<<<<<<< HEAD
+from hearth_nb.tools.briefing import briefing_tools
 from hearth_nb.tools.file_search import SearchLocalFilesTool as FullSearchLocalFilesTool
 from hearth_nb.tools.file_search import file_search_enabled
-=======
-from hearth_nb.tools.briefing import briefing_tools
->>>>>>> origin/main
 from hearth_nb.tools.gated_send import SendOutboundMessageTool, gated_send_enabled
 from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.local import ListPreferencesTool
