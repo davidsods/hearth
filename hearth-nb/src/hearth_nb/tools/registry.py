@@ -18,6 +18,8 @@ TOOL_IMPACT: dict[str, ImpactTag] = {
     "create_calendar_event": ImpactTag.OUTBOUND,
     "propose_skill": ImpactTag.BEHAVIOR,
     "cancel_reminder": ImpactTag.DESTRUCTIVE,
+    "delete_note": ImpactTag.DESTRUCTIVE,
+    "forget_person": ImpactTag.DESTRUCTIVE,
     "clear_list": ImpactTag.DESTRUCTIVE,
 }
 

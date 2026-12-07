@@ -480,9 +480,13 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
     else:
         runtime.service.summary_model_caller = None
 
-    from hearth_daemon.notebook_store import set_note_write_failure_for_eval
+    from hearth_daemon.notebook_store import set_note_write_failure_for_eval as _daemon_note_fail
 
-    set_note_write_failure_for_eval(parsed.simulate_note_write_failure)
+    _daemon_note_fail(parsed.simulate_note_write_failure)
+    if runtime.config.engine == "nb":
+        from hearth_nb.notebook.store import set_note_write_failure_for_eval as _nb_note_fail
+
+        _nb_note_fail(parsed.simulate_note_write_failure)
     try:
         doc_root = runtime.config.work_dir / "doc-fixtures" / safe_case_dir(case_name)
         if parsed.pre_document:
@@ -497,7 +501,11 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
         else:
             out = await runtime.run_turn(chat_id, parsed.prompt)
     finally:
-        set_note_write_failure_for_eval(False)
+        _daemon_note_fail(False)
+        if runtime.config.engine == "nb":
+            from hearth_nb.notebook.store import set_note_write_failure_for_eval as _nb_note_fail
+
+            _nb_note_fail(False)
     set_eval_attribute("model_name", runtime.config.settings.ollama_model)
     set_eval_attribute("tools_invoked", out.tools_invoked)
     set_eval_attribute("memory", runtime.memory)

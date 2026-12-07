@@ -73,7 +73,7 @@ def test_tagged_pause_count(gate: ApprovalGate) -> None:
         return runs, paused
 
     runs, paused = asyncio.run(_run())
-    assert runs == 0 and paused == len(TOOL_IMPACT)
+    assert runs == 0 and paused == len(GATED)
 
 
 def test_runs_after_yes(gate: ApprovalGate) -> None:

@@ -45,21 +45,47 @@ def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -
         (parsed.seed_messages, "seed_messages"),
         (parsed.peer_seed_messages, "peer_seed_messages"),
     ):
-        if field:
+        if field and not _nb_notebook_multiturn_allowed(meta, parsed, label):
             return f"multi-turn setup {label} is an nb cutover gap"
     if parsed.with_poisoned_history or parsed.poison_peer_chat:
         return "poisoned-history fixtures are an nb cutover gap"
     if parsed.history_pad_chars > 0 or parsed.force_summary_failure:
         return "thread-summary stress inputs are an nb cutover gap"
-    if parsed.summary_model_text is not None or parsed.simulate_note_write_failure:
+    if parsed.simulate_note_write_failure:
+        if not _nb_notes_enabled():
+            return "daemon-only eval hooks are an nb cutover gap"
+    elif parsed.summary_model_text is not None:
         return "daemon-only eval hooks are an nb cutover gap"
     if parsed.restart_before_prompt:
         return "restart_before_prompt is an nb cutover gap"
     area = str(meta.get("area") or "")
     if area in _GAP_AREAS and meta.get("engine_supported") is not False:
         if meta.get("engine_supported") is not True:
+            if area in {"notes", "people"} and _nb_notes_enabled():
+                return None
             return f"area={area!r} is an nb cutover gap (HEA-182)"
     return None
+
+
+def _nb_notes_enabled() -> bool:
+    try:
+        from hearth_nb.notebook.flags import nb_notes_enabled
+
+        return nb_notes_enabled()
+    except ImportError:
+        return False
+
+
+def _nb_notebook_multiturn_allowed(meta: dict, parsed: HearthEvalInputs, label: str) -> bool:
+    if not _nb_notes_enabled():
+        return False
+    area = str(meta.get("area") or "")
+    if area not in {"notes", "people"}:
+        return False
+    if label == "pre_turns" and parsed.pre_turns:
+        blocked = parsed.seed_messages or parsed.peer_seed_messages or parsed.restart_before_prompt
+        return not blocked
+    return False
 
 
 def list_gap_areas() -> frozenset[str]:
