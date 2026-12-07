@@ -906,7 +906,6 @@ async def chat(
             )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
-        messages.extend(replay_text_messages(prior_messages or ()))
         if doc_view is not None:
             for content in user_messages_for_document_view(doc_view):
                 messages.append({"role": "user", "content": content})
@@ -933,10 +932,15 @@ async def chat(
             session_key="hearth-nb",
         )
         try:
-            if history is not None:
+            # One replay source. Stored thread history wins so prior rows are not sent again.
+            if history is not None and history.messages(10**12):
                 used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
                 room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
-                messages[1:1] = history.messages(estimated_tokens_to_chars(room))
+                replay = history.messages(max(0, estimated_tokens_to_chars(room)))
+            else:
+                replay = replay_text_messages(prior_messages or ())
+            if replay:
+                messages[1:1] = replay
             result = await AgentRunner().run(spec)
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
