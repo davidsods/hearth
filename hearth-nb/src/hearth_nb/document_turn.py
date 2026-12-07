@@ -12,6 +12,57 @@ if TYPE_CHECKING:
     from hearth_nb.turn_policy import TurnRoute
 
 
+def _document_view_legacy_followup(
+    user_text: str,
+    *,
+    settings: HearthSettings,
+    chat_id: str,
+    memory: object,
+    stored_segments: tuple[str, ...],
+) -> DocumentView | None:
+    """Main-path follow-up attach (flag off): gate once, then build the view."""
+    if not should_attach_stored_document(
+        user_text,
+        just_ingested=False,
+        stored_segments=stored_segments,
+    ):
+        return None
+    return prepare_document_view(
+        memory,  # type: ignore[arg-type]
+        chat_id,
+        user_text,
+        num_ctx=settings.ollama_num_ctx,
+        just_ingested=False,
+    )
+
+
+def _document_view_followup_enabled(
+    user_text: str,
+    *,
+    settings: HearthSettings,
+    chat_id: str,
+    memory: object,
+    stored_segments: tuple[str, ...],
+) -> DocumentView | None:
+    """HEA-170: single attach gate; prepare_document_view must not re-drop follow-ups."""
+    if not should_attach_stored_document(
+        user_text,
+        just_ingested=False,
+        stored_segments=stored_segments,
+        doc_followup_enabled=True,
+    ):
+        return None
+    return prepare_document_view(
+        memory,  # type: ignore[arg-type]
+        chat_id,
+        user_text,
+        num_ctx=settings.ollama_num_ctx,
+        just_ingested=False,
+        attach_already_verified=True,
+        doc_followup_enabled=True,
+    )
+
+
 def document_view_for_chat_turn(
     user_text: str,
     *,
@@ -26,19 +77,22 @@ def document_view_for_chat_turn(
     stored = memory.get_thread_document(chat_id)
     if stored is None:
         return None, turn_route
-    if not should_attach_stored_document(
-        user_text,
-        just_ingested=False,
-        stored_segments=stored.segments,
-    ):
-        return None, turn_route
-    doc_view = prepare_document_view(
-        memory,
-        chat_id,
-        user_text,
-        num_ctx=settings.ollama_num_ctx,
-        just_ingested=False,
-    )
+    if settings.nb_doc_followup_enabled:
+        doc_view = _document_view_followup_enabled(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            memory=memory,
+            stored_segments=stored.segments,
+        )
+    else:
+        doc_view = _document_view_legacy_followup(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            memory=memory,
+            stored_segments=stored.segments,
+        )
     if doc_view is None:
         return None, turn_route
     return doc_view, turn_route

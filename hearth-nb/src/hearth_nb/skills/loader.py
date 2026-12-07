@@ -16,6 +16,17 @@ from hearth_nb.skills.allowlist import ALLOWED_BUNDLED_SKILLS
 from hearth_nb.skills.enable import make_skill_enable_executor
 from hearth_nb.skills.registry import SkillRegistry, SkillStatus, slugify_skill_id
 
+def invoke_skill_description(registry: SkillRegistry) -> str:
+    enabled = registry.list_enabled()
+    base = (
+        "Load an enabled skill playbook by id. Call this before following skill instructions; "
+        "do not improvise the playbook."
+    )
+    if not enabled:
+        return base + " No skills are enabled yet."
+    ids = ", ".join(f"{s.skill_id!r}" for s in enabled)
+    return f"{base} Enabled skill ids: {ids}."
+
 HEARTH_NB_SKILLS_ENABLED_ENV = "HEARTH_NB_SKILLS_ENABLED"
 
 
@@ -78,7 +89,10 @@ def register_skill_enable_executor(gate: ApprovalGate, data_dir: Path) -> SkillR
 
 def format_enabled_skills_prompt(runtime: SkillRuntime) -> str:
     enabled = runtime.registry.list_enabled()
-    lines = ["Enabled skills (user-approved):"]
+    lines = [
+        "Enabled skills (user-approved). For a task that uses one of these, "
+        "call invoke_skill(skill_id=...) before following its playbook:"
+    ]
     if enabled:
         lines.extend(f"- {s.skill_id}: {s.name} — {s.description}" for s in enabled)
     else:
@@ -156,10 +170,14 @@ class ListSkillsTool(Tool):
 
 
 class InvokeSkillTool(Tool):
-    name, description = "invoke_skill", "Load an enabled skill playbook by id."
+    name = "invoke_skill"
 
     def __init__(self, registry: SkillRegistry) -> None:
         self._registry = registry
+
+    @property
+    def description(self) -> str:
+        return invoke_skill_description(self._registry)
 
     @property
     def parameters(self) -> dict[str, Any]:
