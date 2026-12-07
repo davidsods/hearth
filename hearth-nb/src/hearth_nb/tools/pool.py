@@ -19,7 +19,9 @@ from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
 from hearth_nb.tools.local import SearchLocalFilesTool
 from hearth_nb.tools.calendar_read import calendar_read_tools
+from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.tools.lists import named_list_tools
+from hearth_nb.tools.notebook import notebook_tools
 from hearth_nb.tools.reminders import reminder_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 
@@ -46,6 +48,8 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
 
     if nb_calendar_read_enabled():
         tools.extend(calendar_read_tools())
+    if nb_notes_enabled():
+        tools.extend(notebook_tools())
     if nb_lists_enabled():
         tools.extend(named_list_tools())
     if gated_send_enabled():

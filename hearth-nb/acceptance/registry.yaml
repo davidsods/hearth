@@ -107,22 +107,22 @@ use_cases:
       - {id: list-add-read, handler: list_add_read, flag_on: true}
 
   - id: notes
-    description: Notes save and recall. No nb module yet.
-    flag: null
+    description: Notes save and recall via deterministic notebook turn.
+    flag: HEARTH_NB_NOTES_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-149
     scenarios:
-      - {id: notes-save-recall, handler: notes_save_recall, status: stub}
+      - {id: notes-save-recall, handler: notes_save_recall, flag_on: true}
 
   - id: people
-    description: People facts. No nb module yet.
-    flag: null
+    description: People facts via deterministic notebook turn.
+    flag: HEARTH_NB_NOTES_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-149
     scenarios:
-      - {id: people-recall, handler: people_recall, status: stub}
+      - {id: people-recall, handler: people_recall, flag_on: true}
 
   - id: conversation-recall
     description: Recall an earlier conversation. No nb module yet.

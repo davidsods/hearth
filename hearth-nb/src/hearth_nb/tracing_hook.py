@@ -221,6 +221,8 @@ class TracingHook(AgentHook):
         """Record a tool that ran outside the nanobot agent loop (pattern preference save)."""
         if name and name not in self.tools_invoked:
             self.tools_invoked.append(name)
+        if self._turn is None:
+            return
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         self._insert_span(
             name="running tool",

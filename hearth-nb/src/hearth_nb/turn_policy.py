@@ -383,7 +383,13 @@ def _looks_like_skill_request(text: str) -> bool:
         "list skills",
         "run skill",
     )
-    return any(c in lowered for c in clues)
+    if any(c in lowered for c in clues):
+        return True
+    if re.search(r"\b(?:make|create|build)\s+(?:me\s+)?(?:a\s+)?(?:new\s+)?skill\b", lowered):
+        return True
+    if re.search(r"\buse my .+ skill\b", lowered):
+        return True
+    return False
 
 
 _LOOKS_LIKE_SKILL_REQUEST = _looks_like_skill_request
