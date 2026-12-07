@@ -48,9 +48,14 @@ from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.preference_turn import (
     apply_preference_turn_before_agent,
     reset_preference_turn_memory,
+)
+from hearth_nb.skill_turn import (
+    apply_skill_turn_before_agent,
+    augment_turn_route_for_enabled_skill,
 )
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
@@ -195,6 +200,7 @@ class HearthSettings:
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
     document_qa_enabled: bool = False
+    sheets_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
 
@@ -245,6 +251,7 @@ def load_settings() -> HearthSettings:
         document_max_stored_chars=_parse_document_max_stored_chars(),
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
+        sheets_enabled=sheets_enabled_from_env(),
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
         mcp_config_path=resolve_mcp_config_path(),
@@ -520,9 +527,18 @@ async def chat(
     reply_target_text: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
+    settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.skills import loader as skill_loader
 
-    settings, config = bootstrap_hearth_nb(settings)
+    if approval_gate is None and skill_loader.skills_enabled_from_env():
+        from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+        approval_gate = approval_gate_for(settings)
+    if approval_gate is not None and approval_gate.has_pending(chat_id):
+        pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
+        if pending_reply is not None:
+            return pending_reply
+
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
@@ -560,6 +576,11 @@ async def chat(
         turn_route = document_turn_route(turn_route, user_text)
     elif file_context:
         turn_route = document_text_tool_route(turn_route, user_text)
+    if skill_loader.skills_enabled_from_env():
+        skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+        turn_route = augment_turn_route_for_enabled_skill(
+            user_text, turn_route, skill_rt.registry
+        )
     untrusted_document_text: str | None = None
     if doc_view is not None:
         untrusted_document_text = doc_view.excerpt
@@ -651,7 +672,29 @@ async def chat(
                 )
                 if prefetch is not None:
                     user_message_for_model = prefetch.model_user_text
+        from hearth_nb.notebook.chat_hook import try_notebook_early_reply
         from hearth_nb.tools.gated import bind_agent_event_loop
+
+        notebook_reply = try_notebook_early_reply(
+            user_text,
+            data_dir=settings.data_dir,
+            chat_id=chat_id,
+            source_message_id=source_message_id,
+        )
+        if notebook_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                notebook_reply,
+                tool_results=state.tool_results,
+                memory=state.memory or document_memory_store(settings.data_dir),
+                pattern_saved=state.pattern_saved,
+            )
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
 
         pref_setup = await apply_preference_turn_before_agent(
             user_text,
@@ -690,6 +733,35 @@ async def chat(
         )
         if rewrite_setup.model_user_text is not None:
             user_message_for_model = rewrite_setup.model_user_text
+
+        if skill_loader.skills_enabled_from_env():
+            skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+            skill_setup = await apply_skill_turn_before_agent(
+                user_text,
+                settings=settings,
+                registry=registry,
+                skill_registry=skill_rt.registry,
+                tracing_hook=tracing_hook,
+                approval_gate=approval_gate,
+                chat_id=chat_id,
+            )
+            if skill_setup.early_reply is not None:
+                finalized = finalize_turn_reply(
+                    user_text,
+                    skill_setup.early_reply,
+                    tool_results=state.tool_results,
+                    memory=state.memory,
+                    pattern_saved=state.pattern_saved,
+                )
+                reset_preference_turn_memory(mem_token)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if traced.enabled:
+                    traced.final_reply = finalized
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                return finalized
+            if skill_setup.model_user_text is not None:
+                user_message_for_model = skill_setup.model_user_text
 
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         hook = CompositeHook([integrity, tracing_hook])
