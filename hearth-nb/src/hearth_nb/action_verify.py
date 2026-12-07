@@ -665,6 +665,34 @@ def _honest(reply: str, kind: str) -> bool:
     return any(marker in low for marker in markers)
 
 
+def _verified_note_save(user_text: str, memory: Any | None) -> bool:
+    from hearth_nb.notebook.flags import nb_notes_enabled
+
+    if not nb_notes_enabled() or memory is None:
+        return False
+    low = (user_text or "").lower()
+    if "note that" not in low and "take a note" not in low:
+        return False
+    match = re.search(
+        r"(?:note\s+that|take\s+a\s+note\s+that|take\s+a\s+note\s*[:\-])\s+(.+)",
+        user_text or "",
+        re.IGNORECASE,
+    )
+    if not match:
+        return False
+    frag = " ".join(match.group(1).strip().split()).lower().rstrip(".")
+    if not frag:
+        return False
+    try:
+        from hearth_nb.notebook.backend import HearthDbNotebookBackend
+        from hearth_nb.notebook.store import list_active_notes
+
+        notes = list_active_notes(HearthDbNotebookBackend(memory))
+    except Exception:
+        return False
+    return any(frag in note.body.lower() for note in notes)
+
+
 def _verified_saves(
     records: Sequence[ToolResultRecord],
     memory: Any | None,
@@ -878,7 +906,7 @@ def verify_claimed_actions(
 
     text = reply or ""
     saves = _verified_saves(tool_results, memory, pattern_saved)
-    save_ok = bool(saves)
+    save_ok = bool(saves) or _verified_note_save(user_text, memory)
     send_ok = any(
         rec.name in _SEND_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
@@ -985,7 +1013,12 @@ def verify_claimed_actions(
         ):
             cause = "save_tool_failed"
         corrections.append(("save", MSG_SAVE, cause))
-    elif save_claimed and save_ok and not any(value.lower() in text.lower() for _key, value in saves):
+    elif (
+        save_claimed
+        and save_ok
+        and saves
+        and not any(value.lower() in text.lower() for _key, value in saves)
+    ):
         key, value = saves[-1]
         corrected = format_preference_saved_reply(key, value)
         if corrected != text:
