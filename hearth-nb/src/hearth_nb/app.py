@@ -661,6 +661,12 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        from hearth_nb.fetch_relevance import bind_fetch_turn_context, reset_fetch_turn_context
+
+        fetch_ctx = bind_fetch_turn_context(
+            user_query=user_text,
+            num_ctx=settings.ollama_num_ctx,
+        )
         integrity = HearthIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
         tracing_hook = TracingHook(
             traced,
@@ -688,6 +694,7 @@ async def chat(
                     tracing_hook=tracing_hook,
                     integrity_state=state,
                     research_tool=research_tool,
+                    num_ctx=settings.ollama_num_ctx,
                 )
                 if prefetch is not None:
                     user_message_for_model = prefetch.model_user_text
@@ -759,6 +766,7 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_fetch_turn_context(fetch_ctx)
             record_why_for_completed_turn(
                 user_text=user_text,
                 tool_results=state.tool_results,
@@ -875,6 +883,7 @@ async def chat(
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            reset_fetch_turn_context(fetch_ctx)
             if nb_briefing_enabled():
                 set_briefing_turn_context(None)
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
