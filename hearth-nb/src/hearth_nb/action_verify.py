@@ -229,8 +229,12 @@ def stub_capability_template(
     tool_results: Sequence[ToolResultRecord] | None = None,
 ) -> str | None:
     """Fixed unavailable sentence for hidden Mail/Calendar/Reminder capabilities."""
+    from hearth_nb.turn_policy import user_message_requests_preference_recall
+
     text = user_text or ""
     if user_message_is_in_chat_reply_instruction(text):
+        return None
+    if user_message_requests_preference_recall(text):
         return None
     invoked = {rec.name for rec in (tool_results or ())}
     if user_message_requests_stub_capability(text):
