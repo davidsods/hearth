@@ -16,6 +16,7 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
+_SHORTCUT_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,16 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "disabled",
         "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
     ),
+    ToolCatalogEntry(
+        "list_shortcuts",
+        "disabled",
+        "Apple Shortcuts names when HEARTH_NB_SHORTCUTS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "run_shortcut",
+        "disabled",
+        "Run Apple Shortcuts (approval-gated) when HEARTH_NB_SHORTCUTS_ENABLED.",
+    ),
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
@@ -118,6 +129,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name in _SHORTCUT_TOOLS:
+        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+        return nb_shortcuts_enabled()
     return entry.status == "real"
 
 

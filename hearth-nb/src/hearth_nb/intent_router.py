@@ -64,6 +64,7 @@ class TurnIntent(str, Enum):
     CAPABILITIES_HELP = "capabilities_help"
     REMINDER = "reminder"
     GATED_SEND = "gated_send"
+    SHORTCUT = "shortcut"
 
 
 def classify_turn_intent(user_text: str) -> TurnIntent:
@@ -92,6 +93,11 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if nb_reminders_enabled() and user_message_requests_reminder_action(stripped):
         return TurnIntent.REMINDER
+
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled, user_message_requests_shortcut
+
+    if nb_shortcuts_enabled() and user_message_requests_shortcut(stripped):
+        return TurnIntent.SHORTCUT
 
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
@@ -221,6 +227,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=frozenset({"send_outbound_message"}),
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.SHORTCUT:
+        from hearth_nb.tools.shortcuts import shortcut_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=shortcut_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

@@ -16,6 +16,7 @@ TOOL_IMPACT: dict[str, ImpactTag] = {
     "send_outbound_message": ImpactTag.OUTBOUND,
     "send_email": ImpactTag.OUTBOUND,
     "create_calendar_event": ImpactTag.OUTBOUND,
+    "run_shortcut": ImpactTag.OUTBOUND,
     "propose_skill": ImpactTag.BEHAVIOR,
 }
 

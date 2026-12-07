@@ -32,6 +32,8 @@ from hearth_nb.egress_hosts import normalize_egress_host
 _T = TypeVar("_T")
 
 USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page"})
+LOCAL_ONLY_EGRESS_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
+TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
@@ -170,7 +172,7 @@ def log_tool_phase(
     pid: int | None = None,
     egress_hosts: Iterable[str] | None = None,
 ) -> None:
-    if phase not in {"start", "end"} or tool not in USER_EGRESS_TOOLS:
+    if phase not in {"start", "end"} or tool not in TRACKED_EGRESS_TOOLS:
         raise ValueError(f"bad tool phase {phase!r} / {tool!r}")
     if not call_id.strip():
         raise ValueError("call_id required")
@@ -317,6 +319,21 @@ def user_egress_tool(
         log_tool_phase("end", tool, call_id=call_id)
 
 
+@contextmanager
+def local_only_egress_tool(tool: str) -> Iterator[None]:
+    """Record a tool span with no declared egress hosts (local macOS CLI only)."""
+    if tool not in LOCAL_ONLY_EGRESS_TOOLS:
+        raise ValueError(f"not a local-only egress tool: {tool!r}")
+    call_id = secrets.token_hex(8)
+    log_tool_phase("start", tool, call_id=call_id, egress_hosts=())
+    token = _TOOL_CALL_ID.set(call_id)
+    try:
+        yield
+    finally:
+        _TOOL_CALL_ID.reset(token)
+        log_tool_phase("end", tool, call_id=call_id)
+
+
 async def to_thread_with_context(func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
     """Run sync work on a thread pool worker with the current contextvars."""
     ctx = contextvars.copy_context()
@@ -364,7 +381,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             or not isinstance(tool, str)
             or not isinstance(call_id, str)
             or not isinstance(pid, int)
-            or tool not in USER_EGRESS_TOOLS
+            or tool not in TRACKED_EGRESS_TOOLS
             or ts is None
         ):
             continue
@@ -861,17 +878,17 @@ def _classify(
     call_id = row.get("tool_call_id")
     if isinstance(call_id, str) and call_id.strip():
         span = spans.get(call_id)
-        if (
-            span is not None
-            and span.tool in USER_EGRESS_TOOLS
-            and ts is not None
-            and _span_open_at(span, ts)
-        ):
-            if _loopback_connect_allowed(host, port, labels):
-                return True, "tool-loopback"
-            if _tool_destination_allowed(span, labels, ip_cache):
-                return True, "tool"
-            return False, "tool-destination"
+        if span is not None and ts is not None and _span_open_at(span, ts):
+            if span.tool in USER_EGRESS_TOOLS:
+                if _loopback_connect_allowed(host, port, labels):
+                    return True, "tool-loopback"
+                if _tool_destination_allowed(span, labels, ip_cache):
+                    return True, "tool"
+                return False, "tool-destination"
+            if span.tool in LOCAL_ONLY_EGRESS_TOOLS:
+                if _loopback_connect_allowed(host, port, labels):
+                    return True, "local-tool-loopback"
+                return False, "local-tool-egress"
         return False, "unattributed"
     if (
         ts is not None
@@ -890,6 +907,10 @@ def _classify(
             for span in spans.values():
                 if span.root_pid != conn_pid or not _span_open_at(span, ts):
                     continue
+                if span.tool in LOCAL_ONLY_EGRESS_TOOLS:
+                    if _loopback_connect_allowed(host, port, labels):
+                        return True, "local-tool-sampler-loopback"
+                    return False, "local-tool-sampler-egress"
                 if _tool_destination_allowed(span, labels, ip_cache):
                     return True, "tool-sampler"
             pinned_call = sampler_sockets.get(id(row))

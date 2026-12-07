@@ -18,6 +18,7 @@ from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
 from hearth_nb.tools.local import SearchLocalFilesTool
 from hearth_nb.tools.reminders import reminder_tools
+from hearth_nb.tools.shortcuts import nb_shortcuts_enabled, shortcut_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 
 if TYPE_CHECKING:
@@ -41,4 +42,6 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(reminder_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
+    if nb_shortcuts_enabled():
+        tools.extend(shortcut_tools())
     return tools
