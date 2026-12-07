@@ -25,6 +25,7 @@ _FLAGS = (
     "HEARTH_NB_URL_PREFETCH_ENABLED",
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+    "HEARTH_NB_THREAD_HISTORY_ENABLED",
     "HEARTH_MCP_ENABLED",
 )
 _BLOCKED = ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")
@@ -43,6 +44,9 @@ def load_registry(path: Path | None = None) -> list[dict[str, Any]]:
     cases = raw.get("use_cases") if isinstance(raw, dict) else None
     if not isinstance(cases, list) or not cases:
         raise ValueError("registry has no use_cases")
+    for case in cases:
+        if flag := case.get("engine_supported_when"):
+            case["engine_supported"] = os.getenv(flag, "").strip().lower() in {"1", "true", "yes", "on"}
     return cases
 
 

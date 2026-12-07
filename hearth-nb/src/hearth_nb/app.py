@@ -29,6 +29,7 @@ from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.documents.limits import (
     DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT,
     DOCUMENT_MAX_BYTES_DEFAULT,
@@ -69,6 +70,7 @@ from hearth_nb.mcp.client import mcp_enabled_from_env, resolve_mcp_config_path
 from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
+from hearth_nb.thread_history import ThreadHistory, thread_history_enabled
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
@@ -197,6 +199,7 @@ class HearthSettings:
     document_qa_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
+    thread_history_enabled: bool = False
 
 
 def load_settings() -> HearthSettings:
@@ -248,6 +251,7 @@ def load_settings() -> HearthSettings:
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
         mcp_config_path=resolve_mcp_config_path(),
+        thread_history_enabled=thread_history_enabled(),
     )
 
 
@@ -522,6 +526,10 @@ async def chat(
     from hearth_nb.skills import loader as skill_loader
 
     settings, config = bootstrap_hearth_nb(settings)
+    history = (
+        ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
+        if settings.thread_history_enabled else None
+    )
     turn_route = turn_route or await resolve_turn_route(user_text, settings)
     from hearth_nb.documents.prompt import (
         DocumentView,
@@ -673,6 +681,8 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            if history is not None and finalized:
+                history.append(user_text, finalized)
             return finalized
 
         if pref_setup.model_user_text is not None:
@@ -704,7 +714,7 @@ async def chat(
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
         for role, content in prior_messages or ():
-            if role not in ("user", "assistant", "system"):
+            if role not in ("user", "assistant"):
                 continue
             text = str(content or "")
             if text:
@@ -735,6 +745,10 @@ async def chat(
             session_key="hearth-nb",
         )
         try:
+            if history is not None:
+                used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
+                room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
+                messages[1:1] = history.messages(estimated_tokens_to_chars(room))
             result = await AgentRunner().run(spec)
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
@@ -758,6 +772,8 @@ async def chat(
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)
         if result.final_content:
+            if history is not None and not result.error:
+                history.append(user_text, result.final_content)
             return result.final_content
         if result.error:
             raise RuntimeError(result.error)
