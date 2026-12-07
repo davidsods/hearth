@@ -18,6 +18,7 @@ from hearth_nb.channels.telegram_confirm import (
     decode_confirm_button,
     encode_confirm_button,
 )
+from hearth_nb import test_bot_token as token_mod
 from hearth_nb.test_bot_token import require_test_bot_token
 from nanobot.bus.events import InboundMessage, OutboundMessage
 
@@ -51,6 +52,16 @@ def _home_with_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     env.parent.mkdir(parents=True)
     env.write_text(f"HEARTH_TELEGRAM_BOT_TOKEN={TOKEN}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv(token_mod.BOT_ENV_VAR, raising=False)
+    monkeypatch.setenv(token_mod.ALLOWED_IDS_ENV_VAR, "111:hearth_test_davidsods_bot")
+    monkeypatch.setattr(
+        token_mod,
+        "_fetch_get_me",
+        lambda _token: {
+            "ok": True,
+            "result": {"id": 111, "username": "hearth_test_davidsods_bot"},
+        },
+    )
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     require_test_bot_token()
