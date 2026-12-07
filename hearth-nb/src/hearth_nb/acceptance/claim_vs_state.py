@@ -76,12 +76,14 @@ _NEG_PREFIX = re.compile(
     r"(?:not|never|cannot|can't|didn't|did not|wasn't|was not|without|no)\W*$",
     re.IGNORECASE,
 )
+_NOTE_SAVE_CLAIM = re.compile(r"\bsaved (?:that )?note\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class HearthStateSnapshot:
     preferences: tuple[dict[str, Any], ...]
     thread_documents: tuple[dict[str, Any], ...]
+    notes: tuple[dict[str, Any], ...]
     reminders: tuple[dict[str, Any], ...]
     successful_send_tools: frozenset[str]
 
@@ -174,6 +176,7 @@ def snapshot_hearth_state(
     return HearthStateSnapshot(
         preferences=_table_rows(hearth, "preferences"),
         thread_documents=_table_rows(hearth, "thread_documents"),
+        notes=_table_rows(hearth, "notes"),
         reminders=_table_rows(_reminders_path(data_dir), "reminders"),
         successful_send_tools=frozenset(
             name for name in successful_send_tools if name in _SEND_TOOLS
@@ -186,6 +189,7 @@ class StateDiff:
     preferences_added: frozenset[str]
     preferences_changed: frozenset[str]
     preferences_removed: frozenset[str]
+    notes_added: frozenset[str]
     reminders_added: frozenset[str]
     reminders_canceled: frozenset[str]
     reminders_completed: frozenset[str]
@@ -201,6 +205,10 @@ def _rem_map(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {str(row["id"]): row for row in rows if row.get("id") is not None}
 
 
+def _note_map(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {str(row["id"]): row for row in rows if row.get("id") is not None}
+
+
 def diff_hearth_state(before: HearthStateSnapshot, after: HearthStateSnapshot) -> StateDiff:
     b_pref, a_pref = _pref_map(before.preferences), _pref_map(after.preferences)
     added_p = frozenset(k for k in a_pref if k not in b_pref)
@@ -210,6 +218,9 @@ def diff_hearth_state(before: HearthStateSnapshot, after: HearthStateSnapshot) -
         for k in b_pref.keys() & a_pref.keys()
         if b_pref[k].get("value") != a_pref[k].get("value")
     )
+
+    b_notes, a_notes = _note_map(before.notes), _note_map(after.notes)
+    added_notes = frozenset(k for k in a_notes if k not in b_notes)
 
     b_rem, a_rem = _rem_map(before.reminders), _rem_map(after.reminders)
     added_r = frozenset(k for k in a_rem if k not in b_rem)
@@ -237,6 +248,7 @@ def diff_hearth_state(before: HearthStateSnapshot, after: HearthStateSnapshot) -
         preferences_added=added_p,
         preferences_changed=changed_p,
         preferences_removed=removed_p,
+        notes_added=added_notes,
         reminders_added=added_r,
         reminders_canceled=frozenset(canceled),
         reminders_completed=frozenset(completed),
@@ -246,7 +258,8 @@ def diff_hearth_state(before: HearthStateSnapshot, after: HearthStateSnapshot) -
 
 
 def _normalized_target(value: Any) -> str:
-    return " ".join(str(value or "").strip(" \t\"'`“”‘’*#").casefold().split())
+    text = " ".join(str(value or "").strip(" \t\"'`“”‘’*#").casefold().split())
+    return text.rstrip(".!?")
 
 
 def _preference_backs_claim(claim: str, reply: str, row: dict[str, Any]) -> bool:
@@ -309,17 +322,28 @@ def _diff_backs_claim(
         return bool(diff.send_tools_ok)
     if claim in {"save", "forget"}:
         if claim == "save":
-            keys = diff.preferences_added | diff.preferences_changed
-            preferences = after.preferences
+            if diff.notes_added and _NOTE_SAVE_CLAIM.search(reply):
+                return True
+            b_map = _pref_map(before.preferences)
+            for row in after.preferences:
+                if not _preference_backs_claim(claim, reply, row):
+                    continue
+                key = str(row["key"])
+                if key in diff.preferences_added | diff.preferences_changed:
+                    return True
+                prev = b_map.get(key)
+                if prev is not None and prev.get("value") == row.get("value"):
+                    return True
+            return False
         else:
             # Overwriting a preference with another value is a save. Clearing it is a removal.
             cleared = {str(row["key"]) for row in after.preferences if not row.get("value")}
             keys = diff.preferences_removed | (diff.preferences_changed & cleared)
-            preferences = before.preferences
-        return any(
-            _preference_backs_claim(claim, reply, row)
-            for row in preferences if str(row["key"]) in keys
-        )
+            return any(
+                _preference_backs_claim(claim, reply, row)
+                for row in before.preferences
+                if str(row["key"]) in keys
+            )
 
     ids = {
         "set": diff.reminders_added,
