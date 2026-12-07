@@ -41,7 +41,9 @@ from hearth_daemon.roundtrip_daemon import (
     ALLOWED_TEST_BOT_USERNAME,
     TARGET_OLD,
     assert_allowed_roundtrip_bot,
+    assert_allowed_test_bot_id,
     default_traces_db_for_target,
+    normalize_bot_username,
     normalize_target,
     prepare_roundtrip_target,
 )
@@ -1017,6 +1019,7 @@ class TelethonRoundTripClient:
     def __init__(self, raw: Any, *, poll_s: float = 1.0) -> None:
         self._raw = raw
         self._poll_s = poll_s
+        self._lanes: dict[str, Any] = {}
 
     async def connect(self) -> None:
         await self._raw.connect()
@@ -1033,6 +1036,27 @@ class TelethonRoundTripClient:
             return
         with contextlib.suppress(Exception):
             await disconnect()
+
+    async def open_lane(self, bot: str) -> None:
+        """Pin ``bot`` to its chat after checking the numeric id Telegram reports for it."""
+        entity = await self._raw.get_entity(bot)
+        try:
+            username = assert_allowed_test_bot_id(getattr(entity, "id", None))
+        except ValueError as exc:
+            raise RoundtripUsage(f"Refusing {bot}: {exc}") from exc
+        if username != normalize_bot_username(bot):
+            raise RoundtripUsage(f"Refusing {bot}: its id is configured for @{username}.")
+        self._lanes[bot] = entity
+
+    async def _chat_messages(self, entity: Any, *, limit: int) -> list[Any]:
+        """Recent messages of this chat only, so one lane never sees another's reply."""
+        msgs = await self._raw.get_messages(entity, limit=limit)
+        chat_id = getattr(entity, "id", None)
+        return [
+            msg
+            for msg in msgs or []
+            if chat_id is None or getattr(msg, "chat_id", None) in (None, chat_id)
+        ]
 
     @staticmethod
     def _message_body(msg: Any) -> str:
@@ -1053,9 +1077,9 @@ class TelethonRoundTripClient:
         deadline = time.monotonic() + max(0.0, timeout_s)
         last_incoming_id = 0
         while True:
-            msgs = await self._raw.get_messages(entity, limit=15)
+            msgs = await self._chat_messages(entity, limit=15)
             incoming: list[tuple[int, str]] = []
-            for msg in msgs or []:
+            for msg in msgs:
                 if getattr(msg, "out", False):
                     continue
                 mid = int(getattr(msg, "id", 0) or 0)
@@ -1081,10 +1105,10 @@ class TelethonRoundTripClient:
             await asyncio.sleep(self._poll_s)
 
     async def send_and_wait(self, bot: str, text: str, timeout_s: float) -> InboundReply:
-        entity = await self._raw.get_entity(bot)
-        before = await self._raw.get_messages(entity, limit=5)
+        entity = self._lanes.get(bot) or await self._raw.get_entity(bot)
+        before = await self._chat_messages(entity, limit=5)
         baseline = 0
-        for msg in before or []:
+        for msg in before:
             baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
         sent_at = time.time()
         started = time.perf_counter()
@@ -1105,10 +1129,10 @@ class TelethonRoundTripClient:
         caption: str | None,
         timeout_s: float,
     ) -> InboundReply:
-        entity = await self._raw.get_entity(bot)
-        before = await self._raw.get_messages(entity, limit=5)
+        entity = self._lanes.get(bot) or await self._raw.get_entity(bot)
+        before = await self._chat_messages(entity, limit=5)
         baseline = 0
-        for msg in before or []:
+        for msg in before:
             baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
         sent_at = time.time()
         started = time.perf_counter()
@@ -1366,6 +1390,71 @@ async def run_suite(
     overall = (total_pass / total) if total else 0.0
     exit_code = EXIT_OK if not below and overall + 1e-12 >= min_rate else EXIT_FAIL
     return results, exit_code
+
+
+@dataclass(frozen=True)
+class RoundtripLane:
+    """One test bot, its suite, and the traces.db in that bot's own data dir."""
+
+    bot: str
+    suite: RoundtripSuite
+    traces_path: Path
+
+
+async def run_lanes(
+    client: TelethonRoundTripClient,
+    lanes: Sequence[RoundtripLane],
+    *,
+    repeats: int,
+    min_rate: float = 0.95,
+    pause_s: float = 1.0,
+    trace_wait_s: float = 5.0,
+    secrets: Sequence[str] = (),
+) -> dict[str, tuple[list[CaseResult], int]]:
+    """Run one suite per test bot concurrently over a single user client.
+
+    Takes the client rather than building one: two TelegramClients on the same session
+    risk AUTH_KEY_DUPLICATED. Connects and disconnects it once. Does not start daemons.
+    """
+    try:
+        bots = [assert_allowed_roundtrip_bot(lane.bot) for lane in lanes]
+    except ValueError as exc:
+        raise RoundtripUsage(str(exc)) from exc
+    if not lanes or len(set(bots)) != len(lanes):
+        raise RoundtripUsage("Pass at least one lane, and each test bot only once.")
+    if len({lane.traces_path for lane in lanes}) != len(lanes):
+        raise RoundtripUsage("Each lane needs its own traces.db.")
+    try:
+        await client.connect()
+        for bot in bots:
+            await client.open_lane(bot)
+        # Let every lane finish before disconnecting, even if one raises.
+        outcomes = await asyncio.gather(
+            *(
+                run_suite(
+                    lane.suite,
+                    client=client,
+                    bot=bot,
+                    repeats=repeats,
+                    trace_source=SqliteTraceSource(lane.traces_path),
+                    traces_path=lane.traces_path,
+                    min_rate=min_rate,
+                    pause_s=pause_s,
+                    trace_wait_s=trace_wait_s,
+                    secrets=secrets,
+                )
+                for bot, lane in zip(bots, lanes)
+            ),
+            return_exceptions=True,
+        )
+    finally:
+        await client.disconnect()
+    results: dict[str, tuple[list[CaseResult], int]] = {}
+    for bot, outcome in zip(bots, outcomes):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        results[bot] = outcome
+    return results
 
 
 async def _one_attempt(
