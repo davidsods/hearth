@@ -153,8 +153,7 @@ def test_get_me_accepts_configured_ids(
     monkeypatch: pytest.MonkeyPatch, bot_id: int, name: str
 ) -> None:
     _configure_ids(monkeypatch)
-    # The reported username is ignored: the id alone decides.
-    _fake_get_me(monkeypatch, bot_id, username="renamed_bot")
+    _fake_get_me(monkeypatch, bot_id, username=name)
     assert tokens.verify_test_bot_token(PROBE) == name
 
 
@@ -217,7 +216,7 @@ def test_require_refuses_a_production_token_from_every_source(
 
 def test_require_returns_a_verified_token(monkeypatch: pytest.MonkeyPatch) -> None:
     _configure_ids(monkeypatch)
-    _fake_get_me(monkeypatch, 222)
+    _fake_get_me(monkeypatch, 222, username=BOTS[1])
     _fake_keychain(monkeypatch, PROBE)
     monkeypatch.setenv(tokens.BOT_ENV_VAR, BOTS[1])
     assert tokens.require_test_bot_token() == PROBE
@@ -239,6 +238,24 @@ def test_token_never_reaches_errors_or_logs(
     with pytest.raises(RuntimeError) as caught:
         tokens.require_test_bot_token()
     assert urls == [f"https://api.telegram.org/bot{PROBE}/getMe"]
+    error = caught.value
+    assert error.__cause__ is None and error.__context__ is None
+    logging.getLogger("probe").error("startup failed", exc_info=error)
+    text = str(error) + repr(error) + "".join(traceback.format_exception(error)) + caplog.text
+    assert "startup failed" in text
+    assert PROBE not in text
+    assert "FAKE_TOKEN" not in text
+
+
+def test_env_mapped_prod_id_refused_when_getme_username_is_prod(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A prod id aliased to a test username in the env must still be refused."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv(tokens.ALLOWED_IDS_ENV_VAR, f"{FAKE_PROD_ID}:{BOTS[0]}")
+    _fake_get_me(monkeypatch, FAKE_PROD_ID, username="hearth_davidsods_bot")
+    with pytest.raises(RuntimeError, match="does not match the allowed test bot") as caught:
+        tokens.verify_test_bot_token(PROBE)
     error = caught.value
     assert error.__cause__ is None and error.__context__ is None
     logging.getLogger("probe").error("startup failed", exc_info=error)

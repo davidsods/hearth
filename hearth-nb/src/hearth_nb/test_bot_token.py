@@ -137,7 +137,7 @@ def _fetch_get_me(token: str) -> object:
 
 
 def verify_test_bot_token(token: str, *, bot: str | None = None) -> str:
-    """Return the test bot this token belongs to, judged by the numeric id from ``getMe``."""
+    """Return the test bot this token belongs to, judged by ``getMe`` id and username."""
     selected = _selected_bot(bot)
     allowed = allowed_test_bot_ids()
     if not allowed:
@@ -154,6 +154,11 @@ def verify_test_bot_token(token: str, *, bot: str | None = None) -> str:
     bot_id = result.get("id")
     if type(bot_id) is not int or bot_id not in allowed:
         raise RuntimeError("This token's bot id is not an allowed test bot. Refusing to use it.")
+    reported = result.get("username")
+    if not isinstance(reported, str) or normalize_bot_username(reported) != allowed[bot_id]:
+        raise RuntimeError(
+            "This token's bot username does not match the allowed test bot. Refusing to use it."
+        )
     if selected and allowed[bot_id] != selected:
         raise RuntimeError(f"The token found is for @{allowed[bot_id]}, not the selected @{selected}.")
     return allowed[bot_id]
