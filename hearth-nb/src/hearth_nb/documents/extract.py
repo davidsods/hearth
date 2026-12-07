@@ -7,6 +7,7 @@ Text and Markdown: stdlib. Scanned PDFs with no text layer are refused.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from hearth_nb.documents.limits import (
@@ -17,6 +18,27 @@ from hearth_nb.documents.limits import (
 )
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.types import ExtractResult
+
+_HYPHEN_LINE_BREAK = re.compile(r"-\s*\n\s*")
+_MULTI_SPACE = re.compile(r"[ \t]+")
+_MULTI_NEWLINE = re.compile(r"\n{3,}")
+
+
+def normalize_pdf_page_text(text: str) -> str:
+    """Collapse PDF layout quirks so needles stay contiguous (pypdf BSD; stdlib re only)."""
+    if not text:
+        return ""
+    cleaned = (
+        text.replace("\xa0", " ")
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+        .replace("\x00", "")
+    )
+    cleaned = _HYPHEN_LINE_BREAK.sub("", cleaned)
+    cleaned = _MULTI_SPACE.sub(" ", cleaned)
+    cleaned = _MULTI_NEWLINE.sub("\n\n", cleaned)
+    return cleaned.strip()
+
 
 _MIME_EXTENSION = {
     "application/pdf": ".pdf",
@@ -220,7 +242,7 @@ def _read_pdf(
         if index >= page_cap:
             break
         try:
-            raw = page.extract_text() or ""
+            raw = normalize_pdf_page_text(page.extract_text() or "")
         except Exception as exc:
             return [], total, "corrupt", type(exc).__name__
         all_raw.append(raw)
