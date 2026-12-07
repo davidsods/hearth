@@ -89,7 +89,8 @@ cases:
     require_trace: true
   - name: web-japan
     message: "Please look up the capital of Japan on the web."
-    expect_regex: "(?i)tokyo"
+    # HEA-218: reject leaked citation markers anywhere in the reply.
+    expect_regex: '(?is)\A(?!.*【[^】]*】).*tokyo'
     max_latency_s: 180
     required_tool: search_web
     require_trace: true
