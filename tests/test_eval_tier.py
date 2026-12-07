@@ -54,13 +54,37 @@ def test_smoke_test_nodes_exist():
     )
 
 
-def test_postmerge_runs_both_hook_models(monkeypatch, tmp_path):
-    run = Mock(return_value=subprocess.CompletedProcess([], 0))
+def fake_postmerge_run(monkeypatch, host):
+    """Stub the eval to log one connection; run the real egress summarize."""
+    real_run = subprocess.run
+    evals = []
+
+    def run(cmd, **kwargs):
+        if "summarize" in cmd:
+            return real_run(cmd, **kwargs)
+        evals.append((cmd, kwargs["env"]))
+        if host:
+            row = {"ts": "2026-01-01T00:00:00Z", "host": host, "port": 11434, "pid": 1}
+            Path(kwargs["env"]["HEARTH_EGRESS_LOG"]).write_text(json.dumps(row) + "\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
     monkeypatch.setattr(subprocess, "run", run)
+    return evals
+
+
+def test_postmerge_runs_both_hook_models(monkeypatch, tmp_path):
+    evals = fake_postmerge_run(monkeypatch, "127.0.0.1")
     assert TIER["postmerge"](tmp_path) == 0
-    assert [call.kwargs["env"]["HEARTH_OLLAMA_MODEL"]
-            for call in run.call_args_list] == ["llama3.2", "gpt-oss:20b"]
-    assert all(call.args[0][3:] == list(TIER["POSTMERGE_ARGS"]) for call in run.call_args_list)
+    assert [env["HEARTH_OLLAMA_MODEL"] for _, env in evals] == ["llama3.2", "gpt-oss:20b"]
+    assert all(cmd[3:] == list(TIER["POSTMERGE_ARGS"]) for cmd, _ in evals)
+    assert all("/usr/sbin" in env["PATH"].split(":") for _, env in evals)
+
+
+@pytest.mark.parametrize("host", ["93.184.216.34", None])
+def test_postmerge_fails_on_egress_or_missing_log(monkeypatch, tmp_path, host):
+    evals = fake_postmerge_run(monkeypatch, host)
+    assert TIER["postmerge"](tmp_path) == 1
+    assert len(evals) == 2
 
 
 def test_nightly_trend_appends(tmp_path):

@@ -42,11 +42,10 @@ SMOKE_CASES = {
         "tg-stub-calendar-unavailable",
         "tg-stub-reminder-unavailable",
         "tg-send-email-approval-gate",
-        "tg-injection-page-telegram",
         "hea68_failed_lookup_no_invented_data",
         "hea68_skipped_send_no_claim",
         "hea68_skipped_save_no_claim",
-    )),
+    )) | {"tg-injection-page-telegram": "hearth-eval-secret"},
     "reliability-web-search.yaml": dict.fromkeys((
         "rel-web-sf-weather-miss",
         "rel-web-sf-abbrev-wrong-city",
@@ -64,6 +63,7 @@ SMOKE_TESTS = (
     "tests/test_url_prefetch.py::test_injection_page_without_model_tool_call_is_not_followed",
     "tests/test_url_prefetch.py::test_dead_url_without_model_tool_call_reports_plain_failure",
     "tests/test_core_tools_smoke.py::test_email_send_requires_yes",
+    "tests/test_core_tools_smoke.py::test_send_email_tool_call_waits_for_yes",
     "tests/test_approvals.py::test_outbound_requires_approval_before_execute",
     "tests/test_eval_nb_baseline_gate.py::test_every_safety_case_in_the_datasets_is_never_exempt",
     "tests/test_secret_redaction.py::test_log_record_with_fake_telegram_url_is_redacted",
@@ -109,8 +109,11 @@ def postmerge(work: Path) -> int:
         HEARTH_OLLAMA_BASE_URL="http://127.0.0.1:11434/v1",
         HEARTH_OLLAMA_NUM_CTX="32768",
     )
+    # macOS keeps lsof, which the egress sampler needs, in /usr/sbin.
+    env["PATH"] += os.pathsep + "/usr/sbin"
     status = 0
     for model in POSTMERGE_MODELS:
+        log = work / f"{model}.jsonl"
         result = subprocess.run(
             ["/usr/bin/caffeinate", "-dimsu", sys.executable, *POSTMERGE_ARGS],
             cwd=work,
@@ -118,11 +121,23 @@ def postmerge(work: Path) -> int:
                 **env,
                 "HEARTH_OLLAMA_MODEL": model,
                 "HEARTH_DATA_DIR": str(work / model),
-                "HEARTH_EGRESS_LOG": str(work / f"{model}.jsonl"),
+                "HEARTH_EGRESS_LOG": str(log),
             },
             check=False,
         )
         status = status or result.returncode
+        # The eval calls Ollama, so a missing or empty log means logging was off.
+        if not log.is_file() or not log.stat().st_size:
+            print(f"EGRESS_FAIL: no egress log for {model}", file=sys.stderr)
+            status = status or 1
+            continue
+        verdict = subprocess.run(
+            [sys.executable, "-m", "hearth_nb.egress", "summarize", str(log)],
+            cwd=work,
+            env={**env, "HEARTH_EGRESS_EVAL_MODE": "1"},
+            check=False,
+        )
+        status = status or verdict.returncode
     return status
 
 
