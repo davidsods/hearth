@@ -41,7 +41,7 @@ _EMPTY_MARKERS = frozenset({"", "(empty page)", "… [truncated]", "[truncated]"
 def url_prefetch_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_URL_PREFETCH_ENABLED_ENV)
     if raw is None or not str(raw).strip():
-        return False
+        return True
     val = str(raw).strip().lower()
     if val in {"0", "false", "no", "off"}:
         return False
