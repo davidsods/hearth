@@ -139,7 +139,10 @@ class AcceptanceSession:
             "HEARTH_OLLAMA_BASE_URL": base,
         }
         for name in _FLAGS:
-            values[name] = "1" if flag == name and flag_on else None
+            if flag == name:
+                values[name] = "1" if flag_on else "0"
+            else:
+                values[name] = None
         for key, value in values.items():
             self._old[key] = os.environ.get(key)
             if value is None:
