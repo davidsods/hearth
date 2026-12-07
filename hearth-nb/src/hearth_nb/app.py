@@ -52,6 +52,10 @@ from hearth_nb.preference_turn import (
     apply_preference_turn_before_agent,
     reset_preference_turn_memory,
 )
+from hearth_nb.skill_turn import (
+    apply_skill_turn_before_agent,
+    augment_turn_route_for_enabled_skill,
+)
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
 from hearth_nb.reminders.runtime import (
@@ -557,6 +561,11 @@ async def chat(
         turn_route = document_turn_route(turn_route, user_text)
     elif file_context:
         turn_route = document_text_tool_route(turn_route, user_text)
+    if skill_loader.skills_enabled_from_env():
+        skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+        turn_route = augment_turn_route_for_enabled_skill(
+            user_text, turn_route, skill_rt.registry
+        )
     untrusted_document_text: str | None = None
     if doc_view is not None:
         untrusted_document_text = doc_view.excerpt
@@ -677,6 +686,18 @@ async def chat(
 
         if pref_setup.model_user_text is not None:
             user_message_for_model = pref_setup.model_user_text
+
+        if skill_loader.skills_enabled_from_env():
+            skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+            skill_setup = await apply_skill_turn_before_agent(
+                user_text,
+                settings=settings,
+                registry=registry,
+                skill_registry=skill_rt.registry,
+                tracing_hook=tracing_hook,
+            )
+            if skill_setup.model_user_text is not None:
+                user_message_for_model = skill_setup.model_user_text
 
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         hook = CompositeHook([integrity, tracing_hook])
