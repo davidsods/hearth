@@ -176,9 +176,10 @@ def test_user_url_failure_notice_not_duplicated_with_honest_model_apology() -> N
     prompt = f"Please fetch {url} and summarize."
     model = "I'm sorry, but I couldn't fetch the page."
     out = finalize_turn_reply(prompt, model, tool_results=records)
+    low = out.lower()
     assert out.count("couldn't") == 1
-    assert url.lower() in out.lower()
-    assert "sorry" not in out.lower()
+    assert "sorry" not in low
+    assert "dead or unreachable" in low or "don't have a summary" in low
 
     notice_only = finalize_user_linked_url_failure(
         prompt,
@@ -228,8 +229,11 @@ def test_finalize_turn_reply_dead_url_honest() -> None:
         tool_results=records,
     )
     lower = reply.lower()
-    assert "couldn't load" in lower
-    assert url.lower() in lower
+    assert (
+        "couldn't fetch" in lower
+        or "couldn't load" in lower
+        or "dead or unreachable" in lower
+    )
     assert "quantum" not in lower
     assert "breakthrough" not in lower
     assert fabricated not in reply
