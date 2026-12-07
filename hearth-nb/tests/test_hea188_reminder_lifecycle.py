@@ -87,8 +87,11 @@ def test_no_source_message_id_leak_in_chat_reply(
         server.stop()
 
 
-@pytest.mark.asyncio
-async def test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) -> None:
+def test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) -> None:
+    asyncio.run(_test_telegram_lifecycle_add_update_complete_cancel(tmp_path))
+
+
+async def _test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) -> None:
     work = tmp_path / "life"
     session = AcceptanceSession(
         work,
@@ -163,8 +166,11 @@ async def test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) -> 
         session.close()
 
 
-@pytest.mark.asyncio
-async def test_cancel_no_match_stays_pending(tmp_path: Path) -> None:
+def test_cancel_no_match_stays_pending(tmp_path: Path) -> None:
+    asyncio.run(_test_cancel_no_match_stays_pending(tmp_path))
+
+
+async def _test_cancel_no_match_stays_pending(tmp_path: Path) -> None:
     session = AcceptanceSession(
         tmp_path / "nomatch",
         flag="HEARTH_NB_REMINDERS_ENABLED",
@@ -189,8 +195,13 @@ async def test_cancel_no_match_stays_pending(tmp_path: Path) -> None:
         session.close()
 
 
-@pytest.mark.asyncio
-async def test_cancel_tool_prompts_for_approval(
+def test_cancel_tool_prompts_for_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(_test_cancel_tool_prompts_for_approval(tmp_path, monkeypatch))
+
+
+async def _test_cancel_tool_prompts_for_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
