@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import pwd
 import subprocess
 import sys
 from pathlib import Path
 
 from hearth_nb.telegram_token_source import (
     TokenSourceKind,
+    explicit_token_file_needs_getme_proof,
+    load_token_for_source,
     resolve_nb_telegram_token_source,
 )
 
@@ -16,10 +20,43 @@ CUTOVER_DEFAULTS_KEY = "hearthNbCutoverEnabled"
 # Intentionally not read from process environment: Application Support `.env` is sourced
 # by hearth-nb launch/bootstrap wrappers and must not be able to enable cutover.
 CUTOVER_ENV_VAR = "HEARTH_NB_CUTOVER"
+# Absolute binary. A sourced .env must not be able to put a fake `defaults` on PATH.
+DEFAULTS_BIN = "/usr/bin/defaults"
+# Fixed lookup path for the probe. Never the process PATH.
+CUTOVER_PROBE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def _truthy(value: str) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _account_home() -> str:
+    """Account home from the password database, not ``$HOME``.
+
+    A sourced ``.env`` can set HOME and point ``defaults`` at a planted plist.
+    """
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, AttributeError, OSError):
+        return ""
+
+
+def cutover_probe_env() -> dict[str, str]:
+    """Environment for the cutover ``defaults`` read.
+
+    Drops HEARTH_NB_CUTOVER, PATH, PYTHONPATH, HOME overrides, and loader
+    variables so an Application Support ``.env`` cannot steer the decision.
+    """
+    env: dict[str, str] = {"PATH": CUTOVER_PROBE_PATH}
+    home = _account_home()
+    if home:
+        env["HOME"] = home
+    for key in ("USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            env[key] = value
+    env.pop(CUTOVER_ENV_VAR, None)
+    return env
 
 
 def nb_cutover_enabled() -> bool:
@@ -27,10 +64,11 @@ def nb_cutover_enabled() -> bool:
         return False
     try:
         proc = subprocess.run(
-            ["defaults", "read", HEARTH_APP_BUNDLE_ID, CUTOVER_DEFAULTS_KEY],
+            [DEFAULTS_BIN, "read", HEARTH_APP_BUNDLE_ID, CUTOVER_DEFAULTS_KEY],
             capture_output=True,
             text=True,
             check=False,
+            env=cutover_probe_env(),
         )
     except OSError:
         return False
@@ -40,11 +78,22 @@ def nb_cutover_enabled() -> bool:
 
 
 def assert_resolved_source_allowed(home: Path | None = None) -> None:
-    """Block only when this run's resolved token source is production without cutover."""
+    """Block production sources without cutover.
+
+    An explicit token file is not a test token because an env label says so.
+    It is allowed only when getMe's id and username match an allowed test bot.
+    """
+    ref = resolve_nb_telegram_token_source(home)
+    if ref is None:
+        return
+    if explicit_token_file_needs_getme_proof(ref):
+        from hearth_nb.test_bot_token import verify_test_bot_token
+
+        verify_test_bot_token(load_token_for_source(ref, home))
+        return
     if nb_cutover_enabled():
         return
-    ref = resolve_nb_telegram_token_source(home)
-    if ref is not None and ref.kind == TokenSourceKind.PRODUCTION:
+    if ref.kind == TokenSourceKind.PRODUCTION:
         raise RuntimeError(
             "hearth-nb refuses the production Telegram token source "
             f"{ref.identifier} until cutover "

@@ -27,11 +27,21 @@ struct LaunchAgentSnapshot {
 final class DaemonManager {
     static let shared = DaemonManager()
     static var launchctlRunner: LaunchctlRunning = SystemLaunchctlRunner.shared
+    /// Preferences for engine + cutover. Tests inject a suite; the app uses standard.
+    static var preferences: UserDefaults = .standard
+    /// Home used when unloading LaunchAgent plists. Tests point this at a temp directory.
+    static var launchAgentHome: URL = FileManager.default.homeDirectoryForCurrentUser
+    /// How long to wait for launchd to drop a job. Tests set this to 0.
+    static var launchAgentGoneTimeout: TimeInterval = 10
 
     private let paths = HearthPaths.shared
 
     func activeEngineConfig() -> HearthEngineConfig {
-        HearthEngineConfig.current()
+        HearthEngineConfig.current(defaults: Self.preferences)
+    }
+
+    private func cutoverEnabled() -> Bool {
+        HearthNbCutoverStore.isEnabled(defaults: Self.preferences)
     }
 
     private func resolvedRepoRoot() -> URL? {
@@ -66,13 +76,13 @@ final class DaemonManager {
             executable: "/bin/bash",
             arguments: [script.path, repoRoot.path, paths.appSupportDirectory.path]
         )
-        if HearthNbCutoverStore.isEnabled(), activeEngineConfig().kind == .nb {
+        if cutoverEnabled(), activeEngineConfig().kind == .nb {
             try await bootstrapNbEnvironment(repoRoot: repoRoot)
         }
     }
 
     func bootstrapNbEnvironment(repoRoot: URL) async throws {
-        guard HearthNbCutoverStore.isEnabled() else {
+        guard cutoverEnabled() else {
             throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap requires cutover to be enabled")
         }
         let script = repoRoot.appendingPathComponent("scripts/hearth-nb-bootstrap.sh")
@@ -116,17 +126,51 @@ final class DaemonManager {
         let engine = HearthEngineConfig(kind: .nb)
         let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        // Keep in sync with scripts/lib/hearth-nb-cutover-env.sh: .env is sourced
+        // in a child process so it cannot change HEARTH_NB_CUTOVER,
+        // HEARTH_NB_TEST_DAEMON, PATH, HOME, or loader variables.
         let script = """
         #!/bin/bash
         set -euo pipefail
         SUP="$(cd "$(dirname "$0")/.." && pwd)"
         if [[ -f "${SUP}/.env" ]]; then
-          set -a
-          # shellcheck disable=SC1091
-          source "${SUP}/.env"
-          set +a
+          _hearth_saw_ok=0
+          _hearth_line=""
+          while IFS= read -r _hearth_line || [[ -n "${_hearth_line}" ]]; do
+            if [[ "${_hearth_saw_ok}" -eq 0 ]]; then
+              [[ "${_hearth_line}" == "HEARTH_DOTENV_IMPORT_OK=1" ]] || exit 1
+              _hearth_saw_ok=1
+              continue
+            fi
+            [[ "${_hearth_line}" == *=* ]] || continue
+            _hearth_key="${_hearth_line%%=*}"
+            case "${_hearth_key}" in
+              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|DYLD_LIBRARY_PATH|DYLD_FRAMEWORK_PATH|DYLD_INSERT_LIBRARIES|DYLD_FALLBACK_LIBRARY_PATH|LD_LIBRARY_PATH|LD_PRELOAD|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON)
+                continue
+                ;;
+              *[!A-Za-z0-9_]*|[0-9]*)
+                continue
+                ;;
+            esac
+            export "${_hearth_line}"
+          done < <(/bin/bash -c '
+            set -euo pipefail
+            set -a
+            # shellcheck disable=SC1090
+            source "$1"
+            set +a
+            unset HEARTH_NB_CUTOVER
+            unset HEARTH_NB_TEST_DAEMON
+            unset PATH PYTHONPATH PYTHONHOME PYTHONEXECUTABLE HOME
+            unset DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_INSERT_LIBRARIES
+            unset DYLD_FALLBACK_LIBRARY_PATH LD_LIBRARY_PATH LD_PRELOAD
+            printf "%s\\n" "HEARTH_DOTENV_IMPORT_OK=1"
+            /usr/bin/env
+          ' _ "${SUP}/.env")
+          [[ "${_hearth_saw_ok}" -eq 1 ]] || exit 1
         fi
         unset HEARTH_NB_CUTOVER
+        unset HEARTH_NB_TEST_DAEMON
         exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
         """
         let data = Data(script.utf8)
@@ -264,10 +308,87 @@ final class DaemonManager {
         bootoutLaunchAgentIfLoaded(label: label)
     }
 
-    func unloadPeerEngineIfLoaded() {
-        guard HearthNbCutoverStore.isEnabled() else { return }
-        let peer = activeEngineConfig().peerLaunchAgentLabel
-        bootoutLaunchAgentIfLoaded(label: peer)
+    func launchAgentPlistURL(label: String) -> URL {
+        Self.launchAgentHome
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(label).plist")
+    }
+
+    /// Stop the job and remove its plist so login cannot load it again.
+    func stopAndUnloadLaunchAgent(label: String) throws {
+        let service = launchAgentServiceName(label: label)
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["bootout", service]
+        )
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["disable", service]
+        )
+        let plist = launchAgentPlistURL(label: label)
+        if FileManager.default.fileExists(atPath: plist.path) {
+            try FileManager.default.removeItem(at: plist)
+        }
+        waitForLaunchAgentGone(label: label)
+    }
+
+    /// Stop and unload whichever engine is not `activeLabel`. Refuse to continue if it stays loaded.
+    func enforceExclusiveEngine(keeping activeLabel: String) throws {
+        let peer = activeLabel == HearthEngineConfig.nbLaunchAgentLabel
+            ? HearthEngineConfig.legacyLaunchAgentLabel
+            : HearthEngineConfig.nbLaunchAgentLabel
+        try stopAndUnloadLaunchAgent(label: peer)
+        if launchctlJobRegistered(label: peer) {
+            throw DaemonManagerError.launchctlFailed(
+                "refusing to start \(activeLabel) while \(peer) is still loaded"
+            )
+        }
+    }
+
+    /// Cutover off, or a switch back to the legacy daemon: com.hearth.nb must not keep running.
+    func rollbackToLegacyEngine() throws {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let plistExists = FileManager.default.fileExists(atPath: launchAgentPlistURL(label: label).path)
+        let loaded = launchctlJobRegistered(label: label)
+        if !plistExists && !loaded {
+            return
+        }
+        try stopAndUnloadLaunchAgent(label: label)
+        if launchctlJobRegistered(label: label) {
+            throw DaemonManagerError.launchctlFailed("rollback left \(label) loaded")
+        }
+    }
+
+    func rollbackNbEngineIfCutoverOff() throws {
+        guard !cutoverEnabled() else { return }
+        try rollbackToLegacyEngine()
+    }
+
+    func unloadPeerEngineIfLoaded() throws {
+        try stopAndUnloadLaunchAgent(label: activeEngineConfig().peerLaunchAgentLabel)
+    }
+
+    /// After a start, exactly one of the two engine jobs may be loaded.
+    func verifyOnlyOneEngineLoaded(expectedLabel: String) throws {
+        let labels = [
+            HearthEngineConfig.legacyLaunchAgentLabel,
+            HearthEngineConfig.nbLaunchAgentLabel,
+        ]
+        func loadedLabels() -> [String] {
+            labels.filter { launchctlJobRegistered(label: $0) }
+        }
+        if loadedLabels() != [expectedLabel] {
+            for label in labels where label != expectedLabel {
+                try stopAndUnloadLaunchAgent(label: label)
+            }
+        }
+        let loaded = loadedLabels()
+        if loaded != [expectedLabel] {
+            let seen = loaded.isEmpty ? "none" : loaded.joined(separator: ", ")
+            throw DaemonManagerError.launchctlFailed(
+                "expected only \(expectedLabel) to be loaded (saw \(seen))"
+            )
+        }
     }
 
     func loadLaunchAgent() throws {
@@ -280,7 +401,11 @@ final class DaemonManager {
                     : "venv python missing — run onboarding first"
             )
         }
-        unloadPeerEngineIfLoaded()
+        if engine.kind == .legacy || !cutoverEnabled() {
+            try rollbackToLegacyEngine()
+        }
+        try enforceExclusiveEngine(keeping: engine.launchAgentLabel)
+        enableLaunchAgent(label: engine.launchAgentLabel)
         EnvConfigStore.shared.loadIntoProcessEnvironment()
         let plistURL = engine.launchAgentPlist()
         let data = try launchAgentPlistData(engine: engine)
@@ -296,6 +421,7 @@ final class DaemonManager {
         if prior == data && launchctlJobRegistered(label: engine.launchAgentLabel) {
             if let loaded = readLaunchAgentProgram(label: engine.launchAgentLabel),
                pathsMatch(loaded, wrapperPath) {
+                try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
                 return
             }
         }
@@ -311,6 +437,7 @@ final class DaemonManager {
                 "LaunchAgent program must be \(engine.daemonLaunchWrapperFileName) (saw \(seen))"
             )
         }
+        try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
     }
 
     func unloadLaunchAgent() throws {
@@ -346,8 +473,16 @@ final class DaemonManager {
         )
     }
 
-    private func waitForLaunchAgentGone(label: String, timeout: TimeInterval = 10) {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func enableLaunchAgent(label: String) {
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["enable", launchAgentServiceName(label: label)]
+        )
+    }
+
+    private func waitForLaunchAgentGone(label: String, timeout: TimeInterval? = nil) {
+        let limit = timeout ?? Self.launchAgentGoneTimeout
+        let deadline = Date().addingTimeInterval(limit)
         while Date() < deadline {
             if !launchctlJobRegistered(label: label) { return }
             Thread.sleep(forTimeInterval: 0.2)

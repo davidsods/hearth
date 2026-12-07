@@ -696,6 +696,7 @@ def _resolve_telegram_token() -> str:
     from hearth_nb.cutover import assert_resolved_source_allowed, nb_cutover_enabled
     from hearth_nb.telegram_token_source import (
         TokenSourceKind,
+        explicit_token_file_needs_getme_proof,
         load_token_for_source,
         resolve_nb_telegram_token_source,
         test_daemon_mode,
@@ -719,7 +720,9 @@ def _resolve_telegram_token() -> str:
 
     assert_resolved_source_allowed()
     token = load_token_for_source(ref)
-    if ref.kind == TokenSourceKind.TEST:
+    # Known test paths and arbitrary files both need the real getMe id+username
+    # check. An env label is not enough to treat a file as the test token.
+    if ref.kind == TokenSourceKind.TEST or explicit_token_file_needs_getme_proof(ref):
         verify_test_bot_token(token)
     return token
 

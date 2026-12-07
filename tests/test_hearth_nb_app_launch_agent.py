@@ -36,21 +36,76 @@ def test_bootstrap_script_runs_cutover_guard() -> None:
     assert "hearth_nb cutover bootstrap-guard" in script
 
 
+def _nb_launch_wrapper_source() -> str:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    start = swift.index("private func ensureNbLaunchWrapper")
+    end = swift.index("private func launchAgentPlistData", start)
+    return swift[start:end]
+
+
 def test_bootstrap_script_sources_app_support_env_then_unsets_cutover() -> None:
     script = (REPO / "scripts/hearth-nb-bootstrap.sh").read_text(encoding="utf-8")
-    assert 'source "${APP_SUPPORT}/.env"' in script
-    assert "unset HEARTH_NB_CUTOVER" in script
-    unset_idx = script.index("unset HEARTH_NB_CUTOVER")
+    lib = (REPO / "scripts/lib/hearth-nb-cutover-env.sh").read_text(encoding="utf-8")
+    assert "hearth_nb_source_dotenv_for_cutover" in script
+    assert "unset HEARTH_NB_CUTOVER" in lib
+    source_idx = script.index("hearth_nb_source_dotenv_for_cutover")
     guard_idx = script.index("hearth_nb cutover bootstrap-guard")
-    assert unset_idx < guard_idx
+    assert source_idx < guard_idx
+    # The interpreter used for the guard is chosen before .env can change PATH.
+    assert script.index("GUARD_PYTHON") < source_idx
 
 
 def test_nb_launch_wrapper_unsets_cutover_after_sourcing_env() -> None:
-    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
-    start = swift.index("ensureNbLaunchWrapper")
-    section = swift[start : start + 1200]
-    assert 'source "${SUP}/.env"' in section
+    section = _nb_launch_wrapper_source()
+    assert 'source "$1"' in section
+    assert '"${SUP}/.env"' in section
     assert "unset HEARTH_NB_CUTOVER" in section
+    assert "unset HEARTH_NB_TEST_DAEMON" in section
+    assert "/bin/bash" in section
+    assert "/usr/bin/env" in section
+    assert section.index('source "$1"') < section.index("unset HEARTH_NB_CUTOVER")
+    assert section.index("unset HEARTH_NB_CUTOVER") < section.index("/usr/bin/env")
+    assert section.index("/usr/bin/env") < section.index('exec "${SUP}/venv-nb/bin/python"')
+
+
+def test_pip_and_wheel_versions_are_pinned() -> None:
+    for relative in (
+        "scripts/hearth-nb-bootstrap.sh",
+        "scripts/hearth-daemon-bootstrap.sh",
+        "scripts/hearth-daemon-bootstrap-bundled.sh",
+    ):
+        script = (REPO / relative).read_text(encoding="utf-8")
+        assert "pip==26.3" in script, relative
+        assert "wheel==0.48.0" in script, relative
+        assert "install --upgrade pip wheel" not in script, relative
+
+
+def test_daemon_manager_switch_and_rollback_are_exclusive() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    load_start = swift.index("func loadLaunchAgent()")
+    load_end = swift.index("func unloadLaunchAgent()", load_start)
+    load = swift[load_start:load_end]
+    rollback_at = load.index("rollbackToLegacyEngine")
+    exclusive_at = load.index("enforceExclusiveEngine")
+    bootstrap_at = load.index("bootstrapLaunchAgentWithRetry")
+    verify_at = load.rindex("verifyOnlyOneEngineLoaded")
+    assert rollback_at < bootstrap_at
+    assert exclusive_at < bootstrap_at
+    assert verify_at > bootstrap_at
+    assert "verifyOnlyOneEngineLoaded" in load[:bootstrap_at]
+    rollback = swift[swift.index("func rollbackToLegacyEngine") : swift.index("func rollbackNbEngineIfCutoverOff")]
+    assert "nbLaunchAgentLabel" in rollback
+    assert "stopAndUnloadLaunchAgent" in rollback
+    peer = swift[swift.index("func unloadPeerEngineIfLoaded") : swift.index("func verifyOnlyOneEngineLoaded")]
+    assert "HearthNbCutoverStore.isEnabled() else { return }" not in peer
+    assert "removeItem" in swift[swift.index("func stopAndUnloadLaunchAgent") : swift.index("func enforceExclusiveEngine")]
+
+
+def test_engine_store_tests_do_not_write_userdefaults_standard() -> None:
+    text = (REPO / "HearthApp/HearthTests/HearthEngineStoreTests.swift").read_text(encoding="utf-8")
+    assert "UserDefaults.standard" not in text
+    assert 'suiteName: suiteName' in text or "suiteName" in text
+    assert "HearthEngineStoreTests" in text
 
 
 def test_settings_view_has_no_engine_toggle() -> None:

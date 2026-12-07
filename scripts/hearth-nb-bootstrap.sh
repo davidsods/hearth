@@ -26,13 +26,10 @@ else
   GUARD_PYTHON="$(command -v python3)"
 fi
 export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
-if [[ -f "${APP_SUPPORT}/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "${APP_SUPPORT}/.env"
-  set +a
-fi
-unset HEARTH_NB_CUTOVER
+# shellcheck source=lib/hearth-nb-cutover-env.sh
+source "${REPO_ROOT}/scripts/lib/hearth-nb-cutover-env.sh"
+# Drops HEARTH_NB_CUTOVER and PATH-style overrides from .env before the guard.
+hearth_nb_source_dotenv_for_cutover "${APP_SUPPORT}/.env"
 if ! "${GUARD_PYTHON}" -m hearth_nb cutover bootstrap-guard; then
   echo "error: hearth-nb bootstrap refused (production Telegram token source without cutover)." >&2
   exit 1
@@ -55,7 +52,8 @@ if [[ ! -x "${VENV}/bin/python" ]]; then
   "${PYTHON}" -m venv "${VENV}"
 fi
 
-"${VENV}/bin/pip" install --upgrade pip wheel >/dev/null
+# Pinned installer tools (MIT). Do not float these to latest.
+"${VENV}/bin/pip" install --upgrade 'pip==26.3' 'wheel==0.48.0' >/dev/null
 "${VENV}/bin/pip" install --require-hashes -r "${LOCK}"
 "${VENV}/bin/pip" install --no-deps -e "${NB_PKG}"
 echo "hearth-nb ready at ${VENV}/bin/python"

@@ -34,6 +34,7 @@ def _fake_hearth_home(base: Path) -> None:
     agents = base / "Library/LaunchAgents"
     agents.mkdir(parents=True)
     (agents / "com.hearth.daemon.plist").write_text("plist", encoding="utf-8")
+    (agents / "com.hearth.nb.plist").write_text("plist", encoding="utf-8")
     apps = base / "Applications"
     apps.mkdir(parents=True)
     hearth_app = apps / "Hearth.app"
@@ -106,9 +107,26 @@ def test_keep_data_removes_app_and_agent_only():
         assert FAKE_TOKEN not in proc.stdout
         assert not (home / "Applications/Hearth.app").exists()
         assert not (home / "Library/LaunchAgents/com.hearth.daemon.plist").exists()
+        assert not (home / "Library/LaunchAgents/com.hearth.nb.plist").exists()
+        calls = (home / ".test-host-stubs" / "calls.log").read_text(encoding="utf-8")
+        assert "com.hearth.nb" in calls
+        assert "com.hearth.daemon" in calls
         assert (home / "Library/Application Support/Hearth/data/hearth.db").is_file()
         assert (home / "Library/Application Support/Hearth/secrets/telegram-bot-token").is_file()
         assert (home / "Library/Preferences/com.hearth.app.plist").is_file()
+
+
+def test_uninstall_removes_nb_launch_agent():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        _fake_hearth_home(home)
+        proc = _run_uninstall({"HOME": str(home)}, "--keep-data", "--yes")
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        assert FAKE_TOKEN not in proc.stdout
+        assert not (home / "Library/LaunchAgents/com.hearth.nb.plist").exists()
+        calls = (home / ".test-host-stubs" / "calls.log").read_text(encoding="utf-8")
+        assert "bootout" in calls
+        assert "com.hearth.nb" in calls
 
 
 def test_remove_everything_wipes_data_and_secrets():
@@ -121,6 +139,7 @@ def test_remove_everything_wipes_data_and_secrets():
         assert FAKE_TOKEN not in proc.stdout
         assert not (home / "Applications/Hearth.app").exists()
         assert not (home / "Library/LaunchAgents/com.hearth.daemon.plist").exists()
+        assert not (home / "Library/LaunchAgents/com.hearth.nb.plist").exists()
         assert not (home / "Library/Application Support/Hearth").exists()
         assert not (home / "Library/Preferences/com.hearth.app.plist").exists()
         assert not (home / ".hearth/telegram-bot-token").exists()

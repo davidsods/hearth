@@ -125,3 +125,64 @@ def test_cutover_env_does_not_enable_cutover(monkeypatch: pytest.MonkeyPatch) ->
     """Application Support ``.env`` may set HEARTH_NB_CUTOVER; it must be ignored."""
     monkeypatch.setenv("HEARTH_NB_CUTOVER", "1")
     assert nb_cutover_enabled() is False
+
+
+def test_env_label_does_not_classify_file_as_test_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.telegram_token_source import (
+        classify_token_file_path,
+        explicit_token_file_needs_getme_proof,
+    )
+
+    monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
+    token_file = tmp_path / "planted-token-file"
+    token_file.write_text("000000000:FAKE_NOT_A_TOKEN\n", encoding="utf-8")
+    ref = classify_token_file_path(token_file, tmp_path)
+    assert ref.kind != TokenSourceKind.TEST
+    assert ref.identifier == "explicit-token-file"
+    assert explicit_token_file_needs_getme_proof(ref) is True
+
+
+def test_cutover_probe_uses_absolute_defaults_and_ignores_env_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import pwd
+
+    from hearth_nb import cutover
+
+    monkeypatch.setattr(cutover.sys, "platform", "darwin")
+    monkeypatch.setenv("PATH", "/tmp/evil-bin")
+    monkeypatch.setenv("HOME", "/tmp/planted-home")
+    monkeypatch.setenv("PYTHONPATH", "/tmp/evil-py")
+    monkeypatch.setenv("HEARTH_NB_CUTOVER", "1")
+    monkeypatch.setenv("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib")
+    seen: dict[str, object] = {}
+
+    def _run(args: list[str], **kwargs: object) -> object:
+        seen["args"] = args
+        seen["env"] = kwargs.get("env")
+
+        class _Proc:
+            returncode = 0
+            stdout = "0\n"
+
+        return _Proc()
+
+    monkeypatch.setattr(cutover.subprocess, "run", _run)
+    assert nb_cutover_enabled() is False
+    assert seen["args"] == [
+        "/usr/bin/defaults",
+        "read",
+        "com.hearth.app",
+        "hearthNbCutoverEnabled",
+    ]
+    env = seen["env"]
+    assert isinstance(env, dict)
+    assert env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
+    assert env["HOME"] == pwd.getpwuid(os.getuid()).pw_dir
+    assert env["HOME"] != "/tmp/planted-home"
+    assert "HEARTH_NB_CUTOVER" not in env
+    assert "PYTHONPATH" not in env
+    assert "DYLD_INSERT_LIBRARIES" not in env

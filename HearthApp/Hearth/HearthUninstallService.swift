@@ -31,7 +31,7 @@ enum HearthUninstallService {
             return """
             Removes:
             • Hearth.app
-            • Daemon LaunchAgent (com.hearth.daemon)
+            • Daemon LaunchAgents (com.hearth.daemon and com.hearth.nb)
 
             Keeps:
             • Application Support (hearth.db, logs, .env, venv)
@@ -41,7 +41,7 @@ enum HearthUninstallService {
         case .removeEverything:
             return """
             Removes:
-            • Hearth.app and LaunchAgent
+            • Hearth.app and LaunchAgents (com.hearth.daemon and com.hearth.nb)
             • All Application Support data, logs, and Telegram secrets
             • Preferences, caches, and saved app state
             • Installer-managed clone, Homebrew Ollama/python (when receipt says so)

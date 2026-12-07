@@ -28,6 +28,7 @@ if [[ ! -x "${VENV}/bin/python" ]]; then
   "${PYTHON}" -m venv "${VENV}"
 fi
 
-"${VENV}/bin/pip" install --upgrade pip wheel >/dev/null
+# Pinned installer tools (MIT). Do not float these to latest.
+"${VENV}/bin/pip" install --upgrade 'pip==26.3' 'wheel==0.48.0' >/dev/null
 "${VENV}/bin/pip" install -e "${REPO_ROOT}[dev]"
 echo "hearth-daemon ready at ${VENV}/bin/hearth-daemon"

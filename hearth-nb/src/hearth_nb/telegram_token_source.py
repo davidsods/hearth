@@ -127,9 +127,19 @@ def classify_token_file_path(path: Path, home: Path | None = None) -> TokenSourc
     if resolved == env_file_path(home_path).resolve():
         return TokenSourceRef(TokenSourceKind.PRODUCTION, PRODUCTION_ENV_FILE_ID)
 
-    if test_daemon_mode():
-        return TokenSourceRef(TokenSourceKind.TEST, EXPLICIT_TEST_TOKEN_FILE_ID)
+    # Unknown paths are not test tokens. HEARTH_NB_TEST_DAEMON (including a value
+    # sourced from Application Support .env) must not retarget a file. Only
+    # verify_test_bot_token's getMe id + username check can accept one.
     return TokenSourceRef(TokenSourceKind.PRODUCTION, "explicit-token-file")
+
+
+def explicit_token_file_needs_getme_proof(ref: TokenSourceRef) -> bool:
+    """True when this ref is an arbitrary file, not a known test or production path.
+
+    The env label HEARTH_NB_TEST_DAEMON used to mark that file as the test token.
+    Acceptance is verify_test_bot_token (getMe id and username) and nothing else.
+    """
+    return ref.identifier in {EXPLICIT_TEST_TOKEN_FILE_ID, "explicit-token-file"}
 
 
 def locate_production_token_source(home: Path | None = None) -> TokenSourceRef | None:

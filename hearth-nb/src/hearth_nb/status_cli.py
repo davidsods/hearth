@@ -16,7 +16,6 @@ import httpx
 
 from hearth_nb.app import HearthSettings, load_settings
 from hearth_nb.secret_redaction import redact_secrets
-from hearth_nb.telegram_token_vault import find_token_in_sources
 
 FIX_NONE = "none"
 FIX_START_OLLAMA = "start_ollama"
@@ -151,12 +150,58 @@ async def check_ollama_model(settings: HearthSettings) -> tuple[CheckDetail, Che
 
 
 async def check_telegram_token() -> CheckDetail:
-    token = find_token_in_sources()
-    if not token:
-        return CheckDetail(
-            ok=False,
-            detail="Telegram bot token is not set. Paste it in the Hearth setup wizard.",
-        )
+    """Same token gate as ``hearth_nb`` telegram: no production token without cutover.
+
+    Test sources and arbitrary files go through ``verify_test_bot_token`` (getMe id
+    and username). This does not call Telegram with a production token unless
+    cutover already allows that source.
+    """
+    from hearth_nb.cutover import assert_resolved_source_allowed, nb_cutover_enabled
+    from hearth_nb.telegram_token_source import (
+        TokenSourceKind,
+        explicit_token_file_needs_getme_proof,
+        load_token_for_source,
+        resolve_nb_telegram_token_source,
+        test_daemon_mode,
+    )
+    from hearth_nb.test_bot_token import verify_test_bot_token
+
+    try:
+        ref = resolve_nb_telegram_token_source()
+        if ref is None:
+            if test_daemon_mode():
+                return CheckDetail(
+                    ok=False,
+                    detail=(
+                        "hearth-nb expected a test Telegram token source but none is configured."
+                    ),
+                )
+            if nb_cutover_enabled():
+                return CheckDetail(
+                    ok=False,
+                    detail=(
+                        "Telegram bot token is not set. Paste it in the Hearth setup wizard."
+                    ),
+                )
+            return CheckDetail(
+                ok=False,
+                detail=(
+                    "hearth-nb is not allowed to use the production Telegram bot until cutover. "
+                    "Configure a test bot under ~/.hearth/test-bot.env."
+                ),
+            )
+        assert_resolved_source_allowed()
+        token = load_token_for_source(ref)
+        if ref.kind == TokenSourceKind.TEST or explicit_token_file_needs_getme_proof(ref):
+            username = verify_test_bot_token(token)
+            return CheckDetail(ok=True, detail=f"Telegram bot @{username} verified.")
+    except RuntimeError as exc:
+        return CheckDetail(ok=False, detail=str(exc))
+
+    return await _telegram_getme(token)
+
+
+async def _telegram_getme(token: str) -> CheckDetail:
     url = f"https://api.telegram.org/bot{token}/getMe"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:

@@ -32,6 +32,86 @@ def test_build_menu_status_off_when_launchd_missing(monkeypatch: pytest.MonkeyPa
     assert doc.state == MenuState.OFF
 
 
+def test_status_does_not_use_production_token_without_cutover(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from hearth_nb.status_cli import check_telegram_token
+
+    home = tmp_path / "home"
+    secrets = home / "Library/Application Support/Hearth/secrets"
+    secrets.mkdir(parents=True)
+    probe = "000000000:FAKE_NOT_A_TOKEN"
+    (secrets / "telegram-bot-token").write_text(probe + "\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HEARTH_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
+
+    def _forbid_token_use(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("status used a Telegram token without cutover")
+
+    monkeypatch.setattr(
+        "hearth_nb.telegram_token_vault.find_token_in_sources", _forbid_token_use
+    )
+    monkeypatch.setattr(
+        "hearth_nb.telegram_token_source.load_token_for_source", _forbid_token_use
+    )
+    monkeypatch.setattr("hearth_nb.test_bot_token._fetch_get_me", _forbid_token_use)
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _forbid_token_use)
+
+    detail = asyncio.run(check_telegram_token())
+    assert detail.ok is False
+    assert "cutover" in detail.detail
+    assert probe not in detail.detail
+
+
+def test_status_checks_production_token_when_cutover_on(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from hearth_nb.status_cli import check_telegram_token
+
+    home = tmp_path / "home"
+    secrets = home / "Library/Application Support/Hearth/secrets"
+    secrets.mkdir(parents=True)
+    probe = "000000000:FAKE_NOT_A_TOKEN"
+    (secrets / "telegram-bot-token").write_text(probe + "\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HEARTH_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: True)
+
+    class _Response:
+        def json(self) -> dict[str, object]:
+            return {"ok": True, "result": {"username": "example_bot"}}
+
+    class _Client:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def get(self, url: str) -> _Response:
+            assert url.startswith("https://api.telegram.org/bot")
+            assert url.endswith("/getMe")
+            return _Response()
+
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    detail = asyncio.run(check_telegram_token())
+    assert detail.ok is True
+    assert detail.detail == "Telegram bot @example_bot verified."
+    assert probe not in detail.detail
+
+
 def test_run_status_emits_json(capsys) -> None:
     from hearth_nb.status_cli import RuntimeStatusDocument, run_status
 

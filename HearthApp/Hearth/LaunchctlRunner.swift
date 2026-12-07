@@ -30,16 +30,26 @@ final class FakeLaunchctlRunner: LaunchctlRunning {
     private(set) var calls: [(String, [String])] = []
     var responses: [String: String] = [:]
     var throwLabels: Set<String> = []
+    /// Targets that stay "loaded" after bootout/disable, so exclusivity checks can fail closed.
+    var ignoreBootoutTargets: Set<String> = []
+    private var unloadedTargets: Set<String> = []
 
     func capture(executable: String, arguments: [String]) throws -> String {
         calls.append((executable, arguments))
         guard executable == "/bin/launchctl" else { return "" }
-        if arguments.first == "print", arguments.count >= 2 {
-            let label = arguments[1]
-            if throwLabels.contains(label) {
+        let action = arguments.first ?? ""
+        let target = arguments.count >= 2 ? arguments[1] : ""
+        if action == "bootout" || action == "disable" {
+            if !ignoreBootoutTargets.contains(target) {
+                unloadedTargets.insert(target)
+            }
+            return ""
+        }
+        if action == "print" {
+            if throwLabels.contains(target) || unloadedTargets.contains(target) {
                 throw DaemonManagerError.launchctlFailed("not found")
             }
-            return responses[label] ?? ""
+            return responses[target] ?? ""
         }
         return ""
     }
