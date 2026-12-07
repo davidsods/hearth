@@ -1,0 +1,559 @@
+"""Local CSV/XLSX parse and deterministic aggregate answers (HEA-89).
+
+Libraries: stdlib ``csv`` and ``openpyxl`` (MIT) read-only with ``data_only=True``.
+Formulas are never evaluated; macro-enabled ``.xlsm`` files are rejected.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from hearth_nb.documents.extract import classify_document
+from hearth_nb.documents.limits import COULD_NOT_READ, user_message_for_reason
+from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
+
+if TYPE_CHECKING:
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.documents.types import InboundDocument
+
+logger = logging.getLogger(__name__)
+
+SHEET_MAX_ROWS = 5_000
+SHEET_MAX_COLUMNS = 64
+SHEET_SAMPLE_ROWS = 5
+
+SheetOp = Literal["sum", "mean", "min", "max", "count", "group_max"]
+
+_COL_LETTER = re.compile(r"\bcolumn\s+([A-Za-z]{1,3})\b", re.IGNORECASE)
+_QUOTED = re.compile(r'"([^"]+)"|\'([^\']+)\'')
+_SUM = re.compile(r"\b(?:total|sum)\b", re.IGNORECASE)
+_MEAN = re.compile(r"\b(?:mean|average|avg)\b", re.IGNORECASE)
+_MIN = re.compile(r"\b(?:min|minimum|lowest|least)\b", re.IGNORECASE)
+_MAX = re.compile(r"\b(?:max|maximum|highest|most)\b", re.IGNORECASE)
+_COUNT = re.compile(r"\b(?:how many|count|number of)\s+rows?\b", re.IGNORECASE)
+_GROUP_MAX = re.compile(
+    r"\bwhich\s+(.+?)\s+had\s+the\s+(?:most|highest|max(?:imum)?)\s+(.+?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+_JSON_OP = re.compile(r"\{[^{}]*\"op\"\s*:\s*\"[^\"]+\"[^{}]*\}", re.DOTALL)
+
+_XLSM_SUFFIXES = frozenset({".xlsm", ".xlsb"})
+
+
+@dataclass(frozen=True, slots=True)
+class TableData:
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+
+    @property
+    def row_count(self) -> int:
+        return len(self.rows)
+
+    @property
+    def column_count(self) -> int:
+        if self.headers:
+            return len(self.headers)
+        if self.rows:
+            return len(self.rows[0])
+        return 0
+
+
+@dataclass(frozen=True, slots=True)
+class TabularParseResult:
+    ok: bool
+    kind: str
+    table: TableData | None
+    summary: str
+    reason: str
+    user_message: str
+
+
+@dataclass(frozen=True, slots=True)
+class SheetQuery:
+    op: SheetOp
+    column_index: int
+    group_column_index: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SheetComputeResult:
+    label: str
+    value: float | int | str
+    detail: str
+
+
+def is_macro_spreadsheet(filename: str) -> bool:
+    return Path(filename or "").suffix.lower() in _XLSM_SUFFIXES
+
+
+def user_message_requests_sheet_aggregate(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if _GROUP_MAX.search(stripped):
+        return True
+    if _COUNT.search(stripped):
+        return True
+    lowered = stripped.lower()
+    if "column" in lowered and any(
+        token in lowered for token in ("total", "sum", "mean", "average", "min", "max", "count")
+    ):
+        return True
+    if any(
+        pat.search(stripped)
+        for pat in (_SUM, _MEAN, _MIN, _MAX)
+    ):
+        return True
+    return False
+
+
+def column_letter_to_index(letter: str) -> int | None:
+    token = (letter or "").strip().upper()
+    if not token or not token.isalpha():
+        return None
+    index = 0
+    for ch in token:
+        index = index * 26 + (ord(ch) - ord("A") + 1)
+    return index - 1
+
+
+def _sanitize_cell(value: object) -> str:
+    text = "" if value is None else str(value)
+    return sanitize_document_text(text.replace("\x00", ""))
+
+
+def parse_numeric_cell(value: str) -> float | None:
+    raw = (value or "").strip()
+    if not raw or raw.startswith("="):
+        return None
+    cleaned = raw.replace(",", "")
+    for sym in ("$", "€", "£", "%"):
+        cleaned = cleaned.replace(sym, "")
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _pad_row(cells: list[str], width: int) -> tuple[str, ...]:
+    if width < 1:
+        width = len(cells)
+    row = [_sanitize_cell(c) for c in cells[:width]]
+    while len(row) < width:
+        row.append("")
+    return tuple(row)
+
+
+def _headers_from_first_row(first: list[str], width: int) -> tuple[str, ...]:
+    headers = _pad_row(first, width)
+    if all(h.strip() for h in headers):
+        return headers
+    return tuple(chr(ord("A") + i) for i in range(width))
+
+
+def _table_limits_ok(row_count: int, col_count: int) -> bool:
+    return row_count <= SHEET_MAX_ROWS and col_count <= SHEET_MAX_COLUMNS
+
+
+def parse_tabular_file(
+    path: Path,
+    *,
+    filename: str,
+    mime_type: str | None,
+    max_bytes: int,
+) -> TabularParseResult:
+    display = Path(filename or path.name).name
+    if is_macro_spreadsheet(display):
+        return TabularParseResult(
+            ok=False,
+            kind="",
+            table=None,
+            summary="",
+            reason="unsupported",
+            user_message=COULD_NOT_READ,
+        )
+    kind = classify_document(filename, mime_type)
+    if kind not in {"csv", "xlsx"}:
+        return TabularParseResult(
+            ok=False,
+            kind=kind or "",
+            table=None,
+            summary="",
+            reason="unsupported",
+            user_message="",
+        )
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return TabularParseResult(
+            ok=False,
+            kind=kind,
+            table=None,
+            summary="",
+            reason="corrupt",
+            user_message=user_message_for_reason("corrupt", max_bytes=max_bytes),
+        )
+    if size > max_bytes:
+        return TabularParseResult(
+            ok=False,
+            kind=kind,
+            table=None,
+            summary="",
+            reason="oversize",
+            user_message=user_message_for_reason("oversize", max_bytes=max_bytes),
+        )
+    try:
+        if kind == "csv":
+            table = _read_csv(path)
+        else:
+            table = _read_xlsx(path)
+    except Exception as exc:
+        logger.info("tabular parse failed error_type=%s", type(exc).__name__)
+        return TabularParseResult(
+            ok=False,
+            kind=kind,
+            table=None,
+            summary="",
+            reason="corrupt",
+            user_message=user_message_for_reason("corrupt", max_bytes=max_bytes),
+        )
+    if table is None:
+        return TabularParseResult(
+            ok=False,
+            kind=kind,
+            table=None,
+            summary="",
+            reason="empty",
+            user_message=COULD_NOT_READ,
+        )
+    if not _table_limits_ok(table.row_count, table.column_count):
+        return TabularParseResult(
+            ok=False,
+            kind=kind,
+            table=None,
+            summary="",
+            reason="oversize",
+            user_message=user_message_for_reason("oversize", max_bytes=max_bytes),
+        )
+    summary = build_table_summary(table)
+    return TabularParseResult(
+        ok=True,
+        kind=kind,
+        table=table,
+        summary=summary,
+        reason="ok",
+        user_message="",
+    )
+
+
+def _read_csv(path: Path) -> TableData | None:
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    rows_out: list[list[str]] = []
+    for row in csv.reader(text.splitlines()):
+        if not any(cell.strip() for cell in row):
+            continue
+        rows_out.append([_sanitize_cell(c) for c in row])
+        if len(rows_out) > SHEET_MAX_ROWS + 1:
+            break
+    if not rows_out:
+        return None
+    width = max(len(r) for r in rows_out)
+    headers = _headers_from_first_row(rows_out[0], width)
+    body = tuple(_pad_row(r, width) for r in rows_out[1:])
+    if not body and len(rows_out) == 1:
+        body = ()
+    return TableData(headers=headers, rows=body)
+
+
+def _read_xlsx(path: Path) -> TableData | None:
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        sheet = workbook.active
+        if sheet is None:
+            return None
+        rows_out: list[list[str]] = []
+        for row in sheet.iter_rows(values_only=True):
+            cells = [c for c in row]
+            if not any(c is not None and str(c).strip() for c in cells):
+                continue
+            rows_out.append([_sanitize_cell(c) for c in cells])
+            if len(rows_out) > SHEET_MAX_ROWS + 1:
+                break
+    finally:
+        workbook.close()
+    if not rows_out:
+        return None
+    width = max(len(r) for r in rows_out)
+    headers = _headers_from_first_row(rows_out[0], width)
+    body = tuple(_pad_row(r, width) for r in rows_out[1:])
+    return TableData(headers=headers, rows=body)
+
+
+def build_table_summary(table: TableData) -> str:
+    lines = [
+        f"rows={table.row_count}",
+        f"columns={table.column_count}",
+        "headers: " + ", ".join(
+            f"{chr(ord('A') + i)}={h}" for i, h in enumerate(table.headers)
+        ),
+    ]
+    sample = table.rows[:SHEET_SAMPLE_ROWS]
+    if sample:
+        lines.append("sample:")
+        lines.append(" | ".join(table.headers))
+        for row in sample:
+            lines.append(" | ".join(row))
+    return sanitize_document_text("\n".join(lines))
+
+
+def resolve_column_index(table: TableData, token: str) -> int | None:
+    text = (token or "").strip()
+    if not text:
+        return None
+    letter = column_letter_to_index(text)
+    if letter is not None and letter < table.column_count:
+        return letter
+    target = text.lower()
+    for index, header in enumerate(table.headers):
+        if header.lower() == target:
+            return index
+    return None
+
+
+def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
+    text = (user_text or "").strip()
+    group = _GROUP_MAX.search(text)
+    if group:
+        group_col = resolve_column_index(table, group.group(1).strip())
+        value_col = resolve_column_index(table, group.group(2).strip())
+        if group_col is None or value_col is None:
+            return None
+        return SheetQuery(op="group_max", column_index=value_col, group_column_index=group_col)
+    if _COUNT.search(text):
+        return SheetQuery(op="count", column_index=0)
+    op: SheetOp | None = None
+    if _SUM.search(text):
+        op = "sum"
+    elif _MEAN.search(text):
+        op = "mean"
+    elif _MIN.search(text):
+        op = "min"
+    elif _MAX.search(text):
+        op = "max"
+    else:
+        return None
+    col_token = ""
+    letter_match = _COL_LETTER.search(text)
+    if letter_match:
+        col_token = letter_match.group(1)
+    else:
+        quoted = _QUOTED.search(text)
+        if quoted:
+            col_token = quoted.group(1) or quoted.group(2) or ""
+        else:
+            for header in table.headers:
+                if re.search(rf"\b{re.escape(header)}\b", text, re.IGNORECASE):
+                    col_token = header
+                    break
+    if not col_token:
+        return None
+    index = resolve_column_index(table, col_token)
+    if index is None:
+        return None
+    return SheetQuery(op=op, column_index=index)
+
+
+def parse_model_sheet_query(raw: str, table: TableData) -> SheetQuery | None:
+    text = (raw or "").strip()
+    match = _JSON_OP.search(text)
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    op = str(payload.get("op", "")).strip().lower()
+    if op not in {"sum", "mean", "min", "max", "count", "group_max"}:
+        return None
+    col = payload.get("column")
+    if col is None:
+        return None
+    index = resolve_column_index(table, str(col))
+    if index is None:
+        return None
+    group_index = None
+    if op == "group_max":
+        group_col = payload.get("group_column")
+        if group_col is None:
+            return None
+        group_index = resolve_column_index(table, str(group_col))
+        if group_index is None:
+            return None
+    return SheetQuery(op=op, column_index=index, group_column_index=group_index)
+
+
+def execute_sheet_query(table: TableData, query: SheetQuery) -> SheetComputeResult | None:
+    if query.op == "count":
+        return SheetComputeResult(
+            label="row count",
+            value=table.row_count,
+            detail=f"rows={table.row_count}",
+        )
+    if query.op == "group_max":
+        group_i = query.group_column_index
+        if group_i is None:
+            return None
+        best_key = ""
+        best_val = float("-inf")
+        for row in table.rows:
+            if group_i >= len(row) or query.column_index >= len(row):
+                continue
+            num = parse_numeric_cell(row[query.column_index])
+            if num is None:
+                continue
+            if num > best_val:
+                best_val = num
+                best_key = row[group_i]
+        if best_val == float("-inf"):
+            return None
+        header = table.headers[query.column_index]
+        group_header = table.headers[group_i]
+        return SheetComputeResult(
+            label=f"max {group_header} by {header}",
+            value=best_key,
+            detail=f"group={best_key} value={best_val}",
+        )
+    values: list[float] = []
+    for row in table.rows:
+        if query.column_index >= len(row):
+            continue
+        num = parse_numeric_cell(row[query.column_index])
+        if num is not None:
+            values.append(num)
+    if not values and query.op != "count":
+        return None
+    header = table.headers[query.column_index]
+    if query.op == "sum":
+        total = sum(values)
+        return SheetComputeResult(label=f"sum of {header}", value=total, detail=f"sum={total}")
+    if query.op == "mean":
+        avg = sum(values) / len(values)
+        return SheetComputeResult(label=f"mean of {header}", value=avg, detail=f"mean={avg}")
+    if query.op == "min":
+        lo = min(values)
+        return SheetComputeResult(label=f"min of {header}", value=lo, detail=f"min={lo}")
+    if query.op == "max":
+        hi = max(values)
+        return SheetComputeResult(label=f"max of {header}", value=hi, detail=f"max={hi}")
+    return None
+
+
+def format_sheet_reply(filename: str, model_phrase: str, *, computed: SheetComputeResult) -> str:
+    phrase = (model_phrase or "").strip()
+    if not phrase:
+        phrase = f"The {computed.label} is {computed.value}."
+    safe_name = Path(filename or "spreadsheet").name
+    return f"I read {safe_name} (spreadsheet data). {phrase}"
+
+
+def build_sheet_op_prompt(summary: str, user_text: str) -> str:
+    return (
+        "Pick one aggregate operation for the user's spreadsheet question. "
+        "Reply with ONLY JSON, no markdown. Keys: op (sum|mean|min|max|count|group_max), "
+        "column (header name or column letter), group_column (only for group_max).\n"
+        f"TABLE_SUMMARY:\n{summary}\n\n"
+        f"QUESTION: {user_text}"
+    )
+
+
+def build_sheet_phrase_prompt(user_text: str, computed: SheetComputeResult) -> str:
+    return (
+        "Phrase a short, friendly answer using ONLY the computed result below. "
+        "Do not recalculate or guess numbers.\n"
+        f"QUESTION: {user_text}\n"
+        f"COMPUTED: {computed.detail}"
+    )
+
+
+async def maybe_deliver_spreadsheet_turn(
+    settings: HearthSettings,
+    chat_id: str,
+    caption: str,
+    document: InboundDocument,
+    *,
+    tabular: TabularParseResult | None,
+) -> str | None:
+    if not settings.sheets_enabled or not settings.document_qa_enabled:
+        return None
+    if not sheets_enabled_from_env():
+        return None
+    if tabular is None or not tabular.ok or tabular.table is None:
+        return None
+    if not user_message_requests_sheet_aggregate(caption):
+        return None
+    table = tabular.table
+    query = infer_sheet_query(caption, table)
+
+    from hearth_nb.app import chat
+
+    if query is None:
+        op_prompt = build_sheet_op_prompt(tabular.summary, caption)
+        model_raw = await chat(
+            op_prompt,
+            settings=settings,
+            chat_id=chat_id,
+            trace_channel="telegram",
+        )
+        query = parse_model_sheet_query(model_raw, table)
+        if query is None:
+            return None
+
+    computed = execute_sheet_query(table, query)
+    if computed is None:
+        return None
+
+    phrase_prompt = build_sheet_phrase_prompt(caption, computed)
+    model_phrase = await chat(
+        phrase_prompt,
+        settings=settings,
+        chat_id=chat_id,
+        trace_channel="telegram",
+    )
+    return format_sheet_reply(document.filename, model_phrase, computed=computed)
+
+
+def try_parse_before_ingest(
+    document: InboundDocument,
+    *,
+    max_bytes: int,
+) -> TabularParseResult | None:
+    if not sheets_enabled_from_env():
+        return None
+    if document.path is None or not document.path.is_file():
+        return None
+    if is_macro_spreadsheet(document.filename):
+        return None
+    kind = classify_document(document.filename, document.mime_type)
+    if kind not in {"csv", "xlsx"}:
+        return None
+    return parse_tabular_file(
+        document.path,
+        filename=document.filename,
+        mime_type=document.mime_type,
+        max_bytes=max_bytes,
+    )

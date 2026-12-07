@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import sys
 
+from hearth_nb.egress_enforce import EgressRefusedError
+from hearth_nb.egress_enforce import maybe_install_egress_enforce
 from hearth_nb.egress_logger import maybe_install_egress_logger, stop_egress_sampler
 from hearth_nb.egress_policy import summarize
 
 __all__ = [
+    "EgressRefusedError",
     "main",
+    "maybe_install_egress_enforce",
     "maybe_install_egress_logger",
     "stop_egress_sampler",
     "summarize",
 ]
+
+
+def maybe_install_egress_hooks() -> None:
+    """Audit logger (when ``HEARTH_EGRESS_LOG`` is set) and optional live enforce guard."""
+    maybe_install_egress_logger()
+    maybe_install_egress_enforce()
 
 
 def main(argv: list[str] | None = None) -> None:
