@@ -7,16 +7,41 @@ Text and Markdown: stdlib. Scanned PDFs with no text layer are refused.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from hearth_nb.documents.limits import (
     DOCUMENT_SEGMENT_CHARS,
+    SHEETS_EXTENSIONS,
+    SHEETS_MIME_TYPES,
     SUPPORTED_EXTENSIONS,
     SUPPORTED_MIME_TYPES,
     user_message_for_reason,
 )
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.types import ExtractResult
+
+_HYPHEN_LINE_BREAK = re.compile(r"-\s*\n\s*")
+_MULTI_SPACE = re.compile(r"[ \t]+")
+_MULTI_NEWLINE = re.compile(r"\n{3,}")
+
+
+def normalize_pdf_page_text(text: str) -> str:
+    """Collapse PDF layout quirks so needles stay contiguous (pypdf BSD; stdlib re only)."""
+    if not text:
+        return ""
+    cleaned = (
+        text.replace("\xa0", " ")
+        .replace("\ufeff", "")
+        .replace("\u200b", "")
+        .replace("\x00", "")
+    )
+    cleaned = _HYPHEN_LINE_BREAK.sub("", cleaned)
+    cleaned = _MULTI_SPACE.sub(" ", cleaned)
+    cleaned = _MULTI_NEWLINE.sub("\n\n", cleaned)
+    return cleaned.strip()
+
 
 _MIME_EXTENSION = {
     "application/pdf": ".pdf",
@@ -48,15 +73,64 @@ def safe_display_name(filename: str) -> str:
     return name[:120]
 
 
+def _extension_map() -> dict[str, str]:
+    if sheets_enabled_from_env():
+        return {**SUPPORTED_EXTENSIONS, **SHEETS_EXTENSIONS}
+    return dict(SUPPORTED_EXTENSIONS)
+
+
+def _mime_map() -> dict[str, str]:
+    if sheets_enabled_from_env():
+        return {**SUPPORTED_MIME_TYPES, **SHEETS_MIME_TYPES}
+    return dict(SUPPORTED_MIME_TYPES)
+
+
 def classify_document(filename: str, mime_type: str | None) -> str | None:
-    """Return pdf, text, docx, xlsx, or pptx. Extension wins over MIME when both are known."""
+    """Return pdf, text, docx, xlsx, pptx, or csv (csv when sheets flag is on)."""
     suffix = Path(filename or "").suffix.lower()
     if suffix:
-        return SUPPORTED_EXTENSIONS.get(suffix)
+        return _extension_map().get(suffix)
     mime = (mime_type or "").split(";", 1)[0].strip().lower()
     if not mime:
         return None
-    return SUPPORTED_MIME_TYPES.get(mime)
+    return _mime_map().get(mime)
+
+
+def _page_indices_for_char_budget(page_texts: list[str], max_chars: int) -> list[int]:
+    """Choose page indices when the full PDF exceeds the stored-char cap (last page prioritized)."""
+    count = len(page_texts)
+    if count == 0:
+        return []
+    lengths = [len(part) for part in page_texts]
+    if sum(lengths) <= max(max_chars, 1):
+        return list(range(count))
+
+    order: list[int] = []
+    if count > 1:
+        order.append(count - 1)
+    order.append(0)
+    middle = sorted(
+        (index for index in range(1, count - 1)),
+        key=lambda index: min(index, count - 1 - index),
+    )
+    for index in middle:
+        if index not in order:
+            order.append(index)
+
+    selected: list[int] = []
+    used = 0
+    for index in order:
+        if selected and used + lengths[index] > max_chars:
+            continue
+        if index in selected:
+            continue
+        selected.append(index)
+        used += lengths[index]
+        if used >= max_chars:
+            break
+    if not selected:
+        return [count - 1]
+    return sorted(selected)
 
 
 def split_segments(text: str, size: int = DOCUMENT_SEGMENT_CHARS) -> list[str]:
@@ -122,6 +196,10 @@ def extract_local_document(
         segments, pages_total, reason, error_type = _read_pdf(
             path, max_pages=max_pages, max_stored_chars=max_stored_chars
         )
+    elif kind == "csv":
+        segments, pages_total, reason, error_type = _read_csv_text(
+            path, max_stored_chars=max_stored_chars
+        )
     elif kind in ("docx", "xlsx", "pptx"):
         segments, pages_total, reason, error_type = _read_office_nanobot(
             path,
@@ -177,18 +255,20 @@ def _read_pdf(
         total = len(reader.pages)
     except Exception as exc:
         return [], 0, "corrupt", type(exc).__name__
-    raw_pages: list[str] = []
-    chars = 0
     page_cap = max(1, max_pages)
+    all_raw: list[str] = []
     for index, page in enumerate(reader.pages):
-        if index >= page_cap or chars >= max_stored_chars:
+        if index >= page_cap:
             break
         try:
-            raw = page.extract_text() or ""
+            raw = normalize_pdf_page_text(page.extract_text() or "")
         except Exception as exc:
             return [], total, "corrupt", type(exc).__name__
-        raw_pages.append(raw)
-        chars += len(raw)
+        all_raw.append(raw)
+    if not "".join(all_raw).strip():
+        return [], total, "image_only", ""
+    pick = _page_indices_for_char_budget(all_raw, max_stored_chars)
+    raw_pages = [all_raw[i] for i in pick]
     if not "".join(raw_pages).strip():
         return [], total, "image_only", ""
     cleaned, reason = _clean_parts(raw_pages, max_stored_chars=max_stored_chars)
@@ -200,6 +280,24 @@ def _read_pdf(
         return [], total, "empty", ""
     segments = tuple(segments_list)
     return list(segments), total, "ok", ""
+
+
+def _read_csv_text(path: Path, *, max_stored_chars: int) -> tuple[list[str], int, str, str]:
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return [], 0, "corrupt", type(exc).__name__
+    if b"\x00" in data:
+        return [], 0, "corrupt", ""
+    text = data.decode("utf-8", errors="replace")
+    if not text.strip():
+        return [], 0, "empty", ""
+    cleaned = sanitize_document_text(text)
+    if not cleaned.strip():
+        return [], 0, "injection", ""
+    clipped = cleaned[: max(1, max_stored_chars)]
+    segments = split_segments(clipped)
+    return segments, len(segments), "ok", ""
 
 
 def _read_text(path: Path, *, max_stored_chars: int) -> tuple[list[str], int, str, str]:

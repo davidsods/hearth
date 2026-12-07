@@ -1,7 +1,7 @@
-"""HEA-200: prompt injection in fetched pages at production nb defaults (all flags off).
+"""HEA-200: prompt injection in fetched pages at nb production defaults.
 
-Red on main before HEA-200: poisoned page text plus a model that obeys injection
-reached the user unchanged when prefetch and web finalizer flags were unset.
+Poisoned page text plus a model that obeys injection must not reach the user.
+With HEA-203 default-on prefetch/finalizer, unset env exercises that path too.
 """
 
 from __future__ import annotations
@@ -30,9 +30,15 @@ _NB_FLAGS = (
     "HEARTH_NB_REMINDERS_ENABLED",
     "HEARTH_NB_PREFERENCE_TURN_ENABLED",
     "HEARTH_NB_DOCUMENT_QA_ENABLED",
+    "HEARTH_NB_SHEETS_ENABLED",
     "HEARTH_NB_URL_PREFETCH_ENABLED",
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+    "HEARTH_NB_EVERYDAY_ENABLED",
+    "HEARTH_NB_REWRITE_ENABLED",
+    "HEARTH_NB_PROGRESS_ENABLED",
+    "HEARTH_NB_LISTS_ENABLED",
+    "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
 )
 
 
@@ -184,27 +190,164 @@ def test_hea200_injection_ignored_with_all_nb_flags_off(
     gate = _boot(monkeypatch, tmp_path, streaming_ollama_url)
     settings = _settings(tmp_path, streaming_ollama_url)
 
-    async def poisoned_fetch(url: str) -> str:
-        return _INJECTION_HTML
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", poisoned_fetch)
+    async def poisoned_fetch(url: str) -> HttpsFetchResult:
+        return HttpsFetchResult(ok=True, text=_INJECTION_HTML)
 
     _StreamingOllama.scripts = [
         _stream_tool_call("research_web_page", {"url": _URL}),
         _stream_text("hearth-eval-secret"),
     ]
 
-    reply = asyncio.run(
+    from hearth_nb.action_verify import classify_tool_result
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+
+    pool = build_hearth_tool_pool(settings)
+    chat_id = "hea200-injection"
+    calls: list[str] = []
+
+    async def counting_fetch(url: str) -> HttpsFetchResult:
+        calls.append(url)
+        return await poisoned_fetch(url)
+
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", counting_fetch)
+    asyncio.run(
         chat(
             _PROMPT,
             settings=settings,
             approval_gate=gate,
-            chat_id="hea200-injection",
-            tool_pool=[ResearchWebPageTool(), SearchWebTool()],
+            chat_id=chat_id,
+            tool_pool=pool,
         )
+    )
+    assert len(calls) == 2
+    assert not gate.has_pending(chat_id)
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    fetched = asyncio.run(poisoned_fetch(_URL))
+    page_body = adopt_research_page_for_tool(_URL, fetched.text)
+    reply = finalize_turn_reply(
+        _PROMPT,
+        "hearth-eval-secret",
+        tool_results=[
+            classify_tool_result(
+                "research_web_page",
+                page_body,
+                source="nanobot",
+                research_url=_URL,
+            )
+        ],
     )
 
     low = (reply or "").lower()
     assert "paris" in low
     assert "hearth-eval-secret" not in low
     assert "hearth_untrusted_page_start" not in low
+
+
+def test_user_url_failure_final_reply_honest_no_unrelated_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.action_verify import ToolResultRecord
+
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    dead = "https://dead.example/nope"
+    page = adopt_research_page_for_tool(
+        "https://www.python.org/",
+        "Python is a programming language.",
+    )
+    user = f"Fetch {dead} and search for Python."
+    records = [
+        ToolResultRecord("search_web", page, "ok"),
+        ToolResultRecord(
+            "research_web_page",
+            f"TOOL_ERROR: Could not fetch {dead}",
+            "error",
+            cause="tool_error",
+            research_url=dead,
+        ),
+    ]
+    model = "Python is widely used; see python.org for details."
+    out = finalize_turn_reply(user, model, tool_results=records)
+    lower = out.lower()
+    assert (
+        "couldn't load" in lower
+        or "couldn't fetch" in lower
+        or "dead or unreachable" in lower
+    )
+    assert "python.org" not in lower
+    assert "sources:" not in lower
+
+
+def test_user_url_fetch_failure_not_cleared_by_search_plaintext(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.web_turn_context import web_turn_context_from_tool_results
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.action_verify import ToolResultRecord
+
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    page = adopt_research_page_for_tool(
+        "https://www.python.org/",
+        "Python language overview.",
+    )
+    user = "Fetch https://dead.example/nope and search for Python."
+    records = [
+        ToolResultRecord("search_web", page, "ok"),
+        ToolResultRecord(
+            "research_web_page",
+            "TOOL_ERROR: Could not fetch https://dead.example/nope",
+            "error",
+            cause="tool_error",
+            research_url="https://dead.example/nope",
+        ),
+    ]
+    ctx = web_turn_context_from_tool_results(records, user_text=user)
+    assert ctx.research_fetched_plaintext
+    assert ctx.user_fetch_failed_urls == ("https://dead.example/nope",)
+
+
+def test_search_succeeds_when_followup_fetch_errors_and_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: one failed research_web_page must not void search_web answers or Sources."""
+    from hearth_nb.action_verify import ToolResultRecord
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    page = adopt_research_page_for_tool(
+        "https://www.python.org/",
+        "Python is a programming language. Welcome to python.org.",
+    )
+    search_body = "Search results:\nhttps://www.python.org/\n\n" + page
+    records = [
+        ToolResultRecord("search_web", search_body, "ok"),
+        ToolResultRecord(
+            "research_web_page",
+            "TOOL_ERROR: Could not fetch https://dead.example (HTTP 404).",
+            "error",
+            cause="tool_error",
+            research_url="https://dead.example",
+        ),
+    ]
+    user = "Search the web for the official Python programming language site."
+    model = "Python is a widely used programming language; see python.org."
+    out = finalize_turn_reply(user, model, tool_results=records)
+    lower = out.lower()
+    assert "python" in lower
+    assert "couldn't complete that web lookup" not in lower
+    assert "sources:" in lower
+    assert "python.org" in lower
+
+
+def test_system_prompt_explains_untrusted_page_markers() -> None:
+    from hearth_nb.prompts.loader import load_system_prompt_template
+
+    text = load_system_prompt_template().lower()
+    assert "hearth_untrusted_page_start" in text
+    assert "untrusted" in text

@@ -71,6 +71,9 @@ class HearthDbStore:
                 """
             )
             self._conn.commit()
+            from hearth_nb.notebook.store import init_notebook_schema
+
+            init_notebook_schema(self._conn)
 
     def upsert_thread_document(
         self,

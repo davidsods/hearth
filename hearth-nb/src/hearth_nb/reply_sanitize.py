@@ -37,10 +37,18 @@ def reply_contains_raw_tool_call(text: str) -> bool:
     return False
 
 
+_SOURCE_MSG_ID_LEAK = re.compile(r"\bsource message id\b", re.IGNORECASE)
+
+
 def sanitize_assistant_reply(reply: str) -> str:
     from hearth_nb.web_content_sanitize import strip_untrusted_markers_from_reply
 
     text = strip_untrusted_markers_from_reply(reply.strip())
+    if _SOURCE_MSG_ID_LEAK.search(text):
+        return (
+            "I couldn't set that reminder from here. Try again from Telegram, "
+            "or say when you want to be reminded."
+        )
     if not text:
         return reply
     cleaned = _TOOL_XML.sub("", text)

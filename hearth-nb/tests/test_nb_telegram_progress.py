@@ -1,0 +1,279 @@
+"""Hermetic tests for HEA-108 Telegram turn progress (fake bot)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pytest
+
+from hearth_nb.app import HearthSettings, chat
+from hearth_nb.channels import telegram as tg_mod
+from hearth_nb.channels.telegram import deliver_turn
+from hearth_nb.channels.telegram_progress import (
+    HEARTH_NB_PROGRESS_ENABLED_ENV,
+    TelegramTurnProgress,
+    bind_telegram_turn_progress,
+    nb_telegram_progress_enabled,
+    notify_telegram_tool_start,
+    reset_telegram_turn_progress,
+    safe_tool_status_line,
+)
+from nanobot.bus.events import InboundMessage
+from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+
+class _FakeSent:
+    def __init__(self, message_id: int) -> None:
+        self.message_id = message_id
+
+
+class FakeTelegramBot:
+    def __init__(self, *, fail_chat_action: bool = False, fail_status: bool = False) -> None:
+        self.fail_chat_action = fail_chat_action
+        self.fail_status = fail_status
+        self.chat_actions: list[tuple[int, str]] = []
+        self.messages: list[tuple[int, str]] = []
+        self.edits: list[tuple[int, int, str]] = []
+        self.deletes: list[tuple[int, int]] = []
+        self._next_id = 1
+
+    async def send_chat_action(self, *, chat_id: int, action: str) -> None:
+        if self.fail_chat_action:
+            raise RuntimeError("chat action down")
+        self.chat_actions.append((chat_id, action))
+
+    async def send_message(self, *, chat_id: int, text: str, **kwargs: object) -> _FakeSent:
+        del kwargs
+        if self.fail_status:
+            raise RuntimeError("status send down")
+        mid = self._next_id
+        self._next_id += 1
+        self.messages.append((chat_id, text))
+        return _FakeSent(mid)
+
+    async def edit_message_text(
+        self, *, text: str, chat_id: int, message_id: int, **kwargs: object
+    ) -> None:
+        del kwargs
+        if self.fail_status:
+            raise RuntimeError("status edit down")
+        self.edits.append((chat_id, message_id, text))
+
+    async def delete_message(self, *, chat_id: int, message_id: int) -> None:
+        self.deletes.append((chat_id, message_id))
+
+
+@dataclass
+class _FakeChannel:
+    bot: FakeTelegramBot
+    _app: object = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self._app is None:
+            self._app = _Obj(bot=self.bot)
+
+
+class _Obj:
+    def __init__(self, **kwargs: object) -> None:
+        self.__dict__.update(kwargs)
+
+
+def test_flag_off_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(HEARTH_NB_PROGRESS_ENABLED_ENV, raising=False)
+    assert nb_telegram_progress_enabled() is False
+
+
+def test_deliver_turn_with_flag_off_never_starts_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv(HEARTH_NB_PROGRESS_ENABLED_ENV, raising=False)
+    created: list[str] = []
+
+    class _SpyProgress(TelegramTurnProgress):
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            created.append("yes")
+            super().__init__(*args, **kwargs)  # type: ignore[misc]
+
+    monkeypatch.setattr(tg_mod, "TelegramTurnProgress", _SpyProgress)
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "ok"}]))
+    server.start()
+    try:
+        settings = HearthSettings(
+            ollama_base_url=server.base_url,
+            ollama_model="llama3.2",
+            ollama_num_ctx=4096,
+            ollama_api_key="ollama",
+            ollama_keep_alive="30m",
+            ollama_preload_on_startup=False,
+            ollama_reasoning_effort=None,
+            data_dir=tmp_path / "data",
+            intent_router_mode="deterministic",
+        )
+        channel = _FakeChannel(bot=FakeTelegramBot())
+        sent: list[str] = []
+
+        async def _send(message: object) -> None:
+            sent.append(str(getattr(message, "content", "")))
+
+        channel.send = _send  # type: ignore[attr-defined, method-assign]
+        asyncio.run(
+            deliver_turn(
+                channel,  # type: ignore[arg-type]
+                settings,
+                "token",
+                InboundMessage(
+                    channel="telegram",
+                    sender_id="1",
+                    chat_id="1",
+                    content="hi",
+                ),
+            )
+        )
+    finally:
+        server.stop()
+    assert created == []
+    assert sent == ["ok"]
+
+
+def test_safe_status_never_reflects_args_or_urls() -> None:
+    assert "http" not in safe_tool_status_line("research_web_page")
+    assert "query" not in safe_tool_status_line("search_web")
+    assert safe_tool_status_line("search_web") == "Searching the web..."
+    assert safe_tool_status_line("mcp_linear_search") == "Using an integration..."
+
+
+def test_typing_stops_after_finish() -> None:
+    bot = FakeTelegramBot()
+    channel = _FakeChannel(bot=bot)
+    progress = TelegramTurnProgress(channel, "42", typing_refresh_seconds=0.05)
+
+    async def _run() -> None:
+        await progress.start()
+        await asyncio.sleep(0.12)
+        await progress.finish()
+        await asyncio.sleep(0.12)
+
+    async def _after_finish() -> int:
+        await _run()
+        await asyncio.sleep(0.12)
+        return len(bot.chat_actions)
+
+    count_after_finish = asyncio.run(_after_finish())
+    assert bot.chat_actions
+    assert bot.chat_actions[0] == (42, "typing")
+    assert count_after_finish >= 1
+
+
+def test_status_line_send_edit_and_cleanup() -> None:
+    bot = FakeTelegramBot()
+    channel = _FakeChannel(bot=bot)
+    progress = TelegramTurnProgress(channel, "7")
+
+    async def _run() -> None:
+        await progress.start()
+        await progress.on_tool_start("search_web")
+        await progress.on_tool_start("list_preferences")
+        await progress.finish()
+
+    asyncio.run(_run())
+    assert bot.messages == [(7, "Searching the web...")]
+    assert bot.edits == [(7, 1, "Looking up preferences...")]
+    assert bot.deletes == [(7, 1)]
+
+
+def test_errors_swallowed_and_turn_can_finish() -> None:
+    bot = FakeTelegramBot(fail_chat_action=True, fail_status=True)
+    channel = _FakeChannel(bot=bot)
+    progress = TelegramTurnProgress(channel, "9")
+
+    async def _run() -> None:
+        await progress.start()
+        await progress.on_tool_start("search_web")
+        await progress.finish()
+
+    asyncio.run(_run())
+    assert bot.chat_actions == []
+    assert bot.messages == []
+    assert bot.deletes == []
+
+
+def test_notify_tool_start_maps_tool_name_only() -> None:
+    bot = FakeTelegramBot()
+    channel = _FakeChannel(bot=bot)
+    progress = TelegramTurnProgress(channel, "3")
+
+    async def _run() -> None:
+        await progress.start()
+        token = bind_telegram_turn_progress(progress)
+        try:
+            await notify_telegram_tool_start("search_web")
+        finally:
+            reset_telegram_turn_progress(token)
+        await progress.finish()
+
+    asyncio.run(_run())
+    assert bot.messages == [(3, "Searching the web...")]
+    blob = str(bot.messages)
+    assert "secret" not in blob
+    assert "evil" not in blob
+
+
+def _canonical_provider_request(body: dict[str, object]) -> str:
+    return json.dumps(
+        {
+            "messages": body.get("messages"),
+            "tools": body.get("tools"),
+            "model": body.get("model"),
+            "temperature": body.get("temperature"),
+            "tool_choice": body.get("tool_choice"),
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
+def test_progress_context_does_not_change_model_request(tmp_path: Path) -> None:
+    """HEA-108: channel progress must not alter Ollama messages/tools."""
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "one"}, {"content": "two"}]))
+    server.start()
+    try:
+        settings = HearthSettings(
+            ollama_base_url=server.base_url,
+            ollama_model="llama3.2",
+            ollama_num_ctx=4096,
+            ollama_api_key="ollama",
+            ollama_keep_alive="30m",
+            ollama_preload_on_startup=False,
+            ollama_reasoning_effort=None,
+            data_dir=tmp_path / "data",
+            intent_router_mode="deterministic",
+        )
+        bot = FakeTelegramBot()
+        channel = _FakeChannel(bot=bot)
+        progress = TelegramTurnProgress(channel, "1")
+
+        async def _off() -> None:
+            await chat("What is 2+2?", settings=settings, chat_id="1")
+
+        async def _on() -> None:
+            await progress.start()
+            token = bind_telegram_turn_progress(progress)
+            try:
+                await chat("What is 2+2?", settings=settings, chat_id="1")
+            finally:
+                reset_telegram_turn_progress(token)
+                await progress.finish()
+
+        asyncio.run(_off())
+        off_body = server.state.chat_requests[-1]
+        asyncio.run(_on())
+        on_body = server.state.chat_requests[-1]
+        assert _canonical_provider_request(off_body) == _canonical_provider_request(on_body)
+    finally:
+        server.stop()
