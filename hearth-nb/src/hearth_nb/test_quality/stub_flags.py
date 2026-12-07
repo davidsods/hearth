@@ -9,7 +9,7 @@ from typing import Any, Mapping
 STUB_CAPABILITY_FLAGS: dict[str, str | None] = {
     "reminder": "HEARTH_NB_REMINDERS_ENABLED",
     "email": None,
-    "calendar": None,
+    "calendar": "HEARTH_NB_CALENDAR_READ_ENABLED",
     "teleport": None,
     "preference": "HEARTH_NB_PREFERENCE_TURN_ENABLED",
     "skill": "HEARTH_NB_SKILLS_ENABLED",
