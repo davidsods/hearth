@@ -93,34 +93,24 @@ world-readable is refused until you `chmod 600` it.
 
 ## Test bot lanes
 
-**Numeric ids (required by hearth-nb).** The test daemon calls `getMe` on its token at startup and
-refuses any bot whose numeric id is not configured, whichever source the token came from. With no
-ids configured it refuses to start. Ids are not secrets. Set them in the daemon environment, and in
-the environment of any process that calls `run_lanes`:
+`hearth_daemon.telegram_roundtrip.run_lanes(client, lanes, repeats=...)` runs one suite per test bot
+concurrently over one Telethon client. Never open a second client on the same session
+(`AUTH_KEY_DUPLICATED`). Each lane is pinned to its chat after a numeric-id check, so a reply cannot
+be attributed to the wrong lane. Each lane needs its own daemon `HEARTH_DATA_DIR`, with that
+directory's `traces.db` as the lane's `traces_path`. `run_lanes` does not start or stop daemons, and
+the `run` command still drives one `--bot` at a time.
+
+**Numeric ids.** `run_lanes` refuses a bot whose Telegram id is not configured. Ids are not secrets.
+With no ids configured, `run_lanes` fails closed. Set them in the environment of the process that
+calls `run_lanes`:
 
 ```bash
 HEARTH_ALLOWED_TEST_BOT_IDS="<id>:hearth_test_davidsods_bot,<id>:hearth_test_1_davidsods_bot,<id>:hearth_test_2_davidsods_bot"
 ```
 
-Or fill in `ALLOWED_TEST_BOTS` in both `hearth_daemon/roundtrip_daemon.py` and
-`hearth_nb/test_bot_token.py`; the env var cannot change an id set there.
-
-**Token sources for hearth-nb**, first match wins:
-
-1. the `~/.hearth/nb-test/secrets` vault
-2. `~/.hearth/test-bot.env`
-3. `HEARTH_TEST_BOT_TOKEN`
-4. the login keychain, when `HEARTH_TEST_BOT_USERNAME` names one of the three bots. The keychain
-   service is the bot username; no other service is read.
-
-The files win even when `HEARTH_TEST_BOT_USERNAME` selects another bot. In that case startup stops
-with an error, because the token found belongs to a different bot than the one selected.
-
-**Parallel runs.** `hearth_daemon.telegram_roundtrip.run_lanes(client, lanes, repeats=...)` runs one
-suite per bot concurrently over one Telethon client. Never open a second client on the same session
-(`AUTH_KEY_DUPLICATED`). Each lane needs its own daemon `HEARTH_DATA_DIR`, with that directory's
-`traces.db` as the lane's `traces_path`. `run_lanes` does not start or stop daemons, and the `run`
-command still drives one `--bot` at a time.
+Or fill in `ALLOWED_TEST_BOTS` in `hearth_daemon/roundtrip_daemon.py`; the env var cannot change an
+id set there. The single-bot `run` CLI still only checks the `@username` allowlist (it holds no bot
+token).
 
 ## Exit codes
 
