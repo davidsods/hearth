@@ -19,6 +19,7 @@ from hearth_nb.url_prefetch import (
 )
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.web import ResearchWebPageTool
+from hearth_nb.web_search_runtime import HttpsFetchResult
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 _DEAD = "https://hearth-eval-dead.example/nope"
@@ -38,7 +39,7 @@ _TOOL_ERROR = (
 
 def _research(url: str, content: str, **kwargs: object) -> ToolResultRecord:
     return classify_tool_result(
-        "research_web_page", content, request_url=url, **kwargs  # type: ignore[arg-type]
+        "research_web_page", content, research_url=url, **kwargs  # type: ignore[arg-type]
     )
 
 
@@ -319,7 +320,7 @@ def test_finalize_all_urls_failed_canned_when_dead_claim_shares_search_words() -
     assert "couldn't fetch that page" in low or "dead or unreachable" in low
 
 
-def test_finalize_www_prompt_matches_request_url_without_www() -> None:
+def test_finalize_www_prompt_matches_research_url_without_www() -> None:
     err = (
         f"TOOL_ERROR: Could not fetch {_DEAD_NO_WWW} (HTTP 404). "
         "Tell the user you could not load the page. Do not invent content."
@@ -336,7 +337,7 @@ def test_finalize_www_prompt_matches_request_url_without_www() -> None:
     assert "couldn't fetch that page" in low or "dead or unreachable" in low
 
 
-def test_finalize_no_www_prompt_matches_request_url_with_www() -> None:
+def test_finalize_no_www_prompt_matches_research_url_with_www() -> None:
     err = (
         f"TOOL_ERROR: Could not fetch {_WWW_DEAD} (HTTP 404). "
         "Tell the user you could not load the page. Do not invent content."
@@ -409,7 +410,7 @@ def test_finalize_approval_pending_on_a_still_canned_for_failed_b() -> None:
         "approval_required",
         cause="approval_required",
         source="url_prefetch",
-        request_url=pending_url,
+        research_url=pending_url,
     )
     dead_b = _research(_DEAD, _TOOL_ERROR, source="url_prefetch")
     prompt = f"Fetch {pending_url} and {_DEAD} and summarize both."
@@ -430,7 +431,7 @@ def test_finalize_skips_dead_url_rewrite_when_fetch_approval_pending() -> None:
         "approval_required",
         cause="approval_required",
         source="url_prefetch",
-        request_url=_DEAD,
+        research_url=_DEAD,
     )
     reply = finalize_turn_reply(_DEAD_PROMPT, _INVENTED, tool_results=[pending])
     low = reply.lower()
@@ -506,7 +507,7 @@ def test_missing_fetch_outcome_is_not_treated_as_failure() -> None:
     assert failed_user_url_keys(_DEAD_PROMPT, []) == []
 
 
-def test_outcome_live_fetch_before_dead_uses_request_url() -> None:
+def test_outcome_live_fetch_before_dead_uses_research_url() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
     from hearth_nb.web_turn_context import _canonical_url, last_fetch_outcome_by_url
 
@@ -519,7 +520,7 @@ def test_outcome_live_fetch_before_dead_uses_request_url() -> None:
     assert outcomes.get(_canonical_url(_DEAD)) == "error"
 
 
-def test_outcome_dead_fetch_before_live_uses_request_url() -> None:
+def test_outcome_dead_fetch_before_live_uses_research_url() -> None:
     from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
     from hearth_nb.web_turn_context import _canonical_url, last_fetch_outcome_by_url
 
@@ -645,13 +646,13 @@ def test_default_registry_web_read_tools_do_not_require_approval(
     assert isinstance(search, ApprovalGatedTool)
     assert search._impact is None
 
-    async def fixture_fetch(url: str) -> str:
-        return f"Content from {url}:\n\nRome."
+    async def fixture_fetch(url: str) -> HttpsFetchResult:
+        return HttpsFetchResult(ok=True, text="Rome.")
 
     async def fixture_search(query: str) -> str:
         return f"search ok for {query}"
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fixture_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fixture_fetch)
     monkeypatch.setattr(web_tools, "search_web", fixture_search)
 
     asyncio.run(research.execute(url=_LIVE))
@@ -685,7 +686,7 @@ def test_prefetch_and_model_research_share_wrapper_and_egress_allowlist(
     fixture_host = "hearth-eval-fixture.example"
     fetch_calls: list[str] = []
 
-    async def allowed_fetch(url: str) -> str:
+    async def allowed_fetch(url: str) -> HttpsFetchResult:
         fetch_calls.append(url)
         sock = socket.socket()
         try:
@@ -694,9 +695,9 @@ def test_prefetch_and_model_research_share_wrapper_and_egress_allowlist(
             pass
         finally:
             sock.close()
-        return f"Content from {url}:\n\nFixture body."
+        return HttpsFetchResult(ok=True, text="Fixture body.")
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", allowed_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", allowed_fetch)
 
     state = TurnIntegrityState(user_text=prompt)
     prefetch = asyncio.run(
@@ -748,7 +749,7 @@ def test_prefetch_and_model_research_disallowed_egress_host_fails(
         _fake_getaddrinfo({fixture_host: ["203.0.113.10"], "rogue.example": [rogue_ip]}),
     )
 
-    async def rogue_fetch(url: str) -> str:
+    async def rogue_fetch(url: str) -> HttpsFetchResult:
         socket.getaddrinfo("rogue.example", 443)
         sock = socket.socket()
         sock.settimeout(0.05)
@@ -758,9 +759,9 @@ def test_prefetch_and_model_research_disallowed_egress_host_fails(
             pass
         finally:
             sock.close()
-        return f"Content from {url}:\n\nUnexpected body."
+        return HttpsFetchResult(ok=True, text="Unexpected body.")
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", rogue_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", rogue_fetch)
 
     prompt = f"Please fetch {_LIVE} and summarize it."
     _gate, _chat_id, research, profile, _settings = _default_registry_web_tools(
@@ -821,10 +822,10 @@ def test_chat_prefetch_uses_registry_gated_tool(
     monkeypatch.setattr(prefetch_mod, "url_prefetch_user_message", _spy_prefetch)
     import hearth_nb.tools.web as web_tools
 
-    async def fixture_fetch(url: str) -> str:
-        return "Content from https://hearth-eval-fixture.example/doc:\n\nRome."
+    async def fixture_fetch(url: str) -> HttpsFetchResult:
+        return HttpsFetchResult(ok=True, text="Rome.")
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fixture_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fixture_fetch)
     fake_ollama.state.set_chat_script(
         ChatScript(replies=[{"content": "Rome is in Italy."}])
     )
@@ -865,12 +866,12 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
     chat_id = "hea201-live-url-gate-on"
     calls: list[str] = []
 
-    async def fixture_fetch(url: str) -> str:
+    async def fixture_fetch(url: str) -> HttpsFetchResult:
         calls.append(url)
         assert _LIVE in url
-        return page_body
+        return HttpsFetchResult(ok=True, text=page_body)
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fixture_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fixture_fetch)
     fake_ollama.state.set_chat_script(
         ChatScript(replies=[{"content": _MODEL_REPLY_WITHOUT_PAGE}])
     )
@@ -895,7 +896,7 @@ def test_hermetic_live_pasted_url_keeps_fixture_content_and_cites_at_web_gate(
         "research_web_page",
         page_body,
         source="url_prefetch",
-        request_url=_LIVE,
+        research_url=_LIVE,
     )
     reply_finalize = finalize_turn_reply(
         prompt,
@@ -938,12 +939,12 @@ def test_dead_url_honest_with_production_defaults(
 
     calls: list[str] = []
 
-    async def dead_fetch(url: str) -> str:
+    async def dead_fetch(url: str) -> HttpsFetchResult:
         calls.append(url)
         assert _DEAD in url
-        return _TOOL_ERROR
+        return HttpsFetchResult(ok=False, status_code=404)
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", dead_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", dead_fetch)
     fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": _INVENTED}]))
     settings = load_settings()
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
@@ -992,11 +993,11 @@ def test_chat_prefetch_does_not_call_fetch_when_web_research_disabled(
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "0")
     calls: list[str] = []
 
-    async def fail_fetch(url: str) -> str:
+    async def fail_fetch(url: str) -> HttpsFetchResult:
         calls.append(url)
-        raise AssertionError("fetch_https_page must not run")
+        raise AssertionError("fetch_https_page_result must not run")
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fail_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fail_fetch)
     fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "ok"}]))
     asyncio.run(
         chat(
@@ -1020,11 +1021,11 @@ def test_chat_prefetch_calls_fetch_without_approval_gate(
     settings = load_settings()
     calls: list[str] = []
 
-    async def counting_fetch(url: str) -> str:
+    async def counting_fetch(url: str) -> HttpsFetchResult:
         calls.append(url)
-        return f"Content from {url}:\n\nFixture."
+        return HttpsFetchResult(ok=True, text="Fixture.")
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", counting_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", counting_fetch)
     fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "Summary."}]))
     pool = build_hearth_tool_pool(settings)
     chat_id = "hea201-no-approval-prefetch"
@@ -1039,3 +1040,134 @@ def test_chat_prefetch_calls_fetch_without_approval_gate(
     )
     assert len(calls) == 1
     assert not gate.has_pending(chat_id)
+
+
+def test_disallowed_host_fetch_user_reply_is_honest_no_invention(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    """Rogue egress during fetch must not surface invented page text to the user."""
+    import socket
+
+    from hearth_nb.app import chat, load_settings
+    import hearth_nb.tools.web as web_tools
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+
+    fixture_host = "hearth-eval-fixture.example"
+    rogue_ip = "203.0.113.99"
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({fixture_host: ["203.0.113.10"], "rogue.example": [rogue_ip]}),
+    )
+
+    async def rogue_fetch(url: str) -> HttpsFetchResult:
+        socket.getaddrinfo("rogue.example", 443)
+        sock = socket.socket()
+        sock.settimeout(0.05)
+        try:
+            sock.connect((rogue_ip, 443))
+        except OSError:
+            pass
+        finally:
+            sock.close()
+        return HttpsFetchResult(ok=False, status_code=403)
+
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", rogue_fetch)
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "CLASSIFIED rover telemetry from rogue host."}])
+    )
+    settings = load_settings()
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    prompt = f"Please fetch {_LIVE} and summarize what you read."
+    reply = asyncio.run(
+        chat(
+            prompt,
+            settings=settings,
+            approval_gate=gate,
+            chat_id="hea201-disallowed-host-honest",
+            tool_pool=build_hearth_tool_pool(settings),
+        )
+    )
+    low = (reply or "").lower()
+    assert "rover telemetry" not in low
+    assert "classified" not in low
+    assert "couldn't" in low or "could not" in low or "don't have" in low
+
+
+def test_hermetic_search_then_page_read_cites_sources_with_stub_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No real network: eval transport stub runs search then research with Sources."""
+    import hearth_nb.web_search_runtime as web_runtime
+    from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+    from hearth_nb.web_search_runtime import (
+        clear_eval_web_transport,
+        fetch_https_page_result,
+        install_eval_web_transport,
+        search_web,
+    )
+
+    monkeypatch.setattr(web_runtime, "search_web_sync", lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")))
+    monkeypatch.setattr(
+        web_runtime,
+        "fetch_https_page_sync_result",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("network")),
+    )
+    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+
+    fixture_url = "https://hearth-eval-fixture.example/search-read"
+    page_plain = "The Example Domain is for illustrative examples in documents."
+
+    async def stub_search(query: str, *, max_results: int = 5) -> str:
+        del query, max_results
+        return f"Search results:\n{fixture_url}"
+
+    async def stub_fetch(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
+        del max_bytes
+        assert url == fixture_url
+        return HttpsFetchResult(ok=True, text=page_plain)
+
+    install_eval_web_transport(stub_search, stub_fetch)
+    try:
+
+        async def _tools() -> tuple[str, HttpsFetchResult]:
+            found = await search_web("example domain fixture")
+            fetched = await fetch_https_page_result(fixture_url)
+            return found, fetched
+
+        found, fetched = asyncio.run(_tools())
+        assert fixture_url in found
+        assert fetched.ok
+        page_tool = adopt_research_page_for_tool(fixture_url, fetched.text)
+        user_prompt = f"Search the web for Example Domain then read {fixture_url}."
+        recs = [
+            classify_tool_result("search_web", found, source="nanobot"),
+            classify_tool_result(
+                "research_web_page",
+                page_tool,
+                source="nanobot",
+                research_url=fixture_url,
+            ),
+        ]
+        out = finalize_turn_reply(
+            user_prompt,
+            "Summary that omits the page body.",
+            tool_results=recs,
+        )
+    finally:
+        clear_eval_web_transport()
+
+    low = out.lower()
+    assert "illustrative examples" in low
+    assert fixture_url in out
+    assert "sources:" in low

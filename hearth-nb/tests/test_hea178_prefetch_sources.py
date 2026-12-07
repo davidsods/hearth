@@ -84,14 +84,17 @@ def test_chat_prefetch_reply_includes_source_url(
     prompt = f"Please summarize {url}"
     calls: list[str] = []
 
-    async def counting_fetch(fetch_url: str) -> str:
+    from hearth_nb.web_search_runtime import HttpsFetchResult
+
+    async def counting_fetch(fetch_url: str) -> HttpsFetchResult:
         calls.append(fetch_url)
-        return (
-            f"Content from {url}:\n\n"
-            "Example Domain is for use in illustrative examples in documents."
+        assert fetch_url == url
+        return HttpsFetchResult(
+            ok=True,
+            text="Example Domain is for use in illustrative examples in documents.",
         )
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", counting_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", counting_fetch)
     asyncio.run(
         chat(
             prompt,
@@ -115,7 +118,7 @@ def test_chat_prefetch_reply_includes_source_url(
                 "research_web_page",
                 page,
                 source="url_prefetch",
-                request_url=url,
+                research_url=url,
             )
         ],
     )

@@ -8,7 +8,8 @@ from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
-from hearth_nb.web_search_runtime import fetch_https_page
+from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+from hearth_nb.web_search_runtime import fetch_https_page_result
 from hearth_nb.web_search_runtime import search_web
 from nanobot.agent.tools.base import Tool, ToolResult
 
@@ -31,6 +32,8 @@ class SearchWebTool(Tool):
 
         if not web_research_enabled_from_env():
             return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
+        body = ""
+        # Close user_egress_tool (declared host scope) before return, including after exceptions.
         with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
             try:
                 from hearth_nb.web_content_sanitize import sanitize_search_web_tool_body
@@ -38,7 +41,7 @@ class SearchWebTool(Tool):
                 body = sanitize_search_web_tool_body(await search_web(query))
             except Exception as exc:  # noqa: BLE001 — user-facing tool error
                 body = f"TOOL_ERROR: search_web failed ({type(exc).__name__})"
-            return ToolResult(body)
+        return ToolResult(body)
 
 
 class ResearchWebPageTool(Tool):
@@ -60,13 +63,16 @@ class ResearchWebPageTool(Tool):
         if not web_research_enabled_from_env():
             return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
         host = host_from_https_url(url)
-        declared = (host,) if host else ()
-        with user_egress_tool("research_web_page", declared_hosts=declared):
-            if not host:
-                return ToolResult("TOOL_ERROR: research_web_page requires an https URL")
+        if not host:
+            return ToolResult("TOOL_ERROR: research_web_page requires an https URL")
+        body = ""
+        with user_egress_tool("research_web_page", declared_hosts=(host,)):
             try:
-                raw = await fetch_https_page(url)
-                body = adopt_research_page_for_tool(url, raw)
-            except Exception as exc:  # noqa: BLE001
-                body = f"TOOL_ERROR: research_web_page failed ({type(exc).__name__})"
-            return ToolResult(body)
+                fetched = await fetch_https_page_result(url)
+                if not fetched.ok:
+                    body = RESEARCH_FETCH_FAILED_MESSAGE
+                else:
+                    body = adopt_research_page_for_tool(url, fetched.text)
+            except Exception:  # noqa: BLE001 — user-facing tool error
+                body = RESEARCH_FETCH_FAILED_MESSAGE
+        return ToolResult(body)

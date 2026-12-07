@@ -28,9 +28,11 @@ from hearth_nb.web_turn_reply import (
     _EMPTY_PAGE_REPLY,
     _PLAIN_FETCH_FAILURE,
     could_not_load_url_notice,
+    finalize_user_linked_url_failure,
     finalize_web_turn_reply_from_tools,
     grounded_fallback_from_page,
     reply_shares_fetched_page,
+    sources_for_reply,
 )
 
 
@@ -61,7 +63,7 @@ def _finalize_baseline_dead_url_honest(
 ) -> str:
     if not urls_from_user_text(user_text):
         return reply
-    ctx = web_turn_context_from_tool_results(tool_results)
+    ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
     if "research_web_page" not in ctx.tools_invoked:
         return reply
 
@@ -104,27 +106,45 @@ def finalize_turn_reply(
         tool_results=tool_results,
         pattern_saved=pattern_saved,
     )
-    web_ctx = web_turn_context_from_tool_results(tool_results)
+    web_ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
     failed_urls = failed_user_url_keys(user_text, tool_results)
     succeeded_urls = succeeded_user_url_keys(user_text, tool_results)
     blocked_urls = research_approval_blocked_urls(tool_results)
     failed_for_notice = [u for u in failed_urls if u not in blocked_urls]
     text = _finalize_baseline_dead_url_honest(user_text, text, tool_results)
     text = finalize_web_turn_reply_from_tools(user_text, text, tool_results)
+    if web_ctx.user_fetch_failed_urls and succeeded_urls:
+        text = finalize_user_linked_url_failure(
+            user_text,
+            text,
+            user_fetch_failed_urls=web_ctx.user_fetch_failed_urls,
+            research_fetched_plaintext=web_ctx.research_fetched_plaintext,
+        )
     if (
         failed_for_notice
         and succeeded_urls
         and "research_web_page" in web_ctx.tools_invoked
     ):
         text = _append_failed_url_notices(text, failed_for_notice)
+    reply_sources = sources_for_reply(
+        web_ctx.source_urls,
+        user_fetch_failed_urls=web_ctx.user_fetch_failed_urls,
+        user_text=user_text,
+    )
+    linked_urls = urls_from_user_text(user_text or "")
+    partial_url_failures = bool(
+        web_ctx.user_fetch_failed_urls
+        and linked_urls
+        and set(linked_urls) - set(web_ctx.user_fetch_failed_urls)
+    )
     text = ensure_web_sources_cited(
         text,
-        sources=list(web_ctx.source_urls),
+        sources=reply_sources,
         titles=web_ctx.source_titles,
         research_tool_error=web_ctx.research_tool_error,
         page_truncated=web_ctx.page_truncated,
+        partial_user_url_failures=partial_url_failures,
     )
-    text = redact_secrets(text)
     text = verify_claimed_actions(
         user_text,
         text,
