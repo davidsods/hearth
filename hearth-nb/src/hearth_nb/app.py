@@ -539,6 +539,7 @@ async def chat(
     uploaded_file_context: str | None = None,
     turn_route: TurnRoute | None = None,
     source_message_id: str | None = None,
+    reply_target_text: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
@@ -553,7 +554,9 @@ async def chat(
         if pending_reply is not None:
             return pending_reply
 
-    turn_route = turn_route or await resolve_turn_route(user_text, settings)
+    turn_route = turn_route or await resolve_turn_route(
+        user_text, settings, reply_target_text=reply_target_text
+    )
     from hearth_nb.documents.prompt import (
         DocumentView,
         prepare_uploaded_file_context_message,
@@ -767,6 +770,16 @@ async def chat(
 
         if pref_setup.model_user_text is not None:
             user_message_for_model = pref_setup.model_user_text
+
+        from hearth_nb.rewrite_turn import apply_rewrite_turn_setup
+
+        rewrite_setup = apply_rewrite_turn_setup(
+            user_text,
+            turn_route,
+            reply_target_text=reply_target_text,
+        )
+        if rewrite_setup.model_user_text is not None:
+            user_message_for_model = rewrite_setup.model_user_text
 
         if skill_loader.skills_enabled_from_env():
             skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
