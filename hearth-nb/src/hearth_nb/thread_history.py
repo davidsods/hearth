@@ -30,8 +30,9 @@ _TOOL_NARRATION = re.compile(
     r"\b(?:research_web_page|search_web)\b[^\n]{0,60}\breturned\b",
     re.IGNORECASE,
 )
-_PAGE_START = re.compile(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)")
-_PAGE_END = re.compile(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)")
+# Whole lines only. The sanitizer drops the same shape; an inline mention must not count.
+_PAGE_START_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)\Z")
+_PAGE_END_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)\Z")
 
 
 def thread_history_enabled() -> bool:
@@ -76,53 +77,76 @@ def fence_untrusted_tool_output(text: str) -> str:
 
 
 def fence_is_closed(text: str) -> bool:
-    """A wrapped page has one matching start and end. Tool errors have neither."""
-    starts = _PAGE_START.findall(text or "")
-    ends = _PAGE_END.findall(text or "")
+    """A wrapped page has one matching whole-line start and end. Tool errors have neither."""
+    starts: list[str] = []
+    ends: list[str] = []
+    start_at = -1
+    end_at = -1
+    for index, line in enumerate((text or "").splitlines()):
+        stripped = line.strip()
+        start = _PAGE_START_LINE.fullmatch(stripped)
+        end = _PAGE_END_LINE.fullmatch(stripped)
+        if start:
+            starts.append(start.group(1))
+            start_at = index
+        elif end:
+            ends.append(end.group(1))
+            end_at = index
     if not starts and not ends:
         return True
-    return len(starts) == 1 and starts == ends and text.find(starts[0]) < text.rfind(ends[0])
+    return len(starts) == 1 and starts == ends and start_at < end_at
 
 
-def _fence_truncated(payload: str, budget: int) -> str:
-    """Truncate plaintext first, then fence, so the stored fence is always closed."""
-    payload = _plain_tool_text(payload)
-    if not payload or budget <= 0:
+def _fence_tool_and_reply(tool: str, reply: str, budget: int) -> str:
+    """Fence tool text and the reply. The reply is reserved; only the tool text is trimmed."""
+    tool = _plain_tool_text(tool)
+    reply = _plain_tool_text(reply)
+    if budget <= 0 or (not tool and not reply):
         return ""
     overhead = len(fence_untrusted_tool_output("x")) - 1
     room = budget - overhead
     if room < 1:
         return ""
-    chunk = payload[:room]
-    fenced = fence_untrusted_tool_output(chunk)
-    while fenced and len(fenced) > budget and chunk:
-        overflow = len(fenced) - budget
-        chunk = chunk[: max(0, len(chunk) - overflow)]
-        fenced = fence_untrusted_tool_output(chunk) if chunk.strip() else ""
+    reply_keep = reply[:room]
+    tool_room = room - len(reply_keep) - (2 if tool and reply_keep else 0)
+    tool_keep = tool[: max(0, tool_room)]
+
+    def _chunk() -> str:
+        if tool_keep and reply_keep:
+            return f"{tool_keep}\n\n{reply_keep}"
+        return tool_keep or reply_keep
+
+    chunk = _chunk().strip()
+    fenced = fence_untrusted_tool_output(chunk) if chunk else ""
+    while fenced and len(fenced) > budget and tool_keep:
+        overflow = max(1, len(fenced) - budget)
+        tool_keep = tool_keep[: max(0, len(tool_keep) - overflow)].rstrip()
+        chunk = _chunk().strip()
+        fenced = fence_untrusted_tool_output(chunk) if chunk else ""
+    while fenced and len(fenced) > budget and reply_keep:
+        overflow = max(1, len(fenced) - budget)
+        reply_keep = reply_keep[: max(0, len(reply_keep) - overflow)].rstrip()
+        chunk = _chunk().strip()
+        fenced = fence_untrusted_tool_output(chunk) if chunk else ""
     if not fenced or not fence_is_closed(fenced):
         return ""
     return fenced
 
 
-def _untrusted_payload(reply: str, tool_outputs: Sequence[str]) -> str | None:
-    """Raw text to fence, or None when the turn did not use untrusted output.
+def _untrusted_parts(reply: str, tool_outputs: Sequence[str]) -> tuple[str, str] | None:
+    """Tool text and reply to fence, or None when the turn did not use untrusted output.
 
     Any reply from a turn that produced tool output is untrusted, including a
     partial quote. A reply that is itself tool output is untrusted too.
     """
-    outputs = [_plain_tool_text(redact_secrets(raw)) for raw in tool_outputs]
+    outputs = [redact_secrets(raw).strip() for raw in tool_outputs]
     outputs = [text for text in outputs if text]
-    cleaned = _plain_tool_text(redact_secrets(reply))
+    cleaned = redact_secrets(reply).strip()
     if outputs:
-        parts: list[str] = []
-        seen: set[str] = set()
-        for text in [*outputs, cleaned]:
-            if text and text not in seen:
-                seen.add(text)
-                parts.append(text)
-        return "\n\n".join(parts)
+        reply_part = "" if cleaned in outputs else cleaned
+        return "\n\n".join(outputs), reply_part
     if cleaned and _is_tool_output_derived(cleaned):
-        return cleaned
+        return "", cleaned
     return None
 
 
@@ -238,24 +262,27 @@ class ThreadHistory:
         reply: str,
         *,
         tool_outputs: Sequence[str] | None = None,
+        untrusted: bool = False,
     ) -> None:
         user_text = redact_secrets(user_text)
         reply = redact_secrets(reply)
-        payload = _untrusted_payload(reply, tool_outputs or ())
-        if payload is None:
+        parts = _untrusted_parts(reply, tool_outputs or ())
+        if parts is None and untrusted:
+            parts = ("", reply.strip())
+        if parts is None:
             user_text, stored = _fit_plain(user_text, reply, self._max_chars)
-            untrusted = False
+            stored_untrusted = False
         else:
-            user_text, stored = _fit_untrusted(user_text, payload, self._max_chars)
-            untrusted = True
+            tool_text, reply_text = parts
+            user_text, stored = _fit_untrusted(user_text, tool_text, reply_text, self._max_chars)
+            stored_untrusted = True
+        # Always keep the pair. A missing assistant half makes _recent_turns drop the chat.
         if not user_text and not stored:
             return
         with self._store.transaction():
             session = self._store.load(self._key) or Session(key=self._key)
-            if user_text:
-                session.add_message("user", user_text, **{_UNTRUSTED: False})
-            if stored:
-                session.add_message("assistant", stored, **{_UNTRUSTED: untrusted})
+            session.add_message("user", user_text, **{_UNTRUSTED: False})
+            session.add_message("assistant", stored, **{_UNTRUSTED: stored_untrusted})
             session.messages = _recent_turns(session.messages, self._max_chars)
             self._store.save(session)
 
@@ -268,8 +295,8 @@ def _fit_plain(user_text: str, reply: str, max_chars: int) -> tuple[str, str]:
     return user_text, reply
 
 
-def _fit_untrusted(user_text: str, payload: str, max_chars: int) -> tuple[str, str]:
-    """Keep a closed fence inside ``max_chars`` by shortening the page, not the wrapper."""
+def _fit_untrusted(user_text: str, tool_text: str, reply: str, max_chars: int) -> tuple[str, str]:
+    """Keep a closed fence inside ``max_chars``. The reply is kept; the page is what shrinks."""
     if max_chars < 1:
         return "", ""
     overhead = len(fence_untrusted_tool_output("x")) - 1
@@ -280,4 +307,4 @@ def _fit_untrusted(user_text: str, payload: str, max_chars: int) -> tuple[str, s
     if half < user_cap and max_chars - half > overhead:
         user_cap = half
     user_text = user_text[: max(0, user_cap)]
-    return user_text, _fence_truncated(payload, max_chars - len(user_text))
+    return user_text, _fence_tool_and_reply(tool_text, reply, max_chars - len(user_text))

@@ -86,9 +86,18 @@ def test_flag_on_request_replays_earlier_turn(model, monkeypatch, tmp_path, firs
     assert answer in finalized
     _chat(followup)
 
-    assert requests[-1]["messages"] == _messages(
-        ("user", first), ("assistant", finalized), ("user", followup)
-    )
+    if followup == "Summarize that":
+        messages = requests[-1]["messages"]
+        blob = "\n".join(str(message.get("content") or "") for message in messages)
+        assert "The library will be renovated in July." in blob
+        assert "library renovation" in blob
+        assert "HEARTH_UNTRUSTED_PAGE_START:" in blob
+        assert "The library will be renovated in July." not in _outside_fence(blob)
+        assert not any(message["role"] == "assistant" for message in messages)
+    else:
+        assert requests[-1]["messages"] == _messages(
+            ("user", first), ("assistant", finalized), ("user", followup)
+        )
     assert list((tmp_path / "data" / "nb").rglob("sessions.sqlite3"))
     assert not (tmp_path / "home" / ".nanobot").exists()
 
@@ -222,12 +231,17 @@ def test_tool_output_is_stored_untrusted_and_not_replayed_as_assistant(tmp_path,
 def _closed_fence(text: str) -> str:
     import re
 
-    starts = re.findall(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)", text)
-    ends = re.findall(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)", text)
-    assert starts and starts == ends, text
-    assert text.find(f"HEARTH_UNTRUSTED_PAGE_START:{starts[0]}") < text.find(
-        f"HEARTH_UNTRUSTED_PAGE_END:{ends[0]}"
-    )
+    starts: list[str] = []
+    ends: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        start = re.fullmatch(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)", stripped)
+        end = re.fullmatch(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)", stripped)
+        if start:
+            starts.append(start.group(1))
+        elif end:
+            ends.append(end.group(1))
+    assert len(starts) == 1 and starts == ends, text
     return starts[0]
 
 
@@ -278,6 +292,113 @@ def test_marker_strings_in_a_page_stay_inside_the_fence(tmp_path, monkeypatch):
     assert "HEARTH_NB_UNTRUSTED_TOOL_OUTPUT" not in outside
     assert "HEARTH_NB_REPLAY_ASSISTANT" not in outside
     assert not any(message["role"] == "assistant" for message in replay)
+
+
+def test_inline_page_marker_does_not_erase_earlier_turns(tmp_path, monkeypatch):
+    """An inline fence token is data. It must not drop this turn or the one before it."""
+    from hearth_nb.thread_history import ThreadHistory
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "nb").mkdir()
+    history = ThreadHistory(tmp_path / "nb", "inline", 4096)
+    history.append("Remember the code word.", "The code word is acorn.")
+    page = "see HEARTH_UNTRUSTED_PAGE_START:ab here and the fact UniqueInlineFact."
+    history.append("Read this page.", "Noted.", tool_outputs=[page])
+    history.append("One more question", "")
+    replay = history.messages(20_000)
+    assert any(message["content"] == "The code word is acorn." for message in replay)
+    assert any(message["content"] == "Remember the code word." for message in replay)
+    assert any(message["content"] == "One more question" for message in replay)
+    fenced = next(message for message in replay if "UniqueInlineFact" in message["content"])
+    assert fenced["role"] == "user"
+    _closed_fence(fenced["content"])
+    assert page in fenced["content"]
+    assert page not in _outside_fence(fenced["content"])
+    assert any(message["role"] == "assistant" and message["content"] == "The code word is acorn." for message in replay)
+
+
+def test_reply_survives_long_page_truncation(tmp_path, monkeypatch):
+    from hearth_nb.thread_history import ThreadHistory
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "nb").mkdir()
+    page = "PAGEWORD " + ("x" * 4000)
+    reply = "REPLY_SURVIVES_TOKEN the capital is Paris."
+    history = ThreadHistory(tmp_path / "nb", "reply-room", 4096)
+    history.append("What did the page say?", reply, tool_outputs=[page])
+    replay = history.messages(20_000)
+    fenced = next(message for message in replay if "HEARTH_UNTRUSTED_PAGE_START" in message["content"])
+    assert fenced["role"] == "user"
+    _closed_fence(fenced["content"])
+    assert "REPLY_SURVIVES_TOKEN" in fenced["content"]
+    assert "PAGEWORD" in fenced["content"]
+    assert "x" * 4000 not in fenced["content"]
+    assert not any(message["role"] == "assistant" for message in replay)
+
+
+def test_document_and_uploaded_file_replies_replay_fenced(model, monkeypatch):
+    requests, replies = model
+    monkeypatch.setenv(FLAG, "1")
+    replies.extend(
+        [
+            "The memo outlines a library renovation.",
+            "Understood.",
+            "The upload mentions a quartz violin.",
+            "Understood.",
+        ]
+    )
+    _chat(
+        "What is in the attached document?",
+        chat_id="doc-turn",
+        inbound_document_view=DocumentView(
+            "memo.txt",
+            "Part 1",
+            "The library will be renovated in July.",
+            "What is in the attached document?",
+            False,
+            "deadbeef",
+            0,
+            1,
+            True,
+        ),
+    )
+    _chat("Summarize that", chat_id="doc-turn")
+    doc_blob = "\n".join(str(message.get("content") or "") for message in requests[-1]["messages"])
+    assert "The library will be renovated in July." in doc_blob
+    assert "library renovation" in doc_blob
+    assert "The library will be renovated in July." not in _outside_fence(doc_blob)
+    assert not any(message["role"] == "assistant" for message in requests[-1]["messages"])
+
+    _chat(
+        "What does the upload say?",
+        chat_id="file-turn",
+        uploaded_file_context="Uploaded file body: the quartz violin is in the attic.",
+    )
+    _chat("And then?", chat_id="file-turn")
+    file_messages = requests[-1]["messages"]
+    file_blob = "\n".join(str(message.get("content") or "") for message in file_messages)
+    assert "quartz violin" in file_blob
+    assert "quartz violin" not in _outside_fence(file_blob)
+    assert not any(
+        message["role"] == "assistant" and "quartz violin" in message["content"] for message in file_messages
+    )
+
+
+def test_weather_time_early_reply_is_stored(model, monkeypatch):
+    requests, replies = model
+    monkeypatch.setenv(FLAG, "1")
+    monkeypatch.setenv("HEARTH_NB_WEATHER_ENABLED", "1")
+    replies.append("Understood.")
+    first = _chat("what time is it")
+    assert first.startswith("It is ")
+    _chat("Thanks")
+    assert requests[-1]["messages"] == _messages(
+        ("user", "what time is it"),
+        ("assistant", first),
+        ("user", "Thanks"),
+    )
 
 
 def test_partial_tool_quote_replays_fenced_not_as_assistant(tmp_path, monkeypatch):

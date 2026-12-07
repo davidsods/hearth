@@ -531,6 +531,32 @@ def _tool_output_text(state: TurnIntegrityState) -> list[str]:
     return [rec.content for rec in state.tool_results if (rec.content or "").strip()]
 
 
+def _remember_turn(
+    history: ThreadHistory | None,
+    user_text: str,
+    reply: str,
+    *,
+    state: TurnIntegrityState | None = None,
+    doc_view: object | None = None,
+    file_context: str | None = None,
+) -> None:
+    """Store one completed turn. Document and uploaded-file text are untrusted."""
+    if history is None or not (reply or "").strip():
+        return
+    sources = _tool_output_text(state) if state is not None else []
+    excerpt = getattr(doc_view, "excerpt", None) if doc_view is not None else None
+    if isinstance(excerpt, str) and excerpt.strip():
+        sources.append(excerpt)
+    elif file_context and file_context.strip():
+        sources.append(file_context)
+    history.append(
+        user_text,
+        reply,
+        tool_outputs=sources,
+        untrusted=doc_view is not None or bool(file_context and file_context.strip()),
+    )
+
+
 async def chat(
     user_text: str,
     *,
@@ -559,15 +585,15 @@ async def chat(
         from hearth_nb.channels.telegram_approvals import approval_gate_for
 
         approval_gate = approval_gate_for(settings)
-    if approval_gate is not None and approval_gate.has_pending(chat_id):
-        pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
-        if pending_reply is not None:
-            return pending_reply
-
     history = (
         ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
         if settings.thread_history_enabled else None
     )
+    if approval_gate is not None and approval_gate.has_pending(chat_id):
+        pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
+        if pending_reply is not None:
+            _remember_turn(history, user_text, pending_reply)
+            return pending_reply
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
@@ -754,6 +780,9 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
             return finalized
 
         from hearth_nb.weather_turn import apply_weather_time_early_reply
@@ -773,6 +802,9 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
             return finalized
 
         pref_setup = await apply_preference_turn_before_agent(
@@ -805,12 +837,9 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
-            if history is not None and finalized:
-                history.append(
-                    user_text,
-                    finalized,
-                    tool_outputs=_tool_output_text(state),
-                )
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
             return finalized
 
         if pref_setup.early_reply is not None:
@@ -836,6 +865,9 @@ async def chat(
                 pref_store=pref_setup.store,
                 early_reply=True,
                 doc_filename=doc_view.filename if doc_view is not None else None,
+            )
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
             )
             return finalized
 
@@ -877,6 +909,9 @@ async def chat(
                 if traced.enabled:
                     traced.final_reply = finalized
                     traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(
+                    history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+                )
                 return finalized
             if skill_setup.model_user_text is not None:
                 user_message_for_model = skill_setup.model_user_text
@@ -974,11 +1009,14 @@ async def chat(
             doc_filename=doc_view.filename if doc_view is not None else None,
         )
         if result.final_content:
-            if history is not None and not result.error:
-                history.append(
+            if not result.error:
+                _remember_turn(
+                    history,
                     user_text,
                     result.final_content,
-                    tool_outputs=_tool_output_text(state),
+                    state=state,
+                    doc_view=doc_view,
+                    file_context=file_context,
                 )
             return result.final_content
         if result.error:
