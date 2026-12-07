@@ -192,5 +192,57 @@ class ListPreferencesTool(Tool):
         return ToolResult("\n".join(f"{key}: {value}" for key, value in rows))
 
 
+class SearchLocalFilesTool(Tool):
+    @property
+    def name(self) -> str:
+        return "search_local_files"
+
+    @property
+    def description(self) -> str:
+        return "Search local files by name under the Hearth data directory."
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["query"],
+        }
+
+    async def execute(self, query: str = "", limit: int = 25, **_: Any) -> ToolResult:
+        needle = query.strip().lower()
+        if not needle:
+            return ToolResult("TOOL_ERROR: file search query must not be empty.")
+        cap = max(1, min(int(limit or 25), 100))
+        roots = [Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()]
+        extra = os.environ.get("HEARTH_FILE_SEARCH_ROOTS", "")
+        roots.extend(Path(part).expanduser() for part in extra.split(",") if part.strip())
+        hits: list[str] = []
+        scanned = 0
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [name for name in dirnames if not name.startswith(".")][:40]
+                for name in filenames:
+                    scanned += 1
+                    if needle in name.lower():
+                        hits.append(str(Path(dirpath) / name))
+                        if len(hits) >= cap:
+                            return ToolResult("\n".join(hits))
+                    if scanned >= 2000:
+                        break
+                if scanned >= 2000:
+                    break
+        if not hits:
+            return ToolResult(
+                "No matching files found (or search timed out). Do not claim files were found."
+            )
+        return ToolResult("\n".join(hits))
+
+
 def local_tools() -> list[Tool]:
-    return [SavePreferenceTool(), ListPreferencesTool()]
+    return [SavePreferenceTool(), ListPreferencesTool(), SearchLocalFilesTool()]

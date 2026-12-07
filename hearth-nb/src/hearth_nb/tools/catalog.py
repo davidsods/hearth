@@ -166,10 +166,6 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.tools.gated_send import gated_send_enabled
 
         return gated_send_enabled()
-    if entry.name == "search_local_files":
-        from hearth_nb.tools.file_search import file_search_enabled
-
-        return file_search_enabled()
     if entry.name in _SKILL_TOOLS:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
