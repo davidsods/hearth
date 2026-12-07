@@ -1504,7 +1504,7 @@ def test_pdf_answered_from_extracted_text(
     assert "tools" not in fake_ollama.state.chat_requests[0]
 
 
-def test_document_qa_on_by_default_without_env_flag(
+def test_document_qa_off_by_default_without_env_flag(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
@@ -1516,6 +1516,41 @@ def test_document_qa_on_by_default_without_env_flag(
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
     monkeypatch.delenv("HEARTH_NB_DOCUMENT_QA_ENABLED", raising=False)
+    for name in ("HEARTH_OLLAMA_NUM_CTX", "HEARTH_INSTALL_RAM_GB"):
+        monkeypatch.delenv(name, raising=False)
+    assert load_settings().document_qa_enabled is False
+    path = tmp_path / "needle.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-default-flag-off",
+            "What is the secret value?",
+            InboundDocument(
+                filename="needle.txt",
+                file_key="needle",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert "not wired yet" in reply.lower()
+    assert not fake_ollama.state.chat_requests
+
+
+def test_document_qa_wired_when_flag_enabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     for name in ("HEARTH_OLLAMA_NUM_CTX", "HEARTH_INSTALL_RAM_GB"):
         monkeypatch.delenv(name, raising=False)
     assert load_settings().document_qa_enabled is True
@@ -1604,7 +1639,7 @@ def test_document_qa_disabled_refusal(
             ),
         )
     )
-    assert "HEARTH_NB_DOCUMENT_QA_ENABLED=false" in reply
+    assert "not wired yet" in reply.lower()
     assert not fake_ollama.state.chat_requests
 
 
