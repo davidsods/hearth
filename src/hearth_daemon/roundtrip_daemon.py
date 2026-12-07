@@ -81,15 +81,23 @@ def allowed_test_bot_ids() -> dict[int, str]:
     return configured
 
 
-def assert_allowed_test_bot_id(bot_id: object) -> str:
-    """Return the configured username for a numeric bot id; refuse every other id."""
+def assert_allowed_test_bot_id(bot_id: object, username: object = None) -> str:
+    """Return the configured username for a numeric bot id; refuse every other id.
+
+    ``username`` is the Telegram-reported name (not the caller-supplied @bot). It must
+    normalize to the allowlist name for that id, so an env mapping of a prod id onto a
+    test username cannot pass when Telegram reports a different name.
+    """
     allowed = allowed_test_bot_ids()
     if type(bot_id) is not int or bot_id not in allowed:
         raise ValueError(
             f"That bot id is not an allowed test bot (ids come from {ALLOWED_IDS_ENV_VAR} "
             "or ALLOWED_TEST_BOTS)."
         )
-    return allowed[bot_id]
+    name = allowed[bot_id]
+    if not isinstance(username, str) or normalize_bot_username(username) != name:
+        raise ValueError("That bot username does not match the allowed test bot for this id.")
+    return name
 
 
 def label_for_target(target: str) -> str:

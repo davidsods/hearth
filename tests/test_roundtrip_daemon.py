@@ -50,17 +50,25 @@ def test_allowlist_is_exactly_the_three_test_bots() -> None:
 def test_numeric_id_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(IDS_ENV, FAKE_IDS)
     for bot_id, name in zip((111, 222, 333), TEST_BOTS):
-        assert roundtrip_daemon.assert_allowed_test_bot_id(bot_id) == name
+        assert roundtrip_daemon.assert_allowed_test_bot_id(bot_id, name) == name
     for bad in (999, None, "111", True):
         with pytest.raises(ValueError, match="not an allowed test bot"):
-            roundtrip_daemon.assert_allowed_test_bot_id(bad)
+            roundtrip_daemon.assert_allowed_test_bot_id(bad, TEST_BOTS[0])
 
 
 def test_numeric_id_allowlist_fails_closed_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(IDS_ENV, raising=False)
     monkeypatch.setattr(roundtrip_daemon, "ALLOWED_TEST_BOTS", dict.fromkeys(TEST_BOTS))
     with pytest.raises(ValueError, match=IDS_ENV):
-        roundtrip_daemon.assert_allowed_test_bot_id(111)
+        roundtrip_daemon.assert_allowed_test_bot_id(111, TEST_BOTS[0])
+
+
+def test_env_mapped_prod_id_refused_when_reported_username_is_prod(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(IDS_ENV, f"999:{TEST_BOTS[0]}")
+    with pytest.raises(ValueError, match="does not match"):
+        roundtrip_daemon.assert_allowed_test_bot_id(999, "hearth_davidsods_bot")
 
 
 def test_allowed_test_bot_ids_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
