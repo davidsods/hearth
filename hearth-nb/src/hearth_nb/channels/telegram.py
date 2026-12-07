@@ -36,7 +36,13 @@ from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
 from telegram import BotCommand, Update
 from telegram.ext import CommandHandler, ContextTypes
 
-from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
+from hearth_nb.app import (
+    HearthSettings,
+    bootstrap_hearth_nb,
+    chat,
+    load_settings,
+    remember_channel_turn,
+)
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
@@ -213,9 +219,9 @@ class HearthTelegramChannel(TelegramChannel):
             int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
         ):
             return
-        await message.reply_text(
-            build_telegram_help_reply(web_research_enabled=web_research_enabled_from_env())
-        )
+        help_reply = build_telegram_help_reply(web_research_enabled=web_research_enabled_from_env())
+        await message.reply_text(help_reply)
+        remember_channel_turn(self._settings, str(chat_id), message.text or "/help", help_reply)
 
     async def _on_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -597,6 +603,7 @@ async def deliver_turn(
             await channel.send(
                 OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
             )
+            remember_channel_turn(settings, chat_id, message.content, decision)
         return
     deliveries: list[str] = []
     progress: TelegramTurnProgress | None = None
