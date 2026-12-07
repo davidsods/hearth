@@ -12,6 +12,7 @@ from pathlib import Path
 
 from hearth_daemon.eval.baseline import (
     DEFAULT_PER_CASE_MIN_PASS_RATE,
+    baseline_flaky_cases,
     baseline_pending,
     check_content_hash,
     check_pass_rates,
@@ -20,6 +21,7 @@ from hearth_daemon.eval.baseline import (
 
 GATE_MIN_REPEAT = 5
 DEFAULT_EVAL_REPEAT = 5
+NB_BASELINE = "nb"
 
 
 def min_passes_for_repeat(repeat: int, *, min_pass_rate: float = DEFAULT_PER_CASE_MIN_PASS_RATE) -> int:
@@ -117,6 +119,14 @@ def suite_baseline_path(dataset_path: Path) -> Path:
     return repo_root / "evals" / "baselines" / f"{dataset_path.stem}.json"
 
 
+def resolve_baseline_arg(value: Path, dataset_path: Path) -> Path:
+    """Map ``--baseline nb`` to evals/baselines/nb/<suite>.json; other values are plain paths."""
+    if str(value) == NB_BASELINE:
+        canonical = suite_baseline_path(dataset_path)
+        return canonical.parent / NB_BASELINE / canonical.name
+    return value
+
+
 def resolve_baseline_path(dataset_path: Path, override: Path | None) -> Path:
     if override is not None:
         return override
@@ -128,6 +138,23 @@ def resolve_baseline_path(dataset_path: Path, override: Path | None) -> Path:
         if legacy.is_file():
             return legacy
     return canonical
+
+
+def _stable_consistency(data: dict[str, Any]) -> dict[str, float]:
+    """Baseline consistency over non-flaky cases, to compare with a run that excludes them."""
+    flaky = baseline_flaky_cases(data)
+    if not flaky:
+        return {}
+    stable = [c for name, c in (data.get("cases") or {}).items() if name not in flaky]
+    out: dict[str, float] = {}
+    for case_key, aggregate_key in (
+        ("outcome_consistent", "outcome_consistency_rate"),
+        ("tool_sequence_variance", "mean_tool_sequence_variance"),
+    ):
+        values = [float(c[case_key]) for c in stable if c.get(case_key) is not None]
+        if values:
+            out[aggregate_key] = sum(values) / len(values)
+    return out
 
 
 @dataclass
@@ -151,6 +178,7 @@ def run_regression_gate(
     consistency: SuiteConsistencySummary | None = None,
     baseline_consistency: dict[str, Any] | None = None,
 ) -> RegressionGateResult:
+    """Gate a run. ``overall_pass_rate`` and ``consistency`` must exclude baseline-flaky cases."""
     reasons: list[str] = []
 
     if repeat < GATE_MIN_REPEAT:
@@ -181,7 +209,8 @@ def run_regression_gate(
         reasons.extend(rate_result.reasons)
 
     if consistency is not None and not baseline_pending(data):
-        base_agg = data.get("aggregate") or {}
+        stable = _stable_consistency(data)
+        base_agg = {**(data.get("aggregate") or {}), **stable}
         base_oc = base_agg.get("outcome_consistency_rate")
         if base_oc is not None:
             if consistency.outcome_consistency_rate + 1e-9 < float(base_oc):
@@ -190,7 +219,7 @@ def run_regression_gate(
                     f"({consistency.outcome_consistency_rate:.2%} < baseline {float(base_oc):.2%})"
                 )
         if baseline_consistency:
-            base_mean = baseline_consistency.get("mean_tool_sequence_variance")
+            base_mean = {**baseline_consistency, **stable}.get("mean_tool_sequence_variance")
             if base_mean is not None:
                 if consistency.mean_tool_sequence_variance > float(base_mean) + 0.05:
                     reasons.append(

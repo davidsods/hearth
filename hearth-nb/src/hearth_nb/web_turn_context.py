@@ -7,9 +7,13 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from hearth_nb.action_verify import ToolResultRecord
-from hearth_nb.research_url_policy import normalize_research_url
+from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.web_citations import split_displayed_page
-from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
+from hearth_nb.web_content_sanitize import (
+    _UNTRUSTED_END,
+    _UNTRUSTED_START,
+    page_plaintext_from_tool_payload,
+)
 
 _WEB_TOOLS = frozenset({"search_web", "research_web_page"})
 _TOOL_ERROR = re.compile(r"^tool_error\b", re.IGNORECASE)
@@ -36,20 +40,11 @@ class WebTurnContext:
     source_urls: tuple[str, ...]
     source_titles: dict[str, str]
     page_truncated: bool
+    user_fetch_failed_urls: tuple[str, ...]
 
 
 def _tool_failed(rec: ToolResultRecord) -> bool:
-    text = (rec.content or "").strip()
-    low = text.lower()
-    if rec.status in {"error", "skipped"}:
-        return True
-    if _TOOL_ERROR.match(text):
-        return True
-    if "tool_error:" in low:
-        return True
-    if text.startswith("Search returned no URLs."):
-        return True
-    return False
+    return rec.status in {"error", "skipped"}
 
 
 def _note_page_source(
@@ -75,6 +70,55 @@ def _note_page_source(
     titles.setdefault(norm, title)
 
 
+def _leading_content_from_url(content: str) -> str | None:
+    text = (content or "").strip()
+    if not text:
+        return None
+    first = text.split("\n", 1)[0].strip()
+    match = re.match(r"^Content from (https?://\S+?):\s*$", first, re.IGNORECASE)
+    if not match:
+        return None
+    return match.group(1).rstrip(".,);]")
+
+
+def _source_urls_outside_nonce(content: str) -> list[str]:
+    urls: list[str] = []
+    in_block = False
+    for line in (content or "").splitlines():
+        stripped = line.strip()
+        if _UNTRUSTED_START.match(stripped):
+            in_block = True
+            continue
+        if _UNTRUSTED_END.match(stripped):
+            in_block = False
+            continue
+        if in_block:
+            continue
+        match = re.match(r"^Source:\s*(https?://\S+)", stripped, re.IGNORECASE)
+        if match:
+            urls.append(match.group(1).rstrip(".,);]"))
+    return urls
+
+
+def _content_from_urls_outside_nonce(content: str) -> list[str]:
+    urls: list[str] = []
+    in_block = False
+    for line in (content or "").splitlines():
+        stripped = line.strip()
+        if _UNTRUSTED_START.match(stripped):
+            in_block = True
+            continue
+        if _UNTRUSTED_END.match(stripped):
+            in_block = False
+            continue
+        if in_block:
+            continue
+        match = re.match(r"^Content from (https?://.+?):\s*$", stripped, re.IGNORECASE)
+        if match:
+            urls.append(match.group(1).rstrip(".,);]"))
+    return urls
+
+
 def _sources_from_successful_tool(
     name: str,
     content: str,
@@ -84,10 +128,16 @@ def _sources_from_successful_tool(
     """Record URLs for pages that were read. Returns True when the page was truncated."""
     truncated = "[content shortened" in content.lower() or len(content) >= 31_500
     if name == "research_web_page":
-        match = _CONTENT_FROM.search(content)
-        if match:
-            _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
-            return truncated
+        url = _leading_content_from_url(content)
+        if url:
+            _note_page_source(url=url, content=content, sources=sources, titles=titles)
+        return truncated
+    if name == "search_web":
+        for url in _content_from_urls_outside_nonce(content):
+            _note_page_source(url=url, content=content, sources=sources, titles=titles)
+        for url in _source_urls_outside_nonce(content):
+            _note_page_source(url=url, content=content, sources=sources, titles=titles)
+        return truncated
     for match in _SOURCE_URL.finditer(content):
         _note_page_source(url=match.group(1).rstrip(".,);]"), content=content, sources=sources, titles=titles)
     return truncated
@@ -127,6 +177,8 @@ def _scrub_fallback(text: str) -> str:
 
 def web_turn_context_from_tool_results(
     tool_results: Sequence[ToolResultRecord],
+    *,
+    user_text: str = "",
 ) -> WebTurnContext:
     tools: list[str] = []
     research_tool_error = False
@@ -136,6 +188,10 @@ def web_turn_context_from_tool_results(
     source_urls: list[str] = []
     source_titles: dict[str, str] = {}
     page_truncated = False
+    user_urls = urls_from_user_text(user_text or "")
+    user_url_set = set(user_urls)
+    user_fetch_failed_map: dict[str, None] = {}
+    user_fetch_succeeded: set[str] = set()
 
     for rec in tool_results:
         if rec.name not in _WEB_TOOLS:
@@ -144,6 +200,18 @@ def web_turn_context_from_tool_results(
             tools.append(rec.name)
         content = rec.content or ""
         low = content.lower()
+        if rec.name == "research_web_page":
+            norm = (rec.research_url or "").strip()
+            if norm:
+                if rec.status == "ok":
+                    user_fetch_succeeded.add(norm)
+                    user_fetch_failed_map.pop(norm, None)
+                elif (
+                    rec.status in {"error", "skipped"}
+                    and norm in user_url_set
+                    and norm not in user_fetch_succeeded
+                ):
+                    user_fetch_failed_map[norm] = None
         if any(marker in low for marker in _NOT_GROUNDED_MARKERS):
             web_search_grounding_failed = True
         if _tool_failed(rec):
@@ -162,6 +230,10 @@ def web_turn_context_from_tool_results(
 
     # Prefer the last successful page fetch (matches typical search -> research chain).
     research_fetched_plaintext = plaintext_parts[-1] if plaintext_parts else ""
+    user_fetch_failed_urls = list(user_fetch_failed_map.keys())
+    if research_fetched_plaintext:
+        # Grounding succeeds whenever any tool returned readable page text.
+        research_tool_error = False
     return WebTurnContext(
         tools_invoked=tuple(tools),
         research_tool_error=research_tool_error,
@@ -171,4 +243,5 @@ def web_turn_context_from_tool_results(
         source_urls=tuple(source_urls),
         source_titles=source_titles,
         page_truncated=page_truncated,
+        user_fetch_failed_urls=tuple(user_fetch_failed_urls),
     )

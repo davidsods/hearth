@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 
 from hearth_nb import tracing
-from hearth_nb.action_verify import classify_tool_result
+from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.research_url_policy import normalize_research_url, urls_from_user_text
 from hearth_nb.tools.web import ResearchWebPageTool
@@ -41,7 +41,7 @@ _EMPTY_MARKERS = frozenset({"", "(empty page)", "… [truncated]", "[truncated]"
 def url_prefetch_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_URL_PREFETCH_ENABLED_ENV)
     if raw is None or not str(raw).strip():
-        return False
+        return True
     val = str(raw).strip().lower()
     if val in {"0", "false", "no", "off"}:
         return False
@@ -70,23 +70,21 @@ class _PageWrap:
     truncated: bool
 
 
-def _wrap_page_body(url: str, raw: str) -> _PageWrap:
-    if "HEARTH_UNTRUSTED_PAGE_START:" in (raw or ""):
-        shown = (raw or "").strip()
+def _wrap_page_body(url: str, raw: str, *, tool_failed: bool) -> _PageWrap:
+    stripped = (raw or "").strip()
+    if tool_failed:
+        from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+
+        shown = RESEARCH_FETCH_FAILED_MESSAGE
+        return _PageWrap(shown, failed=True, empty=False, truncated=False)
+    if "HEARTH_UNTRUSTED_PAGE_START:" in stripped:
+        shown = stripped
     else:
         shown = adopt_research_page_for_tool(url, raw or "")
     if shown == PAGE_EMPTY_TOOL_ERROR:
         return _PageWrap(shown, failed=True, empty=True, truncated=False)
     if shown == PAGE_FILTERED_TOOL_ERROR:
         return _PageWrap(shown, failed=True, empty=False, truncated=False)
-    if shown.strip().upper().startswith("TOOL_ERROR"):
-        low = shown.lower()
-        return _PageWrap(
-            shown,
-            failed=True,
-            empty="empty" in low,
-            truncated=False,
-        )
     truncated = len(raw or "") >= 31_500
     return _PageWrap(shown, failed=False, empty=False, truncated=truncated)
 
@@ -142,42 +140,45 @@ async def url_prefetch_user_message(
     if not user_urls:
         return None
 
+    if research_tool is None:
+        return None
+
     target = sorted(user_urls)[0]
-    tool = research_tool or ResearchWebPageTool()
+    tool = research_tool
     started = time.perf_counter()
 
     with tracing.hearth_span("hearth.url_prefetch", url=target):
         try:
             execute = tool.execute
-            if asyncio.iscoroutinefunction(execute):
-                raw_result = await asyncio.wait_for(
-                    execute(url=target),
-                    timeout=_URL_PREFETCH_TIMEOUT_SEC,
-                )
-            else:
-                raw_result = await asyncio.wait_for(
-                    execute(target),  # type: ignore[misc]
-                    timeout=_URL_PREFETCH_TIMEOUT_SEC,
-                )
+            raw_result = await asyncio.wait_for(
+                execute(url=target),
+                timeout=_URL_PREFETCH_TIMEOUT_SEC,
+            )
             body = _tool_body(raw_result)
         except asyncio.TimeoutError:
-            body = (
-                f"TOOL_ERROR: Timed out fetching {target}. "
-                "Tell the user you could not load the page. Do not invent content."
-            )
+            from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+
+            body = RESEARCH_FETCH_FAILED_MESSAGE
         except Exception as exc:  # noqa: BLE001 — never fail the turn
             logger.warning("URL prefetch failed: %s", type(exc).__name__)
-            body = (
-                f"TOOL_ERROR: Could not fetch {target}. "
-                "Tell the user you could not load the page. Do not invent content."
-            )
+            from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+
+            body = RESEARCH_FETCH_FAILED_MESSAGE
+            del exc
 
     try:
         norm = normalize_research_url(target)
     except ValueError:
         norm = target.strip()
 
-    wrapped = _wrap_page_body(norm, body)
+    classified = classify_tool_result(
+        "research_web_page",
+        body,
+        source="url_prefetch",
+        research_url=norm,
+    )
+    tool_failed = classified.status != "ok"
+    wrapped = _wrap_page_body(norm, body, tool_failed=tool_failed)
     model_text = _compose_prompt(
         user_text,
         wrapped.shown,
@@ -196,7 +197,14 @@ async def url_prefetch_user_message(
         )
     if integrity_state is not None:
         integrity_state.tool_results.append(
-            classify_tool_result("research_web_page", wrapped.shown, source="url_prefetch")
+            ToolResultRecord(
+                "research_web_page",
+                wrapped.shown,
+                classified.status,
+                source="url_prefetch",
+                cause=classified.cause,
+                research_url=norm,
+            )
         )
 
     logger.info("URL prefetch ran ok=%s", not wrapped.failed)
