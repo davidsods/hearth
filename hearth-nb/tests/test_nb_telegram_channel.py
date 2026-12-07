@@ -76,7 +76,7 @@ def _home_with_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv(token_mod.BOT_ENV_VAR, raising=False)
     monkeypatch.setenv(token_mod.ALLOWED_IDS_ENV_VAR, "111:hearth_test_davidsods_bot")
     monkeypatch.setattr(
-        token_mod, "_fetch_get_me", lambda _token: {"ok": True, "result": {"id": 111}}
+        token_mod, "_fetch_get_me", lambda _token: {"ok": True, "result": {"id": 111, "username": "hearth_test_davidsods_bot"}}
     )
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
