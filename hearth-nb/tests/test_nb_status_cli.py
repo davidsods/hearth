@@ -48,6 +48,8 @@ def test_status_does_not_use_production_token_without_cutover(
     monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
     monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
     monkeypatch.delenv("HEARTH_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
 
     def _forbid_token_use(*_args: object, **_kwargs: object) -> None:
@@ -84,6 +86,8 @@ def test_status_checks_production_token_when_cutover_on(
     monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
     monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
     monkeypatch.delenv("HEARTH_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("HEARTH_LAUNCH_AGENT_LABEL", "com.hearth.nb")
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: True)
 
     class _Response:
@@ -110,6 +114,34 @@ def test_status_checks_production_token_when_cutover_on(
     assert detail.ok is True
     assert detail.detail == "Telegram bot @example_bot verified."
     assert probe not in detail.detail
+
+
+def test_status_does_not_load_production_token_without_prod_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HEARTH_TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: True)
+    secrets = tmp_path / "Library/Application Support/Hearth/secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "telegram-bot-token").write_text("000000000:FAKE_TOKEN_NOT_REAL\n", encoding="utf-8")
+    constructed: list[str] = []
+
+    class _Client:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            constructed.append("client")
+
+    from hearth_nb.status_cli import check_telegram_token
+
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    detail = asyncio.run(check_telegram_token())
+    assert constructed == []
+    assert detail.ok is False
+    assert "FAKE_TOKEN" not in detail.detail
 
 
 def test_run_status_emits_json(capsys) -> None:

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum DaemonManagerError: LocalizedError {
@@ -65,6 +66,11 @@ final class DaemonManager {
                 executable: "/bin/bash",
                 arguments: [script.path, bundleRoot.path, paths.appSupportDirectory.path]
             )
+            if cutoverEnabled(), activeEngineConfig().kind == .nb {
+                throw DaemonManagerError.bootstrapFailed(
+                    "Packaged Hearth.app cannot install the hearth-nb engine yet. Keep the classic engine, or install hearth-nb from a source checkout."
+                )
+            }
             return
         }
         let script = repoRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap.sh")
@@ -145,7 +151,7 @@ final class DaemonManager {
             [[ "${_hearth_line}" == *=* ]] || continue
             _hearth_key="${_hearth_line%%=*}"
             case "${_hearth_key}" in
-              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|DYLD_LIBRARY_PATH|DYLD_FRAMEWORK_PATH|DYLD_INSERT_LIBRARIES|DYLD_FALLBACK_LIBRARY_PATH|LD_LIBRARY_PATH|LD_PRELOAD|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON)
+              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|DYLD_LIBRARY_PATH|DYLD_FRAMEWORK_PATH|DYLD_INSERT_LIBRARIES|DYLD_FALLBACK_LIBRARY_PATH|LD_LIBRARY_PATH|LD_PRELOAD|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL)
                 continue
                 ;;
               *[!A-Za-z0-9_]*|[0-9]*)
@@ -161,6 +167,8 @@ final class DaemonManager {
             set +a
             unset HEARTH_NB_CUTOVER
             unset HEARTH_NB_TEST_DAEMON
+            unset HEARTH_NB_PRODUCTION_TOKEN
+            unset HEARTH_LAUNCH_AGENT_LABEL
             unset PATH PYTHONPATH PYTHONHOME PYTHONEXECUTABLE HOME
             unset DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_INSERT_LIBRARIES
             unset DYLD_FALLBACK_LIBRARY_PATH LD_LIBRARY_PATH LD_PRELOAD
@@ -171,6 +179,7 @@ final class DaemonManager {
         fi
         unset HEARTH_NB_CUTOVER
         unset HEARTH_NB_TEST_DAEMON
+        unset HEARTH_NB_PRODUCTION_TOKEN
         exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
         """
         let data = Data(script.utf8)
@@ -440,9 +449,32 @@ final class DaemonManager {
         try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
     }
 
+    /// Boot out every engine whose label is not the current selection.
+    /// Cutover does not keep the unselected engine running.
+    func stopEnginesThatDoNotMatchSelection() throws {
+        let selected = activeEngineConfig().launchAgentLabel
+        let labels = [
+            HearthEngineConfig.legacyLaunchAgentLabel,
+            HearthEngineConfig.nbLaunchAgentLabel,
+        ]
+        for label in labels where label != selected {
+            let plistExists = FileManager.default.fileExists(atPath: launchAgentPlistURL(label: label).path)
+            let loaded = launchctlJobRegistered(label: label)
+            if !plistExists && !loaded {
+                continue
+            }
+            try stopAndUnloadLaunchAgent(label: label)
+            if launchctlJobRegistered(label: label) {
+                throw DaemonManagerError.launchctlFailed(
+                    "left \(label) loaded; selection is \(selected)"
+                )
+            }
+        }
+    }
+
     func unloadLaunchAgent() throws {
-        let label = activeEngineConfig().launchAgentLabel
-        bootoutLaunchAgentIfLoaded(label: label)
+        try stopEnginesThatDoNotMatchSelection()
+        bootoutLaunchAgentIfLoaded(label: activeEngineConfig().launchAgentLabel)
     }
 
     private func readLaunchAgentProgram(label: String? = nil) -> String? {
@@ -547,10 +579,12 @@ final class DaemonManager {
         guard FileManager.default.fileExists(atPath: python.path) else {
             throw DaemonManagerError.bootstrapFailed("venv not installed")
         }
-        EnvConfigStore.shared.loadIntoProcessEnvironment()
-        var env = processEnvironmentWithEnvFile()
+        let env: [String: String]
         if engine.kind == .nb {
-            env["HEARTH_LAUNCH_AGENT_LABEL"] = engine.launchAgentLabel
+            env = environmentForNbStatus()
+        } else {
+            EnvConfigStore.shared.loadIntoProcessEnvironment()
+            env = processEnvironmentWithEnvFile()
         }
         return try await runProcessCapture(
             executable: python.path,
@@ -706,6 +740,35 @@ final class DaemonManager {
             data = data.suffix(maxBytes)
         }
         return String(data: data, encoding: .utf8)
+    }
+
+    /// Env for `hearth_nb status` and nb doctor. Drops .env overrides that can
+    /// retarget Python, the account home, or the production-token decision.
+    func environmentForNbStatus() -> [String: String] {
+        var env = processEnvironmentWithEnvFile()
+        let denied: Set<String> = [
+            "PATH",
+            "HOME",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONEXECUTABLE",
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "HEARTH_NB_TEST_DAEMON",
+            "HEARTH_NB_CUTOVER",
+            "HEARTH_NB_PRODUCTION_TOKEN",
+            "HEARTH_LAUNCH_AGENT_LABEL",
+        ]
+        for key in Array(env.keys) {
+            if denied.contains(key) || key.hasPrefix("DYLD_") || key.hasPrefix("LD_") {
+                env.removeValue(forKey: key)
+            }
+        }
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        if let dir = getpwuid(getuid())?.pointee.pw_dir {
+            env["HOME"] = String(cString: dir)
+        }
+        return env
     }
 
     private func processEnvironmentWithEnvFile() -> [String: String] {

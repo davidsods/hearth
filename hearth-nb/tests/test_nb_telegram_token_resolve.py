@@ -75,6 +75,55 @@ def test_resolve_telegram_token_real_getme_accepts_matching_id_and_username(
     assert seen == [_PROBE]
 
 
+def test_test_bot_token_env_is_used_only_after_getme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.delenv("HEARTH_TEST_BOT_USERNAME", raising=False)
+    monkeypatch.setenv("HEARTH_TEST_BOT_TOKEN", _PROBE)
+    monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: True)
+    _allow_test_bot(monkeypatch)
+    secrets = tmp_path / "Library/Application Support/Hearth/secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "telegram-bot-token").write_text("999999999:FAKE_PROD_NOT_USED\n", encoding="utf-8")
+    seen = _mock_get_me(monkeypatch, _TEST_ID, _TEST_BOT)
+
+    token = tg_mod._resolve_telegram_token()
+    assert token == _PROBE
+    assert seen == [_PROBE]
+
+
+def test_keychain_test_token_requires_getme(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HEARTH_TEST_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.setenv("HEARTH_TEST_BOT_USERNAME", _TEST_BOT)
+    monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: True)
+    _allow_test_bot(monkeypatch)
+    monkeypatch.setattr(
+        "hearth_nb.test_bot_token.read_keychain_token",
+        lambda _username: _PROBE,
+    )
+
+    _mock_get_me(monkeypatch, 1, "not_allowed")
+    with pytest.raises(RuntimeError, match="Refusing to use it") as caught:
+        tg_mod._resolve_telegram_token()
+    assert _PROBE not in str(caught.value)
+
+    _mock_get_me(monkeypatch, _TEST_ID, _TEST_BOT)
+    token = tg_mod._resolve_telegram_token()
+    assert token == _PROBE
+
+
 def test_resolve_telegram_token_real_getme_refuses_mismatched_username(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

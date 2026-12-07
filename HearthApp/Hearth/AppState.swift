@@ -18,9 +18,10 @@ final class AppState: ObservableObject {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
         // Unit tests construct AppState. Skip launchd so a test run does not bootout
-        // a developer's com.hearth.nb. The real app still rolls nb back when cutover is off.
+        // a developer's agents. The real app stops whichever engine is not selected,
+        // including com.hearth.nb when the selection is legacy and cutover is still on.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            try? daemon.rollbackNbEngineIfCutoverOff()
+            try? daemon.stopEnginesThatDoNotMatchSelection()
         }
         if completed {
             refreshStatus()

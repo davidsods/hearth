@@ -115,6 +115,73 @@ def test_settings_view_has_no_engine_toggle() -> None:
     assert "engineToggleAvailable" not in swift
 
 
+def test_stop_and_launch_cleanup_boot_out_unselected_engine() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    app = (REPO / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
+    stop = swift[
+        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() throws")
+    ]
+    assert "legacyLaunchAgentLabel" in stop
+    assert "nbLaunchAgentLabel" in stop
+    assert "stopAndUnloadLaunchAgent" in stop
+    unload = swift[
+        swift.index("func unloadLaunchAgent() throws") : swift.index("private func readLaunchAgentProgram")
+    ]
+    assert "stopEnginesThatDoNotMatchSelection()" in unload
+    assert "bootoutLaunchAgentIfLoaded" in unload
+    init_body = app[app.index("init()") : app.index("func revealEnv")]
+    assert "stopEnginesThatDoNotMatchSelection()" in init_body
+    assert "XCTestConfigurationFilePath" in init_body
+
+
+def test_packaged_nb_bootstrap_fails_loudly() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    start = swift.index("func bootstrapEnvironment")
+    body = swift[start : swift.index("func bootstrapNbEnvironment", start)]
+    bundled = body.index("hearth-daemon-bootstrap-bundled.sh")
+    failure = body.index("Packaged Hearth.app cannot install the hearth-nb engine yet")
+    ret = body.index("return", failure)
+    assert bundled < failure < ret
+    assert "cutoverEnabled()" in body[bundled:failure]
+    package = (REPO / "scripts/package-bundled-daemon.sh").read_text(encoding="utf-8")
+    assert "hearth-nb-bootstrap.sh" not in package
+
+
+def test_nb_status_env_drops_dotenv_overrides() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    start = swift.index("func environmentForNbStatus")
+    body = swift[start : swift.index("func processEnvironmentWithEnvFile", start)]
+    for key in (
+        "PATH",
+        "HOME",
+        "PYTHONPATH",
+        "HEARTH_NB_TEST_DAEMON",
+        "HEARTH_NB_PRODUCTION_TOKEN",
+        "HEARTH_LAUNCH_AGENT_LABEL",
+        "DYLD_",
+    ):
+        assert key in body
+    assert 'env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"' in body
+    assert "getpwuid" in body
+    assert "nbLaunchAgentLabel" not in body
+    status = swift[swift.index("func runStatus") : swift.index("func launchAgentSnapshot")]
+    assert "environmentForNbStatus()" in status
+    assert "loadIntoProcessEnvironment()" not in status.split("environmentForNbStatus()", 1)[0].split("kind == .nb")[1]
+    doctor = swift[swift.index("func runDoctor") : swift.index("func runStatus")]
+    assert "runStatus()" in doctor
+
+
+def test_nb_bootstrap_resolves_python3_by_absolute_path() -> None:
+    script = (REPO / "scripts/hearth-nb-bootstrap.sh").read_text(encoding="utf-8")
+    lib = (REPO / "scripts/lib/hearth-nb-cutover-env.sh").read_text(encoding="utf-8")
+    assert "command -v python3" not in script
+    assert "hearth_nb_absolute_python3" in script
+    assert "hearth_nb_absolute_python3" in lib
+    assert "/usr/bin/python3" in lib
+    source_idx = script.index("hearth_nb_source_dotenv_for_cutover")
+    assert script.index("GUARD_PYTHON") < source_idx
+
+
 def test_reveal_env_selects_dotenv_in_finder_without_reading() -> None:
     swift = (REPO / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
     start = swift.index("func revealEnv()")

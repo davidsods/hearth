@@ -196,5 +196,47 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertFalse(fake.calls.isEmpty)
         XCTAssertEqual(fake.calls.first?.1.first, "print")
     }
+
+    func testStopBootoutsNbWhenSelectionIsLegacyAndCutoverOn() throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let nbService = "gui/\(getuid())/\(nb)"
+        let legacyService = "gui/\(getuid())/\(legacy)"
+        let nbPlist = home.appendingPathComponent("Library/LaunchAgents/\(nb).plist")
+        try Data("plist".utf8).write(to: nbPlist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
+        DaemonManager.launchctlRunner = fake
+
+        try DaemonManager.shared.unloadLaunchAgent()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nbPlist.path))
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", nbService] })
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["disable", nbService] })
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", legacyService] })
+    }
+
+    func testLaunchCleanupStopsNbWhenSelectionIsLegacyAndCutoverOn() throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let nbService = "gui/\(getuid())/\(nb)"
+        let legacyService = "gui/\(getuid())/\(legacy)"
+        let nbPlist = home.appendingPathComponent("Library/LaunchAgents/\(nb).plist")
+        try Data("plist".utf8).write(to: nbPlist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
+        fake.throwLabels.insert(legacy)
+        DaemonManager.launchctlRunner = fake
+
+        try DaemonManager.shared.stopEnginesThatDoNotMatchSelection()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nbPlist.path))
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", nbService] })
+        XCTAssertFalse(fake.calls.contains { $0.1 == ["bootout", legacyService] })
+    }
 }
 #endif

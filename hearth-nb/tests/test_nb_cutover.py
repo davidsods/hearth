@@ -85,7 +85,12 @@ def test_explicit_token_file_missing_fails_loudly(
         resolve_nb_telegram_token_source(tmp_path)
 
 
-def test_cutover_on_resolves_production_when_configured(tmp_path: Path) -> None:
+def test_cutover_on_resolves_production_when_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_LAUNCH_AGENT_LABEL", "com.hearth.nb")
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
     _production_vault(tmp_path)
     _test_bot_env(tmp_path)
     ref = resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
@@ -94,11 +99,66 @@ def test_cutover_on_resolves_production_when_configured(tmp_path: Path) -> None:
     assert ref.identifier == PRODUCTION_VAULT_ID
 
 
+def test_cutover_without_prod_label_stays_on_test_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old com.hearth.nb-test job has no HEARTH_NB_TEST_DAEMON and is not relabeled."""
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.delenv(TOKEN_FILE_ENV, raising=False)
+    _production_vault(tmp_path)
+    _test_bot_env(tmp_path)
+    ref = resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
+    assert ref is not None
+    assert ref.kind == TokenSourceKind.TEST
+    assert ref.identifier == TEST_BOT_ENV_ID
+
+
+def test_cutover_with_nb_test_label_does_not_select_production(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_LAUNCH_AGENT_LABEL", "com.hearth.nb-test")
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    _production_vault(tmp_path)
+    _test_bot_env(tmp_path)
+    ref = resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
+    assert ref is not None
+    assert ref.kind == TokenSourceKind.TEST
+
+
+def test_explicit_production_opt_in_selects_production_when_cutover_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.setenv("HEARTH_NB_PRODUCTION_TOKEN", "1")
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    _production_vault(tmp_path)
+    ref = resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
+    assert ref is not None
+    assert ref.identifier == PRODUCTION_VAULT_ID
+
+
+def test_cutover_without_opt_in_refuses_when_no_test_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    _production_vault(tmp_path)
+    with pytest.raises(RuntimeError, match="com.hearth.nb") as caught:
+        resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
+    assert "redacted-token" not in str(caught.value)
+
+
 def test_resolved_production_blocked_without_cutover(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("HEARTH_NB_CUTOVER", raising=False)
     monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.setenv("HEARTH_LAUNCH_AGENT_LABEL", "com.hearth.nb")
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
     _production_vault(tmp_path)
     vault = tmp_path / "Library/Application Support/Hearth/secrets/telegram-bot-token"
@@ -142,6 +202,27 @@ def test_env_label_does_not_classify_file_as_test_token(
     assert ref.kind != TokenSourceKind.TEST
     assert ref.identifier == "explicit-token-file"
     assert explicit_token_file_needs_getme_proof(ref) is True
+
+
+def test_named_file_under_nb_test_is_not_reread_as_the_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.telegram_token_source import classify_token_file_path, load_token_for_source
+
+    named = tmp_path / ".hearth" / "nb-test" / "other-token"
+    named.parent.mkdir(parents=True)
+    named_token = "111111111:FAKE_NAMED_NOT_VAULT"
+    vault_token = "222222222:FAKE_VAULT_NOT_NAMED"
+    named.write_text(named_token + "\n", encoding="utf-8")
+    vault_dir = tmp_path / ".hearth" / "nb-test" / "secrets"
+    vault_dir.mkdir()
+    (vault_dir / "telegram-bot-token").write_text(vault_token + "\n", encoding="utf-8")
+    monkeypatch.setenv(TOKEN_FILE_ENV, str(named))
+    ref = classify_token_file_path(named, tmp_path)
+    assert ref.identifier == "explicit-token-file"
+    loaded = load_token_for_source(ref, tmp_path)
+    assert loaded == named_token
+    assert loaded != vault_token
 
 
 def test_cutover_probe_uses_absolute_defaults_and_ignores_env_path(

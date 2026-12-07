@@ -12,6 +12,7 @@ from hearth_nb.telegram_token_source import (
     TokenSourceKind,
     explicit_token_file_needs_getme_proof,
     load_token_for_source,
+    production_caller_opted_in,
     resolve_nb_telegram_token_source,
 )
 
@@ -91,6 +92,11 @@ def assert_resolved_source_allowed(home: Path | None = None) -> None:
 
         verify_test_bot_token(load_token_for_source(ref, home))
         return
+    if ref.kind == TokenSourceKind.PRODUCTION and not production_caller_opted_in():
+        raise RuntimeError(
+            "hearth-nb refuses the production Telegram token unless this process is "
+            "LaunchAgent com.hearth.nb or HEARTH_NB_PRODUCTION_TOKEN is set."
+        )
     if nb_cutover_enabled():
         return
     if ref.kind == TokenSourceKind.PRODUCTION:

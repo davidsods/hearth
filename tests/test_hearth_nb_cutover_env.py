@@ -25,6 +25,8 @@ def test_dotenv_path_and_cutover_overrides_are_ignored(tmp_path: Path) -> None:
                 "DYLD_INSERT_LIBRARIES=/evil/lib.dylib",
                 "DYLD_FRAMEWORK_PATH=/evil/frameworks",
                 "HEARTH_OLLAMA_MODEL=llama-test",
+                "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb",
+                "HEARTH_NB_PRODUCTION_TOKEN=1",
                 "",
             ]
         ),
@@ -37,7 +39,9 @@ export PATH="/usr/bin:/bin"
 export PYTHONPATH="/real/py"
 export HOME="/real/home"
 export DYLD_INSERT_LIBRARIES="/real/lib.dylib"
+export HEARTH_LAUNCH_AGENT_LABEL="com.hearth.nb-test"
 unset DYLD_FRAMEWORK_PATH
+unset HEARTH_NB_PRODUCTION_TOKEN
 hearth_nb_source_dotenv_for_cutover "{env_file}"
 printf 'PATH=%s\\n' "$PATH"
 printf 'PYTHONPATH=%s\\n' "$PYTHONPATH"
@@ -47,6 +51,8 @@ printf 'MODEL=%s\\n' "$HEARTH_OLLAMA_MODEL"
 if [[ -n "${{HEARTH_NB_CUTOVER+x}}" ]]; then printf 'CUTOVER_SET\\n'; else printf 'CUTOVER_UNSET\\n'; fi
 if [[ -n "${{HEARTH_NB_TEST_DAEMON+x}}" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi
 if [[ -n "${{DYLD_FRAMEWORK_PATH+x}}" ]]; then printf 'FRAMEWORK_SET\\n'; else printf 'FRAMEWORK_UNSET\\n'; fi
+printf 'LABEL=%s\\n' "${{HEARTH_LAUNCH_AGENT_LABEL-}}"
+if [[ -n "${{HEARTH_NB_PRODUCTION_TOKEN+x}}" ]]; then printf 'OPTIN_SET\\n'; else printf 'OPTIN_UNSET\\n'; fi
 """
     proc = subprocess.run(
         ["bash", "-c", script],
@@ -66,6 +72,8 @@ if [[ -n "${{DYLD_FRAMEWORK_PATH+x}}" ]]; then printf 'FRAMEWORK_SET\\n'; else p
     assert "CUTOVER_UNSET" in flags
     assert "TESTDAEMON_UNSET" in flags
     assert "FRAMEWORK_UNSET" in flags
+    assert "OPTIN_UNSET" in flags
+    assert lines["LABEL"] == "com.hearth.nb-test"
     assert "/evil" not in proc.stdout
 
 
@@ -94,6 +102,8 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
                 "_hearth_saved_PATH=/evil/bin",
                 "DYLD_INSERT_LIBRARIES=/evil/lib.dylib",
                 "HEARTH_OLLAMA_MODEL=llama-test",
+                "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test",
+                "HEARTH_NB_PRODUCTION_TOKEN=1",
                 "",
             ]
         ),
@@ -106,8 +116,10 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
         "printf 'HOME=%s\\n' \"${HOME}\"\n"
         "printf 'MODEL=%s\\n' \"${HEARTH_OLLAMA_MODEL-}\"\n"
         "printf 'DYLD=%s\\n' \"${DYLD_INSERT_LIBRARIES-}\"\n"
+        "printf 'LABEL=%s\\n' \"${HEARTH_LAUNCH_AGENT_LABEL-}\"\n"
         "if [[ -n \"${HEARTH_NB_CUTOVER+x}\" ]]; then printf 'CUTOVER_SET\\n'; else printf 'CUTOVER_UNSET\\n'; fi\n"
-        "if [[ -n \"${HEARTH_NB_TEST_DAEMON+x}\" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi\n",
+        "if [[ -n \"${HEARTH_NB_TEST_DAEMON+x}\" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi\n"
+        "if [[ -n \"${HEARTH_NB_PRODUCTION_TOKEN+x}\" ]]; then printf 'OPTIN_SET\\n'; else printf 'OPTIN_UNSET\\n'; fi\n",
         encoding="utf-8",
     )
     python.chmod(python.stat().st_mode | stat.S_IEXEC)
@@ -123,6 +135,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
             "PATH": "/usr/bin:/bin",
             "HOME": "/real/home",
             "DYLD_INSERT_LIBRARIES": "/real/lib.dylib",
+            "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb",
         },
     )
     assert proc.returncode == 0, proc.stderr
@@ -134,4 +147,38 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
     assert lines["DYLD"] == "/real/lib.dylib"
     assert "CUTOVER_UNSET" in flags
     assert "TESTDAEMON_UNSET" in flags
+    assert "OPTIN_UNSET" in flags
+    assert lines["LABEL"] == "com.hearth.nb"
     assert "/evil" not in proc.stdout
+
+
+def test_absolute_python3_ignores_path_and_relative_hint(tmp_path: Path) -> None:
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    planted = evil / "python3"
+    planted.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    planted.chmod(planted.stat().st_mode | stat.S_IEXEC)
+    absolute = tmp_path / "chosen-python3"
+    absolute.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    absolute.chmod(absolute.stat().st_mode | stat.S_IEXEC)
+    script = f"""
+set -euo pipefail
+source "{LIB}"
+export PATH="{evil}:/usr/bin:/bin"
+relative="$(hearth_nb_absolute_python3 python3)"
+printf 'REL=%s\\n' "$relative"
+chosen="$(hearth_nb_absolute_python3 "{absolute}")"
+printf 'ABS=%s\\n' "$chosen"
+"""
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    assert lines["REL"] == "/usr/bin/python3"
+    assert lines["ABS"] == str(absolute)
+    assert str(evil) not in lines["REL"]
