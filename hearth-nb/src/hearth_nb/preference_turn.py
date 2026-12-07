@@ -135,6 +135,7 @@ def save_preference_tool_result(
                 "TOOL_ERROR: preference value must appear in the user's message. "
                 "Do not claim the preference was saved."
             )
+    prior = memory.get_preference(cleaned_key)
     try:
         fact = memory.set_preference(key, value, source=source)
     except ValueError as exc:
@@ -145,7 +146,36 @@ def save_preference_tool_result(
             "TOOL_ERROR: preference was not persisted to the store. "
             "Do not claim the preference was saved."
         )
+    from hearth_nb.action_journal import record_preference_save
+
+    ctx = get_reminder_turn_context()
+    record_preference_save(
+        chat_id=str(ctx.chat_id) if ctx else "hearth-nb",
+        key=fact.key,
+        prior=prior,
+        source_message_id=ctx.source_message_id if ctx else None,
+    )
     return f"Saved preference {fact.key}={fact.value}"
+
+
+def forget_preference_tool_result(memory: HearthDbStore, *, key: str) -> str:
+    cleaned_key = key.strip().lower().replace(" ", "_")
+    if not cleaned_key:
+        return "TOOL_ERROR: preference key must not be empty."
+    prior = memory.get_preference(cleaned_key)
+    if prior is None:
+        return f"No preference stored for {cleaned_key}."
+    if not memory.delete_preference(cleaned_key):
+        return "TOOL_ERROR: could not forget that preference."
+    from hearth_nb.action_journal import record_preference_forget
+
+    ctx = get_reminder_turn_context()
+    record_preference_forget(
+        chat_id=str(ctx.chat_id) if ctx else "hearth-nb",
+        prior=prior,
+        source_message_id=ctx.source_message_id if ctx else None,
+    )
+    return f"Forgot preference {prior.key}."
 
 
 def list_preferences_tool_result(memory: HearthDbStore) -> str:

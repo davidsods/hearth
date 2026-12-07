@@ -35,6 +35,7 @@ def _boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> Non
         "HEARTH_NB_REMINDERS_ENABLED",
         "HEARTH_NB_SKILLS_ENABLED",
         "HEARTH_NB_GATED_SEND_ENABLED",
+        "HEARTH_NB_FILE_SEARCH_ENABLED",
         "HEARTH_NB_EVERYDAY_ENABLED",
         "HEARTH_NB_LISTS_ENABLED",
         "HEARTH_WEB_RESEARCH_ENABLED",
@@ -114,6 +115,7 @@ def test_preference_and_file_turns_match_daemon_allowlists(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer
 ) -> None:
     _boot(monkeypatch, tmp_path, fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_NB_FILE_SEARCH_ENABLED", "1")
     _chat("Remember that my favorite color is green")
     assert sorted(_names(fake_ollama.state.chat_requests[-1])) == [
         "list_preferences",

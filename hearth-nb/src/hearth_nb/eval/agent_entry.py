@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
 
+from hearth_nb.eval.file_search_env import enable_eval_file_search
+
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
 
@@ -134,7 +136,7 @@ async def run_nb_full_agent_turn(
     case_name, case_meta = _eval_case_name_and_meta()
     stub_flag_backup = apply_nb_stub_capability_flags(case_meta, case_name)
     try:
-        with block_non_loopback_connects():
+        with block_non_loopback_connects(), enable_eval_file_search(runtime):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")

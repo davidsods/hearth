@@ -209,6 +209,16 @@ def test_full_suite_has_broad_coverage() -> None:
     assert suite.name == "full"
 
 
+def test_web_roundtrip_rejects_stray_citation_markers() -> None:
+    case = next(case for case in load_suite(FULL).cases if case.name == "web-japan")
+    trace = {"tools_invoked": ["search_web"]}
+    reply = "Tokyo is the capital of Japan.\n\nSources:\n- Fixture (https://example.com)"
+
+    assert not grade_attempt(case, reply, 0.1, trace)
+    for marker in ("【source】", "【3†L10-L12】"):
+        assert grade_attempt(case, f"{reply}\n{marker}", 0.1, trace)
+
+
 def test_documents_suite_loads_fixture_paths() -> None:
     suite = load_suite(DOCUMENTS)
     documents = [case for case in suite.cases if case.sends_document]
