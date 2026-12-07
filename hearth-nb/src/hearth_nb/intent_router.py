@@ -110,6 +110,8 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
 
     if gated_send_enabled() and user_message_requests_gated_send(stripped):
         return TurnIntent.GATED_SEND
+    if _LOOKS_LIKE_SKILL_REQUEST(stripped):
+        return TurnIntent.SKILL
     if user_message_contains_https_url(stripped):
         return TurnIntent.WEB_RESEARCH
     if user_message_requests_web_research(stripped) or user_message_implies_web_research(
@@ -120,9 +122,6 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.PREFERENCE_SAVE
     if user_message_requests_preference_list(stripped):
         return TurnIntent.PREFERENCE_LIST
-
-    if _LOOKS_LIKE_SKILL_REQUEST(stripped):
-        return TurnIntent.SKILL
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
 
