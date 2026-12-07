@@ -24,7 +24,9 @@ from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.notebook import notebook_tools
 from hearth_nb.tools.reminders import reminder_tools
+from hearth_nb.tools.everyday import everyday_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
+from hearth_nb.everyday_runtime import nb_everyday_enabled
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -53,4 +55,6 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(named_list_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
+    if nb_everyday_enabled():
+        tools.extend(everyday_tools())
     return tools

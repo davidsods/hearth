@@ -394,8 +394,20 @@ async def conversation_recall(session: AcceptanceSession) -> None:
 
 
 async def math_everyday(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    reply = await session.say("What is 17 * 23?")
+    if "391" not in reply:
+        raise AssertionError(reply)
+    session.assert_tool("everyday")
+
+
+async def math_everyday_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "17 * 23 = 391."}])
+    reply = await session.say("What is 17 * 23?")
+    if "391" in reply and "everyday" in session.tools_in_latest():
+        raise AssertionError("flag off must not take the everyday code path")
+    if "everyday_compute" in session.tools_in_latest():
+        raise AssertionError("flag off advertised everyday_compute")
 
 
 async def local_file_search(session: AcceptanceSession) -> None:
@@ -428,6 +440,7 @@ HANDLERS = {
     "people_recall": people_recall,
     "conversation_recall": conversation_recall,
     "math_everyday": math_everyday,
+    "math_everyday_flag_off": math_everyday_flag_off,
     "local_file_search": local_file_search,
 }
 
