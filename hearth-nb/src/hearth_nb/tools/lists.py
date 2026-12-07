@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Coroutine
 
 from nanobot.agent.tools.base import Tool, ToolResult
@@ -39,12 +40,36 @@ def _cid() -> str:
     return str(ctx.chat_id) if ctx else ""
 
 
+_AND = re.compile(r"\s+and\s+", re.IGNORECASE)
+
+
+def _expand_item_phrase(text: str) -> list[str]:
+    parts: list[str] = []
+    for chunk in text.split(","):
+        for piece in _AND.split(chunk):
+            s = piece.strip()
+            if s:
+                parts.append(s)
+    return parts
+
+
 def _items(kw: dict[str, Any]) -> list[str]:
+    phrases: list[str] = []
     raw = kw.get("items")
     if isinstance(raw, list):
-        return [str(x) for x in raw if str(x).strip()]
+        phrases.extend(str(x) for x in raw)
     item = kw.get("item")
-    return [str(item)] if isinstance(item, str) and item.strip() else []
+    if isinstance(item, str):
+        phrases.append(item)
+    seen: set[str] = set()
+    out: list[str] = []
+    for phrase in phrases:
+        for piece in _expand_item_phrase(phrase):
+            key = piece.casefold()
+            if key not in seen:
+                seen.add(key)
+                out.append(piece)
+    return out
 
 
 def _sid() -> str | None:

@@ -1,0 +1,1 @@
+"""Daily morning briefing for hearth-nb (HEA-50)."""

@@ -17,6 +17,10 @@ TOOL_IMPACT: dict[str, ImpactTag] = {
     "send_email": ImpactTag.OUTBOUND,
     "create_calendar_event": ImpactTag.OUTBOUND,
     "propose_skill": ImpactTag.BEHAVIOR,
+    # search_web / research_web_page are not OUTBOUND-gated (HEA-201): declared egress
+    # hosts on each tool call scope network instead of the approval gate.
+    "delete_note": ImpactTag.DESTRUCTIVE,
+    "forget_person": ImpactTag.DESTRUCTIVE,
     "clear_list": ImpactTag.DESTRUCTIVE,
 }
 

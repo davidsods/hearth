@@ -19,6 +19,11 @@ SUPPORTED_EXTENSIONS = {
     ".pptx": "pptx",
 }
 
+# Added at runtime when HEARTH_NB_SHEETS_ENABLED is on (HEA-89).
+SHEETS_EXTENSIONS = {
+    ".csv": "csv",
+}
+
 SUPPORTED_MIME_TYPES = {
     "application/pdf": "pdf",
     "text/plain": "text",
@@ -27,6 +32,11 @@ SUPPORTED_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+}
+
+SHEETS_MIME_TYPES = {
+    "text/csv": "csv",
+    "application/csv": "csv",
 }
 
 COULD_NOT_READ = "I couldn't read that."

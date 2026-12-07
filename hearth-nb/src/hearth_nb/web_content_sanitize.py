@@ -187,6 +187,14 @@ def _adopt_embedded_content_blocks(text: str) -> str:
     return "\n".join(out)
 
 
+def sanitize_stored_note_for_tool(body: str) -> str:
+    """Sanitize persisted note text before it is shown to the model (untrusted user data)."""
+    scrubbed = _scrub_text((body or "").strip())
+    if not scrubbed:
+        return "(empty note)"
+    return _wrap_untrusted_page("stored-note", scrubbed)
+
+
 def sanitize_search_web_tool_body(body: str) -> str:
     """Sanitize titles/snippets in search_web output."""
     text = (body or "").strip()
