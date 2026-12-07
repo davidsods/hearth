@@ -66,12 +66,15 @@ final class DaemonManager {
             executable: "/bin/bash",
             arguments: [script.path, repoRoot.path, paths.appSupportDirectory.path]
         )
-        if activeEngineConfig().kind == .nb {
+        if HearthNbCutoverStore.isEnabled(), activeEngineConfig().kind == .nb {
             try await bootstrapNbEnvironment(repoRoot: repoRoot)
         }
     }
 
     func bootstrapNbEnvironment(repoRoot: URL) async throws {
+        guard HearthNbCutoverStore.isEnabled() else {
+            throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap requires cutover to be enabled")
+        }
         let script = repoRoot.appendingPathComponent("scripts/hearth-nb-bootstrap.sh")
         guard FileManager.default.fileExists(atPath: script.path) else {
             throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap script missing in repo")
@@ -261,6 +264,7 @@ final class DaemonManager {
     }
 
     func unloadPeerEngineIfLoaded() {
+        guard HearthNbCutoverStore.isEnabled() else { return }
         let peer = activeEngineConfig().peerLaunchAgentLabel
         bootoutLaunchAgentIfLoaded(label: peer)
     }

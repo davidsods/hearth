@@ -530,21 +530,39 @@ async def serve_inbound(
 
 
 def _resolve_telegram_token() -> str:
+    from hearth_nb.cutover import assert_resolved_source_allowed, nb_cutover_enabled
+    from hearth_nb.test_bot_token import find_test_bot_token
+
     if os.environ.get("HEARTH_NB_TEST_DAEMON", "").strip().lower() in {
         "1",
         "true",
         "yes",
     }:
         return require_test_bot_token()
-    from hearth_nb.telegram_token_vault import find_token_in_sources
 
-    token = find_token_in_sources()
-    if not token:
+    assert_resolved_source_allowed()
+
+    if nb_cutover_enabled():
+        from hearth_nb.telegram_token_vault import find_token_in_sources
+
+        token = find_token_in_sources()
+        if token:
+            return token
+        test = find_test_bot_token()
+        if test:
+            return test
         raise RuntimeError(
             "No Telegram bot token configured. Paste it in the Hearth setup wizard "
             "or install the token vault under ~/Library/Application Support/Hearth/secrets/."
         )
-    return token
+
+    test = find_test_bot_token()
+    if test:
+        return test
+    raise RuntimeError(
+        "hearth-nb is not allowed to use the production Telegram bot until cutover. "
+        "Configure a test bot under ~/.hearth/test-bot.env or set HEARTH_NB_CUTOVER=1."
+    )
 
 
 async def run_telegram_bot() -> None:

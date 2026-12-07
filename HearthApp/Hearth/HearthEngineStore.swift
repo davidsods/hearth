@@ -5,6 +5,15 @@ enum HearthEngineKind: String, Equatable, CaseIterable {
     case nb
 }
 
+/// Product cutover gate — no UI; David enables when nb may use the production bot token.
+enum HearthNbCutoverStore {
+    static let userDefaultsKey = "hearthNbCutoverEnabled"
+
+    static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: userDefaultsKey)
+    }
+}
+
 /// User preference for which daemon engine Hearth.app supervises (default: legacy).
 enum HearthEngineStore {
     static let userDefaultsKey = "hearthEngine"
@@ -17,8 +26,18 @@ enum HearthEngineStore {
         return kind
     }
 
+    /// Engine used for LaunchAgent wiring; locked to legacy until cutover is enabled.
+    static func effectiveKind(defaults: UserDefaults = .standard) -> HearthEngineKind {
+        guard HearthNbCutoverStore.isEnabled(defaults: defaults) else { return .legacy }
+        return readKind(defaults: defaults)
+    }
+
     static func writeKind(_ kind: HearthEngineKind, defaults: UserDefaults = .standard) {
         defaults.set(kind.rawValue, forKey: userDefaultsKey)
+    }
+
+    static func engineToggleAvailable(defaults: UserDefaults = .standard) -> Bool {
+        HearthNbCutoverStore.isEnabled(defaults: defaults)
     }
 }
 
@@ -90,6 +109,6 @@ struct HearthEngineConfig: Equatable {
     }
 
     static func current(defaults: UserDefaults = .standard) -> HearthEngineConfig {
-        HearthEngineConfig(kind: HearthEngineStore.readKind(defaults: defaults))
+        HearthEngineConfig(kind: HearthEngineStore.effectiveKind(defaults: defaults))
     }
 }

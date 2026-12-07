@@ -16,6 +16,21 @@ if [[ ! -d "${NB_PKG}/src/hearth_nb" ]]; then
   exit 1
 fi
 
+PYTHON_HINT_EARLY="${APP_SUPPORT}/.python-for-venv"
+if [[ -f "${PYTHON_HINT_EARLY}" ]]; then
+  GUARD_PYTHON="$(tr -d '[:space:]' < "${PYTHON_HINT_EARLY}")"
+  if [[ ! -x "${GUARD_PYTHON}" ]]; then
+    GUARD_PYTHON="$(command -v python3)"
+  fi
+else
+  GUARD_PYTHON="$(command -v python3)"
+fi
+export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
+if ! "${GUARD_PYTHON}" -m hearth_nb cutover bootstrap-guard; then
+  echo "error: hearth-nb bootstrap refused (production Telegram token source without cutover)." >&2
+  exit 1
+fi
+
 VENV="${APP_SUPPORT}/venv-nb"
 PYTHON_HINT="${APP_SUPPORT}/.python-for-venv"
 if [[ -f "${PYTHON_HINT}" ]]; then

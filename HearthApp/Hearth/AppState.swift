@@ -76,7 +76,8 @@ final class AppState: ObservableObject {
     }
 
     func applyEngineSelection(_ kind: HearthEngineKind) async {
-        let prior = HearthEngineStore.readKind()
+        guard HearthNbCutoverStore.isEnabled() else { return }
+        let prior = HearthEngineStore.effectiveKind()
         guard prior != kind else { return }
         let wasRunning = daemonRunning
         if wasRunning {

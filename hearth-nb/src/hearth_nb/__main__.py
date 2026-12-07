@@ -10,11 +10,26 @@ def main() -> None:
 
     maybe_install_egress_logger()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: python -m hearth_nb [telegram|status]")
+        print("usage: python -m hearth_nb [telegram|status|cutover …]")
         raise SystemExit(0)
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
         command = sys.argv[1]
+    if command == "cutover":
+        from hearth_nb.cutover import assert_nb_bootstrap_allowed, assert_nb_may_use_telegram_source
+
+        sub = sys.argv[2] if len(sys.argv) > 2 else ""
+        try:
+            if sub == "bootstrap-guard":
+                assert_nb_bootstrap_allowed()
+            elif sub == "telegram-guard":
+                assert_nb_may_use_telegram_source()
+            else:
+                raise SystemExit("usage: python -m hearth_nb cutover [bootstrap-guard|telegram-guard]")
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(1) from exc
+        raise SystemExit(0)
     if command in ("status", "--status"):
         from hearth_nb.status_cli import run_status
 
@@ -22,6 +37,9 @@ def main() -> None:
     if command == "telegram":
         import asyncio
 
+        from hearth_nb.cutover import assert_nb_may_use_telegram_source
+
+        assert_nb_may_use_telegram_source()
         from hearth_nb.channels.telegram import run_telegram_bot
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
