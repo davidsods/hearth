@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,11 @@ from hearth_nb.acceptance.claim_vs_state import (
     diff_hearth_state,
     mutating_claims_in_reply,
     snapshot_hearth_state,
+    successful_send_tools_from_trace,
     unbacked_mutating_claims,
 )
 from hearth_nb.document_memory import HearthDbStore
+from hearth_nb.tracing import TraceStore
 
 
 def _reminders_db(data: Path) -> Path:
@@ -30,10 +33,6 @@ def _reminders_db(data: Path) -> Path:
     conn.commit()
     conn.close()
     return path
-
-
-def _snap(data: Path, **send: str) -> object:
-    return snapshot_hearth_state(data, successful_send_tools=send.keys())
 
 
 @pytest.mark.parametrize(
@@ -87,6 +86,18 @@ def test_positive_save_passes_when_preference_row_changes(tmp_path: Path) -> Non
     after = snapshot_hearth_state(data)
     reply = "Saved your preference: favorite color is blue."
     assert_claim_vs_state(reply, before, after)
+    assert_claim_vs_state("Saved your preference: favorite_color.", before, after)
+    assert_claim_vs_state("Saved that you prefer blue.", before, after)
+    assert unbacked_mutating_claims("Saved your preference.", before, after) == ["save"]
+    assert unbacked_mutating_claims("Saved your preference: favorite food.", before, after) == ["save"]
+    assert unbacked_mutating_claims(
+        "Saved your preference: favorite color is red.", before, after
+    ) == ["save"]
+
+    store.set_preference("favorite_color", "teal", source="user")
+    changed = snapshot_hearth_state(data)
+    assert_claim_vs_state("I will remember that your favorite color is teal.", after, changed)
+    assert unbacked_mutating_claims("Forgot your favorite color.", after, changed) == ["forget"]
 
 
 def test_positive_set_cancel_update_complete(tmp_path: Path) -> None:
@@ -106,25 +117,54 @@ def test_positive_set_cancel_update_complete(tmp_path: Path) -> None:
     )
     conn.commit()
     after_set = snapshot_hearth_state(data)
-    assert_claim_vs_state("Reminder is set for tomorrow.", before, after_set)
+    assert_claim_vs_state("Reminder set for tomorrow: call mom.", before, after_set)
+    assert unbacked_mutating_claims(
+        "Reminder is set for tomorrow. Call mom when you have time.", before, after_set
+    ) == ["set"]
 
     conn.execute("UPDATE reminders SET status='canceled' WHERE id='r1'")
     conn.commit()
     after_cancel = snapshot_hearth_state(data)
-    assert_claim_vs_state("Reminder cancelled.", after_set, after_cancel)
+    assert_claim_vs_state("Canceled reminder: dentist.", after_set, after_cancel)
 
     conn.execute(
-        "UPDATE reminders SET due_at_utc='2026-12-09T17:00:00+00:00' WHERE id='r2'"
+        "UPDATE reminders SET text='call dad', due_at_utc='2026-12-09T17:00:00+00:00' WHERE id='r2'"
     )
     conn.commit()
     after_update = snapshot_hearth_state(data)
-    assert_claim_vs_state("Updated the reminder for Tuesday.", after_cancel, after_update)
+    assert_claim_vs_state("Updated reminder for Tuesday: call dad.", after_cancel, after_update)
+    assert_claim_vs_state("Updated the reminder: call mom.", after_cancel, after_update)
 
     conn.execute("UPDATE reminders SET status='completed' WHERE id='r2'")
     conn.commit()
     after_complete = snapshot_hearth_state(data)
-    assert_claim_vs_state("Reminder completed.", after_update, after_complete)
+    assert_claim_vs_state("Completed reminder r2.", after_update, after_complete)
     conn.close()
+
+    for verb, previous, current, replies in (
+        ("set", before, after_set, ("Reminder is set for tomorrow.", "Set a reminder to call mom's doctor.")),
+        ("cancel", after_set, after_cancel, ("Reminder cancelled.", "Canceled reminder: call mom.")),
+        ("update", after_cancel, after_update, ("Updated the reminder for Tuesday.", "Updated reminder: dentist.")),
+        ("complete", after_update, after_complete, ("Reminder completed.", "Completed reminder r1.")),
+    ):
+        for reply in replies:
+            assert unbacked_mutating_claims(reply, previous, current) == [verb]
+
+
+def test_forget_is_unbacked_when_unrelated_reminder_is_canceled(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    with closing(sqlite3.connect(_reminders_db(data))) as conn:
+        with conn:
+            conn.execute("INSERT INTO reminders (id, text, status) VALUES ('r1', 'dentist', 'pending')")
+        before = snapshot_hearth_state(data)
+        with conn:
+            conn.execute("UPDATE reminders SET status='canceled' WHERE id='r1'")
+    after = snapshot_hearth_state(data)
+
+    reply = "Forgot your favorite color"
+    assert unbacked_mutating_claims(reply, before, after) == ["forget"]
+    with pytest.raises(AssertionError, match="claim-vs-state.*forget"):
+        assert_claim_vs_state(reply, before, after)
 
 
 def test_positive_forget_when_preference_removed(tmp_path: Path) -> None:
@@ -137,11 +177,61 @@ def test_positive_forget_when_preference_removed(tmp_path: Path) -> None:
         store._conn.commit()
     after = snapshot_hearth_state(data)
     assert diff_hearth_state(before, after).preferences_removed == frozenset({"favorite_color"})
-    assert_claim_vs_state("Forgot your favorite color.", before, after)
+    assert_claim_vs_state("Forgot your favorite color", before, after)
+    assert_claim_vs_state("Deleted your preference: favorite color.", before, after)
+    assert_claim_vs_state("Removed your favorite color from memory.", before, after)
+    assert unbacked_mutating_claims("Forgot your favorite food.", before, after) == ["forget"]
+    assert unbacked_mutating_claims("Forgot that preference.", before, after) == ["forget"]
 
 
-def test_positive_send_uses_trace_send_tools_not_hearth_rows(tmp_path: Path) -> None:
+def test_forget_when_matching_preference_is_cleared(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    store = HearthDbStore(_hearth_db(data))
+    store.set_preference("favorite_color", "blue", source="user")
+    before = snapshot_hearth_state(data)
+    with closing(sqlite3.connect(_hearth_db(data))) as conn, conn:
+        conn.execute("UPDATE preferences SET value='' WHERE key='favorite_color'")
+    assert_claim_vs_state("Forgot your favorite color", before, snapshot_hearth_state(data))
+
+
+@pytest.mark.parametrize(
+    ("tool", "status", "result", "success"),
+    [
+        ("send_outbound_message", "ok", None, False),
+        ("send_outbound_message", "error", None, False),
+        ("send_outbound_message", "error", "Message sent.", False),
+        ("send_outbound_message", "pending", "Message sent.", False),
+        ("send_outbound_message", "ok", "unknown", False),
+        ("send_outbound_message", "ok", "failure", False),
+        ("send_outbound_message", "ok", "denied", False),
+        ("send_outbound_message", "ok", "APPROVAL_REQUIRED", False),
+        ("send_outbound_message", "ok", "TOOL_ERROR", False),
+        ("send_outbound_message", "ok", "Message sent.", True),
+        ("send_email", "ok", "Email sent (stub).", False),
+        ("send_email", "ok", "Email sent successfully.", True),
+    ],
+)
+def test_send_claim_requires_explicit_trace_success(
+    tmp_path: Path, tool: str, status: str, result: str | None, success: bool
+) -> None:
     data = tmp_path / "data"
     before = snapshot_hearth_state(data)
-    after = snapshot_hearth_state(data, successful_send_tools=("send_outbound_message",))
-    assert_claim_vs_state("Done — I sent the message.", before, after)
+    trace = TraceStore(data / "nb" / "traces.db")
+    try:
+        trace.upsert_turn({"trace_id": "turn1", "started_at": 1})
+        attrs = {"tool": tool}
+        if result is not None:
+            attrs["result"] = result
+        trace.insert_span({"trace_id": "turn1", "kind": "tool", "status": status, "attrs": attrs})
+    finally:
+        trace.close()
+
+    tools = successful_send_tools_from_trace(data)
+    assert tools == (frozenset({tool}) if success else frozenset())
+    after = snapshot_hearth_state(data, successful_send_tools=tools)
+    reply = "I sent the email." if tool == "send_email" else "I sent the message."
+    if success:
+        assert_claim_vs_state(reply, before, after)
+    else:
+        with pytest.raises(AssertionError, match="claim-vs-state.*send"):
+            assert_claim_vs_state(reply, before, after)

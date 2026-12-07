@@ -28,10 +28,47 @@ from hearth_nb.action_verify import (
 from hearth_nb.document_memory import resolve_hearth_db_path
 
 _SEND_TOOLS = frozenset({"send_outbound_message", "send_email"})
+_SEND_SUCCESS = re.compile(
+    r"(?:success|(?:sent|(?:message|email) (?:was )?sent|sent (?:the )?(?:message|email))"
+    r"(?: successfully)?)[.!]?",
+    re.IGNORECASE,
+)
 
 _FORGET_CLAIM = re.compile(
     r"\b(?:i['’]?ve\s+forgotten|i\s+have\s+forgotten|forgot\s+(?:that|your|the)|"
-    r"removed\s+from\s+(?:memory|your\s+list)|deleted\s+(?:that|your)\s+preference)\b",
+    r"removed\s+from\s+(?:memory|your\s+list)|removed(?=\s+.+\s+from\s+memory)|"
+    r"deleted\s+(?:that|your|the)\s+preference)\b",
+    re.IGNORECASE,
+)
+_SAVE_ACTION = re.compile(
+    r"\b(?:saved(?:\s+your)?\s+preference|i['’]?ll remember|i will remember|"
+    r"i['’]?ve saved|i have saved|preference was saved|saved that)\b",
+    re.IGNORECASE,
+)
+_REMINDER_ACTIONS = {
+    verb: re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE)
+    for verb, pattern in {
+        "set": (
+            r"reminder (?:is |was )?set|(?:set|created|added) (?:a |the |your )?reminder|"
+            r"i['’]?ll remind you"
+        ),
+        "cancel": (
+            r"reminder (?:(?:is|was|has been) )?cancell?ed|"
+            r"(?:cancell?ed|removed|deleted)(?: (?:the |that |your )?reminder)?"
+        ),
+        "update": r"reminder (?:is |was )?updated|updated (?:the |that |your )?reminder",
+        "complete": (
+            r"reminder (?:is |was )?completed?|completed (?:the |that |your )?reminder|"
+            r"marked (?:the |that |your )?reminder (?:as )?complete"
+        ),
+    }.items()
+}
+_CLAUSE_BREAK = re.compile(r"[.!?;](?=\s|$)|\n")
+_GENERIC_TARGETS = frozenset({"", "it", "that", "this", "preference", "reminder", "memory"})
+_LEADING_TARGET_WORDS = re.compile(r"^(?:(?:that|this|the|your|a|about|to)\s+)+", re.IGNORECASE)
+_REMINDER_TIME = re.compile(
+    r"(?:today|tomorrow|tonight|(?:next )?(?:monday|tuesday|wednesday|thursday|friday|"
+    r"saturday|sunday))(?:\s+at\s+.+)?|(?:at\s+)?\d[\d:./+ -]*(?:\s*[ap]m)?",
     re.IGNORECASE,
 )
 
@@ -49,21 +86,24 @@ class HearthStateSnapshot:
     successful_send_tools: frozenset[str]
 
 
-def _claim_present(text: str, pattern: re.Pattern[str]) -> bool:
+def _claim_match(text: str, pattern: re.Pattern[str]) -> re.Match[str] | None:
     for match in pattern.finditer(text or ""):
         window = text[max(0, match.start() - 32) : match.start()]
         if _NEG_PREFIX.search(window):
             continue
-        return True
-    return False
+        return match
+    return None
 
 
 def reply_claims_forget(reply: str) -> bool:
-    return _claim_present(reply, _FORGET_CLAIM)
+    return _claim_match(reply, _FORGET_CLAIM) is not None
 
 
 def reply_claims_set(reply: str) -> bool:
-    return reply_claims_reminder_set(reply)
+    return (
+        reply_claims_reminder_set(reply)
+        or _claim_match(reply, _REMINDER_ACTIONS["set"]) is not None
+    )
 
 
 def reply_claims_cancel(reply: str) -> bool:
@@ -81,23 +121,30 @@ MUTATING_VERBS = (
 )
 
 
-def mutating_claims_in_reply(reply: str) -> frozenset[str]:
+def _claims_in_clause(reply: str) -> set[str]:
     claims: set[str] = set()
     if reply_claims_save(reply):
         claims.add("save")
     if reply_claims_set(reply):
         claims.add("set")
-    if reply_claims_cancel(reply):
+    forget = reply_claims_forget(reply)
+    if reply_claims_cancel(reply) and not forget:
         claims.add("cancel")
     if reply_claims_reminder_update(reply):
         claims.add("update")
     if reply_claims_reminder_complete(reply):
         claims.add("complete")
-    if reply_claims_forget(reply):
+    if forget:
         claims.add("forget")
     if reply_claims_send(reply):
         claims.add("send")
-    return frozenset(claims)
+    return claims
+
+
+def mutating_claims_in_reply(reply: str) -> frozenset[str]:
+    return frozenset(
+        verb for clause in _CLAUSE_BREAK.split(reply) for verb in _claims_in_clause(clause)
+    )
 
 
 def _table_rows(path: Path, table: str) -> tuple[dict[str, Any], ...]:
@@ -191,29 +238,103 @@ def diff_hearth_state(before: HearthStateSnapshot, after: HearthStateSnapshot) -
         preferences_changed=changed_p,
         preferences_removed=removed_p,
         reminders_added=added_r,
-        reminders_canceled=canceled,
-        reminders_completed=completed,
+        reminders_canceled=frozenset(canceled),
+        reminders_completed=frozenset(completed),
         reminders_updated=frozenset(updated),
         send_tools_ok=send_ok,
     )
 
 
-def _diff_backs_claim(claim: str, diff: StateDiff) -> bool:
-    if claim == "save":
-        return bool(diff.preferences_added or diff.preferences_changed)
-    if claim == "set":
-        return bool(diff.reminders_added)
-    if claim == "cancel":
-        return bool(diff.reminders_canceled)
-    if claim == "update":
-        return bool(diff.reminders_updated)
-    if claim == "complete":
-        return bool(diff.reminders_completed)
-    if claim == "forget":
-        return bool(diff.preferences_removed or diff.reminders_canceled)
+def _normalized_target(value: Any) -> str:
+    return " ".join(str(value or "").strip(" \t\"'`“”‘’*#").casefold().split())
+
+
+def _preference_backs_claim(claim: str, reply: str, row: dict[str, Any]) -> bool:
+    action = _claim_match(reply, _SAVE_ACTION if claim == "save" else _FORGET_CLAIM)
+    if action is None:
+        return False
+    target = _LEADING_TARGET_WORDS.sub("", reply[action.end() :].lstrip(" :"))
+    target = re.sub(r"^(?:preference\s*:\s*|you prefer\s+)", "", target, flags=re.IGNORECASE)
+    target = re.sub(r"\s+from (?:memory|your list)$", "", target, flags=re.IGNORECASE)
+    key = _normalized_target(row["key"]).replace("_", " ")
+    value = _normalized_target(row.get("value"))
+    assignment = re.fullmatch(r"(.+?)(?:\s+is\s+|\s*=\s*)(.+)", target, re.IGNORECASE)
+    if assignment:
+        named_key, named_value = assignment.groups()
+        return (
+            _normalized_target(named_key).replace("_", " ") == key
+            and _normalized_target(named_value) == value
+        )
+    target = _normalized_target(target)
+    return target not in _GENERIC_TARGETS and (
+        target.replace("_", " ") == key or (claim == "save" and target == value)
+    )
+
+
+def _reminder_target(claim: str, reply: str) -> str:
+    action = _claim_match(reply, _REMINDER_ACTIONS[claim])
+    if action is None:
+        return ""
+    target = reply[action.end() :].strip()
+    if target.startswith(":"):
+        target = target[1:].strip()
+    elif target.casefold().startswith("for "):
+        # The tool's dated confirmation names the title after a colon.
+        when, colon, title = target[4:].partition(": ")
+        if not colon and _REMINDER_TIME.fullmatch(when):
+            return ""
+        target = title if colon else _LEADING_TARGET_WORDS.sub("", when)
+    else:
+        if not target:
+            target = re.sub(
+                r"^reminder\s+|\s+(?:is|was|has been)$",
+                "",
+                reply[: action.start()].strip(),
+                flags=re.IGNORECASE,
+            )
+        target = _LEADING_TARGET_WORDS.sub("", target)
+        target = re.sub(r"\s+reminder$", "", target, flags=re.IGNORECASE)
+    target = re.sub(r"^id\s*[=: ]\s*", "", target, flags=re.IGNORECASE)
+    return _normalized_target(target)
+
+
+def _diff_backs_claim(
+    claim: str,
+    reply: str,
+    diff: StateDiff,
+    before: HearthStateSnapshot,
+    after: HearthStateSnapshot,
+) -> bool:
     if claim == "send":
         return bool(diff.send_tools_ok)
-    return False
+    if claim in {"save", "forget"}:
+        if claim == "save":
+            keys = diff.preferences_added | diff.preferences_changed
+            preferences = after.preferences
+        else:
+            # Overwriting a preference with another value is a save. Clearing it is a removal.
+            cleared = {str(row["key"]) for row in after.preferences if not row.get("value")}
+            keys = diff.preferences_removed | (diff.preferences_changed & cleared)
+            preferences = before.preferences
+        return any(
+            _preference_backs_claim(claim, reply, row)
+            for row in preferences if str(row["key"]) in keys
+        )
+
+    ids = {
+        "set": diff.reminders_added,
+        "cancel": diff.reminders_canceled,
+        "update": diff.reminders_updated,
+        "complete": diff.reminders_completed,
+    }[claim]
+    target = _reminder_target(claim, reply)
+    # An update can identify the reminder by its previous title or its new title.
+    rows = before.reminders + after.reminders if claim == "update" else after.reminders
+    return target not in _GENERIC_TARGETS and any(
+        target in {_normalized_target(row["id"]), _normalized_target(row.get("text"))}
+        for row in rows
+        if str(row["id"]) in ids
+    )
 
 
 def unbacked_mutating_claims(
@@ -221,11 +342,14 @@ def unbacked_mutating_claims(
     before: HearthStateSnapshot,
     after: HearthStateSnapshot,
 ) -> list[str]:
-    claims = mutating_claims_in_reply(reply)
-    if not claims:
-        return []
     diff = diff_hearth_state(before, after)
-    return sorted(verb for verb in claims if not _diff_backs_claim(verb, diff))
+    unbacked = {
+        verb
+        for clause in _CLAUSE_BREAK.split(reply)
+        for verb in _claims_in_clause(clause)
+        if not _diff_backs_claim(verb, clause, diff, before, after)
+    }
+    return sorted(unbacked)
 
 
 def assert_claim_vs_state(
@@ -237,11 +361,12 @@ def assert_claim_vs_state(
     bad = unbacked_mutating_claims(reply, before, after)
     if bad:
         raise AssertionError(
-            f"claim-vs-state: reply claims {bad} with no matching row change: {reply!r}"
+            f"claim-vs-state: reply claims {bad} with no matching state change or send result: {reply!r}"
         )
 
 
 def successful_send_tools_from_trace(data_dir: Path) -> frozenset[str]:
+    """Require both an OK tool span and an explicit send receipt on the latest turn."""
     path = Path(data_dir) / "nb" / "traces.db"
     if not path.is_file():
         return frozenset()
@@ -255,24 +380,28 @@ def successful_send_tools_from_trace(data_dir: Path) -> frozenset[str]:
             return frozenset()
         trace_id = str(turn["trace_id"])
         rows = conn.execute(
-            "SELECT attrs FROM spans WHERE trace_id=? AND kind='tool'",
+            "SELECT status, attrs FROM spans WHERE trace_id=? AND kind='tool'",
             (trace_id,),
         ).fetchall()
     finally:
         conn.close()
     ok: set[str] = set()
     for row in rows:
+        if row["status"] != "ok":
+            continue
         try:
             attrs = json.loads(row["attrs"] or "{}")
-        except (TypeError, ValueError, json.JSONDecodeError):
-            attrs = {}
-        tool = str(attrs.get("tool") or "")
-        if tool not in _SEND_TOOLS:
+        except (TypeError, ValueError):
             continue
-        result = str(attrs.get("result") or "").lower()
-        if "tool_error" in result or "approval_required" in result:
+        if not isinstance(attrs, dict):
             continue
-        if "denied" in result or "didn't send" in result:
-            continue
-        ok.add(tool)
+        tool = attrs.get("tool")
+        result = attrs.get("result")
+        if (
+            isinstance(tool, str)
+            and tool in _SEND_TOOLS
+            and isinstance(result, str)
+            and _SEND_SUCCESS.fullmatch(result.strip())
+        ):
+            ok.add(tool)
     return frozenset(ok)
