@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 from dataclasses import dataclass
 from ipaddress import ip_address
 from collections.abc import Iterable
@@ -80,6 +81,7 @@ from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_na
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
+from hearth_nb.why_command import record_why_for_completed_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -538,6 +540,7 @@ async def chat(
     uploaded_file_context: str | None = None,
     turn_route: TurnRoute | None = None,
     source_message_id: str | None = None,
+    reply_target_text: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
@@ -552,7 +555,9 @@ async def chat(
         if pending_reply is not None:
             return pending_reply
 
-    turn_route = turn_route or await resolve_turn_route(user_text, settings)
+    turn_route = turn_route or await resolve_turn_route(
+        user_text, settings, reply_target_text=reply_target_text
+    )
     from hearth_nb.documents.prompt import (
         DocumentView,
         prepare_uploaded_file_context_message,
@@ -602,12 +607,15 @@ async def chat(
         if user_message_requests_preference_save(user_text):
             untrusted_document_text = excerpt_from_rendered_document(file_context) or None
     provider = _provider(config, settings)
+    turn_source_id = source_message_id
+    if turn_source_id is None and nb_reminders_enabled():
+        turn_source_id = f"nb-turn:{uuid.uuid4()}"
     set_reminder_turn_context(
         ReminderTurnContext(
             chat_id=chat_id,
             user_turn_text=user_text,
             untrusted_document_text=untrusted_document_text,
-            source_message_id=source_message_id,
+            source_message_id=turn_source_id,
         )
     )
     from hearth_nb.undo_turn import try_undo_turn_reply
@@ -674,6 +682,12 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        from hearth_nb.fetch_relevance import bind_fetch_turn_context, reset_fetch_turn_context
+
+        fetch_ctx = bind_fetch_turn_context(
+            user_query=user_text,
+            num_ctx=settings.ollama_num_ctx,
+        )
         integrity = HearthIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
         tracing_hook = TracingHook(
             traced,
@@ -701,6 +715,7 @@ async def chat(
                     tracing_hook=tracing_hook,
                     integrity_state=state,
                     research_tool=research_tool,
+                    num_ctx=settings.ollama_num_ctx,
                 )
                 if prefetch is not None:
                     user_message_for_model = prefetch.model_user_text
@@ -756,6 +771,29 @@ async def chat(
         )
         mem_token = pref_setup.memory_token
 
+        from hearth_nb.everyday_turn import apply_everyday_turn_before_agent
+
+        everyday_setup = apply_everyday_turn_before_agent(
+            user_text,
+            data_dir=settings.data_dir,
+            tracing_hook=tracing_hook,
+        )
+        if everyday_setup.early_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                everyday_setup.early_reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
+
         if pref_setup.early_reply is not None:
             finalized = finalize_turn_reply(
                 user_text,
@@ -772,10 +810,28 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_fetch_turn_context(fetch_ctx)
+            record_why_for_completed_turn(
+                user_text=user_text,
+                tool_results=state.tool_results,
+                pref_store=pref_setup.store,
+                early_reply=True,
+                doc_filename=doc_view.filename if doc_view is not None else None,
+            )
             return finalized
 
         if pref_setup.model_user_text is not None:
             user_message_for_model = pref_setup.model_user_text
+
+        from hearth_nb.rewrite_turn import apply_rewrite_turn_setup
+
+        rewrite_setup = apply_rewrite_turn_setup(
+            user_text,
+            turn_route,
+            reply_target_text=reply_target_text,
+        )
+        if rewrite_setup.model_user_text is not None:
+            user_message_for_model = rewrite_setup.model_user_text
 
         if skill_loader.skills_enabled_from_env():
             skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
@@ -871,6 +927,7 @@ async def chat(
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            reset_fetch_turn_context(fetch_ctx)
             if nb_briefing_enabled():
                 set_briefing_turn_context(None)
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
@@ -887,6 +944,13 @@ async def chat(
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)
+        record_why_for_completed_turn(
+            user_text=user_text,
+            tool_results=state.tool_results,
+            pref_store=pref_setup.store,
+            early_reply=False,
+            doc_filename=doc_view.filename if doc_view is not None else None,
+        )
         if result.final_content:
             return result.final_content
         if result.error:

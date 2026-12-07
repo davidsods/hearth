@@ -286,6 +286,11 @@ def user_message_implies_web_research(text: str) -> bool:
 
 def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
+    from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
+
+    if nb_calendar_read_enabled() and user_message_requests_calendar_read(text):
+        return False
+
     if user_message_requests_preference_recall(text):
         return False
     lowered = text.lower()

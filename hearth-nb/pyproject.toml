@@ -28,6 +28,10 @@ dependencies = [
     "anthropic>=0.100.0,<1.0.0",
     "websockets>=15.0,<17.0",
     "rich>=14.0.0,<15.0.0",
+    # HEA-144 everyday helpers (same choices as hearth-daemon HEA-79).
+    "simpleeval==1.0.8",
+    "Pint==0.24.4",
+    "dateparser==1.5.1",
 ]
 
 [project.optional-dependencies]

@@ -67,8 +67,9 @@ prints these steps and exits **3**.
    `security` is available, to keychain service `hearth.telegram-roundtrip` account
    `session`. The value is not printed.
 
-4. Round trips target only the dedicated test bot **`@hearth_test_davidsods_bot`**. The harness
-   refuses any other `@username` (you do not need to pass `--bot` when that is already the test bot).
+4. Round trips target only the three dedicated test bots: **`@hearth_test_davidsods_bot`** (the
+   default), `@hearth_test_1_davidsods_bot`, and `@hearth_test_2_davidsods_bot`. The harness
+   refuses any other `--bot`. See [Test bot lanes](#test-bot-lanes).
 5. Use a **test daemon** LaunchAgent, not production `com.hearth.daemon`:
 
    * `make roundtrip TARGET=old` (default) — `com.hearth.daemon-test`
@@ -89,6 +90,27 @@ prints these steps and exits **3**.
 Nothing from steps 2–3 belongs in git, Linear, CI logs, or a pull request. `*.session` and
 `telegram-roundtrip-api.json` are gitignored. A session file that is group- or
 world-readable is refused until you `chmod 600` it.
+
+## Test bot lanes
+
+`hearth_daemon.telegram_roundtrip.run_lanes(client, lanes, repeats=...)` runs one suite per test bot
+concurrently over one Telethon client. Never open a second client on the same session
+(`AUTH_KEY_DUPLICATED`). Each lane is pinned to its chat after a numeric-id check, so a reply cannot
+be attributed to the wrong lane. Each lane needs its own daemon `HEARTH_DATA_DIR`, with that
+directory's `traces.db` as the lane's `traces_path`. `run_lanes` does not start or stop daemons, and
+the `run` command still drives one `--bot` at a time.
+
+**Numeric ids.** `run_lanes` refuses a bot whose Telegram id is not configured. Ids are not secrets.
+With no ids configured, `run_lanes` fails closed. Set them in the environment of the process that
+calls `run_lanes`:
+
+```bash
+HEARTH_ALLOWED_TEST_BOT_IDS="<id>:hearth_test_davidsods_bot,<id>:hearth_test_1_davidsods_bot,<id>:hearth_test_2_davidsods_bot"
+```
+
+Or fill in `ALLOWED_TEST_BOTS` in `hearth_daemon/roundtrip_daemon.py`; the env var cannot change an
+id set there. The single-bot `run` CLI still only checks the `@username` allowlist (it holds no bot
+token).
 
 ## Exit codes
 

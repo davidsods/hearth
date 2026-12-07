@@ -81,6 +81,7 @@ def test_regression_case_names_in_shared_yaml() -> None:
 def test_regression_datasets_schema_for_both_entrypoints(module: str) -> None:
     env = _env()
     datasets = {p for p, _ in REGRESSION_CASES}
+    datasets.add("evals/reliability-rewrite.yaml")
     for dataset_rel in sorted(datasets):
         proc = subprocess.run(
             [
