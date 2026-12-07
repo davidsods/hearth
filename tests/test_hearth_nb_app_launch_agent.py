@@ -19,7 +19,7 @@ def test_nb_bootstrap_script_uses_separate_venv() -> None:
     script = (REPO / "scripts/hearth-nb-bootstrap.sh").read_text(encoding="utf-8")
     assert "venv-nb" in script
     assert "requirements.hashes.lock" in script
-    assert "pip install --no-deps -e" in script
+    assert 'install --no-deps -e "${NB_PKG}"' in script
 
 
 def test_swift_engine_store_key_documented() -> None:

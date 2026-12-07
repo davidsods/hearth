@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -8,8 +9,7 @@ import pytest
 from hearth_nb.status_cli import MenuState, build_menu_status
 
 
-@pytest.mark.asyncio
-async def test_build_menu_status_off_when_launchd_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_build_menu_status_off_when_launchd_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
     monkeypatch.setenv("HEARTH_DATA_DIR", "/tmp/hearth-nb-status-test")
@@ -28,7 +28,7 @@ async def test_build_menu_status_off_when_launchd_missing(monkeypatch: pytest.Mo
                 "hearth_nb.status_cli.check_telegram_token",
                 new=AsyncMock(return_value=type("C", (), {"ok": True, "detail": "ok"})()),
             ):
-                doc = await build_menu_status()
+                doc = asyncio.run(build_menu_status())
     assert doc.state == MenuState.OFF
 
 
