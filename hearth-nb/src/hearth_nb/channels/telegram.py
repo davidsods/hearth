@@ -336,12 +336,21 @@ class HearthTelegramChannel(TelegramChannel):
         text = str(getattr(message, "text", None) or "").strip()
         if not text or text.startswith("/"):
             return
+        reply_target_text: str | None = None
+        reply_to = getattr(message, "reply_to_message", None)
+        if reply_to is not None:
+            reply_target_text = str(
+                getattr(reply_to, "text", None) or getattr(reply_to, "caption", None) or ""
+            ).strip() or None
         is_private = getattr(chat, "type", "private") == "private"
+        meta: dict[str, object] = {"message_id": getattr(message, "message_id", None)}
+        if reply_target_text:
+            meta["reply_target_text"] = reply_target_text
         await self._handle_message(
             sender_id=str(chat_id),
             chat_id=str(chat_id),
             content=text,
-            metadata={"message_id": getattr(message, "message_id", None)},
+            metadata=meta,
             is_dm=is_private,
         )
 
@@ -478,6 +487,12 @@ async def deliver_turn(
         source_message_id = (
             str(raw_msg_id) if raw_msg_id is not None and str(raw_msg_id).strip() else None
         )
+        raw_reply_target = meta.get("reply_target_text")
+        reply_target_text = (
+            str(raw_reply_target).strip()
+            if raw_reply_target is not None and str(raw_reply_target).strip()
+            else None
+        )
         reply = await chat(
             message.content,
             settings=settings,
@@ -486,6 +501,7 @@ async def deliver_turn(
             trace_channel="telegram",
             approval_gate=gate,
             source_message_id=source_message_id,
+            reply_target_text=reply_target_text,
         )
     except Exception:
         logger.exception("telegram turn failed")
