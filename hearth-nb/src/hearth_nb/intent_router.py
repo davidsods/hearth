@@ -67,6 +67,7 @@ class TurnIntent(str, Enum):
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
     REWRITE_TRANSLATE = "rewrite_translate"
+    WEATHER_TIME = "weather_time"
 
 
 def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None) -> TurnIntent:
@@ -116,6 +117,10 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if gated_send_enabled() and user_message_requests_gated_send(stripped):
         return TurnIntent.GATED_SEND
+    from hearth_nb.weather_turn import nb_weather_enabled, user_message_requests_nb_weather_time
+
+    if nb_weather_enabled() and user_message_requests_nb_weather_time(stripped):
+        return TurnIntent.WEATHER_TIME
     if _LOOKS_LIKE_SKILL_REQUEST(stripped):
         return TurnIntent.SKILL
     if user_message_contains_https_url(stripped):
@@ -260,6 +265,9 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_allowlist=frozenset({"send_outbound_message"}),
             turn_intent=intent,
         )
+
+    if intent == TurnIntent.WEATHER_TIME:
+        return no_tools_history_omit
 
     logger.warning("Unknown turn intent %r for message; falling back to no tools", intent)
     _ = stripped
