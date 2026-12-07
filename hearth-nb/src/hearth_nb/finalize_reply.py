@@ -9,6 +9,7 @@ from hearth_nb.action_verify import (
     honest_executor_reply,
     verify_claimed_actions,
 )
+from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
@@ -79,5 +80,6 @@ def finalize_turn_reply(
         memory=memory,
         pattern_saved=pattern_saved,
     )
+    text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
     text = finalize_exact_reply_turn(user_text, text)
     return redact_secrets(text)
