@@ -84,6 +84,9 @@ class ApprovalGatedTool(Tool):
         return loop.run_until_complete(coro)
 
     async def execute(self, **kwargs: Any) -> ToolResult:
+        from hearth_nb.channels.telegram_progress import notify_telegram_tool_start
+
+        await notify_telegram_tool_start(self._inner.name)
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))

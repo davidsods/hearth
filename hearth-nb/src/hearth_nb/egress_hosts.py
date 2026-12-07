@@ -9,6 +9,12 @@ TELEGRAM_API_HOSTS: frozenset[str] = frozenset({
     "api.telegram.org",
 })
 
+# Open-Meteo keyless APIs (HEA-85; data CC-BY 4.0).
+WEATHER_API_HOSTS: frozenset[str] = frozenset({
+    "api.open-meteo.com",
+    "geocoding-api.open-meteo.com",
+})
+
 SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset({
     "duckduckgo.com",
     "html.duckduckgo.com",
