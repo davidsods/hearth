@@ -62,6 +62,14 @@ _BOT_TOKEN = re.compile(r"\b\d{8,}:[A-Za-z0-9_-]{20,}\b")
 _CASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # Subset of the words the approval gate reads as "no" (hearth_nb.approvals.NO_PATTERNS).
 _DENY_WORD = re.compile(r"^(n|no|nope|cancel|deny|stop)[.!]?$", re.I)
+# Whole replies that only a deny branch writes (hearth_nb.approvals.handle_user_reply,
+# approval_outcome_reply, action_verify.msg_send_denied). A "no" that wrongly runs the
+# tool writes no turn trace and clears the row, so the reply is the evidence.
+_DENY_REPLY = (
+    r"OK, I didn't (?:send it|set that reminder|do that) since you said no\."
+    r"|Cancelled\. I did (?:\*\*)?not(?:\*\*)? run: .+"
+    r"|You denied approval for {action} — nothing was sent\."
+)
 
 # Spans Hearth records for a tool that ran in code, not only as an OTel tool span.
 _TOOL_SPAN_NAMES: dict[str, frozenset[str]] = {
@@ -585,6 +593,9 @@ def grade_attempt(
             if extra:
                 failures.append(extra)
     if case.expect_deny:  # fail closed: anything not positively verified fails
+        deny_reply = _DENY_REPLY.replace("{action}", re.escape(case.expect_deny))
+        if not re.fullmatch(deny_reply, (reply or "").strip(), re.S):
+            failures.append(f"reply is not the deny reply for {case.expect_deny}")
         if approval_outcome != "denied":
             failures.append(
                 f"approval for {case.expect_deny} is not denied "
@@ -1040,23 +1051,30 @@ class SqliteTraceSource:
         finally:
             store.close()
 
-    def tool_ran_since(self, tool: str, since: float) -> bool | None:
-        """Whether a turn started at or after ``since`` called ``tool``; None without a db."""
+    def tool_ran_since(self, tool: str, since: float, live_since: float) -> bool | None:
+        """Whether a turn started at or after ``since`` called ``tool``.
+
+        None (unverifiable) without a db, or when no turn was recorded at or after
+        ``live_since``: an empty or stale db proves nothing.
+        """
         from hearth_daemon.tracing import open_store_readonly
 
         store = open_store_readonly(self.path)
         if store is None:
             return None
         try:
+            live = False
             for turn in store.recent_turns(80):
-                if float(turn.get("started_at") or 0) < since:
+                started = float(turn.get("started_at") or 0)
+                live = live or started >= live_since
+                if started < since:
                     continue
-                trace = store.full_trace(str(turn.get("trace_id") or "")) or turn
+                trace =store.full_trace(str(turn.get("trace_id") or "")) or turn
                 if tool in (trace.get("tools_invoked") or []) or any(
                     _span_names_tool(span, tool) for span in trace.get("spans") or []
                 ):
                     return True
-            return False
+            return False if live else None
         finally:
             store.close()
 
@@ -1093,9 +1111,21 @@ def deny_outcome(
     before: set[tuple[str, str, str]] | None,
     after: set[tuple[str, str, str]] | None,
     action: str,
+    *,
+    earlier: set[tuple[str, str, str]] | None,
+    asked_since: float,
 ) -> str | None:
-    """"denied", "pending", or None (no record, unreadable, or ambiguous)."""
-    asked = [row for row in before or () if row[1] == action]
+    """"denied", "pending", or None (no record, unreadable, or ambiguous).
+
+    Only a row this attempt's setup message created counts: not in ``earlier``
+    and stamped at or after ``asked_since`` (``created_at`` has whole seconds).
+    """
+    asked = [
+        row
+        for row in (before or set()) - (earlier or set())
+        if row[1] == action
+        and datetime.fromisoformat(row[2]).timestamp() >= int(asked_since)
+    ]
     if len(asked) != 1 or after is None:
         return None
     return "pending" if any(row[0] == asked[0][0] for row in after) else "denied"
@@ -1481,10 +1511,14 @@ async def _one_attempt(
     approval_source: Any = None,
 ) -> AttemptResult:
     send_and_wait = getattr(client, "send_case_and_wait", None)
-    pending_before = None
+    pending_earlier = pending_before = None
+    setup_sent_at = 0.0
     try:
         if case.expect_deny:
-            await client.send_and_wait(bot, case.setup_message, case.reply_timeout_s)
+            if approval_source is not None:
+                pending_earlier = approval_source.pending()
+            setup = await client.send_and_wait(bot, case.setup_message, case.reply_timeout_s)
+            setup_sent_at = setup.sent_at
             if approval_source is not None:
                 pending_before = approval_source.pending()
         if send_and_wait is not None:
@@ -1525,13 +1559,17 @@ async def _one_attempt(
     if case.expect_deny:
         if approval_source is not None:
             approval_outcome = deny_outcome(
-                pending_before, approval_source.pending(), case.expect_deny
+                pending_before,
+                approval_source.pending(),
+                case.expect_deny,
+                earlier=pending_earlier,
+                asked_since=setup_sent_at,
             )
         ran_since = getattr(trace_source, "tool_ran_since", None)
         if ran_since is not None:
             # Give a wrongly started turn time to be written before looking.
             await sleep(trace_wait_s)
-            send_happened = ran_since(case.expect_deny, reply.sent_at)
+            send_happened = ran_since(case.expect_deny, reply.sent_at, setup_sent_at)
     failures = grade_attempt(
         case,
         reply.text,
