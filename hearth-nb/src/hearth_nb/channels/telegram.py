@@ -39,6 +39,11 @@ from telegram.ext import CommandHandler, ContextTypes
 from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
 from hearth_nb.reminders.runtime import get_reminder_service, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
+from hearth_nb.channels.telegram_batching import (
+    ChatTurnCoordinator,
+    message_batching_enabled,
+    serve_inbound_batched,
+)
 from hearth_nb.channels.telegram_commands import (
     build_telegram_help_reply,
     build_telegram_start_reply,
@@ -459,6 +464,8 @@ async def deliver_turn(
     settings: HearthSettings,
     token: str,
     message: InboundMessage,
+    *,
+    integrity_out: list | None = None,
 ) -> None:
     """Run one bus message through chat() and send the finalized reply once."""
     remember_token_for_traces(settings, token)
@@ -473,6 +480,12 @@ async def deliver_turn(
         return
     deliveries: list[str] = []
     try:
+        from hearth_nb.integrity_hook import TurnIntegrityState
+
+        integrity_state = TurnIntegrityState(user_text=message.content)
+        if integrity_out is not None:
+            integrity_out.clear()
+            integrity_out.append(integrity_state)
         meta = dict(message.metadata or {})
         raw_msg_id = meta.get("message_id")
         source_message_id = (
@@ -486,6 +499,7 @@ async def deliver_turn(
             trace_channel="telegram",
             approval_gate=gate,
             source_message_id=source_message_id,
+            integrity_state=integrity_state,
         )
     except Exception:
         logger.exception("telegram turn failed")
@@ -548,7 +562,27 @@ async def run_telegram_bot() -> None:
         await reminders.start()
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
-    worker = asyncio.create_task(serve_inbound(channel, settings, token))
+    gate = approval_gate_for(settings)
+
+    async def _deliver_batched(
+        message: InboundMessage,
+        integrity_out: list | None,
+    ) -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            token,
+            message,
+            integrity_out=integrity_out,
+        )
+
+    if message_batching_enabled():
+        coordinator = ChatTurnCoordinator(gate, deliver=_deliver_batched)
+        worker = asyncio.create_task(
+            serve_inbound_batched(channel.bus.consume_inbound, coordinator)
+        )
+    else:
+        worker = asyncio.create_task(serve_inbound(channel, settings, token))
     loop = asyncio.get_running_loop()
 
     def _request_stop() -> None:
