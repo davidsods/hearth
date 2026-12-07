@@ -22,6 +22,7 @@ GATED = [
     ("propose_skill", {"name": "n", "description": "d", "instructions": "i"}),
     ("send_outbound_message", {"recipient": "Sam", "body": "hi"}),
     ("cancel_reminder", {"text_match": "dentist"}),
+    ("clear_list", {"list_name": "groceries"}),
 ]
 
 

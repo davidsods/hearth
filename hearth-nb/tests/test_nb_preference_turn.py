@@ -153,7 +153,7 @@ def test_recall_after_save_returns_stored_value(tmp_path: Path) -> None:
 def test_apply_preference_recall_skipped_when_flag_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
     from hearth_nb.integrity_hook import TurnIntegrityState
     from hearth_nb.preference_turn import apply_preference_turn_before_agent
     from hearth_nb.tracing_hook import TracingHook
@@ -185,7 +185,7 @@ def test_apply_preference_recall_skipped_when_flag_off(
 def test_chat_recall_uses_model_when_flag_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
     server = FakeOllamaServer(model_name="llama3.2")
@@ -359,6 +359,63 @@ def test_remember_phrase_chat_saves_without_document(
         )
         assert "Saved your preference" in reply
         assert store.get_preference("favourite_colour") is not None
+    finally:
+        server.stop()
+
+
+def test_save_preference_tool_result_rejects_unverified_row(tmp_path: Path) -> None:
+    store = hearth_db_store(tmp_path / "data")
+    original_get = store.get_preference
+
+    def _missing_after_write(key: str):
+        if key.strip().lower().replace(" ", "_") == "favorite_color":
+            return None
+        return original_get(key)
+
+    store.get_preference = _missing_after_write  # type: ignore[method-assign]
+    body = save_preference_tool_result(
+        store,
+        key="favorite_color",
+        value="teal",
+        user_turn_text="Remember my favorite color is teal",
+    )
+    assert body.startswith("TOOL_ERROR")
+    assert "not persisted" in body
+
+
+def test_two_turn_save_recall_through_hearth_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(
+        ChatScript(
+            replies=[
+                {"content": "ignored by deterministic save"},
+                {"content": "I do not know."},
+            ]
+        )
+    )
+    v1_url, _native = server.start()
+    settings = _settings(tmp_path, v1_url)
+    gate = _gate(tmp_path)
+    db_path = settings.data_dir / "nb" / "hearth.db"
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        save_reply = asyncio.run(
+            chat("Remember my favorite color is teal", settings=settings, approval_gate=gate)
+        )
+        assert "teal" in save_reply.lower()
+        assert db_path.is_file()
+        assert hearth_db_store(settings.data_dir).get_preference("favorite_color") is not None
+
+        recall_reply = asyncio.run(
+            chat("What is my favorite color?", settings=settings, approval_gate=gate)
+        )
+        assert "teal" in recall_reply.lower()
+        assert (settings.data_dir / "nb" / "preferences.db").exists() is False
     finally:
         server.stop()
 

@@ -18,6 +18,7 @@ TOOL_IMPACT: dict[str, ImpactTag] = {
     "create_calendar_event": ImpactTag.OUTBOUND,
     "propose_skill": ImpactTag.BEHAVIOR,
     "cancel_reminder": ImpactTag.DESTRUCTIVE,
+    "clear_list": ImpactTag.DESTRUCTIVE,
 }
 
 _BUILTIN_NAMES: frozenset[str] = frozenset({

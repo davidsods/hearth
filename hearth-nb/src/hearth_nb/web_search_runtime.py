@@ -20,6 +20,7 @@ import httpx
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
+from hearth_nb.query_expansion import expand_search_query
 
 _SearchHook = Callable[..., Awaitable[str | None]]
 _FetchHook = Callable[..., Awaitable["HttpsFetchResult | str | None"]]
@@ -175,6 +176,7 @@ def _tavily_urls(query: str, max_results: int) -> list[str]:
 
 
 async def search_web(query: str, *, max_results: int = 5) -> str:
+    query = expand_search_query(query)
     hook = _EVAL_SEARCH.get()
     if hook is not None:
         overridden = await hook(query, max_results=max_results)
