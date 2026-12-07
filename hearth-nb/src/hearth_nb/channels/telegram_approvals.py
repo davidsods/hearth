@@ -26,6 +26,12 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 
 
 def approval_reply_buttons(gate: ApprovalGate, chat_id: str) -> list[list[str]]:
-    if not gate.has_pending(str(chat_id)):
+    pending = gate.get_pending(str(chat_id))
+    if pending is None:
         return []
-    return [["yes"], ["no"]]
+    action_id = pending.action_id
+    if not action_id:
+        return [["yes"], ["no"]]
+    # Label and callback are the same string (nanobot). The id binds the tap
+    # to this pending action; a later replacement will not match it.
+    return [[f"yes:{action_id}"], [f"no:{action_id}"]]

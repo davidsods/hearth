@@ -589,13 +589,23 @@ async def deliver_turn(
                 source_message_id=None,
             )
         )
+        pending_before = gate.get_pending(chat_id)
         try:
             decision = gate.handle_user_reply(chat_id, message.content)
         finally:
             set_reminder_turn_context(None)
         if decision:
+            if pending_before is not None and pending_before.action_type == "run_shortcut":
+                from hearth_nb.tools.shortcuts import present_shortcut_user_decision
+
+                decision = present_shortcut_user_decision(decision)
             await channel.send(
-                OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
+                OutboundMessage(
+                    channel="telegram",
+                    chat_id=chat_id,
+                    content=decision,
+                    buttons=approval_reply_buttons(gate, chat_id),
+                )
             )
         return
     deliveries: list[str] = []
@@ -648,6 +658,9 @@ async def deliver_turn(
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
             await progress.finish()
+    from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
+
+    reply = deliver_pending_shortcut_confirm(gate, chat_id, reply or "")
     if not reply:
         return
     heard = (meta or {}).get("voice_heard_for_note")

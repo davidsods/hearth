@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -36,12 +37,65 @@ def parse_confirmation(text: str) -> bool | None:
     return None
 
 
+_BOUND_CONFIRMATION = re.compile(
+    r"^\s*(yes|no|y|n)\s*:\s*([0-9a-fA-F]+)\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_bound_confirmation(text: str) -> tuple[bool, str | None] | None:
+    """Return ``(approved, action_id or None)``. None when ``text`` is not a confirmation.
+
+    A button sends ``yes:<action_id>`` or ``no:<action_id>``. Plain yes/no has no id.
+    """
+    match = _BOUND_CONFIRMATION.match(text.strip())
+    if match:
+        word = match.group(1).lower()
+        return (word in {"y", "yes"}, match.group(2).lower())
+    decision = parse_confirmation(text)
+    if decision is None:
+        return None
+    return (decision, None)
+
+
+def _approval_prompt_text(
+    impact: ImpactTag,
+    summary: str,
+    *,
+    replaced_summary: str | None,
+) -> str:
+    lead = ""
+    if replaced_summary is not None:
+        lead = (
+            "The previous approval is no longer valid "
+            f"(it was: {replaced_summary}). I will not run it.\n\n"
+        )
+    return (
+        f"{lead}"
+        f"I need your approval before I do this ({impact.value}):\n{summary}\n\n"
+        "Reply **yes** to proceed, or **no** to cancel."
+    )
+
+
+def _stale_approval_reply(pending: "PendingAction") -> str:
+    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    if prompt and "no longer valid" in prompt and "not run" in prompt:
+        return prompt
+    lead = "The previous approval is no longer valid. I did not run it."
+    if prompt:
+        return f"{lead}\n\n{prompt}"
+    return lead
+
+
 @dataclass(frozen=True)
 class PendingAction:
     action_type: str
     impact: ImpactTag
     summary: str
     payload: dict[str, Any]
+    action_id: str = ""
+    supersedes_action_id: str = ""
+    confirm_shown: bool = False
 
 
 ActionExecutor = Callable[[dict[str, Any]], str]
@@ -108,7 +162,27 @@ class ApprovalGate:
             impact = ImpactTag(str(payload.get("impact", ImpactTag.OUTBOUND.value)))
         except ValueError:
             impact = ImpactTag.OUTBOUND
-        return PendingAction(action_type, impact, str(payload.get("summary", action_type)), payload)
+        return PendingAction(
+            action_type,
+            impact,
+            str(payload.get("summary", action_type)),
+            payload,
+            action_id=str(payload.get("action_id") or ""),
+            supersedes_action_id=str(payload.get("supersedes_action_id") or ""),
+            confirm_shown=bool(payload.get("confirm_shown")),
+        )
+
+    def mark_confirm_shown(self, chat_id: str) -> None:
+        """Record that the current pending confirm text was included in a user reply."""
+        raw = self._memory.get_pending_approval(chat_id)
+        if raw is None:
+            return
+        action_type, payload = raw
+        if payload.get("confirm_shown") is True:
+            return
+        updated = dict(payload)
+        updated["confirm_shown"] = True
+        self._memory.save_pending_approval(chat_id, action_type, updated)
 
     def request(
         self,
@@ -119,13 +193,24 @@ class ApprovalGate:
         summary: str,
         payload: dict[str, Any] | None = None,
     ) -> str:
+        existing = self.get_pending(chat_id)
+        action_id = secrets.token_hex(8)
         body = dict(payload or {})
-        body["impact"], body["summary"] = impact.value, summary
+        body.pop("_hearth_shortcut_approved", None)
+        body["impact"] = impact.value
+        body["summary"] = summary
+        body["action_id"] = action_id
+        body["confirm_shown"] = False
+        replaced: str | None = None
+        if existing is not None:
+            body["supersedes_action_id"] = existing.action_id or "previous"
+            replaced = existing.summary
+        else:
+            body.pop("supersedes_action_id", None)
+        prompt = _approval_prompt_text(impact, summary, replaced_summary=replaced)
+        body["confirm_prompt"] = prompt
         self._memory.save_pending_approval(chat_id, action_type, body)
-        return (
-            f"I need your approval before I do this ({impact.value}):\n{summary}\n\n"
-            "Reply **yes** to proceed, or **no** to cancel."
-        )
+        return prompt
 
     def execute_approved(self, chat_id: str) -> str:
         pending = self.get_pending(chat_id)
@@ -147,10 +232,18 @@ class ApprovalGate:
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
-        d = parse_confirmation(text)
-        if d is True:
-            return self.execute_approved(chat_id)
-        if d is False:
+        parsed = parse_bound_confirmation(text)
+        if parsed is None:
+            return (
+                f"I still need an explicit yes or no before I ({pending.impact.value}): "
+                f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
+            )
+        approved, bound_id = parsed
+        if bound_id is not None and bound_id != pending.action_id:
+            # A button for a replaced action must not run or cancel the new one.
+            self.mark_confirm_shown(chat_id)
+            return _stale_approval_reply(pending)
+        if not approved:
             self.clear(chat_id)
             from hearth_nb.approval_outcome_reply import (
                 approval_denied_reply_for_action,
@@ -160,7 +253,8 @@ class ApprovalGate:
             if denied_reply_enabled():
                 return approval_denied_reply_for_action(pending.action_type)
             return f"Cancelled. I did **not** run: {pending.summary}"
-        return (
-            f"I still need an explicit yes or no before I ({pending.impact.value}): "
-            f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
-        )
+        if pending.supersedes_action_id and not pending.confirm_shown:
+            # Plain "yes" arrived before the replacement confirm was shown.
+            self.mark_confirm_shown(chat_id)
+            return _stale_approval_reply(pending)
+        return self.execute_approved(chat_id)

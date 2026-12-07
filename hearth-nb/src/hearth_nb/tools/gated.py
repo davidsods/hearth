@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import secrets
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -19,6 +20,25 @@ _AGENT_LOOP: contextvars.ContextVar[asyncio.AbstractEventLoop | None] = contextv
     "hearth_nb_agent_loop",
     default=None,
 )
+_SHORTCUT_RUN_TOKENS: set[str] = set()
+_APPROVAL_PAYLOAD_META = frozenset({
+    "impact",
+    "summary",
+    "action_id",
+    "supersedes_action_id",
+    "confirm_shown",
+    "confirm_prompt",
+    "_hearth_shortcut_approved",
+})
+
+
+def register_shortcut_run_token(token: str) -> None:
+    _SHORTCUT_RUN_TOKENS.add(token)
+
+
+def shortcut_execution_is_approved(token: object) -> bool:
+    """True only for a token minted when the gate wrapped ``run_shortcut``."""
+    return isinstance(token, str) and token in _SHORTCUT_RUN_TOKENS
 
 
 def bind_agent_event_loop(loop: asyncio.AbstractEventLoop | None) -> contextvars.Token[asyncio.AbstractEventLoop | None]:
@@ -38,6 +58,10 @@ class ApprovalGatedTool(Tool):
         self._gate = gate
         self._chat_id = chat_id
         self._impact = impact
+        self._run_token = ""
+        if inner.name == "run_shortcut":
+            self._run_token = secrets.token_hex(16)
+            register_shortcut_run_token(self._run_token)
         if impact is not None:
             self._gate.register_executor(inner.name, self._run_after_yes)
 
@@ -77,7 +101,9 @@ class ApprovalGatedTool(Tool):
         return str(out)
 
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
-        args = {k: v for k, v in payload.items() if k not in {"impact", "summary"}}
+        args = {k: v for k, v in payload.items() if k not in _APPROVAL_PAYLOAD_META}
+        if self._inner.name == "run_shortcut" and self._run_token:
+            args["_hearth_shortcut_approved"] = self._run_token
         coro = self._run_inner(**args)
         agent_loop = _AGENT_LOOP.get()
         if agent_loop is not None:
@@ -102,12 +128,9 @@ class ApprovalGatedTool(Tool):
             return ToolResult(await self._run_inner(**kwargs))
         summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
+        stored.pop("_hearth_shortcut_approved", None)
         stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
-        if self._inner.name == "run_shortcut":
-            from hearth_nb.tools.shortcuts import assert_run_shortcut_never_skips_confirm
-
-            assert_run_shortcut_never_skips_confirm(str(kwargs.get("name") or ""))
         prompt = self._gate.request(
             self._chat_id,
             action_type=self._inner.name,
