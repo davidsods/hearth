@@ -136,7 +136,8 @@ final class DaemonManager {
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
         // Keep in sync with scripts/lib/hearth-nb-cutover-env.sh: .env is sourced
         // in a child process so it cannot change HEARTH_NB_CUTOVER,
-        // HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS, PATH, HOME, or loader variables.
+        // HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS, PATH, HOME,
+        // proxy or certificate variables, or names starting with _hearth_ or hearth_nb_.
         let script = """
         #!/bin/bash
         set -euo pipefail
@@ -153,7 +154,7 @@ final class DaemonManager {
             [[ "${_hearth_line}" == *=* ]] || continue
             _hearth_key="${_hearth_line%%=*}"
             case "${_hearth_key}" in
-              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|DYLD_LIBRARY_PATH|DYLD_FRAMEWORK_PATH|DYLD_INSERT_LIBRARIES|DYLD_FALLBACK_LIBRARY_PATH|LD_LIBRARY_PATH|LD_PRELOAD|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS)
+              PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
                 continue
                 ;;
               *[!A-Za-z0-9_]*|[0-9]*)
@@ -173,8 +174,14 @@ final class DaemonManager {
             unset HEARTH_LAUNCH_AGENT_LABEL
             unset HEARTH_ALLOWED_TEST_BOT_IDS
             unset PATH PYTHONPATH PYTHONHOME PYTHONEXECUTABLE HOME
-            unset DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH DYLD_INSERT_LIBRARIES
-            unset DYLD_FALLBACK_LIBRARY_PATH LD_LIBRARY_PATH LD_PRELOAD
+            unset LD_LIBRARY_PATH LD_PRELOAD
+            unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+            unset SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
+            unset BASH_ENV PYTHONSTARTUP
+            while IFS= read -r name; do
+              [ -n "${name}" ] || continue
+              unset "${name}"
+            done < <(/usr/bin/env | /usr/bin/awk -F= "/^(DYLD_|LD_|_hearth_|hearth_nb_)/ {print \\$1}")
             printf "%s\\n" "HEARTH_DOTENV_IMPORT_OK=1"
             /usr/bin/env
           ' _ "${SUP}/.env")
@@ -793,6 +800,17 @@ final class DaemonManager {
             "PYTHONEXECUTABLE",
             "LD_LIBRARY_PATH",
             "LD_PRELOAD",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "BASH_ENV",
+            "PYTHONSTARTUP",
             "HEARTH_NB_TEST_DAEMON",
             "HEARTH_NB_CUTOVER",
             "HEARTH_NB_PRODUCTION_TOKEN",
@@ -800,7 +818,11 @@ final class DaemonManager {
             "HEARTH_ALLOWED_TEST_BOT_IDS",
         ]
         for key in Array(env.keys) {
-            if denied.contains(key) || key.hasPrefix("DYLD_") || key.hasPrefix("LD_") {
+            if denied.contains(key)
+                || key.hasPrefix("DYLD_")
+                || key.hasPrefix("LD_")
+                || key.hasPrefix("_hearth_")
+                || key.hasPrefix("hearth_nb_") {
                 env.removeValue(forKey: key)
             }
         }

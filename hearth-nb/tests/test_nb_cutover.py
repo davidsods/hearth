@@ -223,6 +223,7 @@ main()
 
 
 def test_bootstrap_guard_refusal_is_exit_2_and_does_not_load_token(tmp_path: Path) -> None:
+    """Cutover is forced off in-process so a Mac defaults setting cannot change this."""
     import subprocess
     import sys
 
@@ -232,6 +233,19 @@ def test_bootstrap_guard_refusal_is_exit_2_and_does_not_load_token(tmp_path: Pat
     token_file = vault / "telegram-bot-token"
     token_file.write_text(probe + "\n", encoding="utf-8")
     src = Path(__file__).resolve().parents[1] / "src"
+    code = """
+import hearth_nb.telegram_token_source as token_source
+
+def forbid(*_args, **_kwargs):
+    raise SystemExit("loaded-token")
+
+token_source.read_token_file = forbid
+token_source.load_token_for_source = forbid
+import hearth_nb.cutover as cutover
+cutover.nb_cutover_enabled = lambda: False
+from hearth_nb.bootstrap_guard import main
+main()
+"""
     env = {
         "HOME": str(tmp_path),
         "PATH": "/usr/bin:/bin",
@@ -240,7 +254,7 @@ def test_bootstrap_guard_refusal_is_exit_2_and_does_not_load_token(tmp_path: Pat
         "HEARTH_NB_TOKEN_FILE": str(token_file),
     }
     proc = subprocess.run(
-        [sys.executable, "-m", "hearth_nb.bootstrap_guard"],
+        [sys.executable, "-c", code],
         check=False,
         capture_output=True,
         text=True,
@@ -249,8 +263,70 @@ def test_bootstrap_guard_refusal_is_exit_2_and_does_not_load_token(tmp_path: Pat
     assert proc.returncode == 2, proc.stderr
     assert "cutover" in proc.stderr
     assert "could not start" not in proc.stderr
+    assert "loaded-token" not in proc.stderr
+    assert "loaded-token" not in proc.stdout
     assert probe not in proc.stderr
     assert probe not in proc.stdout
+
+
+def test_bootstrap_guard_missing_token_file_is_not_a_prod_refusal(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    code = """
+import hearth_nb.cutover as cutover
+cutover.nb_cutover_enabled = lambda: False
+import hearth_nb.telegram_token_source as token_source
+
+def forbid(*_args, **_kwargs):
+    raise SystemExit("loaded-token")
+
+token_source.read_token_file = forbid
+token_source.load_token_for_source = forbid
+from hearth_nb.bootstrap_guard import main
+main()
+"""
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": str(src),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HEARTH_NB_TOKEN_FILE": str(tmp_path / "missing-token"),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 4, proc.stderr
+    assert "HEARTH_NB_TOKEN_FILE" in proc.stderr
+    assert "until cutover" not in proc.stderr
+    assert "loaded-token" not in proc.stderr
+    assert "loaded-token" not in proc.stdout
+
+
+def test_telegram_command_refusal_exits_2_without_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+
+    from hearth_nb.__main__ import main
+
+    monkeypatch.setattr(sys, "argv", ["hearth_nb", "telegram"])
+
+    def _refuse(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("refuses the production Telegram token")
+
+    monkeypatch.setattr("hearth_nb.cutover.assert_nb_may_use_telegram_source", _refuse)
+    with pytest.raises(SystemExit) as caught:
+        main()
+    assert caught.value.code == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "refuses the production Telegram token" in err
 
 
 def test_bootstrap_guard_does_not_import_third_party(tmp_path: Path) -> None:
@@ -303,9 +379,23 @@ def test_bootstrap_allowed_when_only_production_exists_but_run_uses_test_policy(
 
 
 def test_cutover_env_does_not_enable_cutover(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Application Support ``.env`` may set HEARTH_NB_CUTOVER; it must be ignored."""
+    """The env var is ignored even when the host looks like a Mac with defaults."""
     monkeypatch.setenv("HEARTH_NB_CUTOVER", "1")
+    monkeypatch.setattr("hearth_nb.cutover.sys.platform", "darwin")
+    seen: dict[str, str] = {}
+
+    def _run(_args: object, **kwargs: object) -> object:
+        seen.update(kwargs.get("env") or {})
+
+        class _Completed:
+            returncode = 0
+            stdout = "0\n"
+
+        return _Completed()
+
+    monkeypatch.setattr("hearth_nb.cutover.subprocess.run", _run)
     assert nb_cutover_enabled() is False
+    assert "HEARTH_NB_CUTOVER" not in seen
 
 
 def test_env_label_does_not_classify_file_as_test_token(

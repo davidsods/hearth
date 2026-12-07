@@ -5,7 +5,8 @@ that venv or its third-party packages exist. This module stays on the standard
 library and on Python 3.9 (no ``StrEnum`` import of its own).
 
 Exit 0: install may continue.
-Exit 2: cutover refusal.
+Exit 2: production Telegram token without cutover.
+Exit 4: ``HEARTH_NB_TOKEN_FILE`` is missing or empty. That is not a cutover refusal.
 Exit 3: the interpreter could not start the guard. That is not a refusal.
 """
 
@@ -25,7 +26,10 @@ def main() -> None:
     try:
         assert_nb_bootstrap_allowed()
     except RuntimeError as exc:
-        sys.stderr.write(str(exc) + "\n")
+        message = str(exc)
+        sys.stderr.write(message + "\n")
+        if "HEARTH_NB_TOKEN_FILE" in message:
+            raise SystemExit(4)
         raise SystemExit(2)
     raise SystemExit(0)
 

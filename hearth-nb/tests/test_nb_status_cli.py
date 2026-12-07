@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -91,26 +92,10 @@ def test_status_checks_production_token_when_cutover_on(
     monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: True)
 
-    class _Response:
-        def json(self) -> dict[str, object]:
-            return {"ok": True, "result": {"username": "example_bot"}}
-
-    class _Client:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
-
-        async def __aenter__(self) -> "_Client":
-            return self
-
-        async def __aexit__(self, *_args: object) -> bool:
-            return False
-
-        async def get(self, url: str) -> _Response:
-            assert url.startswith("https://api.telegram.org/bot")
-            assert url.endswith("/getMe")
-            return _Response()
-
-    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    monkeypatch.setattr(
+        "hearth_nb.test_bot_token._fetch_get_me",
+        lambda _token: {"ok": True, "result": {"username": "example_bot"}},
+    )
     detail = asyncio.run(check_telegram_token())
     assert detail.ok is True
     assert detail.detail == "Telegram bot @example_bot verified."
@@ -131,6 +116,7 @@ def test_status_does_not_load_production_token_without_prod_label(
     secrets.mkdir(parents=True)
     (secrets / "telegram-bot-token").write_text("000000000:FAKE_TOKEN_NOT_REAL\n", encoding="utf-8")
     constructed: list[str] = []
+    fetched: list[str] = []
 
     class _Client:
         def __init__(self, *_args: object, **_kwargs: object) -> None:
@@ -139,8 +125,13 @@ def test_status_does_not_load_production_token_without_prod_label(
     from hearth_nb.status_cli import check_telegram_token
 
     monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    monkeypatch.setattr(
+        "hearth_nb.test_bot_token._fetch_get_me",
+        lambda token: fetched.append(token),
+    )
     detail = asyncio.run(check_telegram_token())
     assert constructed == []
+    assert fetched == []
     assert detail.ok is False
     assert "FAKE_TOKEN" not in detail.detail
 
@@ -173,3 +164,70 @@ def test_run_status_emits_json(capsys) -> None:
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["state"] == "working"
+
+
+def test_status_getme_debug_logs_omit_the_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    probe = "000000000:FAKE_NOT_A_TOKEN"
+    opened: list[str] = []
+
+    class _Resp:
+        def read(self) -> bytes:
+            return b'{"ok": true, "result": {"username": "example_bot"}}'
+
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    def _urlopen(url: object, timeout: float = 10) -> _Resp:
+        opened.append(str(url))
+        return _Resp()
+
+    class _HttpClient:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            logging.getLogger("httpx").debug(
+                "HTTP Request: GET https://api.telegram.org/bot%s/getMe",
+                probe,
+            )
+
+    monkeypatch.setattr("hearth_nb.test_bot_token.urllib.request.urlopen", _urlopen)
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _HttpClient)
+    from hearth_nb.status_cli import _telegram_getme
+
+    with caplog.at_level(logging.DEBUG):
+        detail = asyncio.run(_telegram_getme(probe))
+    assert detail.ok is True
+    assert detail.detail == "Telegram bot @example_bot verified."
+    assert opened
+    assert probe not in caplog.text
+    assert probe not in detail.detail
+
+
+def test_status_check_catches_value_error_from_allowed_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.status_cli import check_telegram_token
+    from hearth_nb.telegram_token_source import TokenSourceKind, TokenSourceRef
+
+    probe = "000000000:FAKE_NOT_A_TOKEN"
+    monkeypatch.setattr(
+        "hearth_nb.telegram_token_source.resolve_nb_telegram_token_source",
+        lambda *_args, **_kwargs: TokenSourceRef(TokenSourceKind.TEST, "test-bot.env"),
+    )
+    monkeypatch.setattr(
+        "hearth_nb.telegram_token_source.load_token_for_source",
+        lambda *_args, **_kwargs: probe,
+    )
+
+    def _bad(_token: str) -> str:
+        raise ValueError("allowed test bot ids are malformed. The value was not printed.")
+
+    monkeypatch.setattr("hearth_nb.test_bot_token.verify_test_bot_token", _bad)
+    detail = asyncio.run(check_telegram_token())
+    assert detail.ok is False
+    assert "malformed" in detail.detail
+    assert probe not in detail.detail
+    assert "Traceback" not in detail.detail

@@ -195,27 +195,25 @@ async def check_telegram_token() -> CheckDetail:
         if ref.kind == TokenSourceKind.TEST or explicit_token_file_needs_getme_proof(ref):
             username = verify_test_bot_token(token)
             return CheckDetail(ok=True, detail=f"Telegram bot @{username} verified.")
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         return CheckDetail(ok=False, detail=str(exc))
 
     return await _telegram_getme(token)
 
 
 async def _telegram_getme(token: str) -> CheckDetail:
-    from hearth_nb.egress_enforce import channel_enforce_context
-    from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
+    """Confirm a production token with getMe.
 
-    url = f"https://api.telegram.org/bot{token}/getMe"
+    urllib, not httpx: httpx logs the request URL, that URL contains the token,
+    and ``hearth_nb status`` does not install the Telegram log redaction filter.
+    Failures stay generic so an exception string cannot carry the URL.
+    """
+    from hearth_nb.test_bot_token import _fetch_get_me
+
     try:
-        with channel_enforce_context("telegram", declared_hosts=TELEGRAM_API_HOSTS):
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.get(url)
-                payload = response.json()
-    except httpx.HTTPError as exc:
-        return CheckDetail(
-            ok=False,
-            detail=redact_secrets(f"Could not reach Telegram to verify the bot ({exc})."),
-        )
+        payload = await asyncio.to_thread(_fetch_get_me, token)
+    except Exception:
+        return CheckDetail(ok=False, detail="Could not reach Telegram to verify the bot.")
     if not isinstance(payload, dict) or not payload.get("ok"):
         desc = payload.get("description") if isinstance(payload, dict) else "unknown"
         return CheckDetail(

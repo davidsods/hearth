@@ -161,31 +161,20 @@ def test_status_getme_declares_telegram_egress(monkeypatch: pytest.MonkeyPatch) 
         _fake_getaddrinfo({"api.telegram.org": ["149.154.166.110"]}),
     )
     seen = _stop_after_guard(monkeypatch)
-    import httpx
 
     from hearth_nb.status_cli import _telegram_getme
 
     probe = "000000000:FAKE_TOKEN_NOT_REAL"
 
-    class _Client:
-        def __init__(self, *_args: object, **_kwargs: object) -> None:
-            pass
+    def _urlopen(_url: object, timeout: float = 10) -> object:
+        try:
+            socket.create_connection(("api.telegram.org", 443), timeout=0.01)
+        except OSError as exc:
+            if "past egress guard" not in str(exc):
+                raise
+        raise OSError("past egress guard")
 
-        async def __aenter__(self) -> "_Client":
-            return self
-
-        async def __aexit__(self, *_args: object) -> bool:
-            return False
-
-        async def get(self, _url: str) -> object:
-            try:
-                socket.create_connection(("api.telegram.org", 443), timeout=0.01)
-            except OSError as exc:
-                if "past egress guard" not in str(exc):
-                    raise
-            raise httpx.HTTPError("past egress guard")
-
-    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    monkeypatch.setattr("hearth_nb.test_bot_token.urllib.request.urlopen", _urlopen)
     detail = asyncio.run(_telegram_getme(probe))
     assert seen
     assert detail.ok is False

@@ -281,6 +281,13 @@ final class HearthEngineStoreTests: XCTestCase {
             "HEARTH_NB_PRODUCTION_TOKEN=1",
             "HEARTH_ALLOWED_TEST_BOT_IDS=999:not_a_test_bot",
             "DYLD_INSERT_LIBRARIES=/evil/lib.dylib",
+            "DYLD_PRINT_LIBRARIES=1",
+            "_hearth_line=evil",
+            "hearth_nb_absolute_python3=/evil/python",
+            "HTTPS_PROXY=http://evil-proxy",
+            "SSL_CERT_FILE=/evil/ca",
+            "BASH_ENV=/evil/bash",
+            "PYTHONSTARTUP=/evil/startup",
             "HEARTH_OLLAMA_MODEL=llama-test",
             "",
         ].joined(separator: "\n").write(to: envFile, atomically: true, encoding: .utf8)
@@ -305,6 +312,13 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertNil(env["HEARTH_ALLOWED_TEST_BOT_IDS"])
         XCTAssertNil(env["PYTHONPATH"])
         XCTAssertNil(env["DYLD_INSERT_LIBRARIES"])
+        XCTAssertNil(env["DYLD_PRINT_LIBRARIES"])
+        XCTAssertNil(env["_hearth_line"])
+        XCTAssertNil(env["hearth_nb_absolute_python3"])
+        XCTAssertNil(env["HTTPS_PROXY"])
+        XCTAssertNil(env["SSL_CERT_FILE"])
+        XCTAssertNil(env["BASH_ENV"])
+        XCTAssertNil(env["PYTHONSTARTUP"])
         XCTAssertEqual(env["HEARTH_OLLAMA_MODEL"], "llama-test")
     }
 

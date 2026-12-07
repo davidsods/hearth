@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Source an Application Support .env without letting it steer hearth-nb cutover.
-# The file is sourced in a child process. HEARTH_NB_CUTOVER, HEARTH_NB_TEST_DAEMON,
-# and PATH-style variables are dropped there, then the remaining assignments are
-# applied here. A .env cannot replace PATH, HOME, or this function's locals, and
-# it cannot point `defaults` or Python at something else.
+# The file is sourced in a child process. Cutover keys, PATH-style names, proxy
+# and certificate overrides, and names this filter uses itself are dropped
+# there, then the remaining assignments are applied here. A .env cannot replace
+# PATH, HOME, DYLD_*, or this function's locals, and it cannot point `defaults`
+# or Python at something else.
 # Other keys (model, data dir, and so on) are kept.
 #
 # Bash 3.2 compatible (macOS /bin/bash). Not executed directly.
 # Keep in sync with the launch wrapper in HearthApp/Hearth/DaemonManager.swift.
+# hearth-nb requires Python >=3.11,<3.15 (hearth-nb/pyproject.toml).
 
 # Absolute interpreters only. A sourced .env must not be able to put python3 on PATH.
 hearth_nb_absolute_python3() {
@@ -27,32 +29,53 @@ hearth_nb_absolute_python3() {
   return 1
 }
 
-hearth_nb_cutover_path_vars=(
-  PATH
-  PYTHONPATH
-  PYTHONHOME
-  PYTHONEXECUTABLE
-  HOME
-  DYLD_LIBRARY_PATH
-  DYLD_FRAMEWORK_PATH
-  DYLD_INSERT_LIBRARIES
-  DYLD_FALLBACK_LIBRARY_PATH
-  LD_LIBRARY_PATH
-  LD_PRELOAD
-)
+# major.minor from an interpreter. Empty or non-numeric is out of range.
+hearth_nb_version_in_range() {
+  local ver="${1:-}"
+  local major minor
+  major="${ver%%.*}"
+  minor="${ver#*.}"
+  case "${major}" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  case "${minor}" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [[ "${major}" -eq 3 && "${minor}" -ge 11 && "${minor}" -lt 15 ]]
+}
 
+hearth_nb_require_python_in_range() {
+  local py="$1"
+  local ver
+  ver="$("${py}" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" || {
+    echo "error: could not read the Python version of ${py}." >&2
+    return 1
+  }
+  if ! hearth_nb_version_in_range "${ver}"; then
+    echo "error: hearth-nb needs Python >=3.11 and <3.15; ${py} is ${ver}." >&2
+    return 1
+  fi
+}
+
+# Hard-coded names. A .env must not be able to replace a list this function
+# would otherwise loop over, or to set the filter's own variables.
 hearth_nb_cutover_skip_key() {
   local key="$1"
-  local name
   case "${key}" in
-    HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS) return 0 ;;
-    *[!A-Za-z0-9_]*|[0-9]*) return 0 ;;
-  esac
-  for name in "${hearth_nb_cutover_path_vars[@]}"; do
-    if [[ "${name}" == "${key}" ]]; then
+    PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|\
+    LD_LIBRARY_PATH|LD_PRELOAD|\
+    HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|\
+    SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|\
+    BASH_ENV|PYTHONSTARTUP|\
+    HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|\
+    HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|\
+    DYLD_*|LD_*|_hearth_*|hearth_nb_*)
       return 0
-    fi
-  done
+      ;;
+    *[!A-Za-z0-9_]*|[0-9]*)
+      return 0
+      ;;
+  esac
   return 1
 }
 
@@ -94,13 +117,18 @@ hearth_nb_source_dotenv_for_cutover() {
     unset HEARTH_NB_PRODUCTION_TOKEN
     unset HEARTH_LAUNCH_AGENT_LABEL
     unset HEARTH_ALLOWED_TEST_BOT_IDS
-    shift
-    for name in "$@"; do
+    unset PATH PYTHONPATH PYTHONHOME PYTHONEXECUTABLE HOME
+    unset LD_LIBRARY_PATH LD_PRELOAD
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    unset SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
+    unset BASH_ENV PYTHONSTARTUP
+    while IFS= read -r name; do
+      [ -n "${name}" ] || continue
       unset "${name}"
-    done
+    done < <(/usr/bin/env | /usr/bin/awk -F= "/^(DYLD_|LD_|_hearth_|hearth_nb_)/ {print \$1}")
     printf "%s\n" "HEARTH_DOTENV_IMPORT_OK=1"
     /usr/bin/env
-  ' _ "${env_file}" "${hearth_nb_cutover_path_vars[@]}")
+  ' _ "${env_file}")
   [[ "${saw_ok}" -eq 1 ]] || return 1
   unset HEARTH_NB_CUTOVER
   unset HEARTH_NB_TEST_DAEMON

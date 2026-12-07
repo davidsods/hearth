@@ -158,7 +158,14 @@ def test_nb_status_env_drops_dotenv_overrides() -> None:
         "HEARTH_NB_TEST_DAEMON",
         "HEARTH_NB_PRODUCTION_TOKEN",
         "HEARTH_LAUNCH_AGENT_LABEL",
+        "HEARTH_ALLOWED_TEST_BOT_IDS",
+        "HTTPS_PROXY",
+        "SSL_CERT_FILE",
+        "BASH_ENV",
+        "PYTHONSTARTUP",
         "DYLD_",
+        "_hearth_",
+        "hearth_nb_",
     ):
         assert key in body
     assert 'env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"' in body

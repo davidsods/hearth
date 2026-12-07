@@ -39,7 +39,13 @@ def main() -> None:
 
         from hearth_nb.cutover import assert_nb_may_use_telegram_source
 
-        assert_nb_may_use_telegram_source()
+        try:
+            assert_nb_may_use_telegram_source()
+        except (RuntimeError, ValueError) as exc:
+            # A traceback here is a crash. launchd KeepAlive would restart it
+            # and fill the log. Exit 2 is the refusal, with the message only.
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(2) from exc
         from hearth_nb.channels.telegram import run_telegram_bot
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
