@@ -6,6 +6,7 @@ Never touches ``com.hearth.daemon`` (production).
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,16 @@ LABEL_PRODUCTION = "com.hearth.daemon"
 LABEL_DAEMON_TEST = "com.hearth.daemon-test"
 LABEL_NB_TEST = "com.hearth.nb-test"
 
-ALLOWED_TEST_BOT_USERNAME = "hearth_test_davidsods_bot"
+# Mirrored in ``hearth_nb.test_bot_token`` (a parity test compares them).
+# Numeric ids are public, not secrets. ``None`` means "not configured" and is refused; set
+# the id here or in HEARTH_ALLOWED_TEST_BOT_IDS="id:username,...".
+ALLOWED_TEST_BOTS: dict[str, int | None] = {
+    "hearth_test_davidsods_bot": None,
+    "hearth_test_1_davidsods_bot": None,
+    "hearth_test_2_davidsods_bot": None,
+}
+ALLOWED_IDS_ENV_VAR = "HEARTH_ALLOWED_TEST_BOT_IDS"
+ALLOWED_TEST_BOT_USERNAME = "hearth_test_davidsods_bot"  # default for --bot
 
 
 def normalize_target(raw: str) -> str:
@@ -39,12 +49,55 @@ def assert_allowed_roundtrip_bot(bot: str) -> str:
     if not cleaned:
         return f"@{ALLOWED_TEST_BOT_USERNAME}"
     name = normalize_bot_username(cleaned)
-    if name != ALLOWED_TEST_BOT_USERNAME:
+    if name not in ALLOWED_TEST_BOTS:
+        allowed = ", ".join(f"@{item}" for item in ALLOWED_TEST_BOTS)
         raise ValueError(
-            f"Round-trip harness only allows @{ALLOWED_TEST_BOT_USERNAME}; "
+            f"Round-trip harness only allows {allowed}; "
             "refusing to send messages to another bot."
         )
-    return f"@{ALLOWED_TEST_BOT_USERNAME}"
+    return f"@{name}"
+
+
+def allowed_test_bot_ids() -> dict[int, str]:
+    """Configured numeric id -> username. The env var fills gaps; it cannot change a set id."""
+    ids = dict(ALLOWED_TEST_BOTS)
+    bad = False
+    for entry in os.environ.get(ALLOWED_IDS_ENV_VAR, "").split(","):
+        if not entry.strip():
+            continue
+        raw_id, _, raw_name = entry.partition(":")
+        name = normalize_bot_username(raw_name)
+        bot_id = int(raw_id) if re.fullmatch(r"\s*[0-9]{1,19}\s*", raw_id) else 0
+        if bot_id <= 0 or name not in ids or ids[name] not in (None, bot_id):
+            bad = True
+            break
+        ids[name] = bot_id
+    configured = {bot_id: name for name, bot_id in ids.items() if bot_id is not None}
+    if bad or len(configured) != sum(bot_id is not None for bot_id in ids.values()):
+        raise ValueError(
+            f"{ALLOWED_IDS_ENV_VAR} must be id:username pairs, one id per allowed test bot. "
+            "The value was not printed."
+        )
+    return configured
+
+
+def assert_allowed_test_bot_id(bot_id: object, username: object = None) -> str:
+    """Return the configured username for a numeric bot id; refuse every other id.
+
+    ``username`` is the Telegram-reported name (not the caller-supplied @bot). It must
+    normalize to the allowlist name for that id, so an env mapping of a prod id onto a
+    test username cannot pass when Telegram reports a different name.
+    """
+    allowed = allowed_test_bot_ids()
+    if type(bot_id) is not int or bot_id not in allowed:
+        raise ValueError(
+            f"That bot id is not an allowed test bot (ids come from {ALLOWED_IDS_ENV_VAR} "
+            "or ALLOWED_TEST_BOTS)."
+        )
+    name = allowed[bot_id]
+    if not isinstance(username, str) or normalize_bot_username(username) != name:
+        raise ValueError("That bot username does not match the allowed test bot for this id.")
+    return name
 
 
 def label_for_target(target: str) -> str:
@@ -64,6 +117,9 @@ def state_dir_for_target(target: str) -> Path:
 
 
 def default_traces_db_for_target(target: str) -> Path:
+    data_dir = os.environ.get("HEARTH_DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir).expanduser() / "traces.db"
     return state_dir_for_target(target) / "data" / "traces.db"
 
 

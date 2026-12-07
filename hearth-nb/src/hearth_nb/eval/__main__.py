@@ -18,6 +18,17 @@ def _ensure_engine_nb(argv: list[str]) -> list[str]:
     return ["--engine", "nb", *argv]
 
 
+def _maybe_enable_everyday_eval(argv: list[str]) -> None:
+    for i, arg in enumerate(argv):
+        if arg == "--dataset" and i + 1 < len(argv):
+            if "reliability-everyday" in argv[i + 1]:
+                os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
+            return
+        if arg.startswith("--dataset=") and "reliability-everyday" in arg:
+            os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
+            return
+
+
 def _ensure_nb_eval_egress() -> None:
     os.environ["HEARTH_EGRESS_EVAL_MODE"] = "1"
     if os.environ.get("HEARTH_EGRESS_LOG", "").strip():
@@ -27,12 +38,48 @@ def _ensure_nb_eval_egress() -> None:
     os.environ["HEARTH_EGRESS_LOG"] = log_name
 
 
+
+def install_stub_flag_lifecycle() -> None:
+    """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
+    import hearth_daemon.eval.runner as runner
+    from hearth_nb.test_quality.stub_flags import (
+        apply_nb_stub_capability_flags,
+        restore_nb_stub_capability_flags,
+    )
+
+    if getattr(runner.HearthEvalLifecycle, "_hearth_nb_stub_flag_wrap", False):
+        return
+    Orig = runner.HearthEvalLifecycle
+
+    class _HearthEvalLifecycle(Orig):  # type: ignore[valid-type,misc]
+        _hearth_nb_stub_flag_wrap = True
+        _nb_stub_flag_backup: dict[str, str | None] | None = None
+
+        async def setup(self) -> None:
+            await super().setup()
+            meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
+            self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
+
+        async def teardown(self, result: object = None) -> None:
+            restore_nb_stub_capability_flags(self._nb_stub_flag_backup)
+            self._nb_stub_flag_backup = None
+            parent = getattr(super(), "teardown", None)
+            if parent is not None:
+                maybe = parent(result)
+                if hasattr(maybe, "__await__"):
+                    await maybe  # type: ignore[misc]
+
+    runner.HearthEvalLifecycle = _HearthEvalLifecycle
+
+
 def main() -> None:
-    from hearth_nb.egress import maybe_install_egress_logger
+    from hearth_nb.egress import maybe_install_egress_hooks
 
     _ensure_nb_eval_egress()
-    maybe_install_egress_logger()
+    maybe_install_egress_hooks()
+    install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
+    _maybe_enable_everyday_eval(raw)
     if raw and raw[0] == "capture":
         from hearth_nb.eval.capture import run_capture
 

@@ -19,12 +19,19 @@ import yaml
 
 _CASE_KEYS = ("id", "description", "engine", "engine_supported", "scenarios")
 _FLAGS = (
+    "HEARTH_NB_NOTES_ENABLED",
     "HEARTH_NB_REMINDERS_ENABLED",
     "HEARTH_NB_PREFERENCE_TURN_ENABLED",
     "HEARTH_NB_DOCUMENT_QA_ENABLED",
+    "HEARTH_NB_SHEETS_ENABLED",
     "HEARTH_NB_URL_PREFETCH_ENABLED",
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+    "HEARTH_NB_EVERYDAY_ENABLED",
+    "HEARTH_NB_REWRITE_ENABLED",
+    "HEARTH_NB_DENIED_REPLY_ENABLED",
+    "HEARTH_NB_LISTS_ENABLED",
+    "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
     "HEARTH_MCP_ENABLED",
 )
 _BLOCKED = ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")
@@ -139,7 +146,10 @@ class AcceptanceSession:
             "HEARTH_OLLAMA_BASE_URL": base,
         }
         for name in _FLAGS:
-            values[name] = "1" if flag == name and flag_on else None
+            if flag == name:
+                values[name] = "1" if flag_on else "0"
+            else:
+                values[name] = None
         for key, value in values.items():
             self._old[key] = os.environ.get(key)
             if value is None:
@@ -151,9 +161,11 @@ class AcceptanceSession:
         for name in _BLOCKED:
             sys.modules.pop(name, None)
         from hearth_nb import tracing as trace_db
+        from hearth_nb.lists.runtime import reset_lists_store_for_tests
         from hearth_nb.reminders.runtime import reset_reminder_service_for_tests
 
         reset_reminder_service_for_tests()
+        reset_lists_store_for_tests()
         for runtime in list(trace_db._RUNTIMES.values()):
             runtime.store.close()
         trace_db._RUNTIMES.clear()
@@ -194,12 +206,27 @@ class AcceptanceSession:
         self.sent.append(reply)
         return reply
 
-    async def say(self, text: str) -> str:
+    async def say(self, text: str, *, reply_to_text: str | None = None) -> str:
         from hearth_nb.channels.telegram import accept_telegram_update, dispatch_inbound_once
 
         self._msg += 1
         chat = _Bag(id=_CHAT, type="private")
-        message = _Bag(message_id=self._msg, chat_id=_CHAT, chat=chat, text=text)
+        reply_to = None
+        if reply_to_text:
+            reply_to = _Bag(
+                message_id=self._msg,
+                chat_id=_CHAT,
+                chat=chat,
+                text=reply_to_text,
+            )
+            self._msg += 1
+        message = _Bag(
+            message_id=self._msg,
+            chat_id=_CHAT,
+            chat=chat,
+            text=text,
+            reply_to_message=reply_to,
+        )
         update = _Bag(message=message, effective_user=_Bag(id=_CHAT, first_name="Ada"), update_id=self._msg)
         before = len(self.sent)
         await accept_telegram_update(self.channel, update)
