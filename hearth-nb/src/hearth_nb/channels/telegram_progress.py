@@ -10,12 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 from typing import Any
-
-from nanobot.agent.hook import AgentHook, AgentHookContext
-from nanobot.providers.base import ToolCallRequest
 
 logger = logging.getLogger(__name__)
 
@@ -169,20 +167,28 @@ class TelegramTurnProgress:
             await bot.delete_message(chat_id=chat_id, message_id=message_id)
 
 
-class TelegramProgressHook(AgentHook):
-    """Notify ``TelegramTurnProgress`` before each local tool execution."""
+_TURN_PROGRESS: contextvars.ContextVar[TelegramTurnProgress | None] = contextvars.ContextVar(
+    "hearth_nb_telegram_turn_progress",
+    default=None,
+)
 
-    def __init__(self, progress: TelegramTurnProgress) -> None:
-        super().__init__()
-        self._progress = progress
 
-    async def before_execute_tool(
-        self,
-        context: AgentHookContext,
-        tool_call: ToolCallRequest,
-        tool: Any,
-        params: Any,
-    ) -> None:
-        del context, tool, params
-        name = str(getattr(tool_call, "name", "") or "")
-        await self._progress.on_tool_start(name)
+def bind_telegram_turn_progress(
+    progress: TelegramTurnProgress | None,
+) -> contextvars.Token[TelegramTurnProgress | None]:
+    """Channel-side turn scope; does not touch model prompts or agent hooks."""
+    return _TURN_PROGRESS.set(progress)
+
+
+def reset_telegram_turn_progress(token: contextvars.Token[TelegramTurnProgress | None]) -> None:
+    _TURN_PROGRESS.reset(token)
+
+
+def current_telegram_turn_progress() -> TelegramTurnProgress | None:
+    return _TURN_PROGRESS.get()
+
+
+async def notify_telegram_tool_start(tool_name: str) -> None:
+    progress = current_telegram_turn_progress()
+    if progress is not None:
+        await progress.on_tool_start(tool_name)

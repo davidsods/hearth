@@ -3,25 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 
+from hearth_nb.app import HearthSettings, chat
 from hearth_nb.channels import telegram as tg_mod
+from hearth_nb.channels.telegram import deliver_turn
 from hearth_nb.channels.telegram_progress import (
     HEARTH_NB_PROGRESS_ENABLED_ENV,
-    TelegramProgressHook,
     TelegramTurnProgress,
+    bind_telegram_turn_progress,
     nb_telegram_progress_enabled,
+    notify_telegram_tool_start,
+    reset_telegram_turn_progress,
     safe_tool_status_line,
 )
-from hearth_nb.channels.telegram import deliver_turn
-from hearth_nb.app import HearthSettings
 from nanobot.bus.events import InboundMessage
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
-from nanobot.agent.hook import AgentHookContext
-from nanobot.providers.base import ToolCallRequest
 
 
 class _FakeSent:
@@ -200,22 +201,18 @@ def test_errors_swallowed_and_turn_can_finish() -> None:
     assert bot.deletes == []
 
 
-def test_progress_hook_maps_tool_name_only() -> None:
+def test_notify_tool_start_maps_tool_name_only() -> None:
     bot = FakeTelegramBot()
     channel = _FakeChannel(bot=bot)
     progress = TelegramTurnProgress(channel, "3")
-    hook = TelegramProgressHook(progress)
-    call = ToolCallRequest(
-        id="1",
-        name="search_web",
-        arguments={"query": "secret user topic https://evil.example"},
-    )
 
     async def _run() -> None:
         await progress.start()
-        await hook.before_execute_tool(
-            AgentHookContext(iteration=1, messages=[]), call, object(), {"query": "x"}
-        )
+        token = bind_telegram_turn_progress(progress)
+        try:
+            await notify_telegram_tool_start("search_web")
+        finally:
+            reset_telegram_turn_progress(token)
         await progress.finish()
 
     asyncio.run(_run())
@@ -223,3 +220,60 @@ def test_progress_hook_maps_tool_name_only() -> None:
     blob = str(bot.messages)
     assert "secret" not in blob
     assert "evil" not in blob
+
+
+def _canonical_provider_request(body: dict[str, object]) -> str:
+    return json.dumps(
+        {
+            "messages": body.get("messages"),
+            "tools": body.get("tools"),
+            "model": body.get("model"),
+            "temperature": body.get("temperature"),
+            "tool_choice": body.get("tool_choice"),
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
+def test_progress_context_does_not_change_model_request(tmp_path: Path) -> None:
+    """HEA-108: channel progress must not alter Ollama messages/tools."""
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "one"}, {"content": "two"}]))
+    server.start()
+    try:
+        settings = HearthSettings(
+            ollama_base_url=server.base_url,
+            ollama_model="llama3.2",
+            ollama_num_ctx=4096,
+            ollama_api_key="ollama",
+            ollama_keep_alive="30m",
+            ollama_preload_on_startup=False,
+            ollama_reasoning_effort=None,
+            data_dir=tmp_path / "data",
+            intent_router_mode="deterministic",
+        )
+        bot = FakeTelegramBot()
+        channel = _FakeChannel(bot=bot)
+        progress = TelegramTurnProgress(channel, "1")
+
+        async def _off() -> None:
+            await chat("What is 2+2?", settings=settings, chat_id="1")
+
+        async def _on() -> None:
+            await progress.start()
+            token = bind_telegram_turn_progress(progress)
+            try:
+                await chat("What is 2+2?", settings=settings, chat_id="1")
+            finally:
+                reset_telegram_turn_progress(token)
+                await progress.finish()
+
+        asyncio.run(_off())
+        off_body = server.state.chat_requests[-1]
+        asyncio.run(_on())
+        on_body = server.state.chat_requests[-1]
+        assert _canonical_provider_request(off_body) == _canonical_provider_request(on_body)
+    finally:
+        server.stop()
