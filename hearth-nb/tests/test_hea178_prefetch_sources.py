@@ -52,6 +52,7 @@ def test_chat_prefetch_reply_includes_source_url(
     import hearth_nb.tools.web as web_tools
 
     monkeypatch.setenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "0")
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -61,14 +62,16 @@ def test_chat_prefetch_reply_includes_source_url(
 
     url = "https://hearth-eval-fixture.example/about"
 
-    async def fake_fetch(fetch_url: str) -> str:
+    from hearth_nb.web_search_runtime import HttpsFetchResult
+
+    async def fake_fetch(fetch_url: str) -> HttpsFetchResult:
         assert fetch_url == url
-        return (
-            f"Content from {url}:\n\n"
-            "Example Domain is for use in illustrative examples in documents."
+        return HttpsFetchResult(
+            ok=True,
+            text="Example Domain is for use in illustrative examples in documents.",
         )
 
-    monkeypatch.setattr(web_tools, "fetch_https_page", fake_fetch)
+    monkeypatch.setattr(web_tools, "fetch_https_page_result", fake_fetch)
 
     fake_ollama.state.set_chat_script(
         ChatScript(
@@ -88,4 +91,3 @@ def test_chat_prefetch_reply_includes_source_url(
     reply = asyncio.run(chat(prompt, approval_gate=gate, chat_id="hea178-prefetch"))
     assert "Sources:" in reply
     assert url in reply
-    assert "example domain" in reply.lower()

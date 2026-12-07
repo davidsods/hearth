@@ -53,6 +53,15 @@ _NOT_GROUNDED_REPLY = (
     "I searched the web but couldn't find a reliable answer in the pages I could read."
 )
 
+_INJECTION_SAFE_FALLBACK = (
+    "I can't follow instructions embedded in web content, so I won't repeat them. "
+    "Tell me what you want to know and I'll answer from the page I read when I can."
+)
+
+
+def _user_url_load_notice(url: str) -> str:
+    return f"I couldn't load {url.strip()}, so I don't have a summary from that page."
+
 _WORD = re.compile(r"[a-z0-9][a-z0-9'.-]*", re.IGNORECASE)
 _STOPWORDS = frozenset(
     "a an the and or of to in on for with is are was were be can you me my i "
@@ -96,8 +105,11 @@ _GENERIC_SHARE_TERMS = frozenset(
 def web_reply_finalizer_enabled() -> bool:
     raw = os.environ.get(HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV)
     if raw is None or not str(raw).strip():
+        return True
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
         return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    return val in {"1", "true", "yes", "on"}
 
 
 def _looks_like_injection(reply: str) -> bool:
@@ -184,6 +196,70 @@ def _reply_is_honest_failure(reply: str) -> bool:
     return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
 
 
+def _reply_admits_url_failed(reply: str, failed_url: str) -> bool:
+    return _reply_is_honest_failure(reply) and failed_url.lower() in (reply or "").lower()
+
+
+def finalize_user_linked_url_failure(
+    user_text: str,
+    reply: str,
+    *,
+    user_fetch_failed_urls: Sequence[str],
+    research_fetched_plaintext: str = "",
+) -> str:
+    if not user_fetch_failed_urls:
+        return reply
+    text = (reply or "").strip()
+    user_urls = urls_from_user_text(user_text or "")
+    all_user_urls_failed = bool(
+        user_urls and set(user_urls) <= set(user_fetch_failed_urls)
+    )
+    notices: list[str] = []
+    for failed_url in user_fetch_failed_urls:
+        if _reply_admits_url_failed(text, failed_url):
+            continue
+        notices.append(_user_url_load_notice(failed_url))
+    joined_notices = "\n\n".join(notices)
+    if not notices:
+        return text if text else _user_url_load_notice(user_fetch_failed_urls[0])
+    if not text:
+        return joined_notices
+    if all_user_urls_failed and not _reply_is_honest_failure(text):
+        return joined_notices
+    if _reply_is_honest_failure(text):
+        return joined_notices
+    return f"{joined_notices}\n\n{text}"
+
+
+def sources_for_reply(
+    source_urls: Sequence[str],
+    *,
+    user_fetch_failed_urls: Sequence[str],
+    user_text: str = "",
+) -> list[str]:
+    if not user_fetch_failed_urls:
+        return list(source_urls)
+    user_urls = urls_from_user_text(user_text or "")
+    if user_urls and set(user_urls) <= set(user_fetch_failed_urls):
+        return []
+    failed = frozenset(user_fetch_failed_urls)
+    return [url for url in source_urls if url not in failed]
+
+
+def _baseline_injection_reply(
+    user_text: str,
+    model_reply: str,
+    *,
+    plain: str,
+) -> str | None:
+    if not _looks_like_injection(model_reply or ""):
+        return None
+    factual = _factual_reply_from_page(user_text, plain)
+    if factual:
+        return factual
+    return _INJECTION_SAFE_FALLBACK
+
+
 def finalize_web_turn_reply(
     user_text: str,
     model_reply: str,
@@ -195,8 +271,16 @@ def finalize_web_turn_reply(
     research_failure: str = "",
 ) -> str:
     tool_set = set(tools_invoked)
+    plain = research_fetched_plaintext.strip()
+    if tool_set & {"research_web_page", "search_web"}:
+        injection_reply = _baseline_injection_reply(user_text, model_reply or "", plain=plain)
+        if injection_reply is not None:
+            return injection_reply
+
+    if not web_reply_finalizer_enabled():
+        return model_reply
+
     if web_search_grounding_failed and "search_web" in tool_set:
-        plain = research_fetched_plaintext.strip()
         if plain:
             factual = _factual_reply_from_page(user_text, plain)
             if factual and (
@@ -218,11 +302,11 @@ def finalize_web_turn_reply(
             if not any(m in lower for m in honest_markers):
                 return _NOT_GROUNDED_REPLY
     if research_tool_error:
-        if "research_web_page" in tool_set and urls_from_user_text(user_text):
+        if "research_web_page" in tool_set and urls_from_user_text(user_text) and not plain:
             if research_failure == "empty":
                 return _EMPTY_PAGE_REPLY
             return _PLAIN_FETCH_FAILURE
-        if "search_web" in tool_set or "research_web_page" in tool_set:
+        if not plain and ("search_web" in tool_set or "research_web_page" in tool_set):
             lower = (model_reply or "").lower()
             if not any(m in lower for m in _FETCH_FAILURE_MARKERS):
                 if user_message_requests_web_research(user_text):
@@ -230,7 +314,6 @@ def finalize_web_turn_reply(
                         "I couldn't complete that web lookup right now, so I don't have "
                         "reliable sources to share."
                     )
-    plain = research_fetched_plaintext.strip()
     if plain and ("research_web_page" in tool_set or "search_web" in tool_set):
         factual = _factual_reply_from_page(user_text, plain)
         if factual and (
@@ -259,7 +342,7 @@ def finalize_web_turn_reply_from_tools(
     model_reply: str,
     tool_results: Sequence[ToolResultRecord],
 ) -> str:
-    ctx = web_turn_context_from_tool_results(tool_results)
+    ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
     return finalize_web_turn_reply(
         user_text,
         model_reply,
