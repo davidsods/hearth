@@ -1,0 +1,33 @@
+name: Cutover guard
+
+# PR0 of the hearth-nb cutover: src/hearth_daemon is frozen. Runs on label changes too,
+# so adding or removing the `cutover` label re-evaluates the PR without re-running all of CI.
+# Expires when src/hearth_daemon is deleted (remove this workflow in that PR).
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cutover-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cutover-guard:
+    name: Cutover guard (hearth_daemon freeze)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Freeze + size check
+        env:
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: python3 scripts/ci-cutover-guard.py

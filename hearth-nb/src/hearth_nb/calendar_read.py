@@ -28,7 +28,7 @@ _FREE = re.compile(
 # HEA-247: "what's on" needs a calendar, day or time word, else it swallows named lists.
 # Stdlib re: dateparser (BSD) search_dates is too fuzzy for intent routing.
 _CUE = (
-    r"(?:calendar|schedule|agenda|today|tonight|tomorrow|week|weekend|morning|afternoon|evening|"
+    r"(?:calendar|schedule|agenda|today|tonight|tomorrow|week|weekend|next\s+month|morning|afternoon|evening|"
     + "|".join(_WD)
     + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m|noon|\d{1,2}(?:st|nd|rd|th)|"
     r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|january|february|march|april|"
@@ -39,12 +39,15 @@ _AT_TIME = re.compile(
     r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+(?:noon|\d{1,2}(?::\d{2})?\s*[ap]\.?m)\b", re.I
 )
 _MEETING_LIST = re.compile(rf"\blist\s+of\s+(?:my\s+)?(?:meetings|events|appointments)\b.*?\b{_CUE}\b", re.I)
-# Only a list that is the thing asked "on" (not "go over the guest list").
+# Only a list that is the thing asked "on" (not "work on the guest list").
 _ON_LIST = re.compile(
-    r"\bon\s+(?:my|the|our|your|[\w-]+'s?)\s+(?:(?!(?:for|to|about)\b)[\w'-]+\s+){0,3}?list\b", re.I
+    r"\b(?:what(?:'s|s| is)|what\s+do\s+i\s+have|anything)\s+(?:(?:still|left|currently)\s+)?"
+    r"on\s+(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+(?:(?!(?:for|to|about)\b)[\w'-]+\s+){0,3}?list\b", re.I
 )
 # Two characters before the period keep "p.m." in one piece.
 _SENTENCE_END = re.compile(r"(?<=[?!;])\s+|(?<=[^.\s]{2}\.)\s+|\n")
+# "Dec. 12" is a date, not a sentence end.
+_MONTH_DOT = re.compile(r"\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.(?=\s*\d)", re.I)
 CALENDAR_READ_TOOL_NAMES = frozenset({"list_calendar_events"})
 _MSG_DENIED = (
     "Calendar access isn't granted yet. Open System Settings → Privacy & Security → "
@@ -82,6 +85,7 @@ def nb_calendar_read_enabled() -> bool:
 
 
 def user_message_requests_calendar_read(text: str) -> bool:
+    text = _MONTH_DOT.sub(r"\1", text.replace("’", "'"))
     return any(_sentence_requests_calendar_read(s) for s in _SENTENCE_END.split(text))
 
 
@@ -104,7 +108,7 @@ def parse_calendar_query(
 ) -> CalendarQuery:
     tz = ZoneInfo(tz_name)
     ref = (reference_utc or datetime.now(tz=tz)).astimezone(tz)
-    low = text.lower()
+    low = text.lower().replace("’", "'")
     start_h, end_h, part_lbl = 0, 24, ""
     for part, (lo, hi) in _PARTS.items():
         if part in low:
