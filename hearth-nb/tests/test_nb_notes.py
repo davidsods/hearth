@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from hearth_daemon.memory import MemoryStore
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
-from hearth_nb.notebook.backend import MemoryNotebookBackend
+from hearth_nb.document_memory import HearthDbStore
+from hearth_nb.notebook.backend import HearthDbNotebookBackend
 from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.notebook.runtime import notebook_backend_for_data_dir
 from hearth_nb.notebook.store import list_active_notes, save_note, search_notes, soft_delete_note
@@ -44,13 +44,12 @@ def test_crud_and_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
 def test_people_recall_via_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
-    store = MemoryStore(tmp_path / "hearth.db")
-    backend = MemoryNotebookBackend(store)
+    hearth = HearthDbStore(tmp_path / "hearth.db")
+    backend = HearthDbNotebookBackend(hearth)
     created = try_handle_notebook_turn(backend, chat_id="c1", user_text="My sister is Maya", source_message_id=1)
     assert created is not None and created.status in {"created", "updated"}
     recalled = try_handle_notebook_turn(backend, chat_id="c1", user_text="Who is Maya?", source_message_id=2)
     assert recalled is not None and "sister" in recalled.reply.lower()
-    store.close()
 
 
 def test_delete_note_requires_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,17 +113,15 @@ def test_tool_list_sanitizes_stored_injection(tmp_path: Path, monkeypatch: pytes
 
 def test_eval_db_row_asserted_with_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
-    db = tmp_path / "eval.db"
-    memory = MemoryStore(db)
-    backend = MemoryNotebookBackend(memory)
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "eval.db"))
+    hearth = HearthDbStore(tmp_path / "eval.db")
+    backend = HearthDbNotebookBackend(hearth)
     try_handle_notebook_turn(
         backend,
         chat_id="eval:case",
         user_text="Note that the wifi code is in the drawer",
         source_message_id=1,
     )
-    from hearth_daemon.notebook_store import list_active_notes as daemon_list
-
-    rows = daemon_list(memory)
+    rows = list_active_notes(backend)
     assert len(rows) == 1
-    memory.close()
+    assert "wifi" in rows[0].body.lower()
