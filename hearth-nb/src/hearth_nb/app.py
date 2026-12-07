@@ -555,10 +555,6 @@ async def chat(
     settings, config = bootstrap_hearth_nb(settings)
     from hearth_nb.skills import loader as skill_loader
 
-    history = (
-        ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
-        if settings.thread_history_enabled else None
-    )
     if approval_gate is None and skill_loader.skills_enabled_from_env():
         from hearth_nb.channels.telegram_approvals import approval_gate_for
 
@@ -568,6 +564,10 @@ async def chat(
         if pending_reply is not None:
             return pending_reply
 
+    history = (
+        ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
+        if settings.thread_history_enabled else None
+    )
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
