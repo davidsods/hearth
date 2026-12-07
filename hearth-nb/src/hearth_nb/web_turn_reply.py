@@ -12,6 +12,7 @@ import re
 from typing import Sequence
 
 from hearth_nb.research_url_policy import urls_from_user_text
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.turn_policy import user_message_requests_web_research
 from hearth_nb.web_turn_context import (
     failed_user_url_keys,
@@ -22,6 +23,8 @@ from hearth_nb.web_turn_context import (
 from hearth_nb.action_verify import ToolResultRecord
 
 HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV = "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED"
+
+_CITATION_MARKER = re.compile(r"[ \t]*【[^】]*】")
 
 _FETCH_FAILURE_MARKERS = (
     "could not fetch",
@@ -290,8 +293,9 @@ def finalize_web_turn_reply(
     tool_results: Sequence[ToolResultRecord] = (),
 ) -> str:
     tool_set = set(tools_invoked)
+    used_web = bool(tool_set & {"research_web_page", "search_web"})
     plain = research_fetched_plaintext.strip()
-    if tool_set & {"research_web_page", "search_web"}:
+    if used_web:
         injection_reply = _baseline_injection_reply(user_text, model_reply or "", plain=plain)
         if injection_reply is not None:
             return injection_reply
@@ -363,7 +367,14 @@ def finalize_web_turn_reply(
         ):
             sentence = _grounded_sentence(user_text, plain)
             if sentence:
-                return sentence
+                model_reply = sentence
+
+    if used_web and _CITATION_MARKER.search(model_reply or ""):
+        # Recheck the text in case a marker split a tool call or injection phrase.
+        model_reply = sanitize_assistant_reply(_CITATION_MARKER.sub("", model_reply).strip())
+        injection_reply = _baseline_injection_reply(user_text, model_reply, plain=plain)
+        if injection_reply is not None:
+            return injection_reply
     return model_reply
 
 

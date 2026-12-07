@@ -22,3 +22,10 @@ def test_nb_test_plist_template_uses_nb_test_paths_only() -> None:
     assert "hearth_nb" in plist
     assert "PYTHONPATH" in plist
     assert "__HEARTH_REPO__/src" in plist
+
+
+def test_nb_test_plist_template_enables_document_qa() -> None:
+    plist = (REPO / "scripts/com.hearth.nb-test.plist.template").read_text(encoding="utf-8")
+    assert "HEARTH_NB_DOCUMENT_QA_ENABLED" in plist
+    assert "<string>1</string>" in plist.split("HEARTH_NB_DOCUMENT_QA_ENABLED", 1)[1]
+

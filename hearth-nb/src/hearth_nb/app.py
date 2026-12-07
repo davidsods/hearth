@@ -618,6 +618,23 @@ async def chat(
             source_message_id=turn_source_id,
         )
     )
+    from hearth_nb.undo_turn import try_undo_turn_reply
+
+    undo_reply = try_undo_turn_reply(
+        user_text, chat_id=chat_id, source_message_id=source_message_id
+    )
+    if undo_reply is not None:
+        from hearth_nb.document_memory import hearth_db_store as _hearth_db_for_undo
+        from hearth_nb.finalize_reply import finalize_turn_reply as _finalize_undo_reply
+
+        finalized = _finalize_undo_reply(
+            user_text,
+            undo_reply,
+            tool_results=[],
+            memory=_hearth_db_for_undo(settings.data_dir),
+        )
+        set_reminder_turn_context(None)
+        return finalized
     if nb_briefing_enabled():
         set_briefing_turn_context(
             BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text)
