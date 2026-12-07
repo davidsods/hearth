@@ -648,7 +648,29 @@ async def chat(
                 )
                 if prefetch is not None:
                     user_message_for_model = prefetch.model_user_text
+        from hearth_nb.notebook.chat_hook import try_notebook_early_reply
         from hearth_nb.tools.gated import bind_agent_event_loop
+
+        notebook_reply = try_notebook_early_reply(
+            user_text,
+            data_dir=settings.data_dir,
+            chat_id=chat_id,
+            source_message_id=source_message_id,
+        )
+        if notebook_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                notebook_reply,
+                tool_results=state.tool_results,
+                memory=state.memory or document_memory_store(settings.data_dir),
+                pattern_saved=state.pattern_saved,
+            )
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
 
         pref_setup = await apply_preference_turn_before_agent(
             user_text,

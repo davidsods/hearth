@@ -19,6 +19,7 @@ import yaml
 
 _CASE_KEYS = ("id", "description", "engine", "engine_supported", "scenarios")
 _FLAGS = (
+    "HEARTH_NB_NOTES_ENABLED",
     "HEARTH_NB_REMINDERS_ENABLED",
     "HEARTH_NB_PREFERENCE_TURN_ENABLED",
     "HEARTH_NB_DOCUMENT_QA_ENABLED",

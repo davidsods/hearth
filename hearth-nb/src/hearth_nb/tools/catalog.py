@@ -16,6 +16,15 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
+_NOTEBOOK_TOOLS = frozenset({
+    "add_note",
+    "list_notes",
+    "search_notes",
+    "delete_note",
+    "remember_person",
+    "recall_person",
+    "forget_person",
+})
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,41 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
+    ToolCatalogEntry(
+        "add_note",
+        "disabled",
+        "Local nb notes in hearth.db when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "list_notes",
+        "disabled",
+        "Local nb notes when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "search_notes",
+        "disabled",
+        "Local nb notes when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "delete_note",
+        "disabled",
+        "Delete nb note when HEARTH_NB_NOTES_ENABLED (approval-gated).",
+    ),
+    ToolCatalogEntry(
+        "remember_person",
+        "disabled",
+        "People memory in hearth.db when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "recall_person",
+        "disabled",
+        "People memory when HEARTH_NB_NOTES_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "forget_person",
+        "disabled",
+        "Forget saved person when HEARTH_NB_NOTES_ENABLED (approval-gated).",
+    ),
 )
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
@@ -118,6 +162,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name in _NOTEBOOK_TOOLS:
+        from hearth_nb.notebook.flags import nb_notes_enabled
+
+        return nb_notes_enabled()
     return entry.status == "real"
 
 
