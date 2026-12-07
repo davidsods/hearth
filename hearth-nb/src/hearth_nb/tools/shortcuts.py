@@ -36,15 +36,34 @@ def nb_shortcuts_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+# Apple Shortcut turns, not every sentence that contains the word "shortcut".
+# "add keyboard shortcuts to my todo list" must keep the list tools.
+_SHORTCUT_WORD = re.compile(r"\bshortcuts?\b", re.I)
+_SHORTCUT_RUN = re.compile(
+    r"\b(?:run|execute|trigger|launch)\b(?:\s+\w+){0,12}\s+shortcuts?\b",
+    re.I,
+)
+_SHORTCUT_LIST = re.compile(
+    r"\b(?:list|show)\b(?:\s+\w+){0,6}\s+shortcuts?\b"
+    r"|\b(?:what|which)\s+shortcuts?\b"
+    r"|\b(?:my|available|the)\s+shortcuts\b"
+    r"|\bshortcuts?\s+(?:do\s+i\s+have|are\s+(?:there|available)|available)\b",
+    re.I,
+)
+
+
 def user_message_requests_shortcut(text: str) -> bool:
+    """True when the user asked to list or run an Apple Shortcut.
+
+    A mention of keyboard shortcuts inside a list edit is not this intent.
+    ``run_shortcut`` still requires the approval gate when this is true.
+    """
     lowered = text.strip().lower()
-    if not lowered:
+    if not lowered or _SHORTCUT_WORD.search(lowered) is None:
         return False
-    if "shortcut" in lowered:
+    if "apple shortcut" in lowered:
         return True
-    if lowered.startswith("run ") and " shortcut" in lowered:
-        return True
-    return False
+    return _SHORTCUT_RUN.search(lowered) is not None or _SHORTCUT_LIST.search(lowered) is not None
 
 
 SHORTCUT_TOOL_NAMES = frozenset({"list_shortcuts", "run_shortcut"})

@@ -153,7 +153,11 @@ def telegram_outbound_is_literal_shortcut_confirm(text: str) -> bool:
 
 
 def deliver_pending_shortcut_confirm(gate: Any, chat_id: str, reply: str) -> str:
-    """Ensure the outbound reply contains the current confirm, then mark it shown."""
+    """Ensure the outbound reply contains the current confirm.
+
+    Does not mark the confirm shown. A failed ``channel.send`` must leave
+    ``confirm_shown`` false so a later yes cannot run an unseen shortcut.
+    """
     pending = gate.get_pending(str(chat_id))
     if pending is None or pending.action_type != "run_shortcut":
         return reply
@@ -162,6 +166,14 @@ def deliver_pending_shortcut_confirm(gate: Any, chat_id: str, reply: str) -> str
     if prompt and prompt not in text:
         body = text.strip()
         text = f"{prompt}\n\n{body}" if body else prompt
-    if prompt and prompt in text:
-        gate.mark_confirm_shown(str(chat_id))
     return text
+
+
+def mark_shortcut_confirm_shown_after_send(gate: Any, chat_id: str, sent_text: str) -> None:
+    """Mark the pending shortcut confirm shown only after send has succeeded."""
+    pending = gate.get_pending(str(chat_id))
+    if pending is None or pending.action_type != "run_shortcut":
+        return
+    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    if prompt and prompt in (sent_text or ""):
+        gate.mark_confirm_shown(str(chat_id))

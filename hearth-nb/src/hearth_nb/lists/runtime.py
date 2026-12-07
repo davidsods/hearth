@@ -186,11 +186,14 @@ def user_message_requests_list_action(text: str) -> bool:
     if re.search(r"\blist\s+(?:my\s+)?skills\b", low):
         return False
     if "shortcut" in low:
-        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+        from hearth_nb.tools.shortcuts import (
+            nb_shortcuts_enabled,
+            user_message_requests_shortcut,
+        )
 
-        # Flag off must keep list routing. "add keyboard shortcuts to my todo
-        # list" is a list action until shortcut tools are enabled.
-        if nb_shortcuts_enabled():
+        # Only a real list/run-shortcut request leaves list routing. With the
+        # flag on or off, "add keyboard shortcuts to my todo list" stays a list.
+        if nb_shortcuts_enabled() and user_message_requests_shortcut(t):
             return False
     has_write = bool(_RE_ADD.search(t) or _RE_REM.search(t) or _RE_CLEAR.search(t))
     has_read = bool(

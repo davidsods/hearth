@@ -273,14 +273,13 @@ class ApprovalGate:
         approved, bound_id = parsed
         if bound_id is not None and bound_id != pending.action_id:
             # A button for a replaced shortcut must not run or cancel the new one.
-            self.mark_confirm_shown(chat_id)
+            # The new confirm stays unshown until that text is actually sent.
             return _stale_approval_reply(pending)
         if not approved:
             return self._deny_pending(chat_id, pending)
         if not pending.confirm_shown:
             # A yes that arrives before the confirm is delivered must not run.
-            # Show that confirm (including when it replaced an earlier one).
-            self.mark_confirm_shown(chat_id)
+            # Returning the confirm does not count as showing it.
             return _shortcut_confirm_reply(pending)
         return self.execute_approved(chat_id)
 

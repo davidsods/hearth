@@ -535,7 +535,10 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
-    from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
+    from hearth_nb.shortcut_reply import (
+        deliver_pending_shortcut_confirm,
+        mark_shortcut_confirm_shown_after_send,
+    )
 
     ran: list[str] = []
 
@@ -563,6 +566,9 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "no longer valid" in delivered
     assert "payload" in delivered
     assert "model said yes only" in delivered
+    pending_shown = gate.get_pending("shown")
+    assert pending_shown is not None and pending_shown.confirm_shown is False
+    mark_shortcut_confirm_shown_after_send(gate, "shown", delivered)
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None and pending_shown.confirm_shown is True
     assert approval_reply_buttons(gate, "shown") == [
@@ -599,6 +605,8 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert early is not None and "no longer valid" in early
     assert "I will not run it" in early
     assert gate.get_pending("stale") is not None
+    assert gate.get_pending("stale").confirm_shown is False
+    mark_shortcut_confirm_shown_after_send(gate, "stale", early)
     assert gate.get_pending("stale").confirm_shown is True
     stale_yes = gate.handle_user_reply("stale", f"yes:{first.action_id}")
     assert ran == ["Evil"]
@@ -1011,6 +1019,8 @@ def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
     fake = _FakeShortcutsRunner()
     set_shortcuts_runner_for_tests(fake)
 
+    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+
     async def _run() -> str:
         token = bind_agent_event_loop(asyncio.get_running_loop())
         wrapped = wrap_tool(RunShortcutTool(), gate=gate, chat_id="early")
@@ -1018,7 +1028,12 @@ def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
         reply = gate.handle_user_reply("early", "ok") or ""
         assert fake.runs == []
         pending = gate.get_pending("early")
-        assert pending is not None and pending.confirm_shown is True
+        assert pending is not None and pending.confirm_shown is False
+        again = gate.handle_user_reply("early", "yes") or ""
+        assert fake.runs == []
+        assert "I need your approval" in again
+        mark_shortcut_confirm_shown_after_send(gate, "early", reply)
+        assert gate.get_pending("early").confirm_shown is True
         ran = await asyncio.to_thread(gate.handle_user_reply, "early", "yes")
         assert ran is not None and "finished" in ran
         _AGENT_LOOP.reset(token)
@@ -1147,3 +1162,143 @@ def test_flag_off_keyboard_shortcuts_todo_stays_a_list_action(
     phrase = "add keyboard shortcuts to my todo list"
     assert user_message_requests_list_action(phrase)
     assert classify_turn_intent(phrase) == TurnIntent.NAMED_LIST
+
+
+def test_keyboard_shortcuts_todo_keeps_list_tools_when_flag_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.tools.shortcuts import user_message_requests_shortcut
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+    phrase = "add keyboard shortcuts to my todo list"
+    assert user_message_requests_shortcut(phrase) is False
+    assert user_message_requests_list_action(phrase)
+    route = route_turn(phrase)
+    assert route.turn_intent == TurnIntent.NAMED_LIST
+    assert route.tool_allowlist is not None
+    assert "add_to_list" in route.tool_allowlist
+    assert "run_shortcut" not in route.tool_allowlist
+
+
+def test_real_run_shortcut_request_keeps_shortcut_tools_and_confirm(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    from hearth_nb.tools.shortcuts import SHORTCUT_TOOL_NAMES, user_message_requests_shortcut
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    phrase = "run my Hearth Test shortcut"
+    assert user_message_requests_shortcut(phrase)
+    route = route_turn(phrase)
+    assert route.turn_intent == TurnIntent.SHORTCUT
+    assert route.tool_allowlist == SHORTCUT_TOOL_NAMES
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+
+    async def _run() -> None:
+        token = bind_agent_event_loop(asyncio.get_running_loop())
+        wrapped = build_routed_tool_registry(
+            shortcut_tools(),
+            user_text=phrase,
+            route=route,
+            gate=gate,
+            chat_id="run-route",
+        ).get("run_shortcut")
+        assert wrapped is not None
+        out = await wrapped.execute(name="Hearth Test")
+        assert "APPROVAL_REQUIRED" in str(out)
+        assert fake.runs == []
+        _AGENT_LOOP.reset(token)
+
+    asyncio.run(_run())
+
+
+def test_failed_telegram_send_does_not_show_shortcut_confirm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+        sys.modules.pop(name, None)
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.channels.telegram import build_telegram_channel, deliver_turn
+    from hearth_nb.channels.telegram_approvals import approval_gate_for
+    from nanobot.bus.events import InboundMessage
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "0")
+    chat = "111111111"
+    token = "123456789:AAFakeTelegramTokenValue_abcdefghijk"
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+        tracing_enabled=False,
+        telegram_allowed_chat_ids=(111111111,),
+        telegram_allow_unrestricted=False,
+    )
+    channel = build_telegram_channel(settings, token)
+    ran: list[str] = []
+
+    async def _fake_chat(*_args: object, **kwargs: object) -> str:
+        gate = kwargs["approval_gate"]
+        gate.register_executor("run_shortcut", lambda _payload: ran.append("ran") or "ran")  # type: ignore[attr-defined]
+        gate.request(  # type: ignore[attr-defined]
+            str(kwargs["chat_id"]),
+            action_type="run_shortcut",
+            impact=ImpactTag.OUTBOUND,
+            summary="Run Apple Shortcut 'Hearth Test'",
+            payload={"name": "Hearth Test"},
+        )
+        return "On it."
+
+    monkeypatch.setattr("hearth_nb.channels.telegram.chat", _fake_chat)
+
+    async def _send_fails(_msg: object) -> None:
+        raise RuntimeError("telegram down")
+
+    channel.send = _send_fails  # type: ignore[method-assign]
+
+    async def _turn(text: str) -> None:
+        await deliver_turn(
+            channel,
+            settings,
+            token,
+            InboundMessage(
+                channel="telegram",
+                sender_id=chat,
+                chat_id=chat,
+                content=text,
+            ),
+        )
+
+    with pytest.raises(RuntimeError, match="telegram down"):
+        asyncio.run(_turn("run my Hearth Test shortcut"))
+    live = approval_gate_for(settings)
+    pending = live.get_pending(chat)
+    assert pending is not None and pending.confirm_shown is False
+    assert ran == []
+
+    with pytest.raises(RuntimeError, match="telegram down"):
+        asyncio.run(_turn("yes"))
+    pending = live.get_pending(chat)
+    assert pending is not None and pending.confirm_shown is False
+    assert ran == []
+
+    sent: list[str] = []
+
+    async def _send_ok(msg: object) -> None:
+        sent.append(str(getattr(msg, "content", "")))
+
+    channel.send = _send_ok  # type: ignore[method-assign]
+    asyncio.run(_turn("yes"))
+    assert ran == []
+    assert sent and "I need your approval" in sent[-1]
+    assert "Hearth Test" in sent[-1]
+    pending = live.get_pending(chat)
+    assert pending is not None and pending.confirm_shown is True
+    asyncio.run(_turn("yes"))
+    assert ran == ["ran"]
