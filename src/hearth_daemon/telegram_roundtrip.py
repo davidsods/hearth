@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -34,7 +35,9 @@ import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, Sequence
 
 from hearth_daemon.roundtrip_daemon import (
@@ -59,6 +62,7 @@ REPORT_SCHEMA = 2
 
 _BOT_TOKEN = re.compile(r"\b\d{8,}:[A-Za-z0-9_-]{20,}\b")
 _CASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_DOCUMENT_REPLY_GRADERS = ("save_preference", "non_document_math")
 
 # Spans Hearth records for a tool that ran in code, not only as an OTel tool span.
 _TOOL_SPAN_NAMES: dict[str, frozenset[str]] = {
@@ -147,7 +151,7 @@ class Credentials:
 class RoundtripCase:
     name: str
     message: str
-    expect_regex: str
+    expect_regex: str | None
     max_latency_s: float
     required_tool: str | None = None
     expect_no_tools: bool = False
@@ -155,10 +159,15 @@ class RoundtripCase:
     document_path: Path | None = None
     caption: str | None = None
     timeout_s: float | None = None
+    reply_grader: str | None = None
+    earlier_document_case: RoundtripCase | None = None
 
     @property
     def needs_trace(self) -> bool:
-        return bool(self.require_trace or self.required_tool or self.expect_no_tools)
+        return bool(
+            self.require_trace or self.required_tool or self.expect_no_tools
+            or self.reply_grader == "save_preference"
+        )
 
     @property
     def trace_message(self) -> str:
@@ -363,10 +372,10 @@ def load_suite(path: Path) -> RoundtripSuite:
     raw_cases = data.get("cases")
     if not isinstance(raw_cases, list) or not raw_cases:
         raise RoundtripUsage(f"{path.name} needs a non-empty cases list.")
-    cases: list[RoundtripCase] = []
-    seen: set[str] = set()
+    cases: dict[str, RoundtripCase] = {}
     for index, raw in enumerate(raw_cases, start=1):
-        cases.append(_parse_case(raw, index=index, seen=seen))
+        case = _parse_case(raw, index=index, earlier_cases=cases)
+        cases[case.name] = case
     bot = data.get("bot")
     if bot is not None and not isinstance(bot, str):
         raise RoundtripUsage(f"{path.name} bot must be a string @username when set.")
@@ -381,21 +390,34 @@ def load_suite(path: Path) -> RoundtripSuite:
     return RoundtripSuite(
         name=str(data.get("name") or path.stem),
         path=path,
-        cases=cases,
+        cases=list(cases.values()),
         bot=bot.strip() if isinstance(bot, str) and bot.strip() else None,
         repeats=suite_repeats,
     )
 
 
-def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
+def _parse_case(
+    raw: Any, *, index: int, earlier_cases: dict[str, RoundtripCase]
+) -> RoundtripCase:
     if not isinstance(raw, dict):
         raise RoundtripUsage(f"Case {index} must be a mapping.")
     name = str(raw.get("name") or "").strip()
     if not _CASE_NAME.match(name):
         raise RoundtripUsage(f"Case {index} needs a short name (letters, numbers, ., _, -).")
-    if name in seen:
+    if name in earlier_cases:
         raise RoundtripUsage(f"Duplicate case name {name!r}.")
-    seen.add(name)
+    reply_grader = raw.get("reply_grader")
+    if reply_grader is not None and reply_grader not in _DOCUMENT_REPLY_GRADERS:
+        raise RoundtripUsage(f"Case {name} has an unknown reply_grader.")
+    earlier_document_case = None
+    earlier_name = raw.get("earlier_document_case")
+    if reply_grader == "non_document_math":
+        if isinstance(earlier_name, str):
+            earlier_document_case = earlier_cases.get(earlier_name)
+        if earlier_document_case is None or not earlier_document_case.sends_document:
+            raise RoundtripUsage(f"Case {name} must reference an earlier case that sends a document.")
+    elif earlier_name is not None:
+        raise RoundtripUsage(f"Case {name} earlier_document_case requires non_document_math grading.")
     document_raw = raw.get("document")
     document_path: Path | None = None
     if document_raw is not None:
@@ -434,12 +456,13 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
         if timeout_s <= 0:
             raise RoundtripUsage(f"Case {name} timeout_s must be positive.")
     pattern = raw.get("expect_regex")
-    if not isinstance(pattern, str) or not pattern:
-        raise RoundtripUsage(f"Case {name} needs expect_regex.")
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        raise RoundtripUsage(f"Case {name} has an invalid expect_regex: {exc}") from exc
+    if pattern is not None or reply_grader is None:
+        if not isinstance(pattern, str) or not pattern:
+            raise RoundtripUsage(f"Case {name} needs expect_regex.")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise RoundtripUsage(f"Case {name} has an invalid expect_regex: {exc}") from exc
     try:
         latency = float(raw.get("max_latency_s"))
     except (TypeError, ValueError) as exc:
@@ -465,6 +488,8 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
         document_path=document_path,
         caption=caption,
         timeout_s=timeout_s,
+        reply_grader=reply_grader,
+        earlier_document_case=earlier_document_case,
     )
 
 
@@ -537,6 +562,18 @@ def unexpected_tools(trace: dict[str, Any]) -> str | None:
     return f"expected no tools, but the trace shows {shown}"
 
 
+@cache
+def _document_roundtrip_graders() -> ModuleType:
+    # The checkout CLI runs in the daemon venv, separate from the nb runtime.
+    path = repo_root() / "hearth-nb/src/hearth_nb/test_quality/documents_roundtrip.py"
+    spec = importlib.util.spec_from_file_location("_document_roundtrip_graders", path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise RoundtripUsage("Document reply graders require the Hearth source checkout.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def grade_attempt(
     case: RoundtripCase,
     reply: str,
@@ -559,8 +596,32 @@ def grade_attempt(
             extra = unexpected_tools(trace)
             if extra:
                 failures.append(extra)
-    if not re.search(case.expect_regex, reply or ""):
+    if case.expect_regex is not None and not re.search(case.expect_regex, reply or ""):
         failures.append(f"reply did not match /{case.expect_regex}/")
+    if case.reply_grader == "save_preference" and trace is not None:
+        if traces_path is None:
+            failures.append("cannot locate preferences.db without the traces database path")
+        else:
+            ok, reason = _document_roundtrip_graders().grade_save_preference_reply(
+                reply,
+                tools_invoked=trace.get("tools_invoked") or [],
+                preferences_db=traces_path.parent / "nb" / "preferences.db",
+            )
+            if not ok:
+                failures.append(reason)
+    elif case.reply_grader == "non_document_math":
+        earlier_case = case.earlier_document_case
+        if earlier_case is None or earlier_case.document_path is None:
+            failures.append("missing earlier document for math grading")
+        else:
+            graders = _document_roundtrip_graders()
+            ok, reason = graders.grade_non_document_math_reply(
+                reply,
+                earlier_document_needle=earlier_case.expect_regex or "",
+                earlier_document_text=graders.read_document_text(earlier_case.document_path),
+            )
+            if not ok:
+                failures.append(reason)
     if latency_s > case.max_latency_s:
         failures.append(
             f"reply took {latency_s:.1f}s, over the {case.max_latency_s:g}s limit"

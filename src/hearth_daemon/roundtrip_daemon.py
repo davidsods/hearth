@@ -64,7 +64,10 @@ def state_dir_for_target(target: str) -> Path:
 
 
 def default_traces_db_for_target(target: str) -> Path:
-    return state_dir_for_target(target) / "data" / "traces.db"
+    state_dir = state_dir_for_target(target)
+    if normalize_target(target) == TARGET_NB:
+        return state_dir / "traces.db"
+    return state_dir / "data" / "traces.db"
 
 
 def _gui_service(label: str) -> str:

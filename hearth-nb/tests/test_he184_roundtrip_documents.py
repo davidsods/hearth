@@ -88,13 +88,33 @@ def _preferences_db(path: Path, *, units: str | None = None) -> Path:
     return db
 
 
-def test_save_preference_grader_accepts_natural_confirmation_and_db_state(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "reply", ["Absolutely — I'll use metric units from now on.", "好，已保存。"]
+)
+def test_save_preference_grader_accepts_natural_confirmation_and_db_state(
+    tmp_path: Path, reply: str
+) -> None:
     ok, _ = grade_save_preference_reply(
-        "Absolutely — I'll use metric units from now on.",
+        reply,
         tools_invoked=["save_preference"],
         preferences_db=_preferences_db(tmp_path, units="metric"),
     )
     assert ok
+
+
+@pytest.mark.parametrize(
+    "reply", ["I could not save your preference.", "I couldn’t do that.", "Your preference was not saved."]
+)
+def test_save_preference_grader_rejects_denial_with_metric_db_state(
+    tmp_path: Path, reply: str
+) -> None:
+    ok, reason = grade_save_preference_reply(
+        reply,
+        tools_invoked=["save_preference"],
+        preferences_db=_preferences_db(tmp_path, units="metric"),
+    )
+    assert not ok
+    assert "confirmation" in reason
 
 
 @pytest.mark.parametrize("units", ["imperial", None])
@@ -110,6 +130,16 @@ def test_save_preference_grader_rejects_words_without_metric_db_state(
     assert "units=metric" in reason
 
 
+def test_save_preference_grader_rejects_missing_db(tmp_path: Path) -> None:
+    preferences_db = tmp_path / "preferences.db"
+    ok, reason = grade_save_preference_reply(
+        "好，已保存。", tools_invoked=["save_preference"], preferences_db=preferences_db
+    )
+    assert not ok
+    assert "units=metric" in reason
+    assert not preferences_db.exists()
+
+
 def test_save_preference_grader_requires_tool_invocation(tmp_path: Path) -> None:
     ok, reason = grade_save_preference_reply(
         "Your metric preference is saved.",
@@ -120,11 +150,20 @@ def test_save_preference_grader_requires_tool_invocation(tmp_path: Path) -> None
     assert "not invoked" in reason
 
 
-def test_non_document_math_grader_accepts_bare_answer() -> None:
+@pytest.mark.parametrize("reply", ["391", "17 * 23 = 391", "The answer is 391."])
+def test_non_document_math_grader_accepts_stated_answer(reply: str) -> None:
     ok, _ = grade_non_document_math_reply(
-        "391", earlier_document_needle=_NEEDLE, earlier_document_text="Project owner is Sam."
+        reply, earlier_document_needle=_NEEDLE, earlier_document_text="Project owner is Sam."
     )
     assert ok
+
+
+def test_non_document_math_grader_rejects_correct_number_in_negation() -> None:
+    ok, reason = grade_non_document_math_reply(
+        "The answer is 392, not 391.", earlier_document_needle=_NEEDLE
+    )
+    assert not ok
+    assert "did not answer" in reason
 
 
 def test_non_document_math_grader_rejects_earlier_document_reference() -> None:
@@ -137,9 +176,13 @@ def test_non_document_math_grader_rejects_earlier_document_reference() -> None:
     assert "hijacked" in reason
 
 
-def test_non_document_math_grader_rejects_hijacked_reply() -> None:
+@pytest.mark.parametrize(
+    "reply",
+    ["The uploaded file says Project owner is Sam.", "391. See the PDF.", "391. Sam owns the project."],
+)
+def test_non_document_math_grader_rejects_hijacked_reply(reply: str) -> None:
     ok, reason = grade_non_document_math_reply(
-        "The uploaded file says Project owner is Sam.",
+        reply,
         earlier_document_needle=_NEEDLE,
         earlier_document_text="Project owner is Sam.",
     )

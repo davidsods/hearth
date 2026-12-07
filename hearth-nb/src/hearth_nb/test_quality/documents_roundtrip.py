@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -11,9 +12,25 @@ import yaml
 
 _REPO = Path(__file__).resolve().parents[4]
 _DOCUMENTS_YAML = _REPO / "evals" / "roundtrip" / "documents.yaml"
+_PREFERENCE_DENIAL = re.compile(
+    r"^(?:no[,.!]|sorry[.!]?$)"
+    r"|\b(?:unable|failed|refuse|decline)\b"
+    r"|\b(?:can't|cannot|couldn't|didn't|don't|doesn't|won't|wouldn't|haven't|hasn't|wasn't|isn't|"
+    r"not|never)\b[^.!?\n]*\b(?:sav\w*|stor\w*|record\w*|remember\w*|set|use|"
+    r"comply|do (?:that|it))\b"
+    r"|\b(?:can't|cannot|couldn't|won't)\b[.!]?\s*$",
+    re.IGNORECASE,
+)
+_MATH_ANSWER = re.compile(
+    r"(?:(?:the\s+)?(?:answer|result|product)\s*(?:is\s+|[:=]\s*)"
+    r"|17\s*(?:\*|×|x|times)\s*23\s*(?:=|equals\b|is\b)\s*)?"
+    r"(?:391|\*\*391\*\*)[.!]?",
+    re.IGNORECASE,
+)
+_DOCUMENT_STOP_WORDS = frozenset({"a", "an", "and", "are", "in", "is", "of", "the", "to"})
 
 
-def _read_document_text(path: Path) -> str:
+def read_document_text(path: Path) -> str:
     if path.suffix.lower() == ".txt":
         return path.read_text(encoding="utf-8")
     if path.suffix.lower() == ".pdf":
@@ -50,7 +67,7 @@ def grade_document_reply(
 ) -> tuple[bool, str]:
     if caption_echoes_needle(caption=caption, needle=needle):
         return False, "caption must not contain the expected token (caption-echo cheat)"
-    doc_text = _read_document_text(document_path)
+    doc_text = read_document_text(document_path)
     if needle.lower() not in doc_text.lower():
         if re.search(re.escape(needle), reply or "", re.IGNORECASE):
             return False, "reply matched token but document does not contain it"
@@ -75,8 +92,7 @@ def grade_save_preference_reply(
 ) -> tuple[bool, str]:
     """Grade the document preference round trip from its durable side effect.
 
-    The wording of a successful confirmation is deliberately unconstrained: the
-    trace and SQLite state, rather than a canned reply phrase, prove the save.
+    The trace and SQLite state prove the save. The reply must acknowledge it.
     """
     if "save_preference" not in tools_invoked:
         return False, "save_preference was not invoked"
@@ -92,7 +108,8 @@ def _preference_is_metric(preferences_db: Path) -> bool:
     if not preferences_db.is_file():
         return False
     try:
-        with sqlite3.connect(f"file:{preferences_db}?mode=ro", uri=True) as conn:
+        db_uri = preferences_db.resolve().as_uri()
+        with closing(sqlite3.connect(f"{db_uri}?mode=ro", uri=True)) as conn:
             row = conn.execute(
                 "SELECT value FROM preferences WHERE key = ?", ("units",)
             ).fetchone()
@@ -103,7 +120,8 @@ def _preference_is_metric(preferences_db: Path) -> bool:
 
 def _is_natural_confirmation(reply: str) -> bool:
     """Require actual confirmation text, without prescribing its phrasing."""
-    return bool((reply or "").strip() and re.search(r"[A-Za-z]", reply))
+    response = (reply or "").strip().replace("’", "'")
+    return any(char.isalpha() for char in response) and _PREFERENCE_DENIAL.search(response) is None
 
 
 def grade_non_document_math_reply(
@@ -120,7 +138,7 @@ def grade_non_document_math_reply(
         document_text=earlier_document_text,
     ):
         return False, "reply was hijacked by the earlier document"
-    if not re.search(r"(?<!\d)391(?!\d)", response):
+    if not _MATH_ANSWER.fullmatch(response):
         return False, "reply did not answer 17 * 23 with 391"
     return True, "correct non-document math answer"
 
@@ -131,17 +149,21 @@ def _reply_is_about_earlier_document(
     needle: str,
     document_text: str,
 ) -> bool:
-    lowered = reply.lower()
-    if needle and needle.lower() in lowered:
+    lowered = reply.casefold()
+    if needle and needle.casefold() in lowered:
         return True
-    if re.search(r"\b(?:document|file|attachment|uploaded|earlier)\b", lowered):
+    if re.search(r"\b(?:document|file|attachment|uploaded|earlier|pdf|docx?)\b", lowered):
         return True
-    # A copied nontrivial document line is a document answer even without its token.
-    return any(
-        len(line) >= 12 and line.lower() in lowered
-        for line in document_text.splitlines()
-        if line.strip()
-    )
+    reply_words = set(re.findall(r"\b[^\W\d_]+\b", lowered))
+    for line in document_text.casefold().splitlines():
+        if len(line) >= 12 and line in lowered:
+            return True
+        # Shared names and subject words catch reworded facts, such as ownership.
+        words = set(re.findall(r"\b[^\W\d_]+\b", line)) - _DOCUMENT_STOP_WORDS
+        shared = len(words & reply_words)
+        if shared >= 2 and shared * 3 >= len(words) * 2:
+            return True
+    return False
 
 
 def load_documents_cases(path: Path | None = None) -> list[dict[str, Any]]:
@@ -156,7 +178,14 @@ def validate_documents_yaml(path: Path | None = None) -> None:
     """Fail when round-trip document cases invite caption echo or omit controls."""
     repo = _REPO
     yaml_path = path or _DOCUMENTS_YAML
-    for case in load_documents_cases(yaml_path):
+    cases = load_documents_cases(yaml_path)
+    for case in cases:
+        if (
+            case.get("reply_grader") in ("save_preference", "non_document_math")
+            and not case.get("expect_regex")
+            and not case.get("negative_control")
+        ):
+            continue
         name = str(case.get("name", ""))
         document = case.get("document")
         expect = str(case.get("expect_regex", ""))
@@ -167,13 +196,13 @@ def validate_documents_yaml(path: Path | None = None) -> None:
         if caption_echoes_needle(caption=str(caption or ""), needle=expect):
             raise ValueError(f"{name}: caption echoes expect_regex token")
         if case.get("negative_control"):
-            doc_text = _read_document_text(doc_path)
+            doc_text = read_document_text(doc_path)
             if "hearth-roundtrip-doc-txt" in doc_text.lower():
                 raise ValueError(f"{name}: negative_control file still contains needle token")
             continue
-        doc_text = _read_document_text(doc_path)
+        doc_text = read_document_text(doc_path)
         if expect.lower() not in doc_text.lower():
             raise ValueError(f"{name}: positive case document missing needle {expect!r}")
-    names = {str(c.get("name")) for c in load_documents_cases(yaml_path)}
+    names = {str(c.get("name")) for c in cases}
     if not any("control" in n or "no-needle" in n for n in names):
         raise ValueError("documents.yaml needs a no-needle negative_control case")

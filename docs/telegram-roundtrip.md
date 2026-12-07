@@ -21,6 +21,13 @@ Pass tokens must appear only in the file body (HEA-184), not in the caption; CI
 [`hearth_nb.test_quality.documents_roundtrip`](../hearth-nb/src/hearth_nb/test_quality/documents_roundtrip.py)
 rejects caption-echo grading.
 
+The nb document suite uses the test daemon with `HEARTH_NB_DOCUMENT_QA_ENABLED=1`
+and the default preference storage (`HEARTH_NB_PREFERENCE_TURN_ENABLED` off).
+Run it with `make roundtrip CASES=documents TARGET=nb`. The preference upload checks
+the trace for `save_preference` and reads `units=metric` from `nb/preferences.db`
+under the trace database's directory. The next case checks the math answer for
+references to the uploaded document and accepts a reply without a tool call.
+
 Before the first case, when Ollama is reachable, the harness sends one tiny
 `/api/generate` warm request (`--warm`, default on; `--no-warm` to skip) with
 `--warm-keep-alive` (default `30m`). The JSON report records run `duration_s`,
