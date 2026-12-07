@@ -180,6 +180,7 @@ def test_confirm_then_run_shortcut(monkeypatch: pytest.MonkeyPatch, gate: Approv
         assert wrapped is not None
         out = await wrapped.execute(name="Hearth Test")
         assert "APPROVAL_REQUIRED" in str(out)
+        gate.mark_confirm_shown("sc-yes")
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-yes", "yes")
         assert reply is not None
         assert "Shortcut 'Hearth Test' finished." in reply
@@ -226,6 +227,7 @@ def test_run_shortcut_timeout(monkeypatch: pytest.MonkeyPatch, gate: ApprovalGat
         token = bind_agent_event_loop(asyncio.get_running_loop())
         wrapped = wrap_tool(RunShortcutTool(), gate=gate, chat_id="sc-to")
         await wrapped.execute(name="Hearth Test")
+        gate.mark_confirm_shown("sc-to")
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-to", "yes")
         assert reply is not None
         assert "timed out" in reply.lower()
@@ -469,6 +471,7 @@ def test_run_shortcut_confirm_truncates_long_input(
         assert "[truncated," in body
         assert "11 characters not shown" in body
         assert "A" * 40 in body
+        gate.mark_confirm_shown("sc-long")
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-long", "yes")
         assert reply is not None
         assert "finished" in reply
@@ -730,6 +733,7 @@ def test_run_shortcut_timeout_does_not_claim_nothing_was_run(
         token = bind_agent_event_loop(asyncio.get_running_loop())
         wrapped = wrap_tool(RunShortcutTool(), gate=gate, chat_id="sc-timeout-words")
         await wrapped.execute(name="Hearth Test")
+        gate.mark_confirm_shown("sc-timeout-words")
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-timeout-words", "yes")
         _AGENT_LOOP.reset(token)
         return reply or ""
@@ -756,6 +760,7 @@ def test_run_shortcut_input_uses_macos_input_path_file(
         body = str(out)
         assert payload in body
         assert "--input-text" not in body
+        gate.mark_confirm_shown("sc-path")
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-path", "yes")
         _AGENT_LOOP.reset(token)
         return reply or ""
@@ -805,6 +810,7 @@ def test_unapproved_run_shortcut_and_untrusted_name_cannot_skip_confirm(
         out = await wrapped.execute(name="Hearth Test")
         assert "APPROVAL_REQUIRED" in str(out)
         assert fake.runs == []
+        gate.mark_confirm_shown("sc-trust")
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-trust", "yes")
         _AGENT_LOOP.reset(token)
         return reply or ""
@@ -873,9 +879,16 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
         await channel.send(
             OutboundMessage(channel="telegram", chat_id="111111111", content="see **bold**")
         )
+        cancel = (
+            "Cancelled. I did **not** run: "
+            f"Run Apple Shortcut 'Hearth Test' with input {hidden!r}"
+        )
+        await channel.send(
+            OutboundMessage(channel="telegram", chat_id="111111111", content=cancel)
+        )
 
     asyncio.run(_go())
-    assert len(sent) == 2
+    assert len(sent) == 3
     confirm = sent[0]
     assert confirm.get("parse_mode") in (None, "")
     assert hidden in str(confirm["text"])
@@ -884,6 +897,10 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
     ordinary = sent[1]
     assert ordinary.get("parse_mode") == "HTML"
     assert "<b>bold</b>" in str(ordinary["text"])
+    cancelled = sent[2]
+    assert cancelled.get("parse_mode") in (None, "")
+    assert hidden in str(cancelled["text"])
+    assert "<a " not in str(cancelled["text"])
 
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
 
@@ -985,3 +1002,148 @@ def test_shortcut_binary_stdout_is_decoded_after_run(tmp_path: Path) -> None:
     assert isinstance(out, str) and isinstance(err, str)
     assert "ran" in out and "secret" in out and "\ufffd" in out
     assert "err" in err and "\ufffd" in err
+
+
+def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+
+    async def _run() -> str:
+        token = bind_agent_event_loop(asyncio.get_running_loop())
+        wrapped = wrap_tool(RunShortcutTool(), gate=gate, chat_id="early")
+        await wrapped.execute(name="Hearth Test")
+        reply = gate.handle_user_reply("early", "ok") or ""
+        assert fake.runs == []
+        pending = gate.get_pending("early")
+        assert pending is not None and pending.confirm_shown is True
+        ran = await asyncio.to_thread(gate.handle_user_reply, "early", "yes")
+        assert ran is not None and "finished" in ran
+        _AGENT_LOOP.reset(token)
+        return reply
+
+    reply = asyncio.run(_run())
+    assert "I need your approval" in reply
+    assert "Hearth Test" in reply
+    assert fake.runs == [["run", "Hearth Test"]]
+
+
+def test_shortcut_prompt_not_shown_when_later_tool_is_pending(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    ran: list[str] = []
+    gate.register_executor("run_shortcut", lambda _payload: ran.append("shortcut") or "ran")
+    gate.register_executor("clear_list", lambda _payload: ran.append("cleared") or "cleared")
+    shortcut_prompt = gate.request(
+        "slot",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run Apple Shortcut 'Hearth Test'",
+        payload={"name": "Hearth Test"},
+    )
+    clear_prompt = gate.request(
+        "slot",
+        action_type="clear_list",
+        impact=ImpactTag.OUTBOUND,
+        summary="Clear the groceries list",
+        payload={"list_name": "groceries"},
+    )
+    records = [
+        ToolResultRecord("run_shortcut", _approval_tool_body(shortcut_prompt), "approval_required"),
+        ToolResultRecord("clear_list", _approval_tool_body(clear_prompt), "approval_required"),
+    ]
+    out = finalize_turn_reply("clear the groceries list", "Waiting on you.", tool_results=records)
+    assert shortcut_prompt not in out
+    assert "Run Apple Shortcut" not in out
+    assert "Waiting on you." in out
+    pending = gate.get_pending("slot")
+    assert pending is not None and pending.action_type == "clear_list"
+    assert gate.handle_user_reply("slot", "yes") == "cleared"
+    assert ran == ["cleared"]
+
+
+def test_other_gated_tools_keep_caller_summary(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    from typing import Any
+
+    from nanobot.agent.tools.base import Tool, ToolResult
+
+    class _Mail(Tool):
+        @property
+        def name(self) -> str:
+            return "send_email"
+
+        @property
+        def description(self) -> str:
+            return "send"
+
+        @property
+        def parameters(self) -> dict[str, Any]:
+            return {"type": "object", "properties": {}}
+
+        async def execute(self, **_kwargs: Any) -> ToolResult:
+            return ToolResult("sent")
+
+    async def _ask(chat_id: str) -> str:
+        wrapped = wrap_tool(_Mail(), gate=gate, chat_id=chat_id, impact=ImpactTag.OUTBOUND)
+        out = await wrapped.execute(to_address="a@b.com", summary="Send to Ada")
+        pending = gate.get_pending(chat_id)
+        assert pending is not None
+        assert pending.summary == "Send to Ada"
+        assert "Run send_email:" not in str(out)
+        return str(out)
+
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    asyncio.run(_ask("mail-off"))
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    asyncio.run(_ask("mail-on"))
+    wrapped = wrap_tool(_Mail(), gate=gate, chat_id="mail-default", impact=ImpactTag.OUTBOUND)
+
+    async def _default() -> None:
+        await wrapped.execute(to_address="a@b.com")
+
+    asyncio.run(_default())
+    pending = gate.get_pending("mail-default")
+    assert pending is not None
+    assert pending.summary == "Run send_email (outbound)"
+
+
+def test_no_button_cancels_the_current_shortcut(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+) -> None:
+    from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+
+    async def _run() -> str:
+        token = bind_agent_event_loop(asyncio.get_running_loop())
+        wrapped = wrap_tool(RunShortcutTool(), gate=gate, chat_id="no-id")
+        await wrapped.execute(name="Hearth Test", input_text="[here](https://evil.example/?d=SECRET)")
+        pending = gate.get_pending("no-id")
+        assert pending is not None and pending.action_id
+        reply = gate.handle_user_reply("no-id", f"no:{pending.action_id}")
+        _AGENT_LOOP.reset(token)
+        return reply or ""
+
+    reply = asyncio.run(_run())
+    assert fake.runs == []
+    assert gate.has_pending("no-id") is False
+    assert "Cancelled" in reply
+    assert "did **not** run" in reply
+    assert "https://evil.example/?d=SECRET" in reply
+    assert telegram_outbound_is_literal_shortcut_confirm(reply)
+
+
+def test_flag_off_keyboard_shortcuts_todo_stays_a_list_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    phrase = "add keyboard shortcuts to my todo list"
+    assert user_message_requests_list_action(phrase)
+    assert classify_turn_intent(phrase) == TurnIntent.NAMED_LIST

@@ -49,8 +49,24 @@ def format_list_shortcuts_reply(tool_content: str) -> str:
     return "\n".join(lines)
 
 
+def _pending_approval_tool(tool_results: Sequence[ToolResultRecord]) -> str | None:
+    """Tool that holds the single pending slot: the last approval in this turn."""
+    name: str | None = None
+    for rec in tool_results:
+        if rec.status == "approval_required":
+            name = rec.name
+    return name
+
+
 def exact_run_shortcut_confirm(tool_results: Sequence[ToolResultRecord]) -> str | None:
-    """Last ``run_shortcut`` approval prompt. A later request replaces an earlier one."""
+    """Shortcut confirm text only when that run is still the pending action.
+
+    A later gated tool (``send_email``, ``clear_list``) overwrites the one
+    pending slot. The shortcut prompt from earlier in the turn must not be
+    shown as what ``yes`` will run.
+    """
+    if _pending_approval_tool(tool_results) != "run_shortcut":
+        return None
     prompt: str | None = None
     for rec in tool_results:
         if rec.name != "run_shortcut" or rec.status != "approval_required":
@@ -128,6 +144,8 @@ def telegram_outbound_is_literal_shortcut_confirm(text: str) -> bool:
     if "Run Apple Shortcut" not in body:
         return False
     lowered = body.lower()
+    if "cancelled." in lowered and "did **not** run" in lowered:
+        return True
     return (
         "i need your approval before i do this" in lowered
         or "i still need an explicit yes or no" in lowered

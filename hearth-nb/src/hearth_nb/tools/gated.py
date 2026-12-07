@@ -101,7 +101,8 @@ class ApprovalGatedTool(Tool):
         return str(out)
 
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
-        args = {k: v for k, v in payload.items() if k not in _APPROVAL_PAYLOAD_META}
+        skip = _APPROVAL_PAYLOAD_META if self._inner.name == "run_shortcut" else {"impact", "summary"}
+        args = {k: v for k, v in payload.items() if k not in skip}
         if self._inner.name == "run_shortcut" and self._run_token:
             args["_hearth_shortcut_approved"] = self._run_token
         coro = self._run_inner(**args)
@@ -126,10 +127,14 @@ class ApprovalGatedTool(Tool):
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
-        summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
+        if self._inner.name == "run_shortcut":
+            summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
+        else:
+            summary = str(kwargs.get("summary") or f"Run {self._inner.name} ({impact.value})")
         stored = dict(kwargs)
-        stored.pop("_hearth_shortcut_approved", None)
-        stored["summary"] = summary
+        if self._inner.name == "run_shortcut":
+            stored.pop("_hearth_shortcut_approved", None)
+            stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
         prompt = self._gate.request(
             self._chat_id,

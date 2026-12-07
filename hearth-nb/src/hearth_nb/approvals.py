@@ -90,6 +90,14 @@ def _run_shortcut_binding(action_type: str) -> bool:
     return nb_shortcuts_enabled()
 
 
+def _shortcut_confirm_reply(pending: "PendingAction") -> str:
+    """The confirm the user must see before a shortcut yes can run."""
+    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    if prompt:
+        return prompt
+    return _approval_prompt_text(pending.impact, pending.summary, replaced_summary=None)
+
+
 def _stale_approval_reply(pending: "PendingAction") -> str:
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
     if prompt and "no longer valid" in prompt and "not run" in prompt:
@@ -269,10 +277,11 @@ class ApprovalGate:
             return _stale_approval_reply(pending)
         if not approved:
             return self._deny_pending(chat_id, pending)
-        if pending.supersedes_action_id and not pending.confirm_shown:
-            # Plain "yes" arrived before the replacement confirm was shown.
+        if not pending.confirm_shown:
+            # A yes that arrives before the confirm is delivered must not run.
+            # Show that confirm (including when it replaced an earlier one).
             self.mark_confirm_shown(chat_id)
-            return _stale_approval_reply(pending)
+            return _shortcut_confirm_reply(pending)
         return self.execute_approved(chat_id)
 
     def _handle_plain_reply(self, chat_id: str, pending: PendingAction, text: str) -> str:
