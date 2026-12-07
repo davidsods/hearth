@@ -32,14 +32,6 @@ use_cases:
       - {id: preference-save-recall, handler: preference_save_recall, flag_on: true}
       - {id: preference-flag-off-refusal, handler: preference_flag_off, flag_on: false}
 
-  - id: sheets
-    description: CSV/XLSX aggregate questions (sum, mean, group-by) via deterministic compute.
-    flag: HEARTH_NB_SHEETS_ENABLED
-    engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-89
-    scenarios: []
-
   - id: documents
     description: Needle question and follow-up for txt and pdf (office formats covered in pytest).
     flag: HEARTH_NB_DOCUMENT_QA_ENABLED
