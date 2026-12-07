@@ -171,11 +171,67 @@ def test_resolved_production_blocked_without_cutover(
         assert_resolved_source_allowed(tmp_path)
 
 
+def test_bootstrap_succeeds_with_cutover_prod_vault_and_no_test_token(
+    tmp_path: Path,
+) -> None:
+    """The installer is not com.hearth.nb. Cutover on plus a prod vault must still install.
+
+    This is the command scripts/hearth-nb-bootstrap.sh runs. It must not read the token.
+    """
+    import subprocess
+    import sys
+
+    probe = "999999999:FAKE_BOOTSTRAP_VAULT"
+    vault = tmp_path / "Library/Application Support/Hearth/secrets"
+    vault.mkdir(parents=True)
+    (vault / "telegram-bot-token").write_text(probe + "\n", encoding="utf-8")
+    src = Path(__file__).resolve().parents[1] / "src"
+    code = """
+import hearth_nb.telegram_token_source as token_source
+
+def forbid(*_args, **_kwargs):
+    raise SystemExit("loaded-token")
+
+token_source.read_token_file = forbid
+token_source.load_token_for_source = forbid
+import hearth_nb.cutover as cutover
+cutover.nb_cutover_enabled = lambda: True
+import hearth_nb.test_bot_token as tokens
+tokens.verify_test_bot_token = forbid
+tokens._fetch_get_me = forbid
+from hearth_nb.__main__ import main
+import sys
+sys.argv = ["hearth_nb", "cutover", "bootstrap-guard"]
+main()
+"""
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin",
+        "PYTHONPATH": str(src),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "loaded-token" not in proc.stderr
+    assert "loaded-token" not in proc.stdout
+    assert probe not in proc.stderr
+    assert probe not in proc.stdout
+
+
 def test_bootstrap_allowed_when_only_production_exists_but_run_uses_test_policy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
     monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.delenv(TOKEN_FILE_ENV, raising=False)
     _production_vault(tmp_path)
     assert resolve_nb_telegram_token_source(tmp_path) is None
     assert_nb_bootstrap_allowed(tmp_path)

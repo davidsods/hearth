@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -142,6 +143,25 @@ def test_status_does_not_load_production_token_without_prod_label(
     assert constructed == []
     assert detail.ok is False
     assert "FAKE_TOKEN" not in detail.detail
+
+
+def test_run_status_exit_one_is_still_json(capsys) -> None:
+    from hearth_nb.status_cli import RuntimeStatusDocument, run_status
+
+    doc = RuntimeStatusDocument(
+        state=MenuState.NEEDS_ATTENTION,
+        summary="Telegram bot token is not set. Paste it in the Hearth setup wizard.",
+        fix_action="setup_wizard",
+        fix_label="Open setup wizard",
+    )
+    with patch("hearth_nb.status_cli.asyncio.run", return_value=doc):
+        code = run_status()
+    assert code == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["state"] == "needs_attention"
+    assert payload["summary"] == doc.summary
+    assert "Daemon bootstrap failed" not in captured.out
 
 
 def test_run_status_emits_json(capsys) -> None:

@@ -202,11 +202,15 @@ async def check_telegram_token() -> CheckDetail:
 
 
 async def _telegram_getme(token: str) -> CheckDetail:
+    from hearth_nb.egress_enforce import channel_enforce_context
+    from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
+
     url = f"https://api.telegram.org/bot{token}/getMe"
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(url)
-            payload = response.json()
+        with channel_enforce_context("telegram", declared_hosts=TELEGRAM_API_HOSTS):
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(url)
+                payload = response.json()
     except httpx.HTTPError as exc:
         return CheckDetail(
             ok=False,

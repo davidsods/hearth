@@ -28,6 +28,7 @@ struct SystemLaunchctlRunner: LaunchctlRunning {
 /// In-memory launchctl for unit tests (never touches the real service domain).
 final class FakeLaunchctlRunner: LaunchctlRunning {
     private(set) var calls: [(String, [String])] = []
+    private(set) var invokedOnMainThread: [Bool] = []
     var responses: [String: String] = [:]
     var throwLabels: Set<String> = []
     /// Targets that stay "loaded" after bootout/disable, so exclusivity checks can fail closed.
@@ -36,6 +37,7 @@ final class FakeLaunchctlRunner: LaunchctlRunning {
 
     func capture(executable: String, arguments: [String]) throws -> String {
         calls.append((executable, arguments))
+        invokedOnMainThread.append(Thread.isMainThread)
         guard executable == "/bin/launchctl" else { return "" }
         let action = arguments.first ?? ""
         let target = arguments.count >= 2 ? arguments[1] : ""

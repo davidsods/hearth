@@ -34,6 +34,8 @@ final class DaemonManager {
     static var launchAgentHome: URL = FileManager.default.homeDirectoryForCurrentUser
     /// How long to wait for launchd to drop a job. Tests set this to 0.
     static var launchAgentGoneTimeout: TimeInterval = 10
+    /// Replaces the status executable. Tests point this at a script. Nil in the app.
+    static var statusProcessOverride: (executable: String, arguments: [String])?
 
     private let paths = HearthPaths.shared
 
@@ -473,8 +475,24 @@ final class DaemonManager {
     }
 
     func unloadLaunchAgent() throws {
-        try stopEnginesThatDoNotMatchSelection()
+        // Boot out the selected engine first. Peer cleanup can throw, and that
+        // must not leave the engine the user asked to stop still running.
         bootoutLaunchAgentIfLoaded(label: activeEngineConfig().launchAgentLabel)
+        try stopEnginesThatDoNotMatchSelection()
+    }
+
+    /// Launch cleanup. launchd work stays off the main thread. Failures are surfaced.
+    func stopUnselectedEnginesAtLaunch(surfaceError: @escaping (String) -> Void) {
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try self.stopEnginesThatDoNotMatchSelection()
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    surfaceError(message)
+                }
+            }
+        }
     }
 
     private func readLaunchAgentProgram(label: String? = nil) -> String? {
@@ -575,22 +593,34 @@ final class DaemonManager {
 
     func runStatus() async throws -> String {
         let engine = activeEngineConfig()
-        let python = engine.venvPython(appSupport: paths.appSupportDirectory)
-        guard FileManager.default.fileExists(atPath: python.path) else {
-            throw DaemonManagerError.bootstrapFailed("venv not installed")
+        let executable: String
+        let arguments: [String]
+        if let override = Self.statusProcessOverride {
+            executable = override.executable
+            arguments = override.arguments
+        } else {
+            let python = engine.venvPython(appSupport: paths.appSupportDirectory)
+            guard FileManager.default.fileExists(atPath: python.path) else {
+                throw DaemonManagerError.bootstrapFailed("venv not installed")
+            }
+            executable = python.path
+            arguments = engine.statusPythonArguments
         }
         let env: [String: String]
         if engine.kind == .nb {
             env = environmentForNbStatus()
-        } else {
+        } else if Self.statusProcessOverride == nil {
             EnvConfigStore.shared.loadIntoProcessEnvironment()
             env = processEnvironmentWithEnvFile()
+        } else {
+            env = ProcessInfo.processInfo.environment
         }
         return try await runProcessCapture(
-            executable: python.path,
-            arguments: engine.statusPythonArguments,
+            executable: executable,
+            arguments: arguments,
             environment: env,
-            workingDirectory: paths.appSupportDirectory
+            workingDirectory: Self.statusProcessOverride == nil ? paths.appSupportDirectory : nil,
+            returnStatusJSONOnFailure: true
         )
     }
 
@@ -744,8 +774,16 @@ final class DaemonManager {
 
     /// Env for `hearth_nb status` and nb doctor. Drops .env overrides that can
     /// retarget Python, the account home, or the production-token decision.
-    func environmentForNbStatus() -> [String: String] {
-        var env = processEnvironmentWithEnvFile()
+    /// When cutover is on and hearth-nb is selected, the child checks that
+    /// engine's identity (`com.hearth.nb`), not a label planted in `.env`.
+    func environmentForNbStatus(
+        processEnvironment: [String: String]? = nil,
+        envFile: URL? = nil
+    ) -> [String: String] {
+        var env = environmentByReadingEnvFile(
+            base: processEnvironment ?? ProcessInfo.processInfo.environment,
+            file: envFile ?? paths.envFile
+        )
         let denied: Set<String> = [
             "PATH",
             "HOME",
@@ -768,12 +806,22 @@ final class DaemonManager {
         if let dir = getpwuid(getuid())?.pointee.pw_dir {
             env["HOME"] = String(cString: dir)
         }
+        if cutoverEnabled(), activeEngineConfig().kind == .nb {
+            env["HEARTH_LAUNCH_AGENT_LABEL"] = HearthEngineConfig.nbLaunchAgentLabel
+        }
         return env
     }
 
     private func processEnvironmentWithEnvFile() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        guard let contents = try? String(contentsOf: paths.envFile, encoding: .utf8) else { return env }
+        environmentByReadingEnvFile(
+            base: ProcessInfo.processInfo.environment,
+            file: paths.envFile
+        )
+    }
+
+    private func environmentByReadingEnvFile(base: [String: String], file: URL) -> [String: String] {
+        var env = base
+        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return env }
         for line in contents.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
@@ -806,23 +854,49 @@ final class DaemonManager {
         executable: String,
         arguments: [String],
         environment: [String: String]?,
-        workingDirectory: URL?
+        workingDirectory: URL?,
+        returnStatusJSONOnFailure: Bool = false
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let pipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                let combined = Pipe()
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
                 if let environment { process.environment = environment }
                 if let workingDirectory { process.currentDirectoryURL = workingDirectory }
-                process.standardOutput = pipe
-                process.standardError = pipe
+                if returnStatusJSONOnFailure {
+                    process.standardOutput = stdoutPipe
+                    process.standardError = stderrPipe
+                } else {
+                    process.standardOutput = combined
+                    process.standardError = combined
+                }
                 do {
                     try process.run()
                     process.waitUntilExit()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    let text = String(data: data, encoding: .utf8) ?? ""
+                    if returnStatusJSONOnFailure {
+                        let stdout =
+                            String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                        let stderr =
+                            String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                        if process.terminationStatus != 0 {
+                            if let data = stdout.data(using: .utf8),
+                               HearthStatusSnapshot.parse(jsonData: data) != nil {
+                                continuation.resume(returning: stdout)
+                                return
+                            }
+                            let detail = stdout.isEmpty ? stderr : stdout
+                            continuation.resume(throwing: DaemonManagerError.bootstrapFailed(detail))
+                        } else {
+                            continuation.resume(returning: stdout)
+                        }
+                        return
+                    }
+                    let text =
+                        String(data: combined.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                     if process.terminationStatus != 0 {
                         continuation.resume(throwing: DaemonManagerError.bootstrapFailed(text))
                     } else {

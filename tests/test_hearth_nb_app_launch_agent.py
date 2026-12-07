@@ -130,7 +130,7 @@ def test_stop_and_launch_cleanup_boot_out_unselected_engine() -> None:
     assert "stopEnginesThatDoNotMatchSelection()" in unload
     assert "bootoutLaunchAgentIfLoaded" in unload
     init_body = app[app.index("init()") : app.index("func revealEnv")]
-    assert "stopEnginesThatDoNotMatchSelection()" in init_body
+    assert "stopUnselectedEnginesAtLaunch" in init_body
     assert "XCTestConfigurationFilePath" in init_body
 
 
@@ -163,7 +163,7 @@ def test_nb_status_env_drops_dotenv_overrides() -> None:
         assert key in body
     assert 'env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"' in body
     assert "getpwuid" in body
-    assert "nbLaunchAgentLabel" not in body
+    assert "nbLaunchAgentLabel" in body
     status = swift[swift.index("func runStatus") : swift.index("func launchAgentSnapshot")]
     assert "environmentForNbStatus()" in status
     assert "loadIntoProcessEnvironment()" not in status.split("environmentForNbStatus()", 1)[0].split("kind == .nb")[1]

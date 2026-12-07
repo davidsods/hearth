@@ -153,6 +153,71 @@ def test_logged_redirect_allows_follow_up_host(monkeypatch: pytest.MonkeyPatch) 
     assert seen
 
 
+def test_status_getme_declares_telegram_egress(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"api.telegram.org": ["149.154.166.110"]}),
+    )
+    seen = _stop_after_guard(monkeypatch)
+    import httpx
+
+    from hearth_nb.status_cli import _telegram_getme
+
+    probe = "000000000:FAKE_TOKEN_NOT_REAL"
+
+    class _Client:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def get(self, _url: str) -> object:
+            try:
+                socket.create_connection(("api.telegram.org", 443), timeout=0.01)
+            except OSError as exc:
+                if "past egress guard" not in str(exc):
+                    raise
+            raise httpx.HTTPError("past egress guard")
+
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    detail = asyncio.run(_telegram_getme(probe))
+    assert seen
+    assert detail.ok is False
+    assert probe not in detail.detail
+
+
+def test_explicit_token_file_getme_declares_telegram_egress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_ALLOWED_TEST_BOT_IDS", "111:hearth_test_davidsods_bot")
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({"api.telegram.org": ["149.154.166.110"]}),
+    )
+    seen = _stop_after_guard(monkeypatch)
+    probe = "000000000:FAKE_TOKEN_NOT_REAL"
+
+    def _urlopen(_url: object, timeout: float = 10) -> object:
+        socket.create_connection(("api.telegram.org", 443), timeout=0.01)
+        raise OSError("past egress guard")
+
+    monkeypatch.setattr("hearth_nb.test_bot_token.urllib.request.urlopen", _urlopen)
+    from hearth_nb.test_bot_token import verify_test_bot_token
+
+    with pytest.raises(RuntimeError, match="did not confirm") as caught:
+        verify_test_bot_token(probe)
+    assert seen
+    assert probe not in str(caught.value)
+
+
 def test_asyncio_run_user_egress_tool_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo({"example.com": ["203.0.113.10"]}))

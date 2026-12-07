@@ -21,7 +21,9 @@ final class AppState: ObservableObject {
         // a developer's agents. The real app stops whichever engine is not selected,
         // including com.hearth.nb when the selection is legacy and cutover is still on.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            try? daemon.stopEnginesThatDoNotMatchSelection()
+            daemon.stopUnselectedEnginesAtLaunch { [weak self] message in
+                self?.lastError = message
+            }
         }
         if completed {
             refreshStatus()
