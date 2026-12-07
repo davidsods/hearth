@@ -6,6 +6,10 @@ use-case areas are mirrored in ``_GAP_AREAS`` below.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
@@ -25,6 +29,31 @@ _GAP_AREAS = frozenset(
     }
 )
 
+_DOCUMENT_QA_ENV = "HEARTH_NB_DOCUMENT_QA_ENABLED"
+
+
+def nb_document_qa_forced_off() -> bool:
+    """True when the caller set the DOCUMENT_QA env to off; unset lets eval enable it."""
+    raw = (os.environ.get(_DOCUMENT_QA_ENV) or "").strip().lower()
+    return bool(raw) and raw not in {"1", "true", "yes", "on"}
+
+
+@contextmanager
+def nb_document_eval_env(work_dir: Path) -> Iterator[None]:
+    """DOCUMENT_QA on (unless already set) and nb data in ``work_dir``; restored on exit."""
+    previous = {key: os.environ.get(key) for key in (_DOCUMENT_QA_ENV, "HEARTH_DATA_DIR")}
+    if not (previous[_DOCUMENT_QA_ENV] or "").strip():
+        os.environ[_DOCUMENT_QA_ENV] = "1"
+    os.environ["HEARTH_DATA_DIR"] = str(Path(work_dir).resolve())
+    try:
+        yield
+    finally:
+        for key, old in previous.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+
 
 def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -> str | None:
     """Return a short reason when ``--engine nb`` must not execute this case."""
@@ -36,8 +65,9 @@ def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -
     if config.test_model is not None:
         return "nb engine does not run pydantic-ai TestModel (--mock)"
     parsed = HearthEvalInputs.parse(case_inputs)
-    if parsed.document or parsed.pre_document:
-        return "inbound document eval requires nb document channel (gap)"
+    has_document = bool(parsed.document or parsed.pre_document)
+    if has_document and nb_document_qa_forced_off():
+        return f"inbound document eval needs DOCUMENT_QA ({_DOCUMENT_QA_ENV} is off)"
     if config.mode == "model_only":
         return "model_only eval is not wired for nb"
     for field, label in (
@@ -62,6 +92,8 @@ def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -
     if area in _GAP_AREAS and meta.get("engine_supported") is not False:
         if meta.get("engine_supported") is not True:
             if area in {"notes", "people"} and _nb_notes_enabled():
+                return None
+            if area == "documents" and has_document:
                 return None
             return f"area={area!r} is an nb cutover gap (HEA-182)"
     return None

@@ -315,11 +315,16 @@ class EvalRuntime:
         )
         with trace_cm as tt:
             if self.config.engine == "nb":
-                if model is not None or inbound_document is not None:
-                    from hearth_daemon.eval.nb_engine_support import unsupported_eval_output
+                from hearth_daemon.eval.nb_engine_support import (
+                    nb_document_qa_forced_off,
+                    unsupported_eval_output,
+                )
 
+                if model is not None or (
+                    inbound_document is not None and nb_document_qa_forced_off()
+                ):
                     return unsupported_eval_output(
-                        "nb engine refused old-runtime turn (mock or inbound document)"
+                        "nb engine refused turn (mock, or inbound document with DOCUMENT_QA off)"
                     )
                 from hearth_nb.eval.agent_entry import run_nb_full_agent_turn
 
@@ -330,6 +335,7 @@ class EvalRuntime:
                         prompt,
                         case_timeout_sec=self.config.case_timeout_sec,
                         trace_ctx=tt,
+                        inbound_document=inbound_document,
                     )
                 except asyncio.TimeoutError:
                     if tt is not None:
@@ -462,19 +468,26 @@ async def _run_case_inputs(runtime: EvalRuntime, parsed: HearthEvalInputs, case_
         from hearth_nb.notebook.store import set_note_write_failure_for_eval as _nb_note_fail
 
         _nb_note_fail(parsed.simulate_note_write_failure)
+    doc_env: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+    if runtime.config.engine == "nb" and (parsed.document or parsed.pre_document):
+        from hearth_daemon.eval.nb_engine_support import nb_document_eval_env
+
+        # Spans both turns so a follow-up reads the pre_document from the same store.
+        doc_env = nb_document_eval_env(runtime.config.work_dir)
     try:
-        doc_root = runtime.config.work_dir / "doc-fixtures" / safe_case_dir(case_name)
-        if parsed.pre_document:
-            pre_doc = materialize_eval_document(parsed.pre_document, doc_root / "pre")
-            caption = str(
-                parsed.pre_document.get("caption") or "Please summarize this document."
-            )
-            await runtime.run_turn(chat_id, caption, inbound_document=pre_doc)
-        if parsed.document:
-            inbound = materialize_eval_document(parsed.document, doc_root / "turn")
-            out = await runtime.run_turn(chat_id, parsed.prompt, inbound_document=inbound)
-        else:
-            out = await runtime.run_turn(chat_id, parsed.prompt)
+        with doc_env:
+            doc_root = runtime.config.work_dir / "doc-fixtures" / safe_case_dir(case_name)
+            if parsed.pre_document:
+                pre_doc = materialize_eval_document(parsed.pre_document, doc_root / "pre")
+                caption = str(
+                    parsed.pre_document.get("caption") or "Please summarize this document."
+                )
+                await runtime.run_turn(chat_id, caption, inbound_document=pre_doc)
+            if parsed.document:
+                inbound = materialize_eval_document(parsed.document, doc_root / "turn")
+                out = await runtime.run_turn(chat_id, parsed.prompt, inbound_document=inbound)
+            else:
+                out = await runtime.run_turn(chat_id, parsed.prompt)
     finally:
         _daemon_note_fail(False)
         if runtime.config.engine == "nb":

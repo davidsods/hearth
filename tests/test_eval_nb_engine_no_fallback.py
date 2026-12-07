@@ -16,6 +16,7 @@ from hearth_daemon.eval.runner import EvalRunConfig, EvalRuntime
 async def test_nb_engine_run_turn_with_document_refuses_old_runtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "0")
     settings = Settings(data_dir=tmp_path / "settings-placeholder")
     runtime = EvalRuntime(
         EvalRunConfig(settings=settings, work_dir=tmp_path / "work", engine="nb")
