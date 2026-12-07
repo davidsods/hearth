@@ -152,6 +152,13 @@ class ApprovalGate:
             return self.execute_approved(chat_id)
         if d is False:
             self.clear(chat_id)
+            from hearth_nb.approval_outcome_reply import (
+                approval_denied_reply_for_action,
+                denied_reply_enabled,
+            )
+
+            if denied_reply_enabled():
+                return approval_denied_reply_for_action(pending.action_type)
             return f"Cancelled. I did **not** run: {pending.summary}"
         return (
             f"I still need an explicit yes or no before I ({pending.impact.value}): "
