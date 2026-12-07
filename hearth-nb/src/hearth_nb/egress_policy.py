@@ -31,7 +31,7 @@ from hearth_nb.egress_hosts import normalize_egress_host
 
 _T = TypeVar("_T")
 
-USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page"})
+USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page", "weather_lookup"})
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"

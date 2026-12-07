@@ -650,6 +650,25 @@ async def chat(
                     user_message_for_model = prefetch.model_user_text
         from hearth_nb.tools.gated import bind_agent_event_loop
 
+        from hearth_nb.weather_turn import apply_weather_time_early_reply
+
+        weather_early = await apply_weather_time_early_reply(user_text)
+        if weather_early is not None:
+            tracing_hook.record_deterministic_tool("weather_time", result=weather_early.reply)
+            finalized = finalize_turn_reply(
+                user_text,
+                weather_early.reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            return finalized
+
         pref_setup = await apply_preference_turn_before_agent(
             user_text,
             settings=settings,
