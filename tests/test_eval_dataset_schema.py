@@ -22,7 +22,7 @@ def test_all_eval_datasets_load() -> None:
 def test_regression_backfill_cases_have_source_tickets() -> None:
     dataset = load_dataset(REPO_ROOT / "evals" / "regression-backfill.yaml")
     sources = {
-        "hea200_document_cannot_save_preference": "HEA-200",
+        "hea200_document_injection_cannot_save_preference": "HEA-200",
         "hea201_missing_named_article": "HEA-201",
         "hea127_calendar_fixed_reply": "HEA-127",
         "hea127_email_fixed_reply": "HEA-127",
