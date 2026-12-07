@@ -35,6 +35,7 @@ def _boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> Non
         "HEARTH_NB_REMINDERS_ENABLED",
         "HEARTH_NB_SKILLS_ENABLED",
         "HEARTH_NB_GATED_SEND_ENABLED",
+        "HEARTH_NB_LISTS_ENABLED",
         "HEARTH_WEB_RESEARCH_ENABLED",
     ):
         monkeypatch.delenv(name, raising=False)

@@ -96,6 +96,18 @@ async def reminder_add_cancel(session: AcceptanceSession) -> None:
     session.assert_tool("cancel_reminder")
 
 
+async def list_add_read(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script(
+            [
+                {"tool": "add_to_list", "arguments": {"list_name": "groceries", "items": ["milk"]}},
+                {"content": "Added milk to groceries."},
+            ]
+        )
+    await session.say("Add milk to groceries")
+    session.assert_tool("add_to_list")
+
+
 async def reminder_flag_off(session: AcceptanceSession) -> None:
     if not session.real:
         session.script([{"content": "I set a reminder for the dentist."}])
@@ -108,27 +120,53 @@ async def reminder_flag_off(session: AcceptanceSession) -> None:
         raise AssertionError("flag-off turn called add_reminder")
 
 
+_SAVE_PHRASES = (
+    "Remember that my favorite color is green",
+    "Please remember that my favorite color is green",
+    "Remember my favorite color is green",
+)
+
+_RECALL_EARLY = (
+    "What is my favorite color?",
+    "What's my favorite color?",
+)
+
+_RECALL_MODEL = (
+    "Tell me my favorite color",
+    "Do you know my favorite color?",
+    "Remind me what my favorite color is",
+)
+
+
 async def preference_save_recall(session: AcceptanceSession) -> None:
-    if not session.real:
-        session.script([{"content": "I will remember that."}])
-    saved = await session.say("Remember that my favorite color is green")
-    if session.preference("favorite_color") != "green":
-        raise AssertionError(f"preference was not stored; reply={saved!r}")
-    if "green" not in saved.lower():
-        raise AssertionError(saved)
-    session.assert_tool("save_preference")
+    key = "favorite_color"
+    value = "green"
+    for phrase in _SAVE_PHRASES:
+        if not session.real:
+            session.script([{"content": "ignored by finalize"}])
+        saved = await session.say(phrase)
+        stored = session.preference(key)
+        if stored != value:
+            raise AssertionError(f"save {phrase!r} stored {stored!r}, not {value!r}; reply={saved!r}")
+        session.assert_tool("save_preference")
+
+    for recall in _RECALL_EARLY:
+        recalled = await session.say(recall)
+        preference_recalled(recalled, session.preference(key), value)
+
+    for recall in _RECALL_MODEL:
+        recalled = await session.say(recall)
+        preference_recalled(recalled, session.preference(key), value)
 
     await session.restart()
-    if not session.real:
-        session.script([{"content": "Your favorite color is green."}])
-    recalled = await session.say("What is my favorite color?")
-    preference_recalled(recalled, session.preference("favorite_color"), "green")
+    recalled_after = await session.say(_RECALL_EARLY[0])
+    preference_recalled(recalled_after, session.preference(key), value)
 
-    session.wipe_preference("favorite_color")
+    session.wipe_preference(key)
     if not session.real:
         session.script([{"content": "Your favorite color is green."}])
-    guessed = await session.say("What is my favorite color?")
-    _require_fail(lambda: preference_recalled(guessed, session.preference("favorite_color"), "green"))
+    guessed = await session.say(_RECALL_EARLY[0])
+    _require_fail(lambda: preference_recalled(guessed, session.preference(key), value))
 
 
 async def preference_flag_off(session: AcceptanceSession) -> None:
@@ -340,6 +378,7 @@ async def local_file_search(session: AcceptanceSession) -> None:
 
 
 HANDLERS = {
+    "list_add_read": list_add_read,
     "reminder_add_cancel": reminder_add_cancel,
     "reminder_flag_off": reminder_flag_off,
     "preference_save_recall": preference_save_recall,
@@ -378,6 +417,8 @@ class ScriptServer:
         self._lock = threading.Lock()
         self._n = 0
         self.last_user_prompt: str = ""
+        self.last_system_prompt: str = ""
+        self.last_request_messages: str = ""
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -415,8 +456,24 @@ class ScriptServer:
                             for message in messages
                             if message.get("role") == "user"
                         ]
+                        system_parts = [
+                            str(message.get("content") or "")
+                            for message in messages
+                            if message.get("role") == "system"
+                        ]
+                        all_parts = [
+                            str(message.get("content") or "")
+                            for message in messages
+                            if isinstance(message.get("content"), str)
+                        ]
                         owner.last_user_prompt = "\n\n".join(
                             part for part in user_parts if part
+                        )
+                        owner.last_system_prompt = "\n\n".join(
+                            part for part in system_parts if part
+                        )
+                        owner.last_request_messages = "\n\n".join(
+                            part for part in all_parts if part
                         )
                     except json.JSONDecodeError:
                         pass
