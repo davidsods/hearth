@@ -56,7 +56,7 @@ from hearth_nb.documents.types import InboundDocument
 from hearth_nb.eval.capture import telegram_badreply_reply
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
-from hearth_nb.test_bot_token import require_test_bot_token, verify_test_bot_token
+from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
 from hearth_nb.why_command import telegram_why_reply, why_enabled
 from hearth_nb.channels.telegram_progress import (
