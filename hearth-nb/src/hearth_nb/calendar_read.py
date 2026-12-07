@@ -21,19 +21,30 @@ _WD = {
     "friday": 4, "fri": 4, "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
 }
 _PARTS = {"morning": (8, 12), "afternoon": (12, 17), "evening": (17, 21), "night": (21, 23)}
-_FREE = re.compile(r"\bam\s+i\s+free\b", re.I)
+_FREE = re.compile(
+    r"\bam\s+i\s+free\b|^\s*free\s+(?:on\s+)?(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
+    re.I,
+)
 # HEA-247: "what's on" needs a calendar, day or time word, else it swallows named lists.
 # Stdlib re: dateparser (BSD) search_dates is too fuzzy for intent routing.
 _CUE = (
     r"(?:calendar|schedule|agenda|today|tonight|tomorrow|week|weekend|morning|afternoon|evening|"
     + "|".join(_WD)
-    + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m)"
+    + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m|noon|\d{1,2}(?:st|nd|rd|th)|"
+    r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|january|february|march|april|"
+    r"august|september|october|november|december)\.?\s+\d{1,2})"
 )
 _READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
 _AT_TIME = re.compile(
-    r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+\d{1,2}(?::\d{2})?\s*[ap]\.?m\b", re.I
+    r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+(?:noon|\d{1,2}(?::\d{2})?\s*[ap]\.?m)\b", re.I
 )
-_NAMED_LIST = re.compile(r"\b(?:my|the)\s+(?:[\w'-]+\s+){0,3}?list\b", re.I)
+_MEETING_LIST = re.compile(rf"\blist\s+of\s+(?:my\s+)?(?:meetings|events|appointments)\b.*?\b{_CUE}\b", re.I)
+# Only a list that is the thing asked "on" (not "go over the guest list").
+_ON_LIST = re.compile(
+    r"\bon\s+(?:my|the|our|your|[\w-]+'s?)\s+(?:(?!(?:for|to|about)\b)[\w'-]+\s+){0,3}?list\b", re.I
+)
+# Two characters before the period keep "p.m." in one piece.
+_SENTENCE_END = re.compile(r"(?<=[?!;])\s+|(?<=[^.\s]{2}\.)\s+|\n")
 CALENDAR_READ_TOOL_NAMES = frozenset({"list_calendar_events"})
 _MSG_DENIED = (
     "Calendar access isn't granted yet. Open System Settings → Privacy & Security → "
@@ -71,11 +82,15 @@ def nb_calendar_read_enabled() -> bool:
 
 
 def user_message_requests_calendar_read(text: str) -> bool:
+    return any(_sentence_requests_calendar_read(s) for s in _SENTENCE_END.split(text))
+
+
+def _sentence_requests_calendar_read(text: str) -> bool:
     low = text.lower()
     # A named list wins over day words ("my list for tomorrow") unless calendar is named.
-    if "calendar" not in low and _NAMED_LIST.search(text):
+    if "calendar" not in low and _ON_LIST.search(text):
         return False
-    if _FREE.search(text) or _READ.search(text) or _AT_TIME.search(text):
+    if any(p.search(text) for p in (_FREE, _READ, _AT_TIME, _MEETING_LIST)):
         return True
     if "tomorrow" in low and any(c in low for c in ("calendar", "what", "on my")):
         return True

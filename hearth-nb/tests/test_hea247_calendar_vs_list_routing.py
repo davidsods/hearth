@@ -23,6 +23,11 @@ def _flags_on(monkeypatch: pytest.MonkeyPatch) -> None:
         "what's on my list for tomorrow",
         "what's on my groceries list for today",
         "what's on the packing list for Saturday morning",
+        "what's on Sam's list tomorrow",
+        "what's on our shopping list",
+        "what's on our grocery list for today",
+        "what's on my groceries? I'm shopping today",
+        "what's on my groceries? I'm shopping tomorrow",
     ],
 )
 def test_named_list_questions_route_to_lists(text: str) -> None:
@@ -41,6 +46,14 @@ def test_named_list_questions_route_to_lists(text: str) -> None:
         "anything at 3pm today",
         "any meetings at 10:30 am?",
         "am I free Thursday afternoon?",
+        "list of my meetings tomorrow",
+        "give me the list of my meetings tomorrow",
+        "free Friday to go over the guest list?",
+        "am I free Friday to go over the guest list?",
+        "anything at 3pm about the price list?",
+        "what's on Dec 12",
+        "what's on the 15th",
+        "what's on at noon",
     ],
 )
 def test_calendar_questions_route_to_calendar_read(text: str) -> None:
