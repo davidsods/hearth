@@ -24,8 +24,10 @@ _KEY_SHAPED = re.compile(r"tvly-[A-Za-z0-9]{8,}|\b[A-Za-z0-9]{32,}\b")
 def web(monkeypatch, tmp_path, caplog):
     """Default config with no key, empty keychain, fake engines and no prompts."""
     state: dict = {"engines": [], "keychain": [], "posts": [], "rows": [{"href": "https://ok.test/page"}]}
+    state["keychain_key"] = ""
     monkeypatch.setenv("HOME", str(tmp_path))
-    for name in (*_KEY_VARS, "HEARTH_WEB_RESEARCH_ENABLED"):
+    # An inherited egress log would trigger real DNS lookups and file appends.
+    for name in (*_KEY_VARS, "HEARTH_WEB_RESEARCH_ENABLED", "HEARTH_EGRESS_LOG"):
         monkeypatch.delenv(name, raising=False)
 
     class FakeDDGS:
@@ -45,7 +47,8 @@ def web(monkeypatch, tmp_path, caplog):
     def keychain(argv, **_: object):
         assert argv[:4] == ["security", "find-generic-password", "-s", "hearth-tavily"]
         state["keychain"].append(argv)
-        return type("Result", (), {"returncode": 44, "stdout": "", "stderr": ""})()
+        key = state["keychain_key"]
+        return type("Result", (), {"returncode": 0 if key else 44, "stdout": key, "stderr": ""})()
 
     def post(url: str, **kwargs: object) -> httpx.Response:
         state["posts"].append((url, kwargs.get("json")))
@@ -103,13 +106,19 @@ def test_exhausted_rotation_without_key_stays_silent_about_keys(web, caplog, cap
 
 
 @pytest.mark.parametrize("rows", [[{"href": "https://ok.test/page"}], []], ids=["free-ok", "fallback"])
-def test_configured_key_never_reaches_logs(web, monkeypatch, caplog, capsys, rows) -> None:
-    for name in _KEY_VARS:
-        monkeypatch.setenv(name, _SENTINEL)
+@pytest.mark.parametrize("source", ["env", "keychain"])
+def test_configured_key_never_reaches_logs(web, monkeypatch, caplog, capsys, rows, source) -> None:
+    if source == "env":
+        for name in _KEY_VARS:
+            monkeypatch.setenv(name, _SENTINEL)
+    else:
+        web["keychain_key"] = f"{_SENTINEL}\n"
     web["rows"] = rows
     result = _search()
     # The optional slot is only used after the free rotation fails.
     assert [body["api_key"] for _, body in web["posts"]] == ([] if rows else [_SENTINEL])
+    # The keychain is read only when the fallback needs a key the env lacks.
+    assert len(web["keychain"]) == (1 if source == "keychain" and not rows else 0)
     text = _output(caplog, capsys) + result
     assert _SENTINEL not in text
     assert not _KEY_SHAPED.search(text), text
