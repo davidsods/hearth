@@ -9,9 +9,13 @@ import sys
 from pathlib import Path
 
 from hearth_nb.telegram_token_source import (
+    LAUNCH_AGENT_LABEL_ENV,
+    PROD_LAUNCH_AGENT_LABEL,
+    PRODUCTION_OPT_IN_ENV,
     TokenSourceKind,
     explicit_token_file_needs_getme_proof,
     load_token_for_source,
+    production_caller_opted_in,
     resolve_nb_telegram_token_source,
 )
 
@@ -91,6 +95,11 @@ def assert_resolved_source_allowed(home: Path | None = None) -> None:
 
         verify_test_bot_token(load_token_for_source(ref, home))
         return
+    if ref.kind == TokenSourceKind.PRODUCTION and not production_caller_opted_in():
+        raise RuntimeError(
+            "hearth-nb refuses the production Telegram token unless this process is "
+            "LaunchAgent com.hearth.nb or HEARTH_NB_PRODUCTION_TOKEN is set."
+        )
     if nb_cutover_enabled():
         return
     if ref.kind == TokenSourceKind.PRODUCTION:
@@ -105,5 +114,35 @@ def assert_nb_may_use_telegram_source(home: Path | None = None) -> None:
     assert_resolved_source_allowed(home)
 
 
+def _restore_env(name: str, previous: str | None) -> None:
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
+
+
 def assert_nb_bootstrap_allowed(home: Path | None = None) -> None:
-    assert_resolved_source_allowed(home)
+    """Allow install when the production LaunchAgent would be allowed to run.
+
+    Bootstrap is not itself ``com.hearth.nb``. Evaluate that identity and do not
+    read token bytes. Cutover on with a production vault and no test token is
+    the normal production setup, so it must succeed.
+    """
+    home_path = home if home is not None else Path.home()
+    previous_label = os.environ.get(LAUNCH_AGENT_LABEL_ENV)
+    previous_optin = os.environ.get(PRODUCTION_OPT_IN_ENV)
+    os.environ[LAUNCH_AGENT_LABEL_ENV] = PROD_LAUNCH_AGENT_LABEL
+    os.environ.pop(PRODUCTION_OPT_IN_ENV, None)
+    try:
+        ref = resolve_nb_telegram_token_source(home_path)
+    finally:
+        _restore_env(LAUNCH_AGENT_LABEL_ENV, previous_label)
+        _restore_env(PRODUCTION_OPT_IN_ENV, previous_optin)
+    if ref is None or explicit_token_file_needs_getme_proof(ref):
+        return
+    if ref.kind == TokenSourceKind.PRODUCTION and not nb_cutover_enabled():
+        raise RuntimeError(
+            "hearth-nb refuses the production Telegram token source "
+            f"{ref.identifier} until cutover "
+            f"({CUTOVER_DEFAULTS_KEY} in {HEARTH_APP_BUNDLE_ID}; {CUTOVER_ENV_VAR} in .env is ignored)."
+        )

@@ -132,8 +132,12 @@ def find_test_bot_token(home: Path | None = None, *, bot: str | None = None) -> 
 
 def _fetch_get_me(token: str) -> object:
     # urllib, not httpx: httpx logs request URLs, and this URL contains the token.
-    with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe", timeout=10) as resp:
-        return json.loads(resp.read())
+    from hearth_nb.egress_enforce import channel_enforce_context
+    from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
+
+    with channel_enforce_context("telegram", declared_hosts=TELEGRAM_API_HOSTS):
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe", timeout=10) as resp:
+            return json.loads(resp.read())
 
 
 def verify_test_bot_token(token: str, *, bot: str | None = None) -> str:

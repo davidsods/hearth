@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from hearth_nb.app import HearthSettings, load_settings
+from hearth_nb.app import HearthSettings, load_settings, require_loopback_ollama_url
 from hearth_nb.secret_redaction import redact_secrets
 
 FIX_NONE = "none"
@@ -110,14 +110,24 @@ def read_launchd_snapshot(label: str | None = None) -> LaunchdSnapshot:
     return LaunchdSnapshot(registered=True, pid=pid, runs=runs, last_exit_status=last_exit)
 
 
-async def check_ollama_model(settings: HearthSettings) -> tuple[CheckDetail, CheckDetail]:
-    base = settings.ollama_base_url.rstrip("/")
+def _loopback_ollama_root(url: str) -> str:
+    """Host must be 127.0.0.1, ::1, or localhost before any request is made."""
+    base = require_loopback_ollama_url(url).rstrip("/")
     if base.endswith("/v1"):
-        root = base[: -len("/v1")]
-    else:
-        root = base
+        return base[: -len("/v1")]
+    return base
+
+
+async def check_ollama_model(settings: HearthSettings) -> tuple[CheckDetail, CheckDetail]:
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        root = _loopback_ollama_root(settings.ollama_base_url)
+    except ValueError:
+        msg = "Ollama base URL must be loopback (127.0.0.1, ::1, or localhost)."
+        return CheckDetail(ok=False, detail=msg), CheckDetail(ok=False, detail=msg)
+    try:
+        # trust_env stays off so HTTP_PROXY cannot send this request off-box.
+        # Redirects stay off so a loopback response cannot name another host.
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
             response = await client.get(f"{root}/api/tags")
             response.raise_for_status()
             payload = response.json()
@@ -195,23 +205,25 @@ async def check_telegram_token() -> CheckDetail:
         if ref.kind == TokenSourceKind.TEST or explicit_token_file_needs_getme_proof(ref):
             username = verify_test_bot_token(token)
             return CheckDetail(ok=True, detail=f"Telegram bot @{username} verified.")
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         return CheckDetail(ok=False, detail=str(exc))
 
     return await _telegram_getme(token)
 
 
 async def _telegram_getme(token: str) -> CheckDetail:
-    url = f"https://api.telegram.org/bot{token}/getMe"
+    """Confirm a production token with getMe.
+
+    urllib, not httpx: httpx logs the request URL, that URL contains the token,
+    and ``hearth_nb status`` does not install the Telegram log redaction filter.
+    Failures stay generic so an exception string cannot carry the URL.
+    """
+    from hearth_nb.test_bot_token import _fetch_get_me
+
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            response = await client.get(url)
-            payload = response.json()
-    except httpx.HTTPError as exc:
-        return CheckDetail(
-            ok=False,
-            detail=redact_secrets(f"Could not reach Telegram to verify the bot ({exc})."),
-        )
+        payload = await asyncio.to_thread(_fetch_get_me, token)
+    except Exception:
+        return CheckDetail(ok=False, detail="Could not reach Telegram to verify the bot.")
     if not isinstance(payload, dict) or not payload.get("ok"):
         desc = payload.get("description") if isinstance(payload, dict) else "unknown"
         return CheckDetail(

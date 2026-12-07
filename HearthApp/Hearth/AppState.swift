@@ -18,10 +18,13 @@ final class AppState: ObservableObject {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
         // Unit tests construct AppState. Skip launchd so a test run does not bootout
-        // a developer's LaunchAgent. The real app writes the nb defaults and applies them.
+        // a developer's agents. The real app stops whichever engine is not selected.
+        // hearth-nb stays off unless the engine setting selects it, and the classic
+        // daemon is not removed until that engine passes its health check.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
-            HearthEngineStore.applyFactoryDefaultsIfNeeded()
-            Task { await applyEngineSelection(HearthEngineStore.effectiveKind()) }
+            daemon.stopUnselectedEnginesAtLaunch { [weak self] message in
+                self?.lastError = message
+            }
         }
         if completed {
             refreshStatus()
@@ -84,18 +87,13 @@ final class AppState: ObservableObject {
     func applyEngineSelection(_ kind: HearthEngineKind) async {
         let resolved: HearthEngineKind = HearthNbCutoverStore.isEnabled() ? kind : .legacy
         let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
-        if resolved == .legacy {
+        if resolved != .nb {
             try? daemon.rollbackToLegacyEngine()
             if onboardingDone {
                 try? daemon.loadLaunchAgent()
             }
             await runStatus(refreshOnly: true)
             return
-        }
-        do {
-            try daemon.enforceExclusiveEngine(keeping: HearthEngineConfig.nbLaunchAgentLabel)
-        } catch {
-            lastError = error.localizedDescription
         }
         let nbPython = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
         if !FileManager.default.fileExists(atPath: nbPython.path), onboardingDone {
@@ -113,6 +111,7 @@ final class AppState: ObservableObject {
                 }
             }
         }
+        // loadLaunchAgent health-checks hearth-nb before it stops com.hearth.daemon.
         if onboardingDone, FileManager.default.fileExists(atPath: nbPython.path) {
             do {
                 try daemon.loadLaunchAgent()

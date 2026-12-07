@@ -27,6 +27,7 @@ final class HearthEngineStoreTests: XCTestCase {
         DaemonManager.launchAgentHome = FileManager.default.homeDirectoryForCurrentUser
         DaemonManager.launchAgentGoneTimeout = 10
         DaemonManager.launchctlRunner = SystemLaunchctlRunner.shared
+        DaemonManager.statusProcessOverride = nil
         if let home {
             try? FileManager.default.removeItem(at: home)
         }
@@ -36,23 +37,8 @@ final class HearthEngineStoreTests: XCTestCase {
         super.tearDown()
     }
 
-    func testDefaultsToNbWhenUnset() {
-        XCTAssertEqual(HearthEngineStore.readKind(defaults: defaults), .nb)
-        XCTAssertTrue(HearthNbCutoverStore.isEnabled(defaults: defaults))
-        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .nb)
-    }
-
-    func testDaemonRollbackValueSelectsLegacy() {
-        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
-        defaults.set(HearthEngineStore.rollbackDefaultsValue, forKey: HearthEngineStore.userDefaultsKey)
+    func testDefaultsToLegacyWhenUnset() {
         XCTAssertEqual(HearthEngineStore.readKind(defaults: defaults), .legacy)
-        XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
-    }
-
-    func testFactoryDefaultsDoNotOverwriteRollback() {
-        defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
-        defaults.set(HearthEngineStore.rollbackDefaultsValue, forKey: HearthEngineStore.userDefaultsKey)
-        HearthEngineStore.applyFactoryDefaultsIfNeeded(defaults: defaults)
         XCTAssertFalse(HearthNbCutoverStore.isEnabled(defaults: defaults))
         XCTAssertEqual(HearthEngineStore.effectiveKind(defaults: defaults), .legacy)
     }
@@ -214,6 +200,214 @@ final class HearthEngineStoreTests: XCTestCase {
         _ = manager.launchAgentSnapshot()
         XCTAssertFalse(fake.calls.isEmpty)
         XCTAssertEqual(fake.calls.first?.1.first, "print")
+    }
+
+    func testStopBootoutsNbWhenSelectionIsLegacyAndCutoverOn() throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let nbService = "gui/\(getuid())/\(nb)"
+        let legacyService = "gui/\(getuid())/\(legacy)"
+        let nbPlist = home.appendingPathComponent("Library/LaunchAgents/\(nb).plist")
+        try Data("plist".utf8).write(to: nbPlist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
+        DaemonManager.launchctlRunner = fake
+
+        try DaemonManager.shared.unloadLaunchAgent()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nbPlist.path))
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", nbService] })
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["disable", nbService] })
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", legacyService] })
+        let legacyBoot = fake.calls.firstIndex { $0.1 == ["bootout", legacyService] }
+        let nbBoot = fake.calls.firstIndex { $0.1 == ["bootout", nbService] }
+        XCTAssertNotNil(legacyBoot)
+        XCTAssertNotNil(nbBoot)
+        XCTAssertLessThan(legacyBoot ?? 0, nbBoot ?? 0)
+    }
+
+    func testStopBootsOutSelectedBeforePeerCleanupThrows() {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let nbService = "gui/\(getuid())/\(nb)"
+        let legacyService = "gui/\(getuid())/\(legacy)"
+        let nbPlist = home.appendingPathComponent("Library/LaunchAgents/\(nb).plist")
+        try? Data("plist".utf8).write(to: nbPlist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
+        fake.ignoreBootoutTargets.insert(nbService)
+        DaemonManager.launchctlRunner = fake
+
+        XCTAssertThrowsError(try DaemonManager.shared.unloadLaunchAgent())
+
+        let legacyBoot = fake.calls.firstIndex { $0.1 == ["bootout", legacyService] }
+        let nbBoot = fake.calls.firstIndex { $0.1 == ["bootout", nbService] }
+        XCTAssertNotNil(legacyBoot)
+        XCTAssertNotNil(nbBoot)
+        XCTAssertLessThan(legacyBoot ?? 0, nbBoot ?? 0)
+    }
+
+    func testLaunchCleanupStopsNbWhenSelectionIsLegacyAndCutoverOn() throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let nbService = "gui/\(getuid())/\(nb)"
+        let legacyService = "gui/\(getuid())/\(legacy)"
+        let nbPlist = home.appendingPathComponent("Library/LaunchAgents/\(nb).plist")
+        try Data("plist".utf8).write(to: nbPlist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
+        fake.throwLabels.insert(legacy)
+        DaemonManager.launchctlRunner = fake
+
+        try DaemonManager.shared.stopEnginesThatDoNotMatchSelection()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nbPlist.path))
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", nbService] })
+        XCTAssertFalse(fake.calls.contains { $0.1 == ["bootout", legacyService] })
+    }
+
+    func testNbStatusEnvUsesSelectedEngineNotDotenvLabel() throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let envFile = home.appendingPathComponent("status.env")
+        try [
+            "PATH=/evil/bin",
+            "HOME=/evil/home",
+            "PYTHONPATH=/evil/py",
+            "HEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test",
+            "HEARTH_NB_TEST_DAEMON=1",
+            "HEARTH_NB_PRODUCTION_TOKEN=1",
+            "HEARTH_ALLOWED_TEST_BOT_IDS=999:not_a_test_bot",
+            "DYLD_INSERT_LIBRARIES=/evil/lib.dylib",
+            "DYLD_PRINT_LIBRARIES=1",
+            "_hearth_line=evil",
+            "hearth_nb_absolute_python3=/evil/python",
+            "HTTPS_PROXY=http://evil-proxy",
+            "SSL_CERT_FILE=/evil/ca",
+            "BASH_ENV=/evil/bash",
+            "PYTHONSTARTUP=/evil/startup",
+            "HEARTH_OLLAMA_MODEL=llama-test",
+            "",
+        ].joined(separator: "\n").write(to: envFile, atomically: true, encoding: .utf8)
+
+        let env = DaemonManager.shared.environmentForNbStatus(
+            processEnvironment: [
+                "PATH": "/also-evil",
+                "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb-test",
+                "HEARTH_NB_TEST_DAEMON": "1",
+                "HEARTH_NB_PRODUCTION_TOKEN": "1",
+                "HEARTH_ALLOWED_TEST_BOT_IDS": "222:hearth_test_davidsods_bot",
+                "HEARTH_OLLAMA_MODEL": "from-process",
+            ],
+            envFile: envFile
+        )
+
+        XCTAssertEqual(env["HEARTH_LAUNCH_AGENT_LABEL"], HearthEngineConfig.nbLaunchAgentLabel)
+        XCTAssertEqual(env["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin")
+        XCTAssertNotEqual(env["HOME"], "/evil/home")
+        XCTAssertNil(env["HEARTH_NB_TEST_DAEMON"])
+        XCTAssertNil(env["HEARTH_NB_PRODUCTION_TOKEN"])
+        XCTAssertNil(env["HEARTH_ALLOWED_TEST_BOT_IDS"])
+        XCTAssertNil(env["PYTHONPATH"])
+        XCTAssertNil(env["DYLD_INSERT_LIBRARIES"])
+        XCTAssertNil(env["DYLD_PRINT_LIBRARIES"])
+        XCTAssertNil(env["_hearth_line"])
+        XCTAssertNil(env["hearth_nb_absolute_python3"])
+        XCTAssertNil(env["HTTPS_PROXY"])
+        XCTAssertNil(env["SSL_CERT_FILE"])
+        XCTAssertNil(env["BASH_ENV"])
+        XCTAssertNil(env["PYTHONSTARTUP"])
+        XCTAssertEqual(env["HEARTH_OLLAMA_MODEL"], "llama-test")
+    }
+
+    func testNbStatusEnvDoesNotClaimProductionIdentityWhenCutoverOff() throws {
+        defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let envFile = home.appendingPathComponent("empty.env")
+        try "".write(to: envFile, atomically: true, encoding: .utf8)
+
+        let env = DaemonManager.shared.environmentForNbStatus(
+            processEnvironment: ["HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb"],
+            envFile: envFile
+        )
+
+        XCTAssertNil(env["HEARTH_LAUNCH_AGENT_LABEL"])
+        XCTAssertEqual(DaemonManager.shared.activeEngineConfig().kind, .legacy)
+    }
+
+    func testStatusExitOneStillReturnsJSON() async throws {
+        let script = home.appendingPathComponent("status-exit.sh")
+        let summary = "Telegram bot token is not set. Paste it in the Hearth setup wizard."
+        let body = """
+        #!/bin/bash
+        printf '%s\\n' '{"state":"needs_attention","summary":"\(summary)","fix_action":"setup_wizard","fix_label":"Open setup wizard","crash_loop":false}'
+        exit 1
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        DaemonManager.statusProcessOverride = (executable: script.path, arguments: [])
+
+        let output = try await DaemonManager.shared.runStatus()
+        let snap = try XCTUnwrap(HearthStatusSnapshot.parse(jsonData: Data(output.utf8)))
+        XCTAssertEqual(snap.state, .needsAttention)
+        XCTAssertEqual(snap.summary, summary)
+        XCTAssertEqual(snap.fixAction, "setup_wizard")
+        XCTAssertFalse(output.contains("Daemon bootstrap failed"))
+    }
+
+    func testStatusProcessReceivesSelectedEngineLabel() async throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let marker = home.appendingPathComponent("seen-label")
+        let script = home.appendingPathComponent("status-label.sh")
+        let body = """
+        #!/bin/bash
+        printf '%s' "${HEARTH_LAUNCH_AGENT_LABEL-}" > "$1"
+        if [ -n "${HEARTH_NB_TEST_DAEMON+x}" ]; then printf 'set' > "$1.test"; else printf 'unset' > "$1.test"; fi
+        printf '%s\\n' '{"state":"working","summary":"ok","fix_action":"none","fix_label":"","crash_loop":false}'
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        DaemonManager.statusProcessOverride = (executable: script.path, arguments: [marker.path])
+
+        let output = try await DaemonManager.shared.runStatus()
+        let snap = try XCTUnwrap(HearthStatusSnapshot.parse(jsonData: Data(output.utf8)))
+        XCTAssertEqual(snap.state, .working)
+        let label = try String(contentsOf: marker, encoding: .utf8)
+        XCTAssertEqual(label, HearthEngineConfig.nbLaunchAgentLabel)
+        let testDaemon = try String(contentsOf: marker.appendingPathExtension("test"), encoding: .utf8)
+        XCTAssertEqual(testDaemon, "unset")
+    }
+
+    func testLaunchCleanupSurfacesFailureOffTheMainThread() {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(nb)"
+        let plist = home.appendingPathComponent("Library/LaunchAgents/\(nb).plist")
+        try? Data("plist".utf8).write(to: plist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[service] = "program = /tmp/hearth-nb-launch"
+        fake.ignoreBootoutTargets.insert(service)
+        DaemonManager.launchctlRunner = fake
+
+        let surfaced = expectation(description: "cleanup failure surfaced")
+        var message = ""
+        DaemonManager.shared.stopUnselectedEnginesAtLaunch { text in
+            message = text
+            surfaced.fulfill()
+        }
+        wait(for: [surfaced], timeout: 2)
+
+        XCTAssertFalse(fake.invokedOnMainThread.isEmpty)
+        XCTAssertFalse(fake.invokedOnMainThread.contains(true))
+        XCTAssertTrue(message.contains(nb))
     }
 }
 #endif

@@ -629,7 +629,6 @@ install_hearth_app_from_zip() {
   [[ -d "${app}" ]] || die "Hearth.app not found inside release zip"
 
   quit_hearth_app_before_replace
-  unload_legacy_daemon_for_nb_upgrade
 
   if [[ -d "${APP_INSTALL}" ]]; then
     log "Replacing existing ${APP_INSTALL}"
@@ -689,47 +688,18 @@ install_hearth_app() {
   install_hearth_app_from_zip "${zip}"
 }
 
-unload_legacy_daemon_for_nb_upgrade() {
-  local engine="nb"
-  if has_cmd defaults; then
-    engine="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || true)"
-  fi
-  case "${engine}" in
-    daemon|legacy)
-      log "Keeping com.hearth.daemon loaded (hearthEngine=${engine})"
-      return 0
-      ;;
-  esac
-  local label="com.hearth.daemon"
-  local plist="${HOME}/Library/LaunchAgents/${label}.plist"
-  local domain="gui/$(id -u)/${label}"
-  if [[ -f "${plist}" ]]; then
-    log "Unloading ${label} (upgrade default is com.hearth.nb)"
-  fi
-  if has_cmd launchctl; then
-    launchctl bootout "${domain}" 2>/dev/null || true
-    launchctl disable "${domain}" 2>/dev/null || true
-  fi
-  if [[ -f "${plist}" ]]; then
-    rm -f "${plist}"
-  fi
-}
-
-write_default_nb_engine_defaults() {
+# hearthEngine=nb and hearthNbCutoverEnabled both have to be set. A missing key stays off.
+nb_engine_explicitly_selected() {
+  local engine="" cutover=""
   if ! has_cmd defaults; then
-    return 0
+    return 1
   fi
-  log "Default engine: hearth-nb (rollback: defaults write ${APP_BUNDLE_ID} hearthEngine -string daemon)"
-  defaults write "${APP_BUNDLE_ID}" hearthNbCutoverEnabled -bool true
-  local current=""
-  current="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || true)"
-  case "${current}" in
-    daemon|legacy)
-      log "Keeping hearthEngine=${current} (rollback)"
-      ;;
-    *)
-      defaults write "${APP_BUNDLE_ID}" hearthEngine -string nb
-      ;;
+  engine="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || true)"
+  cutover="$(defaults read "${APP_BUNDLE_ID}" hearthNbCutoverEnabled 2>/dev/null || true)"
+  [[ "${engine}" == "nb" ]] || return 1
+  case "${cutover}" in
+    1|true|TRUE|yes|YES) return 0 ;;
+    *) return 1 ;;
   esac
 }
 
@@ -744,42 +714,37 @@ sync_launch_agent_if_ready() {
   local sup="${HOME}/Library/Application Support/Hearth"
   local nb_py="${sup}/venv-nb/bin/python"
   local legacy_py="${sup}/venv/bin/python"
-  local engine="nb"
   local sync_legacy="${CLONE_DIR}/scripts/hearth-sync-launch-agent.sh"
   local sync_nb="${CLONE_DIR}/scripts/hearth-sync-nb-launch-agent.sh"
   if [[ ! -f "${sync_nb}" && -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
     sync_nb=""
   fi
-  if has_cmd defaults; then
-    engine="$(defaults read "${APP_BUNDLE_ID}" hearthEngine 2>/dev/null || echo nb)"
-  fi
-  case "${engine}" in
-    daemon|legacy)
-      if [[ ! -x "${sync_legacy}" ]]; then
-        warn "LaunchAgent sync script missing under ${CLONE_DIR}"
-        return 0
-      fi
-      if [[ ! -x "${legacy_py}" ]]; then
-        log "com.hearth.daemon sync deferred until the legacy venv exists"
-        return 0
-      fi
-      log "Syncing com.hearth.daemon LaunchAgent (hearthEngine=${engine})"
-      HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_legacy}" || warn "LaunchAgent sync failed (non-fatal)"
+  if nb_engine_explicitly_selected; then
+    if [[ ! -x "${nb_py}" ]]; then
+      log "com.hearth.nb sync deferred until venv-nb exists (${nb_py})"
+      log "com.hearth.daemon stays loaded until hearth-nb passes its health check"
       return 0
-      ;;
-  esac
-  unload_legacy_daemon_for_nb_upgrade
-  if [[ ! -x "${nb_py}" ]]; then
-    log "com.hearth.nb sync deferred until venv-nb exists (${nb_py})"
-    log "After Install & start, Hearth.app loads com.hearth.nb"
+    fi
+    if [[ ! -f "${sync_nb}" ]]; then
+      warn "hearth-nb LaunchAgent sync script missing; leaving com.hearth.daemon loaded"
+      return 0
+    fi
+    log "Syncing com.hearth.nb after its health check (hearthEngine=nb)"
+    if ! HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_nb}"; then
+      warn "hearth-nb LaunchAgent sync failed; com.hearth.daemon stays loaded if nb was not healthy"
+    fi
     return 0
   fi
-  if [[ ! -f "${sync_nb}" ]]; then
-    warn "hearth-nb LaunchAgent sync script missing (Hearth.app still applies com.hearth.nb)"
+  if [[ ! -x "${sync_legacy}" ]]; then
+    warn "LaunchAgent sync script missing under ${CLONE_DIR}"
     return 0
   fi
-  log "Syncing com.hearth.nb LaunchAgent for venv-nb"
-  HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_nb}" || warn "hearth-nb LaunchAgent sync failed (non-fatal)"
+  if [[ ! -x "${legacy_py}" ]]; then
+    log "com.hearth.daemon sync deferred until the legacy venv exists"
+    return 0
+  fi
+  log "Syncing com.hearth.daemon LaunchAgent (packaged hearth-nb stays off)"
+  HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_legacy}" || warn "LaunchAgent sync failed (non-fatal)"
 }
 
 launch_hearth() {
@@ -798,7 +763,7 @@ print_next_steps() {
 Hearth install finished
 
   • Hearth.app:     ${APP_INSTALL}
-  • Daemon:         bundled hearth-nb inside the app (${BUNDLED_NB_ROOT})
+  • Daemon:         com.hearth.daemon (packaged hearth-nb stays off unless hearthEngine is nb)
   • Ollama model:   ${MODEL}
   • Receipt:        $(hearth_receipt_path)
 
@@ -897,7 +862,6 @@ main() {
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     write_python_hint_for_bootstrap
   fi
-  write_default_nb_engine_defaults
   configure_dev_test_app_defaults
   ensure_telegram_token_preserved
   sync_install_receipt
