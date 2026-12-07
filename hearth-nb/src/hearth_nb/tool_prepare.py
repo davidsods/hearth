@@ -26,6 +26,7 @@ FILE_INTENT_TOOLS = frozenset({SEARCH_LOCAL_FILES_TOOL_NAME})
 SKILL_INTENT_TOOLS = frozenset(
     {PROPOSE_SKILL_TOOL_NAME, "list_skills", "invoke_skill"}
 )
+EVERYDAY_INTENT_TOOLS = frozenset({"everyday_compute"})
 
 
 def _catalog_tool_priority(names: list[str]) -> list[str]:

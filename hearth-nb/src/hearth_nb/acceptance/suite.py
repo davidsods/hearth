@@ -19,12 +19,20 @@ import yaml
 
 _CASE_KEYS = ("id", "description", "engine", "engine_supported", "scenarios")
 _FLAGS = (
+    "HEARTH_NB_NOTES_ENABLED",
     "HEARTH_NB_REMINDERS_ENABLED",
     "HEARTH_NB_PREFERENCE_TURN_ENABLED",
     "HEARTH_NB_DOCUMENT_QA_ENABLED",
+    "HEARTH_NB_SHEETS_ENABLED",
     "HEARTH_NB_URL_PREFETCH_ENABLED",
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+    "HEARTH_NB_FILE_SEARCH_ENABLED",
+    "HEARTH_NB_EVERYDAY_ENABLED",
+    "HEARTH_NB_REWRITE_ENABLED",
+    "HEARTH_NB_DENIED_REPLY_ENABLED",
+    "HEARTH_NB_LISTS_ENABLED",
+    "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
     "HEARTH_MCP_ENABLED",
 )
 _BLOCKED = ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing")
@@ -154,9 +162,11 @@ class AcceptanceSession:
         for name in _BLOCKED:
             sys.modules.pop(name, None)
         from hearth_nb import tracing as trace_db
+        from hearth_nb.lists.runtime import reset_lists_store_for_tests
         from hearth_nb.reminders.runtime import reset_reminder_service_for_tests
 
         reset_reminder_service_for_tests()
+        reset_lists_store_for_tests()
         for runtime in list(trace_db._RUNTIMES.values()):
             runtime.store.close()
         trace_db._RUNTIMES.clear()
@@ -197,18 +207,45 @@ class AcceptanceSession:
         self.sent.append(reply)
         return reply
 
-    async def say(self, text: str) -> str:
+    async def say(self, text: str, *, reply_to_text: str | None = None) -> str:
+        from hearth_nb.acceptance.claim_vs_state import (
+            assert_claim_vs_state,
+            snapshot_hearth_state,
+            successful_send_tools_from_trace,
+        )
         from hearth_nb.channels.telegram import accept_telegram_update, dispatch_inbound_once
 
         self._msg += 1
         chat = _Bag(id=_CHAT, type="private")
-        message = _Bag(message_id=self._msg, chat_id=_CHAT, chat=chat, text=text)
+        reply_to = None
+        if reply_to_text:
+            reply_to = _Bag(
+                message_id=self._msg,
+                chat_id=_CHAT,
+                chat=chat,
+                text=reply_to_text,
+            )
+            self._msg += 1
+        message = _Bag(
+            message_id=self._msg,
+            chat_id=_CHAT,
+            chat=chat,
+            text=text,
+            reply_to_message=reply_to,
+        )
         update = _Bag(message=message, effective_user=_Bag(id=_CHAT, first_name="Ada"), update_id=self._msg)
+        before_snap = snapshot_hearth_state(self.settings.data_dir)
         before = len(self.sent)
         await accept_telegram_update(self.channel, update)
         if not await dispatch_inbound_once(self.channel, self.settings, _TOKEN) or len(self.sent) == before:
             raise AssertionError(f"telegram entry produced no reply for {text!r}")
-        return self.sent[-1]
+        reply = self.sent[-1]
+        after_snap = snapshot_hearth_state(
+            self.settings.data_dir,
+            successful_send_tools=successful_send_tools_from_trace(self.settings.data_dir),
+        )
+        assert_claim_vs_state(reply, before_snap, after_snap)
+        return reply
 
     async def restart(self) -> None:
         """Drop in-memory services and open a new channel on the same data dir."""

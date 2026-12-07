@@ -7,10 +7,10 @@ use_cases:
     description: Claim-versus-state oracle for save, set, cancel, update, complete, forget, and send.
     flag: null
     engine: hearth-nb
-    engine_supported: false
+    engine_supported: true
     ticket: HEA-187
     scenarios:
-      - {id: claim-vs-state-oracle, handler: claim_vs_state, status: stub, negative_control: success claim with no row change}
+      - {id: claim-vs-state-oracle, handler: claim_vs_state, negative_control: success claim with no row change}
 
   - id: reminders
     description: Add a reminder and cancel it through Telegram, plus a flag-off refusal.
@@ -31,6 +31,16 @@ use_cases:
     scenarios:
       - {id: preference-save-recall, handler: preference_save_recall, flag_on: true}
       - {id: preference-flag-off-refusal, handler: preference_flag_off, flag_on: false}
+
+  - id: rewrite-translate
+    description: Rewrite or translate pasted text with the local model only (no tools or web).
+    flag: HEARTH_NB_REWRITE_ENABLED
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-107
+    scenarios:
+      - {id: rewrite-shorter-inline, handler: rewrite_shorter_inline, flag_on: true}
+      - {id: rewrite-flag-off-no-op, handler: rewrite_flag_off, flag_on: false}
 
   - id: documents
     description: Needle question and follow-up for txt and pdf (office formats covered in pytest).
@@ -97,23 +107,32 @@ use_cases:
     scenarios:
       - {id: multi-turn-context, handler: multi_turn_context, status: stub, negative_control: a second turn that cannot see history}
 
-  - id: notes
-    description: Notes save and recall. No nb module yet.
-    flag: null
+  - id: lists
+    description: Named local lists (HEA-106).
+    flag: HEARTH_NB_LISTS_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-106
     scenarios:
-      - {id: notes-save-recall, handler: notes_save_recall, status: stub}
+      - {id: list-add-read, handler: list_add_read, flag_on: true}
+
+  - id: notes
+    description: Notes save and recall via deterministic notebook turn.
+    flag: HEARTH_NB_NOTES_ENABLED
+    engine: hearth-nb
+    engine_supported: true
+    ticket: HEA-149
+    scenarios:
+      - {id: notes-save-recall, handler: notes_save_recall, flag_on: true}
 
   - id: people
-    description: People facts. No nb module yet.
-    flag: null
+    description: People facts via deterministic notebook turn.
+    flag: HEARTH_NB_NOTES_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-149
     scenarios:
-      - {id: people-recall, handler: people_recall, status: stub}
+      - {id: people-recall, handler: people_recall, flag_on: true}
 
   - id: conversation-recall
     description: Recall an earlier conversation. No nb module yet.
@@ -126,21 +145,22 @@ use_cases:
 
   - id: math-everyday
     description: Math, units, dates, and time zones.
-    flag: null
+    flag: HEARTH_NB_EVERYDAY_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-144
     scenarios:
-      - {id: math-everyday, handler: math_everyday, status: stub}
+      - {id: math-everyday, handler: math_everyday, flag_on: true}
+      - {id: math-everyday-flag-off, handler: math_everyday_flag_off, flag_on: false}
 
   - id: local-search
     description: Local file search through the Telegram channel.
-    flag: null
+    flag: HEARTH_NB_FILE_SEARCH_ENABLED
     engine: hearth-nb
-    engine_supported: false
-    ticket: HEA-195
+    engine_supported: true
+    ticket: HEA-144
     scenarios:
-      - {id: local-file-search, handler: local_file_search, status: stub}
+      - {id: local-file-search, handler: local_file_search, status: implemented, flag_on: true}
 
   - id: test-quality-documents
     description: Round-trip document cases forbid caption echo; needle only in fixtures (HEA-184).

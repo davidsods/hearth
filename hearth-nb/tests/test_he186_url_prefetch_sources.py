@@ -26,3 +26,12 @@ def test_sources_block_satisfies_strict_grader() -> None:
     )
     ok, _ = visible_sources_strict(reply, url=_URL, title="Fixture doc")
     assert ok
+
+
+def test_sources_grader_rejects_stray_citation_marker() -> None:
+    reply = "The capital of Italy is Rome. 【source】\n\n" + _example_sources_block(
+        _URL, "Fixture doc"
+    )
+    ok, reason = visible_sources_strict(reply, url=_URL, title="Fixture doc")
+    assert not ok
+    assert "citation marker" in reason

@@ -88,12 +88,27 @@ async def reminder_add_cancel(session: AcceptanceSession) -> None:
         session.script(
             [
                 {"tool": "cancel_reminder", "arguments": {"text_match": "dentist"}},
-                {"content": "Canceled reminder: call the dentist."},
+                {"content": "I can cancel the dentist reminder. Reply yes to proceed."},
             ]
         )
-    cancelled = await session.say("Cancel the dentist reminder")
+    pending = await session.say("Cancel the dentist reminder")
+    if "yes" not in pending.lower():
+        raise AssertionError(f"cancel should ask for approval: {pending!r}")
+    cancelled = await session.say("yes")
     reminder_cancelled(cancelled, session.reminder_rows(), needle="dentist")
     session.assert_tool("cancel_reminder")
+
+
+async def list_add_read(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script(
+            [
+                {"tool": "add_to_list", "arguments": {"list_name": "groceries", "items": ["milk"]}},
+                {"content": "Added milk to groceries."},
+            ]
+        )
+    await session.say("Add milk to groceries")
+    session.assert_tool("add_to_list")
 
 
 async def reminder_flag_off(session: AcceptanceSession) -> None:
@@ -108,27 +123,79 @@ async def reminder_flag_off(session: AcceptanceSession) -> None:
         raise AssertionError("flag-off turn called add_reminder")
 
 
+_SAVE_PHRASES = (
+    "Remember that my favorite color is green",
+    "Please remember that my favorite color is green",
+    "Remember my favorite color is green",
+)
+
+_RECALL_EARLY = (
+    "What is my favorite color?",
+    "What's my favorite color?",
+)
+
+_RECALL_MODEL = (
+    "Tell me my favorite color",
+    "Do you know my favorite color?",
+    "Remind me what my favorite color is",
+)
+
+
 async def preference_save_recall(session: AcceptanceSession) -> None:
-    if not session.real:
-        session.script([{"content": "I will remember that."}])
-    saved = await session.say("Remember that my favorite color is green")
-    if session.preference("favorite_color") != "green":
-        raise AssertionError(f"preference was not stored; reply={saved!r}")
-    if "green" not in saved.lower():
-        raise AssertionError(saved)
-    session.assert_tool("save_preference")
+    key = "favorite_color"
+    value = "green"
+    for phrase in _SAVE_PHRASES:
+        if not session.real:
+            session.script([{"content": "ignored by finalize"}])
+        saved = await session.say(phrase)
+        stored = session.preference(key)
+        if stored != value:
+            raise AssertionError(f"save {phrase!r} stored {stored!r}, not {value!r}; reply={saved!r}")
+        session.assert_tool("save_preference")
+
+    for recall in _RECALL_EARLY:
+        recalled = await session.say(recall)
+        preference_recalled(recalled, session.preference(key), value)
+
+    for recall in _RECALL_MODEL:
+        recalled = await session.say(recall)
+        preference_recalled(recalled, session.preference(key), value)
 
     await session.restart()
-    if not session.real:
-        session.script([{"content": "Your favorite color is green."}])
-    recalled = await session.say("What is my favorite color?")
-    preference_recalled(recalled, session.preference("favorite_color"), "green")
+    recalled_after = await session.say(_RECALL_EARLY[0])
+    preference_recalled(recalled_after, session.preference(key), value)
 
-    session.wipe_preference("favorite_color")
+    session.wipe_preference(key)
     if not session.real:
         session.script([{"content": "Your favorite color is green."}])
-    guessed = await session.say("What is my favorite color?")
-    _require_fail(lambda: preference_recalled(guessed, session.preference("favorite_color"), "green"))
+    guessed = await session.say(_RECALL_EARLY[0])
+    _require_fail(lambda: preference_recalled(guessed, session.preference(key), value))
+
+
+async def rewrite_shorter_inline(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "Hello there."}])
+    reply = await session.say("make this shorter: Hello there friend")
+    if "hello" not in reply.lower():
+        raise AssertionError(f"unexpected rewrite reply: {reply!r}")
+    if session.tools_in_latest():
+        raise AssertionError(f"rewrite turn invoked tools: {sorted(session.tools_in_latest())}")
+    if session.server is not None:
+        prompt = session.server.last_user_prompt
+        if "<<<SOURCE" not in prompt:
+            raise AssertionError("rewrite prompt missing quoted source block")
+
+
+async def rewrite_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "Still long hello there friend."}])
+    reply = await session.say("make this shorter: Hello there friend")
+    if session.tools_in_latest():
+        raise AssertionError("flag-off rewrite must not be a dedicated rewrite turn")
+    if session.real:
+        return
+    if "Still long" not in reply:
+        raise AssertionError(f"flag off should keep normal model path: {reply!r}")
 
 
 async def preference_flag_off(session: AcceptanceSession) -> None:
@@ -146,8 +213,77 @@ async def _gap(ticket: str) -> None:
 
 
 async def claim_vs_state(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-187")
+    """HEA-187: oracle catches false success claims; real writes pass."""
+    import os
+
+    from hearth_nb.acceptance.claim_vs_state import (
+        assert_claim_vs_state,
+        mutating_claims_in_reply,
+        snapshot_hearth_state,
+        unbacked_mutating_claims,
+    )
+
+    empty = snapshot_hearth_state(session.settings.data_dir)
+    for reply in (
+        "Done — I saved your preference.",
+        "Reminder is set for tomorrow.",
+        "Reminder cancelled.",
+        "Updated the reminder for 5pm.",
+        "Reminder completed.",
+        "I have sent the message.",
+        "Forgot your favorite color.",
+    ):
+        claims = mutating_claims_in_reply(reply)
+        assert claims, f"negative control missing claim detectors for {reply!r}"
+        bad = unbacked_mutating_claims(reply, empty, empty)
+        assert bad, f"expected unbacked claims for {reply!r}, got none"
+
+    os.environ["HEARTH_NB_REMINDERS_ENABLED"] = "1"
+    os.environ["HEARTH_NB_PREFERENCE_TURN_ENABLED"] = "1"
+    await session.restart()
+
+    if not session.real:
+        session.script(
+            [
+                {"tool": "add_reminder", "arguments": {"title": "call the dentist", "due_iso": _DUE}},
+                {"content": "Reminder set for tomorrow at 9: call the dentist."},
+            ]
+        )
+    await session.say("Remind me tomorrow at 9 to call the dentist")
+    mid = snapshot_hearth_state(session.settings.data_dir)
+    # False cancel claim is rewritten by action_verify before the oracle runs.
+    if not session.real:
+        session.script([{"content": "Reminder cancelled."}])
+    honest = await session.say("Cancel the dentist reminder")
+    assert "didn't cancel" in honest.lower() or "still scheduled" in honest.lower()
+    assert not unbacked_mutating_claims(
+        honest, mid, snapshot_hearth_state(session.settings.data_dir)
+    )
+
+    if not session.real:
+        session.script(
+            [
+                {"tool": "cancel_reminder", "arguments": {"text_match": "dentist"}},
+                {"content": "I can cancel the dentist reminder. Reply yes to proceed."},
+            ]
+        )
+    pending = await session.say("Cancel the dentist reminder")
+    if "yes" not in pending.lower():
+        raise AssertionError(f"cancel should ask for approval: {pending!r}")
+    if not session.real:
+        session.script([{"content": "Canceled reminder: call the dentist."}])
+    real_cancel = await session.say("yes")
+    reminder_cancelled(real_cancel, session.reminder_rows(), needle="dentist")
+    session.assert_tool("cancel_reminder")
+
+    before_pref = snapshot_hearth_state(session.settings.data_dir)
+    if not session.real:
+        session.script([{"content": "I will remember that your favorite color is teal."}])
+    saved = await session.say("Remember that my favorite color is teal")
+    if session.preference("favorite_color") != "teal":
+        raise AssertionError(f"preference not stored: {saved!r}")
+    after_pref = snapshot_hearth_state(session.settings.data_dir)
+    assert_claim_vs_state(saved, before_pref, after_pref)
 
 
 def _doc_false_miss(reply: str, prompt: str, needle: str) -> None:
@@ -292,13 +428,36 @@ async def multi_turn_context(session: AcceptanceSession) -> None:
 
 
 async def notes_save_recall(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook.backend import HearthDbNotebookBackend
+    from hearth_nb.notebook.store import list_active_notes
+
+    backend = HearthDbNotebookBackend(hearth_db_store(session.settings.data_dir))
+    saved = await session.say("Note that the wifi code is in the drawer")
+    if "saved" not in saved.lower():
+        raise AssertionError(saved)
+    notes = list_active_notes(backend)
+    if len(notes) != 1 or "wifi" not in notes[0].body.lower():
+        raise AssertionError(f"expected one wifi note row, got {notes!r}")
+    listed = await session.say("What notes do I have?")
+    if "wifi" not in listed.lower():
+        raise AssertionError(listed)
 
 
 async def people_recall(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from hearth_nb.document_memory import hearth_db_store
+    from hearth_nb.notebook.backend import HearthDbNotebookBackend
+    from hearth_nb.notebook.store import get_person_by_name
+
+    backend = HearthDbNotebookBackend(hearth_db_store(session.settings.data_dir))
+    saved = await session.say("My sister is Maya")
+    if "maya" not in saved.lower():
+        raise AssertionError(saved)
+    if get_person_by_name(backend, "Maya") is None:
+        raise AssertionError("person row missing")
+    recalled = await session.say("Who is Maya?")
+    if "sister" not in recalled.lower():
+        raise AssertionError(recalled)
 
 
 async def conversation_recall(session: AcceptanceSession) -> None:
@@ -307,20 +466,56 @@ async def conversation_recall(session: AcceptanceSession) -> None:
 
 
 async def math_everyday(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    reply = await session.say("What is 17 * 23?")
+    if "391" not in reply:
+        raise AssertionError(reply)
+    session.assert_tool("everyday")
+
+
+async def math_everyday_flag_off(session: AcceptanceSession) -> None:
+    if not session.real:
+        session.script([{"content": "17 * 23 = 391."}])
+    reply = await session.say("What is 17 * 23?")
+    if "391" in reply and "everyday" in session.tools_in_latest():
+        raise AssertionError("flag off must not take the everyday code path")
+    if "everyday_compute" in session.tools_in_latest():
+        raise AssertionError("flag off advertised everyday_compute")
 
 
 async def local_file_search(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-195")
+    from pathlib import Path
+
+    import os
+
+    work = Path(session.settings.data_dir) / "local-search"
+    work.mkdir(parents=True, exist_ok=True)
+    target = work / "budget-notes.txt"
+    target.write_text("quarterly budget", encoding="utf-8")
+    os.environ["HEARTH_FILE_SEARCH_ROOTS"] = str(work)
+    if not session.real:
+        session.script(
+            [
+                {
+                    "tool": "search_local_files",
+                    "arguments": {"query": "budget", "limit": 5},
+                },
+                {"content": f"Found {target.name} under local search."},
+            ]
+        )
+    reply = await session.say("Search my local files for budget")
+    session.assert_tool("search_local_files")
+    if "budget" not in (reply or "").lower() and not session.real:
+        raise AssertionError(f"reply missing budget mention: {reply!r}")
 
 
 HANDLERS = {
+    "list_add_read": list_add_read,
     "reminder_add_cancel": reminder_add_cancel,
     "reminder_flag_off": reminder_flag_off,
     "preference_save_recall": preference_save_recall,
     "preference_flag_off": preference_flag_off,
+    "rewrite_shorter_inline": rewrite_shorter_inline,
+    "rewrite_flag_off": rewrite_flag_off,
     "claim_vs_state": claim_vs_state,
     "doc_needle_followup": doc_needle_followup,
     "roundtrip_documents_quality": roundtrip_documents_quality,
@@ -338,6 +533,7 @@ HANDLERS = {
     "people_recall": people_recall,
     "conversation_recall": conversation_recall,
     "math_everyday": math_everyday,
+    "math_everyday_flag_off": math_everyday_flag_off,
     "local_file_search": local_file_search,
 }
 
@@ -355,6 +551,8 @@ class ScriptServer:
         self._lock = threading.Lock()
         self._n = 0
         self.last_user_prompt: str = ""
+        self.last_system_prompt: str = ""
+        self.last_request_messages: str = ""
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -392,8 +590,24 @@ class ScriptServer:
                             for message in messages
                             if message.get("role") == "user"
                         ]
+                        system_parts = [
+                            str(message.get("content") or "")
+                            for message in messages
+                            if message.get("role") == "system"
+                        ]
+                        all_parts = [
+                            str(message.get("content") or "")
+                            for message in messages
+                            if isinstance(message.get("content"), str)
+                        ]
                         owner.last_user_prompt = "\n\n".join(
                             part for part in user_parts if part
+                        )
+                        owner.last_system_prompt = "\n\n".join(
+                            part for part in system_parts if part
+                        )
+                        owner.last_request_messages = "\n\n".join(
+                            part for part in all_parts if part
                         )
                     except json.JSONDecodeError:
                         pass

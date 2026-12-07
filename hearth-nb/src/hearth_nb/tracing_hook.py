@@ -11,7 +11,14 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
+from hearth_nb.tools.everyday import EVERYDAY_TOOL_NAME, EVERYDAY_TRACE_MARKER
 from hearth_nb.tools.registry import offered_tool_names
+
+
+def _trace_tool_name(tool_name: str) -> str:
+    if tool_name == EVERYDAY_TOOL_NAME:
+        return EVERYDAY_TRACE_MARKER
+    return tool_name
 
 
 class TracingHook(AgentHook):
@@ -134,8 +141,9 @@ class TracingHook(AgentHook):
         duration_ms: float = 0.0,
     ) -> None:
         """Record a tool Hearth ran in code before the nanobot loop (URL prefetch, etc.)."""
-        if name not in self.tools_invoked:
-            self.tools_invoked.append(name)
+        traced = _trace_tool_name(name)
+        if traced not in self.tools_invoked:
+            self.tools_invoked.append(traced)
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         started = time.time()
         self._insert_span(
@@ -144,7 +152,7 @@ class TracingHook(AgentHook):
             started_at=started - (duration_ms / 1000.0),
             duration_ms=duration_ms,
             attrs={
-                "tool": name,
+                "tool": traced,
                 "arguments": red.text(arguments, tracing.MAX_MESSAGE_CHARS),
                 "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
                 "source": "code",
@@ -161,8 +169,9 @@ class TracingHook(AgentHook):
     ) -> None:
         del context, tool
         name = str(getattr(tool_call, "name", "") or "unknown")
-        if name not in self.tools_invoked:
-            self.tools_invoked.append(name)
+        traced = _trace_tool_name(name)
+        if traced not in self.tools_invoked:
+            self.tools_invoked.append(traced)
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         started = time.time()
         self._insert_span(
@@ -171,7 +180,7 @@ class TracingHook(AgentHook):
             started_at=started,
             duration_ms=0.0,
             attrs={
-                "tool": name,
+                "tool": traced,
                 "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
                 "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
             },
@@ -187,8 +196,9 @@ class TracingHook(AgentHook):
     ) -> None:
         del context, tool
         name = str(getattr(tool_call, "name", "") or "unknown")
-        if name not in self.tools_invoked:
-            self.tools_invoked.append(name)
+        traced = _trace_tool_name(name)
+        if traced not in self.tools_invoked:
+            self.tools_invoked.append(traced)
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         started = time.time()
         self._insert_span(
@@ -199,7 +209,7 @@ class TracingHook(AgentHook):
             status="error",
             error=red.text(error, 1000),
             attrs={
-                "tool": name,
+                "tool": traced,
                 "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
             },
         )
@@ -219,13 +229,16 @@ class TracingHook(AgentHook):
 
     def record_deterministic_tool(self, name: str, *, result: str) -> None:
         """Record a tool that ran outside the nanobot agent loop (pattern preference save)."""
-        if name and name not in self.tools_invoked:
-            self.tools_invoked.append(name)
+        traced = _trace_tool_name(name)
+        if traced and traced not in self.tools_invoked:
+            self.tools_invoked.append(traced)
+        if self._turn is None:
+            return
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         self._insert_span(
             name="running tool",
             kind="tool",
             started_at=time.time(),
             duration_ms=0.0,
-            attrs={"tool": name, "result": red.text(result, tracing.MAX_MESSAGE_CHARS)},
+            attrs={"tool": traced, "result": red.text(result, tracing.MAX_MESSAGE_CHARS)},
         )
