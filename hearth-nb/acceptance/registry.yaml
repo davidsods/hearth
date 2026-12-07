@@ -7,10 +7,10 @@ use_cases:
     description: Claim-versus-state oracle for save, set, cancel, update, complete, forget, and send.
     flag: null
     engine: hearth-nb
-    engine_supported: false
+    engine_supported: true
     ticket: HEA-187
     scenarios:
-      - {id: claim-vs-state-oracle, handler: claim_vs_state, status: stub, negative_control: success claim with no row change}
+      - {id: claim-vs-state-oracle, handler: claim_vs_state, negative_control: success claim with no row change}
 
   - id: reminders
     description: Add a reminder and cancel it through Telegram, plus a flag-off refusal.

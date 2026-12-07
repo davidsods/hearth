@@ -684,6 +684,11 @@ def test_prefetch_and_model_research_share_wrapper_and_egress_allowlist(
     assert isinstance(research.inner, ResearchWebPageTool)
 
     fixture_host = "hearth-eval-fixture.example"
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({fixture_host: ["203.0.113.10"]}),
+    )
     fetch_calls: list[str] = []
 
     async def allowed_fetch(url: str) -> HttpsFetchResult:

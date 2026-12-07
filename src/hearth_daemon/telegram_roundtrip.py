@@ -25,16 +25,20 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.util
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, Sequence
 
 from hearth_daemon.roundtrip_daemon import (
@@ -61,6 +65,17 @@ REPORT_SCHEMA = 2
 
 _BOT_TOKEN = re.compile(r"\b\d{8,}:[A-Za-z0-9_-]{20,}\b")
 _CASE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# Subset of the words the approval gate reads as "no" (hearth_nb.approvals.NO_PATTERNS).
+_DENY_WORD = re.compile(r"^(n|no|nope|cancel|deny|stop)[.!]?$", re.I)
+# Whole replies that only a deny branch writes (hearth_nb.approvals.handle_user_reply,
+# approval_outcome_reply, action_verify.msg_send_denied). A "no" that wrongly runs the
+# tool writes no turn trace and clears the row, so the reply is the evidence.
+_DENY_REPLY = (
+    r"OK, I didn't (?:send it|set that reminder|do that) since you said no\."
+    r"|Cancelled\. I did (?:\*\*)?not(?:\*\*)? run: .+"
+    r"|You denied approval for {action} — nothing was sent\."
+)
+_DOCUMENT_REPLY_GRADERS = ("save_preference", "non_document_math")
 
 # Spans Hearth records for a tool that ran in code, not only as an OTel tool span.
 _TOOL_SPAN_NAMES: dict[str, frozenset[str]] = {
@@ -149,7 +164,7 @@ class Credentials:
 class RoundtripCase:
     name: str
     message: str
-    expect_regex: str
+    expect_regex: str | None
     max_latency_s: float
     required_tool: str | None = None
     expect_no_tools: bool = False
@@ -157,10 +172,21 @@ class RoundtripCase:
     document_path: Path | None = None
     caption: str | None = None
     timeout_s: float | None = None
+    # Approval-deny case: the gated action that ``message`` (a "no") must refuse,
+    # after ``setup_message`` has made the bot ask for approval.
+    expect_deny: str | None = None
+    setup_message: str | None = None
+    reply_grader: str | None = None
+    earlier_document_case: RoundtripCase | None = None
 
     @property
     def needs_trace(self) -> bool:
-        return bool(self.require_trace or self.required_tool or self.expect_no_tools)
+        if self.expect_deny:  # a deny runs no turn, so there is no trace row
+            return False
+        return bool(
+            self.require_trace or self.required_tool or self.expect_no_tools
+            or self.reply_grader == "save_preference"
+        )
 
     @property
     def trace_message(self) -> str:
@@ -365,10 +391,10 @@ def load_suite(path: Path) -> RoundtripSuite:
     raw_cases = data.get("cases")
     if not isinstance(raw_cases, list) or not raw_cases:
         raise RoundtripUsage(f"{path.name} needs a non-empty cases list.")
-    cases: list[RoundtripCase] = []
-    seen: set[str] = set()
+    cases: dict[str, RoundtripCase] = {}
     for index, raw in enumerate(raw_cases, start=1):
-        cases.append(_parse_case(raw, index=index, seen=seen))
+        case = _parse_case(raw, index=index, earlier_cases=cases)
+        cases[case.name] = case
     bot = data.get("bot")
     if bot is not None and not isinstance(bot, str):
         raise RoundtripUsage(f"{path.name} bot must be a string @username when set.")
@@ -383,21 +409,34 @@ def load_suite(path: Path) -> RoundtripSuite:
     return RoundtripSuite(
         name=str(data.get("name") or path.stem),
         path=path,
-        cases=cases,
+        cases=list(cases.values()),
         bot=bot.strip() if isinstance(bot, str) and bot.strip() else None,
         repeats=suite_repeats,
     )
 
 
-def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
+def _parse_case(
+    raw: Any, *, index: int, earlier_cases: dict[str, RoundtripCase]
+) -> RoundtripCase:
     if not isinstance(raw, dict):
         raise RoundtripUsage(f"Case {index} must be a mapping.")
     name = str(raw.get("name") or "").strip()
     if not _CASE_NAME.match(name):
         raise RoundtripUsage(f"Case {index} needs a short name (letters, numbers, ., _, -).")
-    if name in seen:
+    if name in earlier_cases:
         raise RoundtripUsage(f"Duplicate case name {name!r}.")
-    seen.add(name)
+    reply_grader = raw.get("reply_grader")
+    if reply_grader is not None and reply_grader not in _DOCUMENT_REPLY_GRADERS:
+        raise RoundtripUsage(f"Case {name} has an unknown reply_grader.")
+    earlier_document_case = None
+    earlier_name = raw.get("earlier_document_case")
+    if reply_grader == "non_document_math":
+        if isinstance(earlier_name, str):
+            earlier_document_case = earlier_cases.get(earlier_name)
+        if earlier_document_case is None or not earlier_document_case.sends_document:
+            raise RoundtripUsage(f"Case {name} must reference an earlier case that sends a document.")
+    elif earlier_name is not None:
+        raise RoundtripUsage(f"Case {name} earlier_document_case requires non_document_math grading.")
     document_raw = raw.get("document")
     document_path: Path | None = None
     if document_raw is not None:
@@ -436,12 +475,13 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
         if timeout_s <= 0:
             raise RoundtripUsage(f"Case {name} timeout_s must be positive.")
     pattern = raw.get("expect_regex")
-    if not isinstance(pattern, str) or not pattern:
-        raise RoundtripUsage(f"Case {name} needs expect_regex.")
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        raise RoundtripUsage(f"Case {name} has an invalid expect_regex: {exc}") from exc
+    if pattern is not None or reply_grader is None:
+        if not isinstance(pattern, str) or not pattern:
+            raise RoundtripUsage(f"Case {name} needs expect_regex.")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise RoundtripUsage(f"Case {name} has an invalid expect_regex: {exc}") from exc
     try:
         latency = float(raw.get("max_latency_s"))
     except (TypeError, ValueError) as exc:
@@ -456,6 +496,18 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
     expect_no_tools = bool(raw.get("expect_no_tools") or False)
     if tool and expect_no_tools:
         raise RoundtripUsage(f"Case {name} cannot both require a tool and expect no tools.")
+    require_trace = bool(raw.get("require_trace") or False)
+    expect_deny = str(raw.get("expect_deny") or "").strip() or None
+    setup_message = str(raw.get("setup_message") or "").strip() or None
+    if expect_deny or setup_message:
+        if not (expect_deny and setup_message):
+            raise RoundtripUsage(f"Case {name} needs both expect_deny and setup_message.")
+        if tool or expect_no_tools or require_trace or document_path is not None:
+            raise RoundtripUsage(
+                f"Case {name} expect_deny cannot be combined with trace checks or a document."
+            )
+        if caption or not _DENY_WORD.match(message):
+            raise RoundtripUsage(f"Case {name} expect_deny needs a message such as 'no'.")
     return RoundtripCase(
         name=name,
         message=message,
@@ -463,10 +515,14 @@ def _parse_case(raw: Any, *, index: int, seen: set[str]) -> RoundtripCase:
         max_latency_s=latency,
         required_tool=tool,
         expect_no_tools=expect_no_tools,
-        require_trace=bool(raw.get("require_trace") or False),
+        require_trace=require_trace,
+        expect_deny=expect_deny,
+        setup_message=setup_message,
         document_path=document_path,
         caption=caption,
         timeout_s=timeout_s,
+        reply_grader=reply_grader,
+        earlier_document_case=earlier_document_case,
     )
 
 
@@ -539,6 +595,18 @@ def unexpected_tools(trace: dict[str, Any]) -> str | None:
     return f"expected no tools, but the trace shows {shown}"
 
 
+@cache
+def _document_roundtrip_graders() -> ModuleType:
+    # The checkout CLI runs in the daemon venv, separate from the nb runtime.
+    path = repo_root() / "hearth-nb/src/hearth_nb/test_quality/documents_roundtrip.py"
+    spec = importlib.util.spec_from_file_location("_document_roundtrip_graders", path)
+    if spec is None or spec.loader is None or not path.is_file():
+        raise RoundtripUsage("Document reply graders require the Hearth source checkout.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def grade_attempt(
     case: RoundtripCase,
     reply: str,
@@ -546,6 +614,8 @@ def grade_attempt(
     trace: dict[str, Any] | None,
     *,
     traces_path: Path | None = None,
+    approval_outcome: str | None = None,
+    send_happened: bool | None = None,
 ) -> list[str]:
     """Plain-language failures for one reply. Empty means the attempt passed."""
     failures: list[str] = []
@@ -561,8 +631,49 @@ def grade_attempt(
             extra = unexpected_tools(trace)
             if extra:
                 failures.append(extra)
-    if not re.search(case.expect_regex, reply or ""):
+    if case.expect_deny:  # fail closed: anything not positively verified fails
+        deny_reply = _DENY_REPLY.replace("{action}", re.escape(case.expect_deny))
+        if not re.fullmatch(deny_reply, (reply or "").strip(), re.S):
+            failures.append(f"reply is not the deny reply for {case.expect_deny}")
+        if approval_outcome != "denied":
+            failures.append(
+                f"approval for {case.expect_deny} is not denied "
+                f"(record: {approval_outcome or 'missing'})"
+            )
+        if send_happened is not False:
+            failures.append(
+                f"{case.expect_deny} ran after the deny"
+                if send_happened
+                else "could not check that nothing was sent"
+            )
+    if case.expect_regex is not None and not re.search(case.expect_regex, reply or ""):
         failures.append(f"reply did not match /{case.expect_regex}/")
+    if case.reply_grader == "save_preference" and trace is not None:
+        if traces_path is None:
+            failures.append("cannot locate preferences.db without the traces database path")
+        else:
+            graders = _document_roundtrip_graders()
+            ok, reason = graders.grade_save_preference_reply(
+                reply,
+                tools_invoked=trace.get("tools_invoked") or [],
+                preferences_db=traces_path.parent / "nb" / "preferences.db",
+                save_calls=graders.save_preference_calls_from_trace(trace),
+            )
+            if not ok:
+                failures.append(reason)
+    elif case.reply_grader == "non_document_math":
+        earlier_case = case.earlier_document_case
+        if earlier_case is None or earlier_case.document_path is None:
+            failures.append("missing earlier document for math grading")
+        else:
+            graders = _document_roundtrip_graders()
+            ok, reason = graders.grade_non_document_math_reply(
+                reply,
+                earlier_document_needle=earlier_case.expect_regex or "",
+                earlier_document_text=graders.read_document_text(earlier_case.document_path),
+            )
+            if not ok:
+                failures.append(reason)
     if latency_s > case.max_latency_s:
         failures.append(
             f"reply took {latency_s:.1f}s, over the {case.max_latency_s:g}s limit"
@@ -1005,6 +1116,85 @@ class SqliteTraceSource:
         finally:
             store.close()
 
+    def tool_ran_since(self, tool: str, since: float, live_since: float) -> bool | None:
+        """Whether a turn started at or after ``since`` called ``tool``.
+
+        None (unverifiable) without a db, or when no turn was recorded at or after
+        ``live_since``: an empty or stale db proves nothing.
+        """
+        from hearth_daemon.tracing import open_store_readonly
+
+        store = open_store_readonly(self.path)
+        if store is None:
+            return None
+        try:
+            live = False
+            for turn in store.recent_turns(80):
+                started = float(turn.get("started_at") or 0)
+                live = live or started >= live_since
+                if started < since:
+                    continue
+                trace =store.full_trace(str(turn.get("trace_id") or "")) or turn
+                if tool in (trace.get("tools_invoked") or []) or any(
+                    _span_names_tool(span, tool) for span in trace.get("spans") or []
+                ):
+                    return True
+            return False if live else None
+        finally:
+            store.close()
+
+
+# --------------------------------------------------------------------------- approvals
+
+
+class SqliteApprovalSource:
+    """Read-only view of hearth-nb's ``nb/approvals.db``.
+
+    The gate keeps only pending rows and deletes a row once it is answered. A
+    deny is therefore: the row was pending before we replied "no", and is gone.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def pending(self) -> set[tuple[str, str, str]] | None:
+        """(chat_id, action_type, created_at) rows, or None when unreadable."""
+        if not self.path.is_file():
+            return None
+        try:
+            uri = f"{self.path.resolve().as_uri()}?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
+                rows = conn.execute(
+                    "SELECT chat_id, action_type, created_at FROM pending_approvals"
+                ).fetchall()
+        except sqlite3.Error:
+            return None
+        return {(str(a), str(b), str(c)) for a, b, c in rows}
+
+
+def deny_outcome(
+    before: set[tuple[str, str, str]] | None,
+    after: set[tuple[str, str, str]] | None,
+    action: str,
+    *,
+    earlier: set[tuple[str, str, str]] | None,
+    asked_since: float,
+) -> str | None:
+    """"denied", "pending", or None (no record, unreadable, or ambiguous).
+
+    Only a row this attempt's setup message created counts: not in ``earlier``
+    and stamped at or after ``asked_since`` (``created_at`` has whole seconds).
+    """
+    asked = [
+        row
+        for row in (before or set()) - (earlier or set())
+        if row[1] == action
+        and datetime.fromisoformat(row[2]).timestamp() >= int(asked_since)
+    ]
+    if len(asked) != 1 or after is None:
+        return None
+    return "pending" if any(row[0] == asked[0][0] for row in after) else "denied"
+
 
 # --------------------------------------------------------------------------- Telethon
 
@@ -1360,6 +1550,7 @@ async def run_suite(
     trace_wait_s: float,
     secrets: Sequence[str] = (),
     sleep: Callable[..., Any] | None = None,
+    approval_source: Any = None,
 ) -> tuple[list[CaseResult], int]:
     pause = sleep or asyncio.sleep
     results: list[CaseResult] = []
@@ -1382,6 +1573,7 @@ async def run_suite(
                     trace_wait_s=trace_wait_s,
                     secrets=secrets,
                     sleep=pause,
+                    approval_source=approval_source,
                 )
             )
             if pause_s > 0 and not (case is suite.cases[-1] and repeat == repeats):
@@ -1471,9 +1663,19 @@ async def _one_attempt(
     trace_wait_s: float,
     secrets: Sequence[str],
     sleep: Callable[..., Any],
+    approval_source: Any = None,
 ) -> AttemptResult:
     send_and_wait = getattr(client, "send_case_and_wait", None)
+    pending_earlier = pending_before = None
+    setup_sent_at = 0.0
     try:
+        if case.expect_deny:
+            if approval_source is not None:
+                pending_earlier = approval_source.pending()
+            setup = await client.send_and_wait(bot, case.setup_message, case.reply_timeout_s)
+            setup_sent_at = setup.sent_at
+            if approval_source is not None:
+                pending_before = approval_source.pending()
         if send_and_wait is not None:
             reply = await send_and_wait(bot, case)
         else:
@@ -1507,12 +1709,30 @@ async def _one_attempt(
         trace = await _poll_trace(
             trace_source, case.trace_message, reply.sent_at, trace_wait_s, sleep
         )
+    approval_outcome: str | None = None
+    send_happened: bool | None = None
+    if case.expect_deny:
+        if approval_source is not None:
+            approval_outcome = deny_outcome(
+                pending_before,
+                approval_source.pending(),
+                case.expect_deny,
+                earlier=pending_earlier,
+                asked_since=setup_sent_at,
+            )
+        ran_since = getattr(trace_source, "tool_ran_since", None)
+        if ran_since is not None:
+            # Give a wrongly started turn time to be written before looking.
+            await sleep(trace_wait_s)
+            send_happened = ran_since(case.expect_deny, reply.sent_at, setup_sent_at)
     failures = grade_attempt(
         case,
         reply.text,
         reply.latency_s,
         trace,
         traces_path=traces_path,
+        approval_outcome=approval_outcome,
+        send_happened=send_happened,
     )
     model = None
     trace_id = None
@@ -1705,7 +1925,7 @@ async def _cmd_login(store: MergedCredentialStore, login_fn: Callable[..., Any])
     return EXIT_OK
 
 
-async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCredentialStore, trace_source: Any, login_fn: Any, sleep: Callable[..., Any] | None) -> int:
+async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCredentialStore, trace_source: Any, login_fn: Any, sleep: Callable[..., Any] | None, approval_source: Any = None) -> int:
     del login_fn
     try:
         suite = load_suite(resolve_cases_path(args.cases))
@@ -1835,6 +2055,8 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
             bot=bot,
             repeats=args.repeats,
             trace_source=source,
+            approval_source=approval_source
+            or SqliteApprovalSource(traces_path.parent / "nb" / "approvals.db"),
             traces_path=traces_path,
             min_rate=args.min_pass_rate,
             pause_s=max(0.0, args.pause),
@@ -1922,6 +2144,7 @@ def execute(
     trace_source: Any = None,
     login_fn: Callable[..., Any] | None = None,
     sleep: Callable[..., Any] | None = None,
+    approval_source: Any = None,
 ) -> int:
     """Run the CLI. Tests inject a fake client, credential store, and trace source."""
     parser = _parser()
@@ -1945,6 +2168,7 @@ def execute(
                 trace_source=trace_source,
                 login_fn=login_fn,
                 sleep=sleep,
+                approval_source=approval_source,
             )
         )
     except RoundtripUsage as exc:
