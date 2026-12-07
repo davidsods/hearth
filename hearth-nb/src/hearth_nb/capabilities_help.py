@@ -12,6 +12,7 @@ _REAL_CAPABILITY_LINES: dict[str, str] = {
     "search_local_files": "Search files on your Mac",
     "search_web": "Look things up on the public web",
     "research_web_page": "Open and read a public web page you name",
+    "list_calendar_events": "Read your macOS Calendar (today, tomorrow, weekdays)",
     "propose_skill": "Draft new skills (with your approval)",
     "list_skills": "List saved skills",
     "invoke_skill": "Run an enabled skill",
@@ -58,9 +59,13 @@ def user_message_requests_capabilities_help(text: str) -> bool:
 
 
 def _real_tool_names(*, web_research_enabled: bool) -> list[str]:
+    from hearth_nb.tools.catalog import tool_name_offered_to_model
+
     names: list[str] = []
     for entry in HEARTH_TOOL_CATALOG:
-        if entry.status != "real":
+        if entry.status != "real" and not (
+            entry.name == "list_calendar_events" and tool_name_offered_to_model(entry.name)
+        ):
             continue
         if not web_research_enabled and entry.name in ("search_web", "research_web_page"):
             continue
@@ -69,6 +74,8 @@ def _real_tool_names(*, web_research_enabled: bool) -> list[str]:
 
 
 def _unavailable_categories() -> list[str]:
+    from hearth_nb.calendar_read import nb_calendar_read_enabled
+
     seen: set[str] = set()
     labels: list[str] = []
     for entry in HEARTH_TOOL_CATALOG:
@@ -79,6 +86,8 @@ def _unavailable_categories() -> list[str]:
         elif "email" in entry.name or "mail" in entry.notes.lower():
             key = "email"
         elif "calendar" in entry.name:
+            if nb_calendar_read_enabled() and entry.name == "list_calendar_events":
+                continue
             key = "calendar"
         elif "reminder" in entry.name:
             key = "reminders"

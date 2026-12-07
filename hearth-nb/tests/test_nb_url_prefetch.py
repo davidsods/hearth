@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from hearth_nb.url_prefetch import (
     HEARTH_NB_URL_PREFETCH_ENABLED_ENV,
     url_prefetch_user_message,
 )
+from hearth_nb.web_turn_reply import HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
@@ -46,6 +48,21 @@ def test_prefetch_skipped_when_flag_disabled(monkeypatch: pytest.MonkeyPatch) ->
         )
     )
     assert out is None
+
+
+def test_prefetch_runs_when_flag_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(HEARTH_NB_URL_PREFETCH_ENABLED_ENV, raising=False)
+    out = asyncio.run(
+        url_prefetch_user_message(
+            "Fetch https://example.com/x",
+            tool_profile="all",
+            web_research_enabled=True,
+            research_tool=_StubResearchTool(
+                "Content from https://example.com/x:\n\nhello"
+            ),
+        )
+    )
+    assert out is not None
 
 
 def test_prefetch_skipped_without_https_url(url_prefetch_on: None) -> None:
@@ -293,6 +310,7 @@ def test_chat_prefetches_before_ollama_sees_the_turn(
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.setenv(HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV, "1")
 
     from hearth_nb.web_search_runtime import HttpsFetchResult
 
@@ -307,10 +325,11 @@ def test_chat_prefetches_before_ollama_sees_the_turn(
     _url = "https://hearth-eval-fixture.example/doc"
     _title = "Hearth eval fixture"
     scripted = "Rome is the capital of Italy."
-    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": scripted}]))
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": f"{scripted} 【source】"}]))
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
     prompt = "Please fetch https://hearth-eval-fixture.example/doc and summarize it."
     reply = asyncio.run(chat(prompt, approval_gate=gate, chat_id="prefetch-test"))
+    assert not re.search(r"【[^】]*】", reply)
     ok, reason = visible_sources_strict(reply, url=_url, title=_title)
     if not ok:
         pytest.xfail(f"HEA-178: {reason}")

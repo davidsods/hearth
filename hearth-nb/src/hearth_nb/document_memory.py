@@ -71,6 +71,9 @@ class HearthDbStore:
                 """
             )
             self._conn.commit()
+            from hearth_nb.notebook.store import init_notebook_schema
+
+            init_notebook_schema(self._conn)
 
     def upsert_thread_document(
         self,
@@ -192,6 +195,17 @@ class HearthDbStore:
         return PreferenceFact(
             key=cleaned_key, value=cleaned_value, source=source, updated_at=updated
         )
+
+    def delete_preference(self, key: str) -> bool:
+        cleaned_key = key.strip().lower().replace(" ", "_")
+        if not cleaned_key:
+            return False
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM preferences WHERE key = ?", (cleaned_key,)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def get_preference(self, key: str) -> PreferenceFact | None:
         cleaned_key = key.strip().lower().replace(" ", "_")

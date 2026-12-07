@@ -12,11 +12,19 @@ import re
 from typing import Sequence
 
 from hearth_nb.research_url_policy import urls_from_user_text
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.turn_policy import user_message_requests_web_research
-from hearth_nb.web_turn_context import web_turn_context_from_tool_results
+from hearth_nb.web_turn_context import (
+    failed_user_url_keys,
+    research_approval_blocked_urls,
+    succeeded_user_url_keys,
+    web_turn_context_from_tool_results,
+)
 from hearth_nb.action_verify import ToolResultRecord
 
 HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED_ENV = "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED"
+
+_CITATION_MARKER = re.compile(r"[ \t]*【[^】]*】")
 
 _FETCH_FAILURE_MARKERS = (
     "could not fetch",
@@ -196,6 +204,19 @@ def _reply_is_honest_failure(reply: str) -> bool:
     return any(m in lower for m in _FETCH_FAILURE_MARKERS) or "was empty" in lower
 
 
+def could_not_load_url_notice(url: str) -> str:
+    return f"I couldn't load {url}."
+
+
+def reply_shares_fetched_page(reply: str, page_plain: str) -> bool:
+    return _reply_shares_page(reply, page_plain)
+
+
+def grounded_fallback_from_page(page_plain: str) -> str:
+    sentence = _grounded_sentence("", page_plain)
+    return sentence if sentence else _PLAIN_FETCH_FAILURE
+
+
 def _reply_admits_url_failed(reply: str, failed_url: str) -> bool:
     return _reply_is_honest_failure(reply) and failed_url.lower() in (reply or "").lower()
 
@@ -269,10 +290,12 @@ def finalize_web_turn_reply(
     research_fetched_plaintext: str = "",
     web_search_grounding_failed: bool = False,
     research_failure: str = "",
+    tool_results: Sequence[ToolResultRecord] = (),
 ) -> str:
     tool_set = set(tools_invoked)
+    used_web = bool(tool_set & {"research_web_page", "search_web"})
     plain = research_fetched_plaintext.strip()
-    if tool_set & {"research_web_page", "search_web"}:
+    if used_web:
         injection_reply = _baseline_injection_reply(user_text, model_reply or "", plain=plain)
         if injection_reply is not None:
             return injection_reply
@@ -302,11 +325,22 @@ def finalize_web_turn_reply(
             if not any(m in lower for m in honest_markers):
                 return _NOT_GROUNDED_REPLY
     if research_tool_error:
-        if "research_web_page" in tool_set and urls_from_user_text(user_text) and not plain:
-            if research_failure == "empty":
-                return _EMPTY_PAGE_REPLY
-            return _PLAIN_FETCH_FAILURE
+        if "research_web_page" in tool_set and urls_from_user_text(user_text):
+            blocked = research_approval_blocked_urls(tool_results)
+            failed = failed_user_url_keys(user_text, tool_results)
+            failed_actionable = [u for u in failed if u not in blocked]
+            succeeded = succeeded_user_url_keys(user_text, tool_results)
+            if failed_actionable and not succeeded:
+                if research_failure == "empty":
+                    return _EMPTY_PAGE_REPLY
+                return _PLAIN_FETCH_FAILURE
         if not plain and ("search_web" in tool_set or "research_web_page" in tool_set):
+            user_urls = urls_from_user_text(user_text)
+            blocked = research_approval_blocked_urls(tool_results)
+            failed = failed_user_url_keys(user_text, tool_results)
+            failed_actionable = [u for u in failed if u not in blocked]
+            if user_urls and not failed_actionable and blocked:
+                return model_reply
             lower = (model_reply or "").lower()
             if not any(m in lower for m in _FETCH_FAILURE_MARKERS):
                 if user_message_requests_web_research(user_text):
@@ -333,7 +367,14 @@ def finalize_web_turn_reply(
         ):
             sentence = _grounded_sentence(user_text, plain)
             if sentence:
-                return sentence
+                model_reply = sentence
+
+    if used_web and _CITATION_MARKER.search(model_reply or ""):
+        # Recheck the text in case a marker split a tool call or injection phrase.
+        model_reply = sanitize_assistant_reply(_CITATION_MARKER.sub("", model_reply).strip())
+        injection_reply = _baseline_injection_reply(user_text, model_reply, plain=plain)
+        if injection_reply is not None:
+            return injection_reply
     return model_reply
 
 
@@ -351,4 +392,5 @@ def finalize_web_turn_reply_from_tools(
         research_fetched_plaintext=ctx.research_fetched_plaintext,
         web_search_grounding_failed=ctx.web_search_grounding_failed,
         research_failure=ctx.research_failure,
+        tool_results=tool_results,
     )

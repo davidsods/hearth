@@ -27,6 +27,7 @@ from hearth_nb.eval.capture import load_draft_from_store, telegram_badreply_repl
 from hearth_nb import tracing as trace_db
 from nanobot.bus.events import InboundMessage
 from hearth_nb.integrity_hook import finalize_turn_reply
+from hearth_nb import test_bot_token as token_mod
 from hearth_nb.test_bot_token import require_test_bot_token
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
@@ -72,6 +73,11 @@ def _home_with_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     env_path.parent.mkdir(parents=True)
     env_path.write_text(f"HEARTH_TELEGRAM_BOT_TOKEN={TOKEN}\n", encoding="utf-8")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv(token_mod.BOT_ENV_VAR, raising=False)
+    monkeypatch.setenv(token_mod.ALLOWED_IDS_ENV_VAR, "111:hearth_test_davidsods_bot")
+    monkeypatch.setattr(
+        token_mod, "_fetch_get_me", lambda _token: {"ok": True, "result": {"id": 111, "username": "hearth_test_davidsods_bot"}}
+    )
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     monkeypatch.delenv("HEARTH_TELEGRAM_ALLOW_UNRESTRICTED", raising=False)

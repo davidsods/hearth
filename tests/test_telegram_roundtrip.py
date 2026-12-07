@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -41,6 +42,8 @@ from hearth_daemon.telegram_roundtrip import (  # noqa: E402
     MergedCredentialStore,
     ReplyTimeout,
     RoundtripCase,
+    RoundtripLane,
+    RoundtripUsage,
     SessionNotAuthorized,
     SqliteTraceSource,
     TelethonMissing,
@@ -49,6 +52,7 @@ from hearth_daemon.telegram_roundtrip import (  # noqa: E402
     format_pass_rate_table,
     grade_attempt,
     load_suite,
+    run_lanes,
     tool_problem,
     trace_model_timing,
     warm_ollama_model,
@@ -126,12 +130,24 @@ class SuccessTraces:
         case = self.by[message.strip()]
         self.n += 1
         tools = [case.required_tool] if case.required_tool else []
+        spans = []
+        if case.required_tool == "save_preference":
+            spans.append(
+                {
+                    "kind": "tool",
+                    "name": "execute_tool save_preference",
+                    "attrs": {
+                        "tool": "save_preference",
+                        "arguments": '{"key": "units", "value": "metric"}',
+                    },
+                }
+            )
         return {
             "trace_id": f"trace{self.n:04d}",
             "user_message": message,
             "tools_invoked": tools,
             "model": "llama3.2",
-            "spans": [],
+            "spans": spans,
             "started_at": not_before,
         }
 
@@ -193,13 +209,27 @@ def test_full_suite_has_broad_coverage() -> None:
     assert suite.name == "full"
 
 
+def test_web_roundtrip_rejects_stray_citation_markers() -> None:
+    case = next(case for case in load_suite(FULL).cases if case.name == "web-japan")
+    trace = {"tools_invoked": ["search_web"]}
+    reply = "Tokyo is the capital of Japan.\n\nSources:\n- Fixture (https://example.com)"
+
+    assert not grade_attempt(case, reply, 0.1, trace)
+    for marker in ("【source】", "【3†L10-L12】"):
+        assert grade_attempt(case, f"{reply}\n{marker}", 0.1, trace)
+
+
 def test_documents_suite_loads_fixture_paths() -> None:
     suite = load_suite(DOCUMENTS)
-    assert len(suite.cases) == 3
-    for case in suite.cases:
+    documents = [case for case in suite.cases if case.sends_document]
+    assert len(documents) == 4
+    for case in documents:
         assert case.document_path is not None
         assert case.document_path.is_file()
         assert case.caption
+    preference, math = suite.cases[-2:]
+    assert math.earlier_document_case is preference
+    assert not math.needs_trace
 
 
 def test_smoke_messages_hit_expected_code_paths() -> None:
@@ -795,6 +825,206 @@ def test_fake_telethon_ignores_our_outgoing_message() -> None:
         asyncio.run(quiet.send_and_wait("@hearth_test_davidsods_bot", "ping", timeout_s=0.05))
 
 
+LANE_IDS = {
+    111: "@hearth_test_davidsods_bot",
+    222: "@hearth_test_1_davidsods_bot",
+    333: "@hearth_test_2_davidsods_bot",
+}
+
+
+class LaneRaw:
+    """One fake user session with a chat per bot.
+
+    Nothing is answered until every lane has sent, so lanes run one after another
+    would time out. Replies then land in ``reply_order``, one per poll. With
+    ``leaky`` set, get_messages returns every chat's messages, as a shared inbox would.
+    """
+
+    def __init__(
+        self,
+        reply_order: list[int],
+        *,
+        leaky: bool = False,
+        ids: dict | None = None,
+        usernames: dict | None = None,
+    ) -> None:
+        self.ids = {name: bot_id for bot_id, name in (ids or LANE_IDS).items()}
+        self.usernames = usernames or {}
+        self.pending = list(reply_order)
+        self.lanes = len(reply_order)
+        self.leaky = leaky
+        self.inbox: list[SimpleNamespace] = []
+        self.sent: list[int] = []
+        self.replied: list[int] = []
+        self.connects = 0
+        self.disconnects = 0
+
+    async def connect(self) -> None:
+        self.connects += 1
+
+    async def is_user_authorized(self) -> bool:
+        return True
+
+    async def disconnect(self) -> None:
+        self.disconnects += 1
+
+    async def get_entity(self, bot: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=self.ids[bot],
+            username=self.usernames.get(bot, bot.lstrip("@")),
+        )
+
+    def _add(self, chat_id: int, text: str, *, out: bool) -> None:
+        self.inbox.append(
+            SimpleNamespace(id=len(self.inbox) + 1, chat_id=chat_id, out=out, message=text)
+        )
+
+    async def send_message(self, entity: SimpleNamespace, text: str) -> None:
+        self._add(entity.id, text, out=True)
+        self.sent.append(entity.id)
+
+    async def get_messages(self, entity: SimpleNamespace, limit: int = 1) -> list[SimpleNamespace]:
+        await asyncio.sleep(0)
+        if self.pending and len(self.sent) == self.lanes:
+            chat_id = self.pending.pop(0)
+            self._add(chat_id, f"reply from {chat_id}", out=False)
+            self.replied.append(chat_id)
+        mine = [m for m in self.inbox if self.leaky or m.chat_id == entity.id]
+        return list(reversed(mine))[:limit]
+
+
+def _lane(tmp_path: Path, bot_id: int, *, bot: str | None = None) -> RoundtripLane:
+    path = tmp_path / f"case-{bot_id}.yaml"
+    path.write_text(
+        "name: lane\ncases:\n  - name: ping\n    message: ping\n"
+        f"    expect_regex: '^reply from {bot_id}$'\n    max_latency_s: 2\n",
+        encoding="utf-8",
+    )
+    return RoundtripLane(
+        bot=bot or LANE_IDS[bot_id],
+        suite=load_suite(path),
+        traces_path=tmp_path / f"lane-{bot_id}" / "traces.db",
+    )
+
+
+def _run_lanes(raw: LaneRaw, lanes: list[RoundtripLane]):
+    client = TelethonRoundTripClient(raw, poll_s=0.001)
+    return asyncio.run(run_lanes(client, lanes, repeats=1, pause_s=0))
+
+
+@pytest.fixture
+def lane_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "HEARTH_ALLOWED_TEST_BOT_IDS", ",".join(f"{i}:{name}" for i, name in LANE_IDS.items())
+    )
+
+    def _no_second_client(_creds: object) -> None:
+        pytest.fail("lanes must share the client they are given")
+
+    monkeypatch.setattr("hearth_daemon.telegram_roundtrip.build_raw_telethon", _no_second_client)
+
+
+@pytest.mark.usefixtures("lane_ids")
+def test_three_lanes_run_concurrently_on_one_client(tmp_path: Path) -> None:
+    raw = LaneRaw([333, 111, 222])
+    results = _run_lanes(raw, [_lane(tmp_path, bot_id) for bot_id in LANE_IDS])
+    assert (raw.connects, raw.disconnects) == (1, 1)
+    assert sorted(raw.sent) == [111, 222, 333]
+    assert list(results) == list(LANE_IDS.values())
+    for bot_id, bot in LANE_IDS.items():
+        cases, exit_code = results[bot]
+        assert exit_code == EXIT_OK
+        assert cases[0].attempts[0].reply_excerpt == f"reply from {bot_id}"
+
+
+@pytest.mark.usefixtures("lane_ids")
+@pytest.mark.parametrize("leaky", [False, True])
+def test_interleaved_replies_stay_in_their_own_lane(tmp_path: Path, leaky: bool) -> None:
+    raw = LaneRaw([222, 111], leaky=leaky)
+    results = _run_lanes(raw, [_lane(tmp_path, 111), _lane(tmp_path, 222)])
+    assert raw.replied == [222, 111]
+    for bot_id in (111, 222):
+        cases, exit_code = results[LANE_IDS[bot_id]]
+        assert exit_code == EXIT_OK
+        assert cases[0].attempts[0].reply_excerpt == f"reply from {bot_id}"
+
+
+@pytest.mark.usefixtures("lane_ids")
+def test_silent_lane_fails_alone(tmp_path: Path) -> None:
+    raw = LaneRaw([222, 222], leaky=True)
+    results = _run_lanes(raw, [_lane(tmp_path, 111), _lane(tmp_path, 222)])
+    silent, exit_code = results[LANE_IDS[111]]
+    assert exit_code == EXIT_FAIL
+    assert silent[0].attempts[0].failures == ["no reply"]
+    assert results[LANE_IDS[222]][1] == EXIT_OK
+
+
+@pytest.mark.usefixtures("lane_ids")
+@pytest.mark.parametrize("wrong_id", [999, 222])
+def test_lane_refuses_an_entity_with_the_wrong_id_before_sending(
+    tmp_path: Path, wrong_id: int
+) -> None:
+    raw = LaneRaw([111], ids={wrong_id: LANE_IDS[111]})
+    with pytest.raises(RoundtripUsage):
+        _run_lanes(raw, [_lane(tmp_path, 111)])
+    assert raw.sent == []
+    assert raw.disconnects == 1
+
+
+def test_lane_refuses_prod_entity_aliased_to_a_test_username(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test_bot = LANE_IDS[111]
+    monkeypatch.setenv("HEARTH_ALLOWED_TEST_BOT_IDS", f"999:{test_bot.lstrip('@')}")
+    raw = LaneRaw(
+        [111],
+        ids={999: test_bot},
+        usernames={test_bot: "hearth_davidsods_bot"},
+    )
+    with pytest.raises(RoundtripUsage, match="does not match"):
+        _run_lanes(raw, [_lane(tmp_path, 111)])
+    assert raw.sent == []
+    assert raw.disconnects == 1
+
+
+def test_lanes_fail_closed_without_configured_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_ALLOWED_TEST_BOT_IDS", raising=False)
+    monkeypatch.setattr(
+        "hearth_daemon.roundtrip_daemon.ALLOWED_TEST_BOTS",
+        dict.fromkeys(name.lstrip("@") for name in LANE_IDS.values()),
+    )
+    raw = LaneRaw([111])
+    with pytest.raises(RoundtripUsage):
+        _run_lanes(raw, [_lane(tmp_path, 111)])
+    assert raw.sent == []
+
+
+@pytest.mark.usefixtures("lane_ids")
+def test_lanes_must_be_distinct_allowed_bots_with_their_own_traces(tmp_path: Path) -> None:
+    one, two = _lane(tmp_path, 111), _lane(tmp_path, 222)
+    shared_db = RoundtripLane(bot=two.bot, suite=two.suite, traces_path=one.traces_path)
+    prod = _lane(tmp_path, 111, bot="@hearth_davidsods_bot")
+    for lanes in ([], [one, one], [one, shared_db], [prod]):
+        raw = LaneRaw([111])
+        with pytest.raises(RoundtripUsage):
+            _run_lanes(raw, lanes)
+        assert raw.connects == 0
+
+
+@pytest.mark.parametrize("bot", LANE_IDS.values())
+def test_cli_accepts_each_test_bot(tmp_path: Path, bot: str) -> None:
+    report = tmp_path / "r.json"
+    case = _write_case(tmp_path, "ping", "ping", "pong")
+    code = execute(
+        ["run", "--cases", str(case), "--bot", bot, "--report", str(report)],
+        credential_store=_store(tmp_path / "state"),
+    )
+    assert code == EXIT_NO_SESSION
+    assert json.loads(report.read_text(encoding="utf-8"))["bot"] == bot
+
+
 def test_unauthorized_raw_client_does_not_start_login() -> None:
     class Raw:
         def __init__(self) -> None:
@@ -850,11 +1080,30 @@ def test_warm_ollama_model_uses_injected_http_post() -> None:
     assert result.first_token_s is not None
 
 
-def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(
+    ("preference_reply", "math_reply", "failed_case", "failure"),
+    [
+        ("好，已保存。", "391", None, None),
+        ("I could not save your preference.", "391", "doc-save-preference", "confirmation"),
+        ("Saved.", "391. Sam owns the project.", "math-after-doc", "hijacked"),
+    ],
+)
+def test_document_case_roundtrip(
+    tmp_path: Path,
+    preference_reply: str,
+    math_reply: str,
+    failed_case: str | None,
+    failure: str | None,
+) -> None:
     from hearth_nb.test_quality.documents_roundtrip import validate_documents_yaml
 
     validate_documents_yaml()
     suite = load_suite(DOCUMENTS)
+    preferences_db = tmp_path / "nb" / "preferences.db"
+    preferences_db.parent.mkdir()
+    with sqlite3.connect(preferences_db) as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
 
     def _fixture_has_needle(path: Path, needle: str) -> bool:
         if path.suffix.lower() == ".txt":
@@ -866,12 +1115,16 @@ def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[s
     def _doc_reply(text: str, nth: int) -> str:
         del nth
         for case in suite.cases:
+            if text != case.trace_message:
+                continue
+            if case.name == "doc-save-preference":
+                return preference_reply
+            if case.name == "math-after-doc":
+                return math_reply
             if not case.sends_document or case.document_path is None:
                 continue
-            key = (case.caption or case.message or "").strip()
-            if text != key:
-                continue
             needle = case.expect_regex
+            assert needle is not None
             if "control" in case.name or "no-needle" in case.name:
                 return "I do not see a token in this file."
             if "pdf" in case.name:
@@ -896,15 +1149,27 @@ def test_document_case_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[s
             "@hearth_test_davidsods_bot",
             "--report",
             str(report),
+            "--target",
+            "nb",
+            "--traces-db",
+            str(tmp_path / "traces.db"),
         ],
         client=client,
         credential_store=_store(tmp_path / "state", api=True, session="sess"),
         trace_source=SuccessTraces(suite),
     )
-    assert code == EXIT_OK
-    assert len(client.files) == len(suite.cases)
     payload = json.loads(report.read_text(encoding="utf-8"))
-    assert payload["cases"][0]["attempts"][0]["overhead_s"] is not None
+    attempts = {case["name"]: case["attempts"][0] for case in payload["cases"]}
+    assert code == (EXIT_FAIL if failed_case else EXIT_OK)
+    assert [name for name, attempt in attempts.items() if not attempt["ok"]] == (
+        [failed_case] if failed_case else []
+    )
+    if failed_case and failure:
+        assert failure in attempts[failed_case]["failures"][0]
+    assert len(client.files) == 4
+    assert client.sent == ["What is 17 * 23?"]
+    assert attempts["doc-txt-needle"]["overhead_s"] is not None
+    assert attempts["math-after-doc"]["trace_id"] is None
 
 
 def test_pass_rate_table_marks_failure() -> None:
@@ -1029,6 +1294,155 @@ def test_roundtrip_docs_and_yaml_have_no_bot_token() -> None:
         assert "write-baseline-metrics" not in text
 
 
+DENIED_LINE = "You denied approval for send_outbound_message — nothing was sent."
+DENY_YAML = """name: deny
+repeats: 1
+cases:
+  - name: send-denied
+    setup_message: send a message to Sam saying hi
+    message: "no"
+    expect_deny: send_outbound_message
+    expect_regex: "You denied approval for send_outbound_message — nothing was sent"
+    max_latency_s: 5
+"""
+
+
+class DenyTraces:
+    """A deny writes no turn, so find_trace never matches."""
+
+    def __init__(self, *, sent: bool = False) -> None:
+        self.sent = sent
+
+    def find_trace(self, message: str, not_before: float) -> None:
+        return None
+
+    def tool_ran_since(self, tool: str, since: float, live_since: float) -> bool:
+        return self.sent
+
+
+def _run_deny(
+    tmp_path: Path,
+    *,
+    reply: str = DENIED_LINE,
+    sent: bool = False,
+    asked: bool = True,
+    cleared: bool = True,
+    leftover: bool = False,
+    regex: str | None = None,
+) -> tuple[int, list[str]]:
+    from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+
+    from hearth_daemon.telegram_roundtrip import SqliteApprovalSource
+
+    db = tmp_path / "approvals.db"
+    gate = ApprovalGate(PendingApprovalStore(db))
+
+    def ask() -> None:
+        gate.request(
+            "42",
+            action_type="send_outbound_message",
+            impact=ImpactTag.OUTBOUND,
+            summary="send hi",
+        )
+
+    if leftover:  # still pending from an earlier run; the gate absorbs the setup message
+        ask()
+
+    def reply_for(text: str, nth: int) -> str:
+        if text != "no":
+            if asked and not leftover:
+                ask()
+            return "I need your approval"
+        if cleared:
+            # What a deny does to the store; handle_user_reply needs nanobot (nb venv only).
+            gate.clear("42")
+        return reply
+
+    cases = tmp_path / "deny.yaml"
+    body = DENY_YAML
+    if regex:
+        body = re.sub(r"expect_regex: .*", lambda _: f'expect_regex: "{regex}"', body)
+    cases.write_text(body, encoding="utf-8")
+    report = tmp_path / "report.json"
+    code = execute(
+        ["run", "--cases", str(cases), "--report", str(report), "--pause", "0",
+         "--trace-wait", "0", "--no-warm", "--traces-db", str(tmp_path / "traces.db")],
+        client=ScriptedClient(reply_for),
+        credential_store=_store(tmp_path / "creds", api=True, session="1ByRoundtripSessionValue"),
+        trace_source=DenyTraces(sent=sent),
+        approval_source=SqliteApprovalSource(db),
+    )
+    attempt = json.loads(report.read_text(encoding="utf-8"))["cases"][0]["attempts"][0]
+    return code, attempt["failures"]
+
+
+def test_deny_without_trace_passes(tmp_path: Path) -> None:
+    assert _run_deny(tmp_path) == (EXIT_OK, [])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"sent": True}, "ran after the deny"),
+        ({"asked": False}, "record: missing"),
+        ({"cleared": False}, "record: pending"),
+        ({"leftover": True}, "record: missing"),
+        # What the send tool says when a "no" wrongly runs it.
+        (
+            {
+                "reply": "I cannot send messages to other people yet — "
+                "nothing was sent to 'Sam'.",
+                "regex": "nothing was sent",
+            },
+            "not the deny reply",
+        ),
+        ({"reply": "Done, I sent it.", "regex": "sent"}, "not the deny reply"),
+        ({"regex": "something else"}, "did not match"),
+    ],
+)
+def test_deny_fails(tmp_path: Path, kwargs: dict, expected: str) -> None:
+    code, failures = _run_deny(tmp_path, **kwargs)
+    assert code == EXIT_FAIL
+    assert len(failures) == 1 and expected in failures[0]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "OK, I didn't send it since you said no.",
+        "Cancelled. I did **not** run: send hi",
+        "Cancelled. I did not run: send hi",
+    ],
+)
+def test_deny_accepts_gate_replies(tmp_path: Path, reply: str) -> None:
+    assert _run_deny(tmp_path, reply=reply, regex="Cancelled|said no") == (EXIT_OK, [])
+
+
+def test_require_trace_without_trace_still_fails() -> None:
+    case = RoundtripCase("n", "hi", "ok", 5.0, require_trace=True)
+    assert "no HEA-77 trace" in grade_attempt(case, "ok", 0.1, None)[0]
+
+
+def test_sqlite_tool_ran_since_ignores_earlier_turns(tmp_path: Path) -> None:
+    from hearth_daemon.tracing import TraceStore
+
+    db = tmp_path / "traces.db"
+    assert SqliteTraceSource(db).tool_ran_since("send_outbound_message", 0.0, 0.0) is None
+    TraceStore(db).close()
+    # Empty db: nothing can be verified.
+    assert SqliteTraceSource(db).tool_ran_since("send_outbound_message", 0.0, 0.0) is None
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO turns (trace_id, started_at, tools_invoked) VALUES (?,?,?)",
+            ("abc", 100.0, json.dumps(["send_outbound_message"])),
+        )
+    source = SqliteTraceSource(db)
+    assert source.tool_ran_since("send_outbound_message", 99.0, 99.0) is True
+    assert source.tool_ran_since("send_outbound_message", 101.0, 99.0) is False
+    # Stale db: no turn since the setup message.
+    assert source.tool_ran_since("send_outbound_message", 102.0, 101.0) is None
+
+
 def _case_name(suite, message: str) -> str:
     for case in suite.cases:
         if case.message == message:
@@ -1062,3 +1476,46 @@ def _write_case(
         encoding="utf-8",
     )
     return path
+
+def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: Path) -> None:
+    from hearth_daemon.telegram_roundtrip import RoundtripCase, grade_attempt
+
+    case = RoundtripCase(
+        name="doc-save-preference",
+        message=None,
+        expect_regex=None,
+        max_latency_s=90,
+        required_tool="save_preference",
+        require_trace=True,
+        document_path=tmp_path / "pref.txt",
+        caption="Remember my units from this file.",
+        reply_grader="save_preference",
+    )
+    case.document_path.write_text("Preferred units: metric.\n", encoding="utf-8")
+    db = tmp_path / "nb" / "preferences.db"
+    db.parent.mkdir()
+    import sqlite3
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    traces_path = tmp_path / "traces.db"
+    traces_path.write_bytes(b"")
+    trace = {
+        "tools_invoked": ["save_preference"],
+        "spans": [
+            {
+                "kind": "tool",
+                "attrs": {
+                    "tool": "save_preference",
+                    "arguments": '{"key": "favorite_color", "value": "blue"}',
+                },
+            }
+        ],
+    }
+    failures = grade_attempt(
+        case, "Saved.", 0.1, trace, traces_path=traces_path
+    )
+    assert failures
+    assert any("this attempt" in item for item in failures)
+
