@@ -1,7 +1,7 @@
 """Acceptance scenarios. Stubs exist so coverage can see them; gaps are not executed.
 
-Implemented: reminder add→cancel, preference save→recall, and the flag-off
-refusals for those two. Everything else stays a skeleton until its ticket lands.
+Implemented scenarios cover reminders, preferences, documents, and multi-turn
+context, alongside the test-quality checks.
 
 ScriptServer is the stdlib streaming stand-in for CI. tests/e2e/fake_ollama.py
 drops tool-call deltas on the streaming path nanobot always uses, so this
@@ -423,8 +423,21 @@ async def mcp_tool_call(session: AcceptanceSession) -> None:
 
 
 async def multi_turn_context(session: AcceptanceSession) -> None:
-    del session
-    await _gap("HEA-194")
+    first = "I'm choosing a layout. Ask whether I want the blue layout."
+    followup = "Yes. Which color did I choose?"
+    session.script([
+        {"content": "Would you like the blue layout?"},
+        {"content": "You chose blue."},
+    ])
+    earlier_reply = await session.say(first)
+    reply = await session.say(followup)
+    if session.server is not None:
+        assert session.server.last_messages[1:] == [
+            {"role": "user", "content": first},
+            {"role": "assistant", "content": earlier_reply},
+            {"role": "user", "content": followup},
+        ]
+    assert "blue" in reply.lower(), reply
 
 
 async def notes_save_recall(session: AcceptanceSession) -> None:
@@ -551,6 +564,7 @@ class ScriptServer:
         self._lock = threading.Lock()
         self._n = 0
         self.last_user_prompt: str = ""
+        self.last_messages: list[dict[str, Any]] = []
         self.last_system_prompt: str = ""
         self.last_request_messages: str = ""
         owner = self
@@ -585,6 +599,7 @@ class ScriptServer:
                     try:
                         payload = json.loads(raw_body.decode("utf-8"))
                         messages = payload.get("messages") or []
+                        owner.last_messages = messages
                         user_parts = [
                             str(message.get("content") or "")
                             for message in messages

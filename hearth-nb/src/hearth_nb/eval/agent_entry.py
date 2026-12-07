@@ -19,6 +19,7 @@ import os
 import socket
 import uuid
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
@@ -83,8 +84,8 @@ def _prior_messages_from_eval_memory(runtime: EvalRuntime, chat_id: str) -> list
         return []
     prior: list[tuple[str, str]] = []
     for msg in rows[:-1]:
-        role = msg.role if msg.role in ("user", "assistant", "system") else "user"
-        prior.append((role, msg.content))
+        if msg.role in ("user", "assistant", "system"):
+            prior.append((msg.role, msg.content))
     return prior
 
 
@@ -149,6 +150,8 @@ async def run_nb_full_agent_turn(
     try:
         with block_non_loopback_connects(), enable_eval_file_search(runtime), doc_env:
             nb_settings = load_settings()
+            if nb_settings.thread_history_enabled:
+                nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
             previous_trace_id = _newest_trace_id(nb_settings)
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
             bind_eval_web_fixtures(runtime)
