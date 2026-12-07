@@ -16,6 +16,7 @@ from hearth_nb.tool_prepare import (
     PREFERENCE_INCOMPLETE_TOOLS,
     PREFERENCE_INTENT_TOOLS,
     PREFERENCE_LIST_TOOLS,
+    EVERYDAY_INTENT_TOOLS,
     SKILL_INTENT_TOOLS,
     WEB_FETCH_ONLY_TOOLS,
     WEB_INTENT_TOOLS,
@@ -66,6 +67,7 @@ class TurnIntent(str, Enum):
     BRIEFING = "briefing"
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
+    EVERYDAY = "everyday"
     REWRITE_TRANSLATE = "rewrite_translate"
     WEATHER_TIME = "weather_time"
 
@@ -135,6 +137,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
         return TurnIntent.PREFERENCE_LIST
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
+
+    from hearth_nb.everyday_runtime import nb_everyday_enabled, try_resolve_everyday
+
+    if nb_everyday_enabled() and try_resolve_everyday(stripped, data_dir=None) is not None:
+        return TurnIntent.EVERYDAY
 
     # Plain factual / chit-chat: model only, no tools.
     return TurnIntent.QUESTION_NO_TOOLS
@@ -263,6 +270,14 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=frozenset({"send_outbound_message"}),
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.EVERYDAY:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=EVERYDAY_INTENT_TOOLS,
             turn_intent=intent,
         )
 
