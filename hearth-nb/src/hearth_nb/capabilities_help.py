@@ -4,18 +4,44 @@ from __future__ import annotations
 
 import re
 
-from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG
+from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG, tool_name_offered_to_model
 
-_REAL_CAPABILITY_LINES: dict[str, str] = {
-    "save_preference": "Remember things you tell me (preferences)",
-    "list_preferences": "Recall stored preferences",
+# Tools that share a line are shown once. ``send_outbound_message`` has no line:
+# it can be offered to the model, but delivery stays off.
+_CAPABILITY_LINES: dict[str, str] = {
+    **dict.fromkeys(
+        ("save_preference", "list_preferences"),
+        "Remember and recall things you tell me",
+    ),
     "search_local_files": "Search files on your Mac",
-    "search_web": "Look things up on the public web",
-    "research_web_page": "Open and read a public web page you name",
+    **dict.fromkeys(("search_web", "research_web_page"), "Look things up on the public web"),
     "list_calendar_events": "Read your macOS Calendar (today, tomorrow, weekdays)",
-    "propose_skill": "Draft new skills (with your approval)",
-    "list_skills": "List saved skills",
-    "invoke_skill": "Run an enabled skill",
+    **dict.fromkeys(
+        (
+            "add_reminder",
+            "list_reminders",
+            "update_reminder",
+            "cancel_reminder",
+            "complete_reminder",
+        ),
+        "Set and manage reminders",
+    ),
+    **dict.fromkeys(
+        ("configure_daily_briefing", "stop_daily_briefing"), "Send you a daily briefing"
+    ),
+    **dict.fromkeys(
+        ("propose_skill", "list_skills", "invoke_skill"),
+        "Work with custom skills (draft, list, run)",
+    ),
+    "everyday_compute": "Math, units, dates, and time zones",
+    **dict.fromkeys(("add_note", "list_notes", "search_notes", "delete_note"), "Keep notes"),
+    **dict.fromkeys(
+        ("remember_person", "recall_person", "forget_person"),
+        "Remember details about people",
+    ),
+    **dict.fromkeys(
+        ("add_to_list", "remove_from_list", "read_list", "clear_list"), "Keep named lists"
+    ),
 }
 
 _MCP_ALLOWLIST_HINT = (
@@ -69,36 +95,37 @@ def capabilities_help_turn_reply(user_text: str) -> str | None:
     )
 
 
-def _real_tool_names(*, web_research_enabled: bool) -> list[str]:
-    from hearth_nb.tools.catalog import tool_name_offered_to_model
+def _enabled_tool_names(*, web_research_enabled: bool) -> list[str]:
+    """Catalog tools that work right now, in catalog order."""
+    from hearth_nb.tools.file_search import file_search_enabled
 
     names: list[str] = []
     for entry in HEARTH_TOOL_CATALOG:
-        if entry.status != "real" and not (
-            entry.name == "list_calendar_events" and tool_name_offered_to_model(entry.name)
-        ):
+        if not tool_name_offered_to_model(entry.name):
             continue
         if not web_research_enabled and entry.name in ("search_web", "research_web_page"):
+            continue
+        # With the flag off the pool registers a stub, not a real search.
+        if entry.name == "search_local_files" and not file_search_enabled():
             continue
         names.append(entry.name)
     return names
 
 
 def _unavailable_categories() -> list[str]:
-    from hearth_nb.calendar_read import nb_calendar_read_enabled
-
     seen: set[str] = set()
     labels: list[str] = []
     for entry in HEARTH_TOOL_CATALOG:
-        if entry.status == "real":
-            continue
-        if entry.name in ("send_outbound_message",):
+        # Outbound stays listed even when offered: delivery is off.
+        if entry.name == "send_outbound_message":
             key = "outbound"
+        elif tool_name_offered_to_model(entry.name):
+            continue
+        elif entry.status == "real":
+            continue
         elif "email" in entry.name or "mail" in entry.notes.lower():
             key = "email"
         elif "calendar" in entry.name:
-            if nb_calendar_read_enabled() and entry.name == "list_calendar_events":
-                continue
             key = "calendar"
         elif "reminder" in entry.name:
             key = "reminders"
@@ -107,41 +134,19 @@ def _unavailable_categories() -> list[str]:
         if key in seen:
             continue
         seen.add(key)
-        labels.append(_UNAVAILABLE_CATEGORY_LINES[key])
+        line = _UNAVAILABLE_CATEGORY_LINES[key]
+        if key == "calendar" and tool_name_offered_to_model("list_calendar_events"):
+            line = f"Creating calendar events — {_MCP_ALLOWLIST_HINT}"
+        labels.append(line)
     return labels
-
-
-def _merge_duplicate_capability_lines(tool_names: list[str]) -> list[str]:
-    lines: list[str] = []
-    prefs_done = False
-    web_done = False
-    skills_done = False
-    for name in tool_names:
-        if name in ("save_preference", "list_preferences"):
-            if not prefs_done:
-                lines.append("Remember and recall things you tell me")
-                prefs_done = True
-            continue
-        if name in ("search_web", "research_web_page"):
-            if not web_done:
-                lines.append("Look things up on the public web")
-                web_done = True
-            continue
-        if name in ("propose_skill", "list_skills", "invoke_skill"):
-            if not skills_done:
-                lines.append("Work with custom skills (draft, list, run)")
-                skills_done = True
-            continue
-        line = _REAL_CAPABILITY_LINES.get(name)
-        if line:
-            lines.append(line)
-    return lines
 
 
 def build_capabilities_help_reply(*, web_research_enabled: bool = True) -> str:
     """Plain-language inventory derived from the live tool catalog."""
-    real_names = _real_tool_names(web_research_enabled=web_research_enabled)
-    available = _merge_duplicate_capability_lines(real_names)
+    names = _enabled_tool_names(web_research_enabled=web_research_enabled)
+    available = list(
+        dict.fromkeys(_CAPABILITY_LINES[n] for n in names if n in _CAPABILITY_LINES)
+    )
     unavailable = _unavailable_categories()
 
     lines = ["I'm Hearth. Here's what I can do right now:"]
@@ -153,7 +158,9 @@ def build_capabilities_help_reply(*, web_research_enabled: bool = True) -> str:
         lines.append("")
         lines.append("Not yet:")
         lines.extend(f"• {item}" for item in unavailable)
-    ask_bits = ["remember something", "find a file on your Mac"]
+    ask_bits = ["remember something"]
+    if "search_local_files" in names:
+        ask_bits.append("find a file on your Mac")
     if web_research_enabled:
         ask_bits.append("look something up on the web")
     lines.append("")

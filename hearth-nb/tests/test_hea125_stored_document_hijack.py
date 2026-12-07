@@ -20,11 +20,18 @@ from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 _STORED_BODY = "The project budget is 42 dollars. Owner is Sam."
 
-_UNRELATED_TURNS: tuple[tuple[str, str], ...] = (
-    ("What can you do?", "I can search files, remember preferences, and read documents."),
+# HEA-246: help turns are answered without the model.
+_HELP_TURN = (
+    "What can you do?",
+    "I can search files, remember preferences, and read documents.",
+)
+
+_MODEL_TURNS: tuple[tuple[str, str], ...] = (
     ("Hello!", "Hello! How can I help?"),
     ("15% of 84", "12.6"),
 )
+
+_UNRELATED_TURNS = (_HELP_TURN, *_MODEL_TURNS)
 
 _DOC_HIJACK_REPLY = (
     "I could not find it in the part I read. The document does not mention that."
@@ -47,7 +54,11 @@ def _settings_env(
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
     monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
     monkeypatch.delenv("HEARTH_NB_DOC_FOLLOWUP_ENABLED", raising=False)
-    for name in ("HEARTH_OLLAMA_NUM_CTX", "HEARTH_INSTALL_RAM_GB"):
+    for name in (
+        "HEARTH_OLLAMA_NUM_CTX",
+        "HEARTH_INSTALL_RAM_GB",
+        "HEARTH_WEB_RESEARCH_ENABLED",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -90,7 +101,34 @@ async def _ingest_brief(
     )
 
 
-@pytest.mark.parametrize("user_text,model_reply", _UNRELATED_TURNS)
+def _assert_not_hijacked(reply: str) -> None:
+    assert "I read brief.txt" not in reply
+    low = reply.lower()
+    assert not any(marker in low for marker in _FALSE_MISS_MARKERS)
+
+
+def test_help_turn_after_document_skips_model_and_excerpt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    chat_id = "hea125-help"
+
+    async def _run() -> tuple[int, str]:
+        await _ingest_brief(settings, tmp_path, fake_ollama, chat_id)
+        ingest_requests = len(fake_ollama.state.chat_requests)
+        reply = await chat(_HELP_TURN[0], settings=settings, chat_id=chat_id)
+        return ingest_requests, reply
+
+    ingest_requests, reply = asyncio.run(_run())
+    assert len(fake_ollama.state.chat_requests) == ingest_requests
+    assert _STORED_BODY not in reply
+    _assert_not_hijacked(reply)
+
+
+@pytest.mark.parametrize("user_text,model_reply", _MODEL_TURNS)
 def test_unrelated_turn_after_document_does_not_attach_excerpt(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -107,18 +145,11 @@ def test_unrelated_turn_after_document_does_not_attach_excerpt(
         fake_ollama.state.set_chat_script(
             ChatScript(replies=[{"content": model_reply}])
         )
-        ingest_requests = len(fake_ollama.state.chat_requests)
-        reply = await chat(user_text, settings=settings, chat_id=chat_id)
-        if user_text == "What can you do?":  # HEA-246: no model call
-            assert len(fake_ollama.state.chat_requests) == ingest_requests
-        else:
-            assert "DOCUMENT_START" not in _combined_user_prompt(fake_ollama)
-        return reply
+        return await chat(user_text, settings=settings, chat_id=chat_id)
 
     reply = asyncio.run(_run())
-    assert "I read brief.txt" not in reply
-    low = reply.lower()
-    assert not any(marker in low for marker in _FALSE_MISS_MARKERS)
+    assert "DOCUMENT_START" not in _combined_user_prompt(fake_ollama)
+    _assert_not_hijacked(reply)
 
 
 @pytest.mark.parametrize("user_text,model_reply", _UNRELATED_TURNS)
