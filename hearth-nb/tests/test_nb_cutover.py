@@ -94,7 +94,11 @@ def test_cutover_on_resolves_production_when_configured(tmp_path: Path) -> None:
     assert ref.identifier == PRODUCTION_VAULT_ID
 
 
-def test_resolved_production_blocked_without_cutover(tmp_path: Path) -> None:
+def test_resolved_production_blocked_without_cutover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_CUTOVER", raising=False)
+    monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
     _production_vault(tmp_path)
     ref = resolve_nb_telegram_token_source(tmp_path, cutover_enabled=True)
     assert ref is not None
