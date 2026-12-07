@@ -48,6 +48,7 @@ from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.preference_turn import (
     apply_preference_turn_before_agent,
     reset_preference_turn_memory,
@@ -195,6 +196,7 @@ class HearthSettings:
     document_max_stored_chars: int = DOCUMENT_MAX_STORED_CHARS_DEFAULT
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
     document_qa_enabled: bool = False
+    sheets_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
 
@@ -245,6 +247,7 @@ def load_settings() -> HearthSettings:
         document_max_stored_chars=_parse_document_max_stored_chars(),
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
+        sheets_enabled=sheets_enabled_from_env(),
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
         mcp_config_path=resolve_mcp_config_path(),
