@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 from dataclasses import dataclass
 from ipaddress import ip_address
 from collections.abc import Iterable
@@ -606,12 +607,15 @@ async def chat(
         if user_message_requests_preference_save(user_text):
             untrusted_document_text = excerpt_from_rendered_document(file_context) or None
     provider = _provider(config, settings)
+    turn_source_id = source_message_id
+    if turn_source_id is None and nb_reminders_enabled():
+        turn_source_id = f"nb-turn:{uuid.uuid4()}"
     set_reminder_turn_context(
         ReminderTurnContext(
             chat_id=chat_id,
             user_turn_text=user_text,
             untrusted_document_text=untrusted_document_text,
-            source_message_id=source_message_id,
+            source_message_id=turn_source_id,
         )
     )
     if nb_briefing_enabled():
