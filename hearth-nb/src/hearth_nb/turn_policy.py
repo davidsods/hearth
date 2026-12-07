@@ -153,14 +153,36 @@ _PREFERENCE_RECALL = re.compile(
     r"^\s*what(?:'s| is|s)\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)\s*\??\s*$",
     re.IGNORECASE,
 )
+# Common paraphrases that should not depend on the model guessing.
+_PREFERENCE_RECALL_PARAPHRASE = re.compile(
+    r"^\s*(?:"
+    r"tell\s+me\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)"
+    r"|(?:do\s+you\s+know|remind\s+me(?:\s+what)?)\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)"
+    r"(?:\s+is)?"
+    r")\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def _recall_phrase_from_match(match: re.Match[str]) -> str | None:
+    phrase = next((g for g in match.groups() if g), None)
+    if phrase is None:
+        return None
+    phrase = phrase.strip().strip(".").strip()
+    return phrase or None
 
 
 def preference_recall_key(text: str) -> str | None:
     """Preference key for a 'what is my <fact>?' question, or None."""
-    match = _PREFERENCE_RECALL.match(text.strip())
+    stripped = text.strip()
+    match = _PREFERENCE_RECALL.match(stripped)
+    if match is None:
+        match = _PREFERENCE_RECALL_PARAPHRASE.match(stripped)
     if match is None:
         return None
-    phrase = match.group(1).strip().strip(".").strip()
+    phrase = _recall_phrase_from_match(match)
+    if phrase is None:
+        return None
     if not phrase:
         return None
     key = phrase.lower().replace(" ", "_").replace("-", "_")
@@ -264,6 +286,8 @@ def user_message_implies_web_research(text: str) -> bool:
 
 def user_message_requests_stub_capability(text: str) -> bool:
     """Mail/Calendar/Reminders/outbound email are stub-only until Mac bridges land."""
+    if user_message_requests_preference_recall(text):
+        return False
     lowered = text.lower()
     if re.search(
         r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?tomorrow",

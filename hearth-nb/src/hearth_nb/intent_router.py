@@ -63,6 +63,7 @@ class TurnIntent(str, Enum):
     STUB_CAPABILITY = "stub_capability"
     CAPABILITIES_HELP = "capabilities_help"
     REMINDER = "reminder"
+    NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
 
 
@@ -82,14 +83,22 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
 
+    if user_message_preference_incomplete(stripped):
+        return TurnIntent.PREFERENCE_INCOMPLETE
+    if user_message_requests_preference_recall(stripped):
+        return TurnIntent.PREFERENCE_RECALL
+
     from hearth_nb.reminders.runtime import nb_reminders_enabled
     from hearth_nb.reminders.routing import user_message_requests_reminder_action
 
     if nb_reminders_enabled() and user_message_requests_reminder_action(stripped):
         return TurnIntent.REMINDER
 
-    if user_message_preference_incomplete(stripped):
-        return TurnIntent.PREFERENCE_INCOMPLETE
+    from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
+
+    if nb_lists_enabled() and user_message_requests_list_action(stripped):
+        return TurnIntent.NAMED_LIST
+
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
     from hearth_nb.tools.gated_send import gated_send_enabled, user_message_requests_gated_send
@@ -110,8 +119,6 @@ def classify_turn_intent(user_text: str) -> TurnIntent:
         return TurnIntent.PREFERENCE_LIST
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
-    if user_message_requests_preference_recall(stripped):
-        return TurnIntent.PREFERENCE_RECALL
 
     # Plain factual / chit-chat: model only, no tools.
     return TurnIntent.QUESTION_NO_TOOLS
@@ -211,6 +218,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=reminder_tool_allowlist(stripped),
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.NAMED_LIST:
+        from hearth_nb.lists.runtime import list_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=list_tool_allowlist(stripped),
             turn_intent=intent,
         )
 
