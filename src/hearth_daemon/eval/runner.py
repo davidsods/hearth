@@ -77,20 +77,7 @@ class EvalRunConfig:
     engine: EvalEngine = "old"
 
 
-def _apply_nb_stub_capability_flags(meta: dict[str, Any], case_name: str) -> dict[str, str | None]:
-    """Force flag-off env for stub refusal eval rows while nb reminders default on."""
-    capability = str(meta.get("capability") or "")
-    if capability != "reminder" or "stub" not in case_name.lower():
-        return {}
-    flag = "HEARTH_NB_REMINDERS_ENABLED"
-    backup = {flag: os.environ.get(flag)}
-    os.environ[flag] = "0"
-    return backup
-
-
 class HearthEvalLifecycle(CaseLifecycle):
-    _nb_stub_flag_backup: dict[str, str | None] | None = None
-
     async def setup(self) -> None:
         _current_case.set(self.case.name)
         meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
@@ -101,18 +88,6 @@ class HearthEvalLifecycle(CaseLifecycle):
             _current_mock_call_tools.set(tuple(str(t) for t in raw_tools))
         raw_reply = meta.get("mock_reply")
         _current_mock_reply.set(str(raw_reply) if raw_reply is not None else None)
-        self._nb_stub_flag_backup = _apply_nb_stub_capability_flags(meta, self.case.name or "")
-
-    async def teardown(self, result: object = None) -> None:
-        del result
-        backup = self._nb_stub_flag_backup
-        if backup:
-            for key, previous in backup.items():
-                if previous is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = previous
-        self._nb_stub_flag_backup = None
 
 
 def _effective_test_model(base: TestModel | None) -> TestModel | None:

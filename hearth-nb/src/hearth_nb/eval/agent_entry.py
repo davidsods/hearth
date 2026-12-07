@@ -83,6 +83,20 @@ def _prior_messages_from_eval_memory(runtime: EvalRuntime, chat_id: str) -> list
     return prior
 
 
+
+def _eval_case_name_and_meta() -> tuple[str, dict[str, Any]]:
+    """Case name from the shared harness ContextVar; infer reminder capability from the name."""
+    try:
+        from hearth_daemon.eval.runner import _current_case
+    except Exception:
+        return "", {}
+    name = str(_current_case.get() or "")
+    meta: dict[str, Any] = {}
+    if "remind" in name.lower():
+        meta["capability"] = "reminder"
+    return name, meta
+
+
 async def run_nb_full_agent_turn(
     runtime: EvalRuntime,
     chat_id: str,
@@ -111,6 +125,13 @@ async def run_nb_full_agent_turn(
     gate: Any = None
     previous_trace_id = ""
     hearth_db_prev = os.environ.get("HEARTH_HEARTH_DB")
+    from hearth_nb.test_quality.stub_flags import (
+        apply_nb_stub_capability_flags,
+        restore_nb_stub_capability_flags,
+    )
+
+    case_name, case_meta = _eval_case_name_and_meta()
+    stub_flag_backup = apply_nb_stub_capability_flags(case_meta, case_name)
     try:
         with block_non_loopback_connects():
             nb_settings = load_settings()
@@ -138,6 +159,7 @@ async def run_nb_full_agent_turn(
         from hearth_nb.web_search_runtime import clear_eval_web_transport
 
         clear_eval_web_transport()
+        restore_nb_stub_capability_flags(stub_flag_backup)
         if hearth_db_prev is None:
             os.environ.pop("HEARTH_HEARTH_DB", None)
         else:

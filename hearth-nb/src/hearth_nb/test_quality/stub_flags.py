@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from typing import Mapping
+from typing import Any, Mapping
 
 # Env var when set and truthy means the nb engine offers the capability (refusal not expected).
 STUB_CAPABILITY_FLAGS: dict[str, str | None] = {
@@ -48,3 +48,27 @@ def stub_refusal_expected(capability: str, env: Mapping[str, str] | None = None)
 def positive_twin_allowed(capability: str) -> bool:
     """Registry may register a flag-on twin when a flag env exists."""
     return STUB_CAPABILITY_FLAGS.get(capability) is not None
+
+def apply_nb_stub_capability_flags(meta: Mapping[str, Any] | None, case_name: str) -> dict[str, str | None]:
+    """Force flag-off env for stub refusal eval rows while nb reminders default on.
+
+    Moved out of src/hearth_daemon/eval/runner.py (frozen) so #199's PR-only
+    diff has no hearth_daemon lines. Restore with restore_nb_stub_capability_flags.
+    """
+    capability = str((meta or {}).get("capability") or "")
+    if capability != "reminder" or "stub" not in (case_name or "").lower():
+        return {}
+    flag = "HEARTH_NB_REMINDERS_ENABLED"
+    backup = {flag: os.environ.get(flag)}
+    os.environ[flag] = "0"
+    return backup
+
+
+def restore_nb_stub_capability_flags(backup: Mapping[str, str | None] | None) -> None:
+    if not backup:
+        return
+    for key, previous in backup.items():
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
