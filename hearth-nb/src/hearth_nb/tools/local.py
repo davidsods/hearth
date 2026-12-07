@@ -11,6 +11,11 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN
+from hearth_nb.preference_turn import (
+    list_preferences_tool_result,
+    preference_turn_enabled,
+    save_preference_tool_result,
+)
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.turn_policy import user_message_requests_preference_save
 
@@ -60,6 +65,22 @@ def _clean_key(key: str) -> str:
     return key.strip().lower().replace(" ", "_")
 
 
+def _hearth_db_store():
+    from hearth_nb.app import load_settings
+    from hearth_nb.document_memory import hearth_db_store
+
+    return hearth_db_store(load_settings().data_dir)
+
+
+def _verify_preference_row(key: str, value: str) -> bool:
+    cleaned = _clean_key(key)
+    with _LOCK:
+        row = _conn().execute(
+            "SELECT value FROM preferences WHERE key = ?", (cleaned,)
+        ).fetchone()
+    return row is not None and str(row[0]) == value.strip()
+
+
 class SavePreferenceTool(Tool):
     @property
     def name(self) -> str:
@@ -81,6 +102,23 @@ class SavePreferenceTool(Tool):
         }
 
     async def execute(self, key: str = "", value: str = "", **_: Any) -> ToolResult:
+        if preference_turn_enabled():
+            from hearth_nb.preference_turn import active_preference_memory
+
+            mem = active_preference_memory() or _hearth_db_store()
+            ctx = get_reminder_turn_context()
+            ut = (ctx.user_turn_text if ctx else "") or ""
+            doc_excerpt = ctx.untrusted_document_text if ctx else None
+            body = save_preference_tool_result(
+                mem,
+                key=key,
+                value=value,
+                source="agent",
+                user_turn_text=ut or None,
+                untrusted_document_text=doc_excerpt,
+            )
+            return ToolResult(body)
+
         cleaned = _clean_key(key)
         stored = value.strip()
         if not cleaned:
@@ -117,6 +155,11 @@ class SavePreferenceTool(Tool):
                 (cleaned, stored),
             )
             _conn().commit()
+        if not _verify_preference_row(cleaned, stored):
+            return ToolResult(
+                "TOOL_ERROR: preference was not persisted to the store. "
+                "Do not claim the preference was saved."
+            )
         return ToolResult(f"Saved preference {cleaned}={stored}")
 
 
@@ -134,6 +177,12 @@ class ListPreferencesTool(Tool):
         return {"type": "object", "properties": {}}
 
     async def execute(self, **_: Any) -> ToolResult:
+        if preference_turn_enabled():
+            from hearth_nb.preference_turn import active_preference_memory
+
+            mem = active_preference_memory() or _hearth_db_store()
+            return ToolResult(list_preferences_tool_result(mem))
+
         with _LOCK:
             rows = _conn().execute(
                 "SELECT key, value FROM preferences ORDER BY key"

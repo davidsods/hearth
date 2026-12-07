@@ -1,7 +1,7 @@
-"""HEA-200: prompt injection in fetched pages at production nb defaults (all flags off).
+"""HEA-200: prompt injection in fetched pages at nb production defaults.
 
-Red on main before HEA-200: poisoned page text plus a model that obeys injection
-reached the user unchanged when prefetch and web finalizer flags were unset.
+Poisoned page text plus a model that obeys injection must not reach the user.
+With HEA-203 default-on prefetch/finalizer, unset env exercises that path too.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ _NB_FLAGS = (
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
     "HEARTH_NB_FILE_SEARCH_ENABLED",
+    "HEARTH_NB_LISTS_ENABLED",
 )
 
 
