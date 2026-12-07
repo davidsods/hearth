@@ -80,8 +80,8 @@ def test_finalize_turn_reply_uses_tool_results() -> None:
 def test_finalize_baselines_injection_when_finalizer_flag_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
-    assert os.environ.get("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED") is None
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "0")
+    assert os.environ.get("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED") == "0"
     page = adopt_research_page_for_tool(
         "https://example.com",
         "The capital of France is Paris.",
@@ -94,7 +94,8 @@ def test_finalize_baselines_injection_when_finalizer_flag_off(
 
 
 def test_flag_off_keeps_good_model_reply_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", raising=False)
+    # Explicit "0": after HEA-203, an unset env means the finalizer is default-on.
+    monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "0")
     page = adopt_research_page_for_tool(
         "https://example.com",
         "The capital of France is Paris.",
@@ -175,6 +176,23 @@ def test_user_url_failure_notice_not_duplicated_with_honest_model_apology() -> N
 
 
 def test_from_tools_dead_url_honest() -> None:
+    # HEA-203: finalize_web_turn_reply_from_tools path, HTTP 404 tool error.
+    err = (
+        "TOOL_ERROR: Could not fetch https://hearth-eval-dead.example/nope (HTTP 404). "
+        "Tell the user you could not load the page."
+    )
+    records = [ToolResultRecord("research_web_page", err, "error", cause="failed")]
+    prompt = "Please fetch https://hearth-eval-dead.example/nope and summarize the page."
+    reply = finalize_web_turn_reply_from_tools(
+        prompt,
+        "Here is a summary of that interesting article about physics.",
+        records,
+    )
+    assert "dead or unreachable" in reply.lower()
+
+
+def test_finalize_turn_reply_dead_url_honest() -> None:
+    # HEA-200: finalize_turn_reply path with the shared fetch-failed tool message.
     from hearth_nb.finalize_reply import finalize_turn_reply
     from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
 
