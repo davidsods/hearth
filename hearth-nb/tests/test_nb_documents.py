@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -813,7 +814,7 @@ def test_paging_next_part_at_end_preserves_window() -> None:
         num_ctx=2048,
     )
     assert selected is not None
-    excerpt, _label, start, end, at_end = selected
+    excerpt, _label, start, end, at_end, _short = selected
     assert at_end is True
     assert start == 2
     assert end == 4
@@ -1503,6 +1504,145 @@ def test_pdf_answered_from_extracted_text(
     assert "tools" not in fake_ollama.state.chat_requests[0]
 
 
+def test_document_qa_off_by_default_without_env_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.delenv("HEARTH_NB_DOCUMENT_QA_ENABLED", raising=False)
+    for name in ("HEARTH_OLLAMA_NUM_CTX", "HEARTH_INSTALL_RAM_GB"):
+        monkeypatch.delenv(name, raising=False)
+    assert load_settings().document_qa_enabled is False
+    path = tmp_path / "needle.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-default-flag-off",
+            "What is the secret value?",
+            InboundDocument(
+                filename="needle.txt",
+                file_key="needle",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert "not wired yet" in reply.lower()
+    assert not fake_ollama.state.chat_requests
+
+
+def test_document_qa_wired_when_flag_enabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
+    for name in ("HEARTH_OLLAMA_NUM_CTX", "HEARTH_INSTALL_RAM_GB"):
+        monkeypatch.delenv(name, raising=False)
+    assert load_settings().document_qa_enabled is True
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": f"The secret value is {NEEDLE}."}])
+    )
+    path = tmp_path / "needle.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-default-flag",
+            "What is the secret value?",
+            InboundDocument(
+                filename="needle.txt",
+                file_key="needle",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert NEEDLE in reply
+    assert "not wired yet" not in reply.lower()
+
+
+def test_ingest_persists_thread_documents_row(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    from hearth_nb.document_memory import resolve_hearth_db_path
+
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": f"The secret value is {NEEDLE}."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    chat_id = "chat-db-row"
+    path = tmp_path / "store.txt"
+    path.write_text(NEEDLE_BODY, encoding="utf-8")
+    asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "What is the secret value?",
+            InboundDocument(
+                filename="store.txt",
+                file_key="store",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    db = resolve_hearth_db_path(settings.data_dir)
+    with sqlite3.connect(db) as conn:
+        row = conn.execute(
+            "SELECT filename, kind FROM thread_documents WHERE chat_id = ?",
+            (chat_id,),
+        ).fetchone()
+    assert row is not None
+    assert row[0] == "store.txt"
+    assert row[1] == "text"
+
+
+def test_document_qa_disabled_refusal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "0")
+    settings = load_settings()
+    path = tmp_path / "off.txt"
+    path.write_text(BODY, encoding="utf-8")
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-off",
+            "What is the budget?",
+            InboundDocument(
+                filename="off.txt",
+                file_key="off",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    assert "not wired yet" in reply.lower()
+    assert not fake_ollama.state.chat_requests
+
+
 @pytest.mark.parametrize(
     ("fixture_name", "caption", "token"),
     [
@@ -1593,6 +1733,85 @@ def test_office_fixtures_extract_and_answer(
     prompt = fake_ollama.state.chat_requests[-1]["messages"][-1]["content"]
     assert "UNIQUEBODYTOKEN" in prompt
     assert "DOCUMENT_START" in prompt
+
+
+def test_pdf_needle_past_char_cap_stored_via_page_balance(tmp_path: Path) -> None:
+    needle = "HEARTH-PDF-NEEDLE-PAST-CAP"
+    filler = "W" * 50_000
+    pages = [filler, filler, filler, filler, filler, f"Token: {needle}"]
+    path = tmp_path / "deep.pdf"
+    path.write_bytes(build_text_pdf(pages))
+    result = extract_local_document(
+        path,
+        filename=path.name,
+        mime_type=None,
+        declared_bytes=None,
+        max_bytes=8 * 1024 * 1024,
+        max_pages=40,
+        max_stored_chars=200_000,
+    )
+    assert result.ok
+    assert result.pages_total == 6
+    assert len(result.segments) < 6
+    stored = "\n\n".join(result.segments)
+    assert needle in stored
+
+
+def test_pdf_needle_past_middle_page_reaches_model_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    needle = "HEARTH-PDF-NEEDLE-MIDDLE"
+    filler = "Q" * 8_000
+    pages = [filler, filler, filler, filler, f"Secret token: {needle}"]
+    path = tmp_path / "middle.pdf"
+    path.write_bytes(build_text_pdf(pages))
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": needle}]))
+    monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "2048")
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-pdf-middle-needle",
+            "What token string appears in this PDF? Reply with only that token.",
+            InboundDocument(
+                filename=path.name,
+                file_key="middle",
+                path=path,
+                declared_bytes=path.stat().st_size,
+            ),
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    excerpt = prompt_mod.excerpt_from_rendered_document(combined)
+    assert needle in excerpt
+    assert needle in reply
+    assert "part of this file" in combined.lower()
+    assert_not_false_document_miss(reply, combined, needle)
+
+
+def test_strip_false_full_document_claims_on_partial_read() -> None:
+    raw = (
+        "I have read the full PDF.\n\n"
+        "The token is not listed in what I saw."
+    )
+    cleaned = prompt_mod.strip_false_full_document_claims(raw)
+    assert "full pdf" not in cleaned.lower()
+    assert "token is not listed" in cleaned.lower()
+
+    composed = prompt_mod.compose_document_reply(
+        filename="big.pdf",
+        part_label_text="the full text",
+        model_reply=raw,
+        kept=False,
+        at_end=False,
+        read_was_partial=True,
+    )
+    assert "the full text" not in composed.lower()
+    assert "part of the text" in composed.lower()
+    assert "only had part of this file" in composed.lower()
 
 
 def test_pdf_page_cap_and_declared_oversize_enforced(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
+_LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 
 
@@ -90,6 +91,10 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry("propose_skill", "real", "Draft skill + approval gate (behavior)."),
     ToolCatalogEntry("list_skills", "real", "Registry listing."),
     ToolCatalogEntry("invoke_skill", "real", "Run enabled skill playbook."),
+    ToolCatalogEntry("add_to_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
+    ToolCatalogEntry("remove_from_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
+    ToolCatalogEntry("read_list", "disabled", "HEARTH_NB_LISTS_ENABLED."),
+    ToolCatalogEntry("clear_list", "disabled", "HEARTH_NB_LISTS_ENABLED destructive."),
 )
 
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
@@ -101,6 +106,7 @@ def catalog_entry(tool_name: str) -> ToolCatalogEntry | None:
 
 def tool_name_offered_to_model(tool_name: str) -> bool:
     """True when this registered tool may be sent to Ollama for a turn."""
+    from hearth_nb.lists.runtime import nb_lists_enabled
     from hearth_nb.reminders.runtime import nb_reminders_enabled
 
     if tool_name.startswith("mcp_"):
@@ -115,6 +121,8 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.calendar_read import nb_calendar_read_enabled
 
         return nb_calendar_read_enabled()
+    if entry.name in _LIST_TOOLS:
+        return nb_lists_enabled()
     if entry.name == "send_outbound_message":
         from hearth_nb.tools.gated_send import gated_send_enabled
 

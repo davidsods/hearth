@@ -14,6 +14,7 @@ STUB_CAPABILITY_FLAGS: dict[str, str | None] = {
     "preference": "HEARTH_NB_PREFERENCE_TURN_ENABLED",
     "skill": "HEARTH_NB_SKILLS_ENABLED",
     "mcp": "HEARTH_MCP_ENABLED",
+    "list": "HEARTH_NB_LISTS_ENABLED",
 }
 
 # #137 parity: unavailable copy should still match these engine snippets when present.
@@ -21,6 +22,7 @@ ENGINE_UNAVAILABLE_SNIPPETS: dict[str, str] = {
     "reminder": "can't set reminders",
     "email": "can't send or search email",
     "calendar": "can't read your calendar",
+    "list": "can't update your lists",
 }
 
 

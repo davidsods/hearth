@@ -55,6 +55,11 @@ def _turn_memory() -> HearthDbStore | None:
     return _TURN_MEMORY.get()
 
 
+def active_preference_memory() -> HearthDbStore | None:
+    """Bound hearth.db for this turn (preference save/list tools)."""
+    return _TURN_MEMORY.get()
+
+
 def _preference_key_in_turn(key: str, user_turn_text: str | None) -> bool:
     cleaned = key.strip().lower().replace(" ", "_")
     if not cleaned or not (user_turn_text or "").strip():
@@ -134,6 +139,12 @@ def save_preference_tool_result(
         fact = memory.set_preference(key, value, source=source)
     except ValueError as exc:
         return f"TOOL_ERROR: {exc} Do not claim the preference was saved."
+    verified = memory.get_preference(fact.key)
+    if verified is None or verified.value != fact.value:
+        return (
+            "TOOL_ERROR: preference was not persisted to the store. "
+            "Do not claim the preference was saved."
+        )
     return f"Saved preference {fact.key}={fact.value}"
 
 
