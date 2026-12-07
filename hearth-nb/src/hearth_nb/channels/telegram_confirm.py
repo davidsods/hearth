@@ -157,14 +157,8 @@ def callback_store_for_gate(gate: ApprovalGate) -> ApprovalCallbackStore:
     return _CALLBACK_BY_DB[key]
 
 
-def approval_reply_buttons(
-    gate: ApprovalGate,
-    chat_id: str,
-    user_id: str,
-) -> list[list[str]]:
-    if not confirm_buttons_enabled_from_env():
-        return []
-    if not gate.has_pending(chat_id) or gate.pending_expired(chat_id):
+def issue_confirm_buttons(gate: ApprovalGate, chat_id: str, user_id: str) -> list[list[str]]:
+    if gate.pending_expired(chat_id):
         return []
     issue = callback_store_for_gate(gate).issue_pair(chat_id, user_id)
     return issue.buttons

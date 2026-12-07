@@ -239,16 +239,17 @@ class HearthTelegramChannel(TelegramChannel):
             int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
         ):
             return
-        token = str(query.data or "")
+        label = str(query.data or "")
         if confirm_buttons_enabled_from_env():
-            await self._handle_confirm_callback(query, user, int(chat_id), token)
+            await self._handle_confirm_callback(query, user, int(chat_id), label)
             return
         await query.answer()
+        # Security fix vs main: bind callback turns to the tapping user, not chat_id.
         await self._handle_message(
             sender_id=str(user.id),
             chat_id=str(chat_id),
-            content=token,
-            metadata={"is_callback": True, "button_label": token},
+            content=label,
+            metadata={"is_callback": True, "button_label": label},
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
         )
 
@@ -524,7 +525,8 @@ async def deliver_turn(
     if gate.has_pending(chat_id):
         decision = gate.handle_user_reply(chat_id, message.content)
         if decision:
-            callback_store_for_gate(gate).clear_chat(chat_id)
+            if confirm_buttons_enabled_from_env():
+                callback_store_for_gate(gate).clear_chat(chat_id)
             await channel.send(
                 OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
             )

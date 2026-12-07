@@ -6,7 +6,7 @@ from pathlib import Path
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.app import HearthSettings
-from hearth_nb.channels.telegram_confirm import approval_reply_buttons as _confirm_buttons
+from hearth_nb.channels.telegram_confirm import confirm_buttons_enabled_from_env, issue_confirm_buttons
 
 _GATES: dict[str, ApprovalGate] = {}
 
@@ -29,9 +29,13 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 def approval_reply_buttons(
     gate: ApprovalGate, chat_id: str, user_id: str | None = None
 ) -> list[list[str]]:
-    if user_id is None:
+    if not gate.has_pending(str(chat_id)):
         return []
-    return _confirm_buttons(gate, chat_id, user_id)
+    if confirm_buttons_enabled_from_env():
+        if user_id is None:
+            return []
+        return issue_confirm_buttons(gate, str(chat_id), str(user_id))
+    return [["yes"], ["no"]]
 
 
 __all__ = ["approval_gate_for", "approval_reply_buttons"]

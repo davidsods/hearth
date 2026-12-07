@@ -73,15 +73,30 @@ def _make_pending(gate: ApprovalGate) -> None:
     )
 
 
-def test_flag_off_no_buttons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flag_off_matches_main_plain_buttons_and_markup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.channels.telegram_approvals import approval_reply_buttons
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
     _home_with_token(tmp_path, monkeypatch)
     monkeypatch.delenv(HEARTH_NB_CONFIRM_BUTTONS_ENABLED_ENV, raising=False)
     settings = _settings(tmp_path)
     gate = tg_mod.approval_gate_for(settings)
     _make_pending(gate)
-    from hearth_nb.channels.telegram_approvals import approval_reply_buttons
+    buttons = approval_reply_buttons(gate, str(ALLOWED))
+    assert buttons == [["yes"], ["no"]]
 
-    assert approval_reply_buttons(gate, str(ALLOWED), str(ALLOWED)) == []
+    channel = build_telegram_channel(settings, TOKEN)
+    markup = channel._build_keyboard(buttons)  # noqa: SLF001
+    expected = InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("yes", callback_data="yes")],
+            [InlineKeyboardButton("no", callback_data="no")],
+        ]
+    )
+    assert markup is not None
+    assert markup.to_dict() == expected.to_dict()
 
 
 def test_approve_via_tap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
