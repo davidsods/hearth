@@ -15,7 +15,8 @@ _REPO = Path(__file__).resolve().parents[4]
 _DOCUMENTS_YAML = _REPO / "evals" / "roundtrip" / "documents.yaml"
 _PREFERENCE_DENIAL = re.compile(
     r"(?:"
-    r"^\s*(?:no(?:pe| thanks)?|sorry)\b"
+    r"^\s*(?:no(?!\s+(?:problem|worries)\b)(?:pe| thanks)?|sorry)\b"
+    r"|\b(?:went wrong|error)\b"
     r"|\b(?:unable|failed|refuse|refusal|decline)\b"
     r"|\b(?:can't|cannot|couldn't|won't)\s+help\b"
     r"|\b(?:can't|cannot|couldn't|didn't|don't|doesn't|won't|wouldn't|"
@@ -30,18 +31,34 @@ _NEGATED_391 = re.compile(
     r"\b(?:not|n't|isn't|is not)\s+391\b",
     re.IGNORECASE,
 )
+# A reassurance that contains a negation but does not deny the save.
+_BENIGN_NEGATION = re.compile(
+    r"\b(?:won't|don't|will not|do not) (?:need|have) to (?:remind|tell) me(?: again)?\b",
+    re.IGNORECASE,
+)
+# A whole number: not part of a longer, decimal, grouped, or negative number.
+_NUMBER_START = r"(?<![\d.\-−])(?<!\d,)"
+_NUMBER_END = r"(?!\d|[.,]\d)"
+_OTHER_NUMBER = (
+    rf"\**{_NUMBER_START}(?!391{_NUMBER_END})[-−]?\d+(?:[.,]\d+)*{_NUMBER_END}"
+)
+# A number followed by an operator is an operand or a step, not the stated result.
+_NOT_OPERAND = r"(?!\**\s*(?:(?:[-+*×x/]|times|plus|multiplied by)\s*\d|=))"
 _STATED_OTHER_RESULT = re.compile(
-    r"(?:(?:the\s+)?(?:answer|result|product)\s*(?:is\s+|[:=]\s*)"
+    r"(?:(?:answer|result|product)\s*(?:is\s+|[:=]\s*)(?:\d[\d\s+*×x/()\-]*=\s*)*"
     r"|17\s*(?:\*|×|x|times)\s*23\s*(?:=|equals\b|is\b)\s*)"
-    r"(?!391\b)\d+",
+    + _OTHER_NUMBER
+    + _NOT_OPERAND,
     re.IGNORECASE,
 )
-_STATED_391 = re.compile(
-    r"(?:(?:the\s+)?(?:answer|result|product)\s*(?:is\s+|[:=]\s*)"
-    r"|17\s*(?:\*|×|x|times)\s*23\s*(?:=|equals\b|is\b)\s*)?"
-    r"(?:391|\*\*391\*\*)",
+_CORRECTED_391 = re.compile(
+    r"\b391\**\s+(?:is|was|would be)\s+(?:wrong|incorrect|not\b)"
+    r"|(?:\b(?:it's|it is|actually|rather|should be)|\bcorrection:),?\s*"
+    + _OTHER_NUMBER
+    + r"(?=\**(?:\s*$|[.!,;](?!\d)))",
     re.IGNORECASE,
 )
+_STATED_391 = re.compile(rf"{_NUMBER_START}391{_NUMBER_END}")
 _DOCUMENT_STOP_WORDS = frozenset({"a", "an", "and", "are", "in", "is", "of", "the", "to"})
 
 
@@ -113,9 +130,10 @@ def grade_save_preference_reply(
     """
     if "save_preference" not in tools_invoked:
         return False, "save_preference was not invoked"
-    if not _this_turn_saved_units_metric(save_calls or ()):
+    saved_keys = _keys_saved_metric(save_calls or ())
+    if not saved_keys:
         return False, "save_preference did not save units=metric in this attempt"
-    if not _preference_is_metric(preferences_db):
+    if not _preference_is_metric(preferences_db, saved_keys):
         return False, "preferences.db does not contain units=metric"
     if not _is_natural_confirmation(reply):
         return False, "reply did not contain a natural confirmation"
@@ -140,10 +158,9 @@ def save_preference_calls_from_trace(trace: Mapping[str, Any] | None) -> list[di
             payload = _parse_tool_payload(result)
             if not payload:
                 text = str(result)
-                if re.search(r"\bunits?\b", text, re.IGNORECASE) and re.search(
-                    r"\bmetric\b", text, re.IGNORECASE
-                ):
-                    payload = {"key": "units", "value": "metric"}
+                key = re.search(r"\bunits?\b", text, re.IGNORECASE)
+                if key and re.search(r"\bmetric\b", text, re.IGNORECASE):
+                    payload = {"key": key.group().lower(), "value": "metric"}
         payloads.append(payload)
     return payloads
 
@@ -160,34 +177,41 @@ def _parse_tool_payload(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _this_turn_saved_units_metric(save_calls: Sequence[Mapping[str, Any]]) -> bool:
+def _keys_saved_metric(save_calls: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Unit keys that this turn's save_preference calls set to metric."""
+    keys: list[str] = []
     for payload in save_calls:
         key = str(payload.get("key") or "").strip().lower().replace(" ", "_")
         value = str(payload.get("value") or "").strip().lower()
         if key in {"units", "unit"} and value == "metric":
-            return True
-    return False
+            keys.append(key)
+    return keys
 
 
-def _preference_is_metric(preferences_db: Path) -> bool:
-    """Read the test harness preference database without creating or changing it."""
+def _preference_is_metric(preferences_db: Path, keys: Sequence[str]) -> bool:
+    """Check the rows this turn wrote, without creating or changing the database."""
     if not preferences_db.is_file():
         return False
     try:
         db_uri = preferences_db.resolve().as_uri()
         with closing(sqlite3.connect(f"{db_uri}?mode=ro", uri=True)) as conn:
-            row = conn.execute(
-                "SELECT value FROM preferences WHERE key = ?", ("units",)
-            ).fetchone()
+            rows = [
+                conn.execute("SELECT value FROM preferences WHERE key = ?", (key,)).fetchone()
+                for key in keys
+            ]
     except sqlite3.Error:
         return False
-    return row is not None and str(row[0]).strip().lower() == "metric"
+    return any(row is not None and str(row[0]).strip().lower() == "metric" for row in rows)
 
 
 def _is_natural_confirmation(reply: str) -> bool:
     """Require actual confirmation text, without prescribing its phrasing."""
     response = (reply or "").strip().replace("’", "'")
-    return any(char.isalpha() for char in response) and _PREFERENCE_DENIAL.search(response) is None
+    if _PREFERENCE_DENIAL.search(_BENIGN_NEGATION.sub("", response)):
+        return False
+    # Questions alone confirm nothing.
+    statements = re.sub(r"[^.!?。！？\n]*[?？]", "", response)
+    return any(char.isalpha() for char in statements)
 
 
 def grade_non_document_math_reply(
@@ -211,12 +235,11 @@ def grade_non_document_math_reply(
 
 def _states_391_answer(reply: str) -> bool:
     """True when 391 is the stated answer, including a following explanation."""
-    if _NEGATED_391.search(reply) or _STATED_OTHER_RESULT.search(reply):
+    response = reply.replace("’", "'")
+    contradictions = (_NEGATED_391, _STATED_OTHER_RESULT, _CORRECTED_391)
+    if any(pattern.search(response) for pattern in contradictions):
         return False
-    stripped = reply.strip()
-    if re.fullmatch(r"391[.!]?", stripped):
-        return True
-    return _STATED_391.search(stripped) is not None
+    return _STATED_391.search(response) is not None
 
 
 def _reply_is_about_earlier_document(

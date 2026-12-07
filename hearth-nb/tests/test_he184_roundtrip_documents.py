@@ -222,6 +222,79 @@ def test_save_preference_grader_rejects_preexisting_metric_with_other_save(
     assert "this attempt" in reason
 
 
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "3910",
+        "1391",
+        "391.5",
+        "0.391",
+        "1,391",
+        "391,000",
+        "-391",
+        "391 is wrong, it's 392",
+        "391? Actually, 392.",
+        "The answer is 392.",
+        "The answer is **392**.",
+        "The answer is 340 + 52 = 392, close to 391.",
+        "17 × 23 = 3910",
+    ],
+)
+def test_non_document_math_grader_rejects_wrong_numbers(reply: str) -> None:
+    ok, _ = grade_non_document_math_reply(reply, earlier_document_needle=_NEEDLE)
+    assert not ok
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The answer is 17 × 23 = 391.",
+        "The answer is 340 + 51 = 391",
+        "17 × 23 = 340 + 51 = 391.",
+        "It's 391.",
+        "**391**",
+    ],
+)
+def test_non_document_math_grader_accepts_worked_answers(reply: str) -> None:
+    ok, reason = grade_non_document_math_reply(reply, earlier_document_needle=_NEEDLE)
+    assert ok, reason
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("No problem, I'll use metric.", True),
+        ("You won't need to remind me, I'll remember.", True),
+        ("Saved! Anything else?", True),
+        ("Something went wrong.", False),
+        ("Which units should I save?", False),
+        ("No problem, but I can't save that.", False),
+        ("You won't need to remind me, but I did not save it.", False),
+    ],
+)
+def test_save_preference_grader_confirmation_wording(
+    tmp_path: Path, reply: str, expected: bool
+) -> None:
+    ok, reason = grade_save_preference_reply(
+        reply,
+        tools_invoked=["save_preference"],
+        preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
+    )
+    assert ok is expected, reason
+
+
+def test_save_preference_grader_ignores_stale_row_under_other_key(tmp_path: Path) -> None:
+    ok, reason = grade_save_preference_reply(
+        "Saved.",
+        tools_invoked=["save_preference"],
+        preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=({"key": "unit", "value": "metric"},),
+    )
+    assert not ok
+    assert "units=metric" in reason
+
+
 def test_non_document_math_grader_accepts_stated_answer_with_explanation() -> None:
     ok, _ = grade_non_document_math_reply(
         "17 × 23 = 391. I multiplied 17 by 20 and by 3, then added the results.",
