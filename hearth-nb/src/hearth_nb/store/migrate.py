@@ -43,30 +43,36 @@ def _installed_version(conn: sqlite3.Connection) -> int:
 
 def apply_migrations(conn: sqlite3.Connection) -> None:
     """Apply pending migrations atomically; safe to call on every open."""
-    installed = _installed_version(conn)
-    if installed > CURRENT_SCHEMA_VERSION:
-        raise SchemaTooNewError(
-            f"hearth.db schema version {installed} is newer than this engine "
-            f"(supports up to {CURRENT_SCHEMA_VERSION}); upgrade hearth-nb before starting"
-        )
-    if installed >= CURRENT_SCHEMA_VERSION:
-        return
+    while True:
+        installed = _installed_version(conn)
+        if installed > CURRENT_SCHEMA_VERSION:
+            raise SchemaTooNewError(
+                f"hearth.db schema version {installed} is newer than this engine "
+                f"(supports up to {CURRENT_SCHEMA_VERSION}); upgrade hearth-nb before starting"
+            )
+        if installed >= CURRENT_SCHEMA_VERSION:
+            return
 
-    installed = _installed_version(conn)
-    if installed > CURRENT_SCHEMA_VERSION:
-        raise SchemaTooNewError(
-            f"hearth.db schema version {installed} is newer than this engine "
-            f"(supports up to {CURRENT_SCHEMA_VERSION})"
-        )
-    for target in range(installed + 1, CURRENT_SCHEMA_VERSION + 1):
+        target = installed + 1
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if conn.execute(
+                "SELECT 1 FROM hearth_schema_version WHERE version = ?",
+                (target,),
+            ).fetchone():
+                conn.commit()
+                continue
+
             _MIGRATIONS[target - 1](conn)
             conn.execute(
                 "INSERT INTO hearth_schema_version (version, applied_at) VALUES (?, ?)",
                 (target, _utc_now()),
             )
             conn.commit()
+        except sqlite3.IntegrityError:
+            # Another process applied this version between our read and INSERT.
+            conn.rollback()
+            continue
         except BaseException:
             conn.rollback()
             raise

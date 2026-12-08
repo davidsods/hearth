@@ -179,6 +179,13 @@ def test_concurrent_first_open_from_two_processes(tmp_path: Path) -> None:
     import subprocess
     import sys
 
+    root = Path(__file__).resolve().parents[1]
+    src = root / "src"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        p for p in (env.get("PYTHONPATH", ""), str(src)) if p
+    )
+
     db = tmp_path / "concurrent.db"
     procs = [
         subprocess.Popen(
@@ -186,6 +193,7 @@ def test_concurrent_first_open_from_two_processes(tmp_path: Path) -> None:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
+            env=env,
         )
         for _ in range(2)
     ]
