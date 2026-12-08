@@ -8,13 +8,25 @@ from pathlib import Path
 
 import pytest
 
+from hearth_nb.egress_enforce import uninstall_egress_enforce_for_tests
+
 from hearth_nb.egress_proxy import _parse_connect_target
 from hearth_nb.egress_proxy import proxy_destination_allowed
+from hearth_nb.egress_proxy import _STOCK_CREATE_CONNECTION
 from hearth_nb.egress_proxy import serve_proxy
 from hearth_nb.egress_proxy_permits import write_proxy_permit_hosts
 from hearth_nb.egress_policy import sbpl_profile_has_wildcard_remote
 from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
 from hearth_nb.os_egress import render_sandbox_profile
+
+
+@pytest.fixture(autouse=True)
+def _restore_stock_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prior enforce tests may leave a stub on ``socket.create_connection``."""
+    uninstall_egress_enforce_for_tests()
+    monkeypatch.setattr(socket, "create_connection", _STOCK_CREATE_CONNECTION)
+    yield
+    uninstall_egress_enforce_for_tests()
 
 
 def test_parse_connect_target_default_port() -> None:
@@ -54,7 +66,7 @@ def test_render_sandbox_profile_wildcard_opt_in() -> None:
 
 
 def _connect_expect(host: str, port: int, request_host: str, *, expect_ok: bool) -> None:
-    client = socket.create_connection((host, port), timeout=3.0)
+    client = _STOCK_CREATE_CONNECTION((host, port), timeout=3.0)
     try:
         client.sendall(f"CONNECT {request_host}:443 HTTP/1.1\r\nHost: {request_host}\r\n\r\n".encode())
         data = client.recv(256)
@@ -71,9 +83,6 @@ def test_proxy_server_denies_and_allows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hearth_nb.egress_enforce import uninstall_egress_enforce_for_tests
-
-    uninstall_egress_enforce_for_tests()
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
     server = serve_proxy(port=0)
