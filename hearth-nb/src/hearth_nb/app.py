@@ -1000,7 +1000,11 @@ async def chat(
         )
         saw_untrusted_history = False
         try:
+            from hearth_nb.intent_router import TurnIntent
+
             replay: list[dict[str, Any]] = []
+            # Rewrite turns must not see prior chat (HEA-107). Thread history still
+            # replays for other no-tool turns that omit channel prior_messages (HEA-81).
             if turn_route.turn_intent != TurnIntent.REWRITE_TRANSLATE:
                 # One replay source. Stored thread history wins so prior rows are not sent again.
                 if history is not None and history.messages(10**12):
