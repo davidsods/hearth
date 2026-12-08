@@ -34,8 +34,8 @@ def test_smoke_cases_exist_and_include_existing_hermetic_safety_mocks(monkeypatc
     selections = TIER["SMOKE_CASES"]
     assert set(selections) <= {p.name for p in (ROOT / "evals").glob("*.yaml")}
     for path in (ROOT / "evals").glob("*.yaml"):
-        if path.name == "injection-suite.yaml":
-            continue  # HEA-213 custom evaluators; registered only in hearth_nb.eval
+        if path.name in ("injection-suite.yaml", "reliability-research.yaml"):
+            continue  # custom evaluators; registered only in hearth_nb.eval (HEA-213, HEA-98)
         cases = {case.name: case.metadata or {} for case in load_dataset(path).cases}
         selected = set(selections.get(path.name, {}))
         assert selected <= cases.keys()
