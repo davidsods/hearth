@@ -55,6 +55,7 @@ def _main_branch_suspect_strings(reply: str) -> list[str]:
         add(match.group(1))
     return found
 
+
 _NEEDLE = "hearth-roundtrip-doc-pdf"
 
 
@@ -63,7 +64,9 @@ def hea252_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", "1")
 
 
-def test_invented_four_digit_answer_line_gives_honest_miss(hea252_enabled: None) -> None:
+def test_invented_four_digit_answer_line_gives_honest_miss(
+    hea252_enabled: None,
+) -> None:
     doc = f"Recorded token: {_NEEDLE}"
     reply = "The answer is 4242."
     out, retry = enforce_document_answer_grounding(
@@ -94,7 +97,9 @@ def test_short_number_present_in_document_is_kept(hea252_enabled: None) -> None:
     assert "could not find" not in out.lower()
 
 
-def test_short_invented_number_stripped_for_number_question(hea252_enabled: None) -> None:
+def test_short_invented_number_stripped_for_number_question(
+    hea252_enabled: None,
+) -> None:
     doc = "The warehouse holds 5 crates."
     reply = "There are 9 crates."
     invented = invented_document_strings(
@@ -264,9 +269,9 @@ def test_flag_off_suspect_harvest_matches_main_branch(
     monkeypatch: pytest.MonkeyPatch, reply: str
 ) -> None:
     monkeypatch.delenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", raising=False)
-    assert suspect_strings_in_reply(reply, user_text="ignored") == _main_branch_suspect_strings(
-        reply
-    )
+    assert suspect_strings_in_reply(
+        reply, user_text="ignored"
+    ) == _main_branch_suspect_strings(reply)
 
 
 def test_dotted_numeric_run_harvested_as_one_suspect(hea252_enabled: None) -> None:
