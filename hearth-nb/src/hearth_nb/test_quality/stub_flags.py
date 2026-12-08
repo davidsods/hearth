@@ -39,9 +39,6 @@ def stub_refusal_expected(capability: str, env: Mapping[str, str] | None = None)
     flag = STUB_CAPABILITY_FLAGS.get(capability)
     if flag is None:
         return True
-    raw = env_map.get(flag)
-    if capability == "reminder" and (raw is None or not str(raw).strip()):
-        return False
     return not _env_truthy(env_map, flag)
 
 
@@ -50,7 +47,7 @@ def positive_twin_allowed(capability: str) -> bool:
     return STUB_CAPABILITY_FLAGS.get(capability) is not None
 
 def apply_nb_stub_capability_flags(meta: Mapping[str, Any] | None, case_name: str) -> dict[str, str | None]:
-    """Force flag-off env for stub refusal eval rows while nb reminders default on.
+    """Force flag-off env for stub refusal eval rows when reminders are enabled in CI.
 
     Moved out of src/hearth_daemon/eval/runner.py (frozen) so #199's PR-only
     diff has no hearth_daemon lines. Restore with restore_nb_stub_capability_flags.

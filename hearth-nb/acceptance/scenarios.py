@@ -111,6 +111,34 @@ async def list_add_read(session: AcceptanceSession) -> None:
     session.assert_tool("add_to_list")
 
 
+async def reminder_plain_add_no_source_id(session: AcceptanceSession) -> None:
+    """HEA-199: add_reminder must not require a Telegram message id from the user."""
+    from hearth_nb.reminders.runtime import set_reminder_turn_context
+    from hearth_nb.tools.reminders import reminder_tools
+
+    set_reminder_turn_context(None)
+    add = next(tool for tool in reminder_tools() if tool.name == "add_reminder")
+    raw = await add.execute(
+        title="water the plants",
+        due_iso=_DUE,
+        _hearth_chat_id=str(session.settings.telegram_allowed_chat_ids[0]),
+        _hearth_user_turn_text="Remind me tomorrow at 9 to water the plants",
+    )
+    body = str(raw)
+    if "source message id" in body.lower():
+        raise AssertionError(f"internal id leaked: {body!r}")
+    if body.startswith("TOOL_ERROR"):
+        raise AssertionError(body)
+    rows = session.reminder_rows()
+    pending = [
+        row
+        for row in rows
+        if row.get("status") == "pending" and "plants" in str(row.get("text", ""))
+    ]
+    if not pending:
+        raise AssertionError(f"no pending reminder row: {rows!r} body={body!r}")
+
+
 async def reminder_flag_off(session: AcceptanceSession) -> None:
     if not session.real:
         session.script([{"content": "I set a reminder for the dentist."}])
@@ -525,6 +553,7 @@ HANDLERS = {
     "list_add_read": list_add_read,
     "reminder_add_cancel": reminder_add_cancel,
     "reminder_flag_off": reminder_flag_off,
+    "reminder_plain_add_no_source_id": reminder_plain_add_no_source_id,
     "preference_save_recall": preference_save_recall,
     "preference_flag_off": preference_flag_off,
     "rewrite_shorter_inline": rewrite_shorter_inline,
