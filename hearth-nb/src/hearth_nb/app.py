@@ -934,9 +934,12 @@ async def chat(
             reset_preference_turn_memory(mem_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_fetch_turn_context(fetch_ctx)
             _remember_turn(
                 history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
             )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,9 +30,11 @@ class SpreadsheetTurnSetup:
     early_reply: str | None = None
 
 
-def _format_sheet_reply(computed: SheetComputeResult) -> str:
+def _format_sheet_reply(computed: SheetComputeResult) -> str | None:
     value = computed.value
     if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
         if value == int(value):
             value = int(value)
         else:
@@ -61,7 +64,10 @@ def try_resolve_stored_spreadsheet_aggregate(
     computed = execute_sheet_query(table, query)
     if computed is None:
         return None
-    return _format_sheet_reply(computed)
+    formatted = _format_sheet_reply(computed)
+    if formatted is None:
+        return None
+    return formatted
 
 
 def apply_spreadsheet_turn_before_agent(
@@ -72,7 +78,7 @@ def apply_spreadsheet_turn_before_agent(
     doc_view: DocumentView | None,
     tracing_hook: TracingHook,
 ) -> SpreadsheetTurnSetup:
-    if not settings.sheets_enabled:
+    if not settings.sheets_enabled or not settings.document_qa_enabled:
         return SpreadsheetTurnSetup()
     body = try_resolve_stored_spreadsheet_aggregate(
         user_text,
