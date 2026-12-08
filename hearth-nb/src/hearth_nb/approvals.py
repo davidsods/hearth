@@ -203,10 +203,16 @@ def _enter_send_delivery_mint_for_tool(
         payload_hash_for_tool_args,
         _record_send_delivery_claim,
     )
+    from hearth_nb.send.schema import SendValidationError
 
     args = _tool_args_from_payload(payload)
-    digest = payload_hash_for_tool_args(args)
     stored = str(payload.get("_send_payload_hash") or "").strip()
+    try:
+        digest = payload_hash_for_tool_args(args)
+    except SendValidationError:
+        if stored:
+            raise ValueError("approved send payload does not match the pending draft") from None
+        return None
     if stored and stored != digest:
         raise ValueError("approved send payload does not match the pending draft")
     aid = str(approval_id or payload.get("action_id") or chat_id).strip()
