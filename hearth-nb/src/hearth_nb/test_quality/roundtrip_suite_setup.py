@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -9,8 +10,10 @@ import yaml
 
 from hearth_daemon.telegram_roundtrip import RoundtripUsage, resolve_cases_path
 
-_SUITE_SETUP_RESET_GROCERIES = "reset_groceries_list"
-_SUITE_SETUP_HOOKS = frozenset({_SUITE_SETUP_RESET_GROCERIES})
+SUITE_SETUP_RESET_GROCERIES = "reset_groceries_list"
+SUITE_SETUP_CLI_FLAG = "--suite-setup"
+SUITE_SETUP_ENV_VAR = "HEARTH_RT_SUITE_SETUP"
+_SUITE_SETUP_HOOKS = frozenset({SUITE_SETUP_RESET_GROCERIES})
 _ROUNDTRIP_TEST_DATA_PARENTS = frozenset({"nb-test", "daemon-test"})
 
 
@@ -27,6 +30,15 @@ def is_roundtrip_test_bot_data_dir(data_dir: Path) -> bool:
     return resolved.parent.name in _ROUNDTRIP_TEST_DATA_PARENTS
 
 
+def normalize_suite_setup(name: str, *, source: str) -> str:
+    hook = (name or "").strip()
+    if not hook:
+        raise RoundtripUsage(f"{source} suite_setup must be a non-empty string.")
+    if hook not in _SUITE_SETUP_HOOKS:
+        raise RoundtripUsage(f"{source} has unknown suite_setup {hook!r}.")
+    return hook
+
+
 def suite_setup_from_yaml(case_path: Path) -> str | None:
     raw = yaml.safe_load(case_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
@@ -34,12 +46,9 @@ def suite_setup_from_yaml(case_path: Path) -> str | None:
     setup = raw.get("suite_setup")
     if setup is None:
         return None
-    if not isinstance(setup, str) or not setup.strip():
-        raise RoundtripUsage(f"{case_path.name} suite_setup must be a non-empty string.")
-    name = setup.strip()
-    if name not in _SUITE_SETUP_HOOKS:
-        raise RoundtripUsage(f"{case_path.name} has unknown suite_setup {name!r}.")
-    return name
+    if not isinstance(setup, str):
+        raise RoundtripUsage(f"{case_path.name} suite_setup must be a string when set.")
+    return normalize_suite_setup(setup, source=case_path.name)
 
 
 def apply_suite_setup(hook: str, traces_path: Path | None) -> None:
@@ -51,18 +60,55 @@ def apply_suite_setup(hook: str, traces_path: Path | None) -> None:
         raise RoundtripUsage(
             f"Refusing suite_setup {hook!r} outside a test-bot data dir ({data_dir})."
         )
-    if hook == _SUITE_SETUP_RESET_GROCERIES:
+    if hook == SUITE_SETUP_RESET_GROCERIES:
         _reset_groceries_list(data_dir / "nb" / "lists.db")
 
 
 def _reset_groceries_list(lists_db: Path) -> None:
     lists_db.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with sqlite3.connect(lists_db) as conn:
-            conn.execute("DELETE FROM list_items WHERE list_key = ?", ("groceries",))
-            conn.commit()
-    except sqlite3.Error:
-        return
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute("DELETE FROM list_items WHERE list_key = ?", ("groceries",))
+        conn.commit()
+
+
+def suite_setup_from_argv(argv: list[str]) -> str | None:
+    for index, token in enumerate(argv):
+        if token == SUITE_SETUP_CLI_FLAG and index + 1 < len(argv):
+            return normalize_suite_setup(argv[index + 1], source=SUITE_SETUP_CLI_FLAG)
+        if token.startswith(f"{SUITE_SETUP_CLI_FLAG}="):
+            return normalize_suite_setup(token.split("=", 1)[1], source=SUITE_SETUP_CLI_FLAG)
+    return None
+
+
+def strip_suite_setup_argv(argv: list[str]) -> list[str]:
+    """Remove ``--suite-setup`` tokens so the daemon CLI parser accepts ``argv``."""
+    stripped: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == SUITE_SETUP_CLI_FLAG:
+            index += 2
+            continue
+        if token.startswith(f"{SUITE_SETUP_CLI_FLAG}="):
+            index += 1
+            continue
+        stripped.append(token)
+        index += 1
+    return stripped
+
+
+def resolve_suite_setup_hook(argv: list[str]) -> str | None:
+    """CLI flag, then env, then case YAML ``suite_setup``."""
+    cli_hook = suite_setup_from_argv(argv)
+    if cli_hook:
+        return cli_hook
+    env_hook = os.environ.get(SUITE_SETUP_ENV_VAR, "").strip()
+    if env_hook:
+        return normalize_suite_setup(env_hook, source=SUITE_SETUP_ENV_VAR)
+    cases_token = _cases_token_from_argv(argv)
+    if not cases_token:
+        return None
+    return suite_setup_from_yaml(resolve_cases_path(cases_token))
 
 
 def _traces_path_from_argv(argv: list[str]) -> Path | None:
@@ -93,14 +139,10 @@ def _target_from_argv(argv: list[str]) -> str:
 
 
 def maybe_apply_suite_setup_for_run(argv: list[str]) -> None:
-    """Apply ``suite_setup`` from the case YAML before a ``run`` invocation."""
+    """Apply a suite setup hook before a ``run`` invocation."""
     if "run" not in argv:
         return
-    cases_token = _cases_token_from_argv(argv)
-    if not cases_token:
-        return
-    case_path = resolve_cases_path(cases_token)
-    hook = suite_setup_from_yaml(case_path)
+    hook = resolve_suite_setup_hook(argv)
     if not hook:
         return
     traces_path = _traces_path_from_argv(argv)

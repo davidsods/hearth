@@ -23,6 +23,11 @@ _TXT = _REPO / "tests/fixtures/roundtrip/hearth-roundtrip-sample.txt"
 _NO_NEEDLE = _REPO / "tests/fixtures/roundtrip/hearth-roundtrip-no-needle.txt"
 
 
+@pytest.fixture(autouse=True)
+def _preference_turn_off_for_legacy_db_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "0")
+
+
 def test_documents_yaml_forbids_caption_echo() -> None:
     validate_documents_yaml()
 
@@ -122,8 +127,9 @@ def test_save_preference_grader_accepts_natural_confirmation_and_db_state(
 
 
 def test_save_preference_grader_accepts_hearth_db_without_preferences_mirror(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
     ok, reason = grade_save_preference_reply(
         "Absolutely — I'll use metric units from now on.",
         tools_invoked=["save_preference"],
@@ -135,8 +141,9 @@ def test_save_preference_grader_accepts_hearth_db_without_preferences_mirror(
 
 
 def test_save_preference_grader_prefers_either_store(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
     ok, reason = grade_save_preference_reply(
         "好，已保存。",
         tools_invoked=["save_preference"],
@@ -145,6 +152,20 @@ def test_save_preference_grader_prefers_either_store(
         save_calls=UNITS_METRIC_SAVE,
     )
     assert ok, reason
+
+
+def test_save_preference_grader_rejects_stale_preferences_db_when_turn_flag_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    ok, reason = grade_save_preference_reply(
+        "Absolutely — I'll use metric units from now on.",
+        tools_invoked=["save_preference"],
+        preferences_db=_preferences_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
+    )
+    assert not ok
+    assert "hearth.db" in reason
 
 
 @pytest.mark.parametrize(

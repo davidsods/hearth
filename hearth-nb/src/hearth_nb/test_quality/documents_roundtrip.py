@@ -11,6 +11,8 @@ from typing import Any, Mapping, Sequence
 
 import yaml
 
+from hearth_nb.preference_turn import preference_turn_enabled
+
 _REPO = Path(__file__).resolve().parents[4]
 _DOCUMENTS_YAML = _REPO / "evals" / "roundtrip" / "documents.yaml"
 _PREFERENCE_DENIAL = re.compile(
@@ -135,10 +137,11 @@ def grade_save_preference_reply(
     if not saved_keys:
         return False, "save_preference did not save units=metric in this attempt"
     resolved_hearth_db = hearth_db if hearth_db is not None else preferences_db.parent / "hearth.db"
-    if not _preference_is_metric(
+    ok, reason = _preference_is_metric(
         saved_keys, hearth_db=resolved_hearth_db, preferences_db=preferences_db
-    ):
-        return False, "stored preference is not units=metric in hearth.db or preferences.db"
+    )
+    if not ok:
+        return False, reason
     if not _is_natural_confirmation(reply):
         return False, "reply did not contain a natural confirmation"
     return True, "save_preference persisted units=metric with confirmation"
@@ -214,15 +217,18 @@ def _preference_is_metric(
     *,
     hearth_db: Path | None,
     preferences_db: Path,
-) -> bool:
-    """True when either nb store has units=metric for a key this turn saved."""
-    for key in keys:
-        for db_path in (hearth_db, preferences_db):
-            if db_path is None:
-                continue
-            if _preference_value(db_path, key) == "metric":
-                return True
-    return False
+) -> tuple[bool, str]:
+    """Verify durable storage for keys this turn's save_preference calls wrote."""
+    if hearth_db is None:
+        hearth_db = preferences_db.parent / "hearth.db"
+    require_hearth_db = hearth_db.is_file() or preference_turn_enabled()
+    if require_hearth_db:
+        if all(_preference_value(hearth_db, key) == "metric" for key in keys):
+            return True, ""
+        return False, "hearth.db does not contain units=metric for this save"
+    if any(_preference_value(preferences_db, key) == "metric" for key in keys):
+        return True, ""
+    return False, "preferences.db does not contain units=metric"
 
 
 def _is_natural_confirmation(reply: str) -> bool:

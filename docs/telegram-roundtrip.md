@@ -23,11 +23,20 @@ rejects caption-echo grading.
 
 The nb document suite uses the `com.hearth.nb-test` LaunchAgent, which sets
 `HEARTH_NB_DOCUMENT_QA_ENABLED=1` in `scripts/com.hearth.nb-test.plist.template`,
-and the default preference storage (`HEARTH_NB_PREFERENCE_TURN_ENABLED` off).
-Run it with `make roundtrip CASES=documents TARGET=nb`. The preference upload checks
-the trace for `save_preference` and reads `units=metric` from `nb/preferences.db`
-under the trace database's directory. The next case checks the math answer for
-references to the uploaded document and accepts a reply without a tool call.
+Run it with `make roundtrip CASES=documents TARGET=nb`. The preference-upload case
+checks the trace for `save_preference` and grades durable storage from
+`nb/hearth.db` when that file exists or when `HEARTH_NB_PREFERENCE_TURN_ENABLED` is
+on (the nb test daemon default). Otherwise it falls back to legacy
+`nb/preferences.db` under the trace database's directory. The next case checks the
+math answer for references to the uploaded document and accepts a reply without a
+tool call.
+
+**List suites** on the test bot can clear stale `groceries` rows before cases run.
+Set `suite_setup: reset_groceries_list` in the case YAML, or pass
+`--suite-setup reset_groceries_list` on `scripts/telegram_roundtrip.py run`, or set
+`HEARTH_RT_SUITE_SETUP=reset_groceries_list`. The reset runs only when
+`traces.db` lives under `~/.hearth/{nb-test,daemon-test}/data`, never production
+data dirs.
 
 Before the first case, when Ollama is reachable, the harness sends one tiny
 `/api/generate` warm request (`--warm`, default on; `--no-warm` to skip) with

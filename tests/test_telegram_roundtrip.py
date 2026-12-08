@@ -261,6 +261,66 @@ def test_suite_setup_clears_groceries_only_on_test_bot_data(tmp_path: Path) -> N
         apply_suite_setup("reset_groceries_list", prod_traces)
 
 
+def test_suite_setup_cli_flag_and_env_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.test_quality.roundtrip_suite_setup import (
+        SUITE_SETUP_CLI_FLAG,
+        SUITE_SETUP_ENV_VAR,
+        SUITE_SETUP_RESET_GROCERIES,
+        maybe_apply_suite_setup_for_run,
+        resolve_suite_setup_hook,
+        strip_suite_setup_argv,
+    )
+
+    case_path = tmp_path / "no-setup.yaml"
+    case_path.write_text(
+        "name: plain\ncases:\n  - name: ping\n    message: hi\n"
+        "    expect_regex: hi\n    max_latency_s: 1\n",
+        encoding="utf-8",
+    )
+    test_data = tmp_path / ".hearth" / "nb-test" / "data"
+    test_data.mkdir(parents=True)
+    traces_db = test_data / "traces.db"
+    traces_db.touch()
+    lists_db = test_data / "nb" / "lists.db"
+    lists_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute(
+            "CREATE TABLE list_items ("
+            "id INTEGER PRIMARY KEY, chat_id TEXT, list_key TEXT, "
+            "list_label TEXT, item_text TEXT, created_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO list_items VALUES (1,'9','groceries','groceries','milk','t')"
+        )
+        conn.commit()
+
+    base_argv = [
+        "run",
+        "--cases",
+        str(case_path),
+        "--traces-db",
+        str(traces_db),
+    ]
+    cli_argv = [*base_argv, SUITE_SETUP_CLI_FLAG, SUITE_SETUP_RESET_GROCERIES]
+    assert resolve_suite_setup_hook(cli_argv) == SUITE_SETUP_RESET_GROCERIES
+    maybe_apply_suite_setup_for_run(cli_argv)
+    with sqlite3.connect(lists_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
+    assert strip_suite_setup_argv(cli_argv) == base_argv
+
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute(
+            "INSERT INTO list_items VALUES (2,'9','groceries','groceries','eggs','t')"
+        )
+        conn.commit()
+    monkeypatch.delenv(SUITE_SETUP_ENV_VAR, raising=False)
+    monkeypatch.setenv(SUITE_SETUP_ENV_VAR, SUITE_SETUP_RESET_GROCERIES)
+    assert resolve_suite_setup_hook(base_argv) == SUITE_SETUP_RESET_GROCERIES
+    maybe_apply_suite_setup_for_run(base_argv)
+    with sqlite3.connect(lists_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
+
+
 def test_web_roundtrip_rejects_stray_citation_markers() -> None:
     case = next(case for case in load_suite(FULL).cases if case.name == "web-japan")
     trace = {"tools_invoked": ["search_web"]}

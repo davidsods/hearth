@@ -18,9 +18,14 @@ for extra in (_SRC, _NB_SRC):
         sys.path.insert(0, str(extra))
 
 from hearth_daemon.telegram_roundtrip import main
-from hearth_nb.test_quality.roundtrip_suite_setup import maybe_apply_suite_setup_for_run
+from hearth_nb.test_quality.roundtrip_suite_setup import (
+    maybe_apply_suite_setup_for_run,
+    strip_suite_setup_argv,
+)
 
 
 if __name__ == "__main__":
-    maybe_apply_suite_setup_for_run(sys.argv[1:])
+    cli_argv = sys.argv[1:]
+    maybe_apply_suite_setup_for_run(cli_argv)
+    sys.argv[1:] = strip_suite_setup_argv(cli_argv)
     raise SystemExit(main())
