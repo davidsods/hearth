@@ -44,6 +44,8 @@ def test_macos_build_pr_stub_and_build_mac_label() -> None:
     assert "cursor[bot]" in text
     assert "real_macos" in text
     assert "refs/heads/main" in text
+    assert "codesign-hearth-app.sh" in text
+    assert "codesign --verify --deep --strict" in text
 
 
 def test_macos_release_dispatch_only() -> None:
