@@ -903,6 +903,48 @@ async def chat(
             )
             return finalized
 
+        from hearth_nb.spreadsheet_turn import apply_spreadsheet_turn_before_agent
+
+        sheet_setup = apply_spreadsheet_turn_before_agent(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            doc_view=doc_view,
+            tracing_hook=tracing_hook,
+        )
+        if sheet_setup.early_reply is not None:
+            sheet_body = sheet_setup.early_reply
+            if doc_view is not None:
+                from hearth_nb.documents.prompt import compose_document_reply
+
+                sheet_body = compose_document_reply(
+                    filename=doc_view.filename,
+                    part_label_text=doc_view.part_label,
+                    model_reply=sheet_setup.early_reply,
+                    kept=False,
+                    at_end=doc_view.at_end,
+                )
+            finalized = finalize_turn_reply(
+                user_text,
+                sheet_body,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_fetch_turn_context(fetch_ctx)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
+            return finalized
+
         if pref_setup.early_reply is not None:
             finalized = finalize_turn_reply(
                 user_text,
