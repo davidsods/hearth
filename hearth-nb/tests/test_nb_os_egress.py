@@ -43,6 +43,7 @@ def test_os_egress_flag_explicit_on(monkeypatch: pytest.MonkeyPatch, value: str)
 
 
 def test_render_sandbox_profile_denies_unknown_remote() -> None:
+    from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
     from hearth_nb.os_egress import profile_includes_ollama_loopback
     from hearth_nb.os_egress import profile_disallows_broad_loopback
     from hearth_nb.os_egress import render_sandbox_profile
@@ -51,8 +52,59 @@ def test_render_sandbox_profile_denies_unknown_remote() -> None:
     assert "(deny network-outbound)" in text
     assert profile_disallows_broad_loopback(text)
     assert profile_includes_ollama_loopback(text, 11434)
+    assert sbpl_loopback_port_allow_rule(11434) in text
     assert '(allow network-outbound (remote ip "203.0.113.10"))' in text
+    assert "127.0.0.1" not in text
     assert "api.openai.com" not in text
+
+
+def test_sbpl_skips_loopback_infrastructure_ips() -> None:
+    from hearth_nb.egress_policy import sbpl_remote_ip_allow_rule, sbpl_remote_ip_host_token
+
+    assert sbpl_remote_ip_host_token("127.0.0.1") == "localhost"
+    assert sbpl_remote_ip_host_token("::1") == "localhost"
+    assert sbpl_remote_ip_allow_rule("127.0.0.1") is None
+    from hearth_nb.os_egress import render_sandbox_profile
+
+    text = render_sandbox_profile(frozenset({"127.0.0.1", "203.0.113.10"}), ollama_port=11434)
+    assert '(allow network-outbound (remote ip "203.0.113.10"))' in text
+    assert "127.0.0.1" not in text
+
+
+def test_wrap_script_bash_n_syntax_check() -> None:
+    proc = subprocess.run(
+        ["/bin/bash", "-n", str(_WRAP)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = _WRAP.read_text(encoding="utf-8")
+    assert "${_enforce,,}" not in text
+
+
+def test_telegram_command_installs_egress_hooks_after_imports(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hearth_nb.__main__ as main_mod
+
+    calls: list[str] = []
+
+    def _fake_hooks() -> None:
+        calls.append("hooks")
+        assert "hearth_nb.channels.telegram" in sys.modules
+
+    monkeypatch.setattr("hearth_nb.egress.maybe_install_egress_hooks", _fake_hooks)
+    monkeypatch.setattr("hearth_nb.cutover.assert_nb_may_use_telegram_source", lambda: None)
+    def _drain_asyncio_run(coro: object) -> None:
+        if hasattr(coro, "close"):
+            coro.close()  # type: ignore[union-attr]
+
+    monkeypatch.setattr("asyncio.run", _drain_asyncio_run)
+    monkeypatch.setenv("HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE", "1")
+    monkeypatch.setattr("sys.argv", ["hearth_nb", "telegram"])
+    main_mod.main()
+    assert calls == ["hooks"]
 
 
 def test_ollama_port_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
