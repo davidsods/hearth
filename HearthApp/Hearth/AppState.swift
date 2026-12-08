@@ -7,6 +7,7 @@ final class AppState: ObservableObject {
     @Published var lastError: String?
     @Published var showOnboarding: Bool
     @Published var hearthStatus: HearthStatusSnapshot = .unknown
+    @Published private(set) var daemonProcessLive = false
 
     private let daemon = DaemonManager.shared
     private let paths = HearthPaths.shared
@@ -33,7 +34,7 @@ final class AppState: ObservableObject {
     }
 
     var daemonRunning: Bool {
-        daemon.isDaemonProcessRunning()
+        daemonProcessLive
     }
 
     var statusIcon: String {
@@ -125,8 +126,8 @@ final class AppState: ObservableObject {
                 try await daemon.loadLaunchAgent()
                 if resolved == .nb {
                     try await daemon.waitForStableDaemon()
-                    guard daemon.isDaemonProcessRunning() else {
-                        lastError = daemon.humanDaemonFailureMessage()
+                    guard await daemon.isDaemonProcessRunning() else {
+                        lastError = await daemon.humanDaemonFailureMessage()
                         return
                     }
                 }
@@ -138,6 +139,7 @@ final class AppState: ObservableObject {
     }
 
     private func runStatus(refreshOnly: Bool) async {
+        daemonProcessLive = await daemon.isDaemonProcessRunning()
         guard FileManager.default.fileExists(atPath: activeVenvPython().path) else {
             hearthStatus = HearthStatusSnapshot(
                 state: daemonRunning ? .starting : .off,
@@ -179,7 +181,7 @@ final class AppState: ObservableObject {
                 fixLabel: "Open logs",
                 crashLoop: false
             )
-            lastError = daemon.humanDaemonFailureMessage()
+            lastError = await daemon.humanDaemonFailureMessage()
         }
     }
 
@@ -237,8 +239,8 @@ final class AppState: ObservableObject {
             try await daemon.loadLaunchAgent()
             try await daemon.waitForStableDaemon()
             await runStatus(refreshOnly: false)
-            guard daemon.isDaemonProcessRunning() else {
-                lastError = daemon.humanDaemonFailureMessage()
+            guard await daemon.isDaemonProcessRunning() else {
+                lastError = await daemon.humanDaemonFailureMessage()
                 hearthStatus = HearthStatusSnapshot(
                     state: .needsAttention,
                     summary: "Install finished but daemon is not running.",
@@ -255,7 +257,7 @@ final class AppState: ObservableObject {
         } catch {
             lastError = error.localizedDescription
             if lastError == nil || lastError?.isEmpty == true {
-                lastError = daemon.humanDaemonFailureMessage()
+                lastError = await daemon.humanDaemonFailureMessage()
             }
             hearthStatus = HearthStatusSnapshot(
                 state: .needsAttention,

@@ -165,7 +165,8 @@ def test_stop_and_launch_cleanup_boot_out_unselected_engine() -> None:
     unload = swift[
         swift.index("func unloadLaunchAgent() async throws") : swift.index("private func readLaunchAgentProgram")
     ]
-    assert "await stopEnginesThatDoNotMatchSelection()" in unload
+    assert "engineOperations.perform" in unload
+    assert "stopEnginesThatDoNotMatchSelection()" in unload
     assert "bootoutLaunchAgentIfLoaded" in unload
     init_body = app[app.index("init()") : app.index("func revealEnv")]
     assert "stopUnselectedEnginesAtLaunch" in init_body
@@ -201,7 +202,7 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
     assert "launchctlJobRegistered(label: nbLabel)" in restore
     assert "still registered" in restore
     stop = swift[
-        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent()")
+        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() async throws")
     ]
     assert stop.index("await requireNbHealthyBeforeReplacingLegacy") < stop.index("stopAndUnloadLaunchAgent")
     sync = (REPO / "scripts/hearth-sync-nb-launch-agent.sh").read_text(encoding="utf-8")

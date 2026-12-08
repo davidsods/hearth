@@ -29,6 +29,9 @@ final class HearthEngineStoreTests: XCTestCase {
         DaemonManager.launchctlRunner = SystemLaunchctlRunner.shared
         DaemonManager.statusProcessOverride = nil
         DaemonManager.stableProcessMinSecondsOverride = nil
+        DaemonManager.nbDoctorProcessOverride = nil
+        DaemonManager.nbDoctorTimeoutSecondsOverride = nil
+        DaemonManager.resetEngineOperationConcurrencyStatsForTests()
         if let home {
             try? FileManager.default.removeItem(at: home)
         }
@@ -254,7 +257,7 @@ final class HearthEngineStoreTests: XCTestCase {
         }
     }
 
-    func testDaemonManagerUsesInjectedLaunchctlRunner() {
+    func testDaemonManagerUsesInjectedLaunchctlRunner() async {
         let fake = FakeLaunchctlRunner()
         fake.responses["gui/\(getuid())/com.hearth.daemon"] = "program = /tmp/hearth-daemon-launch"
         DaemonManager.launchctlRunner = fake
@@ -262,7 +265,7 @@ final class HearthEngineStoreTests: XCTestCase {
 
         let manager = DaemonManager.shared
         XCTAssertEqual(manager.activeEngineConfig().kind, .legacy)
-        _ = manager.launchAgentSnapshot()
+        _ = await manager.launchAgentSnapshot()
         XCTAssertFalse(fake.calls.isEmpty)
         XCTAssertEqual(fake.calls.first?.1.first, "print")
     }
@@ -453,7 +456,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(testDaemon, "unset")
     }
 
-    func testIsLiveProcessRunningWhenPrintReportsCurrentPid() {
+    func testIsLiveProcessRunningWhenPrintReportsCurrentPid() async {
         let label = HearthEngineConfig.nbLaunchAgentLabel
         let service = "gui/\(getuid())/\(label)"
         let fake = FakeLaunchctlRunner()
@@ -461,17 +464,67 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.responses[service] = "pid = \(pid)\nruns = 1"
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertTrue(DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+        XCTAssertTrue(await DaemonManager.shared.isLiveProcessRunningForTests(label: label))
     }
 
-    func testIsLiveProcessRunningFalseWhenPidIsNotLive() {
+    func testIsLiveProcessRunningFalseWhenPidIsNotLive() async {
         let label = HearthEngineConfig.nbLaunchAgentLabel
         let service = "gui/\(getuid())/\(label)"
         let fake = FakeLaunchctlRunner()
         fake.responses[service] = "pid = 1\nruns = 1"
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertFalse(DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+        XCTAssertFalse(await DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+    }
+
+    func testNbDoctorTimeoutIsTreatedAsUnhealthy() async throws {
+        let paths = HearthPaths.shared
+        let python = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        try FileManager.default.createDirectory(
+            at: python.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let hadPython = FileManager.default.fileExists(atPath: python.path)
+        if !hadPython {
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: python)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: python.path)
+        }
+        defer {
+            if !hadPython {
+                try? FileManager.default.removeItem(at: python)
+            }
+        }
+        let slow = home.appendingPathComponent("slow-doctor.sh")
+        try "#!/bin/bash\nsleep 120\n".write(to: slow, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slow.path)
+        DaemonManager.nbDoctorProcessOverride = (slow.path, [])
+        DaemonManager.nbDoctorTimeoutSecondsOverride = 0.15
+
+        do {
+            try await DaemonManager.shared.requireNbHealthyForTests()
+            XCTFail("expected doctor timeout")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("health check failed"))
+        }
+    }
+
+    func testEngineLoadAndUnloadSerialize() async {
+        DaemonManager.resetEngineOperationConcurrencyStatsForTests()
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let fake = FakeLaunchctlRunner()
+        fake.artificialCaptureDelayNanoseconds = 200_000_000
+        DaemonManager.launchctlRunner = fake
+
+        async let unload: Void = {
+            try? await DaemonManager.shared.unloadLaunchAgent()
+        }()
+        async let load: Void = {
+            try? await DaemonManager.shared.loadLaunchAgent()
+        }()
+        _ = await (unload, load)
+
+        XCTAssertEqual(DaemonManager.engineOperationPeakConcurrentForTests, 1)
     }
 
     func testWaitForStableProcessSucceedsWhenPidUnchanged() async {

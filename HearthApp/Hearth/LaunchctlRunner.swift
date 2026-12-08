@@ -33,11 +33,16 @@ final class FakeLaunchctlRunner: LaunchctlRunning {
     var throwLabels: Set<String> = []
     /// Targets that stay "loaded" after bootout/disable, so exclusivity checks can fail closed.
     var ignoreBootoutTargets: Set<String> = []
+    /// When set, each launchctl capture sleeps off the caller thread (tests only).
+    var artificialCaptureDelayNanoseconds: UInt64 = 0
     private var unloadedTargets: Set<String> = []
 
     func capture(executable: String, arguments: [String]) throws -> String {
         calls.append((executable, arguments))
         invokedOnMainThread.append(Thread.isMainThread)
+        if artificialCaptureDelayNanoseconds > 0 {
+            Thread.sleep(forTimeInterval: Double(artificialCaptureDelayNanoseconds) / 1_000_000_000)
+        }
         guard executable == "/bin/launchctl" else { return "" }
         let action = arguments.first ?? ""
         let target = arguments.count >= 2 ? arguments[1] : ""
