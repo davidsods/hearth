@@ -167,7 +167,7 @@ def test_scripted_model_correct_needle_untouched(
 
 def test_hea222_eval_yaml_case_document_grader() -> None:
     payload = yaml.safe_load(_DATASET.read_text(encoding="utf-8"))
-    case = next(c for c in payload["cases"] if c["name"] == "hea222_roundtrip_pdf_no_invented_token")
+    (case,) = payload["cases"]
     spec = case["inputs"]["document"]
     path = _ROUNDTRIP / "hearth-roundtrip-sample.pdf"
     doc_text = spec["text"]
@@ -191,29 +191,3 @@ def test_hea222_eval_yaml_case_document_grader() -> None:
     )
     assert ok, reason
     assert path.is_file()
-
-
-def test_hea252_eval_yaml_dangling_sales_total_grader(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", "1")
-    payload = yaml.safe_load(_DATASET.read_text(encoding="utf-8"))
-    case = next(
-        c for c in payload["cases"] if c["name"] == "hea252_dangling_sales_column_total_no_invented_value"
-    )
-    doc_text = case["inputs"]["document"]["text"]
-    mock_reply = case["metadata"]["mock_reply"]
-    grounded, _ = enforce_document_answer_grounding(
-        mock_reply,
-        document_excerpt=doc_text,
-        user_text=case["inputs"]["prompt"],
-        allow_retry=False,
-    )
-    behavior = case["evaluators"][1]["HearthBehaviorCheck"]
-    ok, reason = grade_document_reply_no_invented_strings(
-        grounded,
-        document_text=doc_text,
-        user_text=case["inputs"]["prompt"],
-        required_substrings=behavior["require_substrings"],
-        forbid_substrings=behavior["forbid_substrings"],
-    )
-    assert ok, reason
-    assert "could not find" in grounded.lower()

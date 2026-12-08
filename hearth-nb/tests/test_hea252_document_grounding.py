@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 import pytest
+from hearth_nb_dev.test_quality.documents_roundtrip import grade_document_reply_no_invented_strings
 from hearth_nb.documents.grounding import (
     _HONEST_MISS,
     enforce_document_answer_grounding,
@@ -333,7 +334,10 @@ def test_ordinary_sentences_not_dangling_claims(
 def test_dangling_sales_column_total_gives_honest_miss_without_retry(
     hea252_enabled: None,
 ) -> None:
-    doc = "SPREADSHEET_HANDLE=thread\nColumns: Month, Sales"
+    doc = (
+        "SPREADSHEET_HANDLE=thread\n"
+        "Columns: Month, Sales (numeric values are not inlined).\n"
+    )
     reply = "The total of the sales column is."
     user_text = "What is the total of the sales column?"
     out, retry = enforce_document_answer_grounding(
@@ -344,6 +348,14 @@ def test_dangling_sales_column_total_gives_honest_miss_without_retry(
     )
     assert out == _HONEST_MISS
     assert retry is False
+    ok, reason = grade_document_reply_no_invented_strings(
+        out,
+        document_text=doc,
+        user_text=user_text,
+        required_substrings=["could not find"],
+        forbid_substrings=["column is.", "9999"],
+    )
+    assert ok, reason
 
 
 def test_invented_total_stripped_to_dangling_sales_column_phrase(

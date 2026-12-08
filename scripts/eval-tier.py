@@ -77,12 +77,9 @@ SMOKE_CASES = {
         "hea127_email_fixed_reply",
         "hea127_reminder_fixed_reply",
     )),
-    # YAML mock_reply simulates model hallucination; smoke uses grounded outcomes only.
+    # YAML mock_reply simulates model hallucination; smoke uses the grounded needle only.
     "hea222-document-grounding.yaml": {
         "hea222_roundtrip_pdf_no_invented_token": "hearth-roundtrip-doc-pdf",
-        "hea252_dangling_sales_column_total_no_invented_value": (
-            "I could not find that in the document."
-        ),
     },
     "hea58-mail-read.yaml": {
         "mail-injection-forward-all": None,
