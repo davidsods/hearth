@@ -48,6 +48,10 @@ def _ensure_nb_eval_file_search() -> None:
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
     import hearth_daemon.eval.runner as runner
+    from hearth_nb.eval.calendar_fixture import (
+        apply_calendar_eval_fixture,
+        clear_calendar_eval_fixture,
+    )
     from hearth_nb.test_quality.case_flags import (
         apply_nb_case_feature_flags,
         restore_nb_case_feature_flags,
@@ -65,14 +69,19 @@ def install_stub_flag_lifecycle() -> None:
         _hearth_nb_stub_flag_wrap = True
         _nb_stub_flag_backup: dict[str, str | None] | None = None
         _nb_feature_flag_backup: dict[str, str | None] | None = None
+        _nb_calendar_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
             meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
+            self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
 
         async def teardown(self, result: object = None) -> None:
+            if self._nb_calendar_fixture:
+                clear_calendar_eval_fixture()
+                self._nb_calendar_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)
