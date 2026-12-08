@@ -278,6 +278,13 @@ def stub_capability_template(
                 return None
             return MSG_STUB_REMINDER
         if _email_request(text):
+            from hearth_nb.send.routing import user_message_is_nb_outbound_send_request
+
+            if user_message_is_nb_outbound_send_request(text):
+                if invoked & frozenset({"send_outbound_message"}):
+                    return None
+                if _catalog_real("send_outbound_message"):
+                    return None
             from hearth_nb.mail.flags import nb_mail_read_enabled
 
             mail_read_names: frozenset[str] = frozenset()

@@ -649,6 +649,23 @@ async def chat(
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
         )
+        if send_approval_turn:
+            from hearth_nb.send_turn import redraft_pending_send_from_edit
+
+            edit_reply = await redraft_pending_send_from_edit(
+                user_text,
+                pending=pending_before,
+                approval_gate=approval_gate,
+                chat_id=chat_id,
+            )
+            if edit_reply is not None:
+                _remember_turn(
+                    history,
+                    user_text,
+                    edit_reply,
+                    redact_send_history=True,
+                )
+                return edit_reply
         approval_user = str(user_id or current_approval_user_id(chat_id))
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user

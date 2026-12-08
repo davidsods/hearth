@@ -216,6 +216,161 @@ def test_routing_text_sam_phrase(monkeypatch: pytest.MonkeyPatch) -> None:
     assert classify_turn_intent("Text Sam that I'm running late") == TurnIntent.GATED_SEND
 
 
+@pytest.mark.parametrize(
+    "user_line",
+    [
+        "Send an email to friend@example.com: Hearth send test 1",
+        "Email friend@example.com that Hearth send test 1",
+    ],
+)
+def test_email_phrasings_route_gated_send_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, user_line: str
+) -> None:
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    assert classify_turn_intent(user_line) == TurnIntent.GATED_SEND
+
+
+@pytest.mark.parametrize(
+    "user_line",
+    [
+        "Send an email to friend@example.com: Hearth send test 1",
+        "Email friend@example.com that Hearth send test 1",
+    ],
+)
+def test_email_phrasings_route_stub_when_send_disabled(
+    monkeypatch: pytest.MonkeyPatch, user_line: str
+) -> None:
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "0")
+    assert classify_turn_intent(user_line) == TurnIntent.STUB_CAPABILITY
+
+
+def test_stub_template_skips_outbound_email_when_send_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.action_verify import stub_capability_template
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    line = "Send an email to friend@example.com: Hearth send test 1"
+    assert stub_capability_template(line) is None
+
+
+@pytest.mark.asyncio
+async def test_deterministic_send_email_shows_draft_without_sending(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    user_line = "Send an email to friend@example.com: Hearth send test 1"
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        reply = await chat(user_line, chat_id="hea53-email-draft")
+
+        assert server.state.chat_requests == []
+        assert len(recording_backend().sent_by_key) == 0
+        assert "approval" in reply.lower() or "yes" in reply.lower()
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_send_email_edit_phrase_redrafts_via_chat(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+        gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-edit.db"))
+
+        await chat(
+            "Email friend@example.com that first draft body",
+            chat_id="hea53-edit-chat",
+            approval_gate=gate,
+        )
+        await chat(
+            "change it to: second draft body",
+            chat_id="hea53-edit-chat",
+            approval_gate=gate,
+        )
+        pending = gate.get_pending("hea53-edit-chat")
+        assert pending is not None
+        assert pending.payload.get("text") == "second draft body"
+        assert len(recording_backend().sent_by_key) == 0
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_send_email_no_via_chat_does_not_deliver(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+        gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-no.db"))
+
+        await chat(
+            "Send an email to friend@example.com: decline me",
+            chat_id="hea53-no-chat",
+            approval_gate=gate,
+        )
+        reply = await chat("no", chat_id="hea53-no-chat", approval_gate=gate)
+        assert len(recording_backend().sent_by_key) == 0
+        assert reply is not None
+        assert (
+            "not" in reply.lower()
+            or "cancel" in reply.lower()
+            or "didn't" in reply.lower()
+            or "did not" in reply.lower()
+        )
+    finally:
+        server.stop()
+
+
 def test_flag_off_imports_without_send_heavy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "0")
     roots = (

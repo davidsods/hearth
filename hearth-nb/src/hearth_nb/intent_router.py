@@ -147,12 +147,14 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if nb_lists_enabled() and user_message_requests_list_action(stripped.replace("’", "'")):
         return TurnIntent.NAMED_LIST
-    if user_message_requests_stub_capability(stripped):
-        return TurnIntent.STUB_CAPABILITY
     from hearth_nb.send.flags import nb_send_enabled
-    from hearth_nb.send.routing import user_message_requests_nb_send
+    from hearth_nb.send.routing import parse_user_send_phrase, user_message_requests_nb_send
     from hearth_nb.tools.gated_send import gated_send_enabled, user_message_requests_gated_send
 
+    if nb_send_enabled() and parse_user_send_phrase(stripped) is not None:
+        return TurnIntent.GATED_SEND
+    if user_message_requests_stub_capability(stripped):
+        return TurnIntent.STUB_CAPABILITY
     if nb_send_enabled() and user_message_requests_nb_send(stripped):
         return TurnIntent.GATED_SEND
     if gated_send_enabled() and user_message_requests_gated_send(stripped):
