@@ -38,6 +38,12 @@ dependencies = [
 dev = [
     "pytest>=8,<9",
 ]
+contacts = [
+    # MIT — macOS Contacts read path (HEA-92). Installed on darwin only.
+    "pyobjc-core==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Contacts==13.1; sys_platform == 'darwin'",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hearth_nb"]

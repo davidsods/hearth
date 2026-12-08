@@ -16,6 +16,7 @@ _CAPABILITY_LINES: dict[str, str] = {
     "search_local_files": "Search files on your Mac",
     **dict.fromkeys(("search_web", "research_web_page"), "Look things up on the public web"),
     "list_calendar_events": "Read your macOS Calendar (today, tomorrow, weekdays)",
+    "find_contact": "Look up phone numbers, emails, birthdays, and addresses in macOS Contacts",
     **dict.fromkeys(
         (
             "add_reminder",

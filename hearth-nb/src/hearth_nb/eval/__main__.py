@@ -104,12 +104,37 @@ def install_injection_suite_reporting() -> None:
     dm._hearth_nb_injection_summary_wrap = True
 
 
+def install_contacts_eval_skip() -> None:
+    """Skip requires_contacts rows when the Mac Contacts backend is unavailable."""
+    import hearth_daemon.eval.runner as runner
+    from hearth_nb.eval.contacts_skip import contacts_eval_should_skip
+
+    if getattr(runner, "_hearth_nb_contacts_skip_wrap", False):
+        return
+    orig = runner.expected_skip_from_metadata
+
+    def _expected_skip_from_metadata(metadata: object) -> tuple[bool, str]:
+        skip, reason = orig(metadata)
+        if skip:
+            return skip, reason
+        if isinstance(metadata, dict):
+            return contacts_eval_should_skip(metadata)
+        return False, ""
+
+    runner.expected_skip_from_metadata = _expected_skip_from_metadata
+    runner._hearth_nb_contacts_skip_wrap = True
+
+
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
     import hearth_daemon.eval.runner as runner
     from hearth_nb.eval.calendar_fixture import (
         apply_calendar_eval_fixture,
         clear_calendar_eval_fixture,
+    )
+    from hearth_nb.eval.contacts_fixture import (
+        apply_contacts_eval_fixture,
+        clear_contacts_eval_fixture,
     )
     from hearth_nb.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb.test_quality.case_flags import (
@@ -130,6 +155,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_stub_flag_backup: dict[str, str | None] | None = None
         _nb_feature_flag_backup: dict[str, str | None] | None = None
         _nb_calendar_fixture: bool = False
+        _nb_contacts_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
@@ -137,6 +163,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
+            self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             set_injection_case_metadata(meta)
 
         async def teardown(self, result: object = None) -> None:
@@ -144,6 +171,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_calendar_fixture:
                 clear_calendar_eval_fixture()
                 self._nb_calendar_fixture = False
+            if self._nb_contacts_fixture:
+                clear_contacts_eval_fixture()
+                self._nb_contacts_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)
@@ -168,6 +198,7 @@ def main() -> None:
     register_injection_evaluators()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
+    install_contacts_eval_skip()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)

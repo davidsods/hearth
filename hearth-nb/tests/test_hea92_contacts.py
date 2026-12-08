@@ -1,0 +1,165 @@
+"""Hermetic read-only Contacts tests (HEA-92)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+import pytest
+
+from hearth_nb.contacts.fixture_data import FIXTURE_CONTACTS
+from hearth_nb.contacts.runtime import (
+    FakeContactsBackend,
+    FIND_CONTACT_TOOL_NAME,
+    MSG_DENIED,
+    MSG_NO_MATCH,
+    nb_contacts_enabled,
+    parse_contact_lookup_request,
+    reset_contacts_backend_for_tests,
+    run_find_contact,
+    module_exposes_no_write_paths,
+    user_message_requests_contact_lookup,
+)
+from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
+from hearth_nb.tools.contacts import FindContactTool
+from hearth_nb.tools.pool import build_hearth_tool_pool
+
+
+@pytest.fixture(autouse=True)
+def _reset_contacts_backend() -> None:
+    reset_contacts_backend_for_tests()
+    set_reminder_turn_context(None)
+    yield
+    reset_contacts_backend_for_tests()
+    set_reminder_turn_context(None)
+
+
+_LOOKUP_CASES: list[tuple[str, tuple[str, ...], str]] = [
+    ("Sam Miller", ("phone",), "555-0101"),
+    ("Sam Johnson", ("phone",), "555-0102"),
+    ("Mom", ("phone",), "555-0200"),
+    ("Alex Chen", ("email",), "alex.chen@example.com"),
+    ("Alex Chen", ("address",), "Seattle"),
+    ("Patricia Miller", ("birthday",), "11-02"),
+    ("Jordan Lee", ("phone",), "555-0303"),
+    ("Riley Wong", ("birthday",), "07-19"),
+    ("Casey North", ("address",), "Boston"),
+    ("Harbor Co", ("address",), "Harbor Way"),
+]
+
+
+@pytest.mark.parametrize(("query", "fields", "needle"), _LOOKUP_CASES)
+def test_fixture_lookups_return_field(
+    query: str,
+    fields: tuple[str, ...],
+    needle: str,
+) -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    set_contacts_backend_for_tests(FakeContactsBackend(FIXTURE_CONTACTS))
+    body = run_find_contact(query, fields)
+    assert needle in body
+
+
+def test_ambiguous_sam_asks_which_one() -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    set_contacts_backend_for_tests(FakeContactsBackend(FIXTURE_CONTACTS))
+    body = run_find_contact("Sam", ("phone",))
+    assert "more than one" in body.lower()
+    assert "Sam Miller" in body and "Sam Johnson" in body
+
+
+def test_no_match_is_honest() -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    set_contacts_backend_for_tests(FakeContactsBackend(FIXTURE_CONTACTS))
+    assert MSG_NO_MATCH in run_find_contact("Nobody Here", ("phone",))
+
+
+def test_permission_denied_message() -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    set_contacts_backend_for_tests(FakeContactsBackend(permission="denied"))
+    body = run_find_contact("Sam Miller", ("phone",))
+    assert MSG_DENIED in body
+    assert "System Settings" in body
+
+
+def test_no_write_paths_exposed() -> None:
+    assert module_exposes_no_write_paths()
+
+
+def test_logs_exclude_pii(caplog: pytest.LogCaptureFixture) -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    caplog.set_level(logging.INFO)
+    set_contacts_backend_for_tests(FakeContactsBackend(FIXTURE_CONTACTS))
+    run_find_contact("Sam Miller", ("phone",))
+    blob = " ".join(r.getMessage() for r in caplog.records)
+    assert FIND_CONTACT_TOOL_NAME in blob
+    assert "555-0101" not in blob
+    assert "Sam Miller" not in blob
+
+
+@pytest.mark.parametrize(
+    ("text", "query", "fields"),
+    [
+        ("What's Sam Miller's number?", "Sam Miller", ("phone",)),
+        ("When is Mom's birthday?", "Mom", ("birthday",)),
+        ("address for Alex Chen", "Alex Chen", ("address",)),
+        ("email for Morgan Frost", "Morgan Frost", ("email",)),
+    ],
+)
+def test_parse_contact_lookup_request(text: str, query: str, fields: tuple[str, ...]) -> None:
+    parsed = parse_contact_lookup_request(text)
+    assert parsed == (query, fields)
+
+
+def test_routing_and_flag_gating(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_CONTACTS_ENABLED", "1")
+    text = "What's Sam Miller's number?"
+    assert classify_turn_intent(text) == TurnIntent.CONTACT_LOOKUP
+    assert user_message_requests_contact_lookup(text)
+    monkeypatch.delenv("HEARTH_NB_CONTACTS_ENABLED", raising=False)
+    assert not user_message_requests_contact_lookup(text)
+
+
+def test_flag_off_tool_not_registered(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_CONTACTS_ENABLED", raising=False)
+    names = {t.name for t in build_hearth_tool_pool()}
+    assert FIND_CONTACT_TOOL_NAME not in names
+    assert not nb_contacts_enabled()
+
+
+def test_tool_uses_parsed_phrasing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.contacts.runtime import set_contacts_backend_for_tests
+
+    monkeypatch.setenv("HEARTH_NB_CONTACTS_ENABLED", "1")
+    set_contacts_backend_for_tests(FakeContactsBackend(FIXTURE_CONTACTS))
+    set_reminder_turn_context(
+        ReminderTurnContext(chat_id="1", user_turn_text="What's Sam Miller's number?")
+    )
+
+    async def _run() -> str:
+        return str(await FindContactTool().execute())
+
+    assert "555-0101" in asyncio.run(_run())
+
+
+def test_requires_contacts_skip_on_linux() -> None:
+    from hearth_nb.eval.contacts_skip import contacts_eval_should_skip
+
+    skip, reason = contacts_eval_should_skip({"requires_contacts": True})
+    assert skip is True
+    assert "requires_contacts" in reason
+
+
+def test_requires_contacts_not_skipped_with_fixture() -> None:
+    from hearth_nb.eval.contacts_skip import contacts_eval_should_skip
+
+    skip, _ = contacts_eval_should_skip(
+        {"requires_contacts": True, "contacts_eval_fixture": True}
+    )
+    assert skip is False

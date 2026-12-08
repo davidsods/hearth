@@ -1,0 +1,1 @@
+"""Read-only macOS Contacts lookup for hearth-nb (HEA-92)."""
