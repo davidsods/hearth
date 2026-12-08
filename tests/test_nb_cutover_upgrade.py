@@ -237,6 +237,18 @@ def _run_sync(
         env["HEARTH_OLLAMA_MODEL"] = "test:latest"
     env.pop("HEARTH_APP_SUPPORT", None)
     try:
+        if ignore_legacy_bootout:
+            uid = os.getuid()
+            subprocess.run(
+                [
+                    str(bin_dir / "launchctl"),
+                    "bootstrap",
+                    f"gui/{uid}",
+                    str(legacy),
+                ],
+                check=True,
+                env=env,
+            )
         proc = subprocess.run(
             ["bash", str(SYNC)],
             check=False,
