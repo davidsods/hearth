@@ -449,9 +449,15 @@ class ApprovalGate:
             body["confirm_prompt"] = prompt
         elif action_type == "send_outbound_message":
             from hearth_nb.send.delivery_approval import payload_hash_for_tool_args
+            from hearth_nb.send.schema import SendValidationError
 
             body["action_id"] = secrets.token_hex(8)
-            body["_send_payload_hash"] = payload_hash_for_tool_args(_tool_args_from_payload(body))
+            try:
+                body["_send_payload_hash"] = payload_hash_for_tool_args(
+                    _tool_args_from_payload(body)
+                )
+            except SendValidationError:
+                body.pop("_send_payload_hash", None)
             prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
         else:
             for key in (
@@ -498,8 +504,12 @@ class ApprovalGate:
         extra["confirm_prompt"] = prompt
         if action_type == "send_outbound_message":
             from hearth_nb.send.delivery_approval import payload_hash_for_tool_args
+            from hearth_nb.send.schema import SendValidationError
 
-            extra["_send_payload_hash"] = payload_hash_for_tool_args(tool_args)
+            try:
+                extra["_send_payload_hash"] = payload_hash_for_tool_args(tool_args)
+            except SendValidationError:
+                extra.pop("_send_payload_hash", None)
 
         self._store.insert_pending(  # type: ignore[union-attr]
             tool=action_type,
