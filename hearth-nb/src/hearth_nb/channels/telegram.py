@@ -738,12 +738,10 @@ async def deliver_turn(
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
             await progress.finish()
-    from hearth_nb.shortcut_reply import (
-        deliver_pending_shortcut_confirm,
-        mark_shortcut_confirm_shown_after_send,
-    )
+    from hearth_nb.approval_prompt import deliver_pending_gate_confirm
+    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
 
-    reply = deliver_pending_shortcut_confirm(gate, chat_id, reply or "")
+    reply = deliver_pending_gate_confirm(gate, chat_id, reply or "")
     if not reply:
         return
     heard = (meta or {}).get("voice_heard_for_note")

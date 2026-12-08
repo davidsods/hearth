@@ -11,6 +11,7 @@ from hearth_nb.action_verify import (
     verify_claimed_actions,
 )
 from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
+from hearth_nb.approval_prompt import merge_model_reply_with_approval_prompt
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
@@ -159,6 +160,7 @@ def finalize_turn_reply(
         pattern_saved=pattern_saved,
     )
     text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
+    text = merge_model_reply_with_approval_prompt(text, tool_results)
     text = finalize_shortcut_turn_reply_if_enabled(
         user_text, text, tool_results=tool_results
     )

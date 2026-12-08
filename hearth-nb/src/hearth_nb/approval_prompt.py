@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any, Sequence
+
+if TYPE_CHECKING:
+    from hearth_nb.action_verify import ToolResultRecord
+    from hearth_nb.approvals import ApprovalGate, PendingAction
 
 _PAYLOAD_META_KEYS = frozenset({
     "impact",
@@ -78,3 +82,96 @@ def confirm_button_labels_for_tool(tool_name: str, payload: dict[str, Any]) -> t
     """Yes/No inline button labels (same arg source as the approval prompt)."""
     summary = approval_summary_for_gated_tool(tool_name, payload)
     return f"Yes — {summary}", "No — cancel"
+
+
+def format_gate_approval_prompt(pending: "PendingAction") -> str:
+    """Full user-visible confirm from the pending gate row (tool args only)."""
+    from hearth_nb.approvals import _approval_prompt_text
+
+    replaced: str | None = None
+    if pending.supersedes_action_id:
+        replaced = pending.summary if pending.action_type == "run_shortcut" else None
+    summary = approval_summary_for_gated_tool(pending.action_type, pending.payload)
+    return _approval_prompt_text(
+        pending.impact,
+        summary,
+        replaced_summary=replaced,
+    )
+
+
+def _canonical_approval_prompt_from_results(
+    tool_results: Sequence["ToolResultRecord"],
+) -> str | None:
+    from hearth_nb.action_verify import _approval_prompt_from_tool_content
+
+    prompt: str | None = None
+    for rec in tool_results:
+        if rec.status != "approval_required":
+            continue
+        extracted = _approval_prompt_from_tool_content(rec.content)
+        if extracted:
+            prompt = extracted
+    return prompt
+
+
+def _reply_is_confirmation_only(reply: str) -> bool:
+    from hearth_nb.approvals import parse_confirmation
+
+    body = (reply or "").strip()
+    if not body:
+        return False
+    return parse_confirmation(body) is not None
+
+
+def _summary_line_from_prompt(prompt: str) -> str:
+    lines = [ln.strip() for ln in prompt.splitlines() if ln.strip()]
+    if len(lines) >= 2:
+        return lines[1]
+    return ""
+
+
+def merge_model_reply_with_approval_prompt(
+    reply: str,
+    tool_results: Sequence["ToolResultRecord"],
+) -> str:
+    """Ensure the gated-tool confirm is present; model text may follow, not replace."""
+    prompt = _canonical_approval_prompt_from_results(tool_results)
+    if not prompt:
+        return reply
+    body = (reply or "").strip()
+    if not body:
+        return prompt
+    if prompt in body:
+        return body
+    if _reply_is_confirmation_only(body):
+        return prompt
+    low = body.lower()
+    if "need your approval" in low and "reply **yes**" in low:
+        summary_line = _summary_line_from_prompt(prompt)
+        if summary_line and summary_line in body:
+            return body
+        return prompt
+    if "need your approval" not in low:
+        return f"{prompt}\n\n{body}"
+    return prompt
+
+
+def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str) -> str:
+    """Telegram safety net: pending confirm from gate args, not model wording."""
+    from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
+
+    pending = gate.get_pending(str(chat_id))
+    if pending is None:
+        return reply
+    if pending.action_type == "run_shortcut":
+        return deliver_pending_shortcut_confirm(gate, chat_id, reply)
+    stored = str(pending.payload.get("confirm_prompt") or "").strip()
+    prompt = stored or format_gate_approval_prompt(pending)
+    text = reply or ""
+    if prompt and prompt not in text:
+        body = text.strip()
+        if not body or _reply_is_confirmation_only(body):
+            return prompt
+        if prompt not in body:
+            return f"{prompt}\n\n{body}" if body else prompt
+    return text
