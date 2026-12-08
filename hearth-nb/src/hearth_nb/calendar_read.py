@@ -21,8 +21,41 @@ _WD = {
     "friday": 4, "fri": 4, "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
 }
 _PARTS = {"morning": (8, 12), "afternoon": (12, 17), "evening": (17, 21), "night": (21, 23)}
-_FREE = re.compile(r"\bam\s+i\s+free\b", re.I)
-_READ = re.compile(r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?", re.I)
+_FREE = re.compile(
+    r"\bam\s+i\s+free\b|^\s*free\s+(?:on\s+)?(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
+    re.I,
+)
+# HEA-247: "what's on" needs a calendar, agenda, day, or time word, else it swallows named lists.
+# Stdlib re: dateparser (BSD) search_dates is too fuzzy for intent routing.
+# Month names match with or without a day number ("December", "Dec 12", "Dec. 12").
+_CUE = (
+    r"(?:calendar|schedule|agenda|plate|standup|stand-?up|today|tonight|tomorrow|"
+    r"week|weekend|weekly|month|day|morning|afternoon|evening|night|midnight|noon|now|later|"
+    r"next\s+month|at\s+\d{1,2}(?::\d{2})?|"
+    + "|".join(_WD)
+    + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}(?:st|nd|rd|th)|"
+    r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|january|february|march|april|"
+    r"august|september|october|november|december)(?:\.?\s+\d{1,2})?)"
+)
+_READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
+_WHATS_ON = re.compile(r"\bwhat(?:'s|s| is)\s+on\b", re.I)
+_AGENDA = re.compile(rf"\b{_CUE}\b", re.I)
+_AT_TIME = re.compile(
+    r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+(?:noon|\d{1,2}(?::\d{2})?\s*[ap]\.?m)\b", re.I
+)
+# Two characters before a period keep "p.m." intact. "Dr." / "Inc." are protected first.
+_SENTENCE_END = re.compile(r"(?<=[?!;])\s+|(?<=[^.\s]{2}\.)\s+|\n")
+_ABBREV_DOT = re.compile(
+    r"\b(?:Mrs|Mr|Ms|Miss|Mx|Dr|Prof|Rev|St|Inc|Corp|Ltd|Co|Jr|Sr|vs|etc)\.",
+    re.I,
+)
+# Title-case token + period before a following word (Capt. Reed, Ph. D., Lt. Gov.).
+_CAPITAL_ABBREV_DOT = re.compile(r"\b(?:[A-Z][a-z]{1,4}|[A-Z]{1,2})\.(?=\s+[A-Za-z])")
+# No. 5 / Apt. 4 — do not treat as a sentence end before the street or unit number.
+_NUMBERED_ABBREV_DOT = re.compile(r"\b(?:No|Apt|Rm|Ste|Bldg)\.(?=\s*\d)|#(?=\s*\d)", re.I)
+_ABBREV_MARK = "\x00"
+# "Dec. 12" is a date, not a sentence end.
+_MONTH_DOT = re.compile(r"\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.(?=\s*\d)", re.I)
 CALENDAR_READ_TOOL_NAMES = frozenset({"list_calendar_events"})
 _MSG_DENIED = (
     "Calendar access isn't granted yet. Open System Settings → Privacy & Security → "
@@ -59,9 +92,93 @@ def nb_calendar_read_enabled() -> bool:
     return v in {"1", "true", "yes", "on"}
 
 
+def _prepare_calendar_text(text: str) -> str:
+    return _MONTH_DOT.sub(r"\1", text.replace("’", "'"))
+
+
+def user_message_whats_on_calendar(text: str) -> bool:
+    """True when "what's on ..." names the calendar or agenda, not a list.
+
+    Groceries or shopping elsewhere in the sentence do not veto agenda reads
+    ("what's on today before shopping"). Only vetoes when the list is the
+    object of "on" (see lists.runtime.user_message_whats_on_list_object).
+    """
+    from hearth_nb.lists.runtime import (
+        user_message_on_named_list,
+        user_message_whats_on_list_object,
+    )
+
+    if not _WHATS_ON.search(text) or not _AGENDA.search(text):
+        return False
+    if user_message_on_named_list(text) or user_message_whats_on_list_object(text):
+        return False
+    return True
+
+
+def message_clauses(text: str) -> list[str]:
+    """Split on sentence ends for per-clause list/calendar routing."""
+    return _calendar_sentences(text)
+
+
+def _protect_abbrev_periods(text: str) -> str:
+    def _mark(match: re.Match[str]) -> str:
+        return match.group(0)[:-1] + _ABBREV_MARK
+
+    text = _ABBREV_DOT.sub(_mark, text)
+    text = _NUMBERED_ABBREV_DOT.sub(_mark, text)
+    return _CAPITAL_ABBREV_DOT.sub(_mark, text)
+
+
+def _calendar_sentences(text: str) -> list[str]:
+    prepared = _protect_abbrev_periods(_prepare_calendar_text(text))
+    parts: list[str] = []
+    for raw in _SENTENCE_END.split(prepared):
+        sentence = raw.replace(_ABBREV_MARK, ".").strip()
+        if sentence:
+            parts.append(sentence)
+    if parts:
+        return parts
+    return [prepared.replace(_ABBREV_MARK, ".").strip()]
+
+
+def _sentence_is_list_request(text: str) -> bool:
+    """True when this sentence is a list action, same predicate as the list router."""
+    from hearth_nb.lists.runtime import user_message_requests_list_action
+
+    return user_message_requests_list_action(text)
+
+
+def _sentence_free_check_only(text: str) -> bool:
+    """True when this sentence's only calendar signal is a free-time check."""
+    from hearth_nb.lists.runtime import user_message_requests_meeting_list
+
+    if not _FREE.search(text):
+        return False
+    if _READ.search(text) or _AT_TIME.search(text) or user_message_requests_meeting_list(text):
+        return False
+    return "calendar" not in text.lower()
+
+
 def user_message_requests_calendar_read(text: str) -> bool:
+    sentences = _calendar_sentences(text)
+    has_list = any(_sentence_is_list_request(s) for s in sentences)
+    for sentence in sentences:
+        # A list sentence must not pick up "am I free" from a neighbor.
+        if has_list and _sentence_free_check_only(sentence):
+            continue
+        if _sentence_requests_calendar_read(sentence):
+            return True
+    return False
+
+
+def _sentence_requests_calendar_read(text: str) -> bool:
+    from hearth_nb.lists.runtime import user_message_requests_meeting_list
+
     low = text.lower()
-    if _FREE.search(text) or _READ.search(text):
+    if _sentence_is_list_request(text):
+        return False
+    calendar_hit = any(p.search(text) for p in (_FREE, _READ, _AT_TIME))
+    if calendar_hit or user_message_requests_meeting_list(text):
         return True
     if "tomorrow" in low and any(c in low for c in ("calendar", "what", "on my")):
         return True
@@ -70,12 +187,31 @@ def user_message_requests_calendar_read(text: str) -> bool:
     return any(p in low for p in _PARTS) and any(w in low for w in _WD)
 
 
+def _message_free_check(text: str) -> bool:
+    """Free-time is per sentence. Comma-joined list+free in one sentence counts."""
+    from hearth_nb.lists.runtime import user_message_requests_list_action
+
+    sentences = _calendar_sentences(text)
+    has_list = any(_sentence_is_list_request(s) for s in sentences)
+    for sentence in sentences:
+        if not _FREE.search(sentence):
+            continue
+        if user_message_requests_list_action(sentence):
+            return True
+        if _sentence_is_list_request(sentence):
+            continue
+        if has_list and _sentence_free_check_only(sentence):
+            continue
+        return True
+    return False
+
+
 def parse_calendar_query(
     text: str, *, tz_name: str, reference_utc: datetime | None = None
 ) -> CalendarQuery:
     tz = ZoneInfo(tz_name)
     ref = (reference_utc or datetime.now(tz=tz)).astimezone(tz)
-    low = text.lower()
+    low = text.lower().replace("’", "'")
     start_h, end_h, part_lbl = 0, 24, ""
     for part, (lo, hi) in _PARTS.items():
         if part in low:
@@ -101,7 +237,7 @@ def parse_calendar_query(
         if end_h >= 24
         else datetime.combine(day, dt_time(end_h), tzinfo=tz)
     )
-    return CalendarQuery(start, end, f"{lbl or day.strftime('%A')}{part_lbl}".strip(), bool(_FREE.search(low)))
+    return CalendarQuery(start, end, f"{lbl or day.strftime('%A')}{part_lbl}".strip(), _message_free_check(text))
 
 
 class CalendarReadBackend(Protocol):
