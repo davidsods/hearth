@@ -15,9 +15,6 @@ _LABELED_BARE = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
-_LINE_WITH_INVENTION = re.compile(
-    r"(?i)(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*[:=]"
-)
 
 _STRICT_RETRY = (
     "Your previous answer included text that does not appear in the document block. "
@@ -99,25 +96,36 @@ def invented_document_strings(
     ]
 
 
+def _strip_inventions_from_line(
+    line: str, invented: Sequence[str], invented_cf: set[str]
+) -> str:
+    """Remove invented spans from one line; drop only when nothing remains."""
+    cleaned = line
+    for pattern in (_LABELED_QUOTED, _LABELED_BARE):
+        for match in reversed(list(pattern.finditer(cleaned))):
+            if match.group(1).casefold() in invented_cf:
+                cleaned = cleaned[: match.start()] + cleaned[match.end() :]
+    for inv in sorted(invented, key=len, reverse=True):
+        cleaned = re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(inv)}(?![A-Za-z0-9])",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([,.;])", r"\1", cleaned)
+    return cleaned.strip()
+
+
 def strip_invented_document_content(reply: str, invented: Sequence[str]) -> str:
     if not invented or not (reply or "").strip():
         return (reply or "").strip()
+    invented_cf = {inv.casefold() for inv in invented}
     lines: list[str] = []
     for line in (reply or "").splitlines():
-        lower = line.casefold()
-        if any(inv.casefold() in lower for inv in invented):
-            if _LINE_WITH_INVENTION.search(line):
-                continue
-            if any(
-                re.search(rf"(?<![A-Za-z0-9]){re.escape(inv)}(?![A-Za-z0-9])", line, re.I)
-                for inv in invented
-            ):
-                continue
-        cleaned = line
-        for inv in sorted(invented, key=len, reverse=True):
-            cleaned = re.sub(re.escape(inv), "", cleaned, flags=re.IGNORECASE)
-        if cleaned.strip():
-            lines.append(cleaned.rstrip())
+        cleaned = _strip_inventions_from_line(line, invented, invented_cf)
+        if cleaned:
+            lines.append(cleaned)
     return "\n".join(lines).strip()
 
 

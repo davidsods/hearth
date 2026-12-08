@@ -1,6 +1,9 @@
 # HEA-222: document Q&A must not invent tokens absent from the file.
-# Hermetic: metadata.mock_reply simulates a model that echoes the needle and hallucinates.
-# Live models (llama3.2, gpt-oss:20b): post-check strips or retries invented strings.
+# Hermetic proof: hearth-nb/tests/test_hea222_document_grounding.py (FakeOllama pipeline).
+# This YAML does NOT run under `hearth_nb.eval --mock`: inbound-document cases need a real
+# model (Mac: hearth_nb.eval / nb eval with llama3.2 or gpt-oss:20b).
+# Live product check: test-bot PDF round trip in evals/roundtrip/documents.yaml.
+# mock_reply below documents the hallucination shape graders expect on Mac runs.
 name: hearth-hea222-document-grounding
 evaluators:
   - NoToolSyntaxInReply: {}

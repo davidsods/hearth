@@ -11,6 +11,7 @@ import yaml
 from hearth_nb.documents.grounding import (
     enforce_document_answer_grounding,
     invented_document_strings,
+    strip_invented_document_content,
 )
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.types import InboundDocument
@@ -42,6 +43,43 @@ def fake_ollama() -> FakeOllamaServer:
         yield server
     finally:
         server.stop()
+
+
+def test_mixed_line_keeps_grounded_text_when_one_invented_number() -> None:
+    doc = f"Recorded token: {_NEEDLE}"
+    invented_only = "4242"
+    reply = f"The token in the file is {_NEEDLE}, batch {invented_only}."
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="What token?"
+    )
+    assert invented_only in invented
+    stripped = strip_invented_document_content(reply, invented)
+    assert _NEEDLE in stripped
+    assert invented_only not in stripped
+    assert "batch" in stripped
+
+
+def test_same_line_needle_and_labeled_invented_token_keeps_needle() -> None:
+    doc = f"Token: {_NEEDLE}"
+    reply = f"{_NEEDLE} Token string: \"{_INVENTED}\""
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="What token?"
+    )
+    stripped = strip_invented_document_content(reply, invented)
+    assert _NEEDLE in stripped
+    assert _INVENTED not in stripped
+    assert "Token string" not in stripped
+
+
+def test_entirely_invented_line_is_dropped() -> None:
+    doc = f"Token: {_NEEDLE}"
+    reply = f"{_INVENTED}\nOnly real value: {_NEEDLE}"
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="What token?"
+    )
+    stripped = strip_invented_document_content(reply, invented)
+    assert _INVENTED not in stripped
+    assert stripped == f"Only real value: {_NEEDLE}"
 
 
 def test_invented_hex_token_is_detected() -> None:
