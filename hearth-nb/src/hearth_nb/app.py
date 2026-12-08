@@ -655,15 +655,16 @@ async def chat(
         turn_route = augment_turn_route_for_enabled_skill(
             user_text, turn_route, skill_rt.registry
         )
-    untrusted_document_text: str | None = None
-    if doc_view is not None:
-        untrusted_document_text = doc_view.excerpt
-    elif file_context:
-        from hearth_nb.documents.prompt import excerpt_from_rendered_document
-        from hearth_nb.turn_policy import user_message_requests_preference_save
+    from hearth_nb.documents.prompt import untrusted_document_text_for_preference_save
 
-        if user_message_requests_preference_save(user_text):
-            untrusted_document_text = excerpt_from_rendered_document(file_context) or None
+    untrusted_document_text = untrusted_document_text_for_preference_save(
+        user_text=user_text,
+        doc_view=doc_view,  # type: ignore[arg-type]
+        file_context=file_context,
+        memory=document_memory_store(settings.data_dir),
+        chat_id=chat_id,
+        num_ctx=settings.ollama_num_ctx,
+    )
     provider = _provider(config, settings)
     turn_source_id = source_message_id
     if turn_source_id is None and nb_reminders_enabled():
