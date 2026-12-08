@@ -3,9 +3,11 @@ from hearth_nb.store.migrations.m0002_notebook import upgrade as upgrade_0002_no
 from hearth_nb.store.migrations.m0003_persisted_approvals import (
     upgrade as upgrade_0003_persisted_approvals,
 )
+from hearth_nb.store.migrations.m0004_chat_history import upgrade as upgrade_0004_chat_history
 
 __all__ = [
     "upgrade_0001_core_tables",
     "upgrade_0002_notebook",
     "upgrade_0003_persisted_approvals",
+    "upgrade_0004_chat_history",
 ]

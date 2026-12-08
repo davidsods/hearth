@@ -30,6 +30,12 @@ def test_nb_test_plist_template_enables_document_qa() -> None:
     assert "<string>1</string>" in plist.split("HEARTH_NB_DOCUMENT_QA_ENABLED", 1)[1]
 
 
+def test_nb_test_plist_template_enables_multiturn_history() -> None:
+    plist = (REPO / "scripts/com.hearth.nb-test.plist.template").read_text(encoding="utf-8")
+    assert "HEARTH_NB_HISTORY_ENABLED" in plist
+    assert "<string>1</string>" in plist.split("HEARTH_NB_HISTORY_ENABLED", 1)[1]
+
+
 def test_nb_test_plist_template_enables_os_egress_for_test_bot() -> None:
     plist = (REPO / "scripts/com.hearth.nb-test.plist.template").read_text(encoding="utf-8")
     assert "hearth-nb-os-egress-wrap.sh" in plist

@@ -27,6 +27,7 @@ _FLAGS = (
     "HEARTH_NB_URL_PREFETCH_ENABLED",
     "HEARTH_NB_SKILLS_ENABLED",
     "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+    "HEARTH_NB_HISTORY_ENABLED",
     "HEARTH_NB_THREAD_HISTORY_ENABLED",
     "HEARTH_NB_FILE_SEARCH_ENABLED",
     "HEARTH_NB_EVERYDAY_ENABLED",
@@ -54,7 +55,17 @@ def load_registry(path: Path | None = None) -> list[dict[str, Any]]:
         raise ValueError("registry has no use_cases")
     for case in cases:
         if flag := case.get("engine_supported_when"):
-            case["engine_supported"] = os.getenv(flag, "").strip().lower() in {"1", "true", "yes", "on"}
+            if flag in ("HEARTH_NB_HISTORY_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED"):
+                from hearth_nb.thread_history import thread_history_enabled
+
+                case["engine_supported"] = thread_history_enabled()
+            else:
+                case["engine_supported"] = os.getenv(flag, "").strip().lower() in {
+                    "1",
+                    "true",
+                    "yes",
+                    "on",
+                }
     return cases
 
 

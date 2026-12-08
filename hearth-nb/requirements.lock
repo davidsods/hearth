@@ -50,6 +50,7 @@ mdurl==0.1.2
 multidict==7.2.1
 nanobot-ai==0.4.2
 oauth-cli-kit==0.1.6
+ocrmac==1.0.1; sys_platform == "darwin"
 openai==3.64.0
 openpyxl==3.1.5
 packaging==26.4
@@ -69,6 +70,11 @@ PyJWT==2.15.1
 pyOpenSSL==26.5.1
 pypdf==6.21.4
 playwright==1.49.1 ; sys_platform == "darwin"
+pyobjc-core==13.1; sys_platform == "darwin"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-CoreML==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-Vision==13.1; sys_platform == "darwin"
 pytest==8.4.2
 python-dateutil==4.0.0
 python-docx==1.2.0

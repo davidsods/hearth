@@ -42,6 +42,10 @@ dev = [
 browser = [
     "playwright==1.49.1; sys_platform == 'darwin'",
 ]
+# MIT ocrmac (Apple Vision). Install only on macOS: pip install -e "hearth-nb[macos]"
+macos = [
+    "ocrmac==1.0.1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hearth_nb"]

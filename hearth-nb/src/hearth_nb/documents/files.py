@@ -20,8 +20,17 @@ def safe_file_key(value: str) -> str:
 
 def make_download_dir(data_dir: Path) -> Path:
     root = Path(data_dir) / "inbound-tmp"
-    root.mkdir(parents=True, exist_ok=True)
-    return Path(tempfile.mkdtemp(prefix="hearth-doc-", dir=root))
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        root.chmod(0o700)
+    except OSError:
+        logger.warning("Document inbound-tmp chmod failed")
+    tmp = Path(tempfile.mkdtemp(prefix="hearth-doc-", dir=root))
+    try:
+        tmp.chmod(0o700)
+    except OSError:
+        logger.warning("Document temp dir chmod failed")
+    return tmp
 
 
 def dispose_download(

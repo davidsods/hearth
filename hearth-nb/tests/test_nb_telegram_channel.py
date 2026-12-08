@@ -23,6 +23,7 @@ from hearth_nb.channels.telegram import (
 )
 from hearth_nb.channels.telegram_commands import build_telegram_help_reply, build_telegram_start_reply
 from hearth_nb.documents.limits import oversize_reply
+from hearth_nb.photos.limits import oversize_photo_reply
 from hearth_nb.eval.capture import load_draft_from_store, telegram_badreply_reply
 from hearth_nb import tracing as trace_db
 from nanobot.bus.events import InboundMessage
@@ -545,3 +546,62 @@ def test_oversized_document_refusal_matches_daemon(
 
     asyncio.run(_doc())
     assert sent == [oversize_reply(settings.document_max_bytes)]
+
+
+def test_oversized_photo_skips_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    monkeypatch.setenv("HEARTH_NB_PHOTOS_ENABLED", "1")
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    sent: list[str] = []
+    get_file_calls = 0
+
+    async def _send(msg: OutboundMessage) -> None:
+        sent.append(str(msg.content))
+
+    class _Bot:
+        async def get_file(self, _file_id: str) -> object:
+            nonlocal get_file_calls
+            get_file_calls += 1
+            raise AssertionError("get_file should not run for oversize photos")
+
+    channel.send = _send  # type: ignore[method-assign]
+    channel._app = _Obj(bot=_Bot())  # noqa: SLF001
+    photo_sizes = [
+        _Obj(file_id="small", file_size=100, width=1, height=1),
+        _Obj(file_id="large", file_size=50_000_000, width=2, height=2),
+    ]
+    message = _Obj(message_id=9, chat_id=ALLOWED, chat=_Obj(id=ALLOWED, type="private"), photo=photo_sizes)
+
+    async def _photo() -> None:
+        await channel._process_inbound_photo(message, ALLOWED, photo_sizes)  # noqa: SLF001
+
+    asyncio.run(_photo())
+    assert get_file_calls == 0
+    assert sent == [oversize_photo_reply()]
+
+
+def test_photo_flag_off_ignores_update_like_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_PHOTOS_ENABLED", raising=False)
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    sent: list[str] = []
+
+    async def _send(msg: OutboundMessage) -> None:
+        sent.append(str(msg.content))
+
+    channel.send = _send  # type: ignore[method-assign]
+    photo_sizes = [_Obj(file_id="p1", file_size=100, width=10, height=10)]
+    message = _Obj(
+        message_id=10,
+        chat_id=ALLOWED,
+        chat=_Obj(id=ALLOWED, type="private"),
+        photo=photo_sizes,
+    )
+    user = _Obj(id=ALLOWED, first_name="Ada")
+    asyncio.run(accept_telegram_update(channel, _Obj(message=message, effective_user=user)))
+    assert channel.bus.inbound.empty()
+    assert sent == []

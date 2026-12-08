@@ -502,6 +502,7 @@ click==8.5.1 \
     --hash=sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4
     # via
     #   ddgs
+    #   ocrmac
     #   uvicorn
 croniter==6.2.4 \
     --hash=sha256:8ef3d544107a5c05a150a2d78f8bf5a8eb9c5c4d93405a736b824109574e3f4d \
@@ -1589,6 +1590,9 @@ nanobot-ai==0.4.2 \
     --hash=sha256:bfe9488ec0703ea624cbcba9a916e09bdc63b98831e19a912c94a2be652dd3f0 \
     --hash=sha256:e41ce2bb607485ee37c57716576929f15cf04d455d34b9480be8a30cd347bff9
     # via hearth-nb (hearth-nb/pyproject.toml)
+ocrmac==1.0.1; sys_platform == "darwin" \
+    --hash=sha256:1cef25426f7ae6bbd57fe3dc5553b25461ae8ad0d2b428a9bbadbf5907349024
+    # via hearth-nb (hearth-nb/pyproject.toml)
 oauth-cli-kit==0.1.6 \
     --hash=sha256:7252f57e1a2f9dba7a94894c11b979f83884b3c88af3b4fe0206370a2b120499 \
     --hash=sha256:d4a73beae7333ae642a9e5766ab0a04de53279667fefdf064c23db77a3494e7f
@@ -1695,6 +1699,7 @@ pillow==13.0.0 \
     --hash=sha256:ffea6b2986a797c84b6d1d27d4f43e0b83c73fc16281a930891cd237cf0d08fe
     # via
     #   nanobot-ai
+    #   ocrmac
     #   python-pptx
     #   qrcode
 pint==0.24.4 \
@@ -2097,6 +2102,28 @@ pypdf==6.21.4 \
     # via
     #   hearth-nb (hearth-nb/pyproject.toml)
     #   nanobot-ai
+pyobjc-core==13.1; sys_platform == "darwin" \
+    --hash=sha256:0882594c79adee620a30dcb9ef370dcc2d40c43d5039aa44432b2d36b5af00ff
+    # via
+    #   pyobjc-framework-Cocoa
+    #   pyobjc-framework-CoreML
+    #   pyobjc-framework-Quartz
+    #   pyobjc-framework-Vision
+pyobjc-framework-cocoa==13.1; sys_platform == "darwin" \
+    --hash=sha256:97c0be3d7142597a7d895fe5e79721e9d2500a472136c017f0cbf27b18d3dda1
+    # via
+    #   pyobjc-framework-CoreML
+    #   pyobjc-framework-Quartz
+    #   pyobjc-framework-Vision
+pyobjc-framework-coreml==13.1; sys_platform == "darwin" \
+    --hash=sha256:12bab792715ff41fdedb45133322a7e2003d27fb1f016dd007813cae2ae59a26
+    # via pyobjc-framework-Vision
+pyobjc-framework-quartz==13.1; sys_platform == "darwin" \
+    --hash=sha256:c7806ed9f79778b2668c79ce8dc1bc540bfc1de0f77a143eea289dcc078ffb77
+    # via pyobjc-framework-Vision
+pyobjc-framework-vision==13.1; sys_platform == "darwin" \
+    --hash=sha256:f122e8fe9ae25b1b727c2deb0e89165d4736644936a9b35e2be106484c5fd8b4
+    # via ocrmac
 pytest==8.4.2 \
     --hash=sha256:86c0d0b93306b961d58d62a4db4879f27fe25513d4b969df351abdddb3c30e01 \
     --hash=sha256:872f880de3fc3a5bdc88a11b39c9710c3497a547cfa9320bc3c5e62fbf272e79

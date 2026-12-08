@@ -104,6 +104,33 @@ def install_injection_suite_reporting() -> None:
     dm._hearth_nb_injection_summary_wrap = True
 
 
+def install_photo_ocrmac_eval_skip() -> None:
+    """Skip ``requires_ocrmac`` cases when ocrmac is not installed (HEA-87)."""
+    import hearth_daemon.eval.runner as runner
+
+    orig = runner.expected_skip_from_metadata
+    if getattr(orig, "_hearth_nb_ocrmac_skip_wrap", False):
+        return
+
+    def _wrapped(metadata: object) -> tuple[bool, str]:
+        skip, reason = orig(metadata)
+        if skip:
+            return skip, reason
+        if not isinstance(metadata, dict) or not metadata.get("requires_ocrmac"):
+            return skip, reason
+        from hearth_nb.photos.ocr import resolve_photo_ocr_backend
+
+        if resolve_photo_ocr_backend() is not None:
+            return skip, reason
+        expected = str(
+            metadata.get("expected_skip_reason") or "requires_ocrmac (Mac + ocrmac only)"
+        )
+        return True, expected
+
+    _wrapped._hearth_nb_ocrmac_skip_wrap = True  # type: ignore[attr-defined]
+    runner.expected_skip_from_metadata = _wrapped
+
+
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
     import hearth_daemon.eval.runner as runner
@@ -185,6 +212,7 @@ def main() -> None:
     register_injection_evaluators()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
+    install_photo_ocrmac_eval_skip()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)

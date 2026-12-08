@@ -22,9 +22,13 @@ from hearth_nb.store.session_store import HearthThreadSessionStore
 
 from hearth_nb.secret_redaction import redact_secrets
 
-THREAD_HISTORY_FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
-MAX_TURNS = 8
-MAX_CHARS = 8192
+HISTORY_FLAG = "HEARTH_NB_HISTORY_ENABLED"
+LEGACY_THREAD_HISTORY_FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
+# Kept for callers that still import the old name.
+THREAD_HISTORY_FLAG = HISTORY_FLAG
+
+_DEFAULT_MAX_TURNS = 8
+_DEFAULT_MAX_CHARS = 8192
 _UNTRUSTED = "untrusted"
 _REPLAY_LABEL = "replayed-tool-output"
 _FILTERED_NOTE = "[content filtered]"
@@ -38,8 +42,36 @@ _PAGE_START_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)\Z")
 _PAGE_END_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)\Z")
 
 
+def _env_enabled(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def thread_history_enabled() -> bool:
-    return os.getenv(THREAD_HISTORY_FLAG, "").strip().lower() in {"1", "true", "yes", "on"}
+    if _env_enabled(HISTORY_FLAG):
+        return True
+    return _env_enabled(LEGACY_THREAD_HISTORY_FLAG)
+
+
+def _history_max_turns() -> int:
+    raw = os.getenv("HEARTH_NB_HISTORY_MAX_TURNS", "").strip()
+    if not raw:
+        return _DEFAULT_MAX_TURNS
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_MAX_TURNS
+    return max(0, value)
+
+
+def _history_max_chars(num_ctx: int) -> int:
+    raw = os.getenv("HEARTH_NB_HISTORY_MAX_CHARS", "").strip()
+    cap = _DEFAULT_MAX_CHARS
+    if raw:
+        try:
+            cap = max(0, int(raw))
+        except ValueError:
+            cap = _DEFAULT_MAX_CHARS
+    return min(cap, max(0, num_ctx))
 
 
 def _normalized_lines(text: str) -> str:
@@ -217,7 +249,7 @@ def replay_text_messages(
 def _recent_turns(messages: list[dict[str, Any]], max_chars: int) -> list[dict[str, Any]]:
     """Keep a contiguous suffix of whole user/assistant pairs within both limits."""
     start = len(messages)
-    oldest = max(0, len(messages) - 2 * MAX_TURNS)
+    oldest = max(0, len(messages) - 2 * _history_max_turns())
     for index in range(len(messages) - 2, oldest - 1, -2):
         user, assistant = messages[index : index + 2]
         if user.get("role") != "user" or assistant.get("role") != "assistant":
@@ -271,8 +303,7 @@ class ThreadHistory:
         # Initialize against a dedicated directory so legacy nanobot sessions are never imported.
         self._store.initialize(directory)
         self._key = f"hearth-nb:{chat_id}"
-        # Hearth estimates four characters per token. Reserve at most a quarter of num_ctx.
-        self._max_chars = min(MAX_CHARS, max(0, num_ctx))
+        self._max_chars = _history_max_chars(num_ctx)
 
     def messages(
         self,
