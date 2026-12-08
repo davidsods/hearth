@@ -1,22 +1,23 @@
 """macOS OS-level egress enforcement for hearth-nb (HEA-242; stdlib only).
 
-Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: loopback plus
-baseline infrastructure IPs resolved at profile write time. No GPL/AGPL deps and
-no Apple Network Extension entitlement; subprocesses inherit the sandbox.
+Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: narrowly scoped
+loopback (Ollama only) plus baseline infrastructure IPs resolved at profile
+write time. No GPL/AGPL deps and no Apple Network Extension entitlement;
+subprocesses inherit the sandbox.
 """
 
 from __future__ import annotations
 
 import argparse
 import ipaddress
-import json
+import logging
 import os
 import socket
 import subprocess
 import sys
-import time
 from collections.abc import Iterable
 from pathlib import Path
+from urllib.parse import urlparse
 
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
@@ -24,15 +25,73 @@ from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import _resolve_host_ips
 
+_LOG = logging.getLogger(__name__)
+
 _ENFORCE_ENV = "HEARTH_NB_OS_EGRESS_ENFORCE"
+_SANDBOX_ACTIVE_ENV = "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE"
 _PROFILE_NAME = "os-egress.sb"
 _LOG_ENV = "HEARTH_EGRESS_LOG"
 _SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
+
+CRITICAL_PROFILE_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
+
+_DEFAULT_OLLAMA_PORT = 11434
+
+_PROXY_ENV_VARS: frozenset[str] = frozenset({
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+})
+
+
+class SandboxProfileError(RuntimeError):
+    """SBPL profile could not be generated safely."""
 
 
 def os_egress_enforce_enabled() -> bool:
     raw = os.environ.get(_ENFORCE_ENV, "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def sandbox_active() -> bool:
+    raw = os.environ.get(_SANDBOX_ACTIVE_ENV, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def ollama_loopback_port_from_env() -> int:
+    """Infer Ollama TCP port from ``HEARTH_OLLAMA_BASE_URL`` (default 11434)."""
+    raw = os.environ.get("HEARTH_OLLAMA_BASE_URL", "").strip()
+    if not raw:
+        return _DEFAULT_OLLAMA_PORT
+    parsed = urlparse(raw)
+    if parsed.port is not None:
+        return int(parsed.port)
+    return _DEFAULT_OLLAMA_PORT
+
+
+def require_os_egress_sandbox_when_enforced() -> None:
+    """Refuse to run hearth-nb when OS enforce is on but the sandbox wrapper did not start us."""
+    if not os_egress_enforce_enabled():
+        return
+    if sys.platform != "darwin":
+        print(
+            f"{_ENFORCE_ENV} is set but OS egress sandbox requires macOS.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    if sandbox_active():
+        return
+    print(
+        f"{_ENFORCE_ENV} is enabled but {_SANDBOX_ACTIVE_ENV} is not set; "
+        "refusing to start outside scripts/hearth-nb-os-egress-wrap.sh.",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
 
 
 def baseline_infrastructure_hosts() -> frozenset[str]:
@@ -56,12 +115,23 @@ def resolve_baseline_allowlist_ips(
     return frozenset(sorted(ips))
 
 
+def loopback_ollama_allow_rules(ollama_port: int) -> list[str]:
+    """Seatbelt rules for Ollama on loopback only (no broad ``local ip *``)."""
+    port = int(ollama_port)
+    return [
+        "; Loopback egress: Ollama inference only (no local forwarders/proxies on other ports).",
+        f'(allow network-outbound (remote tcp "127.0.0.1:{port}"))',
+        f'(allow network-outbound (remote tcp "localhost:{port}"))',
+        f'(allow network-outbound (remote tcp "[::1]:{port}"))',
+    ]
+
+
 def render_sandbox_profile(
     allowed_remote_ips: frozenset[str],
     *,
-    ollama_port: int = 11434,
+    ollama_port: int = _DEFAULT_OLLAMA_PORT,
 ) -> str:
-    """Return SBPL text: deny unattributed remote egress; allow loopback + allowlist."""
+    """Return SBPL text: deny unattributed remote egress; narrow loopback + allowlist."""
     lines = [
         "(version 1)",
         "(deny default)",
@@ -71,11 +141,7 @@ def render_sandbox_profile(
         "(allow mach-lookup)",
         "(allow iokit-open)",
         "(allow file-read* file-write* file-ioctl file-map-executable)",
-        '; loopback (Ollama at 127.0.0.1/::1 and local services)',
-        '(allow network-outbound (local ip "*"))',
-        f"; Ollama loopback port {ollama_port} (explicit for auditors)",
-        f'(allow network-outbound (remote tcp "localhost:{ollama_port}"))',
-        f'(allow network-outbound (remote tcp "127.0.0.1:{ollama_port}"))',
+        *loopback_ollama_allow_rules(ollama_port),
     ]
     for ip in sorted(allowed_remote_ips):
         try:
@@ -88,6 +154,48 @@ def render_sandbox_profile(
     return "\n".join(lines)
 
 
+def profile_disallows_broad_loopback(text: str) -> bool:
+    """True when the profile does not contain a catch-all loopback allow."""
+    return '(allow network-outbound (local ip "*"))' not in text
+
+
+def profile_includes_ollama_loopback(text: str, ollama_port: int) -> bool:
+    port = int(ollama_port)
+    return (
+        f'"127.0.0.1:{port}"' in text
+        and f'"[::1]:{port}"' in text
+        and profile_disallows_broad_loopback(text)
+    )
+
+
+def _host_resolution_report(
+    hosts: Iterable[str],
+) -> dict[str, frozenset[str]]:
+    report: dict[str, frozenset[str]] = {}
+    for host in hosts:
+        normalized = normalize_egress_host(host)
+        if normalized:
+            report[normalized] = _resolve_host_ips(normalized)
+    return report
+
+
+def validate_profile_host_resolution(
+    resolution: dict[str, frozenset[str]],
+    *,
+    critical_hosts: frozenset[str] = CRITICAL_PROFILE_HOSTS,
+) -> None:
+    """Warn on empty non-critical hosts; fail when a critical host does not resolve."""
+    for host, ips in sorted(resolution.items()):
+        if ips:
+            continue
+        if host in critical_hosts:
+            raise SandboxProfileError(
+                f"critical egress host {host!r} resolved to no addresses; "
+                "refusing to write OS egress profile"
+            )
+        _LOG.warning("OS egress profile: host %r resolved to no addresses (skipped)", host)
+
+
 def default_profile_path() -> Path:
     data = os.environ.get("HEARTH_DATA_DIR", "").strip()
     if data:
@@ -95,14 +203,33 @@ def default_profile_path() -> Path:
     return Path(os.environ.get("TMPDIR", "/tmp")) / "hearth-nb-os-egress.sb"
 
 
+def remove_sandbox_profile(path: Path | None = None) -> bool:
+    """Remove generated SBPL when OS egress is disabled (best-effort)."""
+    target = path if path is not None else default_profile_path()
+    target = target.expanduser()
+    if target.is_file():
+        target.unlink()
+        return True
+    return False
+
+
 def write_sandbox_profile(
     path: Path,
     *,
     extra_hosts: Iterable[str] = (),
-    ollama_port: int = 11434,
+    ollama_port: int | None = None,
 ) -> Path:
-    ips = resolve_baseline_allowlist_ips(extra_hosts=extra_hosts)
-    text = render_sandbox_profile(ips, ollama_port=ollama_port)
+    if ollama_port is None:
+        effective_port = ollama_loopback_port_from_env()
+    else:
+        effective_port = int(ollama_port)
+    hosts = baseline_infrastructure_hosts() | frozenset(extra_hosts)
+    resolution = _host_resolution_report(hosts)
+    validate_profile_host_resolution(resolution)
+    ips: set[str] = set()
+    for host_ips in resolution.values():
+        ips.update(host_ips)
+    text = render_sandbox_profile(frozenset(sorted(ips)), ollama_port=effective_port)
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -167,7 +294,11 @@ def _env_flag_true(name: str) -> bool:
 
 def _cli_write_profile(args: argparse.Namespace) -> int:
     extra = [item.strip() for item in args.extra_hosts.split(",") if item.strip()]
-    path = write_sandbox_profile(Path(args.path), extra_hosts=extra)
+    try:
+        path = write_sandbox_profile(Path(args.path), extra_hosts=extra)
+    except SandboxProfileError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     print(f"wrote {path}", file=sys.stderr)
     return 0
 

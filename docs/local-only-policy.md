@@ -25,6 +25,16 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 - **Telemetry or auto-update channels** not named in the policy above.
 - **Anything unattributed** — no outbound connect without a tool span, channel span, or loopback Ollama path.
 - **Sandbox escapes** — subprocesses and native-code HTTP clients (e.g. search backends using non-Python sockets) must not bypass enforcement when OS egress is enabled.
+- **Local forwarders** — the OS profile allows **only the configured Ollama TCP port** on `127.0.0.1` / `::1`, not a blanket loopback allow that could reach a local proxy.
+
+## Residual risks (OS + in-process)
+
+| Risk | Mitigation today | Gap |
+|------|------------------|-----|
+| **Raw TCP to a baseline service IP** | Remote IPs in the SBPL are infrastructure only; in-process guard still requires tool/channel attribution for Python connects | A non-Python client in the sandbox could open TCP to an allowlisted IP without tool attribution |
+| **DNS rebinding onto a baseline IP** | In-process enforcement matches **declared hostnames** and pinned IPs at span open, not “any hostname that resolves to an allowed IP” | OS allowlist is IP-shaped; rebinding is partly covered in-process, not at the kernel for every client |
+| **Stale DNS snapshot** | Profile is rewritten at daemon start (wrapper) | Long-lived daemons need a **profile refresh** after baseline host IP changes (see runbook) |
+| **HTTP(S) proxies in the environment** | `hearth-nb-os-egress-wrap.sh` unsets proxy variables before `sandbox-exec` | Direct connects still rely on the SBPL |
 
 ## OS enforcement options (research)
 
@@ -37,9 +47,11 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 
 **Choice:** **`sandbox-exec`** with a generated Seatbelt profile under `HEARTH_DATA_DIR/os-egress.sb`, launched from `scripts/hearth-nb-os-egress-wrap.sh` when `HEARTH_NB_OS_EGRESS_ENFORCE=1`.
 
-- **Default:** off (`HEARTH_NB_OS_EGRESS_ENFORCE` unset or any value other than `1`/`true`/`yes`/`on`).
+- **Default:** off (`HEARTH_NB_OS_EGRESS_ENFORCE` unset or any value other than `1`/`true`/`yes`/`on`). When off, the wrapper removes `os-egress.sb` from `HEARTH_DATA_DIR` if present.
 - **Test bot:** `scripts/com.hearth.nb-test.plist.template` enables the flag and sets `HEARTH_EGRESS_LOG` for attribution.
-- Profile allows **loopback** (Ollama) plus **baseline infrastructure IPs** resolved at write time (Telegram API, search backends, Open-Meteo). Novel `research_web_page` hosts rely on in-process enforcement unless their IPs are added to a refreshed profile (follow-up: dynamic proxy).
+- Profile allows **Ollama loopback (configured port only)** plus **baseline infrastructure IPs** resolved at write time (Telegram API, search backends, Open-Meteo). Profile write **fails** if `api.telegram.org` does not resolve; other empty hosts log a warning and are omitted.
+- **Process marker:** the wrapper sets `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1`. `python -m hearth_nb` refuses to start on macOS when OS enforce is on without this marker.
+- Novel `research_web_page` hosts rely on in-process enforcement unless their IPs are added via a refreshed profile (follow-up: dynamic proxy).
 
 ## Blocked attempts in the egress log
 
@@ -50,15 +62,21 @@ Rows with `"kind": "egress_blocked"` are appended when:
 
 `summarize` prints these as `LOGGED` and **does not** treat them as `EGRESS_FAIL` (they are evidence of enforcement working).
 
-## Operator commands
+## Operator runbook
 
 ```bash
-# Regenerate profile only (macOS)
-python -m hearth_nb.os_egress write-profile ~/.hearth/nb-test/os-egress.sb
+# Regenerate profile (after DNS/IP changes for baseline hosts or Ollama port change)
+export HEARTH_DATA_DIR=~/.hearth/nb-test   # or your data dir
+python -m hearth_nb.os_egress write-profile "${HEARTH_DATA_DIR}/os-egress.sb"
+
+# Reload test daemon after profile refresh
+launchctl kickstart -k "gui/$(id -u)/com.hearth.nb-test"
 
 # Mac verification against the test daemon (owner machine)
 ./scripts/verify-os-egress.sh
 ```
+
+Disable OS egress: unset `HEARTH_NB_OS_EGRESS_ENFORCE` (or set to `0`) and reload the LaunchAgent; the wrapper deletes `os-egress.sb` on the next start path that bypasses enforcement.
 
 ## Related code
 
