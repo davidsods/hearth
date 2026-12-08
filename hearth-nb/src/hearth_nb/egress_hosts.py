@@ -18,12 +18,10 @@ WEATHER_API_HOSTS: frozenset[str] = frozenset({
 SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset({
     "duckduckgo.com",
     "html.duckduckgo.com",
+    "lite.duckduckgo.com",
+    "www.bing.com",
+    "bing.com",
     "search.brave.com",
-    "search.yahoo.com",
-    "www.startpage.com",
-    "www.mojeek.com",
-    "en.wikipedia.org",
-    "grokipedia.com",
     "api.tavily.com",
 })
 

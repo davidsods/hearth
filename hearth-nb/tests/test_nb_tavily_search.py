@@ -20,6 +20,7 @@ from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.tavily_search import (
     HEARTH_NB_TAVILY_ENABLED_ENV,
+    HEARTH_TAVILY_API_KEY_ENV,
     load_tavily_api_key,
     register_tavily_key_redaction,
     reset_tavily_daily_counter_for_tests,
@@ -126,7 +127,7 @@ def test_flag_off_never_calls_tavily(monkeypatch: pytest.MonkeyPatch, _ddgs_rese
         "hearth_nb.tavily_search.httpx.post",
         lambda *a, **k: tavily_posts.append("post"),
     )
-    _DDGS.outcomes = {"yahoo": [{"href": "https://free.test"}]}
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://free.test"}]}
     assert runtime.search_web_sync("hello") == "Search results:\nhttps://free.test"
     _DDGS.outcomes = {}
     failed = runtime.search_web_sync("again")
@@ -147,7 +148,7 @@ def test_flag_on_without_key_falls_back_and_traces(
         "hearth_nb.tavily_search.subprocess.run",
         lambda *a, **k: type("Result", (), {"returncode": 1, "stdout": ""})(),
     )
-    _DDGS.outcomes = {"yahoo": [{"href": "https://free.test"}]}
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://free.test"}]}
     rt = nb_tracing.get_tracing(_tracing_settings(tmp_path))
     assert rt is not None
     with rt.turn(source="test", channel="test", chat_id="1", user_message="search") as turn:
@@ -180,7 +181,7 @@ def test_flag_on_uses_bearer_and_free_on_error(
         raise httpx.ConnectError(f"boom with secret {probe}")
 
     monkeypatch.setattr("hearth_nb.tavily_search.httpx.post", _post)
-    _DDGS.outcomes = {"yahoo": [{"href": "https://fallback.test"}]}
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://fallback.test"}]}
     rt = nb_tracing.get_tracing(_tracing_settings(tmp_path))
     assert rt is not None
     with rt.turn(source="test", channel="test", chat_id="1", user_message="q") as turn:
@@ -271,15 +272,26 @@ def test_daily_cap_triggers_fallback(
 
     monkeypatch.setattr("hearth_nb.tavily_search.httpx.post", _ok_post)
     assert runtime.search_web_sync("one") == "Search results:\nhttps://tavily.test"
-    _DDGS.outcomes = {"yahoo": [{"href": "https://free.test"}]}
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://free.test"}]}
     body = runtime.search_web_sync("two")
     assert body == "Search results:\nhttps://free.test"
     assert len(posts) == 1
 
 
-def test_env_values_are_not_a_key_source(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hearth_tavily_env_overrides_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    probe = _probe()
+    monkeypatch.setenv(HEARTH_TAVILY_API_KEY_ENV, probe)
+    monkeypatch.setenv("TAVILY_API_KEY", "ignored-other-var")
+    captured = _keychain(monkeypatch, "keychain-should-not-run")
+    assert load_tavily_api_key() == probe
+    assert captured == []
+
+
+def test_env_values_other_than_hearth_tavily_are_not_key_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     probe = _probe()
     for name in _ENV_KEY_NAMES:
+        if name == HEARTH_TAVILY_API_KEY_ENV:
+            continue
         monkeypatch.setenv(name, probe)
     captured = _keychain(monkeypatch, None)
     assert load_tavily_api_key() is None

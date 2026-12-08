@@ -22,6 +22,7 @@ from hearth_nb import tracing
 from hearth_nb.secret_redaction import redact_secrets
 
 HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
+HEARTH_TAVILY_API_KEY_ENV = "HEARTH_TAVILY_API_KEY"
 _TAVILY_KEYCHAIN_SERVICE = "hearth-tavily"
 _TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 _DEFAULT_DAILY_CAP = 30
@@ -92,7 +93,10 @@ def _reserve_tavily_call() -> str | None:
 
 
 def load_tavily_api_key() -> str | None:
-    """Read the keychain item ``hearth-tavily`` only. No env var and no logged output."""
+    """``HEARTH_TAVILY_API_KEY`` overrides macOS keychain ``hearth-tavily`` (never logged)."""
+    env_key = (os.environ.get(HEARTH_TAVILY_API_KEY_ENV) or "").strip()
+    if env_key:
+        return env_key
     try:
         result = subprocess.run(
             ["security", "find-generic-password", "-s", _TAVILY_KEYCHAIN_SERVICE, "-w"],
