@@ -45,6 +45,19 @@ def bind_agent_event_loop(loop: asyncio.AbstractEventLoop | None) -> contextvars
     return _AGENT_LOOP.set(loop)
 
 
+_UNTRUSTED_HEARTH_TOOL_KEYS = frozenset({
+    "_hearth_chat_id",
+    "_hearth_user_turn_text",
+    "_hearth_source_message_id",
+})
+
+
+def strip_untrusted_hearth_tool_keys(kwargs: dict[str, Any]) -> None:
+    """Drop model-supplied hearth metadata; server injection replaces these keys."""
+    for key in _UNTRUSTED_HEARTH_TOOL_KEYS:
+        kwargs.pop(key, None)
+
+
 class ApprovalGatedTool(Tool):
     def __init__(
         self,
@@ -90,26 +103,31 @@ class ApprovalGatedTool(Tool):
             return None
         return self._impact
 
-    def _reminder_turn_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        extra: dict[str, Any] = {}
+    def _server_reminder_turn_kwargs(self) -> dict[str, Any]:
         from hearth_nb.reminders.runtime import get_reminder_turn_context
 
         ctx = get_reminder_turn_context()
         if ctx is None:
-            return extra
-        if ctx.user_turn_text and "_hearth_user_turn_text" not in kwargs:
+            return {}
+        extra: dict[str, Any] = {}
+        if ctx.user_turn_text:
             extra["_hearth_user_turn_text"] = ctx.user_turn_text
-        if ctx.source_message_id and "_hearth_source_message_id" not in kwargs:
+        if ctx.source_message_id:
             extra["_hearth_source_message_id"] = ctx.source_message_id
         return extra
 
+    def _inject_server_hearth_kwargs(self, kwargs: dict[str, Any]) -> None:
+        strip_untrusted_hearth_tool_keys(kwargs)
+        if self._inner.name in REMINDER_TOOL_NAMES:
+            kwargs["_hearth_chat_id"] = self._chat_id
+            kwargs.update(self._server_reminder_turn_kwargs())
+        else:
+            kwargs.setdefault("_hearth_chat_id", self._chat_id)
+
     async def _run_inner(self, **kwargs: Any) -> str:
-        hearth_chat = kwargs.get("_hearth_chat_id")
-        inner_kw = {k: v for k, v in kwargs.items() if k != "_hearth_chat_id"}
-        if hearth_chat and self._inner.name in REMINDER_TOOL_NAMES:
-            inner_kw["_hearth_chat_id"] = hearth_chat
-            inner_kw.update(self._reminder_turn_kwargs(kwargs))
-        out = self._inner.execute(**inner_kw)
+        kwargs = dict(kwargs)
+        self._inject_server_hearth_kwargs(kwargs)
+        out = self._inner.execute(**kwargs)
         if inspect.isawaitable(out):
             out = await out
         return str(out)
@@ -137,10 +155,7 @@ class ApprovalGatedTool(Tool):
         from hearth_nb.channels.telegram_progress import notify_telegram_tool_start
 
         kwargs = dict(kwargs)
-        kwargs.setdefault("_hearth_chat_id", self._chat_id)
-        if self._inner.name in REMINDER_TOOL_NAMES:
-            for key, value in self._reminder_turn_kwargs(kwargs).items():
-                kwargs.setdefault(key, value)
+        self._inject_server_hearth_kwargs(kwargs)
         await notify_telegram_tool_start(self._inner.name)
         impact = self._impact_for(kwargs)
         if impact is None:

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import uuid
 from dataclasses import dataclass
 from ipaddress import ip_address
 from collections.abc import Iterable
@@ -666,9 +665,14 @@ async def chat(
         num_ctx=settings.ollama_num_ctx,
     )
     provider = _provider(config, settings)
-    turn_source_id = source_message_id
-    if turn_source_id is None and nb_reminders_enabled():
-        turn_source_id = f"nb-turn:{uuid.uuid4()}"
+    from hearth_nb.reminders.runtime import reset_reminder_turn_source_anchor, resolve_reminder_source_message_id
+
+    reset_reminder_turn_source_anchor()
+    turn_source_id = (
+        resolve_reminder_source_message_id(source_message_id)
+        if nb_reminders_enabled()
+        else source_message_id
+    )
     set_reminder_turn_context(
         ReminderTurnContext(
             chat_id=chat_id,

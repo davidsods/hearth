@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import uuid
 from pathlib import Path
 from typing import Any, Callable, Coroutine
 
@@ -17,9 +16,10 @@ from hearth_nb.reminders.runtime import (
     get_reminder_turn_context,
     nb_reminders_enabled,
     resolve_due_time,
+    resolve_reminder_source_message_id,
 )
 
-_OFF = "Reminders are disabled (set HEARTH_NB_REMINDERS_ENABLED=0)."
+_OFF = "Reminders are disabled (set HEARTH_NB_REMINDERS_ENABLED=1 to enable)."
 
 
 def _svc():
@@ -46,7 +46,7 @@ def _ctx(**kw: Any) -> tuple[str, str, str]:
     if not cid:
         cid = "unknown"
     if not sid:
-        sid = f"nb-turn:{uuid.uuid4()}"
+        sid = resolve_reminder_source_message_id(None)
     return cid, txt, sid
 
 

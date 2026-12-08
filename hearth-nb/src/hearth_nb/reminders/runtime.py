@@ -61,10 +61,29 @@ class ReminderTurnContext:
 
 
 _TURN: ContextVar[ReminderTurnContext | None] = ContextVar("nb_rem_turn", default=None)
+_TURN_SOURCE_ANCHOR: ContextVar[str | None] = ContextVar("nb_rem_source_anchor", default=None)
+
+
+def reset_reminder_turn_source_anchor() -> None:
+    _TURN_SOURCE_ANCHOR.set(None)
+
+
+def resolve_reminder_source_message_id(explicit: str | None) -> str:
+    """One synthetic nb-turn id per async turn when Telegram does not supply a message id."""
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    anchored = _TURN_SOURCE_ANCHOR.get()
+    if anchored:
+        return anchored
+    new_id = f"nb-turn:{uuid.uuid4()}"
+    _TURN_SOURCE_ANCHOR.set(new_id)
+    return new_id
 
 
 def set_reminder_turn_context(ctx: ReminderTurnContext | None) -> None:
     _TURN.set(ctx)
+    if ctx is None:
+        _TURN_SOURCE_ANCHOR.set(None)
 
 
 def get_reminder_turn_context() -> ReminderTurnContext | None:
