@@ -52,11 +52,13 @@ class HearthIntegrityHook(AgentHook):
         state: TurnIntegrityState,
         *,
         channel_deliveries: list[str] | None = None,
+        system_prompt: str | None = None,
     ) -> None:
         super().__init__()
         self._registry = registry
         self._state = state
         self._channel_deliveries = channel_deliveries
+        self._system_prompt = system_prompt
 
     def wants_streaming(self) -> bool:
         # Keep the provider on the non-streaming path; nothing reaches a channel
@@ -139,6 +141,7 @@ class HearthIntegrityHook(AgentHook):
             tool_results=self._state.tool_results,
             memory=self._state.memory,
             pattern_saved=self._state.pattern_saved,
+            system_prompt=self._system_prompt,
         )
         self._state.finalized = True
         if self._channel_deliveries is not None:
