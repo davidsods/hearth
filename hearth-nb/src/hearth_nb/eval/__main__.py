@@ -18,15 +18,26 @@ def _ensure_engine_nb(argv: list[str]) -> list[str]:
     return ["--engine", "nb", *argv]
 
 
-def _maybe_enable_everyday_eval(argv: list[str]) -> None:
+def _dataset_path_from_argv(argv: list[str]) -> str | None:
     for i, arg in enumerate(argv):
         if arg == "--dataset" and i + 1 < len(argv):
-            if "reliability-everyday" in argv[i + 1]:
-                os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
-            return
-        if arg.startswith("--dataset=") and "reliability-everyday" in arg:
-            os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
-            return
+            return argv[i + 1]
+        if arg.startswith("--dataset="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def _maybe_enable_everyday_eval(argv: list[str]) -> None:
+    dataset = _dataset_path_from_argv(argv) or ""
+    if any(
+        name in dataset
+        for name in (
+            "reliability-everyday",
+            "reliability-telegram-tools",
+            "tool-call-accuracy",
+        )
+    ):
+        os.environ.setdefault("HEARTH_NB_EVERYDAY_ENABLED", "1")
 
 
 def _ensure_nb_eval_egress() -> None:

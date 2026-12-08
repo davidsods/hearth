@@ -1082,7 +1082,7 @@ def test_shortcut_prompt_not_shown_when_later_tool_is_pending(
     assert ran == ["cleared"]
 
 
-def test_other_gated_tools_keep_caller_summary(
+def test_gated_tools_use_arg_summary_not_model_summary(
     monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
 ) -> None:
     from typing import Any
@@ -1110,8 +1110,9 @@ def test_other_gated_tools_keep_caller_summary(
         out = await wrapped.execute(to_address="a@b.com", summary="Send to Ada")
         pending = gate.get_pending(chat_id)
         assert pending is not None
-        assert pending.summary == "Send to Ada"
-        assert "Run send_email:" not in str(out)
+        assert pending.summary == "Run send_email: to_address='a@b.com'"
+        assert "Send to Ada" not in str(out)
+        assert "to_address='a@b.com'" in str(out)
         return str(out)
 
     monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
@@ -1126,7 +1127,7 @@ def test_other_gated_tools_keep_caller_summary(
     asyncio.run(_default())
     pending = gate.get_pending("mail-default")
     assert pending is not None
-    assert pending.summary == "Run send_email (outbound)"
+    assert pending.summary == "Run send_email: to_address='a@b.com'"
 
 
 def test_no_button_cancels_the_current_shortcut(
