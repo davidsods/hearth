@@ -307,6 +307,40 @@ def test_bootstrap_reports_interpreter_error_separately_from_refusal(tmp_path: P
     assert "interpreter error" not in missing.stderr
 
 
+def test_nb_status_env_helper_sets_launch_label_and_data_dir(tmp_path: Path) -> None:
+    app = tmp_path / "Application Support" / "Hearth"
+    app.mkdir(parents=True)
+    (app / "data" / "nb").mkdir(parents=True)
+    (app / ".env").write_text(
+        "HEARTH_OLLAMA_MODEL=llama-test\nPATH=/evil/bin\nHEARTH_LAUNCH_AGENT_LABEL=com.hearth.nb-test\n",
+        encoding="utf-8",
+    )
+    script = f"""
+set -euo pipefail
+source "{LIB}"
+export PATH="/usr/bin:/bin"
+export HOME="{tmp_path}"
+hearth_nb_environment_for_nb_status "{app}"
+printf 'PATH=%s\\n' "$PATH"
+printf 'MODEL=%s\\n' "${{HEARTH_OLLAMA_MODEL-}}"
+printf 'LABEL=%s\\n' "${{HEARTH_LAUNCH_AGENT_LABEL-}}"
+printf 'DATA=%s\\n' "${{HEARTH_DATA_DIR-}}"
+"""
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = dict(line.split("=", 1) for line in proc.stdout.splitlines())
+    assert lines["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
+    assert lines["MODEL"] == "llama-test"
+    assert lines["LABEL"] == "com.hearth.nb"
+    assert lines["DATA"] == str(app / "data")
+
+
 def test_python_version_bounds_match_hearth_nb() -> None:
     script = f"""
 source "{LIB}"
@@ -343,11 +377,10 @@ check 4.0
     }
 
 
-def test_bootstrap_rejects_python_older_than_3_11_before_venv(tmp_path: Path) -> None:
-    script = REPO / "scripts/hearth-nb-bootstrap.sh"
+def test_bootstrap_resolve_skips_stale_python_hint(tmp_path: Path) -> None:
+    """A 3.9 hint must not block bootstrap when a supported interpreter exists."""
     app = tmp_path / "support"
     app.mkdir()
-    log = tmp_path / "calls"
     py = tmp_path / "python39"
     py.write_text(
         "#!/bin/sh\n"
@@ -355,25 +388,34 @@ def test_bootstrap_rejects_python_older_than_3_11_before_venv(tmp_path: Path) ->
         "  printf '%s\\n' '3.9'\n"
         "  exit 0\n"
         "fi\n"
-        f"echo called >> '{log}'\n"
         "exit 0\n",
         encoding="utf-8",
     )
     py.chmod(py.stat().st_mode | stat.S_IEXEC)
     (app / ".python-for-venv").write_text(str(py) + "\n", encoding="utf-8")
+    script = f"""
+set -euo pipefail
+source "{LIB}"
+hearth_nb_resolve_guard_python "{app}"
+"""
     proc = subprocess.run(
-        ["bash", str(script), str(REPO), str(app)],
+        ["bash", "-c", script],
         check=False,
         capture_output=True,
         text=True,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path)},
     )
-    assert proc.returncode != 0
-    assert ">=3.11" in proc.stderr
-    assert "3.9" in proc.stderr
-    assert "refused" not in proc.stderr
-    assert not (app / "venv-nb").exists()
-    assert not log.exists()
+    assert proc.returncode == 0, proc.stderr
+    resolved = proc.stdout.strip()
+    assert resolved != str(py)
+    ver = subprocess.run(
+        [resolved, "-c", 'import sys; print("%d.%d" % sys.version_info[:2])'],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    major, minor = ver.split(".")
+    assert int(major) == 3 and 11 <= int(minor) < 15
 
 
 def _pip_recorder(log: Path) -> str:

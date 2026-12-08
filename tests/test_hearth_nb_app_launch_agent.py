@@ -99,15 +99,22 @@ def test_daemon_manager_switch_and_rollback_are_exclusive() -> None:
     load_start = swift.index("func loadLaunchAgent()")
     load_end = swift.index("func stopEnginesThatDoNotMatchSelection()", load_start)
     load = swift[load_start:load_end]
-    bootstrap_at = load.index("bootstrapLaunchAgentWithRetry")
+    cutover_marker = (
+        "if engine.kind == .nb {\n"
+        "                try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    )
+    nb_cutover = load[load.index(cutover_marker) :]
+    bootstrap_at = load.index("try await bootstrapLaunchAgentWithRetry(plistURL: plistURL, label: engine.launchAgentLabel)")
     stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
-    legacy_marker = "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
-    stable_at = load.index(stable_marker)
-    legacy_stop = load.index(legacy_marker, stable_at)
+    legacy_at = nb_cutover.index(
+        "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    ) + load.index(cutover_marker)
+    stable_at = nb_cutover.index(stable_marker) + load.index(cutover_marker)
     verify_at = load.rindex("verifyOnlyOneEngineLoaded")
     assert stable_at > bootstrap_at
-    assert legacy_stop > stable_at
-    assert verify_at > legacy_stop
+    assert legacy_at > bootstrap_at
+    assert legacy_at < stable_at
+    assert verify_at > stable_at
     rollback = swift[swift.index("func rollbackToLegacyEngine") : swift.index("func rollbackNbEngineIfCutoverOff")]
     assert "nbLaunchAgentLabel" in rollback
     assert "stopAndUnloadLaunchAgent" in rollback
@@ -193,7 +200,7 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
     stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
     legacy_marker = "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
     assert stable_marker in load
-    assert load.index(stable_marker) < load.index(legacy_marker, load.index(stable_marker))
+    assert load.index(legacy_marker) < load.index(stable_marker)
     assert "restoreLegacyDaemon" in load
     restore = swift[
         swift.index("private func restoreLegacyDaemon") : swift.index("func restoreLegacyDaemonForTests")
@@ -207,11 +214,15 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
     assert stop.index("await requireNbHealthyBeforeReplacingLegacy") < stop.index("stopAndUnloadLaunchAgent")
     sync = (REPO / "scripts/hearth-sync-nb-launch-agent.sh").read_text(encoding="utf-8")
     main = sync[sync.index("export HEARTH_DATA_DIR=") :]
-    assert main.index('"${NB_PY}" -m hearth_nb doctor') < main.index(
-        'wait_for_stable_live_pid "${LABEL}"'
+    assert main.index("run_nb_doctor") < main.index(
+        'bootstrap_launch_agent_with_retry "${PLIST}"'
     )
-    assert main.index('wait_for_stable_live_pid "${LABEL}"') < main.index(
+    assert "hearth_nb_environment_for_nb_status" in sync
+    assert main.index('bootstrap_launch_agent_with_retry "${PLIST}"') < main.index(
         'ensure_job_gone "${LEGACY_LABEL}"'
+    )
+    assert main.index('ensure_job_gone "${LEGACY_LABEL}"') < main.index(
+        'wait_for_stable_live_pid "${LABEL}"'
     )
     assert "leaving ${LEGACY_LABEL} in place" in sync
     assert "restoring ${LEGACY_LABEL}" in sync
@@ -269,7 +280,8 @@ def test_nb_bootstrap_resolves_python3_by_absolute_path() -> None:
     script = (REPO / "scripts/hearth-nb-bootstrap.sh").read_text(encoding="utf-8")
     lib = (REPO / "scripts/lib/hearth-nb-cutover-env.sh").read_text(encoding="utf-8")
     assert "command -v python3" not in script
-    assert "hearth_nb_absolute_python3" in script
+    assert "hearth_nb_resolve_guard_python" in script
+    assert "hearth_nb_resolve_guard_python" in lib
     assert "hearth_nb_absolute_python3" in lib
     assert "/usr/bin/python3" in lib
     source_idx = script.index("hearth_nb_source_dotenv_for_cutover")

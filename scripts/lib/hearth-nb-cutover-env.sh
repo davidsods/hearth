@@ -30,6 +30,54 @@ hearth_nb_absolute_python3() {
   return 1
 }
 
+# Picks a bootstrap interpreter when .python-for-venv is missing or out of range.
+hearth_nb_resolve_guard_python() {
+  local app_support="$1"
+  local hint_file="${app_support}/.python-for-venv"
+  local hint="" py ver minor cand cmd
+
+  if [[ -f "${hint_file}" ]]; then
+    hint="$(tr -d '[:space:]' < "${hint_file}")"
+    if [[ -n "${hint}" && "${hint}" == /* && -x "${hint}" ]]; then
+      ver="$("${hint}" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" || ver=""
+      if hearth_nb_version_in_range "${ver}"; then
+        printf '%s\n' "${hint}"
+        return 0
+      fi
+    fi
+  fi
+
+  for minor in 14 13 12 11; do
+    for cand in \
+      "/opt/homebrew/bin/python3.${minor}" \
+      "/usr/local/bin/python3.${minor}"; do
+      [[ -x "${cand}" ]] || continue
+      ver="$("${cand}" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" || continue
+      if hearth_nb_version_in_range "${ver}"; then
+        printf '%s\n' "${cand}"
+        return 0
+      fi
+    done
+    cmd="$(command -v "python3.${minor}" 2>/dev/null || true)"
+    if [[ -n "${cmd}" && -x "${cmd}" ]]; then
+      ver="$("${cmd}" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" || ver=""
+      if hearth_nb_version_in_range "${ver}"; then
+        printf '%s\n' "${cmd}"
+        return 0
+      fi
+    fi
+  done
+
+  py="$(hearth_nb_absolute_python3 "")" || return 1
+  ver="$("${py}" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" || ver=""
+  if hearth_nb_version_in_range "${ver}"; then
+    printf '%s\n' "${py}"
+    return 0
+  fi
+  echo "error: hearth-nb needs Python >=3.11 and <3.15; no suitable interpreter found." >&2
+  return 1
+}
+
 # major.minor from an interpreter. Empty or non-numeric is out of range.
 hearth_nb_version_in_range() {
   local ver="${1:-}"
@@ -161,4 +209,27 @@ hearth_nb_source_dotenv_for_cutover() {
   hearth_nb_dotenv_scan "${env_file}" apply
   unset HEARTH_NB_CUTOVER
   unset HEARTH_NB_TEST_DAEMON
+}
+
+# Match DaemonManager.environmentForNbStatus: non-secret .env keys, nb launch label.
+hearth_nb_environment_for_nb_status() {
+  local app_support="$1"
+  local env_file="${app_support}/.env"
+  unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_PRODUCTION_TOKEN
+  unset HEARTH_LAUNCH_AGENT_LABEL HEARTH_ALLOWED_TEST_BOT_IDS
+  unset PYTHONPATH PYTHONHOME PYTHONEXECUTABLE
+  unset LD_LIBRARY_PATH LD_PRELOAD
+  unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+  unset SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE BASH_ENV PYTHONSTARTUP
+  export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+  export HEARTH_LAUNCH_AGENT_LABEL="com.hearth.nb"
+  export HEARTH_DATA_DIR="${app_support}/data"
+  if [[ -f "${env_file}" ]]; then
+    hearth_nb_source_dotenv_for_cutover "${env_file}" || return 1
+  fi
+  unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_PRODUCTION_TOKEN
+  export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+  export HEARTH_LAUNCH_AGENT_LABEL="com.hearth.nb"
+  export HEARTH_DATA_DIR="${app_support}/data"
+  return 0
 }

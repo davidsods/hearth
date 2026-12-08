@@ -617,6 +617,10 @@ final class DaemonManager {
             return
         }
         let label = HearthEngineConfig.legacyLaunchAgentLabel
+        if await launchctlJobRegistered(label: label),
+           await isLiveProcessRunning(label: label) {
+            return
+        }
         let plist = launchAgentPlistURL(label: label)
         try FileManager.default.createDirectory(
             at: plist.deletingLastPathComponent(),
@@ -624,6 +628,10 @@ final class DaemonManager {
         )
         try backup.write(to: plist)
         await enableLaunchAgent(label: label)
+        if await launchctlJobRegistered(label: label),
+           await isLiveProcessRunning(label: label) {
+            return
+        }
         try await bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
         try await waitForStableProcess(label: label)
     }
@@ -707,8 +715,8 @@ final class DaemonManager {
                 )
             }
             if engine.kind == .nb {
-                try await waitForStableProcess(label: engine.launchAgentLabel)
                 try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)
+                try await waitForStableProcess(label: engine.launchAgentLabel)
             } else {
                 try await enforceExclusiveEngine(keeping: engine.launchAgentLabel)
             }
