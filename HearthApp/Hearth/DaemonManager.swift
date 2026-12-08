@@ -681,7 +681,9 @@ final class DaemonManager {
                 try data.write(to: plistURL)
             }
             let wrapperPath = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory).path
-            if prior == data && await launchctlJobRegistered(label: engine.launchAgentLabel) {
+            let plistUnchanged = prior == data
+            let alreadyRegistered = await launchctlJobRegistered(label: engine.launchAgentLabel)
+            if plistUnchanged && alreadyRegistered {
                 if let loaded = await readLaunchAgentProgram(label: engine.launchAgentLabel),
                    pathsMatch(loaded, wrapperPath),
                    await isLiveProcessRunning(label: engine.launchAgentLabel) {
@@ -758,7 +760,8 @@ final class DaemonManager {
                 try await reloadLegacyDaemonIfPresent()
                 return
             }
-            if !nbLoaded || !(await isLiveProcessRunning(label: nbLabel)) {
+            let nbLive = await isLiveProcessRunning(label: nbLabel)
+            if !nbLoaded || !nbLive {
                 return
             }
         }
