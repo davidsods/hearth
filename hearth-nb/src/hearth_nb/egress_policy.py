@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
+from hearth_nb.flags import flag_env_value
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
@@ -382,8 +383,6 @@ def _parse_ts(raw: str) -> datetime | None:
 
 
 def egress_eval_mode_enabled() -> bool:
-    from hearth_nb.flags import flag_env_value
-
     return flag_env_value(_EGRESS_EVAL_ENV)
 
 

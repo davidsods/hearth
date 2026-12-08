@@ -242,6 +242,9 @@ async def run_nb_full_agent_turn(
             os.environ.pop("HEARTH_HEARTH_DB", None)
         else:
             os.environ["HEARTH_HEARTH_DB"] = hearth_db_prev
+        from hearth_nb.settings import reload_settings
+
+        reload_settings()
         for key, old in prev.items():
             if old is None:
                 os.environ.pop(key, None)

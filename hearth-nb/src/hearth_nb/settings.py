@@ -18,11 +18,9 @@ from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE
 
 
 class NbSettings(BaseSettings):
-    """Runtime settings for hearth-nb (env vars and optional ``.env``)."""
+    """Runtime settings for hearth-nb (process environment only)."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
         extra="ignore",
         populate_by_name=True,
     )

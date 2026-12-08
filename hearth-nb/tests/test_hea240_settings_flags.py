@@ -9,6 +9,9 @@ import pytest
 from hearth_nb.flags import FLAG_REGISTRY, default_on_flags, flag_env_value
 from hearth_nb.settings import get_settings, reload_settings
 
+_HISTORY_FLAG = "HEARTH_NB_HISTORY_ENABLED"
+_LEGACY_THREAD_HISTORY_FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
+
 
 def test_settings_redacts_secrets_in_dump_and_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_OLLAMA_API_KEY", "super-secret-key")
@@ -62,3 +65,26 @@ def test_registry_lists_all_default_on_nb_flags() -> None:
         "HEARTH_NB_LISTS_ENABLED",
     }
     assert len(FLAG_REGISTRY) >= 40
+
+
+def test_thread_history_flag_defaults_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(_HISTORY_FLAG, raising=False)
+    monkeypatch.delenv(_LEGACY_THREAD_HISTORY_FLAG, raising=False)
+    assert flag_env_value(_HISTORY_FLAG) is False
+    assert flag_env_value(_LEGACY_THREAD_HISTORY_FLAG) is False
+    assert (
+        flag_env_value(_HISTORY_FLAG) or flag_env_value(_LEGACY_THREAD_HISTORY_FLAG)
+    ) is False
+
+
+def test_thread_history_legacy_env_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(_HISTORY_FLAG, raising=False)
+    monkeypatch.setenv(_LEGACY_THREAD_HISTORY_FLAG, "1")
+    assert flag_env_value(_LEGACY_THREAD_HISTORY_FLAG) is True
+    assert (
+        flag_env_value(_HISTORY_FLAG) or flag_env_value(_LEGACY_THREAD_HISTORY_FLAG)
+    ) is True
+
+
+def test_send_flag_in_registry() -> None:
+    assert "HEARTH_NB_SEND_ENABLED" in FLAG_REGISTRY

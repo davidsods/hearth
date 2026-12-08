@@ -20,6 +20,7 @@ from hearth_nb.approval_prompt import (
     format_gate_approval_prompt,
 )
 from hearth_nb.approvals_store import ApprovalRow, ApprovalsStore, ApprovalStatus, ClaimKind
+from hearth_nb.flags import flag_env_value
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 from hearth_nb.store.migrate import apply_migrations
 
@@ -72,8 +73,6 @@ _IN_FLIGHT_MESSAGE = "That action is already running."
 
 
 def persisted_approvals_enabled() -> bool:
-    from hearth_nb.flags import flag_env_value
-
     return flag_env_value(PERSISTED_APPROVALS_FLAG)
 
 

@@ -5,14 +5,13 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from hearth_nb.flags import flag_env_value
 from nanobot.agent.tools.base import Tool, ToolResult
 
 _ENV = "HEARTH_NB_GATED_SEND_ENABLED"
 
 
 def gated_send_enabled() -> bool:
-    from hearth_nb.flags import flag_env_value
-
     return flag_env_value(_ENV)
 
 
