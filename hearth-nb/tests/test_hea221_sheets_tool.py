@@ -136,25 +136,7 @@ def test_deliver_csv_sum_invokes_query_spreadsheet(
         ],
     )
     fake_ollama.state.set_chat_script(
-        ChatScript(
-            replies=[
-                {
-                    "tool_calls": [
-                        {
-                            "id": "call_sheet",
-                            "type": "function",
-                            "function": {
-                                "name": QUERY_SPREADSHEET_TOOL_NAME,
-                                "arguments": json.dumps(
-                                    {"question": "total of the sales column"}
-                                ),
-                            },
-                        }
-                    ]
-                },
-                {"content": "The total of the Sales column is 60."},
-            ]
-        )
+        ChatScript(replies=[{"content": "The model must not run for deterministic sheet sum."}])
     )
     inbound = InboundDocument(
         filename="sales.csv",
@@ -171,14 +153,7 @@ def test_deliver_csv_sum_invokes_query_spreadsheet(
         )
     )
     assert "60" in reply
-    tools = fake_ollama.state.chat_requests[0].get("tools") or []
-    names = {t.get("function", {}).get("name") for t in tools if isinstance(t, dict)}
-    assert QUERY_SPREADSHEET_TOOL_NAME in names
-    prompt = _combined_user_prompt(fake_ollama)
-    assert "Jan" not in prompt
-    assert ",10," not in prompt
-    assert ",20," not in prompt
-    assert ",30," not in prompt
+    assert not fake_ollama.state.chat_requests
 
 
 def test_followup_sum_uses_spreadsheet_tool(
@@ -208,42 +183,20 @@ def test_followup_sum_uses_spreadsheet_tool(
     assert stored is not None
     assert stored.table is not None
 
+    prior_requests = len(fake_ollama.state.chat_requests)
     fake_ollama.state.set_chat_script(
-        ChatScript(
-            replies=[
-                {
-                    "tool_calls": [
-                        {
-                            "id": "call_sheet2",
-                            "type": "function",
-                            "function": {
-                                "name": QUERY_SPREADSHEET_TOOL_NAME,
-                                "arguments": json.dumps(
-                                    {"question": "total of the sales column"}
-                                ),
-                            },
-                        }
-                    ]
-                },
-                {"content": "The total is 60."},
-            ]
-        )
+        ChatScript(replies=[{"content": "The model must not run for deterministic sheet sum."}])
     )
     reply = asyncio.run(
         chat(
-            "total of the sales column",
+            "What is the total of the sales column?",
             settings=settings,
             chat_id="chat-follow",
             trace_channel="telegram",
         )
     )
     assert "60" in reply
-    names = {
-        t.get("function", {}).get("name")
-        for t in (fake_ollama.state.chat_requests[-1].get("tools") or [])
-        if isinstance(t, dict)
-    }
-    assert QUERY_SPREADSHEET_TOOL_NAME in names
+    assert len(fake_ollama.state.chat_requests) == prior_requests
 
 
 def test_flag_off_unchanged_for_csv(

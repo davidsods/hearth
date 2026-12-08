@@ -9,6 +9,7 @@ from hearth_nb.documents.grounding import (
     _HONEST_MISS,
     enforce_document_answer_grounding,
     invented_document_strings,
+    reply_is_dangling_claim,
     strip_invented_document_content,
     suspect_strings_in_reply,
 )
@@ -297,3 +298,56 @@ def test_invented_dotted_numeric_run_flagged(hea252_enabled: None) -> None:
         reply, document_excerpt=doc, user_text="What version should I use?"
     )
     assert "9.9.9" in invented
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The total of the sales column is.",
+        "The totals are.",
+        "The prior balance was:",
+        "A trailing fragment of.",
+    ],
+)
+def test_dangling_claim_lines_detected_when_flag_on(
+    hea252_enabled: None, reply: str
+) -> None:
+    assert reply_is_dangling_claim(reply)
+
+
+def test_dangling_sales_column_total_gives_honest_miss_without_retry(
+    hea252_enabled: None,
+) -> None:
+    doc = "SPREADSHEET_HANDLE=thread\nColumns: Month, Sales"
+    reply = "The total of the sales column is."
+    user_text = "What is the total of the sales column?"
+    out, retry = enforce_document_answer_grounding(
+        reply,
+        document_excerpt=doc,
+        user_text=user_text,
+        allow_retry=False,
+    )
+    assert out == _HONEST_MISS
+    assert retry is False
+
+
+def test_invented_total_stripped_to_dangling_sales_column_phrase(
+    hea252_enabled: None,
+) -> None:
+    doc = "SPREADSHEET_HANDLE=thread\nColumns: Month, Sales"
+    reply = "The total of the sales column is 9999."
+    user_text = "What is the total of the sales column?"
+    out, retry = enforce_document_answer_grounding(
+        reply,
+        document_excerpt=doc,
+        user_text=user_text,
+        allow_retry=False,
+    )
+    assert out == _HONEST_MISS
+    assert retry is False
+    assert "9999" not in out
+
+
+def test_dangling_claim_ignored_when_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", raising=False)
+    assert not reply_is_dangling_claim("The total of the sales column is.")

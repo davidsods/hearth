@@ -40,6 +40,14 @@ _EMPTY_CLAIM_LINE = re.compile(
     r"(?i)^\s*(?:the answer is|it is|that is|this is|there (?:is|are)|token string)"
     r"\s*[.:;,]?\s*$"
 )
+_DANGLING_TRAILING_PREP = re.compile(r"(?i)\bof\s*[.:;,]?\s*$")
+_DANGLING_COPULA_PUNCT_END = re.compile(
+    r"(?i)^.*\b(?:is|are|was|were)\s*([.:;,]+)\s*$"
+)
+_DANGLING_COPULA_COLON_END = re.compile(r"(?i)^.*\b(?:is|are|was|were)\s*:\s*$")
+_DANGLING_AGGREGATE_WITHOUT_VALUE = re.compile(
+    r"(?i)^.*\b(?:total|sum|average|mean|avg)\s+of\b.+\b(?:is|are|was|were)\s*[.:;,]?\s*$"
+)
 
 _STRICT_RETRY = (
     "Your previous answer included text that does not appear in the document block. "
@@ -230,14 +238,39 @@ def _strip_inventions_from_line(
     return cleaned.strip()
 
 
+def _line_is_dangling_claim(line: str) -> bool:
+    """Copula or preposition ends the line with no grounded numeric or token value."""
+    text = (line or "").strip()
+    if not text:
+        return False
+    if _DANGLING_TRAILING_PREP.search(text):
+        return True
+    if _DANGLING_COPULA_PUNCT_END.match(text) or _DANGLING_COPULA_COLON_END.match(text):
+        return True
+    if _DANGLING_AGGREGATE_WITHOUT_VALUE.match(text) and not _NUMERIC_TOKEN.search(text):
+        return True
+    return False
+
+
 def _line_is_empty_claim(line: str) -> bool:
     text = (line or "").strip()
     if not text:
         return True
     if _EMPTY_CLAIM_LINE.match(text):
         return True
+    if _empty_claim_remediation_enabled() and _line_is_dangling_claim(text):
+        return True
     without_punct = re.sub(r"[^\w\s]+", "", text).strip()
     return not without_punct
+
+
+def reply_is_dangling_claim(reply: str) -> bool:
+    if not _empty_claim_remediation_enabled():
+        return False
+    text = (reply or "").strip()
+    if not text:
+        return True
+    return _line_is_dangling_claim(text) or _line_is_empty_claim(text)
 
 
 def _reply_has_document_backed_content(reply: str, *, document_excerpt: str) -> bool:
@@ -283,6 +316,10 @@ def enforce_document_answer_grounding(
     allow_retry: bool = True,
 ) -> tuple[str, bool]:
     """Strip invented strings; return (reply, needs_model_retry)."""
+    if reply_is_dangling_claim(reply):
+        if allow_retry:
+            return (reply or "").strip(), True
+        return _HONEST_MISS, False
     invented = invented_document_strings(
         reply, document_excerpt=document_excerpt, user_text=user_text
     )
