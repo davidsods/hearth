@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Sequence
 
@@ -15,6 +16,30 @@ _LABELED_BARE = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
+# Whole numeric tokens (decimals, comma groups, dotted runs, optional $/minus).
+_NUMERIC_TOKEN = re.compile(
+    r"(?<![\d.,])"
+    r"(?:[$€£])?-?"
+    r"(?P<num>(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)+|\d+))"
+    r"(?!\d)"
+)
+_NUMERIC_FRAGMENT = re.compile(
+    r"^[$€£]?-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)+|\d+\.\d+|\d+)$"
+)
+# Short-digit suspects only when the user clearly asks for a quantity or number.
+# Bare "count"/"amount" in unrelated questions (e.g. "token count" meaning tally
+# of types) are excluded to avoid over-stripping grounded short digits.
+_ASKS_FOR_NUMBER = re.compile(
+    r"(?i)(?:\bhow many\b|\bhow much\b|\bwhat number\b|\bwhat is the count\b|"
+    r"\bwhich year\b|\bwhat year\b|\bdigits?\b)"
+)
+_LEADING_EMPTY_BOILERPLATE = re.compile(
+    r"(?i)^\s*(?:the answer is|it is|that is|this is)\s*[,;:]\s+"
+)
+_EMPTY_CLAIM_LINE = re.compile(
+    r"(?i)^\s*(?:the answer is|it is|that is|this is|there (?:is|are)|token string)"
+    r"\s*[.:;,]?\s*$"
+)
 
 _STRICT_RETRY = (
     "Your previous answer included text that does not appear in the document block. "
@@ -27,6 +52,19 @@ _STRICT_RETRY = (
 
 _HONEST_MISS = "I could not find that in the document."
 
+_EMPTY_CLAIMS_FLAG = "HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED"
+
+
+def _empty_claim_remediation_enabled() -> bool:
+    raw = os.environ.get(_EMPTY_CLAIMS_FLAG)
+    if raw is None or not str(raw).strip():
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _user_asks_for_number(user_text: str) -> bool:
+    return bool(_ASKS_FOR_NUMBER.search(user_text or ""))
+
 
 def document_grounding_strict_retry_message(user_text: str) -> str:
     del user_text
@@ -37,11 +75,54 @@ def _corpus(document_excerpt: str, user_text: str) -> str:
     return f"{document_excerpt or ''}\n{user_text or ''}"
 
 
+def _normalize_numeric_token(value: str) -> str:
+    raw = (value or "").strip()
+    raw = re.sub(r"^[$€£]", "", raw)
+    if raw.startswith("-"):
+        raw = raw[1:].lstrip()
+        raw = re.sub(r"^[$€£]", "", raw)
+    return raw.replace(",", "")
+
+
+def _normalized_numeric_tokens_in_text(text: str) -> set[str]:
+    normalized: set[str] = set()
+    for match in _NUMERIC_TOKEN.finditer(text or ""):
+        normalized.add(_normalize_numeric_token(match.group("num")))
+    return normalized
+
+
+def _is_numeric_fragment(fragment: str) -> bool:
+    frag = (fragment or "").strip()
+    if not frag:
+        return False
+    if not _NUMERIC_FRAGMENT.fullmatch(frag):
+        return False
+    norm = _normalize_numeric_token(frag)
+    return bool(re.fullmatch(r"\d+(?:\.\d+)*", norm))
+
+
 def _in_corpus(fragment: str, corpus: str) -> bool:
     frag = (fragment or "").strip()
     if not frag:
         return True
+    if _empty_claim_remediation_enabled() and _is_numeric_fragment(frag):
+        norm = _normalize_numeric_token(frag)
+        return norm in _normalized_numeric_tokens_in_text(corpus)
     return frag.casefold() in corpus.casefold()
+
+
+def _trim_leading_empty_boilerplate(line: str) -> str:
+    """Drop leading 'The answer is,'-style prefixes when substantive text follows."""
+    text = line or ""
+    while True:
+        match = _LEADING_EMPTY_BOILERPLATE.match(text)
+        if not match:
+            break
+        rest = text[match.end() :].strip()
+        if not rest or _line_is_empty_claim(rest):
+            break
+        text = rest
+    return text.strip()
 
 
 def _looks_token_like(token: str) -> bool:
@@ -60,7 +141,8 @@ def _looks_token_like(token: str) -> bool:
     return False
 
 
-def suspect_strings_in_reply(reply: str) -> list[str]:
+def _suspect_strings_in_reply_flag_off(reply: str) -> list[str]:
+    """Main-branch harvest (HEA-222); used when empty-claims remediation is off."""
     text = reply or ""
     found: list[str] = []
     seen: set[str] = set()
@@ -85,13 +167,44 @@ def suspect_strings_in_reply(reply: str) -> list[str]:
     return found
 
 
+def suspect_strings_in_reply(reply: str, *, user_text: str = "") -> list[str]:
+    if not _empty_claim_remediation_enabled():
+        return _suspect_strings_in_reply_flag_off(reply)
+    text = reply or ""
+    found: list[str] = []
+    seen: set[str] = set()
+    check_short_numbers = _user_asks_for_number(user_text)
+
+    def add(raw: str) -> None:
+        key = raw.casefold()
+        if key in seen:
+            return
+        if len(raw) < 4:
+            if not (check_short_numbers and raw.isdigit() and 1 <= len(raw) <= 3):
+                return
+        seen.add(key)
+        found.append(raw)
+
+    for match in _ALNUM_RUN.finditer(text):
+        candidate = match.group(1)
+        if _looks_token_like(candidate):
+            add(candidate)
+    for match in _LABELED_QUOTED.finditer(text):
+        add(match.group(1))
+    for match in _LABELED_BARE.finditer(text):
+        add(match.group(1))
+    for match in _NUMERIC_TOKEN.finditer(text):
+        add(match.group("num"))
+    return found
+
+
 def invented_document_strings(
     reply: str, *, document_excerpt: str, user_text: str
 ) -> list[str]:
     corpus = _corpus(document_excerpt, user_text)
     return [
         token
-        for token in suspect_strings_in_reply(reply)
+        for token in suspect_strings_in_reply(reply, user_text=user_text)
         if not _in_corpus(token, corpus)
     ]
 
@@ -117,15 +230,48 @@ def _strip_inventions_from_line(
     return cleaned.strip()
 
 
-def strip_invented_document_content(reply: str, invented: Sequence[str]) -> str:
+def _line_is_empty_claim(line: str) -> bool:
+    text = (line or "").strip()
+    if not text:
+        return True
+    if _EMPTY_CLAIM_LINE.match(text):
+        return True
+    without_punct = re.sub(r"[^\w\s]+", "", text).strip()
+    return not without_punct
+
+
+def _reply_has_document_backed_content(reply: str, *, document_excerpt: str) -> bool:
+    corpus = document_excerpt or ""
+    if not corpus.strip():
+        return bool((reply or "").strip())
+    for match in re.finditer(r"[A-Za-z0-9][A-Za-z0-9_-]*", reply or ""):
+        token = match.group(0)
+        if len(token) >= 2 and _in_corpus(token, corpus):
+            return True
+    return False
+
+
+def strip_invented_document_content(
+    reply: str,
+    invented: Sequence[str],
+    *,
+    drop_empty_claims: bool | None = None,
+) -> str:
     if not invented or not (reply or "").strip():
         return (reply or "").strip()
+    if drop_empty_claims is None:
+        drop_empty_claims = _empty_claim_remediation_enabled()
     invented_cf = {inv.casefold() for inv in invented}
     lines: list[str] = []
     for line in (reply or "").splitlines():
         cleaned = _strip_inventions_from_line(line, invented, invented_cf)
-        if cleaned:
-            lines.append(cleaned)
+        if drop_empty_claims:
+            cleaned = _trim_leading_empty_boilerplate(cleaned)
+        if not cleaned:
+            continue
+        if drop_empty_claims and _line_is_empty_claim(cleaned):
+            continue
+        lines.append(cleaned)
     return "\n".join(lines).strip()
 
 
@@ -147,6 +293,11 @@ def enforce_document_answer_grounding(
         stripped, document_excerpt=document_excerpt, user_text=user_text
     )
     if not remaining:
+        if _empty_claim_remediation_enabled():
+            if not stripped or not _reply_has_document_backed_content(
+                stripped, document_excerpt=document_excerpt
+            ):
+                return _HONEST_MISS, False
         return stripped or _HONEST_MISS, False
     if allow_retry:
         return (stripped or reply or "").strip(), True
