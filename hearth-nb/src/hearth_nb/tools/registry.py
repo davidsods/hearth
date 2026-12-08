@@ -10,20 +10,12 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.approvals import ApprovalGate, ImpactTag
 from hearth_nb.tool_prepare import resolve_offered_tool_names
 from hearth_nb.tools.gated import ApprovalGatedTool
+from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 from hearth_nb.turn_policy import TurnRoute
 
 TOOL_IMPACT: dict[str, ImpactTag] = {
-    "send_outbound_message": ImpactTag.OUTBOUND,
-    "send_email": ImpactTag.OUTBOUND,
-    "create_calendar_event": ImpactTag.OUTBOUND,
-    "run_shortcut": ImpactTag.OUTBOUND,
-    "propose_skill": ImpactTag.BEHAVIOR,
-    "cancel_reminder": ImpactTag.DESTRUCTIVE,
-    # search_web / research_web_page are not OUTBOUND-gated (HEA-201): declared egress
-    # hosts on each tool call scope network instead of the approval gate.
-    "delete_note": ImpactTag.DESTRUCTIVE,
-    "forget_person": ImpactTag.DESTRUCTIVE,
-    "clear_list": ImpactTag.DESTRUCTIVE,
+    name: ImpactTag(tag)
+    for name, tag in TOOL_IMPACT_BY_NAME.items()
 }
 
 _BUILTIN_NAMES: frozenset[str] = frozenset({

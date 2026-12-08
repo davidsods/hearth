@@ -715,6 +715,7 @@ def test_telegram_run_shortcut_decision_redacts_secrets(tmp_path: Path) -> None:
             ),
         )
 
+    live.mark_confirm_shown(chat)
     asyncio.run(_go())
     assert len(outbound) == 1
     body = outbound[0]

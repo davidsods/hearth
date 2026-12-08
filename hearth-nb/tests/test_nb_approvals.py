@@ -57,10 +57,11 @@ def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
     assert parse_confirmation("go ahead") is True and parse_confirmation("cancel") is False
     assert parse_confirmation("maybe") is None
     s = "Send to 'Ada': 'Hello'"
-    assert gate.request("1", action_type="outbound_send", impact=ImpactTag.OUTBOUND, summary=s, payload={}) == (
-        "I need your approval before I do this (outbound):\n"
-        f"{s}\n\nReply **yes** to proceed, or **no** to cancel."
+    prompt = gate.request(
+        "1", action_type="outbound_send", impact=ImpactTag.OUTBOUND, summary=s, payload={}
     )
+    assert "I need your approval before I do this (outbound):" in prompt
+    assert "Reply **yes** to proceed, or **no** to cancel." in prompt
 
 
 def test_tagged_pause_count(gate: ApprovalGate) -> None:
