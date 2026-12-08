@@ -94,8 +94,32 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_approvals_chat_status "
         "ON approvals(chat_id, status)"
     )
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {_LEGACY_TABLE} ("
+        "chat_id TEXT PRIMARY KEY, "
+        "action_type TEXT NOT NULL, "
+        "payload_json TEXT NOT NULL, "
+        "created_at TEXT NOT NULL)"
+    )
     conn.commit()
     _migrate_legacy_pending(conn)
+
+
+def _legacy_payload(
+    *,
+    tool: str,
+    args: dict[str, Any],
+    description: str,
+    impact: str,
+    approval_id: str,
+    extra: dict[str, Any],
+) -> dict[str, Any]:
+    body = dict(args)
+    body["impact"] = impact
+    body["summary"] = description
+    body["action_id"] = approval_id
+    body.update(extra)
+    return body
 
 
 def _migrate_legacy_pending(conn: sqlite3.Connection) -> None:
@@ -232,6 +256,49 @@ class ApprovalsStore:
         self._conn = conn
         self._lock = threading.RLock()
 
+    def _legacy_clear_chat(self, chat_id: str, *, locked: bool = False) -> None:
+        def _run() -> None:
+            self._conn.execute(
+                f"DELETE FROM {_LEGACY_TABLE} WHERE chat_id=?",
+                (str(chat_id),),
+            )
+
+        if locked:
+            _run()
+        else:
+            with self._lock:
+                _run()
+
+    def _legacy_upsert_pending(
+        self,
+        *,
+        chat_id: str,
+        tool: str,
+        created_at: str,
+        payload: dict[str, Any],
+        locked: bool = False,
+    ) -> None:
+        def _run() -> None:
+            self._conn.execute(
+                f"INSERT INTO {_LEGACY_TABLE} VALUES (?,?,?,?) "
+                "ON CONFLICT(chat_id) DO UPDATE SET "
+                "action_type=excluded.action_type,"
+                "payload_json=excluded.payload_json,"
+                "created_at=excluded.created_at",
+                (
+                    str(chat_id),
+                    tool,
+                    json.dumps(payload, sort_keys=True),
+                    created_at,
+                ),
+            )
+
+        if locked:
+            _run()
+        else:
+            with self._lock:
+                _run()
+
     @classmethod
     def open(
         cls,
@@ -264,6 +331,7 @@ class ApprovalsStore:
                 "UPDATE approvals SET status=? WHERE chat_id=? AND status=?",
                 (ApprovalStatus.DENIED.value, str(chat_id), ApprovalStatus.PENDING.value),
             )
+            created = _iso(now)
             self._conn.execute(
                 "INSERT INTO approvals VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
@@ -272,7 +340,7 @@ class ApprovalsStore:
                     json.dumps(args, sort_keys=True),
                     description,
                     impact,
-                    _iso(now),
+                    created,
                     _iso(now + timedelta(seconds=ttl)),
                     str(chat_id),
                     str(user_id),
@@ -280,6 +348,21 @@ class ApprovalsStore:
                     None,
                     json.dumps(extra_body, sort_keys=True),
                 ),
+            )
+            legacy_body = _legacy_payload(
+                tool=tool,
+                args=args,
+                description=description,
+                impact=impact,
+                approval_id=token,
+                extra=extra_body,
+            )
+            self._legacy_upsert_pending(
+                chat_id=str(chat_id),
+                tool=tool,
+                created_at=created,
+                payload=legacy_body,
+                locked=True,
             )
             self._conn.commit()
         return token
@@ -333,6 +416,7 @@ class ApprovalsStore:
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.EXPIRED.value, row.id, ApprovalStatus.PENDING.value),
             )
+            self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
 
         if locked:
@@ -398,6 +482,9 @@ class ApprovalsStore:
 
     def mark_executed(self, approval_id: str, outcome_message: str) -> None:
         with self._lock:
+            row = self._conn.execute(
+                "SELECT chat_id FROM approvals WHERE id=?", (str(approval_id),)
+            ).fetchone()
             self._conn.execute(
                 "UPDATE approvals SET status=?, outcome_message=? WHERE id=?",
                 (
@@ -406,6 +493,8 @@ class ApprovalsStore:
                     str(approval_id),
                 ),
             )
+            if row is not None:
+                self._legacy_clear_chat(str(row["chat_id"]), locked=True)
             self._conn.commit()
 
     def claim_for_deny(
@@ -439,6 +528,7 @@ class ApprovalsStore:
             if cur.rowcount != 1:
                 self._conn.commit()
                 return "gone", self.get_by_id(approval_id)
+            self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
             return "ok", self.get_by_id(row.id)
 
