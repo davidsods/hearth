@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +31,13 @@ def _reset_reminders() -> None:
     reset_reminder_service_for_tests()
 
 
-@pytest.mark.asyncio
-async def test_add_reminder_without_turn_context_sets_pending_row(
+def test_add_reminder_without_turn_context_sets_pending_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(_add_reminder_without_turn_context_sets_pending_row(tmp_path, monkeypatch))
+
+
+async def _add_reminder_without_turn_context_sets_pending_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
@@ -86,8 +92,13 @@ def test_resolve_reminder_source_message_id_is_stable_within_turn() -> None:
     assert first.startswith("nb-turn:")
 
 
-@pytest.mark.asyncio
-async def test_gated_reminder_tool_ignores_model_hearth_keys(
+def test_gated_reminder_tool_ignores_model_hearth_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(_gated_reminder_tool_ignores_model_hearth_keys(tmp_path, monkeypatch))
+
+
+async def _gated_reminder_tool_ignores_model_hearth_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))

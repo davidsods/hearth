@@ -124,10 +124,18 @@ class ApprovalGatedTool(Tool):
         else:
             kwargs.setdefault("_hearth_chat_id", self._chat_id)
 
+    def _kwargs_for_inner(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        inner_kw = dict(kwargs)
+        if self._inner.name not in REMINDER_TOOL_NAMES:
+            for key in list(inner_kw):
+                if key.startswith("_hearth_") and key != "_hearth_shortcut_approved":
+                    inner_kw.pop(key)
+        return inner_kw
+
     async def _run_inner(self, **kwargs: Any) -> str:
         kwargs = dict(kwargs)
         self._inject_server_hearth_kwargs(kwargs)
-        out = self._inner.execute(**kwargs)
+        out = self._inner.execute(**self._kwargs_for_inner(kwargs))
         if inspect.isawaitable(out):
             out = await out
         return str(out)
