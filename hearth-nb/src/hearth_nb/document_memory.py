@@ -56,8 +56,28 @@ class HearthDbStore:
         segments: list[str],
         chars_total: int,
         pages_total: int,
+        table_payload: dict[str, object] | None = None,
     ) -> None:
-        payload = json.dumps({"segments": segments}, ensure_ascii=False)
+        body: dict[str, object] = {"segments": segments}
+        if table_payload is not None:
+            from hearth_nb.documents.sheets import (
+                SpreadsheetStoreError,
+                table_from_payload,
+                validate_table_for_storage,
+            )
+
+            try:
+                validate_table_for_storage(table_from_payload(table_payload))
+            except ValueError as exc:
+                raise SpreadsheetStoreError(
+                    "That spreadsheet is too large to read."
+                ) from exc
+            body["table"] = table_payload
+        payload = json.dumps(body, ensure_ascii=False)
+        if len(payload) > 1_500_000:
+            from hearth_nb.documents.sheets import SpreadsheetStoreError
+
+            raise SpreadsheetStoreError("That spreadsheet is too large to read.")
         updated = _utc_now()
         with self._lock:
             self._conn.execute(
@@ -130,6 +150,16 @@ class HearthDbStore:
         ):
             logger.warning("Stored document skipped reason=stored_document_invalid")
             return None
+        table = None
+        raw_table = payload.get("table")
+        if isinstance(raw_table, dict):
+            try:
+                from hearth_nb.documents.sheets import table_from_payload
+
+                table = table_from_payload(raw_table)
+            except Exception:
+                logger.warning("Stored document table invalid; continuing without grid")
+                table = None
         return StoredDocument(
             chat_id=str(chat_id),
             file_key=str(row["file_key"]),
@@ -140,6 +170,7 @@ class HearthDbStore:
             pages_total=int(row["pages_total"]),
             last_segment_start=int(row["last_segment_start"]),
             last_segment_end=int(row["last_segment_end"]),
+            table=table,
         )
 
     def set_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact:

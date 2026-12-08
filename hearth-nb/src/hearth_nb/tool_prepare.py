@@ -27,6 +27,7 @@ SKILL_INTENT_TOOLS = frozenset(
     {PROPOSE_SKILL_TOOL_NAME, "list_skills", "invoke_skill"}
 )
 EVERYDAY_INTENT_TOOLS = frozenset({"everyday_compute"})
+SPREADSHEET_INTENT_TOOLS = frozenset({"query_spreadsheet"})
 
 
 def _catalog_tool_priority(names: list[str]) -> list[str]:

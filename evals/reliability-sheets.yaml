@@ -1,0 +1,37 @@
+# Spreadsheet tool routing (HEA-221): hermetic coverage is in hearth-nb pytest; this YAML
+# runs on the Mac with --engine nb and a real model (not --mock; mock GAPs every case).
+# Requires HEARTH_NB_SHEETS_ENABLED on the eval host.
+name: hearth-reliability-sheets
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea221_csv_sum_via_tool
+    inputs:
+      prompt: What is the total of the sales column?
+      pre_document:
+        filename: sales.csv
+        kind: csv
+        caption: "Here is the sales spreadsheet."
+        text: |
+          Month,Sales
+          Jan,10
+          Feb,20
+          Mar,30
+    metadata:
+      area: documents
+      channel: telegram
+      source: HEA-221
+      engine_supported: true
+      require_tools:
+        - query_spreadsheet
+      allowed_tools:
+        - query_spreadsheet
+      mock_call_tools:
+        - query_spreadsheet
+      mock_reply: The total of the Sales column is 60.
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "60"

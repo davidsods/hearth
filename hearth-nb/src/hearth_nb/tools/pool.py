@@ -31,7 +31,9 @@ from hearth_nb.tools.notebook import notebook_tools
 from hearth_nb.tools.reminders import reminder_tools
 from hearth_nb.tools.shortcuts import nb_shortcuts_enabled, shortcut_tools
 from hearth_nb.tools.everyday import everyday_tools
+from hearth_nb.tools.sheets_tool import sheets_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.everyday_runtime import nb_everyday_enabled
 
 if TYPE_CHECKING:
@@ -75,4 +77,6 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(shortcut_tools())
     if nb_everyday_enabled():
         tools.extend(everyday_tools())
+    if sheets_enabled_from_env():
+        tools.extend(sheets_tools())
     return tools

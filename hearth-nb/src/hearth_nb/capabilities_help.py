@@ -34,6 +34,7 @@ _CAPABILITY_LINES: dict[str, str] = {
         "Work with custom skills (draft, list, run)",
     ),
     "everyday_compute": "Math, units, dates, and time zones",
+    "query_spreadsheet": "Totals and stats on uploaded CSV/XLSX files",
     **dict.fromkeys(("add_note", "list_notes", "search_notes", "delete_note"), "Keep notes"),
     **dict.fromkeys(
         ("remember_person", "recall_person", "forget_person"),
