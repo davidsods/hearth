@@ -23,6 +23,11 @@ def resolve_hearth_db_path(data_dir: Path) -> Path:
     return Path(data_dir).expanduser() / "nb" / "hearth.db"
 
 
+def resolve_backups_dir(data_dir: Path) -> Path:
+    """``$HEARTH_DATA_DIR/../backups`` (e.g. ``~/Library/Application Support/Hearth/backups``)."""
+    return Path(data_dir).expanduser().resolve().parent / "backups"
+
+
 def _chmod_secure_db_files(db_path: Path) -> None:
     mode = stat.S_IRUSR | stat.S_IWUSR
     path = db_path.expanduser()
@@ -106,6 +111,15 @@ def get_hearth_db(data_dir: Path) -> HearthDbHandle:
         return handle
 
 
+def drop_hearth_db_handle(db_path: Path) -> None:
+    """Close and forget a cached ``hearth.db`` handle (e.g. after restore)."""
+    key = str(db_path.expanduser().resolve())
+    with _HANDLE_LOCK:
+        handle = _HANDLES.pop(key, None)
+    if handle is not None:
+        handle.close()
+
+
 def reset_hearth_db_cache_for_tests() -> None:
     with _HANDLE_LOCK:
         for handle in _HANDLES.values():
@@ -117,8 +131,10 @@ __all__ = [
     "HearthDbHandle",
     "SchemaTooNewError",
     "apply_migrations",
+    "drop_hearth_db_handle",
     "get_hearth_db",
     "open_hearth_connection",
     "reset_hearth_db_cache_for_tests",
+    "resolve_backups_dir",
     "resolve_hearth_db_path",
 ]

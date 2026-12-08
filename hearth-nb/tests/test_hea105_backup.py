@@ -1,13 +1,14 @@
-"""HEA-105: local SQLite backup and restore (hermetic)."""
+"""HEA-105: hearth.db backup and restore (hermetic)."""
 
 from __future__ import annotations
 
-import json
 import os
 import sqlite3
 import stat
 import subprocess
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -16,17 +17,19 @@ import pytest
 
 from hearth_nb.backup_schedule import reset_backup_cron_for_tests
 from hearth_nb.document_memory import HearthDbStore, resolve_hearth_db_path
-from hearth_nb.store.db import reset_hearth_db_cache_for_tests
-from hearth_nb.local_backup import (
+from hearth_nb.store.backup import (
     HEARTH_NB_BACKUP_ENABLED_ENV,
-    backup_enabled,
     backup_root,
-    list_backups,
+    list_hearth_backups,
+    nb_backup_enabled,
     online_sqlite_backup,
-    restore_backup,
+    restore_hearth_db,
     run_backup_now,
+    run_scheduled_backup,
     sqlite_integrity_ok,
 )
+from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
+from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 
 
 @pytest.fixture(autouse=True)
@@ -51,15 +54,13 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, enabled: bool) -> P
 
 
 def test_flag_off_unknown_cli_and_no_backup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import os
-
     data = _env(monkeypatch, tmp_path, enabled=False)
-    assert not backup_enabled()
+    assert not nb_backup_enabled()
     env = os.environ.copy()
     env["HEARTH_DATA_DIR"] = str(data)
     env.pop("HEARTH_NB_BACKUP_ENABLED", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "hearth_nb", "backup", "list"],
+        [sys.executable, "-m", "hearth_nb", "backup"],
         capture_output=True,
         text=True,
         env=env,
@@ -75,8 +76,6 @@ def test_restore_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     db = resolve_hearth_db_path(data)
     store = HearthDbStore(db)
     store.set_preference("color", "blue", source="test")
-    assert store.get_preference("color") is not None
-
     backup = run_backup_now(data)
     store.set_preference("color", "red", source="test")
     assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
@@ -84,7 +83,7 @@ def test_restore_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     store._conn.close()  # noqa: SLF001
     reset_hearth_db_cache_for_tests()
     db.unlink()
-    restore_backup(data, backup.backup_id)
+    restore_hearth_db(data, backup.path)
     restored = HearthDbStore(db)
     assert restored.get_preference("color").value == "blue"  # type: ignore[union-attr]
 
@@ -95,10 +94,9 @@ def test_restore_refuses_corrupted_backup(monkeypatch: pytest.MonkeyPatch, tmp_p
     store = HearthDbStore(db)
     store.set_preference("k", "v", source="test")
     backup = run_backup_now(data)
-    corrupt = backup.root / "nb" / "hearth.db"
-    corrupt.write_bytes(b"not-sqlite")
+    backup.path.write_bytes(b"not-sqlite")
     with pytest.raises(ValueError, match="corrupted"):
-        restore_backup(data, backup.backup_id)
+        restore_hearth_db(data, backup.path)
     assert store.get_preference("k") is not None
 
 
@@ -106,14 +104,13 @@ def test_rotation_keeps_seven_daily_and_four_weekly(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    db = resolve_hearth_db_path(data)
-    HearthDbStore(db)
+    HearthDbStore(resolve_hearth_db_path(data))
 
     start = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
     for offset in range(20):
         run_backup_now(data, now=start + timedelta(days=offset))
 
-    remaining = list_backups(data)
+    remaining = list_hearth_backups(data)
     assert 7 <= len(remaining) <= 11
     assert any(b.backup_id.startswith("20250120") for b in remaining)
 
@@ -124,156 +121,75 @@ def test_backup_uses_online_api_and_integrity(monkeypatch: pytest.MonkeyPatch, t
     store.set_preference("a", "1", source="test")
 
     backup = run_backup_now(data)
-    copy = backup.root / "nb" / "hearth.db"
-    assert copy.is_file()
-    assert sqlite_integrity_ok(copy)
+    assert backup.path.is_file()
+    assert sqlite_integrity_ok(backup.path)
+    assert backup_root(data).resolve() == (data.resolve().parent / "backups").resolve()
     assert not backup_root(data).resolve().is_relative_to(Path.home() / ".nanobot")
-
-
-def test_backup_set_dir_is_0700_when_backups_parent_already_exists_0755(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    data = _env(monkeypatch, tmp_path, enabled=True)
-    backups_parent = data / "backups"
-    backups_parent.mkdir(mode=0o755)
-    backups_parent.chmod(0o755)
-    store = HearthDbStore(resolve_hearth_db_path(data))
-    store.set_preference("k", "v", source="test")
-    backup = run_backup_now(data)
-    assert stat.S_IMODE(backup.root.stat().st_mode) == 0o700
-
-
-def test_wal_checkpoint_skips_missing_live_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import hearth_nb.local_backup as lb_mod
-
-    missing = tmp_path / "nb" / "hearth.db"
-    missing.parent.mkdir(parents=True)
-    assert not missing.is_file()
-    lb_mod._wal_checkpoint_truncate(missing)
-    assert not missing.is_file()
 
 
 def test_backup_dirs_and_files_use_secure_permissions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    nb_dir = data / "nb"
-    nb_dir.chmod(0o755)
     store = HearthDbStore(resolve_hearth_db_path(data))
     store.set_preference("perm", "check", source="test")
     backup = run_backup_now(data)
-    assert stat.S_IMODE(backup.root.stat().st_mode) == 0o700
-    for path in backup.root.rglob("*"):
-        mode = stat.S_IMODE(path.stat().st_mode)
-        if path.is_dir():
-            assert mode == 0o700, path
-        else:
-            assert mode == 0o600, path
-    store.set_preference("perm", "changed", source="test")
-    restore_backup(data, backup.backup_id)
-    assert stat.S_IMODE(nb_dir.stat().st_mode) == 0o755
-    assert stat.S_IMODE(backup_root(data).stat().st_mode) == 0o700
+    root = backup_root(data)
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert stat.S_IMODE(backup.path.stat().st_mode) == 0o600
 
 
-def test_restore_wal_checkpoint_before_removing_sidecars(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    import hearth_nb.local_backup as lb_mod
-
+def test_backup_while_writer_both_pass_integrity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
     db = resolve_hearth_db_path(data)
     store = HearthDbStore(db)
-    store._conn.execute("PRAGMA journal_mode=WAL")  # noqa: SLF001
-    store.set_preference("ckpt", "v1", source="test")
-    backup = run_backup_now(data)
-    store.set_preference("ckpt", "v2", source="test")
-    store._conn.commit()  # noqa: SLF001
-    store._conn.close()  # noqa: SLF001
-    reset_hearth_db_cache_for_tests()
+    stop = threading.Event()
+    errors: list[BaseException] = []
 
-    checkpoint_calls: list[Path] = []
-    real_checkpoint = lb_mod._wal_checkpoint_truncate
+    def writer() -> None:
+        n = 0
+        while not stop.is_set():
+            try:
+                store.set_preference("counter", str(n), source="test")
+                n += 1
+                time.sleep(0.005)
+            except BaseException as exc:
+                errors.append(exc)
+                return
 
-    def recording_checkpoint(live: Path) -> None:
-        checkpoint_calls.append(live.resolve())
-        real_checkpoint(live)
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    try:
+        backup = run_backup_now(data)
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+    assert not errors
+    assert sqlite_integrity_ok(db)
+    assert sqlite_integrity_ok(backup.path)
 
-    with patch.object(lb_mod, "_wal_checkpoint_truncate", side_effect=recording_checkpoint):
-        restore_backup(data, backup.backup_id)
 
-    assert checkpoint_calls == [db.resolve()]
-    reopened = HearthDbStore(db)
-    assert reopened.get_preference("ckpt").value == "v1"  # type: ignore[union-attr]
-
-
-def test_restore_wal_mode_does_not_replay_stale_sidecar(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_scheduled_backup_failure_does_not_raise(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    db = resolve_hearth_db_path(data)
-    store = HearthDbStore(db)
-    store._conn.execute("PRAGMA journal_mode=WAL")  # noqa: SLF001
-    store._conn.commit()  # noqa: SLF001
-    store.set_preference("wal-key", "blue", source="test")
-    backup = run_backup_now(data)
-    store.set_preference("wal-key", "red", source="test")
-    store._conn.commit()  # noqa: SLF001
-    wal_path = db.with_name(db.name + "-wal")
-    assert wal_path.is_file()
-    store._conn.close()  # noqa: SLF001
-    reset_hearth_db_cache_for_tests()
+    HearthDbStore(resolve_hearth_db_path(data))
+    import hearth_nb.store.backup as backup_mod
 
-    restore_backup(data, backup.backup_id)
-
-    assert not wal_path.is_file()
-    reopened = HearthDbStore(db)
-    assert reopened.get_preference("wal-key").value == "blue"  # type: ignore[union-attr]
+    with patch.object(backup_mod, "run_backup_now", side_effect=RuntimeError("injected")):
+        run_scheduled_backup(data)
 
 
-def test_restore_refuses_tampered_manifest_paths(
+def test_pre_migration_backup_failure_does_not_block_open(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
     db = resolve_hearth_db_path(data)
-    store = HearthDbStore(db)
-    store.set_preference("k", "live", source="test")
-    backup = run_backup_now(data)
-    manifest_path = backup.root / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["files"] = list(manifest["files"]) + ["../../evil.db"]
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    import hearth_nb.store.backup as backup_mod
 
-    with pytest.raises(ValueError, match="escapes|\\.\\."):
-        restore_backup(data, backup.backup_id)
-
-    assert store.get_preference("k") is not None
-    assert store.get_preference("k").value == "live"  # type: ignore[union-attr]
-
-
-def test_restore_multi_db_rolls_back_when_swap_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    data = _env(monkeypatch, tmp_path, enabled=True)
-    hearth = resolve_hearth_db_path(data)
-    store = HearthDbStore(hearth)
-    store.set_preference("color", "blue", source="test")
-
-    backup = run_backup_now(data)
-    store.set_preference("color", "red", source="test")
-
-    calls = {"n": 0}
-
-    def fake_replace(src: os.PathLike[str] | str, dest: os.PathLike[str] | str) -> None:
-        calls["n"] += 1
-        if calls["n"] >= 2:
-            raise OSError("injected swap failure")
-        os.replace(src, dest)
-
-    with patch("hearth_nb.local_backup.os.replace", side_effect=fake_replace):
-        with pytest.raises(OSError, match="injected"):
-            restore_backup(data, backup.backup_id)
-
-    assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
+    with patch.object(backup_mod, "run_backup_now", side_effect=RuntimeError("injected")):
+        reset_hearth_db_cache_for_tests()
+        conn = open_hearth_connection(db)
+    row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+    assert int(row[0]) == CURRENT_SCHEMA_VERSION
 
 
 def test_restore_refuses_while_daemon_running(
@@ -282,46 +198,43 @@ def test_restore_refuses_while_daemon_running(
     data = _env(monkeypatch, tmp_path, enabled=True)
     HearthDbStore(resolve_hearth_db_path(data))
     backup = run_backup_now(data)
-    with patch("hearth_nb.local_backup._daemon_appears_running", return_value=True):
+    import hearth_nb.store.backup as backup_mod
+
+    with patch.object(backup_mod, "_daemon_appears_running", return_value=True):
         with pytest.raises(RuntimeError, match="daemon is running"):
-            restore_backup(data, backup.backup_id)
-    restore_backup(data, backup.backup_id, force=True)
+            restore_hearth_db(data, backup.path)
+    restore_hearth_db(data, backup.path, force=True)
 
 
-def test_run_backup_now_cleans_dest_root_on_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    import hearth_nb.local_backup as lb_mod
-
+def test_restore_cli_top_level(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    HearthDbStore(resolve_hearth_db_path(data))
-    traces = data / "traces.db"
-    conn = sqlite3.connect(traces)
-    conn.execute("CREATE TABLE IF NOT EXISTS spans (id INTEGER PRIMARY KEY)")
-    conn.commit()
-    conn.close()
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("cli", "v1", source="test")
+    backup = run_backup_now(data)
+    store.set_preference("cli", "v2", source="test")
+    store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
 
-    calls = {"n": 0}
-    real_online = online_sqlite_backup
-
-    def flaky_online(src: Path, dest: Path) -> None:
-        calls["n"] += 1
-        if calls["n"] >= 2:
-            raise RuntimeError("injected backup failure")
-        real_online(src, dest)
-
-    monkeypatch.setattr(lb_mod, "online_sqlite_backup", flaky_online)
-    with pytest.raises(RuntimeError, match="injected"):
-        run_backup_now(data)
-    assert list(backup_root(data).iterdir()) == []
+    env = os.environ.copy()
+    env["HEARTH_DATA_DIR"] = str(data)
+    env["HEARTH_NB_BACKUP_ENABLED"] = "1"
+    env["HEARTH_OLLAMA_BASE_URL"] = "http://127.0.0.1:11434/v1"
+    proc = subprocess.run(
+        [sys.executable, "-m", "hearth_nb", "restore", str(backup.path)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    reopened = HearthDbStore(db)
+    assert reopened.get_preference("cli").value == "v1"  # type: ignore[union-attr]
 
 
 def test_help_omits_backup_when_flag_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import os as os_mod
-
     data = tmp_path / "data"
     data.mkdir()
-    env = os_mod.environ.copy()
+    env = os.environ.copy()
     env["HEARTH_DATA_DIR"] = str(data)
     env.pop(HEARTH_NB_BACKUP_ENABLED_ENV, None)
     proc = subprocess.run(
@@ -332,3 +245,44 @@ def test_help_omits_backup_when_flag_off(monkeypatch: pytest.MonkeyPatch, tmp_pa
     )
     assert proc.returncode == 0
     assert "backup" not in proc.stdout
+    assert "restore" in proc.stdout
+
+
+def test_diagnostics_bundle_reports_backup_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import zipfile
+
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    HearthDbStore(resolve_hearth_db_path(data))
+    run_backup_now(data)
+    from hearth_nb.diagnostics import build_diagnostics_bundle
+
+    bundle = build_diagnostics_bundle(out_dir=tmp_path / "diag-out")
+    with zipfile.ZipFile(bundle) as zf:
+        meta = json.loads(zf.read("meta.json"))
+    assert meta["backup"]["count"] >= 1
+    assert meta["backup"]["latest_backup_at"] is not None
+
+
+def test_failed_online_backup_removes_dest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import hearth_nb.store.backup as backup_mod
+
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    live = resolve_hearth_db_path(data)
+    HearthDbStore(live)
+    calls = {"n": 0}
+    real = online_sqlite_backup
+
+    def flaky(src: Path, dest: Path) -> None:
+        calls["n"] += 1
+        raise RuntimeError("injected backup failure")
+
+    monkeypatch.setattr(backup_mod, "online_sqlite_backup", flaky)
+    before = list(backup_root(data).glob("hearth-*.db"))
+    with pytest.raises(RuntimeError, match="injected"):
+        run_backup_now(data)
+    assert calls["n"] == 1
+    assert list(backup_root(data).glob("hearth-*.db")) == before

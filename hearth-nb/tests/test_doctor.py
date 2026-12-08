@@ -24,6 +24,7 @@ def test_doctor_reports_all_check_names(capsys: pytest.CaptureFixture[str], monk
         CheckResult("os_egress_sandbox", True, "ok"),
         CheckResult("telegram_token", True, "ok"),
         CheckResult("data_dir", True, "ok"),
+        CheckResult("local_backup", True, "ok"),
         CheckResult("ollama", True, "ok"),
     ]
 
@@ -35,13 +36,21 @@ def test_doctor_reports_all_check_names(capsys: pytest.CaptureFixture[str], monk
             lambda r=results[2]: r,
             lambda r=results[3]: r,
             lambda r=results[4]: r,
+            lambda r=results[5]: r,
         ],
     )
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     names = [item["name"] for item in payload["checks"]]
-    assert names == ["python", "os_egress_sandbox", "telegram_token", "data_dir", "ollama"]
+    assert names == [
+        "python",
+        "os_egress_sandbox",
+        "telegram_token",
+        "data_dir",
+        "local_backup",
+        "ollama",
+    ]
 
 
 def test_doctor_os_egress_fails_when_enforce_on_without_sandbox_marker(
