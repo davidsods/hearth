@@ -83,21 +83,45 @@ PY
   done
   rm -f "${filtered}"
   log "Building cryptography for macOS x86_64 from the locked sdist"
+  # pip download of an sdist builds it. Fetch the file and check the lock hash
+  # before the bundled CPython 3.12 compiles it.
   sdist_dir="$(mktemp -d)"
-  "${PIP}" download -q -d "${sdist_dir}" --no-binary=:all: --no-deps 'cryptography==51.0.1'
   sdist="${sdist_dir}/cryptography-51.0.1.tar.gz"
-  if [[ ! -f "${sdist}" ]]; then
-    echo "error: cryptography sdist was not downloaded" >&2
-    exit 1
-  fi
-  sdist_sha="$("${PY_BUILD}" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${sdist}")"
-  if ! grep -q "sha256:${sdist_sha}" "${lock}"; then
-    echo "error: cryptography sdist hash is not in ${lock}" >&2
+  if ! sdist_sha="$("${PY_BUILD}" - "${lock}" "${sdist}" <<'PY'
+import hashlib, json, sys, urllib.request
+from pathlib import Path
+lock, dest = sys.argv[1:]
+allowed = set()
+keep = False
+for line in Path(lock).read_text(encoding="utf-8").splitlines():
+    if line.startswith("cryptography=="):
+        keep = True
+        continue
+    if keep and line[:1] not in (" ", "\t", "#") and line.strip():
+        break
+    if keep and "sha256:" in line:
+        allowed.add(line.split("sha256:", 1)[1].split()[0])
+with urllib.request.urlopen("https://pypi.org/pypi/cryptography/51.0.1/json", timeout=60) as resp:
+    meta = json.load(resp)
+sources = [item for item in meta["urls"] if item.get("packagetype") == "sdist"]
+if len(sources) != 1:
+    raise SystemExit("error: expected one cryptography sdist on PyPI")
+digest = sources[0]["digests"]["sha256"]
+if digest not in allowed:
+    raise SystemExit("error: cryptography sdist hash is not in the lock")
+urllib.request.urlretrieve(sources[0]["url"], dest)
+actual = hashlib.sha256(Path(dest).read_bytes()).hexdigest()
+if actual != digest:
+    raise SystemExit("error: downloaded cryptography sdist hash mismatch")
+print(actual)
+PY
+)"; then
+    echo "error: could not fetch the locked cryptography sdist" >&2
     exit 1
   fi
   x86_py="${BUNDLE}/python-x86_64/bin/python3"
-  if [[ ! -x "${x86_py}" ]]; then
-    echo "error: bundled x86_64 Python missing at ${x86_py}" >&2
+  if [[ ! -x "${x86_py}" ]] || ! "${x86_py}" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)'; then
+    echo "error: bundled x86_64 CPython 3.12 missing at ${x86_py}" >&2
     exit 1
   fi
   x86_venv="$(mktemp -d)"
@@ -105,6 +129,16 @@ PY
   "${x86_venv}/bin/pip" install -q 'pip==26.3' 'wheel==0.48.0'
   "${x86_venv}/bin/pip" wheel -q --no-deps -w "${nb}/wheels" "${sdist}"
   rm -rf "${sdist_dir}" "${x86_venv}"
+  found=""
+  for candidate in "${nb}/wheels"/cryptography-*.whl; do
+    case "${candidate}" in
+      *macosx*x86_64*|*macosx*universal2*) found="${candidate}" ;;
+    esac
+  done
+  if [[ -z "${found}" ]]; then
+    echo "error: cryptography macOS x86_64 wheel was not built" >&2
+    exit 1
+  fi
   "${PIP}" download -q -d "${nb}/wheels" --only-binary=:all: 'pip==26.3' 'wheel==0.48.0'
   "${PIP}" wheel -q --no-deps -w "${nb}/wheels" "${REPO_ROOT}/hearth-nb"
   "${PY_BUILD}" "${REPO_ROOT}/scripts/verify_nb_wheelhouse.py" \
