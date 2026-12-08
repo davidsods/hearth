@@ -1,0 +1,1 @@
+"""Read-only macOS Mail.app bridge for hearth-nb (HEA-58)."""

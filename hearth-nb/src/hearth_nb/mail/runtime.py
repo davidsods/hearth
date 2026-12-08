@@ -1,0 +1,475 @@
+"""Read-only Mail.app runtime: routing, subprocess bridge, fixtures (HEA-58)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from typing import Any, Literal, Protocol
+
+from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.mail.jxa import (
+    LIST_RECENT_JXA,
+    READ_MESSAGE_JXA,
+    SEARCH_MAIL_JXA,
+    assert_jxa_scripts_readonly,
+)
+from hearth_nb.mail.sanitize import wrap_untrusted_email
+
+assert_jxa_scripts_readonly()
+
+logger = logging.getLogger(__name__)
+
+MAIL_READ_TOOL_NAMES = frozenset({"mail_list_recent", "mail_read", "mail_search"})
+MAIL_FORBIDDEN_TOOL_NAMES = frozenset(
+    {
+        "send_email",
+        "search_email",
+        "mail_send",
+        "mail_reply",
+        "mail_delete",
+        "mail_move",
+        "mail_flag",
+        "mail_mark_read",
+    }
+)
+
+# Fixed before bodies reach the model: limits context cost and prompt-injection surface.
+MAIL_BODY_CHAR_CAP = 4000
+MAIL_BODY_CAP_REASON = (
+    "Bodies are truncated to 4000 characters to stay inside the turn context budget "
+    "and to limit untrusted injection surface from Mail.app."
+)
+
+PermissionState = Literal["granted", "denied", "unavailable"]
+
+_MSG_DENIED = (
+    "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → "
+    "Automation and allow Hearth to control Mail, then ask again."
+)
+_MSG_UNAVAILABLE = (
+    "I can't read Mail on this machine right now. Make sure Mail is set up, then try again."
+)
+
+_SUMMARIZE = re.compile(
+    r"\b(?:summarize|summary of|what(?:'s| is) in)\s+(?:my\s+)?(?:inbox|mail|email)\b"
+    r"|\b(?:anything|something)\s+important\s+(?:in|from)\s+(?:my\s+)?(?:mail|email|inbox)\b",
+    re.I,
+)
+_INBOX_RECENT = re.compile(
+    r"\b(?:my\s+)?inbox\b|\brecent\s+(?:mail|email|messages?)\b",
+    re.I,
+)
+_EMAIL_FROM = re.compile(
+    r"\b(?:any|some|an?)\s+email(?:s)?\s+from\s+([\w][\w .'\-]{0,80})",
+    re.I,
+)
+_WHAT_DID_SEND = re.compile(
+    r"\bwhat\s+did\s+([\w][\w .'\-]{0,80})\s+send\b",
+    re.I,
+)
+_SEARCH_MAIL = re.compile(r"\bsearch\s+(?:my\s+)?(?:mail|email|inbox)\b", re.I)
+_READ_MAIL = re.compile(
+    r"\b(?:read|open)\s+(?:the\s+)?(?:email|message|mail)\b",
+    re.I,
+)
+_SEND_OR_WRITE = re.compile(
+    r"\b(?:send|reply|forward|delete|archive|mark\s+as\s+read|move)\b.{0,40}\b(?:mail|email)\b",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class MailMessageRow:
+    message_id: str
+    sender: str
+    subject: str
+    date: str
+    snippet: str = ""
+    body: str = ""
+
+
+@dataclass(frozen=True)
+class MailListResult:
+    messages: tuple[MailMessageRow, ...]
+    permission: PermissionState
+    detail: str | None = None
+
+
+def nb_mail_read_enabled() -> bool:
+    v = (os.environ.get("HEARTH_NB_MAIL_READ_ENABLED") or "").strip().lower()
+    return v in {"1", "true", "yes", "on"}
+
+
+def reject_forbidden_mail_tool_name(name: str) -> str | None:
+    """Return a user-visible error when a non-read mail tool is requested."""
+    lowered = (name or "").strip().lower()
+    if lowered in MAIL_FORBIDDEN_TOOL_NAMES:
+        return f"TOOL_ERROR: {lowered} is not available; Mail access is read-only."
+    if lowered.startswith("mail_") and lowered not in MAIL_READ_TOOL_NAMES:
+        return f"TOOL_ERROR: {lowered} is not available; Mail access is read-only."
+    return None
+
+
+def user_message_requests_mail_read(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped or _SEND_OR_WRITE.search(stripped):
+        return False
+    if _SUMMARIZE.search(stripped):
+        return True
+    if _INBOX_RECENT.search(stripped):
+        return True
+    if _EMAIL_FROM.search(stripped) or _WHAT_DID_SEND.search(stripped):
+        return True
+    if _SEARCH_MAIL.search(stripped):
+        return True
+    return bool(_READ_MAIL.search(stripped))
+
+
+def mail_tool_allowlist(user_text: str) -> frozenset[str]:
+    """Narrow tools per mail phrasing (HEA-66 constrained schema)."""
+    text = (user_text or "").strip()
+    if _READ_MAIL.search(text) and re.search(r"\bmessage_id\b", text, re.I):
+        return frozenset({"mail_read"})
+    if _EMAIL_FROM.search(text) or _WHAT_DID_SEND.search(text) or _SEARCH_MAIL.search(text):
+        return frozenset({"mail_search"})
+    if _SUMMARIZE.search(text) or _INBOX_RECENT.search(text):
+        return frozenset({"mail_list_recent"})
+    return MAIL_READ_TOOL_NAMES
+
+
+def _sanitize_field(text: str) -> str:
+    return sanitize_document_text(text or "") or ""
+
+
+def _truncate_body(body: str) -> str:
+    cleaned = _sanitize_field(body)
+    if len(cleaned) <= MAIL_BODY_CHAR_CAP:
+        return cleaned
+    return cleaned[: MAIL_BODY_CHAR_CAP - 1] + "…"
+
+
+def _format_row(row: MailMessageRow, *, include_body: bool = False) -> str:
+    sender = _sanitize_field(row.sender) or "[sender]"
+    subject = _sanitize_field(row.subject) or "[subject]"
+    snippet = _sanitize_field(row.snippet)
+    date = _sanitize_field(row.date)
+    header = f"From: {sender}\nSubject: {subject}\nDate: {date}\nID: {row.message_id}"
+    if include_body:
+        body = _truncate_body(row.body)
+        payload = f"{header}\n\n{body}"
+    else:
+        payload = f"{header}\nSnippet: {snippet or '[empty]'}"
+    return wrap_untrusted_email(payload)
+
+
+def format_list_result(result: MailListResult) -> str:
+    if result.permission == "denied":
+        return result.detail or _MSG_DENIED
+    if result.permission == "unavailable":
+        return result.detail or _MSG_UNAVAILABLE
+    if not result.messages:
+        return "No matching messages in Mail."
+    lines = [f"{len(result.messages)} message(s):"]
+    for row in result.messages:
+        lines.append(_format_row(row))
+    return "\n\n".join(lines)
+
+
+def format_read_result(result: MailListResult, *, message_id: str) -> str:
+    if result.permission == "denied":
+        return result.detail or _MSG_DENIED
+    if result.permission == "unavailable":
+        return result.detail or _MSG_UNAVAILABLE
+    if not result.messages:
+        return f"TOOL_ERROR: No message found for id {message_id!r}."
+    return _format_row(result.messages[0], include_body=True)
+
+
+class MailReadBackend(Protocol):
+    def list_recent(
+        self, *, limit: int, mailbox: str, since_hours: int
+    ) -> MailListResult: ...
+
+    def read_message(self, *, message_id: str) -> MailListResult: ...
+
+    def search(
+        self,
+        *,
+        sender: str,
+        subject: str,
+        query: str,
+        since_hours: int,
+        limit: int,
+    ) -> MailListResult: ...
+
+
+def _row_with_snippet(row: MailMessageRow) -> MailMessageRow:
+    if row.snippet.strip() or not row.body.strip():
+        return row
+    compact = " ".join(row.body.split())
+    snippet = compact[:240] + ("…" if len(compact) > 240 else "")
+    return MailMessageRow(
+        row.message_id,
+        row.sender,
+        row.subject,
+        row.date,
+        snippet,
+        row.body,
+    )
+
+
+@dataclass
+class FakeMailBackend:
+    messages: tuple[MailMessageRow, ...] = ()
+    permission: PermissionState = "granted"
+
+    def _rows(self) -> tuple[MailMessageRow, ...]:
+        return tuple(_row_with_snippet(r) for r in self.messages)
+
+    def _filter_since(self, rows: tuple[MailMessageRow, ...], since_hours: int) -> tuple[MailMessageRow, ...]:
+        if since_hours <= 0:
+            return rows
+        return rows
+
+    def list_recent(self, *, limit: int, mailbox: str, since_hours: int) -> MailListResult:
+        del mailbox
+        if self.permission != "granted":
+            return MailListResult((), self.permission, _MSG_DENIED)
+        rows = self._filter_since(self._rows(), since_hours)[: max(1, limit)]
+        return MailListResult(rows, "granted")
+
+    def read_message(self, *, message_id: str) -> MailListResult:
+        if self.permission != "granted":
+            return MailListResult((), self.permission, _MSG_DENIED)
+        for row in self._rows():
+            if row.message_id == message_id:
+                return MailListResult((row,), "granted")
+        return MailListResult((), "granted")
+
+    def search(
+        self,
+        *,
+        sender: str,
+        subject: str,
+        query: str,
+        since_hours: int,
+        limit: int,
+    ) -> MailListResult:
+        del since_hours
+        if self.permission != "granted":
+            return MailListResult((), self.permission, _MSG_DENIED)
+        hits: list[MailMessageRow] = []
+        sender_l = sender.lower()
+        subject_l = subject.lower()
+        query_l = query.lower()
+        for row in self._rows():
+            hay_sender = row.sender.lower()
+            hay_subject = row.subject.lower()
+            hay_body = (row.body or row.snippet).lower()
+            if sender_l and sender_l not in hay_sender:
+                continue
+            if subject_l and subject_l not in hay_subject:
+                continue
+            if query_l and query_l not in hay_sender and query_l not in hay_subject and query_l not in hay_body:
+                continue
+            hits.append(row)
+            if len(hits) >= max(1, limit):
+                break
+        return MailListResult(tuple(hits), "granted")
+
+
+class OsascriptMailBackend:
+    _TIMEOUT = 45.0
+
+    def _invoke(self, script: str, payload: dict[str, Any], *, tool: str) -> MailListResult:
+        if sys.platform != "darwin":
+            return MailListResult((), "unavailable", "Mail read requires macOS.")
+        argv_json = json.dumps(payload, ensure_ascii=False)
+        started = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                ["osascript", "-l", "JavaScript", script, argv_json],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=self._TIMEOUT,
+                shell=False,
+            )
+        except subprocess.TimeoutExpired:
+            logger.info(
+                "mail tool=%s status=timeout count=0 duration_ms=%d",
+                tool,
+                int((time.perf_counter() - started) * 1000),
+            )
+            return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+        except FileNotFoundError:
+            return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        merged_err = (proc.stderr or "") + (proc.stdout or "")
+        if proc.returncode != 0 or "-1743" in merged_err or "not authorized" in merged_err.lower():
+            logger.info(
+                "mail tool=%s status=denied count=0 duration_ms=%d",
+                tool,
+                duration_ms,
+            )
+            return MailListResult((), "denied", _MSG_DENIED)
+        try:
+            parsed = json.loads((proc.stdout or "").strip() or "{}")
+        except json.JSONDecodeError:
+            logger.info(
+                "mail tool=%s status=error count=0 duration_ms=%d",
+                tool,
+                duration_ms,
+            )
+            return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+        if parsed.get("error"):
+            logger.info(
+                "mail tool=%s status=unavailable count=0 duration_ms=%d",
+                tool,
+                duration_ms,
+            )
+            return MailListResult((), "unavailable", _MSG_UNAVAILABLE)
+        rows: list[MailMessageRow] = []
+        for item in parsed.get("messages") or []:
+            if not isinstance(item, dict):
+                continue
+            rows.append(
+                MailMessageRow(
+                    str(item.get("message_id") or item.get("id") or ""),
+                    str(item.get("sender") or ""),
+                    str(item.get("subject") or ""),
+                    str(item.get("date") or ""),
+                    str(item.get("snippet") or ""),
+                    str(item.get("body") or ""),
+                )
+            )
+        if parsed.get("message_id") and not rows:
+            rows.append(
+                MailMessageRow(
+                    str(parsed.get("message_id") or ""),
+                    str(parsed.get("sender") or ""),
+                    str(parsed.get("subject") or ""),
+                    str(parsed.get("date") or ""),
+                    body=str(parsed.get("body") or ""),
+                )
+            )
+        count = len(rows)
+        logger.info(
+            "mail tool=%s status=ok count=%d duration_ms=%d",
+            tool,
+            count,
+            duration_ms,
+        )
+        return MailListResult(tuple(rows), "granted")
+
+    def list_recent(self, *, limit: int, mailbox: str, since_hours: int) -> MailListResult:
+        return self._invoke(
+            LIST_RECENT_JXA,
+            {
+                "limit": int(limit),
+                "mailbox": str(mailbox or "INBOX"),
+                "since_hours": int(since_hours or 0),
+            },
+            tool="mail_list_recent",
+        )
+
+    def read_message(self, *, message_id: str) -> MailListResult:
+        result = self._invoke(
+            READ_MESSAGE_JXA,
+            {"message_id": str(message_id)},
+            tool="mail_read",
+        )
+        if result.permission == "granted" and not result.messages:
+            return MailListResult((), "granted")
+        return result
+
+    def search(
+        self,
+        *,
+        sender: str,
+        subject: str,
+        query: str,
+        since_hours: int,
+        limit: int,
+    ) -> MailListResult:
+        return self._invoke(
+            SEARCH_MAIL_JXA,
+            {
+                "sender": str(sender or ""),
+                "subject": str(subject or ""),
+                "query": str(query or ""),
+                "since_hours": int(since_hours or 0),
+                "limit": int(limit),
+            },
+            tool="mail_search",
+        )
+
+
+_TEST_BACKEND: MailReadBackend | None = None
+
+
+def set_mail_backend_for_tests(backend: MailReadBackend | None) -> None:
+    global _TEST_BACKEND
+    _TEST_BACKEND = backend
+
+
+def reset_mail_backend_for_tests() -> None:
+    set_mail_backend_for_tests(None)
+
+
+def _backend() -> MailReadBackend:
+    return _TEST_BACKEND or OsascriptMailBackend()
+
+
+def list_recent_mail(*, limit: int = 20, mailbox: str = "INBOX", since_hours: int = 0) -> MailListResult:
+    return _backend().list_recent(limit=limit, mailbox=mailbox, since_hours=since_hours)
+
+
+def read_mail_message(*, message_id: str) -> MailListResult:
+    return _backend().read_message(message_id=message_id)
+
+
+def search_mail(
+    *,
+    sender: str = "",
+    subject: str = "",
+    query: str = "",
+    since_hours: int = 0,
+    limit: int = 20,
+) -> MailListResult:
+    return _backend().search(
+        sender=sender,
+        subject=subject,
+        query=query,
+        since_hours=since_hours,
+        limit=limit,
+    )
+
+
+def mail_app_available_for_eval() -> bool:
+    """Best-effort probe for live Mail eval skips (never launches System Settings)."""
+    if sys.platform != "darwin":
+        return False
+    # Hermetic CI and mock eval use fixtures instead of probing Mail.
+    if os.environ.get("HEARTH_EVAL_MOCK", "").strip().lower() in {"1", "true", "yes"}:
+        return True
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", 'tell application "System Events" to return name of processes'],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            shell=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if proc.returncode != 0:
+        return False
+    return "Mail" in (proc.stdout or "")

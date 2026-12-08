@@ -1,0 +1,44 @@
+"""Hermetic Mail.app fixtures for shared eval cases (HEA-58)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from hearth_nb.mail.runtime import (
+    FakeMailBackend,
+    MailMessageRow,
+    PermissionState,
+    reset_mail_backend_for_tests,
+    set_mail_backend_for_tests,
+)
+
+
+def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
+    return MailMessageRow(
+        str(item.get("message_id") or item.get("id") or "1"),
+        str(item.get("sender") or "someone@example.com"),
+        str(item.get("subject") or "Hello"),
+        str(item.get("date") or "2026-12-08T12:00:00+00:00"),
+        str(item.get("snippet") or ""),
+        str(item.get("body") or item.get("snippet") or ""),
+    )
+
+
+def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
+    if not meta:
+        return False
+    raw = meta.get("mail_eval_messages")
+    if not raw:
+        return False
+    rows = [_parse_row(item) for item in raw if isinstance(item, dict)]
+    raw_perm = str(meta.get("mail_eval_permission") or "granted")
+    permission: PermissionState = (
+        raw_perm if raw_perm in {"granted", "denied", "unavailable"} else "granted"  # type: ignore[assignment]
+    )
+    set_mail_backend_for_tests(FakeMailBackend(tuple(rows), permission=permission))
+    return True
+
+
+def clear_mail_eval_fixture() -> None:
+    reset_mail_backend_for_tests()

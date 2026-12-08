@@ -65,6 +65,12 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
 
     if nb_calendar_read_enabled():
         tools.extend(calendar_read_tools())
+    from hearth_nb.mail.runtime import nb_mail_read_enabled
+
+    if nb_mail_read_enabled():
+        from hearth_nb.tools.mail_read import mail_read_tools
+
+        tools.extend(mail_read_tools())
     if nb_briefing_enabled():
         tools.extend(briefing_tools())
     if nb_notes_enabled():

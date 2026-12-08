@@ -17,6 +17,10 @@ _CAPABILITY_LINES: dict[str, str] = {
     **dict.fromkeys(("search_web", "research_web_page"), "Look things up on the public web"),
     "list_calendar_events": "Read your macOS Calendar (today, tomorrow, weekdays)",
     **dict.fromkeys(
+        ("mail_list_recent", "mail_read", "mail_search"),
+        "Read your Mail inbox (summaries and search; read-only)",
+    ),
+    **dict.fromkeys(
         (
             "add_reminder",
             "list_reminders",
@@ -124,7 +128,7 @@ def _unavailable_categories() -> list[str]:
             continue
         elif entry.status == "real":
             continue
-        elif "email" in entry.name or "mail" in entry.notes.lower():
+        elif entry.name in ("send_email", "search_email") or entry.name.startswith("mail_"):
             key = "email"
         elif "calendar" in entry.name:
             key = "calendar"
@@ -138,6 +142,10 @@ def _unavailable_categories() -> list[str]:
         line = _UNAVAILABLE_CATEGORY_LINES[key]
         if key == "calendar" and tool_name_offered_to_model("list_calendar_events"):
             line = f"Creating calendar events — {_MCP_ALLOWLIST_HINT}"
+        if key == "email" and any(
+            tool_name_offered_to_model(n) for n in ("mail_list_recent", "mail_read", "mail_search")
+        ):
+            line = "Sending email — approval-gated send is not enabled in this build."
         labels.append(line)
     return labels
 
