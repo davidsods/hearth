@@ -16,6 +16,7 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
+_MAIL_READ_TOOLS = frozenset({"mail_list_recent", "mail_read", "mail_search"})
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
@@ -86,6 +87,21 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "search_email",
         "disabled",
         "Use an allow-listed MCP server (mcp-servers.json), not built-in stubs.",
+    ),
+    ToolCatalogEntry(
+        "mail_list_recent",
+        "disabled",
+        "Read Mail inbox when HEARTH_NB_MAIL_READ_ENABLED (osascript JXA, read-only).",
+    ),
+    ToolCatalogEntry(
+        "mail_read",
+        "disabled",
+        "Read one Mail message when HEARTH_NB_MAIL_READ_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "mail_search",
+        "disabled",
+        "Search Mail when HEARTH_NB_MAIL_READ_ENABLED.",
     ),
     ToolCatalogEntry(
         "send_email",
@@ -225,6 +241,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.calendar_read import nb_calendar_read_enabled
 
         return nb_calendar_read_enabled()
+    if entry.name in _MAIL_READ_TOOLS:
+        from hearth_nb.mail.flags import nb_mail_read_enabled
+
+        return nb_mail_read_enabled()
     if entry.name in _BRIEFING_TOOLS:
         from hearth_nb.briefing.runtime import nb_briefing_enabled
 

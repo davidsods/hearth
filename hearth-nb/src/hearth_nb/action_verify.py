@@ -277,6 +277,19 @@ def stub_capability_template(
                 return None
             return MSG_STUB_REMINDER
         if _email_request(text):
+            from hearth_nb.mail.flags import nb_mail_read_enabled
+
+            mail_read_names: frozenset[str] = frozenset()
+            if nb_mail_read_enabled():
+                from hearth_nb.mail.runtime import MAIL_READ_TOOL_NAMES, user_message_requests_mail_read
+
+                mail_read_names = MAIL_READ_TOOL_NAMES
+                if user_message_requests_mail_read(text) and any(
+                    _catalog_real(name) for name in mail_read_names
+                ):
+                    if invoked & mail_read_names:
+                        return None
+                    return None
             searching = "search" in low
             email_tools = frozenset({"send_email", "search_email"})
             if invoked & email_tools:
@@ -284,6 +297,8 @@ def stub_capability_template(
             if searching and _catalog_real("search_email"):
                 return None
             if not searching and _catalog_real("send_email"):
+                return None
+            if any(_catalog_real(name) for name in mail_read_names):
                 return None
             return MSG_STUB_EMAIL
         if "calendar" in low or re.search(r"what(?:'s|s| is)\s+on\s+", low):
