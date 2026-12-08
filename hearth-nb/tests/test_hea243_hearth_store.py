@@ -182,23 +182,13 @@ def test_m0001_rolls_back_when_a_statement_fails(
     conn.close()
 
 
-def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Databases that skipped m0003 (gap) still accept m0003 when it lands later."""
-    from hearth_nb.store import migrate as migrate_mod
-
+def test_migration_runner_fills_a_skipped_version(tmp_path: Path) -> None:
+    """A DB migrated on an older build that skipped m0003 still applies it later."""
     db = tmp_path / "gap.db"
     open_hearth_connection(db)
     conn = sqlite3.connect(db)
-    versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 4}
-
-    def _migrate_3(c: sqlite3.Connection) -> None:
-        c.execute("CREATE TABLE IF NOT EXISTS hea239_placeholder (id TEXT PRIMARY KEY)")
-
-    patched = dict(migrate_mod._MIGRATIONS_BY_VERSION)
-    patched[3] = _migrate_3
-    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", patched)
-    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(patched))
+    conn.execute("DELETE FROM hearth_schema_version WHERE version = 3")
+    conn.commit()
     apply_migrations(conn)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
     assert versions == {1, 2, 3, 4}

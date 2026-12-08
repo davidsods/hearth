@@ -1,7 +1,7 @@
 """Forward-only numbered migrations tracked in ``hearth_schema_version``.
 
-Migration numbers may skip (for example m0003 lands in a later PR); the runner
-applies every registered version that is not yet recorded, in ascending order.
+Migration numbers may skip in older builds; the runner applies every
+registered version that is not yet recorded, in ascending order.
 """
 
 from __future__ import annotations
@@ -12,14 +12,16 @@ from typing import Callable
 
 from hearth_nb.store.migrations.m0001_core_tables import upgrade as _migrate_1
 from hearth_nb.store.migrations.m0002_notebook import upgrade as _migrate_2
+from hearth_nb.store.migrations.m0003_persisted_approvals import upgrade as _migrate_3
 from hearth_nb.store.migrations.m0004_chat_history import upgrade as _migrate_4
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
-# Append-only: never remove a version key. Gaps are intentional (m0003 reserved).
+# Append-only: never remove a version key.
 _MIGRATIONS_BY_VERSION: dict[int, MigrationFn] = {
     1: _migrate_1,
     2: _migrate_2,
+    3: _migrate_3,
     4: _migrate_4,
 }
 
