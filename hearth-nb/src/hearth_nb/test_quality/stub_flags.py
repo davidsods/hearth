@@ -8,7 +8,7 @@ from typing import Any, Mapping
 # Env var when set and truthy means the nb engine offers the capability (refusal not expected).
 STUB_CAPABILITY_FLAGS: dict[str, str | None] = {
     "reminder": "HEARTH_NB_REMINDERS_ENABLED",
-    "email": None,
+    "email": "HEARTH_NB_MAIL_READ_ENABLED",
     "calendar": "HEARTH_NB_CALENDAR_READ_ENABLED",
     "teleport": None,
     "preference": "HEARTH_NB_PREFERENCE_TURN_ENABLED",
