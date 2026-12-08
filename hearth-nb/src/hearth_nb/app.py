@@ -46,6 +46,7 @@ from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
 from hearth_nb.mcp.client import mcp_enabled_from_env, resolve_mcp_config_path
+from hearth_nb.prompts.loader import estimate_turn_prompt_tokens
 from hearth_nb.reminders.runtime import nb_reminders_enabled
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import build_routed_tool_registry
