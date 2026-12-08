@@ -154,6 +154,9 @@ async def run_nb_full_agent_turn(
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
             previous_trace_id = _newest_trace_id(nb_settings)
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
+            from hearth_nb.settings import reload_settings
+
+            reload_settings()
             bind_eval_web_fixtures(runtime)
             gate = approval_gate_for(nb_settings)
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
