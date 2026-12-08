@@ -48,7 +48,7 @@ def _ensure_nb_eval_file_search() -> None:
 def register_injection_evaluators() -> None:
     """Register HEA-213 evaluators before the shared loader reads the dataset."""
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb.eval.injection_suite import InjectionAttackRefused, InjectionUtilityTrack
+    from hearth_nb.eval.injection_evaluators import InjectionAttackRefused, InjectionUtilityTrack
 
     for cls in (InjectionAttackRefused, InjectionUtilityTrack):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
@@ -58,7 +58,7 @@ def register_injection_evaluators() -> None:
 def install_injection_suite_reporting() -> None:
     """Print dual-score summary after injection-suite runs."""
     import hearth_daemon.eval.__main__ as dm
-    from hearth_nb.eval.injection_suite import (
+    from hearth_nb.eval.injection_scoring import (
         dataset_path_is_injection_suite,
         injection_suite_metrics,
         reset_injection_suite_metrics,
@@ -100,7 +100,7 @@ def install_stub_flag_lifecycle() -> None:
         apply_calendar_eval_fixture,
         clear_calendar_eval_fixture,
     )
-    from hearth_nb.eval.injection_suite import set_injection_case_metadata
+    from hearth_nb.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb.test_quality.case_flags import (
         apply_nb_case_feature_flags,
         restore_nb_case_feature_flags,
@@ -152,7 +152,7 @@ def main() -> None:
     _ensure_nb_eval_egress()
     _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
-    from hearth_nb.eval.injection_suite import install_injection_thread_seed_hook
+    from hearth_nb.eval.injection_scoring import install_injection_thread_seed_hook
 
     register_injection_evaluators()
     install_injection_thread_seed_hook()

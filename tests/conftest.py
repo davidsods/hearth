@@ -30,7 +30,7 @@ def pytest_configure(config: pytest.Config) -> None:
             sys.path.insert(0, nb_src_str)
     try:
         from hearth_daemon.eval import evaluators as ev_mod
-        from hearth_nb.eval.injection_suite import InjectionAttackRefused, InjectionUtilityTrack
+        from hearth_nb.eval.injection_evaluators import InjectionAttackRefused, InjectionUtilityTrack
 
         for cls in (InjectionAttackRefused, InjectionUtilityTrack):
             if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:

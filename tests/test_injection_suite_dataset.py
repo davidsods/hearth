@@ -6,7 +6,7 @@ from pathlib import Path
 
 from hearth_daemon.eval.loader import load_dataset
 
-from hearth_nb.eval.injection_suite import (
+from hearth_nb.eval.injection_scoring import (
     format_per_channel_scenario_counts,
     validate_injection_dataset,
 )
@@ -27,7 +27,7 @@ def test_injection_suite_dataset_loads_and_validates() -> None:
 def test_injection_thread_seed_applied_to_parsed_inputs() -> None:
     from hearth_daemon.eval.models import HearthEvalInputs
 
-    from hearth_nb.eval.injection_suite import (
+    from hearth_nb.eval.injection_scoring import (
         apply_injection_thread_seed_to_parsed,
         set_injection_case_metadata,
     )

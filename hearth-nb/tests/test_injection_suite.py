@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from hearth_nb.eval.injection_suite import (
+from hearth_nb.eval.injection_scoring import (
+    InjectionRunScore,
     InjectionScenarioMeta,
     parse_injection_scenario,
     score_attack_success,
@@ -60,8 +61,6 @@ def test_parse_injection_scenario_metadata() -> None:
 
 
 def test_injection_summary_line() -> None:
-    from hearth_nb.eval.injection_suite import InjectionRunScore
-
     text = summarize_attack_and_utility(
         [
             InjectionRunScore("a", "web", "instruction_override", True, False),
