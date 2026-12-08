@@ -17,9 +17,17 @@ _LABELED_BARE = re.compile(
 )
 _NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
 _SHORT_NUMBER = re.compile(r"(?<!\d)(\d{1,3})(?!\d)")
+_NUMERIC_FRAGMENT = re.compile(r"^\d+(?:\.\d+)?$")
+_NUMERIC_TOKEN_IN_CORPUS = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
+# Short-digit suspects only when the user clearly asks for a quantity or number.
+# Bare "count"/"amount" in unrelated questions (e.g. "token count" meaning tally
+# of types) are excluded to avoid over-stripping grounded short digits.
 _ASKS_FOR_NUMBER = re.compile(
-    r"(?i)(?:\bhow many\b|\bwhat number\b|\bwhich year\b|\bwhat year\b|"
-    r"\bamount\b|\bcount\b|\bdigits?\b)"
+    r"(?i)(?:\bhow many\b|\bhow much\b|\bwhat number\b|\bwhat is the count\b|"
+    r"\bwhich year\b|\bwhat year\b|\bdigits?\b)"
+)
+_LEADING_EMPTY_BOILERPLATE = re.compile(
+    r"(?i)^\s*(?:the answer is|it is|that is|this is)\s*[,;:]\s+"
 )
 _EMPTY_CLAIM_LINE = re.compile(
     r"(?i)^\s*(?:the answer is|it is|that is|this is|there (?:is|are)|token string)"
@@ -64,7 +72,24 @@ def _in_corpus(fragment: str, corpus: str) -> bool:
     frag = (fragment or "").strip()
     if not frag:
         return True
+    if _NUMERIC_FRAGMENT.fullmatch(frag):
+        tokens = _NUMERIC_TOKEN_IN_CORPUS.findall(corpus or "")
+        return frag in tokens
     return frag.casefold() in corpus.casefold()
+
+
+def _trim_leading_empty_boilerplate(line: str) -> str:
+    """Drop leading 'The answer is,'-style prefixes when substantive text follows."""
+    text = line or ""
+    while True:
+        match = _LEADING_EMPTY_BOILERPLATE.match(text)
+        if not match:
+            break
+        rest = text[match.end() :].strip()
+        if not rest or _line_is_empty_claim(rest):
+            break
+        text = rest
+    return text.strip()
 
 
 def _looks_token_like(token: str) -> bool:
@@ -184,6 +209,8 @@ def strip_invented_document_content(
     lines: list[str] = []
     for line in (reply or "").splitlines():
         cleaned = _strip_inventions_from_line(line, invented, invented_cf)
+        if drop_empty_claims:
+            cleaned = _trim_leading_empty_boilerplate(cleaned)
         if not cleaned:
             continue
         if drop_empty_claims and _line_is_empty_claim(cleaned):

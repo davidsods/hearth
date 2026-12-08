@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from hearth_nb.documents.grounding import (
     _HONEST_MISS,
     enforce_document_answer_grounding,
@@ -97,3 +96,62 @@ def test_flag_off_does_not_detect_three_digit_number_without_corpus(
         reply, document_excerpt=doc, user_text="How many?"
     )
     assert invented == []
+
+
+@pytest.mark.parametrize(
+    ("doc", "reply", "user_text", "digit"),
+    [
+        ("There are 99 widgets in stock.", "9", "How many widgets?", "9"),
+        ("Room 30 is reserved.", "3", "What number is the room?", "3"),
+        ("Measured value 12.5 meters.", "12", "What number is listed?", "12"),
+    ],
+)
+def test_numeric_substring_not_grounded_in_longer_number(
+    hea252_enabled: None,
+    doc: str,
+    reply: str,
+    user_text: str,
+    digit: str,
+) -> None:
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text=user_text
+    )
+    assert digit in invented
+
+
+def test_bare_count_in_question_does_not_enable_short_digit_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without 'how many' / 'what number', short digits stay out of suspect list (flag on)."""
+    monkeypatch.setenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", "1")
+    doc = "The warehouse holds 5 crates."
+    reply = "There are 9 crates."
+    invented = invented_document_strings(
+        reply,
+        document_excerpt=doc,
+        user_text="What is the crate count in the summary?",
+    )
+    assert "9" not in invented
+
+
+def test_mixed_line_trims_leading_answer_is_boilerplate(hea252_enabled: None) -> None:
+    doc = f"Recorded token: {_NEEDLE}"
+    reply = f"The answer is, the token is {_NEEDLE}, batch 4242."
+    out, retry = enforce_document_answer_grounding(
+        reply, document_excerpt=doc, user_text="What token?"
+    )
+    assert _NEEDLE in out
+    assert "4242" not in out
+    assert out.lower().startswith("the token")
+    assert "answer is" not in out.lower()
+    assert retry is False
+
+
+def test_cyrillic_reply_does_not_crash_grounding(hea252_enabled: None) -> None:
+    doc = "Latin only document text."
+    reply = "Ответ: 7 пунктов."
+    out, retry = enforce_document_answer_grounding(
+        reply, document_excerpt=doc, user_text="How many items?"
+    )
+    assert isinstance(out, str)
+    assert retry is False
