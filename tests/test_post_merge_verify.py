@@ -127,7 +127,12 @@ def test_post_merge_verify_imports_inbox_and_drains_with_fake_runner(tmp_path: P
         repo=work,
         state_dir=state,
         env={
-            "PYTHONPATH": str(REPO_ROOT / "src"),
+            "PYTHONPATH": ":".join(
+                [
+                    str(REPO_ROOT / "src"),
+                    str(REPO_ROOT / "hearth-nb-dev" / "src"),
+                ]
+            ),
             "HEARTH_EVAL_QUEUE_RUNNER": "fake",
         },
     )

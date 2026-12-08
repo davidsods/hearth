@@ -159,8 +159,12 @@ From a clone with dev dependencies installed:
 
 ```bash
 pip install -e ".[dev]"
+pip install --no-deps -e hearth-nb
+pip install --no-deps -e hearth-nb-dev
 python -m pytest tests/e2e -q
 ```
+
+`python -m hearth_nb.eval` and the Telegram round-trip harness need **`hearth-nb-dev`** (eval/RT/CI tooling moved out of the shipped `hearth-nb` wheel). After `git pull`, re-run the `hearth-nb-dev` editable install in your Application Support venv(s) or dev venv — see `scripts/install-dev.sh` (`install_hearth_nb_dev_editable`).
 
 Optional: run the full suite with the same hermetic coverage included:
 

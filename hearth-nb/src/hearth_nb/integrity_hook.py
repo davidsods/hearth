@@ -16,7 +16,7 @@ from hearth_nb.tools.registry import offered_tool_names
 
 
 def _research_url_for_tool(name: str, params: Any) -> str:
-    if name != "research_web_page":
+    if name not in {"research_web_page", "browser_open"}:
         return ""
     raw = ""
     if isinstance(params, dict):

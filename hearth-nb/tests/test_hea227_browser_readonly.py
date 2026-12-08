@@ -92,8 +92,9 @@ def test_browser_open_blocks_disallowed_host(browser_flag_on: None) -> None:
     set_browser_backend_for_tests(FakeBrowserBackend(fixtures={"example.com": "<p>hi</p>"}))
     begin_browser_turn("summarize my notes")
     out = asyncio.run(BrowserOpenTool().execute(url="https://evil.example/"))
-    assert "TOOL_ERROR" in str(out)
-    assert "evil.example" in str(out)
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    assert str(out).strip() == page_fetch_failed_tool_message("https://evil.example/")
 
 
 def test_browser_open_blocks_post_navigation(browser_flag_on: None) -> None:
@@ -258,15 +259,19 @@ class _MockPage:
     async def close(self) -> None:
         self.closed = True
 
+    def is_closed(self) -> bool:
+        return self.closed
+
 
 class _MockContext:
-    def __init__(self) -> None:
+    def __init__(self, *, fire_page_event_on_new_page: bool = False) -> None:
         self.route_pattern: str | None = None
         self.route_handler: object | None = None
         self.page_handler: object | None = None
         self.pages: list[_MockPage] = [_MockPage()]
         self.new_page_calls = 0
         self.events: list[str] = []
+        self.fire_page_event_on_new_page = fire_page_event_on_new_page
 
     async def route(self, pattern: str, handler: object) -> None:
         self.events.append("route")
@@ -282,6 +287,8 @@ class _MockContext:
         self.new_page_calls += 1
         page = _MockPage()
         self.pages.append(page)
+        if self.fire_page_event_on_new_page and self.page_handler is not None:
+            await self.page_handler(page)
         return page
 
     async def close(self) -> None:
@@ -347,6 +354,8 @@ def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
     async def _run() -> None:
         err = await backend._ensure()
         assert err is None
+        assert backend._page is not None
+        assert not backend._page.closed
         await backend.close()
 
     asyncio.run(_run())
@@ -357,14 +366,148 @@ def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
     assert not Path(launched_dirs[0]).exists()
 
 
+def test_popup_handler_registers_only_after_primary_page_assigned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    stale = _MockPage()
+    ctx = _MockContext(fire_page_event_on_new_page=True)
+    ctx.pages = [stale]
+
+    class _Chromium:
+        @staticmethod
+        async def launch_persistent_context(**kwargs: object) -> _MockContext:
+            return ctx
+
+    class _Playwright:
+        chromium = _Chromium
+
+        async def stop(self) -> None:
+            return None
+
+    pw_api = types.ModuleType("playwright.async_api")
+    pw_api.async_playwright = lambda: _AsyncPlaywright()
+
+    class _AsyncPlaywright:
+        async def start(self) -> _Playwright:
+            return _Playwright()
+
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", pw_api)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    backend = PlaywrightBrowserBackend()
+    asyncio.run(backend._ensure())
+    assert ctx.page_handler is not None
+    assert backend._page is not None
+    assert not backend._page.closed
+    asyncio.run(backend.close())
+
+
+def test_popup_page_handler_keeps_primary_closes_popups() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext()
+    primary = _MockPage()
+    popup = _MockPage()
+    backend._context = ctx
+    backend._page = primary
+    asyncio.run(backend._install_popup_page_handler())
+    assert ctx.page_handler is not None
+    handler = ctx.page_handler
+    asyncio.run(handler(primary))
+    asyncio.run(handler(popup))
+    assert not primary.closed
+    assert popup.closed
+
+
+def test_goto_with_recovery_adopts_page_when_popup_handler_fires_sync() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext(fire_page_event_on_new_page=True)
+    backend._context = ctx
+    asyncio.run(backend._install_popup_page_handler())
+
+    dead = _MockPage()
+    dead.closed = True
+    backend._page = dead
+
+    class _RecoveryPage(_MockPage):
+        async def goto(self, url: str, **kwargs: object) -> object:
+            class _Resp:
+                status = 200
+
+            return _Resp()
+
+    ctx.pages = [backend._page]
+
+    async def _new_page_during_recovery() -> _RecoveryPage:
+        ctx.new_page_calls += 1
+        page = _RecoveryPage()
+        ctx.pages.append(page)
+        if ctx.page_handler is not None:
+            await ctx.page_handler(page)
+        return page
+
+    ctx.new_page = _new_page_during_recovery  # type: ignore[method-assign]
+
+    asyncio.run(backend._goto_with_recovery("https://shop.example/"))
+    assert backend._page is not None
+    assert not backend._page.closed
+    assert isinstance(backend._page, _RecoveryPage)
+
+
+def test_goto_with_recovery_reopens_after_target_closed() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext()
+    backend._context = ctx
+    goto_calls = {"n": 0}
+
+    class _TargetClosedError(Exception):
+        pass
+
+    class _NavPage(_MockPage):
+        async def goto(self, url: str, **kwargs: object) -> object:
+            goto_calls["n"] += 1
+            if goto_calls["n"] == 1:
+                self.closed = True
+                raise _TargetClosedError("Target page, context or browser has been closed")
+
+            class _Resp:
+                status = 200
+
+            return _Resp()
+
+    class _Ctx(_MockContext):
+        async def new_page(self) -> _NavPage:
+            self.new_page_calls += 1
+            page = _NavPage()
+            self.pages.append(page)
+            return page
+
+    backend._context = _Ctx()
+    backend._page = _NavPage()
+
+    async def _run() -> object:
+        return await backend._goto_with_recovery("https://shop.example/")
+
+    response = asyncio.run(_run())
+    assert response is not None
+    assert goto_calls["n"] == 2
+    assert backend._context.new_page_calls >= 1
+    assert backend._page is not None
+    assert not backend._page.closed
+
+
 def test_route_policy_registered_on_context_not_page_only() -> None:
     backend = PlaywrightBrowserBackend()
     ctx = _MockContext()
     backend._context = ctx
     backend._page = ctx.pages[0]
-    asyncio.run(backend._install_context_policy())
+    asyncio.run(backend._install_route_policy())
     assert ctx.route_pattern == "**/*"
     assert ctx.route_handler is not None
+    assert ctx.page_handler is None
+    asyncio.run(backend._install_popup_page_handler())
     assert ctx.page_handler is not None
 
 
@@ -510,6 +653,17 @@ _HEA227_ROUTING_PROMPT = (
 )
 
 
+def test_url_turn_flag_on_bare_url_still_offers_research_only(browser_flag_on: None) -> None:
+    from hearth_nb.tool_prepare import offered_tools_for_user_turn
+
+    names = offered_tools_for_user_turn(
+        "Summarize https://dead.example/nope",
+        list(_WEB_AND_BROWSER_POOL),
+    )
+    assert names == ["research_web_page"]
+    assert "browser_open" not in names
+
+
 def test_url_turn_flag_off_offers_research_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
     from hearth_nb.tool_prepare import offered_tools_for_user_turn
@@ -556,3 +710,69 @@ def test_web_search_flag_on_does_not_offer_browser_tools(browser_flag_on: None) 
     )
     assert names == ["search_web", "research_web_page"]
     assert "browser_open" not in names
+
+
+def test_browser_read_system_prompt_overrides_fetch_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.app import load_settings
+    from hearth_nb.prompts.loader import (
+        compose_hearth_system_prompt,
+        format_browser_read_tools_block,
+    )
+    from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
+
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    settings = load_settings()
+    browser_names = sorted(BROWSER_READ_INTENT_TOOLS)
+    browser_block = format_browser_read_tools_block(browser_names)
+    assert browser_block is not None
+    assert "browser_open" in browser_block
+    system = compose_hearth_system_prompt(settings, offered_tool_names=browser_names)
+    assert browser_block in system
+
+    assert format_browser_read_tools_block(["research_web_page", "browser_open"]) is None
+    assert format_browser_read_tools_block(["search_web", "browser_open"]) is None
+    assert format_browser_read_tools_block(["search_web", "research_web_page"]) is None
+
+    assert "HEARTH_UNTRUSTED_PAGE_START" in browser_block
+    assert "dead or unreachable" in browser_block
+    template = compose_hearth_system_prompt(settings, offered_tool_names=browser_names)
+    untrusted_idx = template.index("HEARTH_UNTRUSTED_PAGE_START")
+    browser_idx = template.index("Read-only browser mode")
+    assert untrusted_idx < browser_idx
+
+
+def test_browser_open_fetch_failure_maps_to_safe_tool_message(browser_flag_on: None) -> None:
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    set_browser_backend_for_tests(FakeBrowserBackend())
+    begin_browser_turn("open https://dead.example/")
+    out = asyncio.run(BrowserOpenTool().execute(url="https://no-such-host.invalid/"))
+    expected = page_fetch_failed_tool_message("https://no-such-host.invalid/")
+    assert str(out).strip() == expected
+    assert "InvalidURLError" not in str(out)
+    assert "allow-list" not in str(out).lower()
+
+
+def test_finalize_dead_url_honest_after_browser_open_failure() -> None:
+    from hearth_nb.action_verify import classify_tool_result
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    url = "https://dead.example/nope"
+    user_text = f"Summarize {url}"
+    rec = classify_tool_result(
+        "browser_open",
+        page_fetch_failed_tool_message(url),
+        research_url=url,
+    )
+    reply = finalize_turn_reply(
+        user_text,
+        "Quantum computing will change everything by 2030.",
+        tool_results=[rec],
+    )
+    low = reply.lower()
+    assert "quantum" not in low
+    assert "couldn't fetch" in low or "could not" in low

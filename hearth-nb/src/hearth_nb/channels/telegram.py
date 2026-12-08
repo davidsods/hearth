@@ -62,7 +62,7 @@ from hearth_nb.documents.classify import classify_document, fallback_filename, s
 from hearth_nb.documents.files import make_download_dir, safe_file_key
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
 from hearth_nb.documents.types import InboundDocument
-from hearth_nb.eval.capture import telegram_badreply_reply
+from hearth_nb.eval_draft import telegram_badreply_reply
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import verify_test_bot_token
@@ -566,6 +566,12 @@ class HearthTelegramChannel(TelegramChannel):
             photo_temp_cleanup,
         )
         caption = caption_from_message(message)
+        raw_message_id = getattr(message, "message_id", None)
+        telegram_message_id = (
+            str(raw_message_id)
+            if raw_message_id is not None and str(raw_message_id).strip()
+            else None
+        )
         file_id = largest_photo_file_id(photo if isinstance(photo, (list, tuple)) else [photo])
         file_size = None
         if isinstance(photo, (list, tuple)) and photo:
@@ -601,6 +607,7 @@ class HearthTelegramChannel(TelegramChannel):
                 caption,
                 download_path=path,
                 declared_bytes=int(file_size) if file_size is not None else None,
+                telegram_message_id=telegram_message_id,
             )
             if reply:
                 await self.send(
@@ -631,6 +638,12 @@ class HearthTelegramChannel(TelegramChannel):
         from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
         from hearth_nb.photos.telegram_photo import caption_from_message, photo_temp_cleanup
         caption = caption_from_message(message)
+        raw_message_id = getattr(message, "message_id", None)
+        telegram_message_id = (
+            str(raw_message_id)
+            if raw_message_id is not None and str(raw_message_id).strip()
+            else None
+        )
         file_name = getattr(document, "file_name", None)
         mime_type = getattr(document, "mime_type", None)
         filename = fallback_filename(file_name, mime_type)
@@ -666,6 +679,7 @@ class HearthTelegramChannel(TelegramChannel):
                 caption,
                 download_path=path,
                 declared_bytes=int(file_size) if file_size is not None else None,
+                telegram_message_id=telegram_message_id,
             )
             if reply:
                 await self.send(

@@ -116,7 +116,24 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install package
-        run: pip install -e ".[dev]"
+        run: |
+          pip install -e ".[dev]"
+          pip install --require-hashes -r hearth-nb/requirements.hashes.lock
+          pip install --no-deps -e hearth-nb
+          pip install --no-deps -e hearth-nb-dev
+      - name: hearth-nb must not import hearth_daemon (HEA-238)
+        run: |
+          if command -v rg >/dev/null 2>&1; then
+            if rg -n '^\s*(from|import)\s+hearth_daemon' hearth-nb/src; then
+              echo "hearth_daemon import under hearth-nb/src" >&2
+              exit 1
+            fi
+          else
+            if grep -E -rn '^\s*(from|import)\s+hearth_daemon' hearth-nb/src; then
+              echo "hearth_daemon import under hearth-nb/src" >&2
+              exit 1
+            fi
+          fi
       - name: Bundled daemon install smoke (no gh, no clone)
         run: bash scripts/ci-bundled-daemon-smoke.sh
       - name: Bundled hearth-nb install smoke (offline bootstrap)
@@ -151,9 +168,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: |
+            3.11
+            3.12
           cache: pip
           cache-dependency-path: hearth-nb/requirements.hashes.lock
+      - name: Compile hearth-nb sources (Python 3.11)
+        run: python3.11 -m compileall -q hearth-nb/src
       - name: Prove hash pin rejects tampered wheels (HEA-150)
         run: bash hearth-nb/scripts/prove-hash-pin-rejects-tamper.sh
       - name: Install hearth-nb from the hash lock (separate venv)
@@ -162,6 +183,7 @@ jobs:
           .venv-hearth-nb/bin/python -m pip install -U pip
           .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
+          .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb-dev
       - name: Pytest (hash-pinned nanobot; keep hearth-daemon out of this venv)
         run: |
           .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \
@@ -187,6 +209,7 @@ jobs:
           .venv-hearth-nb-eval/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb-eval/bin/python -m pip install -e ".[dev]"
           .venv-hearth-nb-eval/bin/python -m pip install --no-deps -e hearth-nb
+          .venv-hearth-nb-eval/bin/python -m pip install --no-deps -e hearth-nb-dev
           set +e
           out=$(.venv-hearth-nb-eval/bin/python -m hearth_nb.eval --v2 --mock --gate --repeat 5 --seed 42 --engine nb 2>&1)
           code=$?
@@ -225,9 +248,11 @@ jobs:
           .venv-egress-nb/bin/python -m pip install -U pip
           .venv-egress-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-egress-nb/bin/python -m pip install --no-deps -e hearth-nb
+          .venv-egress-nb/bin/python -m pip install --no-deps -e hearth-nb-dev
           python -m venv .venv-egress-daemon
           .venv-egress-daemon/bin/python -m pip install -U pip
           .venv-egress-daemon/bin/python -m pip install -e ".[dev]"
+          .venv-egress-daemon/bin/python -m pip install --no-deps -e hearth-nb-dev
       - name: Warm tiktoken cache (before egress audit)
         run: |
           mkdir -p "${{ runner.temp }}/tiktoken-cache"

@@ -553,7 +553,15 @@ def _remember_turn(
     if isinstance(excerpt, str) and excerpt.strip():
         sources.append(excerpt)
     elif file_context and file_context.strip():
-        sources.append(file_context)
+        from hearth_nb.photos.prompt import (
+            collapse_image_text_for_history,
+            is_rendered_image_text_message,
+        )
+
+        if is_rendered_image_text_message(file_context):
+            sources.append(collapse_image_text_for_history(file_context))
+        else:
+            sources.append(file_context)
     history.append(
         user_text,
         reply,
@@ -640,15 +648,20 @@ async def chat(
             chat_id=chat_id,
             turn_route=turn_route,
         )
+    memory_store = document_memory_store(settings.data_dir)
     file_context = uploaded_file_context
     if file_context is None and doc_view is None and settings.document_qa_enabled:
         if user_message_needs_uploaded_file_context(user_text):
             file_context = prepare_uploaded_file_context_message(
-                document_memory_store(settings.data_dir),
+                memory_store,
                 chat_id,
                 user_text,
                 num_ctx=settings.ollama_num_ctx,
             )
+    if file_context is None and doc_view is None:
+        from hearth_nb.photos.followup import prepare_photo_context_message
+
+        file_context = prepare_photo_context_message(memory_store, chat_id, user_text)
     from hearth_nb.documents.pipeline import (
         document_text_tool_route,
         document_turn_route,
@@ -675,7 +688,7 @@ async def chat(
         user_text=user_text,
         doc_view=doc_view,  # type: ignore[arg-type]
         file_context=file_context,
-        memory=document_memory_store(settings.data_dir),
+        memory=memory_store,
         chat_id=chat_id,
         num_ctx=settings.ollama_num_ctx,
     )
@@ -898,6 +911,48 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
+            return finalized
+
+        from hearth_nb.spreadsheet_turn import apply_spreadsheet_turn_before_agent
+
+        sheet_setup = apply_spreadsheet_turn_before_agent(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            doc_view=doc_view,
+            tracing_hook=tracing_hook,
+        )
+        if sheet_setup.early_reply is not None:
+            sheet_body = sheet_setup.early_reply
+            if doc_view is not None:
+                from hearth_nb.documents.prompt import compose_document_reply
+
+                sheet_body = compose_document_reply(
+                    filename=doc_view.filename,
+                    part_label_text=doc_view.part_label,
+                    model_reply=sheet_setup.early_reply,
+                    kept=False,
+                    at_end=doc_view.at_end,
+                )
+            finalized = finalize_turn_reply(
+                user_text,
+                sheet_body,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_fetch_turn_context(fetch_ctx)
             _remember_turn(
                 history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
             )

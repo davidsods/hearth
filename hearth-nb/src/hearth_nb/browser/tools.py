@@ -22,6 +22,7 @@ from hearth_nb.browser.runtime import (
 )
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({
     "browser_open",
@@ -74,6 +75,8 @@ class BrowserOpenTool(Tool):
         with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
             state = await ensure_browser_page(session, tool=self.name, scope=scope, url=url)
         if isinstance(state, str):
+            if state.strip().lower().startswith("tool_error"):
+                return ToolResult(page_fetch_failed_tool_message(url))
             return ToolResult(state)
         body = wrap_browser_page_for_tool(state.url, state.text)
         safe_url = sanitize_document_text(state.url) or "[page]"
