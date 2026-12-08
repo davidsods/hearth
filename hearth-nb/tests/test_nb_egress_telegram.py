@@ -82,7 +82,6 @@ def test_telegram_send_path_connect_is_attributed(tmp_path: Path, monkeypatch: p
         call_id=_CALL_ID,
         pid=_PID,
         egress_hosts=("api.telegram.org",),
-        egress_resolved_ips=(_TELEGRAM_IP,),
     )
     sock = socket.socket()
     try:

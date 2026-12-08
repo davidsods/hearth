@@ -17,8 +17,10 @@ from hearth_nb.egress_proxy import _STOCK_CREATE_CONNECTION
 from hearth_nb.egress_proxy import evaluate_connect_for_proxy
 from hearth_nb.egress_proxy import proxy_destination_allowed
 from hearth_nb.egress_proxy import serve_proxy
+from hearth_nb.egress_proxy import _get_registry
 from hearth_nb.egress_proxy_client import span_close
 from hearth_nb.egress_proxy_client import span_open_tool
+from hearth_nb.egress_proxy_client import span_redirect
 from hearth_nb.egress_proxy_policy import static_connect_allowlist_hosts
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
 from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
@@ -28,8 +30,10 @@ from hearth_nb.os_egress import render_sandbox_profile
 @pytest.fixture(autouse=True)
 def _restore_stock_socket(monkeypatch: pytest.MonkeyPatch) -> None:
     uninstall_egress_enforce_for_tests()
+    _get_registry().clear()
     monkeypatch.setattr(socket, "create_connection", _STOCK_CREATE_CONNECTION)
     yield
+    _get_registry().clear()
     uninstall_egress_enforce_for_tests()
 
 
@@ -62,6 +66,7 @@ def test_span_ipc_does_not_authorize_arbitrary_host(proxy_ipc_env: Path) -> None
         assert span_open_tool("span-a", "research_web_page", ["evil.example"]) is True
         assert evaluate_connect_for_proxy("evil.example", 443).allowed is False
     finally:
+        span_close("span-a")
         permit_server.close()
 
 
@@ -77,6 +82,8 @@ def test_research_dynamic_requires_flag_and_active_span(
         monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
         assert evaluate_connect_for_proxy("research.example", 443).allowed is False
         assert span_open_tool("span-c", "research_web_page", ["research.example"]) is True
+        assert evaluate_connect_for_proxy("research.example", 443).allowed is False
+        assert span_redirect("span-c", "research.example") is True
         assert evaluate_connect_for_proxy("research.example", 443).allowed is True
         assert span_close("span-c") is True
     finally:
@@ -176,6 +183,7 @@ def test_connect_relays_bytes(
     assert isinstance(proxy_port, int)
     try:
         assert span_open_tool("relay-span", "research_web_page", ["relay.test"]) is True
+        assert span_redirect("relay-span", "relay.test") is True
         client = _STOCK_CREATE_CONNECTION((proxy_host, proxy_port), timeout=3.0)
         try:
             client.sendall(b"CONNECT relay.test:443 HTTP/1.1\r\nHost: relay.test\r\n\r\n")

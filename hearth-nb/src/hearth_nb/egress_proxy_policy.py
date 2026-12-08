@@ -29,6 +29,14 @@ _BROWSER_TOOLS = frozenset({
 _RESEARCH_TOOLS = frozenset({"research_web_page"})
 
 
+def research_redirect_tool_names() -> frozenset[str]:
+    return _RESEARCH_TOOLS
+
+
+def browser_redirect_tool_names() -> frozenset[str]:
+    return _BROWSER_TOOLS
+
+
 def static_connect_allowlist_hosts() -> frozenset[str]:
     """Hosts always eligible when flags allow (telegram, weather, search backends)."""
     hosts: set[str] = set(TELEGRAM_API_HOSTS) | set(WEATHER_API_HOSTS)
@@ -51,7 +59,8 @@ def evaluate_connect_destination(
     hostname: str,
     *,
     has_active_span: bool,
-    active_tool_names: frozenset[str],
+    research_redirect_hosts: frozenset[str],
+    browser_redirect_hosts: frozenset[str],
 ) -> ConnectVerdict:
     label = normalize_egress_host(hostname)
     if not label:
@@ -66,7 +75,7 @@ def evaluate_connect_destination(
             "static-baseline",
         )
 
-    if web_research_enabled_from_env() and active_tool_names & _RESEARCH_TOOLS:
+    if web_research_enabled_from_env() and label in research_redirect_hosts:
         return ConnectVerdict(
             True,
             False,
@@ -74,7 +83,7 @@ def evaluate_connect_destination(
             "research-dynamic",
         )
 
-    if nb_browser_enabled() and active_tool_names & _BROWSER_TOOLS:
+    if nb_browser_enabled() and label in browser_redirect_hosts:
         return ConnectVerdict(
             True,
             False,

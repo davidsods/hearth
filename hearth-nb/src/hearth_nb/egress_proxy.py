@@ -45,6 +45,7 @@ class _SpanRecord:
     span_id: str
     kind: str
     name: str
+    redirect_hosts: set[str]
 
 
 class PermitRegistry:
@@ -68,6 +69,14 @@ class PermitRegistry:
                 span.name for span in self._spans.values() if span.kind == "tool"
             )
 
+    def active_redirect_hosts(self, tool_names: frozenset[str]) -> frozenset[str]:
+        with self._lock:
+            hosts: set[str] = set()
+            for span in self._spans.values():
+                if span.kind == "tool" and span.name in tool_names:
+                    hosts |= span.redirect_hosts
+            return frozenset(hosts)
+
     def attribution_label(self) -> str | None:
         with self._lock:
             if not self._spans:
@@ -83,7 +92,7 @@ class PermitRegistry:
         with self._lock:
             if span_id in self._spans:
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "tool", tool)
+            self._spans[span_id] = _SpanRecord(span_id, "tool", tool, set())
         return True
 
     def open_channel(self, span_id: str, channel: str, _requested: list[str]) -> bool:
@@ -92,7 +101,7 @@ class PermitRegistry:
         with self._lock:
             if span_id in self._spans:
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "channel", channel)
+            self._spans[span_id] = _SpanRecord(span_id, "channel", channel, set())
         return True
 
     def close(self, span_id: str) -> bool:
@@ -100,10 +109,15 @@ class PermitRegistry:
             return self._spans.pop(span_id, None) is not None
 
     def redirect(self, span_id: str, host: str) -> bool:
-        if not normalize_egress_host(host):
+        label = normalize_egress_host(host)
+        if not label:
             return False
         with self._lock:
-            return span_id in self._spans
+            span = self._spans.get(span_id)
+            if span is None:
+                return False
+            span.redirect_hosts.add(label)
+            return True
 
 
 def _get_registry() -> PermitRegistry:
@@ -135,10 +149,14 @@ def evaluate_connect_for_proxy(hostname: str, port: int) -> ConnectVerdict:
     if int(port) not in _allowed_connect_ports():
         return ConnectVerdict(False, False, True, "bad-port")
     registry = _get_registry()
+    from hearth_nb.egress_proxy_policy import browser_redirect_tool_names
+    from hearth_nb.egress_proxy_policy import research_redirect_tool_names
+
     return evaluate_connect_destination(
         hostname,
         has_active_span=registry.has_active_span(),
-        active_tool_names=registry.active_tool_names(),
+        research_redirect_hosts=registry.active_redirect_hosts(research_redirect_tool_names()),
+        browser_redirect_hosts=registry.active_redirect_hosts(browser_redirect_tool_names()),
     )
 
 
