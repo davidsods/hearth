@@ -108,7 +108,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(DaemonManager.shared.activeEngineConfig().kind, .legacy)
     }
 
-    func testRollbackToLegacyEngineRefusesWhenNbStaysRegistered() {
+    func testRollbackToLegacyEngineRefusesWhenNbStaysRegistered() async {
         let label = HearthEngineConfig.nbLaunchAgentLabel
         let service = "gui/\(getuid())/\(label)"
         let fake = FakeLaunchctlRunner()
@@ -116,9 +116,41 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.ignoreBootoutTargets.insert(service)
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertThrowsError(try DaemonManager.shared.rollbackToLegacyEngine()) { error in
+        do {
+            try await DaemonManager.shared.rollbackToLegacyEngine()
+            XCTFail("expected rollback to refuse while nb stays registered")
+        } catch {
             XCTAssertTrue(String(describing: error).contains("still registered"))
         }
+    }
+
+    @MainActor
+    func testEnsureJobGoneDoesNotBlockMainActorWhilePolling() async {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(label)"
+        let plist = home.appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        try? Data("plist".utf8).write(to: plist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[service] = "program = /tmp/hearth-nb-launch"
+        fake.ignoreBootoutTargets.insert(service)
+        DaemonManager.launchctlRunner = fake
+        DaemonManager.launchAgentGoneTimeout = 1.0
+
+        var mainTicks = 0
+        let tickTask = Task { @MainActor in
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                mainTicks += 1
+            }
+        }
+        do {
+            try await DaemonManager.shared.rollbackToLegacyEngine()
+            XCTFail("expected rollback to refuse while nb stays registered")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains("still registered"))
+        }
+        await tickTask.value
+        XCTAssertGreaterThanOrEqual(mainTicks, 4)
     }
 
     func testRestoreLegacyRefusesWhenNbStillRegistered() async {
@@ -138,7 +170,7 @@ final class HearthEngineStoreTests: XCTestCase {
         }
     }
 
-    func testRollbackStopsAndUnloadsNbWhenCutoverOff() throws {
+    func testRollbackStopsAndUnloadsNbWhenCutoverOff() async throws {
         defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
         let label = HearthEngineConfig.nbLaunchAgentLabel
@@ -149,7 +181,7 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.responses[service] = "program = /tmp/hearth-nb-launch"
         DaemonManager.launchctlRunner = fake
 
-        try DaemonManager.shared.rollbackNbEngineIfCutoverOff()
+        try await DaemonManager.shared.rollbackNbEngineIfCutoverOff()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: plist.path))
         XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", service] })
@@ -157,15 +189,15 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertFalse(fake.calls.contains { $0.1.first == "bootstrap" })
     }
 
-    func testRollbackDoesNotStopNbWhenCutoverOn() throws {
+    func testRollbackDoesNotStopNbWhenCutoverOn() async throws {
         defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
         let fake = FakeLaunchctlRunner()
         DaemonManager.launchctlRunner = fake
-        try DaemonManager.shared.rollbackNbEngineIfCutoverOff()
+        try await DaemonManager.shared.rollbackNbEngineIfCutoverOff()
         XCTAssertTrue(fake.calls.isEmpty)
     }
 
-    func testEnforceExclusiveEngineUnloadsPeerBeforeStart() throws {
+    func testEnforceExclusiveEngineUnloadsPeerBeforeStart() async throws {
         let legacy = HearthEngineConfig.legacyLaunchAgentLabel
         let service = "gui/\(getuid())/\(legacy)"
         let plist = home.appendingPathComponent("Library/LaunchAgents/\(legacy).plist")
@@ -174,7 +206,7 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.responses[service] = "program = /tmp/hearth-daemon-launch"
         DaemonManager.launchctlRunner = fake
 
-        try DaemonManager.shared.enforceExclusiveEngine(
+        try await DaemonManager.shared.enforceExclusiveEngine(
             keeping: HearthEngineConfig.nbLaunchAgentLabel
         )
 
@@ -185,7 +217,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertFalse(fake.calls.contains { $0.1 == ["bootout", nbService] })
     }
 
-    func testEnforceRefusesToStartWhenPeerStaysLoaded() {
+    func testEnforceRefusesToStartWhenPeerStaysLoaded() async {
         let legacy = HearthEngineConfig.legacyLaunchAgentLabel
         let service = "gui/\(getuid())/\(legacy)"
         let fake = FakeLaunchctlRunner()
@@ -193,16 +225,17 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.ignoreBootoutTargets.insert(service)
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertThrowsError(
-            try DaemonManager.shared.enforceExclusiveEngine(
+        do {
+            try await DaemonManager.shared.enforceExclusiveEngine(
                 keeping: HearthEngineConfig.nbLaunchAgentLabel
             )
-        ) { error in
+            XCTFail("expected enforce to refuse while peer stays loaded")
+        } catch {
             XCTAssertTrue(String(describing: error).contains(legacy))
         }
     }
 
-    func testVerifyOnlyOneEngineLoadedThrowsWhenPeerStaysLoaded() {
+    func testVerifyOnlyOneEngineLoadedThrowsWhenPeerStaysLoaded() async {
         let legacy = HearthEngineConfig.legacyLaunchAgentLabel
         let nb = HearthEngineConfig.nbLaunchAgentLabel
         let legacyService = "gui/\(getuid())/\(legacy)"
@@ -213,9 +246,10 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.ignoreBootoutTargets.insert(legacyService)
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertThrowsError(
-            try DaemonManager.shared.verifyOnlyOneEngineLoaded(expectedLabel: nb)
-        ) { error in
+        do {
+            try await DaemonManager.shared.verifyOnlyOneEngineLoaded(expectedLabel: nb)
+            XCTFail("expected verify to refuse while peer stays loaded")
+        } catch {
             XCTAssertTrue(String(describing: error).contains(legacy))
         }
     }
@@ -233,7 +267,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(fake.calls.first?.1.first, "print")
     }
 
-    func testStopBootoutsNbWhenSelectionIsLegacyAndCutoverOn() throws {
+    func testStopBootoutsNbWhenSelectionIsLegacyAndCutoverOn() async throws {
         defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
         let nb = HearthEngineConfig.nbLaunchAgentLabel
@@ -246,7 +280,7 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
         DaemonManager.launchctlRunner = fake
 
-        try DaemonManager.shared.unloadLaunchAgent()
+        try await DaemonManager.shared.unloadLaunchAgent()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: nbPlist.path))
         XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", nbService] })
@@ -259,7 +293,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertLessThan(legacyBoot ?? 0, nbBoot ?? 0)
     }
 
-    func testStopBootsOutSelectedBeforePeerCleanupThrows() {
+    func testStopBootsOutSelectedBeforePeerCleanupThrows() async {
         defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
         let nb = HearthEngineConfig.nbLaunchAgentLabel
@@ -273,7 +307,10 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.ignoreBootoutTargets.insert(nbService)
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertThrowsError(try DaemonManager.shared.unloadLaunchAgent())
+        do {
+            try await DaemonManager.shared.unloadLaunchAgent()
+            XCTFail("expected unload to throw while peer cleanup fails")
+        } catch { }
 
         let legacyBoot = fake.calls.firstIndex { $0.1 == ["bootout", legacyService] }
         let nbBoot = fake.calls.firstIndex { $0.1 == ["bootout", nbService] }
@@ -282,7 +319,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertLessThan(legacyBoot ?? 0, nbBoot ?? 0)
     }
 
-    func testLaunchCleanupStopsNbWhenSelectionIsLegacyAndCutoverOn() throws {
+    func testLaunchCleanupStopsNbWhenSelectionIsLegacyAndCutoverOn() async throws {
         defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.legacy.rawValue, forKey: HearthEngineStore.userDefaultsKey)
         let nb = HearthEngineConfig.nbLaunchAgentLabel
@@ -296,7 +333,7 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.throwLabels.insert(legacy)
         DaemonManager.launchctlRunner = fake
 
-        try DaemonManager.shared.stopEnginesThatDoNotMatchSelection()
+        try await DaemonManager.shared.stopEnginesThatDoNotMatchSelection()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: nbPlist.path))
         XCTAssertTrue(fake.calls.contains { $0.1 == ["bootout", nbService] })

@@ -89,7 +89,7 @@ final class AppState: ObservableObject {
         let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         if resolved != .nb {
             do {
-                try daemon.rollbackToLegacyEngine()
+                try await daemon.rollbackToLegacyEngine()
             } catch {
                 lastError = error.localizedDescription
             }
@@ -268,12 +268,14 @@ final class AppState: ObservableObject {
     }
 
     func stopDaemon() {
-        do {
-            try daemon.unloadLaunchAgent()
-        } catch {
-            lastError = error.localizedDescription
+        Task { @MainActor in
+            do {
+                try await daemon.unloadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
+            await runStatus(refreshOnly: true)
         }
-        Task { await runStatus(refreshOnly: true) }
     }
 
     func startDaemon() {
@@ -290,7 +292,7 @@ final class AppState: ObservableObject {
     private func restartDaemon() {
         Task { @MainActor in
             do {
-                try daemon.unloadLaunchAgent()
+                try await daemon.unloadLaunchAgent()
                 try await daemon.loadLaunchAgent()
             } catch {
                 lastError = error.localizedDescription

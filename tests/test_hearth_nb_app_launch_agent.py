@@ -97,11 +97,11 @@ def test_pip_and_wheel_versions_are_pinned() -> None:
 def test_daemon_manager_switch_and_rollback_are_exclusive() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     load_start = swift.index("func loadLaunchAgent()")
-    load_end = swift.index("func unloadLaunchAgent()", load_start)
+    load_end = swift.index("func stopEnginesThatDoNotMatchSelection()", load_start)
     load = swift[load_start:load_end]
     bootstrap_at = load.index("bootstrapLaunchAgentWithRetry")
     stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
-    legacy_marker = "try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    legacy_marker = "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
     stable_at = load.index(stable_marker)
     legacy_stop = load.index(legacy_marker, stable_at)
     verify_at = load.rindex("verifyOnlyOneEngineLoaded")
@@ -157,15 +157,15 @@ def test_stop_and_launch_cleanup_boot_out_unselected_engine() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     app = (REPO / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
     stop = swift[
-        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() throws")
+        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() async throws")
     ]
     assert "legacyLaunchAgentLabel" in stop
     assert "nbLaunchAgentLabel" in stop
     assert "stopAndUnloadLaunchAgent" in stop
     unload = swift[
-        swift.index("func unloadLaunchAgent() throws") : swift.index("private func readLaunchAgentProgram")
+        swift.index("func unloadLaunchAgent() async throws") : swift.index("private func readLaunchAgentProgram")
     ]
-    assert "stopEnginesThatDoNotMatchSelection()" in unload
+    assert "await stopEnginesThatDoNotMatchSelection()" in unload
     assert "bootoutLaunchAgentIfLoaded" in unload
     init_body = app[app.index("init()") : app.index("func revealEnv")]
     assert "stopUnselectedEnginesAtLaunch" in init_body
@@ -188,22 +188,22 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
     load = swift[
         swift.index("func loadLaunchAgent()") : swift.index("func stopEnginesThatDoNotMatchSelection")
     ]
-    assert load.index("requireNbHealthyBeforeReplacingLegacy") < load.index("bootstrapLaunchAgentWithRetry")
+    assert load.index("await requireNbHealthyBeforeReplacingLegacy") < load.index("bootstrapLaunchAgentWithRetry")
     stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
-    legacy_marker = "try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    legacy_marker = "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
     assert stable_marker in load
     assert load.index(stable_marker) < load.index(legacy_marker, load.index(stable_marker))
     assert "restoreLegacyDaemon" in load
     restore = swift[
         swift.index("private func restoreLegacyDaemon") : swift.index("func restoreLegacyDaemonForTests")
     ]
-    assert "stopAndUnloadLaunchAgent(label: nbLabel)" in restore
+    assert "await stopAndUnloadLaunchAgent(label: nbLabel)" in restore
     assert "launchctlJobRegistered(label: nbLabel)" in restore
     assert "still registered" in restore
     stop = swift[
         swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent()")
     ]
-    assert stop.index("requireNbHealthyBeforeReplacingLegacy") < stop.index("stopAndUnloadLaunchAgent")
+    assert stop.index("await requireNbHealthyBeforeReplacingLegacy") < stop.index("stopAndUnloadLaunchAgent")
     sync = (REPO / "scripts/hearth-sync-nb-launch-agent.sh").read_text(encoding="utf-8")
     main = sync[sync.index("export HEARTH_DATA_DIR=") :]
     assert main.index('"${NB_PY}" -m hearth_nb doctor') < main.index(
