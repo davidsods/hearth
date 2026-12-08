@@ -59,10 +59,30 @@ _EMAIL_PHRASE = re.compile(
     r"(?:what(?:'s|s| is)\s+)?(?:the\s+)?(?:email|e-mail)\s+for\s+(.+?)\??\s*$",
     re.IGNORECASE,
 )
-_GENERIC_CONTACT = re.compile(
-    rf"\b(?:contacts?\b|contact\s+card\b|address\s+for\s+\S|"
-    rf"(?:e-?)?mail\s+for\s+\S|[\w][\w\s.'-]*{_POSSESSIVE}\s+birthday\b)",
-    re.IGNORECASE,
+_CONTACT_NAME = r"[\w][\w\s.'-]{0,80}?"
+_GENERIC_CONTACT_PATTERNS = (
+    re.compile(
+        rf"(?P<name>{_CONTACT_NAME}){_POSSESSIVE}\s+"
+        rf"(?:phone|cell|mobile|telephone|birthday|email|e-mail|address)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\b(?:phone|cell|mobile|telephone|number|birthday|email|e-mail|address)\s+for\s+"
+        rf"(?P<name>{_CONTACT_NAME})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bcontact\s+(?:card|info|details)\s+for\s+(?P<name>{_CONTACT_NAME})",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\blook\s+up\s+(?P<name>{_CONTACT_NAME})\s+in\s+(?:my\s+)?contacts\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"\bsearch\s+(?:my\s+)?contacts\s+for\s+(?P<name>{_CONTACT_NAME})",
+        re.IGNORECASE,
+    ),
 )
 _CONTACT_QUERY_BLOCKLIST = frozenset(
     {
@@ -160,7 +180,7 @@ def user_message_requests_contact_lookup(text: str) -> bool:
         return False
     if parse_contact_lookup_request(text) is not None:
         return True
-    return bool(_GENERIC_CONTACT.search(text))
+    return any(pattern.search(text) for pattern in _GENERIC_CONTACT_PATTERNS)
 
 
 @dataclass(frozen=True)

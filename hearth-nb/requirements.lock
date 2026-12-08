@@ -71,6 +71,7 @@ pyOpenSSL==26.5.1
 pypdf==6.21.4
 pyobjc-core==13.1; sys_platform == "darwin"
 pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Contacts==13.1; sys_platform == "darwin"
 pyobjc-framework-CoreML==13.1; sys_platform == "darwin"
 pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
 pyobjc-framework-Vision==13.1; sys_platform == "darwin"
