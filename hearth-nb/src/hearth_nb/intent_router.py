@@ -19,9 +19,8 @@ from hearth_nb.tool_prepare import (
     PREFERENCE_LIST_TOOLS,
     EVERYDAY_INTENT_TOOLS,
     SKILL_INTENT_TOOLS,
-    WEB_FETCH_ONLY_TOOLS,
-    WEB_INTENT_TOOLS,
     ToolProfile,
+    web_research_tool_allowlist,
 )
 from hearth_nb.capabilities_help import user_message_requests_capabilities_help
 from hearth_nb.research_url_policy import urls_from_user_text
@@ -33,7 +32,6 @@ from hearth_nb.turn_policy import (
     _LOOKS_LIKE_SKILL_REQUEST,
     _MODEL_IDENTITY,
     user_message_contains_https_url,
-    user_message_explicit_url_fetch_only,
     user_message_preference_incomplete,
     user_message_requests_preference_list,
     user_message_requests_preference_recall,
@@ -185,6 +183,12 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if everyday_matches_user_text(stripped, data_dir=None):
         return TurnIntent.EVERYDAY
 
+    from hearth_nb.browser.flags import nb_browser_enabled
+    from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
+
+    if nb_browser_enabled() and user_message_wants_browser_read_turn_no_url(stripped):
+        return TurnIntent.WEB_RESEARCH
+
     # Plain factual / chit-chat: model only, no tools.
     return TurnIntent.QUESTION_NO_TOOLS
 
@@ -249,12 +253,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.WEB_RESEARCH:
-        allowlist = (
-            WEB_FETCH_ONLY_TOOLS
-            if user_message_contains_https_url(stripped)
-            or user_message_explicit_url_fetch_only(stripped)
-            else WEB_INTENT_TOOLS
-        )
+        allowlist = web_research_tool_allowlist(stripped)
         return TurnRoute(
             tool_profile="all",
             omit_model_history=False,

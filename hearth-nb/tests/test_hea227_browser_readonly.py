@@ -491,3 +491,68 @@ def test_playwright_persistent_context_kwargs_include_download_and_sw_block() ->
     source = inspect.getsource(backend_mod.PlaywrightBrowserBackend._ensure)
     assert "accept_downloads=False" in source
     assert 'service_workers="block"' in source
+
+
+_WEB_AND_BROWSER_POOL = [
+    "search_web",
+    "research_web_page",
+    "browser_open",
+    "browser_read",
+    "browser_extract",
+    "browser_find_links",
+]
+
+_HEA227_ROUTING_PROMPT = (
+    "Use only the read-only browser tools (browser_open, browser_find_links, browser_read).\n"
+    "1) Open http://127.0.0.1:8765/step-one\n"
+    "2) Run browser_find_links and follow the link whose label is \"step two\"\n"
+    "3) browser_read and reply with the product price only."
+)
+
+
+def test_url_turn_flag_off_offers_research_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
+    from hearth_nb.tool_prepare import offered_tools_for_user_turn
+
+    names = offered_tools_for_user_turn(
+        "Summarize https://example.com/deal",
+        list(_WEB_AND_BROWSER_POOL),
+    )
+    assert names == ["research_web_page"]
+    assert "browser_open" not in names
+
+
+def test_url_turn_flag_on_offers_browser_read_tools(browser_flag_on: None) -> None:
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+    from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, offered_tools_for_user_turn
+    from hearth_nb.turn_policy import route_turn
+
+    text = _HEA227_ROUTING_PROMPT
+    assert classify_turn_intent(text) == TurnIntent.WEB_RESEARCH
+    route = route_turn(text)
+    assert route.tool_allowlist == BROWSER_READ_INTENT_TOOLS
+    names = offered_tools_for_user_turn(text, list(_WEB_AND_BROWSER_POOL))
+    assert set(names) == set(BROWSER_READ_INTENT_TOOLS)
+    assert "research_web_page" not in names
+
+
+def test_open_page_cue_flag_on_offers_browser_without_url(browser_flag_on: None) -> None:
+    from hearth_nb.tool_prepare import offered_tools_for_user_turn
+
+    names = offered_tools_for_user_turn(
+        "Please open this page in the read-only browser",
+        list(_WEB_AND_BROWSER_POOL),
+    )
+    assert "browser_open" in names
+    assert "research_web_page" not in names
+
+
+def test_web_search_flag_on_does_not_offer_browser_tools(browser_flag_on: None) -> None:
+    from hearth_nb.tool_prepare import offered_tools_for_user_turn
+
+    names = offered_tools_for_user_turn(
+        "Search the web for Paris weather",
+        list(_WEB_AND_BROWSER_POOL),
+    )
+    assert names == ["search_web", "research_web_page"]
+    assert "browser_open" not in names

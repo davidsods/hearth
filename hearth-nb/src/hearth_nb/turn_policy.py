@@ -155,6 +155,32 @@ def user_message_explicit_url_fetch_only(text: str) -> bool:
     return user_message_contains_https_url(text)
 
 
+_BROWSER_READ_TURN = re.compile(
+    r"\b(?:"
+    r"open\s+(?:this|that|the)\s+(?:page|site|url)"
+    r"|read\s+(?:this|that|the)\s+site"
+    r"|read-only\s+browser"
+    r"|browser_open|browser_read|browser_find_links|browser_extract"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
+    """True for open-page / explicit browser-tool phrasing without a URL."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    return bool(_BROWSER_READ_TURN.search(stripped))
+
+
+def user_message_wants_browser_read_turn(text: str) -> bool:
+    """True for URL / open-page / explicit browser-tool turns (HEA-227)."""
+    return user_message_contains_https_url(text) or user_message_wants_browser_read_turn_no_url(
+        text
+    )
+
+
 # "What is my favorite color?" / "What's my preferred name?"
 _PREFERENCE_RECALL = re.compile(
     r"^\s*what(?:'s| is|s)\s+my\s+([a-z0-9][a-z0-9 _-]{0,80}?)\s*\??\s*$",
