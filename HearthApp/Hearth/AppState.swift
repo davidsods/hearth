@@ -17,6 +17,14 @@ final class AppState: ObservableObject {
     init() {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
+        // Unit tests construct AppState. Skip launchd so a test run does not bootout
+        // a developer's agents. The real app stops whichever engine is not selected,
+        // including com.hearth.nb when the selection is legacy and cutover is still on.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            daemon.stopUnselectedEnginesAtLaunch { [weak self] message in
+                self?.lastError = message
+            }
+        }
         if completed {
             refreshStatus()
             startPolling()
@@ -71,8 +79,38 @@ final class AppState: ObservableObject {
         await runStatus(refreshOnly: false)
     }
 
+    private func activeVenvPython() -> URL {
+        HearthEngineConfig.current().venvPython(appSupport: paths.appSupportDirectory)
+    }
+
+    func applyEngineSelection(_ kind: HearthEngineKind) async {
+        guard HearthNbCutoverStore.isEnabled() else { return }
+        let prior = HearthEngineStore.effectiveKind()
+        guard prior != kind else { return }
+        let wasRunning = daemonRunning
+        if wasRunning {
+            stopDaemon()
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        HearthEngineStore.writeKind(kind)
+        if wasRunning {
+            if kind == .nb, let repo = paths.defaultRepoRootFromBundle()
+                ?? InstallState.load(from: paths.appSupportDirectory).map({
+                    URL(fileURLWithPath: $0.repoPath, isDirectory: true)
+                }) {
+                do {
+                    try await daemon.bootstrapNbEnvironment(repoRoot: repo)
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            }
+            startDaemon()
+        }
+        await runStatus(refreshOnly: true)
+    }
+
     private func runStatus(refreshOnly: Bool) async {
-        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
+        guard FileManager.default.fileExists(atPath: activeVenvPython().path) else {
             hearthStatus = HearthStatusSnapshot(
                 state: daemonRunning ? .starting : .off,
                 summary: "Hearth environment is not installed yet.",
@@ -237,7 +275,7 @@ final class AppState: ObservableObject {
     }
 
     func revealEnv() {
-        NSWorkspace.shared.open(paths.appSupportDirectory)
+        NSWorkspace.shared.activateFileViewerSelecting([paths.envFile])
     }
 
     /// Opens the Welcome onboarding window from the menu bar, even after setup has completed.

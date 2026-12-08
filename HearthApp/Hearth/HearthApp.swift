@@ -24,5 +24,12 @@ struct HearthApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1, height: 1)
         .defaultLaunchBehavior(.presented)
+
+        Window("Hearth settings", id: "hearth-settings") {
+            HearthSettingsView()
+                .environmentObject(appState)
+        }
+        .defaultSize(width: 440, height: 260)
+        .defaultLaunchBehavior(.suppressed)
     }
 }

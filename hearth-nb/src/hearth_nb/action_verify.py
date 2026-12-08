@@ -255,7 +255,11 @@ def stub_capability_template(
         return None
     invoked = {rec.name for rec in (tool_results or ())}
     if user_message_requests_list_action(text):
+        from hearth_nb.tools.shortcuts import SHORTCUT_TOOL_NAMES
+
         if invoked & LIST_TOOL_NAMES:
+            return None
+        if invoked & SHORTCUT_TOOL_NAMES:
             return None
         if any(_catalog_real(name) for name in LIST_TOOL_NAMES):
             return None

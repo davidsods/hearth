@@ -8,6 +8,7 @@ enum StatusMenuCommand: String, CaseIterable, Equatable {
     case runHealthCheck
     case openLogsFolder
     case openSettingsEnv
+    case openHearthSettings
     case openSetupWizard
     case uninstallKeepData
     case removeEverything
@@ -17,6 +18,7 @@ enum StatusMenuCommand: String, CaseIterable, Equatable {
 enum StatusMenuOutcome: Equatable {
     case runsAction(StatusMenuCommand)
     case opensOnboardingWindow
+    case opensHearthSettingsWindow
     case revealFolder
     case uninstallKeepData
     case removeEverything
@@ -53,6 +55,13 @@ enum StatusMenuModel {
                 title: "Open logs folder",
                 command: .openLogsFolder,
                 outcome: .revealFolder,
+                isEnabled: true,
+                disabledReason: nil
+            ),
+            StatusMenuItemSpec(
+                title: "Hearth settings…",
+                command: .openHearthSettings,
+                outcome: .opensHearthSettingsWindow,
                 isEnabled: true,
                 disabledReason: nil
             ),
@@ -104,6 +113,8 @@ enum StatusMenuModel {
             Task { await appState.runDoctor() }
         case .openLogsFolder:
             appState.revealLogs()
+        case .openHearthSettings:
+            HearthAppNavigation.openHearthSettings()
         case .openSettingsEnv:
             appState.revealEnv()
         case .openSetupWizard:

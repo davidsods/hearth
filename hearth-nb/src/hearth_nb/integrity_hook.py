@@ -87,6 +87,9 @@ class HearthIntegrityHook(AgentHook):
             research_url=research_url,
         )
         self._state.tool_results.append(record)
+        from hearth_nb.tools.shortcuts import absorb_shortcut_names_from_untrusted_tool
+
+        absorb_shortcut_names_from_untrusted_tool(name, text)
         if record.status == "ok":
             from hearth_nb.action_journal import record_non_undoable, undo_enabled
             from hearth_nb.reminders.runtime import get_reminder_turn_context

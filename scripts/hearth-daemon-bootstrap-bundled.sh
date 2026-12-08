@@ -43,6 +43,7 @@ if [[ ! -x "${VENV}/bin/python" ]]; then
   fi
 fi
 
-"${VENV}/bin/pip" install --upgrade pip wheel >/dev/null
+# Pinned installer tools (MIT). Do not float these to latest.
+"${VENV}/bin/pip" install --upgrade 'pip==26.3' 'wheel==0.48.0' >/dev/null
 "${VENV}/bin/pip" install --no-index --find-links "${WHEELS}" hearth-daemon
 echo "hearth-daemon ready at ${VENV}/bin/python (bundled bootstrap)"

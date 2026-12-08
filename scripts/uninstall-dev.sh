@@ -67,6 +67,7 @@ hearth_load_install_libs() {
 hearth_load_install_libs "${_hearth_script_self}"
 APP_BUNDLE_ID="com.hearth.app"
 LAUNCH_AGENT_LABEL="com.hearth.daemon"
+NB_LAUNCH_AGENT_LABEL="com.hearth.nb"
 DEFAULT_APP="/Applications/Hearth.app"
 DEFAULT_CLONE="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 DEFAULT_APP_SUPPORT="${HOME}/Library/Application Support/Hearth"
@@ -131,16 +132,27 @@ quit_hearth_app() {
   fi
 }
 
-stop_launch_agent() {
-  local plist="${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL}.plist"
+stop_one_launch_agent() {
+  local label="$1"
+  local plist="${HOME}/Library/LaunchAgents/${label}.plist"
+  local domain
+  domain="gui/$(id -u)/${label}"
   if [[ -f "${plist}" ]]; then
-    log "Stopping LaunchAgent ${LAUNCH_AGENT_LABEL}"
-    launchctl bootout "gui/$(id -u)/${LAUNCH_AGENT_LABEL}" 2>/dev/null \
+    log "Stopping LaunchAgent ${label}"
+    launchctl bootout "${domain}" 2>/dev/null \
       || launchctl unload -w "${plist}" 2>/dev/null \
       || true
     rm -f "${plist}"
     removed "${plist}"
+  else
+    # The job can still be loaded after its plist was removed.
+    launchctl bootout "${domain}" 2>/dev/null || true
   fi
+}
+
+stop_launch_agent() {
+  stop_one_launch_agent "${LAUNCH_AGENT_LABEL}"
+  stop_one_launch_agent "${NB_LAUNCH_AGENT_LABEL}"
 }
 
 remove_app_support_purge() {
