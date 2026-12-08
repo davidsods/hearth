@@ -595,6 +595,7 @@ async def chat(
     turn_route: TurnRoute | None = None,
     source_message_id: str | None = None,
     reply_target_text: str | None = None,
+    user_id: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
@@ -609,7 +610,12 @@ async def chat(
         if settings.thread_history_enabled else None
     )
     if approval_gate is not None and approval_gate.has_pending(chat_id):
-        pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
+        from hearth_nb.approvals import current_approval_user_id
+
+        approval_user = str(user_id or current_approval_user_id(chat_id))
+        pending_reply = approval_gate.handle_user_reply(
+            chat_id, user_text, user_id=approval_user
+        )
         if pending_reply is not None:
             _remember_turn(history, user_text, pending_reply)
             return pending_reply

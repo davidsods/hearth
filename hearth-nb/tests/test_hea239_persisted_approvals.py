@@ -9,9 +9,22 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.approval_prompt import approval_summary_for_gated_tool
-from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, approvable_tool_names
+from hearth_nb.approvals import (
+    ApprovalGate,
+    ImpactTag,
+    PERSISTED_APPROVALS_FLAG,
+    PendingApprovalStore,
+    approvable_tool_names,
+    persisted_approvals_enabled,
+)
 from hearth_nb.approvals_store import ApprovalStatus, ApprovalsStore, _iso, _utc_now
 from hearth_nb.tools.registry import TOOL_IMPACT
+
+
+@pytest.fixture(autouse=True)
+def _persisted_approvals_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    assert persisted_approvals_enabled()
 
 
 @pytest.fixture
@@ -199,6 +212,99 @@ def test_approvable_tool_names_cover_send_and_destructive() -> None:
     for tool, impact in TOOL_IMPACT.items():
         if impact in {ImpactTag.DESTRUCTIVE, ImpactTag.OUTBOUND}:
             assert tool in names
+
+
+def test_flag_on_approval_buttons_use_bound_ids(
+    gate: ApprovalGate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    from hearth_nb.channels.telegram_approvals import approval_reply_buttons
+
+    gate.request(
+        "mail",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={"to_address": "ada@example.com", "subject": "s", "body": "b"},
+        user_id="u1",
+    )
+    pending = gate.get_pending("mail")
+    assert pending is not None and pending.action_id
+    assert approval_reply_buttons(gate, "mail") == [
+        [f"yes:{pending.action_id}"],
+        [f"no:{pending.action_id}"],
+    ]
+
+
+def test_db_paths_use_private_permissions(tmp_path: Path) -> None:
+    from hearth_nb.approvals_store import connect
+
+    db = tmp_path / "nb" / "approvals.db"
+    connect(data_dir=tmp_path)
+    assert db.parent.stat().st_mode & 0o777 == 0o700
+    assert db.stat().st_mode & 0o777 == 0o600
+
+
+def test_concurrent_approve_while_in_flight(gate: ApprovalGate) -> None:
+    _request_send_email(gate, "chat1", "user1")
+    pending = gate.get_pending("chat1")
+    assert pending is not None
+    with gate.store._lock:  # noqa: SLF001
+        gate.store._conn.execute(
+            "UPDATE approvals SET status=? WHERE id=?",
+            (ApprovalStatus.APPROVED.value, pending.action_id),
+        )
+        gate.store._conn.commit()
+    gate.register_executor("send_email", lambda _p: "should not run")
+    msg = gate.handle_user_reply("chat1", f"yes:{pending.action_id}", user_id="user1")
+    assert msg == "That action is already running."
+
+
+def test_crash_between_claim_and_mark_executed(tmp_path: Path) -> None:
+    db = tmp_path / "nb" / "approvals.db"
+    gate1 = ApprovalGate(PendingApprovalStore(db))
+    _request_send_email(gate1, "chat1", "u1")
+    pending = gate1.get_pending("chat1")
+    assert pending is not None
+    kind, claimed = gate1.store.claim_for_execution(
+        pending.action_id,
+        chat_id="chat1",
+        user_id="u1",
+    )
+    assert kind == "ok" and claimed is not None
+    gate2 = ApprovalGate(PendingApprovalStore(db))
+    refreshed = gate2.store.get_by_id(pending.action_id)
+    assert refreshed is not None
+    assert refreshed.status == ApprovalStatus.EXPIRED.value
+    gate2.register_executor("send_email", lambda _p: "nope")
+    msg = gate2.handle_user_reply(
+        "chat1", f"yes:{pending.action_id}", user_id="u1"
+    )
+    assert msg == "That approval has expired. I did not run the action."
+
+
+def test_stuck_approved_row_recovered_on_reopen(tmp_path: Path) -> None:
+    db = tmp_path / "nb" / "approvals.db"
+    gate1 = ApprovalGate(PendingApprovalStore(db))
+    _request_send_email(gate1, "chat1", "u1")
+    row = gate1.get_pending("chat1")
+    assert row is not None
+    with gate1.store._lock:  # noqa: SLF001
+        gate1.store._conn.execute(
+            "UPDATE approvals SET status=? WHERE id=?",
+            (ApprovalStatus.APPROVED.value, row.action_id),
+        )
+        gate1.store._conn.commit()
+    gate2 = ApprovalGate(PendingApprovalStore(db))
+    refreshed = gate2.store.get_by_id(row.action_id)
+    assert refreshed is not None
+    assert refreshed.status == ApprovalStatus.EXPIRED.value
+    assert "interrupted" in (refreshed.outcome_message or "").lower()
+    gate2.register_executor("send_email", lambda _p: "should not run")
+    msg = gate2.handle_user_reply(
+        "chat1", f"yes:{row.action_id}", user_id="u1"
+    )
+    assert msg == "That approval has expired. I did not run the action."
 
 
 def test_store_connect_round_trip(tmp_path: Path) -> None:

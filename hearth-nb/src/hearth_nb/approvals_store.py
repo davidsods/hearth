@@ -24,7 +24,13 @@ class ApprovalStatus(str, Enum):
     EXECUTED = "executed"
 
 
-ClaimKind = Literal["ok", "forged", "expired", "gone", "replay"]
+ClaimKind = Literal["ok", "forged", "expired", "gone", "replay", "in_flight"]
+
+_STUCK_APPROVED_OUTCOME = (
+    "That approval was interrupted before it finished. I did not run the action."
+)
+_DB_FILE_MODE = 0o600
+_DB_DIR_MODE = 0o700
 
 
 def default_approval_ttl_seconds() -> int:
@@ -36,6 +42,19 @@ def default_approval_ttl_seconds() -> int:
 
 def approvals_db_path(data_dir: Path) -> Path:
     return Path(data_dir) / "nb" / "approvals.db"
+
+
+def _chmod_db_family(path: Path) -> None:
+    for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        if candidate.exists():
+            os.chmod(candidate, _DB_FILE_MODE)
+
+
+def _prepare_db_path(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, _DB_DIR_MODE)
+    if path.exists():
+        _chmod_db_family(path)
 
 
 def connect(
@@ -51,10 +70,12 @@ def connect(
     else:
         path = Path(db_path) if str(db_path) != ":memory:" else Path(":memory:")
     if str(path) != ":memory:":
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _prepare_db_path(path)
     conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
     conn.row_factory = sqlite3.Row
     _ensure_schema(conn)
+    if str(path) != ":memory:":
+        _chmod_db_family(path)
     return conn
 
 
@@ -103,6 +124,20 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
     conn.commit()
     _migrate_legacy_pending(conn)
+    _recover_stuck_approved_rows(conn)
+
+
+def _recover_stuck_approved_rows(conn: sqlite3.Connection) -> None:
+    """Rows left in ``approved`` after a crash must not auto-execute again."""
+    conn.execute(
+        "UPDATE approvals SET status=?, outcome_message=? WHERE status=?",
+        (
+            ApprovalStatus.EXPIRED.value,
+            _STUCK_APPROVED_OUTCOME,
+            ApprovalStatus.APPROVED.value,
+        ),
+    )
+    conn.commit()
 
 
 def _legacy_payload(
@@ -392,7 +427,7 @@ class ApprovalsStore:
             ).fetchone()
         if raw:
             return _row_from_sql(raw)
-        return self.get_pending_for_chat(chat_id)
+        return None
 
     def has_pending(self, chat_id: str) -> bool:
         return self.get_pending_for_chat(chat_id) is not None
@@ -448,6 +483,8 @@ class ApprovalsStore:
                 return "expired", row
             if row.status == ApprovalStatus.EXECUTED.value:
                 return "replay", row
+            if row.status == ApprovalStatus.APPROVED.value:
+                return "in_flight", row
             if row.status != ApprovalStatus.PENDING.value:
                 return "gone", row
             cur = self._conn.execute(
@@ -464,6 +501,8 @@ class ApprovalsStore:
                 replay_row = _row_from_sql(replay)
                 if replay_row.status == ApprovalStatus.EXECUTED.value:
                     return "replay", replay_row
+                if replay_row.status == ApprovalStatus.APPROVED.value:
+                    return "in_flight", replay_row
                 return "gone", replay_row
             self._conn.commit()
             approved = self.get_by_id(row.id)
@@ -480,22 +519,27 @@ class ApprovalsStore:
             return "gone", None
         return self.claim_for_execution(row.id, chat_id=chat_id, user_id=user_id)
 
-    def mark_executed(self, approval_id: str, outcome_message: str) -> None:
+    def mark_executed(self, approval_id: str, outcome_message: str) -> bool:
         with self._lock:
             row = self._conn.execute(
                 "SELECT chat_id FROM approvals WHERE id=?", (str(approval_id),)
             ).fetchone()
-            self._conn.execute(
-                "UPDATE approvals SET status=?, outcome_message=? WHERE id=?",
+            cur = self._conn.execute(
+                "UPDATE approvals SET status=?, outcome_message=? WHERE id=? AND status=?",
                 (
                     ApprovalStatus.EXECUTED.value,
                     outcome_message,
                     str(approval_id),
+                    ApprovalStatus.APPROVED.value,
                 ),
             )
+            if cur.rowcount != 1:
+                self._conn.commit()
+                return False
             if row is not None:
                 self._legacy_clear_chat(str(row["chat_id"]), locked=True)
             self._conn.commit()
+            return True
 
     def claim_for_deny(
         self,

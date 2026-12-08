@@ -778,6 +778,7 @@ async def _deliver_turn_body(
             reply_target_text=reply_target_text,
             integrity_state=integrity_state,
             prior_messages=prior_messages,
+            user_id=approval_user_id,
         )
     except Exception:
         logger.exception("telegram turn failed")

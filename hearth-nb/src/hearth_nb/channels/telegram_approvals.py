@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from hearth_nb.approvals import ApprovalGate, uses_bound_approval_id
+from hearth_nb.approvals import (
+    ApprovalGate,
+    PendingApprovalStore,
+    persisted_approvals_enabled,
+    uses_bound_approval_id,
+)
 from hearth_nb.approvals_store import ApprovalsStore, connect
 from hearth_nb.app import HearthSettings
 
@@ -15,10 +20,14 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
     key = str(settings.data_dir.resolve())
     gate = _GATES.get(key)
     if gate is None:
-        db = Path(settings.data_dir) / "nb" / "approvals.db"
-        db.parent.mkdir(parents=True, exist_ok=True)
-        store = ApprovalsStore(connect(db_path=db))
-        gate = ApprovalGate(store)
+        if persisted_approvals_enabled():
+            db = Path(settings.data_dir) / "nb" / "approvals.db"
+            store = ApprovalsStore(connect(db_path=db))
+            gate = ApprovalGate(store)
+        else:
+            db = Path(settings.data_dir) / "nb" / "approvals.db"
+            db.parent.mkdir(parents=True, exist_ok=True)
+            gate = ApprovalGate(PendingApprovalStore(db))
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():
