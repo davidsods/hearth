@@ -21,7 +21,7 @@ _ACTIVE: BackupCron | None = None
 class BackupCron:
     def __init__(self, data_dir: Path) -> None:
         nb = Path(data_dir).expanduser() / "nb"
-        nb.mkdir(parents=True, exist_ok=True)
+        nb.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._data_dir = Path(data_dir).expanduser().resolve()
         self._cron = CronService(nb / "cron" / "backup_jobs.json", on_job=self._on_job)
         self._started = False

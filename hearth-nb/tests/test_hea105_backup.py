@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
+import stat
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from hearth_nb.backup_schedule import reset_backup_cron_for_tests
 from hearth_nb.document_memory import HearthDbStore, resolve_hearth_db_path
 from hearth_nb.local_backup import (
+    HEARTH_NB_BACKUP_ENABLED_ENV,
     backup_enabled,
     backup_root,
     list_backups,
-    prune_backups,
+    online_sqlite_backup,
     restore_backup,
     run_backup_now,
     sqlite_integrity_ok,
@@ -127,3 +132,137 @@ def test_backup_uses_online_api_and_integrity(monkeypatch: pytest.MonkeyPatch, t
     assert copy.is_file()
     assert sqlite_integrity_ok(copy)
     assert not backup_root(data).resolve().is_relative_to(Path.home() / ".nanobot")
+
+
+def test_backup_dirs_and_files_use_secure_permissions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    HearthDbStore(resolve_hearth_db_path(data))
+    backup = run_backup_now(data)
+    dir_mode = stat.S_IMODE(os.stat(backup.root).st_mode)
+    assert dir_mode == 0o700
+    db_copy = backup.root / "nb" / "hearth.db"
+    file_mode = stat.S_IMODE(os.stat(db_copy).st_mode)
+    assert file_mode == 0o600
+    manifest_mode = stat.S_IMODE(os.stat(backup.root / "manifest.json").st_mode)
+    assert manifest_mode == 0o600
+
+
+def test_restore_refuses_tampered_manifest_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("k", "live", source="test")
+    backup = run_backup_now(data)
+    manifest_path = backup.root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"] = list(manifest["files"]) + ["../../evil.db"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="escapes|\\.\\."):
+        restore_backup(data, backup.backup_id)
+
+    assert store.get_preference("k") is not None
+    assert store.get_preference("k").value == "live"  # type: ignore[union-attr]
+
+
+def test_restore_multi_db_rolls_back_when_swap_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    hearth = resolve_hearth_db_path(data)
+    store = HearthDbStore(hearth)
+    store.set_preference("color", "blue", source="test")
+
+    prefs = data / "nb" / "preferences.db"
+    conn = sqlite3.connect(prefs)
+    conn.execute("CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.execute("INSERT INTO prefs VALUES ('a', 'blue')")
+    conn.commit()
+    conn.close()
+
+    backup = run_backup_now(data)
+    store.set_preference("color", "red", source="test")
+    conn = sqlite3.connect(prefs)
+    conn.execute("UPDATE prefs SET value='red' WHERE key='a'")
+    conn.commit()
+    conn.close()
+
+    calls = {"n": 0}
+
+    def fake_replace(src: os.PathLike[str] | str, dest: os.PathLike[str] | str) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError("injected swap failure")
+        os.replace(src, dest)
+
+    with patch("hearth_nb.local_backup.os.replace", side_effect=fake_replace):
+        with pytest.raises(OSError, match="injected"):
+            restore_backup(data, backup.backup_id)
+
+    assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
+    conn = sqlite3.connect(prefs)
+    row = conn.execute("SELECT value FROM prefs WHERE key='a'").fetchone()
+    conn.close()
+    assert row is not None and row[0] == "red"
+
+
+def test_restore_refuses_while_daemon_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    HearthDbStore(resolve_hearth_db_path(data))
+    backup = run_backup_now(data)
+    with patch("hearth_nb.local_backup._daemon_appears_running", return_value=True):
+        with pytest.raises(RuntimeError, match="daemon is running"):
+            restore_backup(data, backup.backup_id)
+    restore_backup(data, backup.backup_id, force=True)
+
+
+def test_run_backup_now_cleans_dest_root_on_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import hearth_nb.local_backup as lb_mod
+
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    HearthDbStore(resolve_hearth_db_path(data))
+    prefs = data / "nb" / "preferences.db"
+    conn = sqlite3.connect(prefs)
+    conn.execute("CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    conn.commit()
+    conn.close()
+
+    calls = {"n": 0}
+    real_online = online_sqlite_backup
+
+    def flaky_online(src: Path, dest: Path) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("injected backup failure")
+        real_online(src, dest)
+
+    monkeypatch.setattr(lb_mod, "online_sqlite_backup", flaky_online)
+    with pytest.raises(RuntimeError, match="injected"):
+        run_backup_now(data)
+    assert list(backup_root(data).iterdir()) == []
+
+
+def test_help_omits_backup_when_flag_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import os as os_mod
+
+    data = tmp_path / "data"
+    data.mkdir()
+    env = os_mod.environ.copy()
+    env["HEARTH_DATA_DIR"] = str(data)
+    env.pop(HEARTH_NB_BACKUP_ENABLED_ENV, None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "hearth_nb", "--help"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode == 0
+    assert "backup" not in proc.stdout

@@ -18,7 +18,7 @@ def run_backup_cli(argv: list[str]) -> int:
     data_dir = Path(settings.data_dir)
 
     if sub in ("help", "-h", "--help"):
-        print("usage: python -m hearth_nb backup [now|list|restore <id>]")
+        print("usage: python -m hearth_nb backup [now|list|restore [--force] <id>]")
         return 0
     if sub == "now":
         try:
@@ -37,11 +37,16 @@ def run_backup_cli(argv: list[str]) -> int:
             print(f"{row.backup_id}\t{row.created_at}\tfiles={len(row.files)}")
         return 0
     if sub == "restore":
-        if len(argv) < 2:
-            print("usage: python -m hearth_nb backup restore <backup-id>", file=sys.stderr)
+        force = False
+        rest = argv[1:]
+        if rest and rest[0] == "--force":
+            force = True
+            rest = rest[1:]
+        if len(rest) < 1:
+            print("usage: python -m hearth_nb backup restore [--force] <backup-id>", file=sys.stderr)
             return 2
         try:
-            chosen = restore_backup(data_dir, argv[1])
+            chosen = restore_backup(data_dir, rest[0], force=force)
         except Exception as exc:
             print(str(exc), file=sys.stderr)
             return 1

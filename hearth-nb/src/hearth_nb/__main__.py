@@ -24,7 +24,13 @@ def main() -> None:
 
     maybe_install_egress_hooks()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: python -m hearth_nb [telegram|status|backup|cutover …]")
+        from hearth_nb.local_backup import backup_enabled
+
+        parts = ["telegram", "status"]
+        if backup_enabled():
+            parts.append("backup")
+        parts.append("cutover …")
+        print(f"usage: python -m hearth_nb [{'|'.join(parts)}]")
         raise SystemExit(0)
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):

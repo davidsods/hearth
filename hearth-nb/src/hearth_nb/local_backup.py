@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -40,6 +41,57 @@ def _utc_now(now: datetime | None = None) -> datetime:
 
 def backup_root(data_dir: Path) -> Path:
     return Path(data_dir).expanduser().resolve() / "backups"
+
+
+def _chmod_secure_dir(path: Path) -> None:
+    path.chmod(stat.S_IRWXU)
+
+
+def _chmod_secure_file(path: Path) -> None:
+    path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+def _ensure_backup_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _chmod_secure_dir(path)
+
+
+def _reject_unsafe_rel_str(rel_str: str) -> Path:
+    if not rel_str or rel_str != rel_str.strip():
+        raise ValueError(f"invalid backup path {rel_str!r}")
+    rel = Path(rel_str)
+    if rel.is_absolute():
+        raise ValueError(f"backup path must be relative: {rel_str!r}")
+    if ".." in rel.parts:
+        raise ValueError(f"backup path must not contain ..: {rel_str!r}")
+    return rel
+
+
+def _resolve_under(root: Path, rel: Path) -> Path:
+    root_resolved = root.resolve()
+    candidate = root_resolved.joinpath(*rel.parts)
+    resolved = candidate.resolve(strict=False)
+    try:
+        if not resolved.is_relative_to(root_resolved):
+            raise ValueError(f"path escapes allowed directory: {rel.as_posix()}")
+    except ValueError as exc:
+        if str(exc).startswith("path escapes"):
+            raise
+        raise ValueError(f"path escapes allowed directory: {rel.as_posix()}") from exc
+    return resolved
+
+
+def _daemon_appears_running() -> bool:
+    from hearth_nb.status_cli import read_launchd_snapshot
+
+    snap = read_launchd_snapshot()
+    if snap.pid is None or snap.pid <= 0:
+        return False
+    try:
+        os.kill(snap.pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def _reject_nanobot(path: Path) -> None:
@@ -117,14 +169,22 @@ def online_sqlite_backup(src: Path, dest: Path) -> None:
     if dest.exists():
         dest.unlink()
     src_uri = f"file:{src.expanduser().resolve()}?mode=ro"
-    src_conn = sqlite3.connect(src_uri, uri=True)
-    dest_conn = sqlite3.connect(dest)
+    src_conn: sqlite3.Connection | None = None
+    dest_conn: sqlite3.Connection | None = None
     try:
+        src_conn = sqlite3.connect(src_uri, uri=True)
+        dest_conn = sqlite3.connect(dest)
         src_conn.backup(dest_conn)
         dest_conn.commit()
+        _chmod_secure_file(dest)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
     finally:
-        dest_conn.close()
-        src_conn.close()
+        if dest_conn is not None:
+            dest_conn.close()
+        if src_conn is not None:
+            src_conn.close()
 
 
 @dataclass(frozen=True)
@@ -153,6 +213,7 @@ def _write_manifest(path: Path, *, created_at: str, files: Sequence[str]) -> Non
         + "\n",
         encoding="utf-8",
     )
+    _chmod_secure_file(path)
 
 
 def run_backup_now(data_dir: Path, *, now: datetime | None = None) -> BackupSet:
@@ -164,18 +225,23 @@ def run_backup_now(data_dir: Path, *, now: datetime | None = None) -> BackupSet:
     _reject_nanobot(root)
     targets = discover_sqlite_store_paths(root)
     bid = _backup_id_for(moment)
+    _ensure_backup_dir(backup_root(root))
     dest_root = backup_root(root) / bid
     if dest_root.exists():
         raise RuntimeError(f"backup id already exists: {bid}")
-    dest_root.mkdir(parents=True, exist_ok=False)
+    dest_root.mkdir(mode=0o700, exist_ok=False)
+    _chmod_secure_dir(dest_root)
     rel_files: list[str] = []
-    for abs_path, rel in targets:
-        out_file = dest_root / rel
-        online_sqlite_backup(abs_path, out_file)
-        if not sqlite_integrity_ok(out_file):
-            shutil.rmtree(dest_root, ignore_errors=True)
-            raise RuntimeError(f"backup failed integrity check for {rel}")
-        rel_files.append(rel.as_posix())
+    try:
+        for abs_path, rel in targets:
+            out_file = dest_root / rel
+            online_sqlite_backup(abs_path, out_file)
+            if not sqlite_integrity_ok(out_file):
+                raise RuntimeError(f"backup failed integrity check for {rel}")
+            rel_files.append(rel.as_posix())
+    except Exception:
+        shutil.rmtree(dest_root, ignore_errors=True)
+        raise
     created = moment.isoformat()
     _write_manifest(dest_root / _MANIFEST, created_at=created, files=rel_files)
     prune_backups(root, now=moment)
@@ -221,32 +287,80 @@ def _resolve_backup_id(data_dir: Path, token: str) -> BackupSet:
     return matches[0]
 
 
-def restore_backup(data_dir: Path, backup_id: str, *, now: datetime | None = None) -> BackupSet:
+@dataclass
+class _RestoreStep:
+    rel_str: str
+    src: Path
+    live: Path
+    tmp: Path
+    safety: Path | None
+
+
+def restore_backup(
+    data_dir: Path,
+    backup_id: str,
+    *,
+    now: datetime | None = None,
+    force: bool = False,
+) -> BackupSet:
     if not backup_enabled():
         raise RuntimeError("HEARTH_NB_BACKUP_ENABLED is off")
+    if not force and _daemon_appears_running():
+        raise RuntimeError(
+            "refusing restore while hearth-nb daemon is running; stop the daemon or pass --force"
+        )
     moment = _utc_now(now)
     root = Path(data_dir).expanduser().resolve()
     _reject_nanobot(root)
     chosen = _resolve_backup_id(root, backup_id)
+    backup_dir = chosen.root.resolve()
     stamp = moment.strftime("%Y%m%dT%H%M%SZ")
+
+    steps: list[_RestoreStep] = []
     for rel_str in chosen.files:
-        rel = Path(rel_str)
-        src = chosen.root / rel
+        rel = _reject_unsafe_rel_str(rel_str)
+        src = _resolve_under(backup_dir, rel)
+        live = _resolve_under(root, rel)
         if not src.is_file():
             raise ValueError(f"backup is missing {rel_str}")
         if not sqlite_integrity_ok(src):
             raise ValueError(f"refusing corrupted backup file {rel_str}")
-        live = root / rel
-        live.parent.mkdir(parents=True, exist_ok=True)
-        if live.is_file():
-            safety = live.with_name(f"{live.name}.pre-restore-{stamp}")
-            online_sqlite_backup(live, safety)
-        tmp = live.parent / f"{live.name}.restore-tmp"
-        online_sqlite_backup(src, tmp)
-        if not sqlite_integrity_ok(tmp):
-            tmp.unlink(missing_ok=True)
-            raise ValueError(f"restored copy failed integrity check for {rel_str}")
-        os.replace(tmp, live)
+        tmp = live.parent / f"{live.name}.restore-tmp-{stamp}"
+        if tmp.resolve(strict=False) == live:
+            raise ValueError(f"invalid restore staging path for {rel_str}")
+        safety = live.with_name(f"{live.name}.pre-restore-{stamp}") if live.is_file() else None
+        steps.append(_RestoreStep(rel_str, src, live, tmp, safety))
+
+    staged: list[Path] = []
+    safeties: list[Path] = []
+    swapped: list[tuple[Path, Path | None]] = []
+    try:
+        for step in steps:
+            step.live.parent.mkdir(parents=True, exist_ok=True)
+            online_sqlite_backup(step.src, step.tmp)
+            staged.append(step.tmp)
+            if not sqlite_integrity_ok(step.tmp):
+                raise ValueError(f"restored copy failed integrity check for {step.rel_str}")
+        for step in steps:
+            if step.safety is not None:
+                online_sqlite_backup(step.live, step.safety)
+                safeties.append(step.safety)
+        for step in steps:
+            os.replace(step.tmp, step.live)
+            swapped.append((step.live, step.safety))
+    except Exception:
+        for live, safety in reversed(swapped):
+            if safety is not None and safety.is_file():
+                online_sqlite_backup(safety, live)
+        for path in staged:
+            path.unlink(missing_ok=True)
+        for path in safeties:
+            path.unlink(missing_ok=True)
+        raise
+
+    for path in staged:
+        if path.exists():
+            path.unlink(missing_ok=True)
     logger.info("hearth-nb restore completed from id=%s", chosen.backup_id)
     return chosen
 
