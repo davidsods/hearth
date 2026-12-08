@@ -382,8 +382,9 @@ def _parse_ts(raw: str) -> datetime | None:
 
 
 def egress_eval_mode_enabled() -> bool:
-    raw = os.environ.get(_EGRESS_EVAL_ENV, "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(_EGRESS_EVAL_ENV)
 
 
 def is_model_provider_host(label: str) -> bool:

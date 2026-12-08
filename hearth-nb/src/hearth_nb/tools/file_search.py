@@ -53,10 +53,9 @@ _walk_max_entries_override: int | None = None
 
 
 def file_search_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_FILE_SEARCH_ENABLED_ENV) or "").strip().lower()
-    if not raw:
-        return False
-    return raw not in {"0", "false", "no", "off"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_FILE_SEARCH_ENABLED_ENV)
 
 
 def set_walk_search_limits_for_tests(

@@ -70,12 +70,9 @@ _IN_FLIGHT_MESSAGE = "That action is already running."
 
 
 def persisted_approvals_enabled() -> bool:
-    return os.getenv(PERSISTED_APPROVALS_FLAG, "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(PERSISTED_APPROVALS_FLAG)
 
 
 def bind_approval_user_id(user_id: str) -> contextvars.Token[str]:

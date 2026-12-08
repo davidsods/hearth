@@ -31,6 +31,14 @@ def _clear_egress_audit_session_after_test() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _clear_nb_settings_cache_after_test() -> None:
+    yield
+    from hearth_nb.settings import reload_settings
+
+    reload_settings()
+
+
+@pytest.fixture(autouse=True)
 def _reset_hearth_store_caches_between_tests() -> None:
     from hearth_nb.action_journal import reset_journal_store_for_tests
     from hearth_nb.lists.runtime import reset_lists_store_for_tests

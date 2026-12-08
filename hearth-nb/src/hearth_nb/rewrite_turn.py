@@ -43,10 +43,9 @@ _REPLY_REWRITE = re.compile(
 
 
 def rewrite_turn_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_REWRITE_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_REWRITE_ENABLED_ENV)
 
 
 @dataclass(frozen=True)

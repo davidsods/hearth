@@ -11,8 +11,9 @@ _ENV = "HEARTH_NB_GATED_SEND_ENABLED"
 
 
 def gated_send_enabled() -> bool:
-    raw = (os.environ.get(_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(_ENV)
 
 
 def user_message_requests_gated_send(text: str) -> bool:

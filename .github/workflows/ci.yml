@@ -61,6 +61,8 @@ jobs:
           bash -n scripts/package-bundled-daemon.sh
           bash -n scripts/ci-bundled-daemon-smoke.sh
           bash -n scripts/ci-bundled-nb-smoke.sh
+          bash -n scripts/gen-flags-table.py
+          bash -n scripts/ci-check-nb-environ-reads.py
           bash -n scripts/license-check.sh
           bash -n scripts/license-check-all.sh
           bash -n scripts/ci-verify-notice-packaging.sh
@@ -184,6 +186,12 @@ jobs:
           .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb-dev
+      - name: hearth-nb flags table up to date
+        run: |
+          .venv-hearth-nb/bin/python scripts/gen-flags-table.py
+          git diff --exit-code docs/flags.md
+      - name: hearth-nb environ reads (report mode)
+        run: .venv-hearth-nb/bin/python scripts/ci-check-nb-environ-reads.py
       - name: Pytest (hash-pinned nanobot; keep hearth-daemon out of this venv)
         run: |
           .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \

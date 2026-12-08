@@ -95,7 +95,9 @@ def is_low_confidence(result: TranscriptionResult) -> bool:
 
 
 def resolve_whisper_cli() -> Path | None:
-    override = (os.environ.get(HEARTH_NB_WHISPER_CLI_ENV) or "").strip()
+    from hearth_nb.settings import get_settings
+
+    override = get_settings().whisper_cli.strip()
     if override:
         path = Path(override).expanduser()
         return path if path.is_file() and os.access(path, os.X_OK) else None
@@ -110,7 +112,9 @@ def resolve_whisper_cli() -> Path | None:
 
 
 def resolve_whisper_model() -> Path | None:
-    raw = (os.environ.get(HEARTH_NB_WHISPER_MODEL_ENV) or "").strip()
+    from hearth_nb.settings import get_settings
+
+    raw = get_settings().whisper_model.strip()
     path = Path(raw).expanduser() if raw else Path.home() / ".hearth" / "models" / "ggml-base.en.bin"
     return path if path.is_file() else None
 

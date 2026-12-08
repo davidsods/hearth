@@ -10,8 +10,9 @@ _OFF = "Browser tools are disabled (HEARTH_NB_BROWSER_ENABLED=false)."
 
 
 def nb_browser_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_BROWSER_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_BROWSER_ENABLED_ENV)
 
 
 def browser_disabled_message() -> str:

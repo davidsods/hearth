@@ -28,8 +28,9 @@ _MSG_FAILED = "I couldn't undo the last action. Nothing was changed."
 
 
 def undo_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_UNDO_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_UNDO_ENABLED_ENV)
 
 
 def _utc_now() -> str:

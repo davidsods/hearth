@@ -42,14 +42,10 @@ _PAGE_START_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)\Z")
 _PAGE_END_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)\Z")
 
 
-def _env_enabled(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def thread_history_enabled() -> bool:
-    if _env_enabled(HISTORY_FLAG):
-        return True
-    return _env_enabled(LEGACY_THREAD_HISTORY_FLAG)
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HISTORY_FLAG) or flag_env_value(LEGACY_THREAD_HISTORY_FLAG)
 
 
 def _history_max_turns() -> int:
