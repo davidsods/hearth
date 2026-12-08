@@ -52,10 +52,40 @@ PROFILE="${NB_TEST_DIR}/os-egress.sb"
 echo "==> wrote profile ${PROFILE}"
 
 EVIL_IP="93.184.216.34"
-echo "==> probe blocked host ${EVIL_IP}:80 (expect failure + egress_blocked log line)"
+BLOCKED_PORT="80"
+echo "==> probe blocked remote port ${EVIL_IP}:${BLOCKED_PORT} (expect OS deny)"
+if /usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -m hearth_nb.os_egress probe-connect "${EVIL_IP}" "${BLOCKED_PORT}"; then
+  echo "error: probe unexpectedly connected on a non-allowed port" >&2
+  exit 1
+fi
+echo "    connect refused at OS layer (good)"
+
+echo "==> subprocess curl HTTP on blocked port (OS deny)"
+if /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/curl -sS -m 2 "http://${EVIL_IP}/" >/dev/null 2>&1; then
+  echo "error: curl reached remote host on port 80" >&2
+  exit 1
+fi
+echo "    curl blocked (good)"
+
+DENIED_HOST="api.openai.com"
+DENIED_PORT="443"
+echo "==> probe non-allowlisted host ${DENIED_HOST}:${DENIED_PORT} (expect in-process egress_blocked)"
+export HEARTH_NB_EGRESS_ENFORCE_ENABLED=1
 before_lines="$(wc -l <"${EGRESS_LOG}" | tr -d ' ')"
-if /usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -m hearth_nb.os_egress probe-connect "${EVIL_IP}" 80; then
-  echo "error: probe unexpectedly connected to unlisted host" >&2
+PROBE_ENFORCE="$(
+  cat <<'PY'
+import socket
+from hearth_nb.egress import maybe_install_egress_hooks
+
+maybe_install_egress_hooks()
+try:
+    socket.create_connection(("api.openai.com", 443), timeout=2)
+except OSError:
+    pass
+PY
+)"
+if /usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -c "${PROBE_ENFORCE}"; then
+  echo "error: in-process guard allowed a blocked host on 443" >&2
   exit 1
 fi
 after_lines="$(wc -l <"${EGRESS_LOG}" | tr -d ' ')"
@@ -63,13 +93,23 @@ if [[ "${after_lines}" -le "${before_lines}" ]]; then
   echo "error: expected egress_blocked row in ${EGRESS_LOG}" >&2
   exit 1
 fi
-
-echo "==> subprocess curl under sandbox (unlisted host)"
-if /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/curl -sS -m 2 "http://${EVIL_IP}/" >/dev/null 2>&1; then
-  echo "error: curl reached unlisted host" >&2
+if ! "${NB_PYTHON}" -c "
+import json
+from pathlib import Path
+found = False
+for line in Path('${EGRESS_LOG}').read_text(encoding='utf-8').splitlines():
+    row = json.loads(line)
+    if row.get('kind') != 'egress_blocked':
+        continue
+    if row.get('host') == '${DENIED_HOST}' and row.get('layer') == 'enforce':
+        found = True
+        break
+raise SystemExit(0 if found else 1)
+"; then
+  echo "error: expected egress_blocked with layer=enforce for ${DENIED_HOST}" >&2
   exit 1
 fi
-echo "    curl blocked (good)"
+echo "    in-process guard logged egress_blocked (good)"
 
 echo "==> loopback Ollama port check"
 if /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/nc -z -w 2 127.0.0.1 11434; then

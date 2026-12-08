@@ -544,35 +544,47 @@ def _resolve_host_ips(host: str) -> frozenset[str]:
     return frozenset(ips)
 
 
-def sbpl_remote_ip_host_token(ip: str) -> str | None:
-    """Map a resolved IP to a macOS Seatbelt ``remote ip`` host token.
-
-    ``sandbox-exec`` rejects numeric loopback literals (``127.0.0.1``, ``::1``);
-    use ``localhost`` in SBPL instead. Non-loopback IPs are returned unchanged.
-    """
-    normalized = normalize_egress_host(ip)
-    if not normalized:
-        return None
-    if _is_loopback_label(normalized):
-        return "localhost"
-    try:
-        ipaddress.ip_address(normalized)
-    except ValueError:
-        return None
-    return normalized
-
-
 def sbpl_loopback_port_allow_rule(port: int) -> str:
     """Seatbelt rule for Ollama (or similar) on loopback only."""
     return f'(allow network-outbound (remote ip "localhost:{int(port)}"))'
 
 
-def sbpl_remote_ip_allow_rule(ip: str) -> str | None:
-    """Seatbelt allow rule for one infrastructure IP, or None when skipped."""
-    token = sbpl_remote_ip_host_token(ip)
-    if token is None or token == "localhost":
-        return None
-    return f'(allow network-outbound (remote ip "{token}"))'
+def sbpl_wildcard_port_allow_rule(port: int) -> str:
+    """Seatbelt rule allowing outbound TCP to any host on one port (``*:N``)."""
+    return f'(allow network-outbound (remote ip "*:{int(port)}"))'
+
+
+_MDNS_RESPONDER_SOCKET = "/private/var/run/mDNSResponder"
+
+
+def sbpl_dns_resolver_allow_rules() -> list[str]:
+    """Seatbelt rules so libc/system DNS can reach mDNSResponder (not ``*:53``)."""
+    return [
+        "; DNS via system resolver (Unix socket to mDNSResponder).",
+        "(deny network-outbound (remote unix-socket))",
+        (
+            '(allow network-outbound (remote unix-socket '
+            f'(path-literal "{_MDNS_RESPONDER_SOCKET}")))'
+        ),
+    ]
+
+
+def sbpl_remote_egress_port_rules(
+    *,
+    allow_https: bool,
+    allow_plain_http: bool,
+) -> list[str]:
+    """Port-level outbound allows macOS Seatbelt accepts (no per-IP host tokens)."""
+    lines: list[str] = []
+    if allow_https or allow_plain_http:
+        lines.append("; Remote egress: port-level backstop (host allowlist is in-process).")
+    if allow_https:
+        lines.append(sbpl_wildcard_port_allow_rule(443))
+    if allow_plain_http:
+        lines.append(sbpl_wildcard_port_allow_rule(80))
+    if allow_https or allow_plain_http:
+        lines.extend(sbpl_dns_resolver_allow_rules())
+    return lines
 
 
 def _span_open_at(span: _ToolCallSpan, ts: datetime) -> bool:

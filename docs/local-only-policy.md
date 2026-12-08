@@ -31,16 +31,16 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 
 | Risk | Mitigation today | Gap |
 |------|------------------|-----|
-| **Raw TCP to a baseline service IP** | Remote IPs in the SBPL are infrastructure only; in-process guard still requires tool/channel attribution for Python connects | A non-Python client in the sandbox could open TCP to an allowlisted IP without tool attribution |
-| **DNS rebinding onto a baseline IP** | In-process enforcement matches **declared hostnames** and pinned IPs at span open, not “any hostname that resolves to an allowed IP” | OS allowlist is IP-shaped; rebinding is partly covered in-process, not at the kernel for every client |
-| **Stale DNS snapshot** | Profile is rewritten at daemon start (wrapper) | Long-lived daemons need a **profile refresh** after baseline host IP changes (see runbook) |
+| **Raw TCP on an allowed port to any host** | OS SBPL allows only **ports** (e.g. `*:443` when remote hosts exist in policy); in-process guard still requires tool/channel attribution for Python connects | A non-Python client in the sandbox could open TCP to an arbitrary host on 443 without tool attribution |
+| **DNS rebinding** | In-process enforcement matches **declared hostnames** and pinned IPs at span open | OS layer cannot express per-host rules; rebinding is partly covered in-process, not at the kernel for every client |
+| **Stale policy** | Profile is rewritten at daemon start (wrapper) | Port rules rarely change; host additions are enforced in-process without SBPL edits |
 | **HTTP(S) proxies in the environment** | `hearth-nb-os-egress-wrap.sh` unsets proxy variables before `sandbox-exec` | Direct connects still rely on the SBPL |
 
 ## OS enforcement options (research)
 
 | Mechanism | Pros | Cons | Root / entitlement |
 |-----------|------|------|--------------------|
-| **`sandbox-exec` SBPL** (chosen) | Ships on macOS; inherited by child processes; host/IP rules; no install | Deprecated API but still active on Sonoma/Sequoia; static IP allowlist at profile write | **Neither** |
+| **`sandbox-exec` SBPL** (chosen) | Ships on macOS; inherited by child processes; port rules macOS accepts (`localhost:N`, `*:N`); no install | Deprecated API but still active on Sonoma/Sequoia; **no per-host OS allowlist** (Seatbelt rejects non-loopback IPs) | **Neither** |
 | **Network Extension content filter** | Per-flow policy, host rules | Needs Apple entitlement (`com.apple.developer.networking.networkextension`) | Entitlement |
 | **`pf` anchors** | Powerful firewall | Requires root to install rules at runtime | Root |
 | **Local allowlisting proxy** | Dynamic per-span rules | Every client must honor `HTTP_PROXY`/`HTTPS_PROXY`; raw TCP tools bypass | Neither (if combined with loopback-only sandbox) |
@@ -49,7 +49,10 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 
 - **Default:** off (`HEARTH_NB_OS_EGRESS_ENFORCE` unset or any value other than `1`/`true`/`yes`/`on`). When off, the wrapper removes `os-egress.sb` from `HEARTH_DATA_DIR` if present.
 - **Test bot:** `scripts/com.hearth.nb-test.plist.template` enables the flag and sets `HEARTH_EGRESS_LOG` for attribution.
-- Profile allows **Ollama loopback (configured port only)** plus **baseline infrastructure IPs** resolved at write time (Telegram API, search backends, Open-Meteo). Profile write **fails** if `api.telegram.org` does not resolve; other empty hosts log a warning and are omitted.
+- **OS layer = port-level backstop:** deny-by-default with **Ollama on `localhost:<port>` only** plus **`*:443`** (and **`*:80`** only when policy allows cleartext HTTP). DNS uses the **mDNSResponder** Unix socket, not `*:53`. No `(remote ip "<IPv4>")` rules — macOS Seatbelt only accepts `localhost:<port>` and `*:<port>`.
+- **Per-host allowlisting stays in-process** (`HEARTH_NB_EGRESS_ENFORCE_ENABLED` / tool spans). When no remote hosts are declared, the SBPL omits `*:443`/`*:80` and blocks all non-loopback egress at the OS layer.
+- Profile write still **resolves** baseline hosts (Telegram API, search backends, Open-Meteo) for validation: **fails** if `api.telegram.org` does not resolve; other empty hosts log a warning. Resolution does **not** emit per-IP SBPL rows.
+- **Possible follow-up:** a **localhost allowlisting proxy** so host-level policy could be enforced at the OS layer for non-Python clients too.
 - **Process marker:** the wrapper sets `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1`. `python -m hearth_nb` refuses to start on macOS when OS enforce is on without this marker.
 - Novel `research_web_page` hosts rely on in-process enforcement unless their IPs are added via a refreshed profile (follow-up: dynamic proxy).
 

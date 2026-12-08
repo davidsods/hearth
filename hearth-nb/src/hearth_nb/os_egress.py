@@ -1,8 +1,9 @@
 """macOS OS-level egress enforcement for hearth-nb (HEA-242; stdlib only).
 
-Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: narrowly scoped
-loopback (Ollama only) plus baseline infrastructure IPs resolved at profile
-write time. No GPL/AGPL deps and no Apple Network Extension entitlement;
+Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: deny-by-default
+with loopback Ollama, optional ``*:443`` / ``*:80`` port backstops, and
+mDNSResponder for DNS. Per-host allowlisting stays in-process; macOS Seatbelt
+does not accept non-loopback IP literals in ``remote ip``. No GPL/AGPL deps;
 subprocesses inherit the sandbox.
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -24,7 +26,7 @@ from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import _resolve_host_ips
 from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
-from hearth_nb.egress_policy import sbpl_remote_ip_allow_rule
+from hearth_nb.egress_policy import sbpl_remote_egress_port_rules
 
 _LOG = logging.getLogger(__name__)
 
@@ -125,12 +127,22 @@ def loopback_ollama_allow_rules(ollama_port: int) -> list[str]:
     ]
 
 
+def baseline_policy_allows_plain_http_remote() -> bool:
+    """True when declared infrastructure may use cleartext HTTP on port 80."""
+    return False
+
+
 def render_sandbox_profile(
-    allowed_remote_ips: frozenset[str],
     *,
+    allow_remote_hosts: bool = True,
+    allow_plain_http_remote: bool | None = None,
     ollama_port: int = _DEFAULT_OLLAMA_PORT,
 ) -> str:
-    """Return SBPL text: deny unattributed remote egress; narrow loopback + allowlist."""
+    """Return SBPL text: deny default; loopback Ollama; port-level remote backstop."""
+    if allow_plain_http_remote is None:
+        allow_plain_http_remote = (
+            baseline_policy_allows_plain_http_remote() if allow_remote_hosts else False
+        )
     lines = [
         "(version 1)",
         "(deny default)",
@@ -141,14 +153,19 @@ def render_sandbox_profile(
         "(allow iokit-open)",
         "(allow file-read* file-write* file-ioctl file-map-executable)",
         *loopback_ollama_allow_rules(ollama_port),
+        *sbpl_remote_egress_port_rules(
+            allow_https=allow_remote_hosts,
+            allow_plain_http=allow_plain_http_remote,
+        ),
     ]
-    for ip in sorted(allowed_remote_ips):
-        rule = sbpl_remote_ip_allow_rule(ip)
-        if rule is not None:
-            lines.append(rule)
     lines.append("(deny network-outbound)")
     lines.append("")
     return "\n".join(lines)
+
+
+def profile_omits_per_ip_remote_rules(text: str) -> bool:
+    """True when the profile does not contain invalid numeric ``remote ip`` hosts."""
+    return re.search(r'\(allow network-outbound \(remote ip "[0-9a-f:.]+"\)\)', text) is None
 
 
 def profile_disallows_broad_loopback(text: str) -> bool:
@@ -224,10 +241,11 @@ def write_sandbox_profile(
     hosts = baseline_infrastructure_hosts() | frozenset(extra_hosts)
     resolution = _host_resolution_report(hosts)
     validate_profile_host_resolution(resolution)
-    ips: set[str] = set()
-    for host_ips in resolution.values():
-        ips.update(host_ips)
-    text = render_sandbox_profile(frozenset(sorted(ips)), ollama_port=effective_port)
+    allow_remote = bool(hosts)
+    text = render_sandbox_profile(
+        allow_remote_hosts=allow_remote,
+        ollama_port=effective_port,
+    )
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

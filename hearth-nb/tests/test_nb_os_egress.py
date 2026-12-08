@@ -42,33 +42,54 @@ def test_os_egress_flag_explicit_on(monkeypatch: pytest.MonkeyPatch, value: str)
     assert os_egress_enforce_enabled() is True
 
 
-def test_render_sandbox_profile_denies_unknown_remote() -> None:
+def test_render_sandbox_profile_port_backstop_no_per_ip() -> None:
+    import re
+
     from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
-    from hearth_nb.os_egress import profile_includes_ollama_loopback
+    from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
     from hearth_nb.os_egress import profile_disallows_broad_loopback
+    from hearth_nb.os_egress import profile_includes_ollama_loopback
+    from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
     from hearth_nb.os_egress import render_sandbox_profile
 
-    text = render_sandbox_profile(frozenset({"203.0.113.10"}), ollama_port=11434)
+    text = render_sandbox_profile(allow_remote_hosts=True, ollama_port=11434)
     assert "(deny network-outbound)" in text
     assert profile_disallows_broad_loopback(text)
     assert profile_includes_ollama_loopback(text, 11434)
     assert sbpl_loopback_port_allow_rule(11434) in text
-    assert '(allow network-outbound (remote ip "203.0.113.10"))' in text
-    assert "127.0.0.1" not in text
+    assert sbpl_wildcard_port_allow_rule(443) in text
+    assert sbpl_wildcard_port_allow_rule(80) not in text
+    assert profile_omits_per_ip_remote_rules(text)
+    assert 'remote ip "*:443"' in text
+    assert re.search(r'remote ip "[0-9]', text) is None
+    assert "/private/var/run/mDNSResponder" in text
     assert "api.openai.com" not in text
 
 
-def test_sbpl_skips_loopback_infrastructure_ips() -> None:
-    from hearth_nb.egress_policy import sbpl_remote_ip_allow_rule, sbpl_remote_ip_host_token
-
-    assert sbpl_remote_ip_host_token("127.0.0.1") == "localhost"
-    assert sbpl_remote_ip_host_token("::1") == "localhost"
-    assert sbpl_remote_ip_allow_rule("127.0.0.1") is None
+def test_render_sandbox_profile_local_only_omits_remote_ports() -> None:
+    from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
     from hearth_nb.os_egress import render_sandbox_profile
 
-    text = render_sandbox_profile(frozenset({"127.0.0.1", "203.0.113.10"}), ollama_port=11434)
-    assert '(allow network-outbound (remote ip "203.0.113.10"))' in text
-    assert "127.0.0.1" not in text
+    text = render_sandbox_profile(allow_remote_hosts=False, ollama_port=11434)
+    assert sbpl_wildcard_port_allow_rule(443) not in text
+    assert sbpl_wildcard_port_allow_rule(80) not in text
+    assert "mDNSResponder" not in text
+
+
+def test_sbpl_remote_egress_port_rules_plain_http_optional() -> None:
+    from hearth_nb.egress_policy import sbpl_remote_egress_port_rules
+    from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
+
+    https_only = "\n".join(
+        sbpl_remote_egress_port_rules(allow_https=True, allow_plain_http=False)
+    )
+    assert sbpl_wildcard_port_allow_rule(443) in https_only
+    assert sbpl_wildcard_port_allow_rule(80) not in https_only
+
+    with_http = "\n".join(
+        sbpl_remote_egress_port_rules(allow_https=True, allow_plain_http=True)
+    )
+    assert sbpl_wildcard_port_allow_rule(80) in with_http
 
 
 def test_wrap_script_bash_n_syntax_check() -> None:
@@ -125,12 +146,15 @@ def test_baseline_hosts_include_telegram_and_search() -> None:
 def test_write_profile_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("hearth_nb.os_egress._resolve_host_ips", _fake_resolve)
+    from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
     from hearth_nb.os_egress import write_sandbox_profile
 
     path = write_sandbox_profile(tmp_path / "os-egress.sb")
     text = path.read_text(encoding="utf-8")
     assert "(version 1)" in text
     assert path.is_file()
+    assert profile_omits_per_ip_remote_rules(text)
+    assert 'remote ip "*:443"' in text
 
 
 def test_write_profile_fails_when_critical_host_unresolved(
@@ -267,11 +291,12 @@ def test_main_refuses_without_sandbox_marker_when_os_enforce_on(
         assert "macOS" in proc.stderr
 
 
-def test_local_only_policy_documents_residual_ip_snapshot_risks() -> None:
+def test_local_only_policy_documents_os_port_backstop() -> None:
     text = _POLICY_DOC.read_text(encoding="utf-8")
     assert "Residual risks" in text
     assert "DNS rebinding" in text
-    assert "profile refresh" in text.lower()
+    assert "port-level backstop" in text
+    assert "per-host allowlisting stays in-process" in text.lower() or "Per-host allowlisting stays in-process" in text
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS-only")
