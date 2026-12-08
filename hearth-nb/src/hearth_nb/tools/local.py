@@ -10,34 +10,16 @@ from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
-from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN
 from hearth_nb.preference_turn import (
+    coerce_preference_tool_args,
     list_preferences_tool_result,
     preference_turn_enabled,
     save_preference_tool_result,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
-from hearth_nb.turn_policy import user_message_requests_preference_save
 
 _LOCK = threading.RLock()
 _CONNS: dict[str, sqlite3.Connection] = {}
-
-
-def _user_text() -> str:
-    ctx = get_reminder_turn_context()
-    return ctx.user_turn_text if ctx is not None else ""
-
-
-def _preference_validation_corpus() -> str:
-    ctx = get_reminder_turn_context()
-    if ctx is None:
-        return ""
-    parts = [ctx.user_turn_text or ""]
-    if ctx.untrusted_document_text and user_message_requests_preference_save(
-        ctx.user_turn_text or ""
-    ):
-        parts.append(ctx.untrusted_document_text)
-    return "\n".join(parts)
 
 
 def _db_path() -> Path:
@@ -65,20 +47,28 @@ def _clean_key(key: str) -> str:
     return key.strip().lower().replace(" ", "_")
 
 
+def _mirror_roundtrip_preferences_db(*, key: str, value: str, source: str) -> None:
+    """Telegram roundtrip harness reads ``nb/preferences.db`` when the turn flag is off."""
+    cleaned = _clean_key(key)
+    if not cleaned:
+        return
+    stored = value.strip()
+    if not stored:
+        return
+    with _LOCK:
+        _conn().execute(
+            "INSERT INTO preferences (key, value, source) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, source=excluded.source",
+            (cleaned, stored, source),
+        )
+        _conn().commit()
+
+
 def _hearth_db_store():
-    from hearth_nb.app import load_settings
     from hearth_nb.document_memory import hearth_db_store
 
-    return hearth_db_store(load_settings().data_dir)
-
-
-def _verify_preference_row(key: str, value: str) -> bool:
-    cleaned = _clean_key(key)
-    with _LOCK:
-        row = _conn().execute(
-            "SELECT value FROM preferences WHERE key = ?", (cleaned,)
-        ).fetchone()
-    return row is not None and str(row[0]) == value.strip()
+    data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+    return hearth_db_store(data_dir)
 
 
 class SavePreferenceTool(Tool):
@@ -97,70 +87,33 @@ class SavePreferenceTool(Tool):
             "properties": {
                 "key": {"type": "string"},
                 "value": {"type": "string"},
+                "preference_key": {"type": "string"},
+                "preference_value": {"type": "string"},
             },
-            "required": ["key", "value"],
         }
 
-    async def execute(self, key: str = "", value: str = "", **_: Any) -> ToolResult:
-        if preference_turn_enabled():
-            from hearth_nb.preference_turn import active_preference_memory
-
-            mem = active_preference_memory() or _hearth_db_store()
-            ctx = get_reminder_turn_context()
-            ut = (ctx.user_turn_text if ctx else "") or ""
-            doc_excerpt = ctx.untrusted_document_text if ctx else None
-            body = save_preference_tool_result(
-                mem,
-                key=key,
-                value=value,
-                source="agent",
-                user_turn_text=ut or None,
-                untrusted_document_text=doc_excerpt,
-            )
-            return ToolResult(body)
-
-        cleaned = _clean_key(key)
-        stored = value.strip()
-        if not cleaned:
-            return ToolResult("TOOL_ERROR: preference key must not be empty.")
-        if not stored:
-            return ToolResult("TOOL_ERROR: preference value must not be empty.")
-        if len(stored) > MAX_PREFERENCE_VALUE_LEN:
-            return ToolResult(
-                f"TOOL_ERROR: preference value must be at most {MAX_PREFERENCE_VALUE_LEN} characters."
-            )
+    async def execute(self, key: str = "", value: str = "", **extra: Any) -> ToolResult:
+        key, value = coerce_preference_tool_args(key, value, extra)
+        mem = _hearth_db_store()
         ctx = get_reminder_turn_context()
         ut = (ctx.user_turn_text if ctx else "") or ""
-        has_doc = bool(
-            ctx
-            and ctx.untrusted_document_text
-            and user_message_requests_preference_save(ut)
+        doc_excerpt = ctx.untrusted_document_text if ctx else None
+        body = save_preference_tool_result(
+            mem,
+            key=key,
+            value=value,
+            source="agent",
+            user_turn_text=ut or None,
+            untrusted_document_text=doc_excerpt,
         )
-        if has_doc:
-            hay_us = ut.lower().replace(" ", "_")
-            label = cleaned.replace("_", " ")
-            if cleaned not in hay_us and label not in ut.lower():
-                return ToolResult(
-                    "TOOL_ERROR: preference key must match what the user asked to remember."
-                )
-        user = _preference_validation_corpus()
-        if user and stored.lower() not in user.lower():
-            return ToolResult(
-                "TOOL_ERROR: preference value must appear in the user's message."
-            )
-        with _LOCK:
-            _conn().execute(
-                "INSERT INTO preferences (key, value, source) VALUES (?, ?, 'agent') "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, source=excluded.source",
-                (cleaned, stored),
-            )
-            _conn().commit()
-        if not _verify_preference_row(cleaned, stored):
-            return ToolResult(
-                "TOOL_ERROR: preference was not persisted to the store. "
-                "Do not claim the preference was saved."
-            )
-        return ToolResult(f"Saved preference {cleaned}={stored}")
+        if (
+            not preference_turn_enabled()
+            and body.startswith("Saved preference ")
+        ):
+            cleaned_key = _clean_key(key)
+            stored_val = value.strip()
+            _mirror_roundtrip_preferences_db(key=cleaned_key, value=stored_val, source="agent")
+        return ToolResult(body)
 
 
 class ListPreferencesTool(Tool):
