@@ -83,6 +83,7 @@ _RE_SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
 _RE_THE_ORDINAL = re.compile(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 _RE_NEXT_MONTH = re.compile(r"\bnext\s+month\b", re.I)
 _RE_NEXT_WEEK = re.compile(r"\bnext\s+week\b", re.I)
+_RE_THIS_WEEK = re.compile(r"\bthis\s+week\b", re.I)
 _RE_CLOCK_AT = re.compile(
     r"\bat\s+(?:noon|midnight|(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?)\b", re.I
 )
@@ -294,6 +295,7 @@ def _parse_named_month_day(low: str, ref: date) -> date | None:
 
 
 def _parse_slash_date(low: str, ref: date) -> date | None:
+    """Parse ``M/D`` or ``M/D/YY`` as US month/day (not day/month)."""
     match = _RE_SLASH_DATE.search(low)
     if match is None:
         return None
@@ -336,6 +338,12 @@ def _parse_ordinal_day(low: str, ref: date) -> date | None:
     return candidate
 
 
+def _this_week_range(ref: date) -> tuple[date, date]:
+    """Inclusive range from *ref* through the Sunday ending the current ISO week."""
+    sunday = ref + timedelta(days=(6 - ref.weekday()) % 7)
+    return ref, sunday
+
+
 def _next_week_range(ref: date) -> tuple[date, date]:
     this_monday = ref - timedelta(days=ref.weekday())
     next_monday = this_monday + timedelta(days=7)
@@ -354,11 +362,12 @@ def _next_month_range(ref: date) -> tuple[date, date]:
     return start, end
 
 
-def _parse_clock_window(low: str) -> tuple[int, int, int, int, str] | None:
+def _parse_clock_window(low: str) -> tuple[int, int, str] | None:
+    """Return local start hour, minute, and label for a clock-time phrase."""
     if re.search(r"\b(?:at\s+)?noon\b", low):
-        return 12, 0, 13, 0, "at noon"
+        return 12, 0, "at noon"
     if re.search(r"\b(?:at\s+)?midnight\b", low):
-        return 0, 0, 1, 0, "at midnight"
+        return 0, 0, "at midnight"
     match = _RE_CLOCK_AT.search(low) or _RE_CLOCK_BARE.search(low)
     if match is None:
         return None
@@ -366,9 +375,8 @@ def _parse_clock_window(low: str) -> tuple[int, int, int, int, str] | None:
     minute = int(match.group(2) or 0)
     meridian = match.group(3).lower()
     hour24 = hour12 % 12 + (12 if meridian == "p" else 0)
-    end_h = min(hour24 + 1, 24)
     clock_lbl = f"at {hour12}{'' if minute == 0 else f':{minute:02d}'}{meridian}m"
-    return hour24, minute, end_h, 0, clock_lbl
+    return hour24, minute, clock_lbl
 
 
 def _unresolved_query(ref: datetime, tz: ZoneInfo, text: str) -> CalendarQuery:
@@ -393,8 +401,9 @@ def parse_calendar_query(
             start_h, end_h, part_lbl = lo, hi, f" {part}"
             break
     clock = _parse_clock_window(low)
+    clock_start_min = 0
     if clock is not None:
-        start_h, _, end_h, _, clock_lbl = clock
+        start_h, clock_start_min, clock_lbl = clock
         part_lbl = ""
     else:
         clock_lbl = ""
@@ -408,6 +417,9 @@ def parse_calendar_query(
     elif _RE_NEXT_WEEK.search(low):
         range_start, range_end = _next_week_range(ref.date())
         lbl = "next week"
+    elif _RE_THIS_WEEK.search(low):
+        range_start, range_end = _this_week_range(ref.date())
+        lbl = "this week"
     elif "tomorrow" in low:
         day, lbl = (ref + timedelta(days=1)).date(), "tomorrow"
     elif "today" in low or "tonight" in low:
@@ -435,12 +447,13 @@ def parse_calendar_query(
         end = datetime.combine(range_end, dt_time(23, 59, 59), tzinfo=tz)
     else:
         assert day is not None
-        start = datetime.combine(day, dt_time(start_h, clock[1] if clock else 0), tzinfo=tz)
-        end = (
-            datetime.combine(day, dt_time(23, 59, 59), tzinfo=tz)
-            if end_h >= 24
-            else datetime.combine(day, dt_time(end_h), tzinfo=tz)
-        )
+        start = datetime.combine(day, dt_time(start_h, clock_start_min), tzinfo=tz)
+        if clock is not None:
+            end = start + timedelta(hours=1)
+        elif end_h >= 24:
+            end = datetime.combine(day, dt_time(23, 59, 59), tzinfo=tz)
+        else:
+            end = datetime.combine(day, dt_time(end_h), tzinfo=tz)
     label = " ".join(p for p in (lbl, clock_lbl, part_lbl.strip()) if p).strip()
     if not label and day is not None:
         label = day.strftime("%A")

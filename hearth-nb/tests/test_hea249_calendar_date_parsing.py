@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -43,22 +43,80 @@ def test_explicit_dates_and_ranges(
 
 
 @pytest.mark.parametrize(
-    "text,exp_hour_start,exp_hour_end,exp_label_parts",
+    "text,exp_start,exp_end,exp_label_parts",
     [
-        ("what's on at noon", 12, 13, ("today", "at noon")),
-        ("anything at 3pm today", 15, 16, ("today", "at 3pm")),
-        ("any meetings at 10:30 am?", 10, 11, ("today", "at 10:30am")),
+        (
+            "what's on at noon",
+            (12, 0),
+            (13, 0),
+            ("today", "at noon"),
+        ),
+        (
+            "anything at 3pm today",
+            (15, 0),
+            (16, 0),
+            ("today", "at 3pm"),
+        ),
+        (
+            "any meetings at 10:30 am?",
+            (10, 30),
+            (11, 30),
+            ("today", "at 10:30am"),
+        ),
     ],
 )
 def test_clock_times_default_to_today(
-    text: str, exp_hour_start: int, exp_hour_end: int, exp_label_parts: tuple[str, ...]
+    text: str,
+    exp_start: tuple[int, int],
+    exp_end: tuple[int, int],
+    exp_label_parts: tuple[str, ...],
 ) -> None:
     q = parse_calendar_query(text, tz_name=TZ, reference_utc=REF_DEC)
     assert q.resolved is True
-    assert q.start_local.hour == exp_hour_start
-    assert q.end_local.hour == exp_hour_end
+    assert (q.start_local.hour, q.start_local.minute) == exp_start
+    assert (q.end_local.hour, q.end_local.minute) == exp_end
     for part in exp_label_parts:
         assert part in q.label
+
+
+def test_clock_time_late_evening_one_hour_window() -> None:
+    q = parse_calendar_query("anything at 11pm", tz_name=TZ, reference_utc=REF_DEC)
+    assert (q.start_local.hour, q.start_local.minute) == (23, 0)
+    assert q.end_local.date() == q.start_local.date() + timedelta(days=1)
+    assert (q.end_local.hour, q.end_local.minute) == (0, 0)
+
+    q2 = parse_calendar_query("meetings at 11:30pm today", tz_name=TZ, reference_utc=REF_DEC)
+    assert (q2.start_local.hour, q2.start_local.minute) == (23, 30)
+    assert q2.end_local.date() == q2.start_local.date() + timedelta(days=1)
+    assert (q2.end_local.hour, q2.end_local.minute) == (0, 30)
+
+
+def test_clock_time_dst_spring_forward() -> None:
+    """March 14, 2027 2:30am America/Los_Angeles is inside the DST gap; must not crash."""
+    ref = datetime(2027, 3, 14, 10, 0, tzinfo=ZoneInfo(TZ))
+    q = parse_calendar_query("anything at 2:30am today", tz_name=TZ, reference_utc=ref)
+    assert q.resolved is True
+    assert q.start_local.tzinfo == ZoneInfo(TZ)
+    assert q.end_local - q.start_local == timedelta(hours=1)
+
+
+def test_slash_date_us_month_day_and_explicit_past_year() -> None:
+    """Slash dates are US M/D; an explicit year is honored even when before *ref*."""
+    q = parse_calendar_query("what's on 3/15", tz_name=TZ, reference_utc=REF_DEC)
+    assert q.start_local.date() == datetime(2027, 3, 15).date()
+
+    ref = datetime(2026, 6, 1, 9, 0, tzinfo=ZoneInfo(TZ))
+    q_past = parse_calendar_query("what's on 1/10/2025", tz_name=TZ, reference_utc=ref)
+    assert q_past.start_local.date() == datetime(2025, 1, 10).date()
+
+
+def test_this_week_range_through_sunday() -> None:
+    """Tuesday ref → today through Sunday in the user's timezone."""
+    q = parse_calendar_query("what's on this week", tz_name=TZ, reference_utc=REF_DEC)
+    assert q.resolved is True
+    assert q.label == "this week"
+    assert q.start_local.date() == REF_DEC.date()
+    assert q.end_local.date() == datetime(2026, 12, 13).date()
 
 
 def test_month_boundary_ordinal() -> None:
