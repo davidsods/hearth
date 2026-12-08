@@ -323,6 +323,18 @@ def _hex_peer(rem: str) -> tuple[str | None, int | None]:
     return None, None
 
 
+def _is_local_resolver_connect(host: str, port: int) -> bool:
+    """Stub-resolver connects (systemd-resolved on 127.0.0.53:53) are not egress."""
+    if port != 53:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _peer_host_port(address: Any) -> tuple[str, int] | None:
     if not isinstance(address, tuple) or len(address) < 2:
         return None
@@ -347,6 +359,8 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
     if peer is None:
         return
     host, port = peer
+    if _is_local_resolver_connect(host, port):
+        return
     try:
         ipaddress.ip_address(host)
         resolved: str | None = host
