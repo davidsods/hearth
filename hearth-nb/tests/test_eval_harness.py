@@ -25,8 +25,11 @@ REGRESSION_CASES: tuple[tuple[str, str], ...] = (
 
 def _env() -> dict[str, str]:
     env = os.environ.copy()
-    env["PYTHONPATH"] = f"{REPO / 'hearth-nb' / 'src'}:{REPO / 'src'}" + (
-        f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+    env["PYTHONPATH"] = (
+        f"{REPO / 'hearth-nb-dev' / 'src'}:{REPO / 'hearth-nb' / 'src'}:{REPO / 'src'}"
+        + (
+            f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
+        )
     )
     env.setdefault("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     return env

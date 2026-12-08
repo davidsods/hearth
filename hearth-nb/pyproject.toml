@@ -39,6 +39,12 @@ dev = [
     "pytest>=8,<9",
 ]
 # Eval/RT/CI tooling: install separately in monorepo (`pip install -e hearth-nb-dev`).
+contacts = [
+    # MIT — macOS Contacts read path (HEA-92). Installed on darwin only.
+    "pyobjc-core==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Contacts==13.1; sys_platform == 'darwin'",
+]
 # macOS-only Playwright (Apache-2.0). Omitted on Linux CI via the environment marker.
 browser = [
     "playwright==1.49.1; sys_platform == 'darwin'",

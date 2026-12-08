@@ -53,6 +53,7 @@ _LOOKUP_TOOLS = frozenset(
         "list_skills",
         "search_email",
         "list_calendar_events",
+        "find_contact",
         "list_reminders",
     }
 )

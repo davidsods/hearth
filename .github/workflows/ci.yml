@@ -122,8 +122,17 @@ jobs:
           pip install --no-deps -e hearth-nb-dev
       - name: hearth-nb must not import hearth_daemon (HEA-238)
         run: |
-          ! rg -n '^\s*(from|import)\s+hearth_daemon' hearth-nb/src || \
-            (echo "hearth_daemon import under hearth-nb/src" && exit 1)
+          if command -v rg >/dev/null 2>&1; then
+            if rg -n '^\s*(from|import)\s+hearth_daemon' hearth-nb/src; then
+              echo "hearth_daemon import under hearth-nb/src" >&2
+              exit 1
+            fi
+          else
+            if grep -E -rn '^\s*(from|import)\s+hearth_daemon' hearth-nb/src; then
+              echo "hearth_daemon import under hearth-nb/src" >&2
+              exit 1
+            fi
+          fi
       - name: Bundled daemon install smoke (no gh, no clone)
         run: bash scripts/ci-bundled-daemon-smoke.sh
       - name: Bundled hearth-nb install smoke (offline bootstrap)
@@ -234,9 +243,11 @@ jobs:
           .venv-egress-nb/bin/python -m pip install -U pip
           .venv-egress-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-egress-nb/bin/python -m pip install --no-deps -e hearth-nb
+          .venv-egress-nb/bin/python -m pip install --no-deps -e hearth-nb-dev
           python -m venv .venv-egress-daemon
           .venv-egress-daemon/bin/python -m pip install -U pip
           .venv-egress-daemon/bin/python -m pip install -e ".[dev]"
+          .venv-egress-daemon/bin/python -m pip install --no-deps -e hearth-nb-dev
       - name: Warm tiktoken cache (before egress audit)
         run: |
           mkdir -p "${{ runner.temp }}/tiktoken-cache"

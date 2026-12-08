@@ -326,7 +326,13 @@ class EvalRuntime:
                     return unsupported_eval_output(
                         "nb engine refused turn (mock, or inbound document with DOCUMENT_QA off)"
                     )
-                from hearth_nb_dev.eval.agent_entry import run_nb_full_agent_turn
+                try:
+                    from hearth_nb_dev.eval.agent_entry import run_nb_full_agent_turn
+                except ImportError as exc:
+                    raise ImportError(
+                        "nb eval engine requires hearth-nb-dev "
+                        "(pip install --no-deps -e hearth-nb-dev)"
+                    ) from exc
 
                 try:
                     return await run_nb_full_agent_turn(

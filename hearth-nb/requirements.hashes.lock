@@ -2080,6 +2080,9 @@ pyee==12.0.0 \
     --hash=sha256:7b14b74320600049ccc7d0e0b1becd3b4bd0a03c745758225e31a59f4095c990 \
     --hash=sha256:c480603f4aa2927d4766eb41fa82793fe60a82cbfdb8d688e0d08c55a534e145
     # via playwright
+pyobjc-framework-contacts==13.1 ; sys_platform == "darwin" \
+    --hash=sha256:0f8eb79c9d6a33fcdf5ef7b4fa2a3979ca1110d5613789c1672467b79f83c80d
+    # via hearth-nb (HEA-92 Contacts read)
 pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
     --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
