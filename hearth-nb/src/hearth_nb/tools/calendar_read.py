@@ -7,6 +7,7 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.calendar_read import (
+    CALENDAR_DAY_UNRESOLVED_MSG,
     format_calendar_reply,
     list_events_for_query,
     nb_calendar_read_enabled,
@@ -44,6 +45,8 @@ class ListCalendarEventsTool(Tool):
         if not user_text:
             return ToolResult("TOOL_ERROR: Need a date phrase from the user.")
         query = parse_calendar_query(user_text, tz_name=default_user_timezone())
+        if not query.resolved:
+            return ToolResult(CALENDAR_DAY_UNRESOLVED_MSG)
         with tool_call_id_context():
             result = await to_thread_with_context(list_events_for_query, query)
         return ToolResult(format_calendar_reply(query, result))
