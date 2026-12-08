@@ -53,9 +53,15 @@ _SHORTCUT_RUN = re.compile(
     re.I,
 )
 _SHORTCUT_LIST = re.compile(
-    r"\b(?:list|show)\b(?:\s+(?:my|apple|available|all|the))*\s+shortcuts?\b"
+    r"\b(?:list|show)\b(?:\s+(?:me\s+)?(?:my|apple|available|all|the))?"
+    r"(?:\s+[a-z][\w'-]*){0,6}\s+shortcuts?\b"
+    r"|\bmy\s+shortcuts?\b"
     r"|\b(?:what|which)\s+shortcuts?\s+(?:do\s+i\s+have|are\s+(?:there|available))\b"
     r"|\bshortcuts?\s+(?:do\s+i\s+have|are\s+(?:there|available)|available)\b",
+    re.I,
+)
+_SHORTCUTS_AS_FEATURE = re.compile(
+    r"\b(?:with|using|via)\s+shortcuts?\b",
     re.I,
 )
 
@@ -87,9 +93,13 @@ def user_message_requests_shortcut(text: str) -> bool:
         return True
     if user_message_requests_shortcut_run(text):
         return True
+    if _SHORTCUTS_AS_FEATURE.search(lowered):
+        return False
+    if _SHORTCUT_LIST.search(lowered):
+        return True
     if _OTHER_CAPABILITY_CONTEXT.search(lowered):
         return False
-    return _SHORTCUT_LIST.search(lowered) is not None
+    return False
 
 
 SHORTCUT_TOOL_NAMES = frozenset({"list_shortcuts", "run_shortcut"})
