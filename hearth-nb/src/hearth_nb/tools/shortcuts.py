@@ -39,17 +39,37 @@ def nb_shortcuts_enabled() -> bool:
 # Apple Shortcut turns, not every sentence that contains the word "shortcut".
 # "add keyboard shortcuts to my todo list" must keep the list tools.
 _SHORTCUT_WORD = re.compile(r"\bshortcuts?\b", re.I)
+_KEYBOARD_OR_UI_SHORTCUT = re.compile(
+    r"\bkeyboard\s+shortcuts?\b|\bhotkeys?\b|\bkey\s+bindings?\b",
+    re.I,
+)
+# When these dominate the message, "shortcuts" usually means UI hotkeys, not Shortcuts.app.
+_OTHER_CAPABILITY_CONTEXT = re.compile(
+    r"\b(?:calendar|todo|grocery|groceries|reminder|meeting|appointments?|settings?\s+app)\b",
+    re.I,
+)
 _SHORTCUT_RUN = re.compile(
     r"\b(?:run|execute|trigger|launch)\b(?:\s+\w+){0,12}\s+shortcuts?\b",
     re.I,
 )
 _SHORTCUT_LIST = re.compile(
-    r"\b(?:list|show)\b(?:\s+\w+){0,6}\s+shortcuts?\b"
-    r"|\b(?:what|which)\s+shortcuts?\b"
-    r"|\b(?:my|available|the)\s+shortcuts\b"
+    r"\b(?:list|show)\b(?:\s+(?:my|apple|available|all|the))*\s+shortcuts?\b"
+    r"|\b(?:what|which)\s+shortcuts?\s+(?:do\s+i\s+have|are\s+(?:there|available))\b"
     r"|\bshortcuts?\s+(?:do\s+i\s+have|are\s+(?:there|available)|available)\b",
     re.I,
 )
+
+
+def user_message_requests_shortcut_run(text: str) -> bool:
+    """True when the user asked to run (not merely list) an Apple Shortcut."""
+    lowered = text.strip().lower()
+    if not lowered or _SHORTCUT_WORD.search(lowered) is None:
+        return False
+    if _KEYBOARD_OR_UI_SHORTCUT.search(lowered):
+        return False
+    if "apple shortcut" in lowered and re.search(r"\brun\b", lowered):
+        return True
+    return _SHORTCUT_RUN.search(lowered) is not None
 
 
 def user_message_requests_shortcut(text: str) -> bool:
@@ -61,9 +81,15 @@ def user_message_requests_shortcut(text: str) -> bool:
     lowered = text.strip().lower()
     if not lowered or _SHORTCUT_WORD.search(lowered) is None:
         return False
+    if _KEYBOARD_OR_UI_SHORTCUT.search(lowered):
+        return False
     if "apple shortcut" in lowered:
         return True
-    return _SHORTCUT_RUN.search(lowered) is not None or _SHORTCUT_LIST.search(lowered) is not None
+    if user_message_requests_shortcut_run(text):
+        return True
+    if _OTHER_CAPABILITY_CONTEXT.search(lowered):
+        return False
+    return _SHORTCUT_LIST.search(lowered) is not None
 
 
 SHORTCUT_TOOL_NAMES = frozenset({"list_shortcuts", "run_shortcut"})

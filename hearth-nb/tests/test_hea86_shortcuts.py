@@ -1164,6 +1164,25 @@ def test_flag_off_keyboard_shortcuts_todo_stays_a_list_action(
     assert classify_turn_intent(phrase) == TurnIntent.NAMED_LIST
 
 
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "show my calendar appointments with shortcuts",
+        "what shortcuts should I add to my todo app",
+        "available shortcuts in the settings app",
+    ],
+)
+def test_shortcut_intent_does_not_overmatch_other_capabilities(
+    monkeypatch: pytest.MonkeyPatch, phrase: str
+) -> None:
+    from hearth_nb.tools.shortcuts import user_message_requests_shortcut
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_LISTS_ENABLED", raising=False)
+    assert user_message_requests_shortcut(phrase) is False
+    assert classify_turn_intent(phrase) != TurnIntent.SHORTCUT
+
+
 def test_keyboard_shortcuts_todo_keeps_list_tools_when_flag_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -203,6 +203,8 @@ def _sample_once() -> None:
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     lines: list[str] = []
     for host, port, pid, local_endpoint, socket_id in connections:
+        if _is_local_resolver_connect(host, port):
+            continue
         record: dict[str, Any] = {
             "ts": ts,
             "host": host,

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any, Sequence
 
 from hearth_nb.action_verify import (
@@ -12,24 +11,14 @@ from hearth_nb.action_verify import (
 )
 from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
-_SHORTCUT_LIST_CUES = (
-    "list",
-    "what shortcuts",
-    "which shortcuts",
-    "show",
-    "do i have",
-    "available",
-)
-
-
 def user_message_requests_shortcut_list(text: str) -> bool:
     """True when the user asked to enumerate shortcuts, not run one."""
-    lowered = (text or "").strip().lower()
-    if "shortcut" not in lowered:
-        return False
-    if re.search(r"\brun\b", lowered) and "list" not in lowered:
-        return False
-    return any(cue in lowered for cue in _SHORTCUT_LIST_CUES)
+    from hearth_nb.tools.shortcuts import (
+        user_message_requests_shortcut,
+        user_message_requests_shortcut_run,
+    )
+
+    return user_message_requests_shortcut(text) and not user_message_requests_shortcut_run(text)
 
 
 def format_list_shortcuts_reply(tool_content: str) -> str:
