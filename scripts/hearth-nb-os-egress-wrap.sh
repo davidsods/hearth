@@ -18,7 +18,8 @@ _strip_proxy_env() {
 }
 
 _enforce="${HEARTH_NB_OS_EGRESS_ENFORCE:-}"
-case "${_enforce,,}" in
+_enforce_lower="$(printf '%s' "${_enforce}" | tr '[:upper:]' '[:lower:]')"
+case "${_enforce_lower}" in
   1 | true | yes | on) ;;
   *)
     if [[ -n "${HEARTH_DATA_DIR:-}" ]]; then

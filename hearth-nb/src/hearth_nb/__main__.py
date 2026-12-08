@@ -23,9 +23,6 @@ def main() -> None:
     from hearth_nb.os_egress import require_os_egress_sandbox_when_enforced
 
     require_os_egress_sandbox_when_enforced()
-    from hearth_nb.egress import maybe_install_egress_hooks
-
-    maybe_install_egress_hooks()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
         from hearth_nb.local_backup import backup_enabled
 
@@ -46,8 +43,10 @@ def main() -> None:
         print(__version__)
         raise SystemExit(0)
     if command in ("doctor", "--doctor"):
+        from hearth_nb.egress import maybe_install_egress_hooks
         from hearth_nb.doctor import run_doctor
 
+        maybe_install_egress_hooks()
         raise SystemExit(run_doctor())
     if command == "cutover":
         from hearth_nb.cutover import assert_nb_bootstrap_allowed, assert_nb_may_use_telegram_source
@@ -65,8 +64,10 @@ def main() -> None:
             raise SystemExit(1) from exc
         raise SystemExit(0)
     if command in ("status", "--status"):
+        from hearth_nb.egress import maybe_install_egress_hooks
         from hearth_nb.status_cli import run_status
 
+        maybe_install_egress_hooks()
         raise SystemExit(run_status())
     if command == "backup":
         from hearth_nb.local_backup import backup_enabled
@@ -85,9 +86,14 @@ def main() -> None:
             assert_nb_may_use_telegram_source()
         except (MissingTelegramToken, RuntimeError, ValueError) as exc:
             _exit_for_telegram_refusal(exc)
+        # Import nanobot/hearth stack before egress hooks so import-time work is
+        # not mistaken for unattributed connects (and webui lazy aliases stay off).
         from hearth_nb.channels.telegram import run_telegram_bot
+        from hearth_nb.egress import maybe_install_egress_hooks
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
+
+        maybe_install_egress_hooks()
 
         async def _telegram_with_channel_egress() -> None:
             async with channel_egress_lifecycle("telegram", egress_hosts=TELEGRAM_API_HOSTS):
