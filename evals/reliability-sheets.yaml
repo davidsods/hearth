@@ -1,4 +1,6 @@
-# Hermetic spreadsheet tool routing (HEA-221). Requires HEARTH_NB_SHEETS_ENABLED in CI env.
+# Spreadsheet tool routing (HEA-221): hermetic coverage is in hearth-nb pytest; this YAML
+# runs on the Mac with --engine nb and a real model (not --mock; mock GAPs every case).
+# Requires HEARTH_NB_SHEETS_ENABLED on the eval host.
 name: hearth-reliability-sheets
 evaluators:
   - NoToolSyntaxInReply: {}

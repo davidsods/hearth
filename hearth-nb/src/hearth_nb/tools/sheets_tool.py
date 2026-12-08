@@ -9,6 +9,7 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.document_memory import document_memory_store
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.sheets import (
     SheetQuery,
     TableData,
@@ -155,10 +156,11 @@ class QuerySpreadsheetTool(Tool):
                 "TOOL_ERROR: I could not compute that from the spreadsheet "
                 f"({filename}). Check the column has numeric values."
             )
-        return ToolResult(
+        raw = (
             f"Computed from {Path(filename).name}: {computed.label} = {computed.value} "
             f"({computed.detail})."
         )
+        return ToolResult(sanitize_document_text(raw))
 
 
 def sheets_tools() -> list[Tool]:

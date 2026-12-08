@@ -10,18 +10,27 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.app import chat, load_settings
-from hearth_nb.document_memory import document_memory_store
+from hearth_nb.document_memory import HearthDbStore, document_memory_store
+from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.prompt import user_messages_for_document_view
 from hearth_nb.documents.sheets import (
+    SHEET_MAX_ROWS,
+    SpreadsheetStoreError,
     TableData,
     build_spreadsheet_handle_summary,
     spreadsheet_prompt_has_cell_values,
     table_from_payload,
     table_to_payload,
+    validate_table_for_storage,
 )
 from hearth_nb.documents.types import InboundDocument
-from hearth_nb.intent_router import TurnIntent, classify_turn_intent, build_turn_route
+from hearth_nb.intent_router import (
+    TurnIntent,
+    build_turn_route,
+    classify_turn_intent,
+    resolve_turn_route,
+)
 from hearth_nb.tool_prepare import SPREADSHEET_INTENT_TOOLS, offered_tools_for_user_turn
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
@@ -59,6 +68,22 @@ def _combined_user_prompt(fake_ollama: FakeOllamaServer) -> str:
     body = fake_ollama.state.chat_requests[-1]
     messages = body.get("messages") or []
     return "\n".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
+
+
+def test_resolve_turn_route_offers_spreadsheet_tool_gpt_oss(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "gpt-oss:20b")
+    fake_ollama.state.model_name = "gpt-oss:20b"
+    settings = load_settings()
+    route = asyncio.run(
+        resolve_turn_route("What is the total of the sales column?", settings)
+    )
+    assert route.tool_allowlist is not None
+    assert QUERY_SPREADSHEET_TOOL_NAME in route.tool_allowlist
 
 
 def test_intent_router_offers_spreadsheet_tool_llama_and_gpt(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,3 +276,89 @@ def test_flag_off_unchanged_for_csv(
     )
     assert "couldn't read" in reply.lower()
     assert not fake_ollama.state.chat_requests
+
+
+def test_six_thousand_row_csv_stores_no_cell_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHEETS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    path = tmp_path / "huge.csv"
+    rows = [["Month", "Sales"]] + [[f"M{i}", f"CELL{i}"] for i in range(SHEET_MAX_ROWS + 1)]
+    _write_csv(path, rows)
+    settings = load_settings()
+    memory = document_memory_store(settings.data_dir)
+    outcome = asyncio.run(
+        ingest_inbound_document(
+            settings,
+            memory,
+            "chat-huge-csv",
+            "Here is the sheet",
+            InboundDocument(
+                filename="huge.csv",
+                file_key="huge",
+                path=path,
+                mime_type="text/csv",
+            ),
+        )
+    )
+    assert not outcome.ok
+    assert "too large" in outcome.user_message.lower()
+    stored = memory.get_thread_document("chat-huge-csv")
+    assert stored is None
+
+
+def test_validate_table_rejects_oversize_cell() -> None:
+    table = TableData(headers=("A",), rows=(("x" * 40_000,),))
+    with pytest.raises(SpreadsheetStoreError):
+        validate_table_for_storage(table)
+
+
+def test_validate_table_rejects_oversize_serialized_grid() -> None:
+    wide = "z" * 400
+    rows = tuple((wide,) for _ in range(SHEET_MAX_ROWS))
+    table = TableData(headers=("Col",), rows=rows)
+    with pytest.raises(SpreadsheetStoreError):
+        validate_table_for_storage(table)
+
+
+def test_malformed_stored_table_still_returns_document(tmp_path: Path) -> None:
+    import json
+
+    db = tmp_path / "hearth.db"
+    store = HearthDbStore(db)
+    body = json.dumps(
+        {
+            "segments": ["SPREADSHEET_HANDLE=thread"],
+            "table": {"headers": "not-a-list", "rows": []},
+        }
+    )
+    with store._conn:  # noqa: SLF001 — seed corrupt legacy row
+        store._conn.execute(
+            """
+            INSERT INTO thread_documents (
+                chat_id, file_key, filename, kind, body_json, chars_total,
+                pages_total, last_segment_start, last_segment_end, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+            """,
+            (
+                "chat-bad-table",
+                "k",
+                "data.csv",
+                "csv",
+                body,
+                10,
+                1,
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        store._conn.commit()
+    stored = store.get_thread_document("chat-bad-table")
+    assert stored is not None
+    assert stored.table is None
+    assert stored.segments == ("SPREADSHEET_HANDLE=thread",)

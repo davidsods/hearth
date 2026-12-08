@@ -51,6 +51,8 @@ def oversize_reply(max_bytes: int) -> str:
 def user_message_for_reason(reason: str, *, max_bytes: int) -> str:
     if reason == "oversize":
         return oversize_reply(max_bytes)
+    if reason == "sheet_grid_oversize":
+        return "That spreadsheet is too large to read."
     if reason == "timeout":
         return TIMEOUT_REPLY
     return COULD_NOT_READ

@@ -28,6 +28,11 @@ logger = logging.getLogger(__name__)
 SHEET_MAX_ROWS = 5_000
 SHEET_MAX_COLUMNS = 64
 SHEET_SAMPLE_ROWS = 5
+SHEET_MAX_CELL_CHARS = 32_768
+# Keep stored JSON below get_thread_document's read cap (1.5M chars).
+SHEET_MAX_STORED_JSON_CHARS = 1_200_000
+
+SHEET_GRID_TOO_LARGE = "That spreadsheet is too large to read."
 
 SheetOp = Literal["sum", "mean", "min", "max", "count", "group_max"]
 
@@ -243,7 +248,7 @@ def parse_tabular_file(
             table=None,
             summary="",
             reason="oversize",
-            user_message=user_message_for_reason("oversize", max_bytes=max_bytes),
+            user_message=SHEET_GRID_TOO_LARGE,
         )
     summary = build_table_summary(table)
     return TabularParseResult(
@@ -254,6 +259,20 @@ def parse_tabular_file(
         reason="ok",
         user_message="",
     )
+
+
+def csv_data_row_count(path: Path) -> int:
+    """Count non-empty data rows after the header row (for sheets extract limits)."""
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        raise OSError("binary csv")
+    text = raw.decode("utf-8", errors="replace")
+    rows_out = 0
+    for row in csv.reader(text.splitlines()):
+        if not any(cell.strip() for cell in row):
+            continue
+        rows_out += 1
+    return max(0, rows_out - 1)
 
 
 def _read_csv(path: Path) -> TableData | None:
@@ -338,6 +357,26 @@ def build_spreadsheet_handle_summary(
         "min/max, counts, and other answers from this file.",
     ]
     return sanitize_document_text("\n".join(lines))
+
+
+class SpreadsheetStoreError(Exception):
+    """Stored grid rejected (oversize payload or cell); carries a user-facing message."""
+
+    def __init__(self, user_message: str) -> None:
+        super().__init__(user_message)
+        self.user_message = user_message
+
+
+def validate_table_for_storage(table: TableData) -> None:
+    """Reject tables that would exceed SQLite body_json limits at write time."""
+    for row in table.rows:
+        for cell in row:
+            if len(cell) > SHEET_MAX_CELL_CHARS:
+                raise SpreadsheetStoreError(SHEET_GRID_TOO_LARGE)
+    payload = table_to_payload(table)
+    serialized = json.dumps({"segments": ["x"], "table": payload}, ensure_ascii=False)
+    if len(serialized) > SHEET_MAX_STORED_JSON_CHARS:
+        raise SpreadsheetStoreError(SHEET_GRID_TOO_LARGE)
 
 
 def table_to_payload(table: TableData) -> dict[str, object]:

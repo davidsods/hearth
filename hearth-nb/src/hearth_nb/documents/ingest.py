@@ -98,9 +98,11 @@ async def ingest_inbound_document(
             and result.kind in {"csv", "xlsx"}
         ):
             from hearth_nb.documents.sheets import (
+                SpreadsheetStoreError,
                 build_spreadsheet_handle_summary,
                 parse_tabular_file,
                 table_to_payload,
+                validate_table_for_storage,
             )
             from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 
@@ -111,34 +113,86 @@ async def ingest_inbound_document(
                     mime_type=document.mime_type,
                     max_bytes=max_bytes,
                 )
-                if parsed.ok and parsed.table is not None:
-                    handle_text = build_spreadsheet_handle_summary(
+                if not parsed.ok or parsed.table is None:
+                    result = ExtractResult(
+                        ok=False,
+                        kind=result.kind,
                         filename=result.filename,
-                        table=parsed.table,
+                        segments=(),
+                        chars_total=0,
+                        pages_total=result.pages_total,
+                        reason=parsed.reason or "corrupt",
+                        user_message=parsed.user_message
+                        or user_message_for_reason(
+                            parsed.reason or "corrupt", max_bytes=max_bytes
+                        ),
+                        error_type="",
                     )
-                    segments = [handle_text]
-                    chars_total = len(handle_text)
-                    table_payload = table_to_payload(parsed.table)
-        try:
-            memory.upsert_thread_document(
-                chat_id,
-                file_key=file_key,
-                filename=result.filename,
-                kind=result.kind,
-                segments=segments,
-                chars_total=chars_total,
-                pages_total=result.pages_total or len(segments),
-                table_payload=table_payload,
-            )
-            stored = True
-        except Exception as exc:
-            logger.warning(
-                "Document store failed reason=store_error error_type=%s",
-                type(exc).__name__,
-            )
-            result = _failure(
-                "corrupt", filename, max_bytes=max_bytes, error_type=type(exc).__name__
-            )
+                else:
+                    try:
+                        validate_table_for_storage(parsed.table)
+                    except SpreadsheetStoreError as exc:
+                        result = ExtractResult(
+                            ok=False,
+                            kind=result.kind,
+                            filename=result.filename,
+                            segments=(),
+                            chars_total=0,
+                            pages_total=result.pages_total,
+                            reason="sheet_grid_oversize",
+                            user_message=exc.user_message,
+                            error_type="SpreadsheetStoreError",
+                        )
+                    else:
+                        handle_text = build_spreadsheet_handle_summary(
+                            filename=result.filename,
+                            table=parsed.table,
+                        )
+                        segments = [handle_text]
+                        chars_total = len(handle_text)
+                        table_payload = table_to_payload(parsed.table)
+        if result.ok:
+            try:
+                memory.upsert_thread_document(
+                    chat_id,
+                    file_key=file_key,
+                    filename=result.filename,
+                    kind=result.kind,
+                    segments=segments,
+                    chars_total=chars_total,
+                    pages_total=result.pages_total or len(segments),
+                    table_payload=table_payload,
+                )
+                stored = True
+            except SpreadsheetStoreError as exc:
+                logger.warning(
+                    "Document store failed reason=spreadsheet_oversize error_type=SpreadsheetStoreError"
+                )
+                failed = _failure(
+                    "sheet_grid_oversize",
+                    filename,
+                    max_bytes=max_bytes,
+                    error_type="SpreadsheetStoreError",
+                )
+                result = ExtractResult(
+                    ok=False,
+                    kind=result.kind,
+                    filename=result.filename,
+                    segments=(),
+                    chars_total=0,
+                    pages_total=result.pages_total,
+                    reason=failed.reason,
+                    user_message=exc.user_message,
+                    error_type=failed.error_type,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Document store failed reason=store_error error_type=%s",
+                    type(exc).__name__,
+                )
+                result = _failure(
+                    "corrupt", filename, max_bytes=max_bytes, error_type=type(exc).__name__
+                )
 
     kept = dispose_download(
         document.path,

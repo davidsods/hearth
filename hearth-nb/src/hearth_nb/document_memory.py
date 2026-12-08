@@ -89,8 +89,24 @@ class HearthDbStore:
     ) -> None:
         body: dict[str, object] = {"segments": segments}
         if table_payload is not None:
+            from hearth_nb.documents.sheets import (
+                SpreadsheetStoreError,
+                table_from_payload,
+                validate_table_for_storage,
+            )
+
+            try:
+                validate_table_for_storage(table_from_payload(table_payload))
+            except ValueError as exc:
+                raise SpreadsheetStoreError(
+                    "That spreadsheet is too large to read."
+                ) from exc
             body["table"] = table_payload
         payload = json.dumps(body, ensure_ascii=False)
+        if len(payload) > 1_500_000:
+            from hearth_nb.documents.sheets import SpreadsheetStoreError
+
+            raise SpreadsheetStoreError("That spreadsheet is too large to read.")
         updated = _utc_now()
         with self._lock:
             self._conn.execute(
@@ -171,8 +187,8 @@ class HearthDbStore:
 
                 table = table_from_payload(raw_table)
             except Exception:
-                logger.warning("Stored document skipped reason=stored_spreadsheet_invalid")
-                return None
+                logger.warning("Stored document table invalid; continuing without grid")
+                table = None
         return StoredDocument(
             chat_id=str(chat_id),
             file_key=str(row["file_key"]),
