@@ -464,7 +464,8 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.responses[service] = "pid = \(pid)\nruns = 1"
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertTrue(await DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+        let live = await DaemonManager.shared.isLiveProcessRunningForTests(label: label)
+        XCTAssertTrue(live)
     }
 
     func testIsLiveProcessRunningFalseWhenPidIsNotLive() async {
@@ -474,7 +475,8 @@ final class HearthEngineStoreTests: XCTestCase {
         fake.responses[service] = "pid = 1\nruns = 1"
         DaemonManager.launchctlRunner = fake
 
-        XCTAssertFalse(await DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+        let live = await DaemonManager.shared.isLiveProcessRunningForTests(label: label)
+        XCTAssertFalse(live)
     }
 
     func testNbDoctorTimeoutIsTreatedAsUnhealthy() async throws {
