@@ -126,7 +126,7 @@ def test_tool_profile_none_lists_no_working_tools(
     fake_ollama: FakeOllamaServer,
 ) -> None:
     _env(monkeypatch, tmp_path, fake_ollama.base_url)
-    asyncio.run(chat("What is 2+2?"))
+    asyncio.run(chat("What is the capital of France?"))
     body = fake_ollama.state.chat_requests[-1]
     system = _system_text(body)
     assert "(none this turn)" in system

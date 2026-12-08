@@ -259,13 +259,13 @@ def test_progress_context_does_not_change_model_request(tmp_path: Path) -> None:
         progress = TelegramTurnProgress(channel, "1")
 
         async def _off() -> None:
-            await chat("What is 2+2?", settings=settings, chat_id="1")
+            await chat("What is the capital of France?", settings=settings, chat_id="1")
 
         async def _on() -> None:
             await progress.start()
             token = bind_telegram_turn_progress(progress)
             try:
-                await chat("What is 2+2?", settings=settings, chat_id="1")
+                await chat("What is the capital of France?", settings=settings, chat_id="1")
             finally:
                 reset_telegram_turn_progress(token)
                 await progress.finish()
