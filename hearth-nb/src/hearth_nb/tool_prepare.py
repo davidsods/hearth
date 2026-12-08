@@ -15,6 +15,12 @@ SEARCH_WEB_TOOL_NAME = "search_web"
 WEB_PRESEARCH_TOOL_NAMES = frozenset({SEARCH_WEB_TOOL_NAME, RESEARCH_WEB_TOOL_NAME})
 WEB_INTENT_TOOLS = frozenset(WEB_PRESEARCH_TOOL_NAMES)
 WEB_FETCH_ONLY_TOOLS = frozenset({RESEARCH_WEB_TOOL_NAME})
+BROWSER_READ_INTENT_TOOLS = frozenset({
+    "browser_open",
+    "browser_read",
+    "browser_extract",
+    "browser_find_links",
+})
 SAVE_PREFERENCE_TOOL_NAME = "save_preference"
 PROPOSE_SKILL_TOOL_NAME = "propose_skill"
 SEARCH_LOCAL_FILES_TOOL_NAME = "search_local_files"
@@ -28,6 +34,21 @@ SKILL_INTENT_TOOLS = frozenset(
 )
 EVERYDAY_INTENT_TOOLS = frozenset({"everyday_compute"})
 SPREADSHEET_INTENT_TOOLS = frozenset({"query_spreadsheet"})
+
+
+def web_research_tool_allowlist(user_text: str) -> frozenset[str]:
+    """Tool names for ``TurnIntent.WEB_RESEARCH`` after URL vs search routing."""
+    from hearth_nb.browser.flags import nb_browser_enabled
+    from hearth_nb.turn_policy import (
+        user_message_contains_https_url,
+        user_message_wants_browser_read_turn,
+    )
+
+    stripped = (user_text or "").strip()
+    if nb_browser_enabled() and user_message_wants_browser_read_turn(stripped):
+        return BROWSER_READ_INTENT_TOOLS
+    fetch_only = user_message_contains_https_url(stripped)
+    return WEB_FETCH_ONLY_TOOLS if fetch_only else WEB_INTENT_TOOLS
 
 
 def _catalog_tool_priority(names: list[str]) -> list[str]:
