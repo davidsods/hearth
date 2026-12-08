@@ -15,14 +15,17 @@ _LABELED_BARE = re.compile(
     r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*[:=]\s*"
     r"([A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
-# Whole numeric tokens (decimals, comma groups, optional $/minus) — never split 12.50 -> 12, 50.
+_NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
+# Whole numeric tokens (decimals, comma groups, dotted runs, optional $/minus).
 _NUMERIC_TOKEN = re.compile(
     r"(?<![\d.,])"
     r"(?:[$€£])?-?"
-    r"(?P<num>(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+))"
+    r"(?P<num>(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)+|\d+))"
     r"(?!\d)"
 )
-_NUMERIC_FRAGMENT = re.compile(r"^[$€£]?-?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?$")
+_NUMERIC_FRAGMENT = re.compile(
+    r"^[$€£]?-?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)+|\d+\.\d+|\d+)$"
+)
 # Short-digit suspects only when the user clearly asks for a quantity or number.
 # Bare "count"/"amount" in unrelated questions (e.g. "token count" meaning tally
 # of types) are excluded to avoid over-stripping grounded short digits.
@@ -95,7 +98,7 @@ def _is_numeric_fragment(fragment: str) -> bool:
     if not _NUMERIC_FRAGMENT.fullmatch(frag):
         return False
     norm = _normalize_numeric_token(frag)
-    return bool(re.fullmatch(r"\d+(?:\.\d+)?", norm))
+    return bool(re.fullmatch(r"\d+(?:\.\d+)*", norm))
 
 
 def _in_corpus(fragment: str, corpus: str) -> bool:
@@ -138,13 +141,39 @@ def _looks_token_like(token: str) -> bool:
     return False
 
 
-def suspect_strings_in_reply(reply: str, *, user_text: str = "") -> list[str]:
+def _suspect_strings_in_reply_flag_off(reply: str) -> list[str]:
+    """Main-branch harvest (HEA-222); used when empty-claims remediation is off."""
     text = reply or ""
     found: list[str] = []
     seen: set[str] = set()
-    check_short_numbers = (
-        _empty_claim_remediation_enabled() and _user_asks_for_number(user_text)
-    )
+
+    def add(raw: str) -> None:
+        key = raw.casefold()
+        if key in seen or len(raw) < 4:
+            return
+        seen.add(key)
+        found.append(raw)
+
+    for match in _ALNUM_RUN.finditer(text):
+        candidate = match.group(1)
+        if _looks_token_like(candidate):
+            add(candidate)
+    for match in _LABELED_QUOTED.finditer(text):
+        add(match.group(1))
+    for match in _LABELED_BARE.finditer(text):
+        add(match.group(1))
+    for match in _NUMBER.finditer(text):
+        add(match.group(1))
+    return found
+
+
+def suspect_strings_in_reply(reply: str, *, user_text: str = "") -> list[str]:
+    if not _empty_claim_remediation_enabled():
+        return _suspect_strings_in_reply_flag_off(reply)
+    text = reply or ""
+    found: list[str] = []
+    seen: set[str] = set()
+    check_short_numbers = _user_asks_for_number(user_text)
 
     def add(raw: str) -> None:
         key = raw.casefold()

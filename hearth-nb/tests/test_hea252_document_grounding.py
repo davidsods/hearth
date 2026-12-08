@@ -2,13 +2,58 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from hearth_nb.documents.grounding import (
     _HONEST_MISS,
     enforce_document_answer_grounding,
     invented_document_strings,
     strip_invented_document_content,
+    suspect_strings_in_reply,
 )
+
+# Origin/main harvest reference (flag-off parity).
+_MAIN_ALNUM_RUN = re.compile(
+    r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9_-]{6,}[A-Za-z0-9])(?![A-Za-z0-9])"
+)
+_MAIN_LABELED_QUOTED = re.compile(
+    r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*"
+    r"[:=]\s*[\"']([^\"']{4,})[\"']"
+)
+_MAIN_LABELED_BARE = re.compile(
+    r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*[:=]\s*"
+    r"([A-Za-z0-9][A-Za-z0-9._-]{3,})"
+)
+_MAIN_NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
+
+
+def _main_branch_suspect_strings(reply: str) -> list[str]:
+    """Copy of origin/main suspect_strings_in_reply for regression checks."""
+    from hearth_nb.documents.grounding import _looks_token_like
+
+    text = reply or ""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str) -> None:
+        key = raw.casefold()
+        if key in seen or len(raw) < 4:
+            return
+        seen.add(key)
+        found.append(raw)
+
+    for match in _MAIN_ALNUM_RUN.finditer(text):
+        candidate = match.group(1)
+        if _looks_token_like(candidate):
+            add(candidate)
+    for match in _MAIN_LABELED_QUOTED.finditer(text):
+        add(match.group(1))
+    for match in _MAIN_LABELED_BARE.finditer(text):
+        add(match.group(1))
+    for match in _MAIN_NUMBER.finditer(text):
+        add(match.group(1))
+    return found
 
 _NEEDLE = "hearth-roundtrip-doc-pdf"
 
@@ -203,3 +248,47 @@ def test_flag_off_numeric_substring_grounding_unchanged(
         reply, document_excerpt=doc, user_text="What number is listed?"
     )
     assert "12" not in invented
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The list price is 12.50 per unit.",
+        "Invoice total $42.50 due today.",
+        "We shipped 1,200 widgets last quarter.",
+        "The answer is 4242.",
+        "Authenticate with HEARTH-TOKEN-1234 please.",
+    ],
+)
+def test_flag_off_suspect_harvest_matches_main_branch(
+    monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", raising=False)
+    assert suspect_strings_in_reply(reply, user_text="ignored") == _main_branch_suspect_strings(
+        reply
+    )
+
+
+def test_dotted_numeric_run_harvested_as_one_suspect(hea252_enabled: None) -> None:
+    reply = "Use build 9.9.9 instead."
+    suspects = suspect_strings_in_reply(reply, user_text="What version?")
+    assert "9.9.9" in suspects
+    assert "9" not in suspects
+
+
+def test_dotted_version_in_doc_grounds_reply(hea252_enabled: None) -> None:
+    doc = "Current release is v1.2.3 on all hosts."
+    reply = "The deployed version is 1.2.3."
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="What version is deployed?"
+    )
+    assert "1.2.3" not in invented
+
+
+def test_invented_dotted_numeric_run_flagged(hea252_enabled: None) -> None:
+    doc = "No semver in this file."
+    reply = "You should upgrade to 9.9.9 immediately."
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="What version should I use?"
+    )
+    assert "9.9.9" in invented
