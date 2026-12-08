@@ -7,6 +7,7 @@ import builtins
 import getpass
 import logging
 import re
+import uuid
 
 import httpx
 import pytest
@@ -14,9 +15,8 @@ import pytest
 from hearth_nb import web_search_runtime as runtime
 from hearth_nb.tools.pool import build_hearth_tool_pool
 
-# The runtime reads HEARTH_TAVILY_API_KEY; the bare name is covered too.
-_KEY_VARS = ("TAVILY_API_KEY", "HEARTH_TAVILY_API_KEY")
-_SENTINEL = "tvly-SENTINEL0123456789abcdefghijklmnop"
+# Names that must not supply the key. The value is a runtime probe, not a credential.
+_KEY_VARS = ("TAVILY_API_KEY", "HEARTH_TAVILY_API_KEY", "HEARTH_NB_TAVILY_API_KEY")
 _KEY_SHAPED = re.compile(r"tvly-[A-Za-z0-9]{8,}|\b[A-Za-z0-9]{32,}\b")
 
 
@@ -27,7 +27,12 @@ def web(monkeypatch, tmp_path, caplog):
     state["keychain_key"] = ""
     monkeypatch.setenv("HOME", str(tmp_path))
     # An inherited egress log would trigger real DNS lookups and file appends.
-    for name in (*_KEY_VARS, "HEARTH_WEB_RESEARCH_ENABLED", "HEARTH_EGRESS_LOG"):
+    for name in (
+        *_KEY_VARS,
+        "HEARTH_NB_TAVILY_ENABLED",
+        "HEARTH_WEB_RESEARCH_ENABLED",
+        "HEARTH_EGRESS_LOG",
+    ):
         monkeypatch.delenv(name, raising=False)
 
     class FakeDDGS:
@@ -58,8 +63,8 @@ def web(monkeypatch, tmp_path, caplog):
         pytest.fail("web search must never prompt the user")
 
     monkeypatch.setattr("ddgs.DDGS", FakeDDGS)
-    monkeypatch.setattr(runtime.subprocess, "run", keychain)
-    monkeypatch.setattr(runtime.httpx, "post", post)
+    monkeypatch.setattr("hearth_nb.tavily_search.subprocess.run", keychain)
+    monkeypatch.setattr("hearth_nb.tavily_search.httpx.post", post)
     monkeypatch.setattr(builtins, "input", no_prompt)
     monkeypatch.setattr(getpass, "getpass", no_prompt)
     monkeypatch.setattr(runtime, "_BACKEND_COOLDOWNS", {})
@@ -100,25 +105,22 @@ def test_exhausted_rotation_without_key_stays_silent_about_keys(web, caplog, cap
     result = _search()
     assert "TOOL_ERROR" in result
     assert web["engines"] == [*runtime._SEARCH_BACKENDS, *runtime._SUPPLEMENT_BACKENDS]
-    assert len(web["keychain"]) == 1
+    assert web["keychain"] == []
     assert web["posts"] == []
     _assert_no_key_talk(_output(caplog, capsys) + result)
 
 
 @pytest.mark.parametrize("rows", [[{"href": "https://ok.test/page"}], []], ids=["free-ok", "fallback"])
-@pytest.mark.parametrize("source", ["env", "keychain"])
-def test_configured_key_never_reaches_logs(web, monkeypatch, caplog, capsys, rows, source) -> None:
-    if source == "env":
-        for name in _KEY_VARS:
-            monkeypatch.setenv(name, _SENTINEL)
-    else:
-        web["keychain_key"] = f"{_SENTINEL}\n"
+def test_flag_off_ignores_env_and_keychain(web, monkeypatch, caplog, capsys, rows) -> None:
+    probe = "probe-" + uuid.uuid4().hex
+    for name in _KEY_VARS:
+        monkeypatch.setenv(name, probe)
+    web["keychain_key"] = probe + "\n"
     web["rows"] = rows
     result = _search()
-    # The optional slot is only used after the free rotation fails.
-    assert [body["api_key"] for _, body in web["posts"]] == ([] if rows else [_SENTINEL])
-    # The keychain is read only when the fallback needs a key the env lacks.
-    assert len(web["keychain"]) == (1 if source == "keychain" and not rows else 0)
+    assert web["keychain"] == []
+    assert web["posts"] == []
     text = _output(caplog, capsys) + result
-    assert _SENTINEL not in text
+    assert probe not in text
     assert not _KEY_SHAPED.search(text), text
+    _assert_no_key_talk(text)

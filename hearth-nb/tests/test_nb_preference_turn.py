@@ -179,7 +179,8 @@ def test_apply_preference_recall_skipped_when_flag_off(
         )
     )
     assert setup.early_reply is None
-    assert setup.store is None
+    assert setup.store is not None
+    assert state.memory is setup.store
 
 
 def test_chat_recall_uses_model_when_flag_off(

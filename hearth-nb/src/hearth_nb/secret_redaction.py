@@ -24,6 +24,7 @@ _GENERIC_SECRET = re.compile(
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # E.164 or classic US formatting — avoid ISO timestamps and numeric chat ids.
+_TAVILY_KEY = re.compile(r"tvly-[A-Za-z0-9_-]{10,}")
 _PHONE = re.compile(
     r"\+\d{10,15}(?![\w])"
     r"|"
@@ -43,6 +44,7 @@ def redact_secrets(text: str) -> str:
     redacted = _ACCESS_TOKEN_QUERY.sub(r"\1<REDACTED>", redacted)
     redacted = _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
     redacted = _GENERIC_SECRET.sub(r"\1=<REDACTED>", redacted)
+    redacted = _TAVILY_KEY.sub("<REDACTED>", redacted)
     redacted = _EMAIL.sub("<REDACTED_EMAIL>", redacted)
     redacted = _PHONE.sub("<REDACTED_PHONE>", redacted)
     return redacted

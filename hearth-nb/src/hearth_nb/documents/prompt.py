@@ -694,6 +694,47 @@ def user_messages_for_document_view(view: DocumentView) -> list[str]:
     return [file_msg, task]
 
 
+def stored_document_excerpt_for_preference(
+    memory: DocumentMemoryStore,
+    chat_id: str,
+    user_text: str,
+    *,
+    num_ctx: int,
+) -> str | None:
+    """Raw stored excerpt for preference validation (no rendered-document markers)."""
+    stored = memory.get_thread_document(chat_id)
+    if stored is None:
+        return None
+    selected = _select_stored_excerpt(stored, user_text, num_ctx=num_ctx)
+    if selected is None:
+        return None
+    excerpt = (selected[0] or "").strip()
+    return excerpt or None
+
+
+def untrusted_document_text_for_preference_save(
+    *,
+    user_text: str,
+    doc_view: DocumentView | None,
+    file_context: str | None,
+    memory: DocumentMemoryStore,
+    chat_id: str,
+    num_ctx: int,
+) -> str | None:
+    if not user_message_requests_preference_save(user_text):
+        return None
+    if doc_view is not None:
+        excerpt = (doc_view.excerpt or "").strip()
+        return excerpt or None
+    if file_context:
+        excerpt = excerpt_from_rendered_document(file_context)
+        if excerpt:
+            return excerpt
+    return stored_document_excerpt_for_preference(
+        memory, chat_id, user_text, num_ctx=num_ctx
+    )
+
+
 def excerpt_from_rendered_document(model_text: str) -> str:
     lines = model_text.splitlines()
     start_index: int | None = None

@@ -46,7 +46,7 @@ from hearth_nb.ollama_defaults import (
     resolve_default_base_ollama_model,
 )
 from hearth_nb.approvals import ApprovalGate
-from hearth_nb.intent_router import resolve_turn_route
+from hearth_nb.intent_router import TurnIntent, resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
@@ -655,15 +655,16 @@ async def chat(
         turn_route = augment_turn_route_for_enabled_skill(
             user_text, turn_route, skill_rt.registry
         )
-    untrusted_document_text: str | None = None
-    if doc_view is not None:
-        untrusted_document_text = doc_view.excerpt
-    elif file_context:
-        from hearth_nb.documents.prompt import excerpt_from_rendered_document
-        from hearth_nb.turn_policy import user_message_requests_preference_save
+    from hearth_nb.documents.prompt import untrusted_document_text_for_preference_save
 
-        if user_message_requests_preference_save(user_text):
-            untrusted_document_text = excerpt_from_rendered_document(file_context) or None
+    untrusted_document_text = untrusted_document_text_for_preference_save(
+        user_text=user_text,
+        doc_view=doc_view,  # type: ignore[arg-type]
+        file_context=file_context,
+        memory=document_memory_store(settings.data_dir),
+        chat_id=chat_id,
+        num_ctx=settings.ollama_num_ctx,
+    )
     provider = _provider(config, settings)
     turn_source_id = source_message_id
     if turn_source_id is None and nb_reminders_enabled():
@@ -1000,15 +1001,21 @@ async def chat(
         )
         saw_untrusted_history = False
         try:
-            # One replay source. Stored thread history wins so prior rows are not sent again.
-            if history is not None and history.messages(10**12):
-                used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
-                room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
-                budget_chars = max(0, estimated_tokens_to_chars(room))
-                replay = history.messages(budget_chars)
-                saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
-            else:
-                replay = replay_text_messages(prior_messages or ())
+            from hearth_nb.intent_router import TurnIntent
+
+            replay: list[dict[str, Any]] = []
+            # Rewrite turns must not see prior chat (HEA-107). Thread history still
+            # replays for other no-tool turns that omit channel prior_messages (HEA-81).
+            if turn_route.turn_intent != TurnIntent.REWRITE_TRANSLATE:
+                # One replay source. Stored thread history wins so prior rows are not sent again.
+                if history is not None and history.messages(10**12):
+                    used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
+                    room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
+                    budget_chars = max(0, estimated_tokens_to_chars(room))
+                    replay = history.messages(budget_chars)
+                    saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
+                elif not turn_route.omit_model_history:
+                    replay = replay_text_messages(prior_messages or ())
             if replay:
                 messages[1:1] = replay
             result = await AgentRunner().run(spec)

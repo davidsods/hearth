@@ -96,9 +96,46 @@ def test_telegram_send_path_connect_is_attributed(tmp_path: Path, monkeypatch: p
 
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     connect_rows = [row for row in rows if row.get("kind") not in {"tool", "channel"}]
-    assert connect_rows
-    assert connect_rows[0].get("caller") == "telegram"
+    telegram_connects = [row for row in connect_rows if row.get("host") == _TELEGRAM_IP]
+    assert telegram_connects
+    assert telegram_connects[0].get("caller") == "telegram"
     assert summarize(log) == 0
+
+
+def test_sampler_skips_local_resolver_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hearth_nb.egress_logger as egress_mod
+
+    log = tmp_path / "sampler-resolver.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+    egress_mod._log_path = log  # noqa: SLF001
+    monkeypatch.setattr(
+        egress_mod,
+        "_connections_via_lsof",
+        lambda _pids: [("127.0.0.53", 53, 999, "127.0.0.1:52000", "0x1")],
+    )
+    monkeypatch.setattr(egress_mod, "_connections_via_proc", lambda _pids: [])
+    egress_mod._sample_once()
+    assert log.read_text(encoding="utf-8") == ""
+
+
+def test_local_resolver_connect_is_not_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        try:
+            sock.connect(("127.0.0.53", 53))
+        except OSError:
+            pytest.skip("cannot connect to the local resolver stub")
+    finally:
+        sock.close()
+    text = log.read_text(encoding="utf-8") if log.is_file() else ""
+    rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+    assert rows == []
 
 
 def test_channel_span_covers_telegram_ip_without_explicit_caller(tmp_path: Path) -> None:

@@ -6,6 +6,7 @@ import contextvars
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
@@ -58,6 +59,20 @@ def _turn_memory() -> HearthDbStore | None:
 def active_preference_memory() -> HearthDbStore | None:
     """Bound hearth.db for this turn (preference save/list tools)."""
     return _TURN_MEMORY.get()
+
+
+def coerce_preference_tool_args(
+    key: str,
+    value: str,
+    extra: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Normalize model/tool kwargs (common alias shapes) to key/value strings."""
+    payload = extra or {}
+    resolved_key = str(key or payload.get("preference_key") or payload.get("name") or "").strip()
+    resolved_value = str(
+        value or payload.get("preference_value") or payload.get("preference") or ""
+    ).strip()
+    return resolved_key, resolved_value
 
 
 def _preference_key_in_turn(key: str, user_turn_text: str | None) -> bool:
@@ -223,9 +238,8 @@ class ListPreferencesTool(Tool):
     async def execute(self) -> ToolResult:
         mem = _turn_memory()
         if mem is None:
-            from hearth_nb.app import load_settings
-
-            mem = hearth_db_store(load_settings().data_dir)
+            data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+            mem = hearth_db_store(data_dir)
         return ToolResult(list_preferences_tool_result(mem))
 
 
@@ -245,16 +259,17 @@ class SavePreferenceTool(Tool):
             "properties": {
                 "key": {"type": "string"},
                 "value": {"type": "string"},
+                "preference_key": {"type": "string"},
+                "preference_value": {"type": "string"},
             },
-            "required": ["key", "value"],
         }
 
-    async def execute(self, key: str, value: str) -> ToolResult:
+    async def execute(self, key: str = "", value: str = "", **extra: Any) -> ToolResult:
+        key, value = coerce_preference_tool_args(key, value, extra)
         mem = _turn_memory()
         if mem is None:
-            from hearth_nb.app import load_settings
-
-            mem = hearth_db_store(load_settings().data_dir)
+            data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+            mem = hearth_db_store(data_dir)
         ctx = get_reminder_turn_context()
         ut = ctx.user_turn_text if ctx else ""
         doc_excerpt = ctx.untrusted_document_text if ctx else None
@@ -338,10 +353,10 @@ async def apply_preference_turn_before_agent(
     state: TurnIntegrityState,
     tracing_hook: TracingHook,
 ) -> PreferenceTurnSetup:
-    if not preference_turn_enabled():
-        return PreferenceTurnSetup()
     store = hearth_db_store(settings.data_dir)
     state.memory = store
+    if not preference_turn_enabled():
+        return PreferenceTurnSetup(store=store)
     token = _TURN_MEMORY.set(store)
     setup = PreferenceTurnSetup(memory_token=token, store=store)
 
