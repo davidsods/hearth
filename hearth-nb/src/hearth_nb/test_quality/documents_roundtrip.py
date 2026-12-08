@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -11,7 +12,7 @@ from typing import Any, Mapping, Sequence
 
 import yaml
 
-from hearth_nb.preference_turn import preference_turn_enabled
+_PREFERENCE_TURN_ENV = "HEARTH_NB_PREFERENCE_TURN_ENABLED"
 
 _REPO = Path(__file__).resolve().parents[4]
 _DOCUMENTS_YAML = _REPO / "evals" / "roundtrip" / "documents.yaml"
@@ -195,6 +196,17 @@ def _keys_saved_metric(save_calls: Sequence[Mapping[str, Any]]) -> list[str]:
     return keys
 
 
+def _preference_turn_enabled_for_grading() -> bool:
+    """Mirror ``preference_turn_enabled()`` without importing the preference-turn module."""
+    raw = os.environ.get(_PREFERENCE_TURN_ENV)
+    if raw is None or not str(raw).strip():
+        return True
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
+        return False
+    return val in {"1", "true", "yes", "on"}
+
+
 def _preference_value(db_path: Path, key: str) -> str | None:
     """Read one preference row without creating or changing the database."""
     if not db_path.is_file():
@@ -221,7 +233,7 @@ def _preference_is_metric(
     """Verify durable storage for keys this turn's save_preference calls wrote."""
     if hearth_db is None:
         hearth_db = preferences_db.parent / "hearth.db"
-    require_hearth_db = hearth_db.is_file() or preference_turn_enabled()
+    require_hearth_db = hearth_db.is_file() or _preference_turn_enabled_for_grading()
     if require_hearth_db:
         if all(_preference_value(hearth_db, key) == "metric" for key in keys):
             return True, ""

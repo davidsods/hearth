@@ -1211,11 +1211,7 @@ def test_document_case_roundtrip(
 
     validate_documents_yaml()
     suite = load_suite(DOCUMENTS)
-    preferences_db = tmp_path / "nb" / "preferences.db"
-    preferences_db.parent.mkdir()
-    with sqlite3.connect(preferences_db) as conn:
-        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
-        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    _seed_roundtrip_preference_stores(tmp_path / "nb", units="metric")
 
     def _fixture_has_needle(path: Path, needle: str) -> bool:
         if path.suffix.lower() == ".txt":
@@ -1589,6 +1585,23 @@ def _write_case(
     )
     return path
 
+def _seed_roundtrip_preference_stores(nb_dir: Path, *, units: str) -> None:
+    nb_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(nb_dir / "preferences.db") as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES (?, ?, 'agent')", ("units", units))
+    with sqlite3.connect(nb_dir / "hearth.db") as conn:
+        conn.execute(
+            "CREATE TABLE preferences ("
+            "key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+            "source TEXT NOT NULL DEFAULT 'user', updated_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO preferences VALUES (?, ?, 'agent', '2026-01-01T00:00:00+00:00')",
+            ("units", units),
+        )
+
+
 def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: Path) -> None:
     from hearth_daemon.telegram_roundtrip import RoundtripCase, grade_attempt
 
@@ -1604,13 +1617,7 @@ def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: P
         reply_grader="save_preference",
     )
     case.document_path.write_text("Preferred units: metric.\n", encoding="utf-8")
-    db = tmp_path / "nb" / "preferences.db"
-    db.parent.mkdir()
-    import sqlite3
-
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
-        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    _seed_roundtrip_preference_stores(tmp_path / "nb", units="metric")
     traces_path = tmp_path / "traces.db"
     traces_path.write_bytes(b"")
     trace = {
