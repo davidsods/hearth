@@ -175,10 +175,11 @@ def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
 
 
 def user_message_wants_browser_read_turn(text: str) -> bool:
-    """True for URL / open-page / explicit browser-tool turns (HEA-227)."""
-    return user_message_contains_https_url(text) or user_message_wants_browser_read_turn_no_url(
-        text
-    )
+    """True when the user asks for read-only browser tools (explicit cues only).
+
+    Bare https URLs still use research_web_page so dead-link and prefetch paths stay honest.
+    """
+    return user_message_wants_browser_read_turn_no_url(text)
 
 
 # "What is my favorite color?" / "What's my preferred name?"

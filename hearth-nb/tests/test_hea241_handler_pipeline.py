@@ -67,12 +67,14 @@ def _minimal_ctx(settings) -> TurnContext:
 def test_handler_order_pinned() -> None:
     assert HANDLER_ORDER == (
         "undo",
+        "briefing_setup",
         "capabilities_help",
         "notebook_early",
         "weather_early",
         "preference_setup",
         "everyday_early",
         "spreadsheet_early",
+        "send_early",
         "preference_early",
         "rewrite_setup",
         "skill_early",
@@ -81,7 +83,7 @@ def test_handler_order_pinned() -> None:
 
 
 async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    setup_only = {"preference_setup", "rewrite_setup"}
+    setup_only = {"briefing_setup", "preference_setup", "rewrite_setup"}
     handler = next(h for h in registered_handlers() if h.name == handler_name)
     ctx = _minimal_ctx(tracing_settings)
     rt = trace_db.get_tracing(tracing_settings)
@@ -93,10 +95,18 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         return
     if handler_name == "capabilities_help":
         ctx.user_text = "help"
+    if handler_name == "send_early":
+        monkeypatch.delenv("HEARTH_NB_SEND_ENABLED", raising=False)
+        return
     if handler_name == "skill_early":
         monkeypatch.delenv("HEARTH_NB_SKILLS_ENABLED", raising=False)
         if not handler.match(ctx):
             return
+    if handler_name == "briefing_setup":
+        assert handler.match(ctx) in {True, False}
+        outcome = await handler.handle(ctx)
+        assert outcome is None
+        return
     if handler_name in setup_only:
         with trace_db.turn_trace(
             tracing_settings,
@@ -162,3 +172,122 @@ def test_handler_finalize_writes_trace_and_why(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asyncio.run(_exercise_handler(handler_name, tracing_settings, monkeypatch))
+
+
+def test_help_message_with_url_does_not_prefetch(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Help shortcut runs before fetch bind/prefetch (HEA-241 / Codex)."""
+    from hearth_nb.turn.pipeline import run_handler_pipeline
+
+    prefetch_calls = 0
+    bind_calls = 0
+
+    async def _no_prefetch(*args, **kwargs):
+        nonlocal prefetch_calls
+        prefetch_calls += 1
+        return None
+
+    def _no_bind(*args, **kwargs):
+        nonlocal bind_calls
+        bind_calls += 1
+        return object()
+
+    monkeypatch.setattr("hearth_nb.url_prefetch.url_prefetch_user_message", _no_prefetch)
+    monkeypatch.setattr("hearth_nb.turn.trace_scope.bind_fetch_turn_context", _no_bind)
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+
+    ctx = _minimal_ctx(tracing_settings)
+    ctx.user_text = "help https://example.com/page"
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.help.user_message_requests_capabilities_help",
+        lambda t: t.strip().lower().startswith("help"),
+    )
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.help.capabilities_help_turn_reply",
+        lambda t: "I can remember things." if t.strip().lower().startswith("help") else None,
+    )
+
+    reply = asyncio.run(run_handler_pipeline(ctx))
+    assert "remember" in reply.lower()
+    assert prefetch_calls == 0
+    assert bind_calls == 0
+
+
+def test_briefing_context_not_leaked_when_undo_shortcut_wins(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Briefing is set only after undo on main; undo must not inherit prepare-time briefing."""
+    from hearth_nb.briefing import runtime as briefing_runtime
+    from hearth_nb.turn.pipeline import run_handler_pipeline
+
+    briefing_sets = 0
+    real_set = briefing_runtime.set_briefing_turn_context
+
+    def _track_set(ctx):
+        nonlocal briefing_sets
+        briefing_sets += 1
+        return real_set(ctx)
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
+    monkeypatch.setattr(briefing_runtime, "set_briefing_turn_context", _track_set)
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.undo.try_undo_turn_reply",
+        lambda *a, **k: "Restored preference.",
+    )
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.undo.user_message_requests_undo", lambda _: True
+    )
+
+    ctx = _minimal_ctx(tracing_settings)
+    ctx.user_text = "undo"
+    asyncio.run(run_handler_pipeline(ctx))
+    assert briefing_sets == 0
+    assert briefing_runtime.get_briefing_turn_context() is None
+
+
+def test_undo_match_handle_calls_try_undo_once(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls = 0
+
+    def _spy_undo(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "undone"
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setattr("hearth_nb.turn.handlers.undo.try_undo_turn_reply", _spy_undo)
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.undo.user_message_requests_undo", lambda _: True
+    )
+    from hearth_nb.turn.handlers.undo import UndoHandler
+
+    ctx = _minimal_ctx(tracing_settings)
+    ctx.user_text = "undo"
+    handler = UndoHandler()
+    assert handler.match(ctx) is True
+    asyncio.run(handler.handle(ctx))
+    assert calls == 1
+
+
+def test_notebook_match_handle_calls_hook_once(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def _spy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "notebook ok"
+
+    monkeypatch.setattr("hearth_nb.turn.handlers.notebook.try_notebook_early_reply", _spy)
+    from hearth_nb.turn.handlers.notebook import NotebookHandler
+
+    ctx = _minimal_ctx(tracing_settings)
+    ctx.user_text = "list notes"
+    handler = NotebookHandler()
+    assert handler.match(ctx) is True
+    asyncio.run(handler.handle(ctx))
+    assert calls == 1

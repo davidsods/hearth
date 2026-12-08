@@ -85,8 +85,22 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
     )
 
     hook = ctx.tracing_hook
+    send_redact = result.redact_send_history
+    if not send_redact and hook is not None:
+        from hearth_nb.app import _send_privacy_redaction_for_turn
+
+        send_redact = _send_privacy_redaction_for_turn(ctx.state, hook)
     if ctx.traced is not None and ctx.traced.enabled:
-        ctx.traced.final_reply = final
+        traced_final = final
+        if send_redact:
+            from hearth_nb.send.privacy import (
+                mark_send_trace_user_message_redacted,
+                redact_send_trace_final_reply,
+            )
+
+            mark_send_trace_user_message_redacted(ctx.traced)
+            traced_final = redact_send_trace_final_reply(final, is_send_turn=True)
+        ctx.traced.final_reply = traced_final
         if result.tools_invoked is not None:
             ctx.traced.tools_invoked = list(result.tools_invoked)
         elif hook is not None:
@@ -112,30 +126,24 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
             doc_view=ctx.doc_view,
             file_context=ctx.file_context,
             carry_untrusted=result.carry_untrusted,
+            redact_send_history=send_redact or result.redact_send_history,
         )
     return final
 
 
-async def complete_approval_pending_path(ctx: TurnContext, reply: str) -> str:
-    from hearth_nb import tracing as trace_db
-    from hearth_nb.turn.protocol import HandlerResult
-    from hearth_nb.turn_trace import start_turn
+async def complete_approval_pending_path(
+    ctx: TurnContext,
+    reply: str,
+    *,
+    redact_send_history: bool = False,
+) -> str:
+    """Approval replies never enter the traced pipeline (history only on main)."""
+    from hearth_nb.app import _remember_turn
 
-    start_turn()
-    with trace_db.turn_trace(
-        ctx.settings,
-        source="hearth-nb",
-        channel=ctx.trace_channel,
-        chat_id=ctx.chat_id,
-        user_message=ctx.user_text,
-    ) as traced:
-        ctx.traced = traced
-        return await complete_handler_path(
-            ctx,
-            HandlerResult(
-                reply=reply,
-                remember_history=True,
-                close_provider=False,
-                record_why=True,
-            ),
-        )
+    _remember_turn(
+        ctx.history,
+        ctx.user_text,
+        reply,
+        redact_send_history=redact_send_history,
+    )
+    return reply

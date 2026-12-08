@@ -88,6 +88,10 @@ class AgentLoopHandler:
             messages.append({"role": "user", "content": model_line})
         else:
             messages.append({"role": "user", "content": user_message_for_model})
+        # Context budget uses estimate_turn_prompt_tokens (hearth_nb.prompts.loader). The
+        # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
+        # still called it → NameError in nanobot → byte heuristic (~4459) vs ~1100 real tokens
+        # and ContextWindowExceededError at 3072. Restored import in app.py; no budget change.
         spec = AgentRunSpec(
             initial_messages=messages,
             tools=registry,
@@ -182,8 +186,21 @@ class AgentLoopHandler:
                 at_end=ctx.doc_view.at_end,
             )
         final = result.final_content or ""
+        from hearth_nb.app import _send_privacy_redaction_for_turn
+        from hearth_nb.send.privacy import (
+            mark_send_trace_user_message_redacted,
+            redact_send_trace_final_reply,
+        )
+
+        send_history_redact = _send_privacy_redaction_for_turn(state, tracing_hook)
         if ctx.traced is not None and ctx.traced.enabled and result.final_content is not None:
-            ctx.traced.final_reply = result.final_content
+            if send_history_redact:
+                mark_send_trace_user_message_redacted(ctx.traced)
+                ctx.traced.final_reply = redact_send_trace_final_reply(
+                    result.final_content, is_send_turn=True
+                )
+            else:
+                ctx.traced.final_reply = result.final_content
             ctx.traced.tools_invoked = list(tracing_hook.tools_invoked)
         pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
         record_why_for_completed_turn(
@@ -202,6 +219,7 @@ class AgentLoopHandler:
                 doc_view=ctx.doc_view,
                 file_context=ctx.file_context,
                 carry_untrusted=saw_untrusted_history,
+                redact_send_history=send_history_redact,
             )
         if result.error:
             raise RuntimeError(result.error)

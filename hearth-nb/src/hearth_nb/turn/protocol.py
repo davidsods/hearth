@@ -26,6 +26,7 @@ class HandlerResult:
     reset_pref_memory: bool = False
     reset_fetch: bool = False
     reset_briefing: bool = False
+    redact_send_history: bool = False
 
 
 @runtime_checkable

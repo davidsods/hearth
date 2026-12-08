@@ -34,12 +34,18 @@ def _clear_egress_audit_session_after_test() -> None:
 def _reset_hearth_store_caches_between_tests() -> None:
     from hearth_nb.action_journal import reset_journal_store_for_tests
     from hearth_nb.lists.runtime import reset_lists_store_for_tests
+    from hearth_nb.send.delivery_approval import reset_send_delivery_tokens_for_tests
+    from hearth_nb.send.sent_keys import reset_sent_keys_for_tests
     from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 
     reset_hearth_db_cache_for_tests()
     reset_lists_store_for_tests()
     reset_journal_store_for_tests()
+    reset_send_delivery_tokens_for_tests()
+    reset_sent_keys_for_tests()
     yield
     reset_hearth_db_cache_for_tests()
     reset_lists_store_for_tests()
     reset_journal_store_for_tests()
+    reset_send_delivery_tokens_for_tests()
+    reset_sent_keys_for_tests()

@@ -10,7 +10,6 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import ApprovalGate
-from hearth_nb.briefing.runtime import BriefingTurnContext, nb_briefing_enabled, set_briefing_turn_context
 from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
@@ -48,7 +47,7 @@ async def prepare_turn_context(
     reply_target_text: str | None,
     user_id: str | None,
     provider: Any,
-) -> tuple[TurnContext, str | None]:
+) -> tuple[TurnContext, str | None, bool]:
     """Return context and an optional approval-pending reply (handled outside main trace)."""
     from hearth_nb.skills import loader as skill_loader
 
@@ -64,6 +63,11 @@ async def prepare_turn_context(
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         from hearth_nb.approvals import current_approval_user_id
 
+        pending_before = approval_gate.get_pending(chat_id)
+        send_approval_turn = (
+            pending_before is not None
+            and pending_before.action_type == "send_outbound_message"
+        )
         approval_user = str(user_id or current_approval_user_id(chat_id))
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
@@ -91,7 +95,7 @@ async def prepare_turn_context(
                 reply_target_text=reply_target_text,
                 user_id=user_id,
             )
-            return ctx, pending_reply
+            return ctx, pending_reply, send_approval_turn
 
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
@@ -176,8 +180,6 @@ async def prepare_turn_context(
         from hearth_nb.browser.runtime import begin_browser_turn
 
         begin_browser_turn(user_text)
-    if nb_briefing_enabled():
-        set_briefing_turn_context(BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text))
     from hearth_nb import app as hearth_app
 
     if registry is None:
@@ -235,4 +237,4 @@ async def prepare_turn_context(
         reply_target_text=reply_target_text,
         user_id=user_id,
     )
-    return ctx, None
+    return ctx, None, False

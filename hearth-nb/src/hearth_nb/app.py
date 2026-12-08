@@ -42,6 +42,7 @@ from hearth_nb.ollama_defaults import (
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
@@ -499,6 +500,20 @@ def _tool_output_text(state: TurnIntegrityState) -> list[str]:
     return [rec.content for rec in state.tool_results if (rec.content or "").strip()]
 
 
+def _send_privacy_redaction_for_turn(
+    state: TurnIntegrityState,
+    tracing_hook: TracingHook,
+) -> bool:
+    from hearth_nb.send.privacy import send_privacy_redaction_needed
+
+    if send_privacy_redaction_needed(
+        tools_invoked=tracing_hook.tools_invoked,
+        send_approval_in_turn=tracing_hook.send_approval_in_turn,
+    ):
+        return True
+    return any(rec.name == "send_outbound_message" for rec in state.tool_results)
+
+
 def _remember_turn(
     history: ThreadHistory | None,
     user_text: str,
@@ -508,11 +523,22 @@ def _remember_turn(
     doc_view: object | None = None,
     file_context: str | None = None,
     carry_untrusted: bool = False,
+    redact_send_history: bool = False,
 ) -> None:
     """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
-    sources = _tool_output_text(state) if state is not None else []
+    if redact_send_history:
+        from hearth_nb.send.privacy import (
+            redact_send_trace_final_reply,
+            redact_send_trace_user_message,
+        )
+
+        reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+        user_text = redact_send_trace_user_message(user_text, is_send_turn=True)
+        sources: list[str] = []
+    else:
+        sources = _tool_output_text(state) if state is not None else []
     excerpt = getattr(doc_view, "excerpt", None) if doc_view is not None else None
     if isinstance(excerpt, str) and excerpt.strip():
         sources.append(excerpt)
@@ -574,7 +600,7 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     provider = _provider(config, settings)
-    ctx, approval_pending_reply = await prepare_turn_context(
+    ctx, approval_pending_reply, approval_redact_send_history = await prepare_turn_context(
         user_text,
         settings=settings,
         config=config,
@@ -597,6 +623,7 @@ async def chat(
         provider=provider,
     )
     return await run_chat_handler_pipeline(
-        ctx, approval_pending_reply=approval_pending_reply
+        ctx,
+        approval_pending_reply=approval_pending_reply,
+        approval_redact_send_history=approval_redact_send_history,
     )
-

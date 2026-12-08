@@ -9,8 +9,37 @@ from hearth_nb.turn.registry import registered_handlers
 from hearth_nb.turn.trace_scope import open_trace_scope
 from hearth_nb.turn_trace import start_turn, update_turn
 
+_PRE_TRACE_HANDLER_NAMES = frozenset({"undo", "briefing_setup"})
+_BEFORE_FETCH_HANDLER_NAMES = frozenset({"capabilities_help"})
+
+
+async def _run_matched_handler(ctx: TurnContext, handler) -> str | None:
+    if not handler.match(ctx):
+        return None
+    outcome = await handler.handle(ctx)
+    if outcome is None:
+        return None
+    if outcome.skip_turn_completion:
+        return outcome.reply
+    return await complete_handler_path(ctx, outcome)
+
 
 async def run_handler_pipeline(ctx: TurnContext) -> str:
+    handlers = registered_handlers()
+    by_name = {h.name: h for h in handlers}
+
+    undo = by_name["undo"]
+    if undo.match(ctx):
+        outcome = await undo.handle(ctx)
+        if outcome is not None:
+            if outcome.skip_turn_completion:
+                return outcome.reply
+            return await complete_handler_path(ctx, outcome)
+
+    briefing = by_name["briefing_setup"]
+    if briefing.match(ctx):
+        await briefing.handle(ctx)
+
     start_turn()
     intent = ctx.turn_route.turn_intent
     update_turn(
@@ -25,8 +54,17 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         user_message=ctx.user_text,
     ) as traced:
         ctx.traced = traced
+
+        help_handler = by_name["capabilities_help"]
+        early = await _run_matched_handler(ctx, help_handler)
+        if early is not None:
+            return early
+
         await open_trace_scope(ctx)
-        for handler in registered_handlers():
+
+        for handler in handlers:
+            if handler.name in _PRE_TRACE_HANDLER_NAMES | _BEFORE_FETCH_HANDLER_NAMES:
+                continue
             if not handler.match(ctx):
                 continue
             outcome = await handler.handle(ctx)
@@ -42,7 +80,12 @@ async def run_chat_handler_pipeline(
     ctx: TurnContext,
     *,
     approval_pending_reply: str | None = None,
+    approval_redact_send_history: bool = False,
 ) -> str:
     if approval_pending_reply is not None:
-        return await complete_approval_pending_path(ctx, approval_pending_reply)
+        return await complete_approval_pending_path(
+            ctx,
+            approval_pending_reply,
+            redact_send_history=approval_redact_send_history,
+        )
     return await run_handler_pipeline(ctx)
