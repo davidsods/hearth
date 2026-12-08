@@ -132,9 +132,40 @@ def install_mail_eval_skip() -> None:
     runner._hearth_nb_mail_skip_wrap = True
 
 
+def install_photo_ocrmac_eval_skip() -> None:
+    """Skip ``requires_ocrmac`` cases when ocrmac is not installed (HEA-87)."""
+    import hearth_daemon.eval.runner as runner
+
+    orig = runner.expected_skip_from_metadata
+    if getattr(orig, "_hearth_nb_ocrmac_skip_wrap", False):
+        return
+
+    def _wrapped(metadata: object) -> tuple[bool, str]:
+        skip, reason = orig(metadata)
+        if skip:
+            return skip, reason
+        if not isinstance(metadata, dict) or not metadata.get("requires_ocrmac"):
+            return skip, reason
+        from hearth_nb.photos.ocr import resolve_photo_ocr_backend
+
+        if resolve_photo_ocr_backend() is not None:
+            return skip, reason
+        expected = str(
+            metadata.get("expected_skip_reason") or "requires_ocrmac (Mac + ocrmac only)"
+        )
+        return True, expected
+
+    _wrapped._hearth_nb_ocrmac_skip_wrap = True  # type: ignore[attr-defined]
+    runner.expected_skip_from_metadata = _wrapped
+
+
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
     import hearth_daemon.eval.runner as runner
+    from hearth_nb.eval.browser_fixture import (
+        apply_browser_eval_fixture,
+        clear_browser_eval_fixture,
+    )
     from hearth_nb.eval.calendar_fixture import (
         apply_calendar_eval_fixture,
         clear_calendar_eval_fixture,
@@ -160,6 +191,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_feature_flag_backup: dict[str, str | None] | None = None
         _nb_calendar_fixture: bool = False
         _nb_mail_fixture: bool = False
+        _nb_browser_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
@@ -168,10 +200,22 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
+            self._nb_browser_fixture = apply_browser_eval_fixture(meta)
+            if self._nb_browser_fixture:
+                from hearth_nb.eval.browser_fixture import browser_eval_prompt_base_url
+
+                base = browser_eval_prompt_base_url()
+                if base and isinstance(self.case.inputs, dict):
+                    prompt = str(self.case.inputs.get("prompt") or "")
+                    if "LOCAL_BROWSER_EVAL_BASE" in prompt:
+                        self.case.inputs["prompt"] = prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)
             set_injection_case_metadata(meta)
 
         async def teardown(self, result: object = None) -> None:
             set_injection_case_metadata(None)
+            if self._nb_browser_fixture:
+                clear_browser_eval_fixture()
+                self._nb_browser_fixture = False
             if self._nb_calendar_fixture:
                 clear_calendar_eval_fixture()
                 self._nb_calendar_fixture = False
@@ -203,6 +247,7 @@ def main() -> None:
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
     install_mail_eval_skip()
+    install_photo_ocrmac_eval_skip()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)

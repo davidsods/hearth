@@ -31,7 +31,15 @@ from hearth_nb.egress_hosts import normalize_egress_host
 
 _T = TypeVar("_T")
 
-USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page", "weather_lookup"})
+USER_EGRESS_TOOLS = frozenset({
+    "search_web",
+    "research_web_page",
+    "weather_lookup",
+    "browser_open",
+    "browser_read",
+    "browser_extract",
+    "browser_find_links",
+})
 # CLI spans with no declared hosts. ``run_shortcut`` can still reach the network;
 # see ``SHORTCUT_EGRESS_NOTE``. The frozenset name is historical.
 SHORTCUT_EGRESS_NOTE = (

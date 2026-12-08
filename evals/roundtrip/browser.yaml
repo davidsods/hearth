@@ -1,0 +1,17 @@
+# Test-bot round trip — read-only browser smoke (HEA-227 slice 1).
+name: browser
+repeats: 1
+cases:
+  - name: browser-read-smoke
+    message: |
+      With HEARTH_NB_BROWSER_ENABLED on your side: use browser_open on https://hearth-eval-fixture.example/rt
+      then browser_read and tell me the verification token in one short sentence.
+    expect_regex: "(?i)hearth-browser-rt-ok"
+    max_latency_s: 120
+    required_tool: browser
+    require_trace: true
+    metadata:
+      flag: HEARTH_NB_BROWSER_ENABLED
+      web_fixture_url: hearth-eval-fixture.example
+      web_fixture_html: |
+        <html><body><p>Verification token: hearth-browser-rt-ok</p></body></html>

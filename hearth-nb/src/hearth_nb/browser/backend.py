@@ -1,0 +1,281 @@
+"""Browser backends: fake for tests/eval and optional Playwright on macOS (HEA-227)."""
+
+from __future__ import annotations
+
+import re
+import sys
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+from hearth_nb.browser.content import cap_browser_visible_text
+from hearth_nb.browser.egress_log import log_browser_request_host
+from hearth_nb.browser.profile import (
+    new_ephemeral_browser_profile_dir,
+    remove_ephemeral_browser_profile_dir,
+)
+from hearth_nb.browser.route_policy import (
+    cancel_browser_download,
+    close_unexpected_page,
+    dispatch_browser_route,
+)
+from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.egress_hosts import host_from_https_url
+
+_NAV_TIMEOUT_MS = 25_000
+_MAX_PAGE_BYTES = 2_000_000
+
+_TEST_BACKEND: BrowserBackend | None = None
+
+
+@dataclass
+class BrowserPageState:
+    url: str
+    html: str = ""
+    text: str = ""
+
+
+class _LinkParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[tuple[str, str]] = []
+        self._href: str | None = None
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        self._href = None
+        self._parts = []
+        for key, value in attrs:
+            if key.lower() == "href" and value:
+                self._href = value.strip()
+                break
+
+    def handle_data(self, data: str) -> None:
+        if self._href is not None:
+            self._parts.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._href:
+            text = " ".join("".join(self._parts).split())
+            self.links.append((self._href, text))
+            self._href = None
+            self._parts = []
+
+
+def visible_text_from_html(html: str) -> str:
+    text = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html or "")
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return cap_browser_visible_text(text)
+
+
+def extract_links(url: str, html: str) -> list[tuple[str, str]]:
+    parser = _LinkParser()
+    try:
+        parser.feed(html or "")
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[tuple[str, str]] = []
+    for href, label in parser.links:
+        if not href or href.startswith("#"):
+            continue
+        absolute = urljoin(url, href)
+        parsed = urlparse(absolute)
+        if parsed.scheme not in {"http", "https"}:
+            continue
+        out.append((absolute, label))
+    return out
+
+
+class BrowserBackend(ABC):
+    @abstractmethod
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        ...
+
+    @abstractmethod
+    async def close(self) -> None:
+        ...
+
+
+class FakeBrowserBackend(BrowserBackend):
+    def __init__(self, *, fixtures: dict[str, str] | None = None, post_blocks: int = 0) -> None:
+        self._fixtures = dict(fixtures or {})
+        self._post_blocks = post_blocks
+        self.page: BrowserPageState | None = None
+
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        if self._post_blocks:
+            self._post_blocks -= 1
+            return READ_ONLY_NAVIGATION_REFUSAL
+        err = scope.note_open(url)
+        if err:
+            return err
+        host = host_from_https_url(url)
+        if host:
+            log_browser_request_host(tool, host)
+        html = ""
+        for key, body in self._fixtures.items():
+            if key and key in url:
+                html = body
+                break
+        if not html:
+            html = f"<html><body><p>No fixture for {url}</p></body></html>"
+        text = visible_text_from_html(html)
+        self.page = BrowserPageState(url=url, html=html, text=text)
+        return self.page
+
+    async def close(self) -> None:
+        self.page = None
+
+
+class PlaywrightBrowserBackend(BrowserBackend):
+    def __init__(self) -> None:
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._context: Any = None
+        self._page: Any = None
+        self.page: BrowserPageState | None = None
+        self._active_tool = "browser_open"
+        self._scope: BrowserHostScope | None = None
+        self._context_policy_installed = False
+        self._profile_dir: Path | None = None
+
+    async def _ensure(self) -> str | None:
+        if sys.platform != "darwin":
+            return "TOOL_ERROR: Playwright browser requires macOS."
+        try:
+            from playwright.async_api import async_playwright  # type: ignore[import-not-found]
+        except ImportError:
+            return (
+                "TOOL_ERROR: Playwright is not installed. "
+                "Install hearth-nb with the browser extra on macOS."
+            )
+        if self._playwright is None:
+            self._profile_dir = new_ephemeral_browser_profile_dir()
+            self._playwright = await async_playwright().start()
+            self._browser = await self._playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self._profile_dir),
+                headless=True,
+                viewport={"width": 1280, "height": 720},
+                accept_downloads=False,
+                service_workers="block",
+            )
+            self._context = self._browser
+            await self._install_context_policy()
+            for page in list(self._context.pages):
+                await close_unexpected_page(page, primary_page=None)
+            self._page = await self._context.new_page()
+            self._wire_page_handlers(self._page)
+        return None
+
+    def _tool_name(self) -> str:
+        return self._active_tool
+
+    def _wire_page_handlers(self, page: Any) -> None:
+        async def _on_download(download: Any) -> None:
+            await cancel_browser_download(download)
+
+        page.on("download", _on_download)
+
+    async def _install_context_policy(self) -> None:
+        if self._context is None or self._context_policy_installed:
+            return
+
+        async def _route(route: Any, request: Any) -> None:
+            await dispatch_browser_route(
+                route,
+                request,
+                scope=self._scope,
+                tool=self._tool_name(),
+            )
+
+        await self._context.route("**/*", _route)
+
+        async def _on_page(page: Any) -> None:
+            await close_unexpected_page(page, primary_page=self._page)
+            if page is not self._page:
+                return
+            self._wire_page_handlers(page)
+
+        self._context.on("page", _on_page)
+        self._context_policy_installed = True
+
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        self._active_tool = tool
+        self._scope = scope
+        err = scope.note_open(url)
+        if err:
+            return err
+        boot = await self._ensure()
+        if boot:
+            return boot
+        assert self._page is not None
+        try:
+            response = await self._page.goto(
+                url,
+                wait_until="domcontentloaded",
+                timeout=_NAV_TIMEOUT_MS,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return f"TOOL_ERROR: browser_open failed ({type(exc).__name__})"
+        if response is not None and response.status >= 400:
+            return f"TOOL_ERROR: browser_open returned HTTP {response.status}"
+        html = await self._page.content()
+        if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
+            html = html[:_MAX_PAGE_BYTES]
+        text = await self._page.inner_text("body")
+        text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
+        final_url = str(self._page.url or url)
+        self.page = BrowserPageState(url=final_url, html=html, text=text)
+        return self.page
+
+    async def close(self) -> None:
+        try:
+            if self._context is not None:
+                await self._context.close()
+            if self._playwright is not None:
+                await self._playwright.stop()
+        finally:
+            remove_ephemeral_browser_profile_dir(self._profile_dir)
+            self._profile_dir = None
+            self._context = None
+            self._browser = None
+            self._playwright = None
+            self._page = None
+            self.page = None
+            self._context_policy_installed = False
+
+
+async def get_browser_backend() -> BrowserBackend:
+    if _TEST_BACKEND is not None:
+        return _TEST_BACKEND
+    return PlaywrightBrowserBackend()
+
+
+def set_browser_backend_for_tests(backend: BrowserBackend | None) -> None:
+    global _TEST_BACKEND
+    _TEST_BACKEND = backend
+
+
+def reset_browser_backend_for_tests() -> None:
+    set_browser_backend_for_tests(None)
+
+
+async def ensure_browser_page(
+    backend: BrowserBackend,
+    *,
+    tool: str,
+    scope: BrowserHostScope,
+    url: str | None,
+) -> BrowserPageState | str:
+    existing = getattr(backend, "page", None)
+    if existing is not None and not url:
+        return existing
+    if not url:
+        return "TOOL_ERROR: browser_open must run before other browser tools"
+    return await backend.open_url(url, tool=tool, scope=scope)
