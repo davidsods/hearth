@@ -1000,15 +1000,17 @@ async def chat(
         )
         saw_untrusted_history = False
         try:
-            # One replay source. Stored thread history wins so prior rows are not sent again.
-            if history is not None and history.messages(10**12):
-                used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
-                room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
-                budget_chars = max(0, estimated_tokens_to_chars(room))
-                replay = history.messages(budget_chars)
-                saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
-            else:
-                replay = replay_text_messages(prior_messages or ())
+            replay: list[dict[str, Any]] = []
+            if not turn_route.omit_model_history:
+                # One replay source. Stored thread history wins so prior rows are not sent again.
+                if history is not None and history.messages(10**12):
+                    used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
+                    room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
+                    budget_chars = max(0, estimated_tokens_to_chars(room))
+                    replay = history.messages(budget_chars)
+                    saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
+                else:
+                    replay = replay_text_messages(prior_messages or ())
             if replay:
                 messages[1:1] = replay
             result = await AgentRunner().run(spec)

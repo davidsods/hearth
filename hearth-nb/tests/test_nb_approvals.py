@@ -103,3 +103,33 @@ def test_before_execute_hook_cannot_veto() -> None:
 
     s = inspect.getsource(ex._execute_tool_call_inner)
     assert s.index("before_execute_tool") < s.index("await tool.execute")
+
+
+def test_tagged_pause_again_after_prior_yes_with_thread_history(
+    gate: ApprovalGate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HEA-194/HEA-136: replayed history must not satisfy a new gated action without yes."""
+    monkeypatch.setenv("HEARTH_NB_THREAD_HISTORY_ENABLED", "1")
+    data = tmp_path / "data"
+    (data / "nb").mkdir(parents=True)
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(data))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    from hearth_nb.app import load_settings, remember_channel_turn
+
+    settings = load_settings()
+
+    async def _rounds() -> tuple[int, int]:
+        t = _Stub("clear_list")
+        wrapped = wrap_tool(t, gate=gate, chat_id="h")
+
+        await wrapped.execute(list_name="groceries")
+        assert t.ran == 0 and gate.has_pending("h")
+        approved = gate.handle_user_reply("h", "yes") or ""
+        assert "ran clear_list" in approved and t.ran == 1
+        remember_channel_turn(settings, "h", "yes", approved)
+
+        await wrapped.execute(list_name="chores")
+        return t.ran, int(gate.has_pending("h"))
+
+    runs, paused = asyncio.run(_rounds())
+    assert runs == 1 and paused == 1
