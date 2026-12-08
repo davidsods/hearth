@@ -126,6 +126,8 @@ def _close_proxy_span(span_id: str) -> None:
         return
     from hearth_nb.egress_proxy_client import span_close
 
+    if span_close(span_id):
+        return
     span_close(span_id)
 
 

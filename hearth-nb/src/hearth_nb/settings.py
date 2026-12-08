@@ -100,6 +100,11 @@ class NbSettings(BaseSettings):
         default=None,
         validation_alias="HEARTH_NB_TEST_BOT_TOKEN",
     )
+    egress_permit_span_ttl_sec: float = Field(
+        default=120.0,
+        validation_alias="HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC",
+        description="Proxy permit span TTL when close IPC fails (seconds).",
+    )
 
     @field_serializer("data_dir")
     def _serialize_path(self, value: Path) -> str:

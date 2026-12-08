@@ -58,7 +58,6 @@ def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
         allow_remote_hosts=True,
         ollama_port=11434,
         proxy_port=18443,
-        use_wildcard_remote_ports=False,
     )
     assert "(deny network-outbound)" in text
     assert profile_disallows_broad_loopback(text)
@@ -301,7 +300,7 @@ def test_local_only_policy_documents_egress_proxy() -> None:
     assert "Residual risks" in text
     assert "DNS rebinding" in text
     assert "egress proxy" in text.lower() or "CONNECT proxy" in text
-    assert "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS" in text
+    assert "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS" not in text
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS-only")

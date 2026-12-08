@@ -8,21 +8,57 @@ import socket
 from collections.abc import Iterable
 
 _SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
+_FD_ENV = "HEARTH_NB_EGRESS_PERMIT_FD"
 
 
 def permit_ipc_configured() -> bool:
+    if _permit_fd() is not None:
+        return True
     return bool(os.environ.get(_SOCKET_ENV, "").strip())
 
 
-def _send(payload: dict[str, object]) -> bool:
+def _permit_fd() -> int | None:
+    raw = os.environ.get(_FD_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def dup_permit_socket_to_fd(target_fd: int) -> None:
+    """Connect to the permit socket path and dup the connection onto ``target_fd``."""
     path = os.environ.get(_SOCKET_ENV, "").strip()
     if not path:
-        return False
-    line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        raise OSError("HEARTH_NB_EGRESS_PERMIT_SOCKET is not set")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock.settimeout(2.0)
         sock.connect(path)
+        os.dup2(sock.fileno(), int(target_fd))
+    finally:
+        sock.close()
+
+
+def _open_permit_socket() -> socket.socket | None:
+    fd = _permit_fd()
+    if fd is not None:
+        return socket.socket(fileno=os.dup(fd))
+    path = os.environ.get(_SOCKET_ENV, "").strip()
+    if not path:
+        return None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(path)
+    return sock
+
+
+def _send(payload: dict[str, object]) -> bool:
+    line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+    sock = _open_permit_socket()
+    if sock is None:
+        return False
+    try:
+        sock.settimeout(2.0)
         sock.sendall(line)
         raw = sock.recv(4096)
     except OSError:

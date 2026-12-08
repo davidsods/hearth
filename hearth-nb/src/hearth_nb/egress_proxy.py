@@ -15,6 +15,7 @@ import select
 import socket
 import socketserver
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,8 @@ from hearth_nb.egress_proxy_policy import ConnectVerdict
 from hearth_nb.egress_proxy_policy import evaluate_connect_destination
 from hearth_nb.egress_proxy_policy import ipc_channel_span_valid
 from hearth_nb.egress_proxy_policy import ipc_tool_span_valid
+from hearth_nb.egress_proxy_peer import permit_ipc_peer_authorized
+from hearth_nb.egress_proxy_peer import unix_socket_peer_pid
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
 from hearth_nb.os_egress import log_egress_blocked
 from hearth_nb.os_egress import log_egress_connect
@@ -32,6 +35,8 @@ _LOG = logging.getLogger(__name__)
 
 _DEFAULT_PORT = 18443
 _SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
+_SPAN_TTL_ENV = "HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC"
+_DEFAULT_SPAN_TTL_SEC = 120.0
 _HTTP_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_ALLOW_HTTP"
 _READ_CHUNK = 65_536
 _STOCK_CREATE_CONNECTION = socket.create_connection
@@ -40,12 +45,24 @@ _registry: "PermitRegistry | None" = None
 _registry_lock = threading.Lock()
 
 
+def _permit_span_ttl_sec() -> float:
+    raw = os.environ.get(_SPAN_TTL_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_SPAN_TTL_SEC
+    try:
+        ttl = float(raw)
+    except ValueError:
+        return _DEFAULT_SPAN_TTL_SEC
+    return max(0.001, ttl)
+
+
 @dataclass
 class _SpanRecord:
     span_id: str
     kind: str
     name: str
     redirect_hosts: set[str]
+    opened_at: float
 
 
 class PermitRegistry:
@@ -59,7 +76,23 @@ class PermitRegistry:
         with self._lock:
             self._spans.clear()
 
+    def expire_stale(self, *, now: float | None = None) -> int:
+        moment = time.monotonic() if now is None else now
+        ttl = _permit_span_ttl_sec()
+        removed = 0
+        with self._lock:
+            expired = [
+                span_id
+                for span_id, span in self._spans.items()
+                if moment - span.opened_at > ttl
+            ]
+            for span_id in expired:
+                if self._spans.pop(span_id, None) is not None:
+                    removed += 1
+        return removed
+
     def has_active_span(self) -> bool:
+        self.expire_stale()
         with self._lock:
             return bool(self._spans)
 
@@ -70,6 +103,7 @@ class PermitRegistry:
             )
 
     def active_redirect_hosts(self, tool_names: frozenset[str]) -> frozenset[str]:
+        self.expire_stale()
         with self._lock:
             hosts: set[str] = set()
             for span in self._spans.values():
@@ -92,7 +126,9 @@ class PermitRegistry:
         with self._lock:
             if span_id in self._spans:
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "tool", tool, set())
+            self._spans[span_id] = _SpanRecord(
+                span_id, "tool", tool, set(), time.monotonic()
+            )
         return True
 
     def open_channel(self, span_id: str, channel: str, _requested: list[str]) -> bool:
@@ -101,7 +137,9 @@ class PermitRegistry:
         with self._lock:
             if span_id in self._spans:
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "channel", channel, set())
+            self._spans[span_id] = _SpanRecord(
+                span_id, "channel", channel, set(), time.monotonic()
+            )
         return True
 
     def close(self, span_id: str) -> bool:
@@ -149,6 +187,7 @@ def evaluate_connect_for_proxy(hostname: str, port: int) -> ConnectVerdict:
     if int(port) not in _allowed_connect_ports():
         return ConnectVerdict(False, False, True, "bad-port")
     registry = _get_registry()
+    registry.expire_stale()
     from hearth_nb.egress_proxy_policy import browser_redirect_tool_names
     from hearth_nb.egress_proxy_policy import research_redirect_tool_names
 
@@ -366,6 +405,22 @@ class _PermitUnixServer:
             threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
 
     def _handle_client(self, conn: socket.socket) -> None:
+        peer_pid = unix_socket_peer_pid(conn)
+        if not permit_ipc_peer_authorized(peer_pid):
+            log_egress_blocked(
+                host="permit-ipc",
+                port=0,
+                layer="proxy",
+                detail=f"permit IPC rejected unauthorized peer pid={peer_pid!r}",
+            )
+            try:
+                conn.sendall(
+                    b'{"ok":false,"error":"unauthorized peer"}\n'
+                )
+            except OSError:
+                pass
+            conn.close()
+            return
         try:
             data = b""
             while b"\n" not in data and len(data) < 65_536:
@@ -389,9 +444,9 @@ class _PermitUnixServer:
             conn.close()
 
 
-def permit_socket_sbpl_rule(path: str) -> str:
+def permit_socket_sbpl_deny_rule(path: str) -> str:
     return (
-        '(allow network-outbound (remote unix-socket '
+        '(deny network-outbound (remote unix-socket '
         f'(path-literal "{path}")))'
     )
 

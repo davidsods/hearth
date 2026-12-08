@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +27,7 @@ from hearth_nb.egress_proxy_client import span_open_tool
 from hearth_nb.egress_proxy_client import span_redirect
 from hearth_nb.egress_proxy_policy import static_connect_allowlist_hosts
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
+from hearth_nb.os_egress import profile_denies_permit_socket_path
 from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
 from hearth_nb.os_egress import render_sandbox_profile
 
@@ -45,6 +50,7 @@ def proxy_ipc_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_PEER_PID", str(os.getpid()))
     return sock_path
 
 
@@ -127,14 +133,59 @@ def test_static_allowlist_excludes_tavily_when_disabled(monkeypatch: pytest.Monk
 
 
 def test_render_sandbox_profile_has_no_wildcard_remote_by_default() -> None:
+    permit_path = "/tmp/hearth-nb-permit.sock"
     text = render_sandbox_profile(
         allow_remote_hosts=True,
         ollama_port=11434,
         proxy_port=18443,
-        permit_socket_path="/tmp/hearth-nb-permit.sock",
+        permit_socket_path=permit_path,
     )
     assert profile_excludes_wildcard_remote_ports(text)
     assert sbpl_profile_has_wildcard_remote(text) is False
+    assert profile_denies_permit_socket_path(text, permit_path)
+
+
+def test_permit_ipc_rejects_foreign_peer(proxy_ipc_env: Path) -> None:
+    permit_server = _start_permit_server()
+    script = """
+import os, sys
+from hearth_nb.egress_proxy_client import span_redirect
+ok = span_redirect("foreign-span", "evil.example")
+sys.exit(0 if ok else 1)
+"""
+    env = os.environ.copy()
+    env["HEARTH_NB_EGRESS_PERMIT_SOCKET"] = str(proxy_ipc_env)
+    env["HEARTH_NB_EGRESS_PERMIT_PEER_PID"] = str(os.getpid())
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert evaluate_connect_for_proxy("evil.example", 443).allowed is False
+    finally:
+        permit_server.close()
+
+
+def test_redirect_expires_after_ttl_when_close_fails(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC", "0.05")
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    permit_server = _start_permit_server()
+    try:
+        assert span_open_tool("ttl-span", "research_web_page", ["ttl.example"]) is True
+        assert span_redirect("ttl-span", "ttl.example") is True
+        assert evaluate_connect_for_proxy("ttl.example", 443).allowed is True
+        clock[0] += 0.2
+        assert evaluate_connect_for_proxy("ttl.example", 443).allowed is False
+    finally:
+        permit_server.close()
 
 
 def test_vetted_upstream_refuses_ip_literal() -> None:

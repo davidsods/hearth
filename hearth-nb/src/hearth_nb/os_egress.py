@@ -2,8 +2,9 @@
 
 Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: deny-by-default
 with loopback Ollama, a localhost CONNECT egress proxy port, and mDNSResponder
-for DNS. Optional ``*:443`` / ``*:80`` wildcards are opt-in only. Per-host
-allowlisting is enforced in-process and in the proxy; macOS Seatbelt does not
+for DNS. No ``*:443`` / ``*:80`` wildcards. Permit IPC uses a pre-sandbox fd;
+the profile **denies** the socket path. Per-host allowlisting is enforced
+in-process and in the proxy; macOS Seatbelt does not
 accept non-loopback IP literals in ``remote ip``. No GPL/AGPL deps; subprocesses
 inherit the sandbox.
 """
@@ -29,7 +30,6 @@ from hearth_nb.egress_policy import _resolve_host_ips
 from hearth_nb.egress_policy import sbpl_egress_proxy_loopback_rules
 from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
 from hearth_nb.egress_policy import sbpl_profile_has_wildcard_remote
-from hearth_nb.egress_policy import sbpl_remote_egress_port_rules
 
 _LOG = logging.getLogger(__name__)
 
@@ -43,8 +43,8 @@ CRITICAL_PROFILE_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
 
 _DEFAULT_OLLAMA_PORT = 11434
 _DEFAULT_PROXY_PORT = 18443
-_WILDCARD_PORTS_ENV = "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS"
 _PROXY_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_PORT"
+_PEER_PID_FILE_NAME = "os-egress-permit-peer.pid"
 _PERMIT_SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 
 _PROXY_ENV_VARS: frozenset[str] = frozenset({
@@ -90,10 +90,11 @@ def egress_proxy_port_from_env() -> int:
     return _DEFAULT_PROXY_PORT
 
 
-def os_egress_sbpl_wildcard_ports_enabled() -> bool:
-    """Opt-in ``*:443`` / ``*:80`` SBPL backstop (default off; prefer localhost proxy)."""
-    raw = os.environ.get(_WILDCARD_PORTS_ENV, "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+def egress_permit_peer_pid_path() -> Path | None:
+    data = os.environ.get("HEARTH_DATA_DIR", "").strip()
+    if not data:
+        return None
+    return Path(data).expanduser() / _PEER_PID_FILE_NAME
 
 
 def ollama_loopback_port_from_env() -> int:
@@ -165,23 +166,15 @@ def baseline_policy_allows_plain_http_remote() -> bool:
 def render_sandbox_profile(
     *,
     allow_remote_hosts: bool = True,
-    allow_plain_http_remote: bool | None = None,
     ollama_port: int = _DEFAULT_OLLAMA_PORT,
     proxy_port: int | None = None,
     permit_socket_path: str | None = None,
-    use_wildcard_remote_ports: bool | None = None,
 ) -> str:
-    """Return SBPL text: deny default; loopback Ollama + proxy; optional wildcard ports."""
+    """Return SBPL text: deny default; loopback Ollama + proxy; deny permit IPC path."""
     if proxy_port is None:
         proxy_port = egress_proxy_port_from_env()
     if permit_socket_path is None:
         permit_socket_path = egress_permit_socket_from_env()
-    if use_wildcard_remote_ports is None:
-        use_wildcard_remote_ports = os_egress_sbpl_wildcard_ports_enabled()
-    if allow_plain_http_remote is None:
-        allow_plain_http_remote = (
-            baseline_policy_allows_plain_http_remote() if allow_remote_hosts else False
-        )
     lines = [
         "(version 1)",
         "(deny default)",
@@ -192,7 +185,7 @@ def render_sandbox_profile(
         "(allow iokit-open)",
         "(allow file-read* file-write* file-ioctl file-map-executable)",
     ]
-    if allow_remote_hosts and not use_wildcard_remote_ports:
+    if allow_remote_hosts:
         lines.extend(
             sbpl_egress_proxy_loopback_rules(
                 proxy_port=int(proxy_port),
@@ -200,18 +193,10 @@ def render_sandbox_profile(
             )
         )
         if permit_socket_path:
-            from hearth_nb.egress_proxy import permit_socket_sbpl_rule
+            from hearth_nb.egress_proxy import permit_socket_sbpl_deny_rule
 
-            lines.append("; Permit IPC (authenticated Unix socket to egress proxy sibling).")
-            lines.append(permit_socket_sbpl_rule(permit_socket_path))
-    elif allow_remote_hosts and use_wildcard_remote_ports:
-        lines.extend(loopback_ollama_allow_rules(ollama_port))
-        lines.extend(
-            sbpl_remote_egress_port_rules(
-                allow_https=True,
-                allow_plain_http=allow_plain_http_remote,
-            )
-        )
+            lines.append("; Sandboxed process cannot open new permit IPC (use inherited fd).")
+            lines.append(permit_socket_sbpl_deny_rule(permit_socket_path))
     else:
         lines.extend(loopback_ollama_allow_rules(ollama_port))
     lines.append("(deny network-outbound)")
@@ -245,6 +230,13 @@ def profile_includes_egress_proxy_loopback(text: str, proxy_port: int) -> bool:
 
 def profile_excludes_wildcard_remote_ports(text: str) -> bool:
     return not sbpl_profile_has_wildcard_remote(text)
+
+
+def profile_denies_permit_socket_path(text: str, path: str) -> bool:
+    from hearth_nb.egress_proxy import permit_socket_sbpl_deny_rule
+
+    deny = permit_socket_sbpl_deny_rule(path)
+    return deny in text and f'(path-literal "{path}")' in text
 
 
 def _host_resolution_report(
