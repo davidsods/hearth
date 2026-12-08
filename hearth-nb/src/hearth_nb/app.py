@@ -535,6 +535,20 @@ def _tool_output_text(state: TurnIntegrityState) -> list[str]:
     return [rec.content for rec in state.tool_results if (rec.content or "").strip()]
 
 
+def _send_privacy_redaction_for_turn(
+    state: TurnIntegrityState,
+    tracing_hook: TracingHook,
+) -> bool:
+    from hearth_nb.send.privacy import send_privacy_redaction_needed
+
+    if send_privacy_redaction_needed(
+        tools_invoked=tracing_hook.tools_invoked,
+        send_approval_in_turn=tracing_hook.send_approval_in_turn,
+    ):
+        return True
+    return any(rec.name == "send_outbound_message" for rec in state.tool_results)
+
+
 def _remember_turn(
     history: ThreadHistory | None,
     user_text: str,
@@ -544,11 +558,22 @@ def _remember_turn(
     doc_view: object | None = None,
     file_context: str | None = None,
     carry_untrusted: bool = False,
+    redact_send_history: bool = False,
 ) -> None:
     """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
-    sources = _tool_output_text(state) if state is not None else []
+    if redact_send_history:
+        from hearth_nb.send.privacy import (
+            redact_send_trace_final_reply,
+            redact_send_trace_user_message,
+        )
+
+        reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+        user_text = redact_send_trace_user_message(user_text, is_send_turn=True)
+        sources: list[str] = []
+    else:
+        sources = _tool_output_text(state) if state is not None else []
     excerpt = getattr(doc_view, "excerpt", None) if doc_view is not None else None
     if isinstance(excerpt, str) and excerpt.strip():
         sources.append(excerpt)
@@ -619,12 +644,22 @@ async def chat(
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         from hearth_nb.approvals import current_approval_user_id
 
+        pending_before = approval_gate.get_pending(chat_id)
+        send_approval_turn = (
+            pending_before is not None
+            and pending_before.action_type == "send_outbound_message"
+        )
         approval_user = str(user_id or current_approval_user_id(chat_id))
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
         )
         if pending_reply is not None:
-            _remember_turn(history, user_text, pending_reply)
+            _remember_turn(
+                history,
+                user_text,
+                pending_reply,
+                redact_send_history=send_approval_turn,
+            )
             return pending_reply
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
@@ -776,6 +811,12 @@ async def chat(
     if integrity_state is not None and not integrity_state.user_text:
         state.user_text = user_text
     intent_label = intent.value if intent is not None else ""
+    from hearth_nb.send.privacy import (
+        mark_send_trace_user_message_redacted,
+        redact_send_trace_final_reply,
+        send_privacy_redaction_needed,
+    )
+
     with trace_db.turn_trace(
         settings,
         source="hearth-nb",
@@ -955,6 +996,47 @@ async def chat(
             reset_fetch_turn_context(fetch_ctx)
             _remember_turn(
                 history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
+            return finalized
+
+        from hearth_nb.send_turn import apply_send_turn_before_agent
+
+        send_setup = await apply_send_turn_before_agent(
+            user_text,
+            turn_route=turn_route,
+            registry=registry,
+            state=state,
+            tracing_hook=tracing_hook,
+        )
+        if send_setup.early_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                send_setup.early_reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            send_redact = _send_privacy_redaction_for_turn(state, tracing_hook)
+            if traced.enabled:
+                if send_redact:
+                    mark_send_trace_user_message_redacted(traced)
+                    traced.final_reply = redact_send_trace_final_reply(
+                        finalized, is_send_turn=True
+                    )
+                else:
+                    traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history,
+                user_text,
+                finalized,
+                state=state,
+                doc_view=doc_view,
+                file_context=file_context,
+                redact_send_history=send_redact,
             )
             return finalized
 
@@ -1177,8 +1259,15 @@ async def chat(
                 kept=False,
                 at_end=doc_view.at_end,
             )
+        send_history_redact = _send_privacy_redaction_for_turn(state, tracing_hook)
         if traced.enabled and result.final_content is not None:
-            traced.final_reply = result.final_content
+            if send_history_redact:
+                mark_send_trace_user_message_redacted(traced)
+                traced.final_reply = redact_send_trace_final_reply(
+                    result.final_content, is_send_turn=True
+                )
+            else:
+                traced.final_reply = result.final_content
             traced.tools_invoked = list(tracing_hook.tools_invoked)
         record_why_for_completed_turn(
             user_text=user_text,
@@ -1197,6 +1286,7 @@ async def chat(
                     doc_view=doc_view,
                     file_context=file_context,
                     carry_untrusted=saw_untrusted_history,
+                    redact_send_history=send_history_redact,
                 )
             return result.final_content
         if result.error:

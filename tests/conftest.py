@@ -7,13 +7,37 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 from typing import Any, Iterator
 
 import pytest
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_NB_SRC = _REPO_ROOT / "hearth-nb" / "src"
+
 _REAL_LAUNCHCTL = Path("/bin/launchctl")
 _ORIG_POPEN = subprocess.Popen
 _LAUNCHCTL_VIOLATIONS: list[str] = []
+
+
+def _register_hearth_nb_schema_evaluators() -> None:
+    nb_str = str(_NB_SRC.resolve())
+    inserted = False
+    if _NB_SRC.is_dir() and nb_str not in sys.path:
+        sys.path.insert(0, nb_str)
+        inserted = True
+    try:
+        from hearth_nb.eval.schema_evaluators import register_hearth_nb_schema_evaluators
+
+        register_hearth_nb_schema_evaluators()
+    except ImportError:
+        pass
+    finally:
+        for name in list(sys.modules):
+            if name == "hearth_nb" or name.startswith("hearth_nb."):
+                del sys.modules[name]
+        if inserted:
+            sys.path.remove(nb_str)
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -21,6 +45,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "real_roundtrip_prepare: exercise roundtrip_daemon helpers without their test no-ops",
     )
+    _register_hearth_nb_schema_evaluators()
 
 
 def _command_tokens(command: object) -> list[str]:

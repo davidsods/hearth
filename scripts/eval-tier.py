@@ -175,6 +175,9 @@ async def mock_suite(
     from hearth_daemon.config import Settings
     from hearth_daemon.eval.fixtures import offline_web
     from hearth_daemon.eval.loader import load_dataset
+    from hearth_nb.eval.schema_evaluators import register_hearth_nb_schema_evaluators
+
+    register_hearth_nb_schema_evaluators()
     from hearth_daemon.eval.runner import EvalRunConfig, evaluate_dataset
 
     dataset = load_dataset(path)
