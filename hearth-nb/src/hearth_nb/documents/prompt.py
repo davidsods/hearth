@@ -702,6 +702,11 @@ def stored_document_excerpt_for_preference(
     num_ctx: int,
 ) -> str | None:
     """Raw stored excerpt for preference validation (no rendered-document markers)."""
+    if not (
+        user_message_needs_uploaded_file_context(user_text)
+        or user_message_has_document_reference(user_text)
+    ):
+        return None
     stored = memory.get_thread_document(chat_id)
     if stored is None:
         return None

@@ -61,17 +61,74 @@ def active_preference_memory() -> HearthDbStore | None:
     return _TURN_MEMORY.get()
 
 
+_GENERIC_PREFERENCE_FIELD_LABELS = frozenset(
+    {"user", "preference", "preferences", "key", "name", "value", "setting"}
+)
+
+
+def _is_generic_preference_field_label(raw: str) -> bool:
+    cleaned = str(raw or "").strip().lower().replace(" ", "_")
+    return not cleaned or cleaned in _GENERIC_PREFERENCE_FIELD_LABELS
+
+
+def _pick_preference_field(
+    candidates: list[tuple[str, int]],
+    *,
+    user_turn_text: str | None,
+    in_turn: Any,
+) -> str:
+    """Prefer a candidate that appears in the user turn, then lower source priority."""
+    scored: list[tuple[int, int, str]] = []
+    for text, source_prio in candidates:
+        appears = 1 if in_turn(text, user_turn_text) else 0
+        scored.append((appears, -source_prio, text))
+    if not scored:
+        return ""
+    scored.sort(reverse=True)
+    return scored[0][2]
+
+
 def coerce_preference_tool_args(
     key: str,
     value: str,
     extra: dict[str, Any] | None = None,
+    *,
+    user_turn_text: str | None = None,
 ) -> tuple[str, str]:
     """Normalize model/tool kwargs (common alias shapes) to key/value strings."""
     payload = extra or {}
-    resolved_key = str(key or payload.get("preference_key") or payload.get("name") or "").strip()
-    resolved_value = str(
-        value or payload.get("preference_value") or payload.get("preference") or ""
-    ).strip()
+    key_candidates: list[tuple[str, int]] = []
+    for raw, source_prio in (
+        (key, 2),
+        (payload.get("preference_key"), 3),
+        (payload.get("name"), 1),
+    ):
+        text = str(raw or "").strip()
+        if text and not _is_generic_preference_field_label(text):
+            key_candidates.append((text, source_prio))
+
+    value_candidates: list[tuple[str, int]] = []
+    for raw, source_prio in (
+        (value, 2),
+        (payload.get("preference_value"), 3),
+        (payload.get("preference"), 1),
+    ):
+        text = str(raw or "").strip()
+        if text and not _is_generic_preference_field_label(text):
+            value_candidates.append((text, source_prio))
+
+    resolved_key = _pick_preference_field(
+        key_candidates,
+        user_turn_text=user_turn_text,
+        in_turn=_preference_key_in_turn,
+    )
+    resolved_value = _pick_preference_field(
+        value_candidates,
+        user_turn_text=user_turn_text,
+        in_turn=lambda val, ut: _preference_value_in_turn(
+            val, user_turn_text=ut, untrusted_document_text=None
+        ),
+    )
     return resolved_key, resolved_value
 
 
@@ -136,7 +193,8 @@ def save_preference_tool_result(
         else None
     )
     if ut:
-        if doc_excerpt and not _preference_key_in_turn(cleaned_key, ut):
+        key_in_user_turn = _preference_key_in_turn(cleaned_key, ut)
+        if doc_excerpt and not key_in_user_turn:
             return (
                 "TOOL_ERROR: preference key must match what the user asked to remember. "
                 "Do not claim the preference was saved."
@@ -265,13 +323,15 @@ class SavePreferenceTool(Tool):
         }
 
     async def execute(self, key: str = "", value: str = "", **extra: Any) -> ToolResult:
-        key, value = coerce_preference_tool_args(key, value, extra)
+        ctx = get_reminder_turn_context()
+        ut = (ctx.user_turn_text if ctx else "") or ""
+        key, value = coerce_preference_tool_args(
+            key, value, extra, user_turn_text=ut or None
+        )
         mem = _turn_memory()
         if mem is None:
             data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
             mem = hearth_db_store(data_dir)
-        ctx = get_reminder_turn_context()
-        ut = ctx.user_turn_text if ctx else ""
         doc_excerpt = ctx.untrusted_document_text if ctx else None
         body = save_preference_tool_result(
             mem,
