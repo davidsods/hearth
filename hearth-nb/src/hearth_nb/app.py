@@ -544,11 +544,22 @@ def _remember_turn(
     doc_view: object | None = None,
     file_context: str | None = None,
     carry_untrusted: bool = False,
+    redact_send_history: bool = False,
 ) -> None:
     """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
-    sources = _tool_output_text(state) if state is not None else []
+    if redact_send_history:
+        from hearth_nb.send.privacy import (
+            redact_send_trace_final_reply,
+            redact_send_trace_user_message,
+        )
+
+        reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+        user_text = redact_send_trace_user_message(user_text, is_send_turn=True)
+        sources: list[str] = []
+    else:
+        sources = _tool_output_text(state) if state is not None else []
     excerpt = getattr(doc_view, "excerpt", None) if doc_view is not None else None
     if isinstance(excerpt, str) and excerpt.strip():
         sources.append(excerpt)
@@ -936,7 +947,13 @@ async def chat(
                 )
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
             _remember_turn(
-                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+                history,
+                user_text,
+                finalized,
+                state=state,
+                doc_view=doc_view,
+                file_context=file_context,
+                redact_send_history=True,
             )
             return finalized
 
@@ -1159,8 +1176,18 @@ async def chat(
                 kept=False,
                 at_end=doc_view.at_end,
             )
+        from hearth_nb.send.privacy import send_trace_redaction_active
+
+        send_history_redact = send_trace_redaction_active(
+            tools_invoked=tracing_hook.tools_invoked,
+            tools_offered=offered_tool_names(registry) if registry is not None else (),
+        )
         if traced.enabled and result.final_content is not None:
             traced.final_reply = result.final_content
+            if send_history_redact:
+                traced.final_reply = redact_send_trace_final_reply(
+                    result.final_content, is_send_turn=True
+                )
             traced.tools_invoked = list(tracing_hook.tools_invoked)
         record_why_for_completed_turn(
             user_text=user_text,
@@ -1179,6 +1206,7 @@ async def chat(
                     doc_view=doc_view,
                     file_context=file_context,
                     carry_untrusted=saw_untrusted_history,
+                    redact_send_history=send_history_redact,
                 )
             return result.final_content
         if result.error:

@@ -13,12 +13,13 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 _SRC = _ROOT / "src"
 _NB_SRC = _ROOT / "hearth-nb" / "src"
-for extra in (_SRC, _NB_SRC):
+_DEV_SRC = _ROOT / "hearth-nb-dev" / "src"
+for extra in (_SRC, _NB_SRC, _DEV_SRC):
     if extra.is_dir() and str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
-from hearth_daemon.telegram_roundtrip import main
-from hearth_nb.test_quality.roundtrip_suite_setup import (
+from hearth_nb_dev.telegram_roundtrip import main
+from hearth_nb_dev.test_quality.roundtrip_suite_setup import (
     maybe_apply_suite_setup_for_run,
     strip_suite_setup_argv,
 )

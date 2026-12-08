@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hearth-nb-dev"
+version = "0.1.0"
+description = "Hearth nanobot dev tooling: nb eval harness, round-trip, and CI helpers (not shipped in hearth-nb wheel)."
+requires-python = ">=3.11,<3.15"
+license = { text = "Proprietary" }
+authors = [{ name = "David Sotir" }]
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<9",
+]
+roundtrip = [
+    "telethon==1.46.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hearth_nb_dev", "src/hearth_nb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "../hearth-nb/src", "../src"]

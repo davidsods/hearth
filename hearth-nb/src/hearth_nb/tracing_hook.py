@@ -11,7 +11,11 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
-from hearth_nb.send.privacy import redact_send_tool_trace_text
+from hearth_nb.send.privacy import (
+    redact_send_tool_trace_text,
+    redact_send_trace_final_reply,
+    send_trace_redaction_active,
+)
 from hearth_nb.tools.everyday import EVERYDAY_TOOL_NAME, EVERYDAY_TRACE_MARKER
 from hearth_nb.tools.registry import offered_tool_names
 
@@ -47,6 +51,12 @@ class TracingHook(AgentHook):
 
     def has_run_hooks(self) -> bool:
         return True
+
+    def _send_trace_redaction(self) -> bool:
+        return send_trace_redaction_active(
+            tools_invoked=self.tools_invoked,
+            tools_offered=offered_tool_names(self._registry),
+        )
 
     def _store(self) -> tracing.TraceStore | None:
         rt = self._turn.runtime
@@ -117,7 +127,10 @@ class TracingHook(AgentHook):
             attrs["input_tokens"] = usage.input_tokens
             attrs["output_tokens"] = usage.output_tokens
         if context.response.content:
-            attrs["output_messages"] = red.text(context.response.content, tracing.MAX_MESSAGE_CHARS)
+            out_text = context.response.content
+            if self._send_trace_redaction():
+                out_text = redact_send_trace_final_reply(out_text, is_send_turn=True)
+            attrs["output_messages"] = red.text(out_text, tracing.MAX_MESSAGE_CHARS)
         status = "ok"
         error: str | None = None
         if context.error:
@@ -222,7 +235,10 @@ class TracingHook(AgentHook):
     async def after_run(self, context: AgentRunHookContext) -> None:
         self._turn.tools_invoked = list(self.tools_invoked)
         if context.final_content is not None:
-            self._turn.final_reply = context.final_content
+            reply = context.final_content
+            if self._send_trace_redaction():
+                reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+            self._turn.final_reply = reply
         if context.error and not self._turn.error:
             self._turn.status = "error"
             red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()

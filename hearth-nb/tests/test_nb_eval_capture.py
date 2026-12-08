@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from hearth_nb import tracing
-from hearth_nb.eval.capture import (
+from hearth_nb_dev.eval.capture import (
     format_personal_preview,
     load_draft_from_store,
     render_yaml,

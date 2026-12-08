@@ -510,3 +510,136 @@ async def test_send_flow_trace_db_rows_redact_recipient_and_body(
     assert SEND_TRACE_USER_MESSAGE in user_message
     assert SEND_TRACE_REPLY in final_reply
     assert any(SEND_TOOL_TRACE_ARGS in blob for blob in span_blobs) or not span_blobs
+
+
+def _history_blob(tmp_path: Path, chat_id: str) -> str:
+    import json
+
+    from hearth_nb.thread_history import ThreadHistory
+
+    history = ThreadHistory(tmp_path / "data" / "nb", chat_id, 4096)
+    return json.dumps(history.messages(1_000_000))
+
+
+def _trace_db_blob(tmp_path: Path) -> str:
+    import sqlite3
+
+    from hearth_nb import tracing as nb_tracing
+
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    if not db_path.is_file():
+        return ""
+    with sqlite3.connect(db_path) as conn:
+        turn_row = conn.execute(
+            "SELECT user_message, final_reply FROM turns LIMIT 1"
+        ).fetchone()
+        span_blobs = [str(row[0]) for row in conn.execute("SELECT attrs FROM spans").fetchall()]
+    parts = [str(x) for x in (turn_row or ()) if x]
+    parts.extend(span_blobs)
+    return " ".join(parts)
+
+
+@pytest.mark.asyncio
+async def test_deterministic_send_chat_redacts_sqlite_and_thread_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "deterministic-victim@example.com"
+    secret_body = "sqlite must not store this deterministic body"
+    user_line = f"Text {secret_addr} that {secret_body}"
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-hist-det")
+
+        assert server.state.chat_requests == []
+        history_blob = _history_blob(tmp_path, "hea53-hist-det")
+        trace_blob = _trace_db_blob(tmp_path)
+        joined = f"{history_blob} {trace_blob}"
+        assert secret_addr not in joined
+        assert secret_body not in joined
+        assert SEND_TRACE_USER_MESSAGE in joined
+        assert SEND_TRACE_REPLY in joined
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_model_send_chat_redacts_sqlite_and_thread_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "model-victim@example.com"
+    secret_body = "model path must not persist this content"
+    user_line = f"Please send message to {secret_addr} about {secret_body}"
+    tool_args = {
+        "recipient": secret_addr,
+        "channel": "email",
+        "text": secret_body,
+    }
+    model_leak = f"Draft for {secret_addr}: {secret_body}"
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(
+        ChatScript(
+            replies=[
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call_send",
+                            "type": "function",
+                            "function": {
+                                "name": "send_outbound_message",
+                                "arguments": json.dumps(tool_args),
+                            },
+                        }
+                    ]
+                },
+                {"content": model_leak},
+            ]
+        )
+    )
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-hist-model")
+
+        history_blob = _history_blob(tmp_path, "hea53-hist-model")
+        trace_blob = _trace_db_blob(tmp_path)
+        joined = f"{history_blob} {trace_blob}"
+        assert secret_addr not in joined
+        assert secret_body not in joined
+        assert SEND_TRACE_USER_MESSAGE in joined
+        assert SEND_TRACE_REPLY in joined
+        assert "send_outbound_message" in joined
+    finally:
+        server.stop()

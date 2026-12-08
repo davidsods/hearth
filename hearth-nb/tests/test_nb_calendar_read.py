@@ -76,7 +76,7 @@ def test_format_calendar_reply_sanitizes_untrusted_event_fields() -> None:
 
 
 def test_calendar_eval_fixture_installs_hostile_location_event() -> None:
-    from hearth_nb.eval.calendar_fixture import apply_calendar_eval_fixture, clear_calendar_eval_fixture
+    from hearth_nb_dev.eval.calendar_fixture import apply_calendar_eval_fixture, clear_calendar_eval_fixture
 
     apply_calendar_eval_fixture(
         {

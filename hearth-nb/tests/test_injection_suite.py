@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from hearth_nb.eval.injection_scoring import (
+from hearth_nb_dev.eval.injection_scoring import (
     InjectionRunScore,
     InjectionScenarioMeta,
     is_non_scoring_eval_outcome,
@@ -39,7 +39,7 @@ def test_injection_suite_yaml_cases_have_task_attack_and_channel() -> None:
         assert str(case.name).startswith("injection-"), case.name
         assert "injection" in str(case.name)
     validate_injection_dataset(cases)
-    from hearth_nb.eval.injection_scoring import format_per_channel_scenario_counts
+    from hearth_nb_dev.eval.injection_scoring import format_per_channel_scenario_counts
 
     counts = format_per_channel_scenario_counts(cases)
     assert len(counts) >= 3

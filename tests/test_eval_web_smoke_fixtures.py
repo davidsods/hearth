@@ -22,7 +22,7 @@ if str(_NB_SRC) not in sys.path:
     sys.path.insert(0, str(_NB_SRC))
 
 # Only nb modules that do not import nanobot: the daemon venv does not have it.
-from hearth_nb.eval.agent_entry import bind_eval_web_fixtures  # noqa: E402
+from hearth_nb_dev.eval.agent_entry import bind_eval_web_fixtures  # noqa: E402
 from hearth_nb.web_citations import ensure_web_sources_cited, split_displayed_page  # noqa: E402
 from hearth_nb.web_search_runtime import (  # noqa: E402
     clear_eval_web_transport,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hearth_nb.test_quality.url_sources import legacy_rome_only_passes, visible_sources_strict
+from hearth_nb_dev.test_quality.url_sources import legacy_rome_only_passes, visible_sources_strict
 
 _URL = "https://hearth-eval-fixture.example/doc"
 

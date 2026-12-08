@@ -36,3 +36,13 @@ def redact_send_tool_trace_text(tool_name: str, text: str) -> str:
     if str(tool_name) != "send_outbound_message":
         return text
     return SEND_TOOL_TRACE_ARGS
+
+
+def send_trace_redaction_active(
+    *,
+    tools_invoked: list[str] | tuple[str, ...],
+    tools_offered: list[str] | tuple[str, ...] | frozenset[str],
+) -> bool:
+    if "send_outbound_message" in tools_invoked:
+        return True
+    return "send_outbound_message" in tools_offered

@@ -24,7 +24,7 @@ from hearth_nb.channels.telegram import (
 from hearth_nb.channels.telegram_commands import build_telegram_help_reply, build_telegram_start_reply
 from hearth_nb.documents.limits import oversize_reply
 from hearth_nb.photos.limits import oversize_photo_reply
-from hearth_nb.eval.capture import load_draft_from_store, telegram_badreply_reply
+from hearth_nb_dev.eval.capture import load_draft_from_store, telegram_badreply_reply
 from hearth_nb import tracing as trace_db
 from nanobot.bus.events import InboundMessage
 from hearth_nb.integrity_hook import finalize_turn_reply

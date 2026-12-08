@@ -92,7 +92,7 @@ STEM="$(basename "$DATASET" .yaml)"
 STEM="${STEM%.json}"
 
 PYTHON="$(nb_parity_python)"
-export PYTHONPATH="${ROOT}/src:${ROOT}/hearth-nb/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${ROOT}/src:${ROOT}/hearth-nb/src:${ROOT}/hearth-nb-dev/src${PYTHONPATH:+:$PYTHONPATH}"
 
 baseline_model_slug() {
   local model=$1
