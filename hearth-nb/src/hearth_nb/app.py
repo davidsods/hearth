@@ -46,7 +46,7 @@ from hearth_nb.ollama_defaults import (
     resolve_default_base_ollama_model,
 )
 from hearth_nb.approvals import ApprovalGate
-from hearth_nb.intent_router import resolve_turn_route
+from hearth_nb.intent_router import TurnIntent, resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
@@ -1001,7 +1001,7 @@ async def chat(
         saw_untrusted_history = False
         try:
             replay: list[dict[str, Any]] = []
-            if not turn_route.omit_model_history:
+            if turn_route.turn_intent != TurnIntent.REWRITE_TRANSLATE:
                 # One replay source. Stored thread history wins so prior rows are not sent again.
                 if history is not None and history.messages(10**12):
                     used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
@@ -1009,7 +1009,7 @@ async def chat(
                     budget_chars = max(0, estimated_tokens_to_chars(room))
                     replay = history.messages(budget_chars)
                     saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
-                else:
+                elif not turn_route.omit_model_history:
                     replay = replay_text_messages(prior_messages or ())
             if replay:
                 messages[1:1] = replay
