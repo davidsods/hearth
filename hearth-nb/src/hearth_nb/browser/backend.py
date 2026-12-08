@@ -142,7 +142,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.page: BrowserPageState | None = None
         self._active_tool = "browser_open"
         self._scope: BrowserHostScope | None = None
-        self._context_policy_installed = False
+        self._route_policy_installed = False
+        self._popup_handler_installed = False
         self._profile_dir: Path | None = None
 
     async def _ensure(self) -> str | None:
@@ -166,11 +167,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 service_workers="block",
             )
             self._context = self._browser
-            await self._install_context_policy()
-            for page in list(self._context.pages):
-                await close_unexpected_page(page, primary_page=None)
+            await self._install_route_policy()
+            stale_pages = list(self._context.pages)
             self._page = await self._context.new_page()
             self._wire_page_handlers(self._page)
+            for page in stale_pages:
+                if page is not self._page:
+                    await close_unexpected_page(page, primary_page=self._page)
+            await self._install_popup_page_handler()
         return None
 
     def _tool_name(self) -> str:
@@ -182,8 +186,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
         page.on("download", _on_download)
 
-    async def _install_context_policy(self) -> None:
-        if self._context is None or self._context_policy_installed:
+    async def _install_route_policy(self) -> None:
+        if self._context is None or self._route_policy_installed:
             return
 
         async def _route(route: Any, request: Any) -> None:
@@ -195,6 +199,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             )
 
         await self._context.route("**/*", _route)
+        self._route_policy_installed = True
+
+    async def _install_popup_page_handler(self) -> None:
+        if self._context is None or self._popup_handler_installed:
+            return
 
         async def _on_page(page: Any) -> None:
             await close_unexpected_page(page, primary_page=self._page)
@@ -203,7 +212,58 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._wire_page_handlers(page)
 
         self._context.on("page", _on_page)
-        self._context_policy_installed = True
+        self._popup_handler_installed = True
+
+    def _primary_page_closed(self) -> bool:
+        if self._page is None:
+            return True
+        is_closed = getattr(self._page, "is_closed", None)
+        if callable(is_closed):
+            try:
+                return bool(is_closed())
+            except Exception:  # noqa: BLE001
+                return True
+        return False
+
+    async def _ensure_primary_page(self) -> str | None:
+        boot = await self._ensure()
+        if boot:
+            return boot
+        if self._context is None:
+            return "TOOL_ERROR: browser_open failed (no context)"
+        if self._primary_page_closed():
+            self._page = await self._context.new_page()
+            self._wire_page_handlers(self._page)
+        return None
+
+    @staticmethod
+    def _looks_like_closed_page_error(exc: BaseException) -> bool:
+        name = type(exc).__name__
+        if name == "TargetClosedError":
+            return True
+        text = str(exc).lower()
+        return "target closed" in text or "has been closed" in text
+
+    async def _goto_with_recovery(self, url: str) -> Any:
+        assert self._context is not None
+        last_exc: BaseException | None = None
+        for _ in range(2):
+            if self._primary_page_closed():
+                self._page = await self._context.new_page()
+                self._wire_page_handlers(self._page)
+            assert self._page is not None
+            try:
+                return await self._page.goto(
+                    url,
+                    wait_until="domcontentloaded",
+                    timeout=_NAV_TIMEOUT_MS,
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                if not self._looks_like_closed_page_error(exc):
+                    raise
+        assert last_exc is not None
+        raise last_exc
 
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         self._active_tool = tool
@@ -211,16 +271,12 @@ class PlaywrightBrowserBackend(BrowserBackend):
         err = scope.note_open(url)
         if err:
             return err
-        boot = await self._ensure()
+        boot = await self._ensure_primary_page()
         if boot:
             return boot
         assert self._page is not None
         try:
-            response = await self._page.goto(
-                url,
-                wait_until="domcontentloaded",
-                timeout=_NAV_TIMEOUT_MS,
-            )
+            response = await self._goto_with_recovery(url)
         except Exception as exc:  # noqa: BLE001
             return f"TOOL_ERROR: browser_open failed ({type(exc).__name__})"
         if response is not None and response.status >= 400:
@@ -248,7 +304,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._playwright = None
             self._page = None
             self.page = None
-            self._context_policy_installed = False
+            self._route_policy_installed = False
+            self._popup_handler_installed = False
 
 
 async def get_browser_backend() -> BrowserBackend:

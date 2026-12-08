@@ -258,15 +258,19 @@ class _MockPage:
     async def close(self) -> None:
         self.closed = True
 
+    def is_closed(self) -> bool:
+        return self.closed
+
 
 class _MockContext:
-    def __init__(self) -> None:
+    def __init__(self, *, fire_page_event_on_new_page: bool = False) -> None:
         self.route_pattern: str | None = None
         self.route_handler: object | None = None
         self.page_handler: object | None = None
         self.pages: list[_MockPage] = [_MockPage()]
         self.new_page_calls = 0
         self.events: list[str] = []
+        self.fire_page_event_on_new_page = fire_page_event_on_new_page
 
     async def route(self, pattern: str, handler: object) -> None:
         self.events.append("route")
@@ -282,6 +286,8 @@ class _MockContext:
         self.new_page_calls += 1
         page = _MockPage()
         self.pages.append(page)
+        if self.fire_page_event_on_new_page and self.page_handler is not None:
+            await self.page_handler(page)
         return page
 
     async def close(self) -> None:
@@ -347,6 +353,8 @@ def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
     async def _run() -> None:
         err = await backend._ensure()
         assert err is None
+        assert backend._page is not None
+        assert not backend._page.closed
         await backend.close()
 
     asyncio.run(_run())
@@ -357,14 +365,113 @@ def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
     assert not Path(launched_dirs[0]).exists()
 
 
+def test_popup_handler_registers_only_after_primary_page_assigned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    stale = _MockPage()
+    ctx = _MockContext(fire_page_event_on_new_page=True)
+    ctx.pages = [stale]
+
+    class _Chromium:
+        @staticmethod
+        async def launch_persistent_context(**kwargs: object) -> _MockContext:
+            return ctx
+
+    class _Playwright:
+        chromium = _Chromium
+
+        async def stop(self) -> None:
+            return None
+
+    pw_api = types.ModuleType("playwright.async_api")
+    pw_api.async_playwright = lambda: _AsyncPlaywright()
+
+    class _AsyncPlaywright:
+        async def start(self) -> _Playwright:
+            return _Playwright()
+
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", pw_api)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    backend = PlaywrightBrowserBackend()
+    asyncio.run(backend._ensure())
+    assert ctx.page_handler is not None
+    assert backend._page is not None
+    assert not backend._page.closed
+    asyncio.run(backend.close())
+
+
+def test_popup_page_handler_keeps_primary_closes_popups() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext()
+    primary = _MockPage()
+    popup = _MockPage()
+    backend._context = ctx
+    backend._page = primary
+    asyncio.run(backend._install_popup_page_handler())
+    assert ctx.page_handler is not None
+    handler = ctx.page_handler
+    asyncio.run(handler(primary))
+    asyncio.run(handler(popup))
+    assert not primary.closed
+    assert popup.closed
+
+
+def test_goto_with_recovery_reopens_after_target_closed() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext()
+    backend._context = ctx
+    goto_calls = {"n": 0}
+
+    class _TargetClosedError(Exception):
+        pass
+
+    class _NavPage(_MockPage):
+        async def goto(self, url: str, **kwargs: object) -> object:
+            goto_calls["n"] += 1
+            if goto_calls["n"] == 1:
+                self.closed = True
+                raise _TargetClosedError("Target page, context or browser has been closed")
+
+            class _Resp:
+                status = 200
+
+            return _Resp()
+
+    class _Ctx(_MockContext):
+        async def new_page(self) -> _NavPage:
+            self.new_page_calls += 1
+            page = _NavPage()
+            self.pages.append(page)
+            return page
+
+    backend._context = _Ctx()
+    backend._page = _NavPage()
+
+    async def _run() -> object:
+        return await backend._goto_with_recovery("https://shop.example/")
+
+    response = asyncio.run(_run())
+    assert response is not None
+    assert goto_calls["n"] == 2
+    assert backend._context.new_page_calls >= 1
+    assert backend._page is not None
+    assert not backend._page.closed
+
+
 def test_route_policy_registered_on_context_not_page_only() -> None:
     backend = PlaywrightBrowserBackend()
     ctx = _MockContext()
     backend._context = ctx
     backend._page = ctx.pages[0]
-    asyncio.run(backend._install_context_policy())
+    asyncio.run(backend._install_route_policy())
     assert ctx.route_pattern == "**/*"
     assert ctx.route_handler is not None
+    assert ctx.page_handler is None
+    asyncio.run(backend._install_popup_page_handler())
     assert ctx.page_handler is not None
 
 
@@ -556,3 +663,25 @@ def test_web_search_flag_on_does_not_offer_browser_tools(browser_flag_on: None) 
     )
     assert names == ["search_web", "research_web_page"]
     assert "browser_open" not in names
+
+
+def test_browser_read_system_prompt_overrides_fetch_guidance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.app import load_settings
+    from hearth_nb.prompts.loader import compose_hearth_system_prompt
+    from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
+
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    settings = load_settings()
+    browser_names = sorted(BROWSER_READ_INTENT_TOOLS)
+    system = compose_hearth_system_prompt(settings, offered_tool_names=browser_names)
+    assert "Read-only browser mode this turn" in system
+    assert "tool interface only" in system
+
+    mixed = compose_hearth_system_prompt(
+        settings,
+        offered_tool_names=["research_web_page", "browser_open"],
+    )
+    assert "Read-only browser mode this turn" not in mixed
