@@ -64,6 +64,7 @@ jobs:
           bash -n scripts/license-check.sh
           bash -n scripts/license-check-all.sh
           bash -n scripts/ci-verify-notice-packaging.sh
+          bash -n scripts/codesign-hearth-app.sh
           bash -n tests/bash/return_trap_regression.sh
       - name: Shellcheck
         run: |
@@ -84,7 +85,8 @@ jobs:
             scripts/hearth-mac-verify.sh \
             scripts/hearth-first-run-check.sh scripts/post-merge-verify.sh \
             scripts/hearth-telegram-e2e.sh scripts/hearth-latency-benchmark.sh \
-            scripts/hearth-notebook-telegram-test.sh
+            scripts/hearth-notebook-telegram-test.sh \
+            scripts/codesign-hearth-app.sh
       - name: Install script dry run (checkout path)
         run: HEARTH_INSTALL_DRY_RUN=1 bash scripts/install-dev.sh
       - name: Uninstall script dry run (checkout path)
