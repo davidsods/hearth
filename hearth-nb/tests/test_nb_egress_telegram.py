@@ -102,6 +102,25 @@ def test_telegram_send_path_connect_is_attributed(tmp_path: Path, monkeypatch: p
     assert summarize(log) == 0
 
 
+def test_sampler_skips_local_resolver_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hearth_nb.egress_logger as egress_mod
+
+    log = tmp_path / "sampler-resolver.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    assert maybe_install_egress_logger() is True
+    egress_mod._log_path = log  # noqa: SLF001
+    monkeypatch.setattr(
+        egress_mod,
+        "_connections_via_lsof",
+        lambda _pids: [("127.0.0.53", 53, 999, "127.0.0.1:52000", "0x1")],
+    )
+    monkeypatch.setattr(egress_mod, "_connections_via_proc", lambda _pids: [])
+    egress_mod._sample_once()
+    assert log.read_text(encoding="utf-8") == ""
+
+
 def test_local_resolver_connect_is_not_logged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = tmp_path / "egress.jsonl"
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))

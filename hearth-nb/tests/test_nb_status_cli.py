@@ -204,6 +204,56 @@ def test_status_ollama_check_does_not_request_non_loopback(
     assert host not in model.detail
 
 
+def test_status_ollama_http_error_redacts_url_userinfo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    from hearth_nb.status_cli import check_ollama_model
+
+    user = "ollama-user"
+    password = "ollama-secret"
+    host = "127.0.0.1"
+    bad_url = f"http://{user}:{password}@{host}:11434/api/tags?api_key=leaked"
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            req = httpx.Request("GET", bad_url)
+            raise httpx.HTTPStatusError(
+                f"Client error '503 Service Unavailable' for url '{bad_url}'",
+                request=req,
+                response=httpx.Response(503, request=req),
+            )
+
+    class _Client:
+        def __init__(self, *_args: object, **kwargs: object) -> None:
+            return None
+
+        async def __aenter__(self) -> "_Client":
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def get(self, _url: str) -> _Response:
+            return _Response()
+
+    monkeypatch.setattr("hearth_nb.status_cli.httpx.AsyncClient", _Client)
+    settings = SimpleNamespace(
+        ollama_base_url=f"http://{host}:11434/v1",
+        ollama_model="llama3.2",
+    )
+    ollama, model = asyncio.run(check_ollama_model(settings))
+    assert ollama.ok is False
+    assert user not in ollama.detail
+    assert password not in ollama.detail
+    assert "leaked" not in ollama.detail
+    assert "http://<redacted>" in ollama.detail
+    assert model.detail == ollama.detail
+
+
 def test_status_ollama_check_requests_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 

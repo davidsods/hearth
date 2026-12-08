@@ -134,7 +134,9 @@ async def check_ollama_model(settings: HearthSettings) -> tuple[CheckDetail, Che
             response.raise_for_status()
             payload = response.json()
     except httpx.HTTPError as exc:
-        msg = redact_secrets(f"Ollama is not reachable ({exc}).")
+        msg = redact_secrets(
+            redact_url_userinfo_and_host(f"Ollama is not reachable ({exc}).")
+        )
         return CheckDetail(ok=False, detail=msg), CheckDetail(ok=False, detail=msg)
     models = payload.get("models") or []
     names = {str(m.get("name", "")) for m in models if isinstance(m, dict)}
