@@ -20,6 +20,7 @@ from nanobot.session.manager import Session
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, resolve_hearth_db_path
 from hearth_nb.store.session_store import HearthThreadSessionStore
 
+from hearth_nb.flags import flag_env_value
 from hearth_nb.secret_redaction import redact_secrets
 
 HISTORY_FLAG = "HEARTH_NB_HISTORY_ENABLED"
@@ -42,14 +43,8 @@ _PAGE_START_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_START:([0-9a-fA-F]+)\Z")
 _PAGE_END_LINE = re.compile(r"HEARTH_UNTRUSTED_PAGE_END:([0-9a-fA-F]+)\Z")
 
 
-def _env_enabled(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def thread_history_enabled() -> bool:
-    if _env_enabled(HISTORY_FLAG):
-        return True
-    return _env_enabled(LEGACY_THREAD_HISTORY_FLAG)
+    return flag_env_value(HISTORY_FLAG) or flag_env_value(LEGACY_THREAD_HISTORY_FLAG)
 
 
 def _history_max_turns() -> int:

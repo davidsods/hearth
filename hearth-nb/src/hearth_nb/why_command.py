@@ -22,8 +22,9 @@ _OUTCOME = {"ok": "ok", "error": "error", "skipped": "skipped", "approval_requir
 
 
 def why_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_WHY_ENABLED_ENV)
-    return bool(raw and str(raw).strip().lower() in {"1", "true", "yes", "on"})
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_WHY_ENABLED_ENV)
 
 
 def _domain_from_url(url: str) -> str:

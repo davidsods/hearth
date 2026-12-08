@@ -1,0 +1,37 @@
+# Paths under hearth-nb/src that may still read os.environ / os.getenv directly.
+# Shrink this list in follow-up PRs; flags belong in flags.py, other config in settings.py.
+hearth-nb/src/hearth_nb/acceptance/suite.py
+hearth-nb/src/hearth_nb/action_journal.py
+hearth-nb/src/hearth_nb/app.py
+hearth-nb/src/hearth_nb/approvals_store.py
+hearth-nb/src/hearth_nb/browser/egress_log.py
+hearth-nb/src/hearth_nb/channels/telegram.py
+hearth-nb/src/hearth_nb/channels/telegram_batching.py
+hearth-nb/src/hearth_nb/cutover.py
+hearth-nb/src/hearth_nb/egress_logger.py
+hearth-nb/src/hearth_nb/egress_policy.py
+hearth-nb/src/hearth_nb/eval_draft.py
+hearth-nb/src/hearth_nb/flags.py
+hearth-nb/src/hearth_nb/lists/runtime.py
+hearth-nb/src/hearth_nb/mail/runtime.py
+hearth-nb/src/hearth_nb/mcp/client.py
+hearth-nb/src/hearth_nb/notebook/runtime.py
+hearth-nb/src/hearth_nb/ollama_defaults.py
+hearth-nb/src/hearth_nb/os_egress.py
+hearth-nb/src/hearth_nb/photos/limits.py
+hearth-nb/src/hearth_nb/preference_turn.py
+hearth-nb/src/hearth_nb/provider_request_log.py
+hearth-nb/src/hearth_nb/settings.py
+hearth-nb/src/hearth_nb/tavily_search.py
+hearth-nb/src/hearth_nb/telegram_token_source.py
+hearth-nb/src/hearth_nb/test_bot_token.py
+hearth-nb/src/hearth_nb/thread_history.py
+hearth-nb/src/hearth_nb/tools/briefing.py
+hearth-nb/src/hearth_nb/tools/everyday.py
+hearth-nb/src/hearth_nb/tools/file_search.py
+hearth-nb/src/hearth_nb/tools/local.py
+hearth-nb/src/hearth_nb/tools/notebook.py
+hearth-nb/src/hearth_nb/tools/pool.py
+hearth-nb/src/hearth_nb/tools/reminders.py
+hearth-nb/src/hearth_nb/tools/sheets_tool.py
+hearth-nb/src/hearth_nb/tools/shortcuts.py

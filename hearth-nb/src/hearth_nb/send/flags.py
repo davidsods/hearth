@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import os
 
+from hearth_nb.flags import flag_env_value
+
 HEARTH_NB_SEND_ENABLED_ENV = "HEARTH_NB_SEND_ENABLED"
 HEARTH_NB_SEND_ALLOWED_RECIPIENTS_ENV = "HEARTH_NB_SEND_ALLOWED_RECIPIENTS"
 HEARTH_NB_SEND_BACKEND_ENV = "HEARTH_NB_SEND_BACKEND"
 
 
 def nb_send_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_SEND_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return flag_env_value(HEARTH_NB_SEND_ENABLED_ENV)
 
 
 def send_allowed_recipients() -> frozenset[str] | None:
