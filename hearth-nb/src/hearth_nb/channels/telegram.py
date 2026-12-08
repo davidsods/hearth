@@ -47,6 +47,7 @@ from hearth_nb.app import (
 )
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
+from hearth_nb.approvals import ApprovalGate
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
@@ -154,7 +155,7 @@ _LITERAL_SHORTCUT_CONFIRM: contextvars.ContextVar[bool] = contextvars.ContextVar
     "hearth_literal_shortcut_confirm",
     default=False,
 )
-_BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9a-fA-F]+)$")
+_BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 
 
 class HearthTelegramChannel(TelegramChannel):
@@ -223,10 +224,6 @@ class HearthTelegramChannel(TelegramChannel):
         )
 
     def _build_keyboard(self, buttons: list[list[str]]) -> InlineKeyboardMarkup | None:
-        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
-
-        if not nb_shortcuts_enabled():
-            return super()._build_keyboard(buttons)
         if not any(
             _BOUND_SHORTCUT_BUTTON.fullmatch(label) for row in buttons for label in row
         ):
@@ -236,7 +233,7 @@ class HearthTelegramChannel(TelegramChannel):
 
         def _button(label: str) -> InlineKeyboardButton:
             match = _BOUND_SHORTCUT_BUTTON.fullmatch(label)
-            # The callback keeps the action id. The label the user sees is yes/no.
+            # Callback data carries only the approval id (plus yes/no prefix).
             display = match.group(1) if match else label
             return InlineKeyboardButton(
                 display, callback_data=self._safe_callback_data(label)
@@ -314,10 +311,14 @@ class HearthTelegramChannel(TelegramChannel):
         label = str(query.data or "")
         await query.answer()
         await self._handle_message(
-            sender_id=str(chat_id),
+            sender_id=str(getattr(user, "id", chat_id)),
             chat_id=str(chat_id),
             content=label,
-            metadata={"is_callback": True, "button_label": label},
+            metadata={
+                "is_callback": True,
+                "button_label": label,
+                "user_id": getattr(user, "id", None),
+            },
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
         )
 
@@ -473,11 +474,14 @@ class HearthTelegramChannel(TelegramChannel):
                 getattr(reply_to, "text", None) or getattr(reply_to, "caption", None) or ""
             ).strip() or None
         is_private = getattr(chat, "type", "private") == "private"
-        meta: dict[str, object] = {"message_id": getattr(message, "message_id", None)}
+        meta: dict[str, object] = {
+            "message_id": getattr(message, "message_id", None),
+            "user_id": getattr(user, "id", None),
+        }
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
         await self._handle_message(
-            sender_id=str(chat_id),
+            sender_id=str(getattr(user, "id", chat_id)),
             chat_id=str(chat_id),
             content=text,
             metadata=meta,
@@ -808,6 +812,43 @@ async def deliver_turn(
     remember_token_for_traces(settings, token)
     chat_id = str(message.chat_id)
     gate = approval_gate_for(settings)
+    meta = dict(message.metadata or {})
+    approval_user_id = str(meta.get("user_id") or chat_id)
+    from hearth_nb.approvals import bind_approval_user_id
+
+    user_token = bind_approval_user_id(approval_user_id)
+    try:
+        await _deliver_turn_body(
+            channel,
+            settings,
+            token,
+            message,
+            gate=gate,
+            chat_id=chat_id,
+            meta=meta,
+            approval_user_id=approval_user_id,
+            integrity_out=integrity_out,
+            prior_messages=prior_messages,
+        )
+    finally:
+        from hearth_nb.approvals import _APPROVAL_USER_ID
+
+        _APPROVAL_USER_ID.reset(user_token)
+
+
+async def _deliver_turn_body(
+    channel: HearthTelegramChannel,
+    settings: HearthSettings,
+    token: str,
+    message: InboundMessage,
+    *,
+    gate: ApprovalGate,
+    chat_id: str,
+    meta: dict,
+    approval_user_id: str,
+    integrity_out: list | None,
+    prior_messages: list[tuple[str, str]] | None,
+) -> None:
     if gate.has_pending(chat_id):
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
@@ -820,7 +861,9 @@ async def deliver_turn(
         )
         pending_before = gate.get_pending(chat_id)
         try:
-            decision = gate.handle_user_reply(chat_id, message.content)
+            decision = gate.handle_user_reply(
+                chat_id, message.content, user_id=approval_user_id
+            )
         finally:
             set_reminder_turn_context(None)
         if decision:
@@ -883,6 +926,7 @@ async def deliver_turn(
             reply_target_text=reply_target_text,
             integrity_state=integrity_state,
             prior_messages=prior_messages,
+            user_id=approval_user_id,
         )
     except Exception:
         logger.exception("telegram turn failed")

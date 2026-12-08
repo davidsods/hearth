@@ -1,8 +1,10 @@
-"""Confirmation gate (ported from ``hearth_daemon.approvals``; sqlite store, no hearth-daemon dep)."""
+"""Confirmation gate: legacy in-memory/sqlite (main) or persisted rows (HEA-239)."""
 
 from __future__ import annotations
 
+import contextvars
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -13,8 +15,20 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from hearth_nb.approval_prompt import (
+    approval_summary_for_gated_tool,
+    format_gate_approval_prompt,
+)
+from hearth_nb.approvals_store import ApprovalRow, ApprovalsStore, ApprovalStatus, ClaimKind
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 from hearth_nb.store.migrate import apply_migrations
+
+PERSISTED_APPROVALS_FLAG = "HEARTH_NB_PERSISTED_APPROVALS_ENABLED"
+
+_APPROVAL_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "hearth_nb_approval_user_id",
+    default="",
+)
 
 
 class ImpactTag(str, Enum):
@@ -30,6 +44,48 @@ NO_PATTERNS = re.compile(
     re.I,
 )
 
+_PAYLOAD_META_KEYS = frozenset({
+    "impact",
+    "summary",
+    "_hearth_chat_id",
+    "action_id",
+    "supersedes_action_id",
+    "confirm_shown",
+    "confirm_prompt",
+    "_hearth_shortcut_approved",
+})
+
+_BOUND_CONFIRMATION_LEGACY = re.compile(
+    r"^\s*(yes|no|y|n)\s*:\s*([0-9a-fA-F]+)\s*$",
+    re.IGNORECASE,
+)
+_BOUND_CONFIRMATION_PERSISTED = re.compile(
+    r"^\s*(yes|no|y|n)\s*:\s*([0-9A-Za-z_-]+)\s*$",
+    re.IGNORECASE,
+)
+
+_EXPIRED_MESSAGE = "That approval has expired. I did not run the action."
+_FORGED_MESSAGE = "That confirmation does not match a pending approval. I did not run anything."
+_IN_FLIGHT_MESSAGE = "That action is already running."
+
+
+def persisted_approvals_enabled() -> bool:
+    return os.getenv(PERSISTED_APPROVALS_FLAG, "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def bind_approval_user_id(user_id: str) -> contextvars.Token[str]:
+    return _APPROVAL_USER_ID.set(str(user_id))
+
+
+def current_approval_user_id(chat_id: str) -> str:
+    bound = _APPROVAL_USER_ID.get()
+    return bound if bound else str(chat_id)
+
 
 def parse_confirmation(text: str) -> bool | None:
     t = text.strip()
@@ -40,25 +96,54 @@ def parse_confirmation(text: str) -> bool | None:
     return None
 
 
-_BOUND_CONFIRMATION = re.compile(
-    r"^\s*(yes|no|y|n)\s*:\s*([0-9a-fA-F]+)\s*$",
-    re.IGNORECASE,
-)
-
-
 def parse_bound_confirmation(text: str) -> tuple[bool, str | None] | None:
-    """Return ``(approved, action_id or None)``. None when ``text`` is not a confirmation.
-
-    A button sends ``yes:<action_id>`` or ``no:<action_id>``. Plain yes/no has no id.
-    """
-    match = _BOUND_CONFIRMATION.match(text.strip())
+    """Return ``(approved, approval_id or None)``. None when ``text`` is not a confirmation."""
+    pattern = (
+        _BOUND_CONFIRMATION_PERSISTED
+        if persisted_approvals_enabled()
+        else _BOUND_CONFIRMATION_LEGACY
+    )
+    match = pattern.match(text.strip())
     if match:
         word = match.group(1).lower()
-        return (word in {"y", "yes"}, match.group(2).lower())
+        action_id = match.group(2)
+        if not persisted_approvals_enabled():
+            action_id = action_id.lower()
+        return (word in {"y", "yes"}, action_id)
     decision = parse_confirmation(text)
     if decision is None:
         return None
     return (decision, None)
+
+
+def approvable_tool_names() -> frozenset[str]:
+    """Tools that use persisted ids and the fixed executor registry (destructive + send)."""
+    from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
+
+    gated_tags = {ImpactTag.DESTRUCTIVE.value, ImpactTag.OUTBOUND.value}
+    return frozenset(
+        name
+        for name, tag in TOOL_IMPACT_BY_NAME.items()
+        if tag in gated_tags
+    )
+
+
+def uses_bound_approval_id(action_type: str) -> bool:
+    if persisted_approvals_enabled():
+        if action_type in approvable_tool_names():
+            return True
+        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+        return action_type == "run_shortcut" and nb_shortcuts_enabled()
+    return _run_shortcut_binding(action_type)
+
+
+def _run_shortcut_binding(action_type: str) -> bool:
+    if action_type != "run_shortcut":
+        return False
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+    return nb_shortcuts_enabled()
 
 
 def _approval_prompt_text(
@@ -80,25 +165,11 @@ def _approval_prompt_text(
     )
 
 
-def _run_shortcut_binding(action_type: str) -> bool:
-    """Action-id confirms apply only while Apple Shortcuts are enabled.
-
-    Other gated tools keep the plain yes/no path, including when the shortcut
-    flag is off, so their prompts and buttons stay the same as before.
-    """
-    if action_type != "run_shortcut":
-        return False
-    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
-
-    return nb_shortcuts_enabled()
-
-
 def _shortcut_confirm_reply(pending: "PendingAction") -> str:
-    """The confirm the user must see before a shortcut yes can run."""
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
     if prompt:
         return prompt
-    return _approval_prompt_text(pending.impact, pending.summary, replaced_summary=None)
+    return format_gate_approval_prompt(pending)
 
 
 def _stale_approval_reply(pending: "PendingAction") -> str:
@@ -109,6 +180,10 @@ def _stale_approval_reply(pending: "PendingAction") -> str:
     if prompt:
         return f"{lead}\n\n{prompt}"
     return lead
+
+
+def _tool_args_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in payload.items() if k not in _PAYLOAD_META_KEYS}
 
 
 @dataclass(frozen=True)
@@ -125,7 +200,7 @@ class PendingAction:
 ActionExecutor = Callable[[dict[str, Any]], str]
 
 
-class PendingApprovalStore:
+class _LegacyPendingApprovalStore:
     def __init__(self, db_path: Path | str | None = None) -> None:
         self._lock = threading.RLock()
         if db_path is None:
@@ -170,18 +245,76 @@ class PendingApprovalStore:
             self._conn.commit()
 
 
+class PendingApprovalStore:
+    """Legacy pending-approvals table when the flag is off; persisted store when on."""
+
+    def __init__(self, db_path: Path | str | None = None) -> None:
+        self._persisted = persisted_approvals_enabled()
+        if self._persisted:
+            self._legacy: _LegacyPendingApprovalStore | None = None
+            self._inner = ApprovalsStore.open(db_path=db_path or ":memory:")
+        else:
+            self._legacy = _LegacyPendingApprovalStore(db_path)
+            self._inner = None
+
+    @property
+    def is_persisted(self) -> bool:
+        return self._persisted
+
+
 class ApprovalGate:
-    def __init__(self, memory: PendingApprovalStore) -> None:
-        self._memory = memory
+    def __init__(self, memory: PendingApprovalStore | ApprovalsStore) -> None:
         self._executors: dict[str, ActionExecutor] = {}
+        if isinstance(memory, ApprovalsStore):
+            self._persisted = True
+            self._store = memory
+            self._memory: _LegacyPendingApprovalStore | None = None
+        elif isinstance(memory, PendingApprovalStore):
+            if memory.is_persisted:
+                self._persisted = True
+                self._store = memory._inner  # type: ignore[assignment]
+                self._memory = None
+            else:
+                self._persisted = False
+                self._store = None
+                self._memory = memory._legacy
+        else:
+            raise TypeError(f"unsupported approval store {type(memory)!r}")
+
+    @property
+    def store(self) -> ApprovalsStore:
+        if not self._persisted or self._store is None:
+            raise RuntimeError("persisted approval store is not active")
+        return self._store
 
     def register_executor(self, action_type: str, executor: ActionExecutor) -> None:
+        if self._persisted:
+            from hearth_nb.tools.registry import TOOL_IMPACT
+
+            if (
+                action_type not in TOOL_IMPACT
+                and action_type != "skill_enable"
+                and not action_type.startswith("mcp_")
+            ):
+                raise ValueError(f"Refusing unregistered executor for {action_type!r}")
         self._executors[action_type] = executor
 
     def has_pending(self, chat_id: str) -> bool:
+        if self._persisted:
+            return self._store.has_pending(str(chat_id))  # type: ignore[union-attr]
+        assert self._memory is not None
         return self._memory.get_pending_approval(chat_id) is not None
 
     def get_pending(self, chat_id: str) -> PendingAction | None:
+        if not self._persisted:
+            return self._legacy_get_pending(chat_id)
+        row = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
+        if row is None or row.status != ApprovalStatus.PENDING.value:
+            return None
+        return self._pending_from_row(row)
+
+    def _legacy_get_pending(self, chat_id: str) -> PendingAction | None:
+        assert self._memory is not None
         raw = self._memory.get_pending_approval(chat_id)
         if raw is None:
             return None
@@ -201,16 +334,26 @@ class ApprovalGate:
         )
 
     def mark_confirm_shown(self, chat_id: str) -> None:
-        """Record that the current pending confirm text was included in a user reply."""
-        raw = self._memory.get_pending_approval(chat_id)
-        if raw is None:
+        if not self._persisted:
+            assert self._memory is not None
+            raw = self._memory.get_pending_approval(chat_id)
+            if raw is None:
+                return
+            action_type, payload = raw
+            if payload.get("confirm_shown") is True:
+                return
+            updated = dict(payload)
+            updated["confirm_shown"] = True
+            self._memory.save_pending_approval(chat_id, action_type, updated)
             return
-        action_type, payload = raw
-        if payload.get("confirm_shown") is True:
+        row = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
+        if row is None:
             return
-        updated = dict(payload)
-        updated["confirm_shown"] = True
-        self._memory.save_pending_approval(chat_id, action_type, updated)
+        extra = dict(row.extra)
+        if extra.get("confirm_shown") is True:
+            return
+        extra["confirm_shown"] = True
+        self._store.update_extra(row.id, extra)  # type: ignore[union-attr]
 
     def request(
         self,
@@ -220,7 +363,35 @@ class ApprovalGate:
         impact: ImpactTag,
         summary: str,
         payload: dict[str, Any] | None = None,
+        user_id: str | None = None,
     ) -> str:
+        if not self._persisted:
+            return self._legacy_request(
+                chat_id,
+                action_type=action_type,
+                impact=impact,
+                summary=summary,
+                payload=payload,
+            )
+        return self._persisted_request(
+            chat_id,
+            action_type=action_type,
+            impact=impact,
+            summary=summary,
+            payload=payload,
+            user_id=user_id,
+        )
+
+    def _legacy_request(
+        self,
+        chat_id: str,
+        *,
+        action_type: str,
+        impact: ImpactTag,
+        summary: str,
+        payload: dict[str, Any] | None,
+    ) -> str:
+        assert self._memory is not None
         body = dict(payload or {})
         body.pop("_hearth_shortcut_approved", None)
         body["impact"] = impact.value
@@ -249,28 +420,180 @@ class ApprovalGate:
         self._memory.save_pending_approval(chat_id, action_type, body)
         return prompt
 
-    def execute_approved(self, chat_id: str) -> str:
-        pending = self.get_pending(chat_id)
-        if pending is None:
-            raise RuntimeError("No pending approval to execute")
-        ex = self._executors.get(pending.action_type)
-        if ex is None:
-            self.clear(chat_id)
-            raise RuntimeError(f"No executor for {pending.action_type!r}")
+    def _persisted_request(
+        self,
+        chat_id: str,
+        *,
+        action_type: str,
+        impact: ImpactTag,
+        summary: str,
+        payload: dict[str, Any] | None,
+        user_id: str | None,
+    ) -> str:
+        body = dict(payload or {})
+        body.pop("_hearth_shortcut_approved", None)
+        uid = str(user_id or current_approval_user_id(chat_id))
+        tool_args = _tool_args_from_payload(body)
+        description = approval_summary_for_gated_tool(action_type, tool_args) or summary
+        replaced: str | None = None
+        extra: dict[str, Any] = {"confirm_shown": False}
+        existing = self.get_pending(chat_id)
+        if uses_bound_approval_id(action_type) and existing is not None:
+            if action_type == "run_shortcut" and existing.action_type == "run_shortcut":
+                extra["supersedes_action_id"] = existing.action_id or "previous"
+                replaced = existing.summary
+
+        prompt = _approval_prompt_text(impact, description, replaced_summary=replaced)
+        extra["confirm_prompt"] = prompt
+
+        self._store.insert_pending(  # type: ignore[union-attr]
+            tool=action_type,
+            args=tool_args,
+            description=description,
+            impact=impact.value,
+            chat_id=str(chat_id),
+            user_id=uid,
+            extra=extra,
+        )
+        return prompt
+
+    def _pending_from_row(self, row: ApprovalRow) -> PendingAction:
         try:
-            return ex(pending.payload)
-        finally:
-            self.clear(chat_id)
+            impact = ImpactTag(row.impact)
+        except ValueError:
+            impact = ImpactTag.OUTBOUND
+        payload = dict(row.args)
+        payload.update(row.extra)
+        payload["impact"] = impact.value
+        payload["summary"] = row.description
+        payload["action_id"] = row.id
+        payload.setdefault("confirm_shown", False)
+        payload.setdefault("confirm_prompt", "")
+        if row.extra.get("supersedes_action_id"):
+            payload["supersedes_action_id"] = row.extra["supersedes_action_id"]
+        return PendingAction(
+            row.tool,
+            impact,
+            row.description,
+            payload,
+            action_id=row.id,
+            supersedes_action_id=str(row.extra.get("supersedes_action_id") or ""),
+            confirm_shown=bool(row.extra.get("confirm_shown")),
+        )
+
+    def _executor_for(self, tool: str) -> ActionExecutor | None:
+        if tool not in self._executors:
+            return None
+        if self._persisted:
+            from hearth_nb.tools.registry import TOOL_IMPACT
+
+            if tool in approvable_tool_names():
+                return self._executors[tool]
+            if tool in TOOL_IMPACT or tool == "skill_enable" or tool.startswith("mcp_"):
+                return self._executors[tool]
+            return None
+        return self._executors[tool]
+
+    def _run_executor(self, row: ApprovalRow) -> str:
+        executor = self._executor_for(row.tool)
+        if executor is None:
+            self._store.mark_executed(row.id, "")  # type: ignore[union-attr]
+            raise RuntimeError(f"No executor for {row.tool!r}")
+        args = dict(row.args)
+        args["_hearth_chat_id"] = row.chat_id
+        args["impact"] = row.impact
+        args["summary"] = row.description
+        try:
+            outcome = executor(args)
+        except Exception:
+            self._store.mark_executed(row.id, "")  # type: ignore[union-attr]
+            raise
+        if not self._store.mark_executed(row.id, outcome):  # type: ignore[union-attr]
+            stored = self._store.get_by_id(row.id)  # type: ignore[union-attr]
+            if stored and stored.outcome_message is not None:
+                return stored.outcome_message
+        return outcome
+
+    def execute_approved_row(self, row: ApprovalRow) -> str:
+        if row.status == ApprovalStatus.EXECUTED.value and row.outcome_message is not None:
+            return row.outcome_message
+        kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
+            row.id,
+            chat_id=row.chat_id,
+            user_id=row.user_id,
+        )
+        if kind == "replay" and claimed and claimed.outcome_message is not None:
+            return claimed.outcome_message
+        if kind != "ok" or claimed is None:
+            raise RuntimeError("execute_approved_row called without a claimable row")
+        return self._run_executor(claimed)
+
+    def execute_approved(self, chat_id: str, *, user_id: str | None = None) -> str:
+        if not self._persisted:
+            pending = self.get_pending(chat_id)
+            if pending is None:
+                raise RuntimeError("No pending approval to execute")
+            ex = self._executors.get(pending.action_type)
+            if ex is None:
+                self.clear(chat_id)
+                raise RuntimeError(f"No executor for {pending.action_type!r}")
+            try:
+                return ex(pending.payload)
+            finally:
+                self.clear(chat_id)
+        uid = str(user_id or current_approval_user_id(chat_id))
+        kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
+            chat_id=str(chat_id),
+            user_id=uid,
+        )
+        return self._handle_claim_execute(kind, row)
+
+    def _handle_claim_execute(self, kind: ClaimKind, row: ApprovalRow | None) -> str:
+        if kind == "expired":
+            return _EXPIRED_MESSAGE
+        if kind == "forged":
+            return _FORGED_MESSAGE
+        if kind == "in_flight":
+            if row and row.outcome_message:
+                return row.outcome_message
+            return _IN_FLIGHT_MESSAGE
+        if kind == "replay" and row and row.outcome_message is not None:
+            return row.outcome_message
+        if kind != "ok" or row is None:
+            raise RuntimeError("No pending approval to execute")
+        return self._run_executor(row)
 
     def clear(self, chat_id: str) -> None:
-        self._memory.clear_pending_approval(chat_id)
+        if not self._persisted:
+            assert self._memory is not None
+            self._memory.clear_pending_approval(chat_id)
+            return
+        pending = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
+        if pending is None:
+            return
+        self._store.claim_for_deny(  # type: ignore[union-attr]
+            pending.id,
+            chat_id=pending.chat_id,
+            user_id=pending.user_id,
+        )
 
-    def handle_user_reply(self, chat_id: str, text: str) -> str | None:
+    def handle_user_reply(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        user_id: str | None = None,
+    ) -> str | None:
+        if not self._persisted:
+            return self._legacy_handle_user_reply(chat_id, text)
+        return self._persisted_handle_user_reply(chat_id, text, user_id=user_id)
+
+    def _legacy_handle_user_reply(self, chat_id: str, text: str) -> str | None:
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
         if not _run_shortcut_binding(pending.action_type):
-            return self._handle_plain_reply(chat_id, pending, text)
+            return self._legacy_handle_plain_reply(chat_id, pending, text)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
             return (
@@ -279,31 +602,194 @@ class ApprovalGate:
             )
         approved, bound_id = parsed
         if bound_id is not None and bound_id != pending.action_id:
-            # A button for a replaced shortcut must not run or cancel the new one.
-            # The new confirm stays unshown until that text is actually sent.
             return _stale_approval_reply(pending)
         if not approved:
-            return self._deny_pending(chat_id, pending)
+            return self._legacy_deny_pending(chat_id, pending)
         if not pending.confirm_shown:
-            # A yes that arrives before the confirm is delivered must not run.
-            # Returning the confirm does not count as showing it.
             return _shortcut_confirm_reply(pending)
         return self.execute_approved(chat_id)
 
-    def _handle_plain_reply(self, chat_id: str, pending: PendingAction, text: str) -> str:
-        """Yes/no handling used by every gated tool except an enabled shortcut run."""
+    def _legacy_handle_plain_reply(
+        self, chat_id: str, pending: PendingAction, text: str
+    ) -> str:
         decision = parse_confirmation(text)
         if decision is True:
             return self.execute_approved(chat_id)
         if decision is False:
-            return self._deny_pending(chat_id, pending)
+            return self._legacy_deny_pending(chat_id, pending)
         return (
             f"I still need an explicit yes or no before I ({pending.impact.value}): "
             f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
         )
 
-    def _deny_pending(self, chat_id: str, pending: PendingAction) -> str:
+    def _legacy_deny_pending(self, chat_id: str, pending: PendingAction) -> str:
         self.clear(chat_id)
+        from hearth_nb.approval_outcome_reply import (
+            approval_denied_reply_for_action,
+            denied_reply_enabled,
+        )
+
+        if denied_reply_enabled():
+            return approval_denied_reply_for_action(pending.action_type)
+        return f"Cancelled. I did **not** run: {pending.summary}"
+
+    def _persisted_handle_user_reply(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        user_id: str | None,
+    ) -> str | None:
+        uid = str(user_id or current_approval_user_id(chat_id))
+        parsed = parse_bound_confirmation(text)
+        if parsed is not None and parsed[1] is not None:
+            return self._handle_direct_bound_id(
+                chat_id,
+                text,
+                approved=parsed[0],
+                approval_id=parsed[1],
+                user_id=uid,
+            )
+        pending = self.get_pending(chat_id)
+        if pending is None:
+            return None
+        if uses_bound_approval_id(pending.action_type):
+            return self._handle_bound_reply(chat_id, pending, text, user_id=uid)
+        return self._handle_plain_reply(chat_id, pending, text, user_id=uid)
+
+    def _handle_direct_bound_id(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        approved: bool,
+        approval_id: str,
+        user_id: str,
+    ) -> str:
+        pending = self.get_pending(chat_id)
+        if pending is not None and approval_id != pending.action_id:
+            return _stale_approval_reply(pending)
+        row = self._store.get_by_id(approval_id)  # type: ignore[union-attr]
+        if row is None:
+            return _FORGED_MESSAGE
+        if not approved:
+            if pending is not None and approval_id == pending.action_id:
+                return self._deny_row(row, user_id=user_id)
+            return _stale_approval_reply(pending) if pending else _FORGED_MESSAGE
+        if (
+            pending is not None
+            and pending.action_type == "run_shortcut"
+            and not pending.confirm_shown
+        ):
+            return _shortcut_confirm_reply(pending)
+        kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
+            approval_id,
+            chat_id=str(chat_id),
+            user_id=user_id,
+        )
+        if kind == "gone" and pending is not None:
+            return _stale_approval_reply(pending)
+        return self._handle_claim_execute(kind, claimed)
+
+    def _handle_bound_reply(
+        self,
+        chat_id: str,
+        pending: PendingAction,
+        text: str,
+        *,
+        user_id: str,
+    ) -> str:
+        parsed = parse_bound_confirmation(text)
+        if parsed is None:
+            return (
+                f"I still need an explicit yes or no before I ({pending.impact.value}): "
+                f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
+            )
+        approved, bound_id = parsed
+        if bound_id is not None:
+            row = self._store.get_by_id(bound_id)  # type: ignore[union-attr]
+            if row is None or row.id != pending.action_id:
+                if row and row.id != pending.action_id:
+                    return _stale_approval_reply(pending)
+                return _FORGED_MESSAGE
+            if not approved:
+                return self._deny_row(row, user_id=user_id)
+            if pending.action_type == "run_shortcut" and not pending.confirm_shown:
+                return _shortcut_confirm_reply(pending)
+            kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
+                bound_id,
+                chat_id=str(chat_id),
+                user_id=user_id,
+            )
+            return self._handle_claim_execute(kind, claimed)
+
+        if not approved:
+            return self._deny_pending(chat_id, pending, user_id=user_id)
+        if pending.action_type == "run_shortcut" and not pending.confirm_shown:
+            return _shortcut_confirm_reply(pending)
+        kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
+            chat_id=str(chat_id),
+            user_id=user_id,
+        )
+        return self._handle_claim_execute(kind, row)
+
+    def _handle_plain_reply(
+        self,
+        chat_id: str,
+        pending: PendingAction,
+        text: str,
+        *,
+        user_id: str,
+    ) -> str:
+        decision = parse_confirmation(text)
+        if decision is True:
+            kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
+                chat_id=str(chat_id),
+                user_id=user_id,
+            )
+            return self._handle_claim_execute(kind, row)
+        if decision is False:
+            return self._deny_pending(chat_id, pending, user_id=user_id)
+        return (
+            f"I still need an explicit yes or no before I ({pending.impact.value}): "
+            f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
+        )
+
+    def _deny_row(self, row: ApprovalRow, *, user_id: str) -> str:
+        kind, denied = self._store.claim_for_deny(  # type: ignore[union-attr]
+            row.id,
+            chat_id=row.chat_id,
+            user_id=user_id,
+        )
+        if kind == "expired":
+            return _EXPIRED_MESSAGE
+        if kind == "forged":
+            return _FORGED_MESSAGE
+        pending = self._pending_from_row(denied) if denied else None
+        if pending is None:
+            return _FORGED_MESSAGE
+        return self._denied_copy(pending)
+
+    def _deny_pending(
+        self,
+        chat_id: str,
+        pending: PendingAction,
+        *,
+        user_id: str,
+    ) -> str:
+        kind, row = self._store.claim_latest_for_deny(  # type: ignore[union-attr]
+            chat_id=str(chat_id),
+            user_id=user_id,
+        )
+        if kind == "expired":
+            return _EXPIRED_MESSAGE
+        if kind == "forged":
+            return _FORGED_MESSAGE
+        if kind != "ok":
+            return self._denied_copy(pending)
+        return self._denied_copy(pending)
+
+    def _denied_copy(self, pending: PendingAction) -> str:
         from hearth_nb.approval_outcome_reply import (
             approval_denied_reply_for_action,
             denied_reply_enabled,
