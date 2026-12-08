@@ -31,10 +31,25 @@ def _clear_egress_audit_session_after_test() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _clear_nb_settings_cache_after_test() -> None:
-    yield
+def _nb_settings_reload_on_env_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep ``get_settings()`` in sync when tests mutate the process environment."""
     from hearth_nb.settings import reload_settings
 
+    _setenv = monkeypatch.setenv
+    _delenv = monkeypatch.delenv
+
+    def setenv(name: str, value: str, prepend: str | None = None) -> None:
+        _setenv(name, value, prepend=prepend)
+        reload_settings()
+
+    def delenv(name: str, raising: bool = True) -> None:
+        _delenv(name, raising=raising)
+        reload_settings()
+
+    monkeypatch.setenv = setenv  # type: ignore[method-assign]
+    monkeypatch.delenv = delenv  # type: ignore[method-assign]
+    reload_settings()
+    yield
     reload_settings()
 
 

@@ -61,8 +61,6 @@ jobs:
           bash -n scripts/package-bundled-daemon.sh
           bash -n scripts/ci-bundled-daemon-smoke.sh
           bash -n scripts/ci-bundled-nb-smoke.sh
-          bash -n scripts/gen-flags-table.py
-          bash -n scripts/ci-check-nb-environ-reads.py
           bash -n scripts/license-check.sh
           bash -n scripts/license-check-all.sh
           bash -n scripts/ci-verify-notice-packaging.sh
@@ -176,7 +174,9 @@ jobs:
           cache: pip
           cache-dependency-path: hearth-nb/requirements.hashes.lock
       - name: Compile hearth-nb sources (Python 3.11)
-        run: python3.11 -m compileall -q hearth-nb/src
+        run: |
+          python3.11 -m compileall -q hearth-nb/src
+          python3.11 -m py_compile scripts/gen-flags-table.py scripts/ci-check-nb-environ-reads.py
       - name: Prove hash pin rejects tampered wheels (HEA-150)
         run: bash hearth-nb/scripts/prove-hash-pin-rejects-tamper.sh
       - name: Install hearth-nb from the hash lock (separate venv)
