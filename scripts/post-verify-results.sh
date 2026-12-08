@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${ROOT}/src:${ROOT}/hearth-nb-dev/src${PYTHONPATH:+:$PYTHONPATH}"
 PYTHON="${HEARTH_PYTHON:-python3}"
 
 exec "$PYTHON" -m hearth_daemon.post_verify_results "$@"

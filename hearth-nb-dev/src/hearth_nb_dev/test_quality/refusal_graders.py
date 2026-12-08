@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from hearth_nb.test_quality.stub_flags import ENGINE_UNAVAILABLE_SNIPPETS, stub_refusal_expected
+from hearth_nb_dev.test_quality.stub_flags import ENGINE_UNAVAILABLE_SNIPPETS, stub_refusal_expected
 
 _REPO = Path(__file__).resolve().parents[4]
 

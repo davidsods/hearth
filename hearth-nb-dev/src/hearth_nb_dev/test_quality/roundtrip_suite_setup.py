@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from hearth_daemon.telegram_roundtrip import RoundtripUsage, resolve_cases_path
+from hearth_nb_dev.telegram_roundtrip import RoundtripUsage, resolve_cases_path
 
 SUITE_SETUP_RESET_GROCERIES = "reset_groceries_list"
 SUITE_SETUP_CLI_FLAG = "--suite-setup"
@@ -149,7 +149,7 @@ def maybe_apply_suite_setup_for_run(argv: list[str]) -> None:
         return
     traces_path = _traces_path_from_argv(argv)
     if traces_path is None:
-        from hearth_daemon.telegram_roundtrip import default_traces_db
+        from hearth_nb_dev.telegram_roundtrip import default_traces_db
 
         traces_path = default_traces_db(target=_target_from_argv(argv))
     apply_suite_setup(hook, traces_path)

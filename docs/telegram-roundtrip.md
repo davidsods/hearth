@@ -18,7 +18,7 @@ Nightly coverage: [`evals/roundtrip/full.yaml`](../evals/roundtrip/full.yaml) (`
 Document sends (Telethon `send_file` + optional caption):
 [`evals/roundtrip/documents.yaml`](../evals/roundtrip/documents.yaml).
 Pass tokens must appear only in the file body (HEA-184), not in the caption; CI
-[`hearth_nb.test_quality.documents_roundtrip`](../hearth-nb/src/hearth_nb/test_quality/documents_roundtrip.py)
+[`hearth_nb_dev.test_quality.documents_roundtrip`](../hearth-nb-dev/src/hearth_nb_dev/test_quality/documents_roundtrip.py)
 rejects caption-echo grading.
 
 The nb document suite uses the `com.hearth.nb-test` LaunchAgent, which sets

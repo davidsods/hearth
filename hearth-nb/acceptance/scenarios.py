@@ -394,14 +394,14 @@ async def doc_needle_followup(session: AcceptanceSession) -> None:
 
 async def roundtrip_documents_quality(session: AcceptanceSession) -> None:
     del session
-    from hearth_nb.test_quality.documents_roundtrip import validate_documents_yaml
+    from hearth_nb_dev.test_quality.documents_roundtrip import validate_documents_yaml
 
     validate_documents_yaml()
 
 
 async def refusal_grader_quality(session: AcceptanceSession) -> None:
     del session
-    from hearth_nb.test_quality.refusal_graders import validate_refusal_eval_cases
+    from hearth_nb_dev.test_quality.refusal_graders import validate_refusal_eval_cases
 
     validate_refusal_eval_cases()
 
@@ -413,7 +413,7 @@ async def pasted_url_sources(session: AcceptanceSession) -> None:
 
 async def url_prefetch_sources_quality(session: AcceptanceSession) -> None:
     del session
-    from hearth_nb.test_quality.url_sources import legacy_rome_only_passes, visible_sources_strict
+    from hearth_nb_dev.test_quality.url_sources import legacy_rome_only_passes, visible_sources_strict
 
     weak = "Rome is the capital of Italy."
     assert legacy_rome_only_passes(weak)

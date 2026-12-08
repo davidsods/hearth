@@ -6,7 +6,7 @@ import asyncio
 from types import SimpleNamespace
 
 from hearth_daemon.memory import MemoryStore
-from hearth_nb.eval.agent_entry import _prior_messages_from_eval_memory, run_nb_full_agent_turn
+from hearth_nb_dev.eval.agent_entry import _prior_messages_from_eval_memory, run_nb_full_agent_turn
 from test_nb_thread_history import FLAG, _messages, model  # noqa: F401 (fixture)
 
 

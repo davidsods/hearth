@@ -5,7 +5,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${REPO_ROOT}/src:${REPO_ROOT}/hearth-nb-dev/src${PYTHONPATH:+:$PYTHONPATH}"
 
 HEARTH_PREFLIGHT="${HEARTH_PREFLIGHT:-$HOME/.hearth/hearth-preflight}"
 TG_DRIVE="${HEARTH_TG_DRIVE:-$HOME/.hearth/tg-drive}"

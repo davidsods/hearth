@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from hearth_nb.test_quality.stub_flags import (
+from hearth_nb_dev.test_quality.stub_flags import (
     apply_nb_stub_capability_flags,
     restore_nb_stub_capability_flags,
 )
