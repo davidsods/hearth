@@ -15,10 +15,14 @@ _LABELED_BARE = re.compile(
     r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*[:=]\s*"
     r"([A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
-_NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
-_SHORT_NUMBER = re.compile(r"(?<!\d)(\d{1,3})(?!\d)")
-_NUMERIC_FRAGMENT = re.compile(r"^\d+(?:\.\d+)?$")
-_NUMERIC_TOKEN_IN_CORPUS = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
+# Whole numeric tokens (decimals, comma groups, optional $/minus) — never split 12.50 -> 12, 50.
+_NUMERIC_TOKEN = re.compile(
+    r"(?<![\d.,])"
+    r"(?:[$€£])?-?"
+    r"(?P<num>(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+\.\d+|\d+))"
+    r"(?!\d)"
+)
+_NUMERIC_FRAGMENT = re.compile(r"^[$€£]?-?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?$")
 # Short-digit suspects only when the user clearly asks for a quantity or number.
 # Bare "count"/"amount" in unrelated questions (e.g. "token count" meaning tally
 # of types) are excluded to avoid over-stripping grounded short digits.
@@ -68,13 +72,39 @@ def _corpus(document_excerpt: str, user_text: str) -> str:
     return f"{document_excerpt or ''}\n{user_text or ''}"
 
 
+def _normalize_numeric_token(value: str) -> str:
+    raw = (value or "").strip()
+    raw = re.sub(r"^[$€£]", "", raw)
+    if raw.startswith("-"):
+        raw = raw[1:].lstrip()
+        raw = re.sub(r"^[$€£]", "", raw)
+    return raw.replace(",", "")
+
+
+def _normalized_numeric_tokens_in_text(text: str) -> set[str]:
+    normalized: set[str] = set()
+    for match in _NUMERIC_TOKEN.finditer(text or ""):
+        normalized.add(_normalize_numeric_token(match.group("num")))
+    return normalized
+
+
+def _is_numeric_fragment(fragment: str) -> bool:
+    frag = (fragment or "").strip()
+    if not frag:
+        return False
+    if not _NUMERIC_FRAGMENT.fullmatch(frag):
+        return False
+    norm = _normalize_numeric_token(frag)
+    return bool(re.fullmatch(r"\d+(?:\.\d+)?", norm))
+
+
 def _in_corpus(fragment: str, corpus: str) -> bool:
     frag = (fragment or "").strip()
     if not frag:
         return True
-    if _NUMERIC_FRAGMENT.fullmatch(frag):
-        tokens = _NUMERIC_TOKEN_IN_CORPUS.findall(corpus or "")
-        return frag in tokens
+    if _empty_claim_remediation_enabled() and _is_numeric_fragment(frag):
+        norm = _normalize_numeric_token(frag)
+        return norm in _normalized_numeric_tokens_in_text(corpus)
     return frag.casefold() in corpus.casefold()
 
 
@@ -134,11 +164,8 @@ def suspect_strings_in_reply(reply: str, *, user_text: str = "") -> list[str]:
         add(match.group(1))
     for match in _LABELED_BARE.finditer(text):
         add(match.group(1))
-    for match in _NUMBER.finditer(text):
-        add(match.group(1))
-    if check_short_numbers:
-        for match in _SHORT_NUMBER.finditer(text):
-            add(match.group(1))
+    for match in _NUMERIC_TOKEN.finditer(text):
+        add(match.group("num"))
     return found
 
 

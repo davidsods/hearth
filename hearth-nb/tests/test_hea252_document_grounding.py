@@ -155,3 +155,51 @@ def test_cyrillic_reply_does_not_crash_grounding(hea252_enabled: None) -> None:
     )
     assert isinstance(out, str)
     assert retry is False
+
+
+@pytest.mark.parametrize(
+    ("doc", "reply"),
+    [
+        ("Invoice total $12.50.", "$12.50"),
+        ("Balance -$12.50 outstanding.", "-$12.50"),
+        ("List price $42.50 per unit.", "$42.50"),
+    ],
+)
+def test_currency_decimal_not_treated_as_invented(
+    hea252_enabled: None, doc: str, reply: str
+) -> None:
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="How much?"
+    )
+    assert invented == []
+
+
+def test_comma_grouped_number_grounds_plain_form(hea252_enabled: None) -> None:
+    doc = "Inventory count 1,200 widgets."
+    reply = "There are 1200 widgets."
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="How many widgets?"
+    )
+    assert "1200" not in invented
+
+
+def test_short_digit_not_grounded_in_comma_grouped_corpus(hea252_enabled: None) -> None:
+    doc = "Inventory count 1,200 widgets."
+    reply = "There are 200 widgets."
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="How many widgets?"
+    )
+    assert "200" in invented
+
+
+def test_flag_off_numeric_substring_grounding_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exact-token corpus rule is flag-on only; flag-off keeps substring matching."""
+    monkeypatch.delenv("HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED", raising=False)
+    doc = "Measured value 12.5 meters."
+    reply = "12"
+    invented = invented_document_strings(
+        reply, document_excerpt=doc, user_text="What number is listed?"
+    )
+    assert "12" not in invented
