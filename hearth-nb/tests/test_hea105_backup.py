@@ -34,7 +34,7 @@ from hearth_nb.store.db import (
     resolve_backups_dir,
     reset_hearth_db_cache_for_tests,
 )
-from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
+from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION, _MIGRATIONS_BY_VERSION
 
 
 @pytest.fixture(autouse=True)
@@ -91,6 +91,37 @@ def test_restore_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     restore_hearth_db(data, backup.path)
     restored = HearthDbStore(db)
     assert restored.get_preference("color").value == "blue"  # type: ignore[union-attr]
+
+
+def test_restore_v1_backup_migrates_to_current_schema(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.store import migrate as migrate_mod
+
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    partial = {1: _MIGRATIONS_BY_VERSION[1]}
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", partial)
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(partial))
+    reset_hearth_db_cache_for_tests()
+    store = HearthDbStore(db)
+    store.set_preference("era", "v1", source="test")
+    backup = run_backup_now(data)
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", CURRENT_SCHEMA_VERSION)
+    store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
+    db.unlink()
+    restore_hearth_db(data, backup.path)
+    reset_hearth_db_cache_for_tests()
+    conn = open_hearth_connection(db)
+    row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+    assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='thread_photos'"
+    ).fetchone()
+    reopened = HearthDbStore(db)
+    assert reopened.get_preference("era").value == "v1"  # type: ignore[union-attr]
 
 
 def test_restore_rejects_foreign_sqlite_with_only_schema_version(

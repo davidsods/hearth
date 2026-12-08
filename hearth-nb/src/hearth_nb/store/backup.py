@@ -19,9 +19,9 @@ from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_BACKUP_ENABLED_ENV = "HEARTH_NB_BACKUP_ENABLED"
-_REQUIRED_HEARTH_TABLES: frozenset[str] = frozenset(
+# Cumulative Hearth-owned tables per ``hearth_schema_version`` (m0001..m0005).
+_M0001_TABLES: frozenset[str] = frozenset(
     {
-        "hearth_schema_version",
         "thread_documents",
         "preferences",
         "action_journal",
@@ -32,11 +32,14 @@ _REQUIRED_HEARTH_TABLES: frozenset[str] = frozenset(
         "briefing_schedule",
         "skills",
         "skill_allowlist",
-        "notes",
-        "notes_fts",
-        "people",
-        "pending_notebook_confirmations",
-        "approvals",
+    }
+)
+_M0002_TABLES: frozenset[str] = frozenset(
+    {"notes", "notes_fts", "people", "pending_notebook_confirmations"}
+)
+_M0003_TABLES: frozenset[str] = frozenset({"approvals"})
+_M0004_TABLES: frozenset[str] = frozenset(
+    {
         "storage_meta",
         "sessions",
         "messages",
@@ -46,8 +49,15 @@ _REQUIRED_HEARTH_TABLES: frozenset[str] = frozenset(
         "history_turns",
         "history_entries",
         "session_archives",
-        "thread_photos",
     }
+)
+_M0005_TABLES: frozenset[str] = frozenset({"thread_photos"})
+_TABLES_BY_MIGRATION: tuple[frozenset[str], ...] = (
+    _M0001_TABLES,
+    _M0002_TABLES,
+    _M0003_TABLES,
+    _M0004_TABLES,
+    _M0005_TABLES,
 )
 _BACKUP_NAME_RE = re.compile(r"^hearth-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
 _DAILY_KEEP = 7
@@ -212,6 +222,16 @@ def _read_max_schema_version(conn: sqlite3.Connection) -> int | None:
     return int(max_row[0])
 
 
+def required_tables_for_schema_version(version: int) -> frozenset[str]:
+    """Tables that must exist in a backup stamped with ``hearth_schema_version`` = *version*."""
+    if version < 1 or version > len(_TABLES_BY_MIGRATION):
+        raise ValueError(f"unsupported hearth schema version for restore: {version}")
+    required: set[str] = {"hearth_schema_version"}
+    for idx in range(version):
+        required.update(_TABLES_BY_MIGRATION[idx])
+    return frozenset(required)
+
+
 def validate_hearth_backup_file(path: Path) -> None:
     resolved = path.expanduser().resolve()
     if not resolved.is_file():
@@ -224,18 +244,25 @@ def validate_hearth_backup_file(path: Path) -> None:
         raise ValueError(f"refusing backup: cannot open {path}") from exc
     try:
         tables = _table_names(conn)
-        missing = sorted(_REQUIRED_HEARTH_TABLES - tables)
-        if missing:
-            raise ValueError(
-                f"refusing backup: not a Hearth hearth.db (missing tables: {', '.join(missing)})"
-            )
         version = _read_max_schema_version(conn)
         if version is None:
             raise ValueError("refusing backup: not a Hearth hearth.db (missing hearth_schema_version)")
+        if version < 1:
+            raise ValueError("refusing backup: invalid hearth schema version")
         if version > CURRENT_SCHEMA_VERSION:
             raise ValueError(
                 f"refusing backup: schema version {version} is newer than this build "
                 f"(supports up to {CURRENT_SCHEMA_VERSION}); upgrade hearth-nb first"
+            )
+        try:
+            required = required_tables_for_schema_version(version)
+        except ValueError as exc:
+            raise ValueError(f"refusing backup: {exc}") from exc
+        missing = sorted(required - tables)
+        if missing:
+            raise ValueError(
+                f"refusing backup: not a Hearth hearth.db at schema v{version} "
+                f"(missing tables: {', '.join(missing)})"
             )
     except sqlite3.Error as exc:
         raise ValueError(f"refusing backup: cannot read schema from {path}") from exc
