@@ -11,14 +11,13 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import sqlite3
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from nanobot.session.manager import Session
 
-from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
+from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, resolve_hearth_db_path
 from hearth_nb.store.session_store import HearthThreadSessionStore
 
 from hearth_nb.secret_redaction import redact_secrets
@@ -235,17 +234,17 @@ def wipe_thread_history(workspace: Path) -> None:
         shutil.rmtree(directory)
     data_dir = workspace.parent if workspace.name == "nb" else workspace
     db_path = resolve_hearth_db_path(data_dir)
-    if not db_path.is_file():
+    handle = lookup_hearth_handle(db_path)
+    if handle is None and db_path.is_file():
+        handle = get_hearth_db(data_dir)
+    if handle is None:
         return
-    conn = sqlite3.connect(db_path)
-    try:
-        if conn.execute(
+    with handle.lock:
+        if handle.conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
         ).fetchone():
-            conn.execute("DELETE FROM sessions WHERE key LIKE 'hearth-nb:%'")
-            conn.commit()
-    finally:
-        conn.close()
+            handle.conn.execute("DELETE FROM sessions WHERE key LIKE 'hearth-nb:%'")
+            handle.conn.commit()
 
 
 class ThreadHistory:

@@ -16,6 +16,7 @@ import pytest
 
 from hearth_nb.backup_schedule import reset_backup_cron_for_tests
 from hearth_nb.document_memory import HearthDbStore, resolve_hearth_db_path
+from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 from hearth_nb.local_backup import (
     HEARTH_NB_BACKUP_ENABLED_ENV,
     backup_enabled,
@@ -81,6 +82,7 @@ def test_restore_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
 
     store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
     db.unlink()
     restore_backup(data, backup.backup_id)
     restored = HearthDbStore(db)
@@ -187,6 +189,7 @@ def test_restore_wal_checkpoint_before_removing_sidecars(
     store.set_preference("ckpt", "v2", source="test")
     store._conn.commit()  # noqa: SLF001
     store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
 
     checkpoint_calls: list[Path] = []
     real_checkpoint = lb_mod._wal_checkpoint_truncate
@@ -218,6 +221,7 @@ def test_restore_wal_mode_does_not_replay_stale_sidecar(
     wal_path = db.with_name(db.name + "-wal")
     assert wal_path.is_file()
     store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
 
     restore_backup(data, backup.backup_id)
 

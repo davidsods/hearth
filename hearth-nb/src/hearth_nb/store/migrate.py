@@ -52,21 +52,21 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
     if installed >= CURRENT_SCHEMA_VERSION:
         return
 
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        installed = _installed_version(conn)
-        if installed > CURRENT_SCHEMA_VERSION:
-            raise SchemaTooNewError(
-                f"hearth.db schema version {installed} is newer than this engine "
-                f"(supports up to {CURRENT_SCHEMA_VERSION})"
-            )
-        for target in range(installed + 1, CURRENT_SCHEMA_VERSION + 1):
+    installed = _installed_version(conn)
+    if installed > CURRENT_SCHEMA_VERSION:
+        raise SchemaTooNewError(
+            f"hearth.db schema version {installed} is newer than this engine "
+            f"(supports up to {CURRENT_SCHEMA_VERSION})"
+        )
+    for target in range(installed + 1, CURRENT_SCHEMA_VERSION + 1):
+        conn.execute("BEGIN IMMEDIATE")
+        try:
             _MIGRATIONS[target - 1](conn)
             conn.execute(
                 "INSERT INTO hearth_schema_version (version, applied_at) VALUES (?, ?)",
                 (target, _utc_now()),
             )
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise

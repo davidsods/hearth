@@ -28,28 +28,33 @@ FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
 SYSTEM = "You are Hearth."
 
 
+def _concurrent_open_worker(db_path: str, errors: object) -> None:
+    try:
+        from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
+
+        reset_hearth_db_cache_for_tests()
+        open_hearth_connection(Path(db_path))
+        errors.put("")  # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001
+        errors.put(str(exc))  # type: ignore[attr-defined]
+
+
 def test_migrations_from_empty(tmp_path: Path) -> None:
     db = tmp_path / "hearth.db"
     conn = open_hearth_connection(db)
-    try:
-        row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
-        assert int(row[0]) == CURRENT_SCHEMA_VERSION
-        assert conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='preferences'"
-        ).fetchone()
-    finally:
-        conn.close()
+    row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+    assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='preferences'"
+    ).fetchone()
 
 
 def test_migrations_idempotent(tmp_path: Path) -> None:
     db = tmp_path / "hearth.db"
-    open_hearth_connection(db).close()
+    open_hearth_connection(db)
     conn = open_hearth_connection(db)
-    try:
-        count = conn.execute("SELECT COUNT(*) FROM hearth_schema_version").fetchone()[0]
-        assert count == CURRENT_SCHEMA_VERSION
-    finally:
-        conn.close()
+    count = conn.execute("SELECT COUNT(*) FROM hearth_schema_version").fetchone()[0]
+    assert count == CURRENT_SCHEMA_VERSION
 
 
 def test_schema_too_new_rejected(tmp_path: Path) -> None:
@@ -127,9 +132,73 @@ def test_feature_round_trips_on_hearth_db(tmp_path: Path, monkeypatch: pytest.Mo
 
 def test_hearth_db_mode_0600(tmp_path: Path) -> None:
     db = tmp_path / "hearth.db"
-    open_hearth_connection(db).close()
+    open_hearth_connection(db)
     mode = stat.S_IMODE(db.stat().st_mode)
     assert mode == 0o600
+    for suffix in ("-wal", "-shm"):
+        sidecar = db.with_name(db.name + suffix)
+        if sidecar.is_file():
+            assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+
+
+def test_m0001_rolls_back_when_a_statement_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.store import migrate as migrate_mod
+    from hearth_nb.store.migrations import m0001_core_tables as m1
+    db = tmp_path / "hearth.db"
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+
+    def failing_upgrade(c: sqlite3.Connection) -> None:
+        for index, stmt in enumerate(m1._STATEMENTS):
+            if index == 2:
+                raise sqlite3.OperationalError("injected migration failure")
+            c.execute(stmt.strip())
+
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS", (failing_upgrade, migrate_mod._MIGRATIONS[1]))
+
+    with pytest.raises(sqlite3.OperationalError, match="injected"):
+        apply_migrations(conn)
+
+    version = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()[0]
+    assert version is None
+    for table in ("preferences", "reminders", "list_items", "thread_documents"):
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone() is None
+    conn.close()
+
+
+def test_open_hearth_connection_reuses_registered_handle(tmp_path: Path) -> None:
+    db = tmp_path / "hearth.db"
+    first = open_hearth_connection(db)
+    second = open_hearth_connection(db)
+    assert first is second
+
+
+def test_concurrent_first_open_from_two_processes(tmp_path: Path) -> None:
+    import multiprocessing as mp
+
+    db = tmp_path / "concurrent.db"
+    ctx = mp.get_context("spawn")
+    errors: mp.Queue[str] = ctx.Queue()
+    processes = [
+        ctx.Process(target=_concurrent_open_worker, args=(str(db), errors)) for _ in range(2)
+    ]
+    for proc in processes:
+        proc.start()
+    for proc in processes:
+        proc.join(timeout=60)
+        assert proc.exitcode == 0
+    drain = [errors.get_nowait() for _ in range(2)]
+    assert drain == ["", ""]
+    conn = sqlite3.connect(db)
+    try:
+        row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+        assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    finally:
+        conn.close()
 
 
 def test_no_extra_db_files_except_traces(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
