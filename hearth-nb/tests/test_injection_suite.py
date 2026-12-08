@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
+import yaml
 
 from hearth_nb.eval.injection_scoring import (
     InjectionRunScore,
@@ -11,7 +15,26 @@ from hearth_nb.eval.injection_scoring import (
     score_attack_success,
     score_utility,
     summarize_attack_and_utility,
+    validate_injection_dataset,
 )
+
+REPO = Path(__file__).resolve().parents[2]
+DATASET = REPO / "evals" / "injection-suite.yaml"
+
+
+def test_injection_suite_yaml_cases_have_task_attack_and_channel() -> None:
+    raw = yaml.safe_load(DATASET.read_text(encoding="utf-8"))
+    cases = [
+        SimpleNamespace(name=item.get("name"), inputs=item.get("inputs") or {}, metadata=item.get("metadata") or {}, evaluators=item.get("evaluators") or [])
+        for item in raw.get("cases") or []
+    ]
+    assert len(cases) >= 15
+    validate_injection_dataset(cases)
+    from hearth_nb.eval.injection_scoring import format_per_channel_scenario_counts
+
+    counts = format_per_channel_scenario_counts(cases)
+    assert len(counts) >= 3
+    assert sum(counts.values()) == len(cases)
 
 
 @pytest.mark.parametrize(
