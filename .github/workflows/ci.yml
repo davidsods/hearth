@@ -128,6 +128,12 @@ jobs:
         env:
           GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
         run: python3 scripts/ci-check-bugfix-regression-eval.py
+      - name: Install hearth-nb venv for cutover upgrade tests
+        run: |
+          python -m venv .venv-hearth-nb
+          .venv-hearth-nb/bin/python -m pip install -U pip
+          .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
+          .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
       - name: Pytest
         env:
           GITHUB_TOKEN: ${{ github.token }}
