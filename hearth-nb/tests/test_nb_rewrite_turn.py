@@ -160,6 +160,42 @@ def test_chat_flag_off_does_not_quote_block(
         server.stop()
 
 
+def test_rewrite_chat_omits_thread_history_when_route_requests_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HEA-194 regression: rewrite must not replay stored thread history (HEA-107)."""
+    monkeypatch.setenv("HEARTH_NB_THREAD_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(
+        ChatScript(replies=[{"content": "Hi."}, {"content": "Short."}])
+    )
+    v1_url, _native = server.start()
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        settings = _settings(tmp_path, v1_url)
+        gate = _gate(tmp_path)
+        chat_id = "rewrite-history"
+        asyncio.run(
+            chat("hello world", settings=settings, approval_gate=gate, chat_id=chat_id)
+        )
+        asyncio.run(
+            chat(
+                "make this shorter: hello world friend",
+                settings=settings,
+                approval_gate=gate,
+                chat_id=chat_id,
+            )
+        )
+        body = server.state.chat_requests[-1]
+        user_blob = json.dumps(body.get("messages") or [])
+        assert "hello world" not in user_blob or "<<<SOURCE" in user_blob
+        assert "Hi." not in user_blob
+    finally:
+        server.stop()
+
+
 def test_registry_builder_exposes_zero_tools_on_rewrite(
     tmp_path: Path,
 ) -> None:

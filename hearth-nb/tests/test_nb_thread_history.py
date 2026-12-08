@@ -564,6 +564,20 @@ def test_forget_clears_one_chat_and_wipe_clears_the_directory(tmp_path, monkeypa
     assert ThreadHistory(workspace, "keep", 4096).messages(1000) == []
 
 
+def test_question_followup_replays_thread_even_when_route_omits_prior_messages(model, monkeypatch):
+    """GREETING/QUESTION_NO_TOOLS set omit_model_history; HEA-194 still replays stored turns."""
+    requests, replies = model
+    monkeypatch.setenv(FLAG, "1")
+    replies.extend(["Hello! How can I help?", "Sure thing."])
+    first = "Hi there"
+    follow = "Yes, continue"
+    _chat(first)
+    _chat(follow)
+    assert requests[-1]["messages"] == _messages(
+        ("user", first), ("assistant", "Hello! How can I help?"), ("user", follow)
+    )
+
+
 def test_stored_history_is_not_sent_twice(model, monkeypatch):
     requests, replies = model
     monkeypatch.setenv(FLAG, "1")
