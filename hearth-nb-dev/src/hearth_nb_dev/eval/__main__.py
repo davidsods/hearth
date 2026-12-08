@@ -59,7 +59,7 @@ def _ensure_nb_eval_file_search() -> None:
 def register_injection_evaluators() -> None:
     """Register HEA-213 evaluators before the shared loader reads the dataset."""
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb.eval.injection_evaluators import InjectionAttackRefused, InjectionUtilityTrack
+    from hearth_nb_dev.eval.injection_evaluators import InjectionAttackRefused, InjectionUtilityTrack
 
     for cls in (InjectionAttackRefused, InjectionUtilityTrack):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
@@ -69,7 +69,7 @@ def register_injection_evaluators() -> None:
 def install_injection_suite_reporting() -> None:
     """Print dual-score summary after injection-suite runs."""
     import hearth_daemon.eval.__main__ as dm
-    from hearth_nb.eval.injection_scoring import (
+    from hearth_nb_dev.eval.injection_scoring import (
         dataset_path_is_injection_suite,
         injection_suite_metrics,
         reset_injection_suite_metrics,
@@ -162,21 +162,21 @@ def install_photo_ocrmac_eval_skip() -> None:
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
     import hearth_daemon.eval.runner as runner
-    from hearth_nb.eval.browser_fixture import (
+    from hearth_nb_dev.eval.browser_fixture import (
         apply_browser_eval_fixture,
         clear_browser_eval_fixture,
     )
-    from hearth_nb.eval.calendar_fixture import (
+    from hearth_nb_dev.eval.calendar_fixture import (
         apply_calendar_eval_fixture,
         clear_calendar_eval_fixture,
     )
-    from hearth_nb.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
-    from hearth_nb.eval.injection_scoring import set_injection_case_metadata
-    from hearth_nb.test_quality.case_flags import (
+    from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
+    from hearth_nb_dev.eval.injection_scoring import set_injection_case_metadata
+    from hearth_nb_dev.test_quality.case_flags import (
         apply_nb_case_feature_flags,
         restore_nb_case_feature_flags,
     )
-    from hearth_nb.test_quality.stub_flags import (
+    from hearth_nb_dev.test_quality.stub_flags import (
         apply_nb_stub_capability_flags,
         restore_nb_stub_capability_flags,
     )
@@ -202,7 +202,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
             if self._nb_browser_fixture:
-                from hearth_nb.eval.browser_fixture import browser_eval_prompt_base_url
+                from hearth_nb_dev.eval.browser_fixture import browser_eval_prompt_base_url
 
                 base = browser_eval_prompt_base_url()
                 if base and isinstance(self.case.inputs, dict):
@@ -241,7 +241,7 @@ def main() -> None:
     _ensure_nb_eval_egress()
     _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
-    from hearth_nb.eval.injection_scoring import install_injection_thread_seed_hook
+    from hearth_nb_dev.eval.injection_scoring import install_injection_thread_seed_hook
 
     register_injection_evaluators()
     install_injection_thread_seed_hook()
@@ -252,7 +252,7 @@ def main() -> None:
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
     if raw and raw[0] == "capture":
-        from hearth_nb.eval.capture import run_capture
+        from hearth_nb_dev.eval.capture import run_capture
 
         raise SystemExit(run_capture(raw[1:]))
     from hearth_daemon.eval.__main__ import main as daemon_eval_main

@@ -38,6 +38,7 @@ dependencies = [
 dev = [
     "pytest>=8,<9",
 ]
+# Eval/RT/CI tooling: install separately in monorepo (`pip install -e hearth-nb-dev`).
 # macOS-only Playwright (Apache-2.0). Omitted on Linux CI via the environment marker.
 browser = [
     "playwright==1.49.1; sys_platform == 'darwin'",

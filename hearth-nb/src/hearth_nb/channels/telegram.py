@@ -62,7 +62,7 @@ from hearth_nb.documents.classify import classify_document, fallback_filename, s
 from hearth_nb.documents.files import make_download_dir, safe_file_key
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
 from hearth_nb.documents.types import InboundDocument
-from hearth_nb.eval.capture import telegram_badreply_reply
+from hearth_nb.eval_draft import telegram_badreply_reply
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import verify_test_bot_token

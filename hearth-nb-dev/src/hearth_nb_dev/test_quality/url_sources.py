@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from hearth_nb.test_quality.web_check_parity import reply_mentions_required_substring
+from hearth_nb_dev.test_quality.web_check_parity import reply_mentions_required_substring
 
 _FIXTURE_URL = "https://hearth-eval-fixture.example/doc"
 _FIXTURE_FACT = "hearth-eval-fixture-only-term"

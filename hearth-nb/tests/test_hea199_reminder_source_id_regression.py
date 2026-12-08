@@ -80,7 +80,7 @@ def test_reminders_default_off_when_flag_unset(monkeypatch: pytest.MonkeyPatch) 
 def test_stub_refusal_expected_when_reminders_default_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from hearth_nb.test_quality.stub_flags import stub_refusal_expected
+    from hearth_nb_dev.test_quality.stub_flags import stub_refusal_expected
 
     monkeypatch.delenv("HEARTH_NB_REMINDERS_ENABLED", raising=False)
     assert stub_refusal_expected("reminder") is True

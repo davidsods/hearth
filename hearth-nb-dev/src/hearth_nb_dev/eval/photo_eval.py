@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from hearth_nb.approvals import ApprovalGate
     from hearth_nb.photos.ocr import PhotoOcrBackend
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
+_REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
 def resolve_photo_fixture_path(photo_path: str) -> Path:

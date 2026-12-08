@@ -116,7 +116,14 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install package
-        run: pip install -e ".[dev]"
+        run: |
+          pip install -e ".[dev]"
+          pip install --no-deps -e hearth-nb
+          pip install --no-deps -e hearth-nb-dev
+      - name: hearth-nb must not import hearth_daemon (HEA-238)
+        run: |
+          ! rg -n '^\s*(from|import)\s+hearth_daemon' hearth-nb/src || \
+            (echo "hearth_daemon import under hearth-nb/src" && exit 1)
       - name: Bundled daemon install smoke (no gh, no clone)
         run: bash scripts/ci-bundled-daemon-smoke.sh
       - name: Bundled hearth-nb install smoke (offline bootstrap)
@@ -162,6 +169,7 @@ jobs:
           .venv-hearth-nb/bin/python -m pip install -U pip
           .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
+          .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb-dev
       - name: Pytest (hash-pinned nanobot; keep hearth-daemon out of this venv)
         run: |
           .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \
@@ -187,6 +195,7 @@ jobs:
           .venv-hearth-nb-eval/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb-eval/bin/python -m pip install -e ".[dev]"
           .venv-hearth-nb-eval/bin/python -m pip install --no-deps -e hearth-nb
+          .venv-hearth-nb-eval/bin/python -m pip install --no-deps -e hearth-nb-dev
           set +e
           out=$(.venv-hearth-nb-eval/bin/python -m hearth_nb.eval --v2 --mock --gate --repeat 5 --seed 42 --engine nb 2>&1)
           code=$?

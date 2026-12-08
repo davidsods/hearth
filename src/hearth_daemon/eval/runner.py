@@ -326,7 +326,7 @@ class EvalRuntime:
                     return unsupported_eval_output(
                         "nb engine refused turn (mock, or inbound document with DOCUMENT_QA off)"
                     )
-                from hearth_nb.eval.agent_entry import run_nb_full_agent_turn
+                from hearth_nb_dev.eval.agent_entry import run_nb_full_agent_turn
 
                 try:
                     return await run_nb_full_agent_turn(

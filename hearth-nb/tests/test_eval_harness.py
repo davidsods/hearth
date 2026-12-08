@@ -12,7 +12,7 @@ import pytest
 from hearth_daemon.eval.loader import load_dataset
 
 from hearth_nb import tracing
-from hearth_nb.eval.capture import load_draft_from_store, write_draft
+from hearth_nb_dev.eval.capture import load_draft_from_store, write_draft
 
 REPO = Path(__file__).resolve().parents[2]
 REGRESSION_CASES: tuple[tuple[str, str], ...] = (
