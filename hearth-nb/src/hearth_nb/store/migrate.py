@@ -75,9 +75,9 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
 
         target = pending[0]
         if not pre_migration_backup_done:
-            from hearth_nb.store.backup import safe_maybe_backup_before_migration
+            from hearth_nb.store.backup import require_backup_before_migration
 
-            safe_maybe_backup_before_migration(conn)
+            require_backup_before_migration(conn)
             pre_migration_backup_done = True
         conn.execute("BEGIN IMMEDIATE")
         try:

@@ -19,6 +19,7 @@ from hearth_nb.backup_schedule import reset_backup_cron_for_tests
 from hearth_nb.document_memory import HearthDbStore, resolve_hearth_db_path
 from hearth_nb.store.backup import (
     HEARTH_NB_BACKUP_ENABLED_ENV,
+    PreMigrationBackupError,
     backup_root,
     list_hearth_backups,
     nb_backup_enabled,
@@ -178,10 +179,23 @@ def test_scheduled_backup_failure_does_not_raise(monkeypatch: pytest.MonkeyPatch
         run_scheduled_backup(data)
 
 
-def test_pre_migration_backup_failure_does_not_block_open(
+def test_pre_migration_backup_failure_aborts_migration_when_flag_on(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    import hearth_nb.store.backup as backup_mod
+
+    with patch.object(backup_mod, "run_backup_now", side_effect=RuntimeError("injected")):
+        reset_hearth_db_cache_for_tests()
+        with pytest.raises(PreMigrationBackupError, match="migration aborted"):
+            open_hearth_connection(db)
+
+
+def test_pre_migration_backup_failure_ignored_when_flag_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=False)
     db = resolve_hearth_db_path(data)
     import hearth_nb.store.backup as backup_mod
 
@@ -245,7 +259,64 @@ def test_help_omits_backup_when_flag_off(monkeypatch: pytest.MonkeyPatch, tmp_pa
     )
     assert proc.returncode == 0
     assert "backup" not in proc.stdout
-    assert "restore" in proc.stdout
+    assert "restore" not in proc.stdout
+
+
+def test_restore_cli_requires_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=False)
+    env = os.environ.copy()
+    env["HEARTH_DATA_DIR"] = str(data)
+    env.pop("HEARTH_NB_BACKUP_ENABLED", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "hearth_nb", "restore", "/tmp/no-such-backup.db"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert proc.returncode != 0
+    assert "unknown command" in proc.stderr
+
+
+def test_backups_dir_tightens_existing_permissions_to_0700(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    root = backup_root(data)
+    root.mkdir(mode=0o755)
+    root.chmod(0o755)
+    HearthDbStore(resolve_hearth_db_path(data))
+    run_backup_now(data)
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+
+
+def test_backups_dir_refuses_symlink(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=False)
+    db = resolve_hearth_db_path(data)
+    open_hearth_connection(db)
+    reset_hearth_db_cache_for_tests()
+    real = tmp_path / "real-backups"
+    real.mkdir()
+    link = data.parent / "backups"
+    link.symlink_to(real)
+    monkeypatch.setenv("HEARTH_NB_BACKUP_ENABLED", "1")
+    with pytest.raises(ValueError, match="symlink"):
+        run_backup_now(data)
+
+
+def test_backups_dir_refuses_wrong_owner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=False)
+    db = resolve_hearth_db_path(data)
+    open_hearth_connection(db)
+    reset_hearth_db_cache_for_tests()
+    root = backup_root(data)
+    if not root.is_dir():
+        root.mkdir(mode=0o700)
+    monkeypatch.setenv("HEARTH_NB_BACKUP_ENABLED", "1")
+    monkeypatch.setattr(os, "getuid", lambda: 0)
+    with pytest.raises(ValueError, match="owned"):
+        run_backup_now(data)
 
 
 def test_diagnostics_bundle_reports_backup_summary(

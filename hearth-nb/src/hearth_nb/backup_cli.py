@@ -42,6 +42,9 @@ def run_backup_cli(argv: list[str]) -> int:
 
 
 def run_restore_cli(argv: list[str]) -> int:
+    if not nb_backup_enabled():
+        print("hearth-nb restore requires HEARTH_NB_BACKUP_ENABLED", file=sys.stderr)
+        return 2
     force = False
     rest = list(argv)
     if rest and rest[0] == "--force":

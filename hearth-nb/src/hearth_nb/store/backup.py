@@ -24,6 +24,10 @@ _WEEKLY_KEEP = 4
 _PRE_RESTORE_SUFFIX = ".pre-restore"
 
 
+class PreMigrationBackupError(RuntimeError):
+    """Pre-migration backup is required but could not be completed."""
+
+
 def nb_backup_enabled() -> bool:
     raw = (os.environ.get(HEARTH_NB_BACKUP_ENABLED_ENV) or "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
@@ -59,9 +63,34 @@ def _secure_mkdir_p(directory: Path) -> None:
         return
     parent = directory.parent
     if parent != directory and not parent.is_dir():
-        _secure_mkdir_p(parent)
+        _prepare_backups_directory(parent)
     directory.mkdir(mode=0o700)
     _chmod_secure_dir(directory)
+
+
+def _prepare_backups_directory(directory: Path) -> None:
+    """Ensure ``backups/`` exists with mode 0700 and is owned by the current user."""
+    expanded = directory.expanduser()
+    if expanded.is_symlink():
+        raise ValueError(f"refusing backups directory symlink: {expanded}")
+    resolved = expanded.resolve()
+    if resolved.is_symlink():
+        raise ValueError(f"refusing backups directory symlink: {resolved}")
+    uid = os.getuid()
+    if resolved.is_dir():
+        stat_info = resolved.stat()
+        if stat_info.st_uid != uid:
+            raise ValueError(
+                f"refusing backups directory not owned by current user: {resolved}"
+            )
+        if stat.S_IMODE(stat_info.st_mode) != stat.S_IRWXU:
+            _chmod_secure_dir(resolved)
+        return
+    parent = resolved.parent
+    if parent != resolved and not parent.is_dir():
+        _prepare_backups_directory(parent)
+    resolved.mkdir(mode=0o700)
+    _chmod_secure_dir(resolved)
 
 
 def _reject_nanobot(path: Path) -> None:
@@ -111,7 +140,7 @@ def online_sqlite_backup(src: Path, dest: Path) -> None:
     _reject_nanobot(src)
     _reject_nanobot(dest)
     dest = dest.expanduser().resolve()
-    _secure_mkdir_p(dest.parent)
+    _prepare_backups_directory(dest.parent)
     if dest.exists():
         dest.unlink()
     src_uri = f"file:{src.expanduser().resolve()}?mode=ro"
@@ -263,7 +292,7 @@ def run_backup_now(
     root = Path(data_dir).expanduser().resolve()
     _reject_nanobot(root)
     live = _live_db_path(root)
-    _secure_mkdir_p(backup_root(root))
+    _prepare_backups_directory(backup_root(root))
     dest, bid = _allocate_backup_dest(root, moment)
     try:
         online_sqlite_backup(live, dest)
@@ -402,31 +431,24 @@ def _data_dir_from_conn(conn: sqlite3.Connection) -> Path | None:
     return db_path.parent
 
 
-def maybe_backup_before_migration(conn: sqlite3.Connection) -> None:
-    """Best-effort pre-migration backup when ``HEARTH_NB_BACKUP_ENABLED`` is on."""
+_BACKUP_LOCK = threading.Lock()
+
+
+def require_backup_before_migration(conn: sqlite3.Connection) -> None:
+    """When backup is enabled, snapshot hearth.db before schema migrations or abort."""
     if not nb_backup_enabled():
         return
     data_dir = _data_dir_from_conn(conn)
     if data_dir is None:
-        return
-    try:
-        run_backup_now(data_dir, require_flag=True)
-    except Exception:
-        logger.exception("pre-migration hearth.db backup failed")
-
-
-_BACKUP_LOCK = threading.Lock()
-
-
-def safe_maybe_backup_before_migration(conn: sqlite3.Connection) -> None:
-    """Serialize migration backups; never raise to migration callers."""
-    if not nb_backup_enabled():
-        return
-    if not _BACKUP_LOCK.acquire(blocking=False):
-        return
-    try:
-        maybe_backup_before_migration(conn)
-    except Exception:
-        logger.exception("pre-migration hearth.db backup failed")
-    finally:
-        _BACKUP_LOCK.release()
+        logger.error("pre-migration backup failed: could not resolve hearth.db path")
+        raise PreMigrationBackupError(
+            "pre-migration backup failed; migration aborted (could not resolve hearth.db path)"
+        )
+    with _BACKUP_LOCK:
+        try:
+            run_backup_now(data_dir, require_flag=True)
+        except Exception as exc:
+            logger.error("pre-migration hearth.db backup failed: %s", exc)
+            raise PreMigrationBackupError(
+                "pre-migration backup failed; migration aborted"
+            ) from exc
