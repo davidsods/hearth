@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Coroutine
 
@@ -31,12 +32,22 @@ def _svc():
     return s
 
 
-def _ctx(**kw: Any) -> tuple[str, str, str | None]:
+def _ctx(**kw: Any) -> tuple[str, str, str]:
     t = get_reminder_turn_context()
     if t:
-        return (t.chat_id, t.user_turn_text, t.source_message_id)
-    fallback = str(kw.get("_hearth_chat_id") or "").strip()
-    return (fallback, "", None)
+        cid = t.chat_id
+        txt = t.user_turn_text
+        sid = t.source_message_id
+    else:
+        cid = str(kw.get("_hearth_chat_id") or "").strip()
+        txt = str(kw.get("_hearth_user_turn_text") or "").strip()
+        raw_sid = kw.get("_hearth_source_message_id")
+        sid = str(raw_sid).strip() if raw_sid is not None and str(raw_sid).strip() else None
+    if not cid:
+        cid = "unknown"
+    if not sid:
+        sid = f"nb-turn:{uuid.uuid4()}"
+    return cid, txt, sid
 
 
 class _T(Tool):
@@ -66,11 +77,6 @@ async def _list(**kw: Any):
 
 async def _add(title: str, due_iso: str | None = None, **kw: Any):
     cid, txt, sid = _ctx(**kw)
-    if not sid:
-        return (
-            "TOOL_ERROR: I could not anchor this reminder to your message. "
-            "Ask again from Telegram or retry this turn."
-        )
     due = resolve_due_time(user_text=txt, due_iso=due_iso, tz_name=default_user_timezone())
     if isinstance(due, str):
         return due.removeprefix("CLARIFY:").strip()

@@ -90,11 +90,25 @@ class ApprovalGatedTool(Tool):
             return None
         return self._impact
 
+    def _reminder_turn_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        from hearth_nb.reminders.runtime import get_reminder_turn_context
+
+        ctx = get_reminder_turn_context()
+        if ctx is None:
+            return extra
+        if ctx.user_turn_text and "_hearth_user_turn_text" not in kwargs:
+            extra["_hearth_user_turn_text"] = ctx.user_turn_text
+        if ctx.source_message_id and "_hearth_source_message_id" not in kwargs:
+            extra["_hearth_source_message_id"] = ctx.source_message_id
+        return extra
+
     async def _run_inner(self, **kwargs: Any) -> str:
         hearth_chat = kwargs.get("_hearth_chat_id")
         inner_kw = {k: v for k, v in kwargs.items() if k != "_hearth_chat_id"}
         if hearth_chat and self._inner.name in REMINDER_TOOL_NAMES:
             inner_kw["_hearth_chat_id"] = hearth_chat
+            inner_kw.update(self._reminder_turn_kwargs(kwargs))
         out = self._inner.execute(**inner_kw)
         if inspect.isawaitable(out):
             out = await out
@@ -115,7 +129,8 @@ class ApprovalGatedTool(Tool):
         except RuntimeError:
             return asyncio.run(coro)
         if loop.is_running():
-            return _pool.submit(asyncio.run, coro).result()
+            ctx = contextvars.copy_context()
+            return _pool.submit(lambda: ctx.run(asyncio.run, coro)).result()
         return loop.run_until_complete(coro)
 
     async def execute(self, **kwargs: Any) -> ToolResult:
@@ -123,6 +138,9 @@ class ApprovalGatedTool(Tool):
 
         kwargs = dict(kwargs)
         kwargs.setdefault("_hearth_chat_id", self._chat_id)
+        if self._inner.name in REMINDER_TOOL_NAMES:
+            for key, value in self._reminder_turn_kwargs(kwargs).items():
+                kwargs.setdefault(key, value)
         await notify_telegram_tool_start(self._inner.name)
         impact = self._impact_for(kwargs)
         if impact is None:

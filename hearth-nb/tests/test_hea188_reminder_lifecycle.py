@@ -29,9 +29,9 @@ def _reset_reminders() -> None:
     reset_reminder_service_for_tests()
 
 
-def test_reminders_default_on_without_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reminders_default_off_without_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_REMINDERS_ENABLED", raising=False)
-    assert nb_reminders_enabled() is True
+    assert nb_reminders_enabled() is False
 
 
 def test_no_source_message_id_leak_in_chat_reply(
