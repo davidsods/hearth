@@ -168,9 +168,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: |
+            3.11
+            3.12
           cache: pip
           cache-dependency-path: hearth-nb/requirements.hashes.lock
+      - name: Compile hearth-nb sources (Python 3.11)
+        run: python3.11 -m compileall -q hearth-nb/src
       - name: Prove hash pin rejects tampered wheels (HEA-150)
         run: bash hearth-nb/scripts/prove-hash-pin-rejects-tamper.sh
       - name: Install hearth-nb from the hash lock (separate venv)

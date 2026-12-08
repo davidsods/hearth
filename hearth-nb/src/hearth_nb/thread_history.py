@@ -217,6 +217,9 @@ def replay_stored_assistant(
     if untrusted:
         if not fence_is_closed(content):
             return []
+        from hearth_nb.photos.prompt import collapse_prior_photo_blocks_in_replay
+
+        content = collapse_prior_photo_blocks_in_replay(content)
         return [{"role": "user", "content": content}]
     if _is_tool_output_derived(content):
         fenced = fence_untrusted_tool_output(content)
@@ -321,7 +324,14 @@ class ThreadHistory:
             if not isinstance(content, str) or not content:
                 continue
             if role == "user":
-                replayed.append({"role": "user", "content": content})
+                from hearth_nb.photos.prompt import collapse_prior_photo_blocks_in_replay
+
+                replayed.append(
+                    {
+                        "role": "user",
+                        "content": collapse_prior_photo_blocks_in_replay(content),
+                    }
+                )
             elif role == "assistant":
                 replayed.extend(
                     replay_stored_assistant(message, system_prompt=system_prompt)
