@@ -648,11 +648,26 @@ final class DaemonManager {
         try await restoreLegacyDaemon(from: backup)
     }
 
+    func reloadLegacyDaemonIfPresentForTests() async throws {
+        try await reloadLegacyDaemonIfPresent()
+    }
+
     private func reloadLegacyDaemonIfPresent() async throws {
         let label = HearthEngineConfig.legacyLaunchAgentLabel
         let plist = launchAgentPlistURL(label: label)
         guard FileManager.default.fileExists(atPath: plist.path) else { return }
-        if await launchctlJobRegistered(label: label) { return }
+        if await launchctlJobRegistered(label: label),
+           await isLiveProcessRunning(label: label) {
+            return
+        }
+        if await launchctlJobRegistered(label: label) {
+            let service = launchAgentServiceName(label: label)
+            _ = try? await captureLaunchctl(arguments: ["kickstart", "-k", service])
+            try await Task.sleep(nanoseconds: 500_000_000)
+            if await isLiveProcessRunning(label: label) {
+                return
+            }
+        }
         await enableLaunchAgent(label: label)
         try await bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
     }
@@ -1178,14 +1193,37 @@ final class DaemonManager {
     /// retarget Python, the account home, or the production-token decision.
     /// When cutover is on and hearth-nb is selected, the child checks that
     /// engine's identity (`com.hearth.nb`), not a label planted in `.env`.
+    /// Mirrors `hearth_nb_dotenv_key_allowed_for_doctor` in `hearth-nb-cutover-env.sh`.
+    static func dotenvKeyAllowedForNbDoctor(_ key: String) -> Bool {
+        if dotenvKeyLooksSecret(key) { return false }
+        switch key {
+        case "HEARTH_DATA_DIR",
+             "HEARTH_OLLAMA_BASE_URL", "HEARTH_OLLAMA_MODEL", "HEARTH_OLLAMA_NUM_CTX",
+             "HEARTH_INSTALL_RAM_GB", "HEARTH_OLLAMA_KEEP_ALIVE", "HEARTH_OLLAMA_PRELOAD_ON_STARTUP",
+             "HEARTH_OLLAMA_REASONING_EFFORT", "HEARTH_INTENT_ROUTER",
+             "HEARTH_TRACING", "HEARTH_TRACING_MAX_TURNS", "HEARTH_TRACING_MAX_MB",
+             "HEARTH_DOCUMENT_MAX_BYTES", "HEARTH_DOCUMENT_MAX_PAGES",
+             "HEARTH_DOCUMENT_MAX_STORED_CHARS", "HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC",
+             "HEARTH_NB_DOCUMENT_QA_ENABLED", "HEARTH_NB_DOC_FOLLOWUP_ENABLED",
+             "HEARTH_TELEGRAM_ALLOWED_CHAT_IDS", "HEARTH_TELEGRAM_ALLOW_UNRESTRICTED":
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func dotenvKeyLooksSecret(_ key: String) -> Bool {
+        key.hasSuffix("_TOKEN_FILE")
+            || key.hasSuffix("_TOKEN")
+            || key.hasSuffix("_KEY")
+            || key.hasSuffix("_SECRET")
+    }
+
     func environmentForNbStatus(
         processEnvironment: [String: String]? = nil,
         envFile: URL? = nil
     ) -> [String: String] {
-        var env = environmentByReadingEnvFile(
-            base: processEnvironment ?? ProcessInfo.processInfo.environment,
-            file: envFile ?? paths.envFile
-        )
+        var env = processEnvironment ?? ProcessInfo.processInfo.environment
         let denied: Set<String> = [
             "PATH",
             "HOME",
@@ -1213,6 +1251,7 @@ final class DaemonManager {
         ]
         for key in Array(env.keys) {
             if denied.contains(key)
+                || Self.dotenvKeyLooksSecret(key)
                 || key.hasPrefix("DYLD_")
                 || key.hasPrefix("LD_")
                 || key.hasPrefix("_hearth_")
@@ -1220,6 +1259,7 @@ final class DaemonManager {
                 env.removeValue(forKey: key)
             }
         }
+        env.merge(allowListedDotenv(from: envFile ?? paths.envFile)) { _, new in new }
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         if let dir = getpwuid(getuid())?.pointee.pw_dir {
             env["HOME"] = String(cString: dir)
@@ -1230,6 +1270,23 @@ final class DaemonManager {
         // Existing data directory. hearth-nb appends /nb, so this must not already end in nb.
         env["HEARTH_DATA_DIR"] = paths.dataDirectory.path
         return env
+    }
+
+    private func allowListedDotenv(from file: URL) -> [String: String] {
+        var out: [String: String] = [:]
+        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return out }
+        for line in contents.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            var parsed = trimmed
+            if parsed.hasPrefix("export ") {
+                parsed = String(parsed.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            }
+            guard let (key, value) = DotenvLine.keyValue(from: parsed) else { continue }
+            guard Self.dotenvKeyAllowedForNbDoctor(key) else { continue }
+            out[key] = value
+        }
+        return out
     }
 
     private func processEnvironmentWithEnvFile() -> [String: String] {

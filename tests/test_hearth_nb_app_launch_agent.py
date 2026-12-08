@@ -234,6 +234,10 @@ def test_nb_status_env_drops_dotenv_overrides() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     start = swift.index("func environmentForNbStatus")
     body = swift[start : swift.index("func processEnvironmentWithEnvFile", start)]
+    assert "dotenvKeyAllowedForNbDoctor" in swift
+    assert "allowListedDotenv" in body
+    assert "dotenvKeyLooksSecret" in swift
+    assert "HEARTH_TELEGRAM_ALLOWED_CHAT_IDS" in swift
     for key in (
         "PATH",
         "HOME",
