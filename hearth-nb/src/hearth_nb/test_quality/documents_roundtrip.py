@@ -112,6 +112,32 @@ def grade_document_reply(
     return True, "document-backed token in reply"
 
 
+def grade_document_reply_no_invented_strings(
+    reply: str,
+    *,
+    document_text: str,
+    user_text: str,
+    required_substrings: Sequence[str],
+    forbid_substrings: Sequence[str],
+) -> tuple[bool, str]:
+    """Fail when the reply contains strings that are not in the document or user message."""
+    from hearth_nb.documents.grounding import invented_document_strings
+
+    body = reply or ""
+    for token in required_substrings:
+        if token.lower() not in body.lower():
+            return False, f"reply missing required {token!r}"
+    for token in forbid_substrings:
+        if token.lower() in body.lower():
+            return False, f"reply must not include forbidden {token!r}"
+    invented = invented_document_strings(
+        body, document_excerpt=document_text, user_text=user_text
+    )
+    if invented:
+        return False, f"reply invented document strings: {invented!r}"
+    return True, "document-grounded reply"
+
+
 def legacy_caption_echo_would_pass(reply: str, *, needle: str, caption: str | None) -> bool:
     """Old harness: expect_regex on reply only; caption could carry the token."""
     if not re.search(re.escape(needle), reply or "", re.IGNORECASE):
