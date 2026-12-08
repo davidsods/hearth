@@ -16,17 +16,15 @@ WEATHER_API_HOSTS: frozenset[str] = frozenset({
 })
 
 # Explicit ddgs backends only (no ``auto`` — it can reach undeclared hosts).
-SEARCH_WEB_DDGS_BACKENDS: tuple[str, ...] = ("duckduckgo", "bing", "brave")
+SEARCH_WEB_DDGS_BACKENDS: tuple[str, ...] = ("duckduckgo", "yahoo", "brave")
 
 SEARCH_WEB_DDGS_BACKEND_HOSTS: dict[str, frozenset[str]] = {
     "duckduckgo": frozenset({
         "duckduckgo.com",
         "html.duckduckgo.com",
-        "lite.duckduckgo.com",
     }),
-    "bing": frozenset({
-        "www.bing.com",
-        "bing.com",
+    "yahoo": frozenset({
+        "search.yahoo.com",
     }),
     "brave": frozenset({
         "search.brave.com",

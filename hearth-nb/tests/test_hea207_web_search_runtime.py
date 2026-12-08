@@ -51,10 +51,10 @@ def test_429_retries_with_backoff_then_rotates_backend(monkeypatch) -> None:
     monkeypatch.setattr(runtime, "_sleep", backoffs.append)
     _DDGS.outcomes = {
         "duckduckgo": RuntimeError("HTTP 429"),
-        "bing": [{"href": "https://ok.test"}],
+        "yahoo": [{"href": "https://ok.test"}],
     }
     assert runtime.search_web_sync("hello") == "Search results:\nhttps://ok.test"
-    assert _DDGS.calls == ["duckduckgo", "duckduckgo", "bing"]
+    assert _DDGS.calls == ["duckduckgo", "duckduckgo", "yahoo"]
     assert "duckduckgo" in runtime._BACKEND_COOLDOWNS
     assert len(backoffs) == 1
     assert backoffs[0] == runtime._INITIAL_BACKOFF_SECONDS * 1.0
@@ -64,12 +64,12 @@ def test_empty_results_rotate_without_stopping(monkeypatch) -> None:
     _reset(monkeypatch)
     _DDGS.outcomes = {
         "duckduckgo": [],
-        "bing": [],
+        "yahoo": [],
         "brave": [{"href": "https://ok.test"}],
     }
     body = runtime.search_web_sync("hello")
     assert body == "Search results:\nhttps://ok.test"
-    assert _DDGS.calls == ["duckduckgo", "bing", "brave"]
+    assert _DDGS.calls == ["duckduckgo", "yahoo", "brave"]
 
 
 def test_all_backends_fail_user_message_has_no_traceback(monkeypatch) -> None:
@@ -86,11 +86,11 @@ def test_403_blocks_backend_for_session(monkeypatch) -> None:
     _reset(monkeypatch)
     _DDGS.outcomes = {
         "duckduckgo": RuntimeError("HTTP 403"),
-        "bing": [{"href": "https://ok.test"}],
+        "yahoo": [{"href": "https://ok.test"}],
     }
     runtime.search_web_sync("first")
     runtime.search_web_sync("second")
-    assert _DDGS.calls == ["duckduckgo", "bing", "bing"]
+    assert _DDGS.calls == ["duckduckgo", "yahoo", "yahoo"]
 
 
 def test_only_explicit_backends_are_requested(monkeypatch) -> None:
@@ -98,7 +98,7 @@ def test_only_explicit_backends_are_requested(monkeypatch) -> None:
     _DDGS.outcomes = {"duckduckgo": [{"href": "https://ok.test"}]}
     runtime.search_web_sync("hello")
     assert _DDGS.calls == ["duckduckgo"]
-    assert set(runtime._SEARCH_BACKENDS) == {"duckduckgo", "bing", "brave"}
+    assert set(runtime._SEARCH_BACKENDS) == {"duckduckgo", "yahoo", "brave"}
     assert "auto" not in runtime._SEARCH_BACKENDS
 
 
@@ -144,7 +144,28 @@ def test_eval_hook_and_flag_off_behavior_are_unchanged(monkeypatch) -> None:
         runtime.clear_eval_web_transport()
 
 
+def test_disabled_or_unknown_backend_never_widens_engine_set(monkeypatch) -> None:
+    _reset(monkeypatch)
+    monkeypatch.setattr(
+        runtime,
+        "_SEARCH_BACKENDS",
+        ("duckduckgo", "bing", "not_a_backend", "brave"),
+    )
+    _DDGS.outcomes = {
+        "duckduckgo": [],
+        "brave": [{"href": "https://ok.test"}],
+    }
+    body = runtime.search_web_sync("hello")
+    assert body == "Search results:\nhttps://ok.test"
+    assert _DDGS.calls == ["duckduckgo", "brave"]
+    assert "bing" not in _DDGS.calls
+    assert "not_a_backend" not in _DDGS.calls
+    assert "auto" not in _DDGS.calls
+
+
 def test_each_rotation_backend_maps_to_declared_egress_hosts() -> None:
+    from ddgs.engines import ENGINES
+
     from hearth_nb.egress_hosts import (
         SEARCH_WEB_BACKEND_HOSTS,
         SEARCH_WEB_DDGS_BACKEND_HOSTS,
@@ -152,8 +173,10 @@ def test_each_rotation_backend_maps_to_declared_egress_hosts() -> None:
         TAVILY_SEARCH_HOSTS,
     )
 
+    enabled_text = frozenset(ENGINES.get("text", {}))
     assert runtime._SEARCH_BACKENDS == SEARCH_WEB_DDGS_BACKENDS
     for backend in SEARCH_WEB_DDGS_BACKENDS:
+        assert backend in enabled_text, f"ddgs backend {backend!r} is disabled or missing"
         declared = SEARCH_WEB_DDGS_BACKEND_HOSTS.get(backend, frozenset())
         assert declared, f"missing host map for ddgs backend {backend!r}"
         assert declared <= SEARCH_WEB_BACKEND_HOSTS

@@ -84,12 +84,21 @@ def eval_fetch_hook() -> _FetchHook | None:
     return _EVAL_FETCH.get()
 
 
+def ddgs_rotation_backends(configured: tuple[str, ...] | None = None) -> tuple[str, ...]:
+    """Configured backends that exist and are enabled in the installed ddgs (never ``auto``)."""
+    from ddgs.engines import ENGINES
+
+    enabled = ENGINES.get("text", {})
+    names = configured if configured is not None else _SEARCH_BACKENDS
+    return tuple(name for name in names if name in enabled)
+
+
 def _free_engine_search_sync(query: str, *, max_results: int) -> list[str]:
     """No-account DDGS rotation with bounded wall time and per-backend retry."""
     from ddgs import DDGS
 
     deadline = time.monotonic() + _MAX_WALL_SECONDS
-    for backend in _SEARCH_BACKENDS:
+    for backend in ddgs_rotation_backends():
         if time.monotonic() >= deadline:
             break
         if (
