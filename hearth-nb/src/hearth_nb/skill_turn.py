@@ -32,10 +32,9 @@ _USE_MY_SKILL_RE = re.compile(r"(?i)\buse my (.+?) skill\b")
 
 
 def skill_turn_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_SKILL_TURN_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_SKILL_TURN_ENABLED_ENV)
 
 
 def skill_turn_flags_active() -> bool:

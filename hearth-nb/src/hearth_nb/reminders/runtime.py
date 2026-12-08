@@ -25,14 +25,16 @@ _ACTIVE: ReminderService | None = None
 
 def nb_reminders_enabled() -> bool:
     """Default off; set HEARTH_NB_REMINDERS_ENABLED=1 to expose reminder tools."""
-    raw = os.environ.get("HEARTH_NB_REMINDERS_ENABLED")
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_NB_REMINDERS_ENABLED")
 
 
 def default_user_timezone() -> str:
-    return (os.environ.get("HEARTH_USER_TIMEZONE") or "").strip() or "America/Los_Angeles"
+    from hearth_nb.settings import get_settings
+
+    tz = get_settings().user_timezone.strip()
+    return tz or "America/Los_Angeles"
 
 
 @dataclass(frozen=True)

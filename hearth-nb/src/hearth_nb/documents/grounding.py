@@ -72,10 +72,9 @@ _EMPTY_CLAIMS_FLAG = "HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED"
 
 
 def _empty_claim_remediation_enabled() -> bool:
-    raw = os.environ.get(_EMPTY_CLAIMS_FLAG)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(_EMPTY_CLAIMS_FLAG)
 
 
 def _user_asks_for_number(user_text: str) -> bool:

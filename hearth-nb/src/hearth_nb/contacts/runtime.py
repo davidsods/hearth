@@ -119,10 +119,9 @@ _CONTACT_QUERY_BLOCKLIST = frozenset(
 
 
 def nb_contacts_enabled() -> bool:
-    import os
+    from hearth_nb.flags import flag_env_value
 
-    raw = (os.environ.get(HEARTH_NB_CONTACTS_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return flag_env_value(HEARTH_NB_CONTACTS_ENABLED_ENV)
 
 
 def normalize_contact_query(text: str) -> str:
