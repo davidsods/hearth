@@ -167,6 +167,10 @@ def _route(text: str) -> tuple[TurnIntent, frozenset[str]]:
         "list out the meetings",
         "show my meetings today",
         "show the meetings",
+        "What's on at No. 5 Bistro today?",
+        "What's on in Apt. 4 tomorrow?",
+        "What's on in room No. 12 tomorrow?",
+        "I'm at gate 12. What's on tomorrow?",
     ],
 )
 def test_agenda_and_meeting_phrases_route_to_calendar(text: str) -> None:
@@ -263,6 +267,12 @@ def test_clear_survives_negated_delete_in_other_clause(text: str) -> None:
     assert intent == TurnIntent.NAMED_LIST, text
     assert "clear_list" in allow
     assert "clear_list" in list_tool_allowlist(text)
+
+
+def test_calendar_whats_on_yields_empty_list_allowlist_not_read_list() -> None:
+    from hearth_nb.lists.runtime import list_tool_allowlist
+
+    assert list_tool_allowlist("what's on tomorrow?") == frozenset()
 
 
 def test_negated_add_does_not_offer_add_to_list() -> None:

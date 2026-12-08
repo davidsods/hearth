@@ -332,7 +332,14 @@ def list_tool_allowlist(user_text: str) -> frozenset[str]:
     if tools:
         return frozenset(tools)
     low = user_text.lower()
-    if _RE_READ.search(user_text) or re.search(r"\bwhat(?:'s| is)\s+on\b", low):
+    if re.search(r"\bwhat(?:'s| is)\s+on\b", low) or _RE_READ.search(user_text):
+        from hearth_nb.calendar_read import (
+            nb_calendar_read_enabled,
+            user_message_requests_calendar_read,
+        )
+
+        if nb_calendar_read_enabled() and user_message_requests_calendar_read(user_text):
+            return frozenset()
         return frozenset({"read_list"})
     if _RE_TODO_LIST.search(user_text) or user_message_requests_list_read_only(user_text):
         return frozenset({"read_list"})

@@ -51,6 +51,8 @@ _ABBREV_DOT = re.compile(
 )
 # Title-case token + period before a following word (Capt. Reed, Ph. D., Lt. Gov.).
 _CAPITAL_ABBREV_DOT = re.compile(r"\b(?:[A-Z][a-z]{1,4}|[A-Z]{1,2})\.(?=\s+[A-Za-z])")
+# No. 5 / Apt. 4 — do not treat as a sentence end before the street or unit number.
+_NUMBERED_ABBREV_DOT = re.compile(r"\b(?:No|Apt|Rm|Ste|Bldg)\.(?=\s*\d)|#(?=\s*\d)", re.I)
 _ABBREV_MARK = "\x00"
 # "Dec. 12" is a date, not a sentence end.
 _MONTH_DOT = re.compile(r"\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.(?=\s*\d)", re.I)
@@ -123,6 +125,7 @@ def _protect_abbrev_periods(text: str) -> str:
         return match.group(0)[:-1] + _ABBREV_MARK
 
     text = _ABBREV_DOT.sub(_mark, text)
+    text = _NUMBERED_ABBREV_DOT.sub(_mark, text)
     return _CAPITAL_ABBREV_DOT.sub(_mark, text)
 
 
