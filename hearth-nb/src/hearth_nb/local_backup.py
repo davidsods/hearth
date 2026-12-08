@@ -56,18 +56,24 @@ def _ensure_backup_dir(path: Path) -> None:
 
 
 def _secure_mkdir_p(directory: Path) -> None:
+    """Create missing directories under backup/staging paths with mode 0700.
+
+    Pre-existing directories are left unchanged (no chmod).
+    """
     directory = directory.expanduser().resolve()
     if directory.is_dir():
-        _chmod_secure_dir(directory)
         return
     parent = directory.parent
-    if parent != directory:
-        if parent.is_dir():
-            _chmod_secure_dir(parent)
-        else:
-            _secure_mkdir_p(parent)
+    if parent != directory and not parent.is_dir():
+        _secure_mkdir_p(parent)
     directory.mkdir(mode=0o700)
     _chmod_secure_dir(directory)
+
+
+def _ensure_parent_dir(directory: Path) -> None:
+    """Ensure ``directory`` exists without altering permissions on existing parents."""
+    directory = directory.expanduser().resolve()
+    directory.mkdir(parents=True, exist_ok=True)
 
 
 def _sqlite_sidecar_paths(db: Path) -> tuple[Path, Path]:
@@ -81,6 +87,21 @@ def _copy_sidecar_if_exists(src_sidecar: Path, dest_path: Path) -> Path | None:
     shutil.copy2(src_sidecar, dest_path)
     _chmod_secure_file(dest_path)
     return dest_path
+
+
+def _wal_checkpoint_truncate(live: Path) -> None:
+    """Flush WAL into the main db file when the live database opens cleanly."""
+    try:
+        conn = sqlite3.connect(f"file:{live.expanduser().resolve()}?mode=rw", uri=True)
+    except sqlite3.Error:
+        return
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.commit()
+    except sqlite3.Error:
+        return
+    finally:
+        conn.close()
 
 
 def _remove_sqlite_sidecars(db: Path) -> None:
@@ -408,7 +429,7 @@ def restore_backup(
     swapped: list[_SwappedStep] = []
     try:
         for step in steps:
-            _secure_mkdir_p(step.live.parent)
+            _ensure_parent_dir(step.live.parent)
             online_sqlite_backup(step.src, step.tmp)
             staged.append(step.tmp)
             if not sqlite_integrity_ok(step.tmp):
@@ -425,6 +446,7 @@ def restore_backup(
                 step.safety_shm = step.live.parent / f"{step.live.name}.pre-restore-{stamp}-shm"
                 _copy_sidecar_if_exists(live_shm, step.safety_shm)
         for step in steps:
+            _wal_checkpoint_truncate(step.live)
             _remove_sqlite_sidecars(step.live)
             os.replace(step.tmp, step.live)
             _remove_sqlite_sidecars(step.live)

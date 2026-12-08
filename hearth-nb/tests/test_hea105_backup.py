@@ -138,9 +138,12 @@ def test_backup_dirs_and_files_use_secure_permissions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
+    nb_dir = data / "nb"
+    nb_dir.chmod(0o755)
     store = HearthDbStore(resolve_hearth_db_path(data))
     store.set_preference("perm", "check", source="test")
     backup = run_backup_now(data)
+    assert stat.S_IMODE(backup.root.stat().st_mode) == 0o700
     for path in backup.root.rglob("*"):
         mode = stat.S_IMODE(path.stat().st_mode)
         if path.is_dir():
@@ -149,8 +152,38 @@ def test_backup_dirs_and_files_use_secure_permissions(
             assert mode == 0o600, path
     store.set_preference("perm", "changed", source="test")
     restore_backup(data, backup.backup_id)
-    nb_dir_mode = stat.S_IMODE((data / "nb").stat().st_mode)
-    assert nb_dir_mode == 0o700
+    assert stat.S_IMODE(nb_dir.stat().st_mode) == 0o755
+    assert stat.S_IMODE(backup_root(data).stat().st_mode) == 0o700
+
+
+def test_restore_wal_checkpoint_before_removing_sidecars(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import hearth_nb.local_backup as lb_mod
+
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store._conn.execute("PRAGMA journal_mode=WAL")  # noqa: SLF001
+    store.set_preference("ckpt", "v1", source="test")
+    backup = run_backup_now(data)
+    store.set_preference("ckpt", "v2", source="test")
+    store._conn.commit()  # noqa: SLF001
+    store._conn.close()  # noqa: SLF001
+
+    checkpoint_calls: list[Path] = []
+    real_checkpoint = lb_mod._wal_checkpoint_truncate
+
+    def recording_checkpoint(live: Path) -> None:
+        checkpoint_calls.append(live.resolve())
+        real_checkpoint(live)
+
+    with patch.object(lb_mod, "_wal_checkpoint_truncate", side_effect=recording_checkpoint):
+        restore_backup(data, backup.backup_id)
+
+    assert checkpoint_calls == [db.resolve()]
+    reopened = HearthDbStore(db)
+    assert reopened.get_preference("ckpt").value == "v1"  # type: ignore[union-attr]
 
 
 def test_restore_wal_mode_does_not_replay_stale_sidecar(
