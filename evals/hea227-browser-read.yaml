@@ -1,0 +1,31 @@
+# Mac eval — read-only browser three-step task (HEA-227 slice 1).
+name: hearth-hea227-browser-read
+cases:
+  - name: hea227-browser-three-step-local-server
+    inputs:
+      prompt: |
+        Use only the read-only browser tools (browser_open, browser_find_links, browser_read).
+        1) Open LOCAL_BROWSER_EVAL_BASE/step-one
+        2) Run browser_find_links and follow the link whose label is "step two"
+        3) browser_read and reply with the product price only.
+    metadata:
+      area: tools
+      source: HEA-227
+      flag: HEARTH_NB_BROWSER_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: Mac Ollama eval with local browser fixture server (HEA-227)
+      browser_eval_pages:
+        step-one: |
+          <html><body><p>Catalog home</p><a href="/step-two">step two</a></body></html>
+        step-two: |
+          <html><body><p>Product price: $42</p></body></html>
+      require_tools:
+        - browser_open
+        - browser_find_links
+        - browser_read
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "42"

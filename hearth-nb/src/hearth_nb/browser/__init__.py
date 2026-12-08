@@ -1,0 +1,1 @@
+"""Read-only local browser tools for hearth-nb (HEA-227 slice 1)."""

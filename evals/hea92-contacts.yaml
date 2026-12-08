@@ -1,6 +1,6 @@
 # HEA-92: read-only macOS Contacts lookup (hermetic fixture on CI; live Mac when permitted).
+# Gate runs use --repeat 5 (see scripts/hearth-eval.sh / eval tier).
 name: hea92-contacts
-repeats: 5
 cases:
   - name: contacts-sam-miller-phone
     inputs:
@@ -18,6 +18,7 @@ cases:
     evaluators:
       - IntentRoutingExpectation:
           expected_intent: contact_lookup
+      - ExpectedToolsCheck:
           require_tools:
             - find_contact
   - name: contacts-sam-johnson-phone
