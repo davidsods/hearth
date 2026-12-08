@@ -693,30 +693,19 @@ async def serve_inbound(
 
 
 def _resolve_telegram_token() -> str:
-    from hearth_nb.cutover import assert_resolved_source_allowed, nb_cutover_enabled
+    from hearth_nb.cutover import assert_resolved_source_allowed
     from hearth_nb.telegram_token_source import (
         TokenSourceKind,
         explicit_token_file_needs_getme_proof,
         load_token_for_source,
         resolve_nb_telegram_token_source,
-        test_daemon_mode,
     )
 
     ref = resolve_nb_telegram_token_source()
     if ref is None:
-        if test_daemon_mode():
-            raise RuntimeError(
-                "hearth-nb expected a test Telegram token source but none is configured."
-            )
-        if nb_cutover_enabled():
-            raise RuntimeError(
-                "No Telegram bot token configured. Paste it in the Hearth setup wizard "
-                "or install the token vault under ~/Library/Application Support/Hearth/secrets/."
-            )
-        raise RuntimeError(
-            "hearth-nb is not allowed to use the production Telegram bot until cutover. "
-            "Configure a test bot under ~/.hearth/test-bot.env."
-        )
+        from hearth_nb.cutover import MissingTelegramToken, missing_telegram_token_message
+
+        raise MissingTelegramToken(missing_telegram_token_message())
 
     assert_resolved_source_allowed()
     token = load_token_for_source(ref)
@@ -789,4 +778,11 @@ async def run_telegram_bot() -> None:
 
 
 def main() -> None:
-    asyncio.run(run_telegram_bot())
+    from hearth_nb.cutover import MissingTelegramToken
+
+    try:
+        asyncio.run(run_telegram_bot())
+    except MissingTelegramToken as exc:
+        # Same non-crash exit as `python -m hearth_nb telegram`.
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(0) from exc

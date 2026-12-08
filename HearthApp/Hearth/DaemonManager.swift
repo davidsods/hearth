@@ -281,7 +281,10 @@ final class DaemonManager {
                 "HEARTH_LAUNCH_AGENT_LABEL": engine.launchAgentLabel,
             ],
             "RunAtLoad": true,
-            "KeepAlive": true,
+            // Restart only after a non-zero exit. A missing token exits 0.
+            "KeepAlive": [
+                "SuccessfulExit": false,
+            ],
             "StandardOutPath": stdout,
             "StandardErrorPath": stderr,
         ]

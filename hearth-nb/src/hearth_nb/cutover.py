@@ -81,15 +81,43 @@ def nb_cutover_enabled() -> bool:
     return _truthy(proc.stdout.strip())
 
 
+class MissingTelegramToken(RuntimeError):
+    """No Telegram token source is configured.
+
+    This is not a crash. ``python -m hearth_nb telegram`` exits 0 after printing
+    the message. The ``com.hearth.nb`` LaunchAgent restarts only a non-zero
+    exit, so this does not hot-loop under KeepAlive.
+    """
+
+
+def missing_telegram_token_message() -> str:
+    """Refusal text. It names no token value."""
+    from hearth_nb.telegram_token_source import test_daemon_mode
+
+    if test_daemon_mode():
+        return "hearth-nb expected a test Telegram token source but none is configured."
+    if nb_cutover_enabled():
+        return (
+            "No Telegram bot token configured. Paste it in the Hearth setup wizard "
+            "or install the token vault under ~/Library/Application Support/Hearth/secrets/."
+        )
+    return (
+        "hearth-nb is not allowed to use the production Telegram bot until cutover. "
+        "Configure a test bot under ~/.hearth/test-bot.env."
+    )
+
+
 def assert_resolved_source_allowed(home: Path | None = None) -> None:
     """Block production sources without cutover.
 
     An explicit token file is not a test token because an env label says so.
     It is allowed only when getMe's id and username match an allowed test bot.
+    No source at all is a refusal, same as the running agent: bootstrap must
+    not install a LaunchAgent that will then exit.
     """
     ref = resolve_nb_telegram_token_source(home)
     if ref is None:
-        return
+        raise MissingTelegramToken(missing_telegram_token_message())
     if explicit_token_file_needs_getme_proof(ref):
         from hearth_nb.test_bot_token import verify_test_bot_token
 
@@ -138,7 +166,9 @@ def assert_nb_bootstrap_allowed(home: Path | None = None) -> None:
     finally:
         _restore_env(LAUNCH_AGENT_LABEL_ENV, previous_label)
         _restore_env(PRODUCTION_OPT_IN_ENV, previous_optin)
-    if ref is None or explicit_token_file_needs_getme_proof(ref):
+    if ref is None:
+        raise MissingTelegramToken(missing_telegram_token_message())
+    if explicit_token_file_needs_getme_proof(ref):
         return
     if ref.kind == TokenSourceKind.PRODUCTION and not nb_cutover_enabled():
         raise RuntimeError(

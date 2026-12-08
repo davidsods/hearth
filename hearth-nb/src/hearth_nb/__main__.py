@@ -5,6 +5,20 @@ from __future__ import annotations
 import sys
 
 
+def _exit_for_telegram_refusal(exc: BaseException) -> None:
+    """Print the refusal and exit. Never a traceback, and never the token.
+
+    A missing token exits 0. The LaunchAgent restarts only a non-zero exit, so
+    launchd does not hot-loop. Any other refusal stays exit 2.
+    """
+    from hearth_nb.cutover import MissingTelegramToken
+
+    print(str(exc), file=sys.stderr)
+    if isinstance(exc, MissingTelegramToken):
+        raise SystemExit(0) from exc
+    raise SystemExit(2) from exc
+
+
 def main() -> None:
     from hearth_nb.egress import maybe_install_egress_hooks
 
@@ -37,15 +51,12 @@ def main() -> None:
     if command == "telegram":
         import asyncio
 
-        from hearth_nb.cutover import assert_nb_may_use_telegram_source
+        from hearth_nb.cutover import MissingTelegramToken, assert_nb_may_use_telegram_source
 
         try:
             assert_nb_may_use_telegram_source()
-        except (RuntimeError, ValueError) as exc:
-            # A traceback here is a crash. launchd KeepAlive would restart it
-            # and fill the log. Exit 2 is the refusal, with the message only.
-            print(str(exc), file=sys.stderr)
-            raise SystemExit(2) from exc
+        except (MissingTelegramToken, RuntimeError, ValueError) as exc:
+            _exit_for_telegram_refusal(exc)
         from hearth_nb.channels.telegram import run_telegram_bot
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
@@ -54,7 +65,12 @@ def main() -> None:
             async with channel_egress_lifecycle("telegram", egress_hosts=TELEGRAM_API_HOSTS):
                 await run_telegram_bot()
 
-        asyncio.run(_telegram_with_channel_egress())
+        try:
+            asyncio.run(_telegram_with_channel_egress())
+        except MissingTelegramToken as exc:
+            # The guard returned only when a source existed. Resolving it can
+            # still find nothing; that must not become a traceback.
+            _exit_for_telegram_refusal(exc)
         return
     raise SystemExit(f"unknown command: {command}")
 

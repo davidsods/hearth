@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -239,6 +241,55 @@ async def _telegram_getme(token: str) -> CheckDetail:
     return CheckDetail(ok=True, detail="Telegram bot token verified.")
 
 
+_URL_IN_TEXT = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+
+def redact_url_userinfo_and_host(text: str) -> str:
+    """Remove userinfo and host from any URL in status text.
+
+    A rejected ``HEARTH_OLLAMA_BASE_URL`` can be ``user:password@host``. Status
+    must not echo either part.
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        parsed = urlparse(match.group(0))
+        scheme = parsed.scheme or "http"
+        return f"{scheme}://<redacted>"
+
+    return _URL_IN_TEXT.sub(_replace, text)
+
+
+def _status_for_invalid_ollama_settings(
+    snap: LaunchdSnapshot, exc: ValueError
+) -> RuntimeStatusDocument:
+    detail = redact_url_userinfo_and_host(str(exc))
+    daemon_ok = snap.registered and snap.pid is not None and snap.pid > 0
+    daemon_detail = (
+        f"Daemon process running (pid {snap.pid})."
+        if daemon_ok
+        else "Daemon is not running (no live process)."
+    )
+    doc = RuntimeStatusDocument(
+        state=MenuState.NEEDS_ATTENTION,
+        summary=detail,
+        fix_action=FIX_START_OLLAMA,
+        fix_label="Start Ollama",
+        daemon_pid=snap.pid,
+        daemon_runs=snap.runs,
+        checks={
+            "daemon_process": CheckDetail(ok=daemon_ok, detail=daemon_detail),
+            "ollama": CheckDetail(ok=False, detail=detail),
+            "model": CheckDetail(ok=False, detail=detail),
+            "telegram": CheckDetail(
+                ok=False,
+                detail="Telegram was not checked because the Ollama URL is not usable.",
+            ),
+        },
+    )
+    doc.updated_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+    return doc
+
+
 def _pick_fix(checks: dict[str, CheckDetail], *, crash_loop: bool) -> tuple[str, str]:
     if crash_loop:
         return FIX_OPEN_LOGS, "Open logs"
@@ -252,8 +303,11 @@ def _pick_fix(checks: dict[str, CheckDetail], *, crash_loop: bool) -> tuple[str,
 
 
 async def build_menu_status() -> RuntimeStatusDocument:
-    settings = load_settings()
     snap = read_launchd_snapshot()
+    try:
+        settings = load_settings()
+    except ValueError as exc:
+        return _status_for_invalid_ollama_settings(snap, exc)
     ollama_check, model_check = await check_ollama_model(settings)
     telegram_check = await check_telegram_token()
 
@@ -309,7 +363,11 @@ async def build_menu_status() -> RuntimeStatusDocument:
 
 
 def run_status() -> int:
-    doc = asyncio.run(build_menu_status())
+    try:
+        doc = asyncio.run(build_menu_status())
+    except ValueError as exc:
+        # load_settings can still raise after build_menu_status starts a check.
+        doc = _status_for_invalid_ollama_settings(read_launchd_snapshot(), exc)
     json.dump(doc.to_dict(), sys.stdout, indent=2)
     sys.stdout.write("\n")
     return 0 if doc.state.value in ("working", "starting") else 1

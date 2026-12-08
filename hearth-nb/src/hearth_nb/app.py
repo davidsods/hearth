@@ -173,7 +173,9 @@ def require_loopback_ollama_url(url: str) -> str:
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"} or not host:
-        raise ValueError(f"Ollama base URL must be loopback http(s), got {url!r}")
+        raise ValueError(
+            "Ollama base URL must be loopback http(s) (127.0.0.1, ::1, or localhost)."
+        )
     if host == "localhost":
         return url
     try:
@@ -181,7 +183,9 @@ def require_loopback_ollama_url(url: str) -> str:
     except ValueError:
         addr = None
     if addr is None or not addr.is_loopback:
-        raise ValueError(f"Ollama base URL must be loopback, got {url!r}")
+        raise ValueError(
+            "Ollama base URL must be loopback (127.0.0.1, ::1, or localhost)."
+        )
     return url
 
 

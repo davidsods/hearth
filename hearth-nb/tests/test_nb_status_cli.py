@@ -244,6 +244,57 @@ def test_status_ollama_check_requests_loopback(monkeypatch: pytest.MonkeyPatch) 
     assert model.ok is True
 
 
+def test_run_status_bad_ollama_url_redacts_userinfo_and_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from hearth_nb.status_cli import LaunchdSnapshot, run_status
+
+    user = "status-user"
+    password = "status-secret"
+    host = "203.0.113.10"
+    monkeypatch.setenv(
+        "HEARTH_OLLAMA_BASE_URL",
+        f"http://{user}:{password}@{host}:11434/v1",
+    )
+    monkeypatch.setattr(
+        "hearth_nb.status_cli.read_launchd_snapshot",
+        lambda label=None: LaunchdSnapshot(registered=False),
+    )
+    code = run_status()
+    captured = capsys.readouterr()
+    blob = captured.out + captured.err
+    assert code == 1
+    assert "Traceback" not in blob
+    payload = json.loads(captured.out)
+    assert payload["state"] == "needs_attention"
+    assert user not in blob
+    assert password not in blob
+    assert host not in blob
+    assert "loopback" in payload["summary"]
+    assert "loopback" in payload["checks"]["ollama"]["detail"]
+
+
+def test_run_status_missing_ollama_url_is_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from hearth_nb.status_cli import LaunchdSnapshot, run_status
+
+    monkeypatch.delenv("HEARTH_OLLAMA_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        "hearth_nb.status_cli.read_launchd_snapshot",
+        lambda label=None: LaunchdSnapshot(registered=False),
+    )
+    code = run_status()
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "Traceback" not in captured.out
+    assert "Traceback" not in captured.err
+    payload = json.loads(captured.out)
+    assert payload["state"] == "needs_attention"
+    assert "HEARTH_OLLAMA_BASE_URL" in payload["summary"]
+    assert payload["checks"]["ollama"]["ok"] is False
+
+
 def test_status_getme_debug_logs_omit_the_token(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -291,9 +342,14 @@ def test_status_check_catches_value_error_from_allowed_ids(
     from hearth_nb.telegram_token_source import TokenSourceKind, TokenSourceRef
 
     probe = "000000000:FAKE_NOT_A_TOKEN"
+    ref = TokenSourceRef(TokenSourceKind.TEST, "test-bot.env")
     monkeypatch.setattr(
         "hearth_nb.telegram_token_source.resolve_nb_telegram_token_source",
-        lambda *_args, **_kwargs: TokenSourceRef(TokenSourceKind.TEST, "test-bot.env"),
+        lambda *_args, **_kwargs: ref,
+    )
+    monkeypatch.setattr(
+        "hearth_nb.cutover.resolve_nb_telegram_token_source",
+        lambda *_args, **_kwargs: ref,
     )
     monkeypatch.setattr(
         "hearth_nb.telegram_token_source.load_token_for_source",
