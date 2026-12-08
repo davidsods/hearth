@@ -99,14 +99,15 @@ def test_daemon_manager_switch_and_rollback_are_exclusive() -> None:
     load_start = swift.index("func loadLaunchAgent()")
     load_end = swift.index("func unloadLaunchAgent()", load_start)
     load = swift[load_start:load_end]
-    rollback_at = load.index("rollbackToLegacyEngine")
-    exclusive_at = load.index("enforceExclusiveEngine")
     bootstrap_at = load.index("bootstrapLaunchAgentWithRetry")
+    stable_marker = "try waitForStableProcess(label: engine.launchAgentLabel)"
+    legacy_marker = "try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    stable_at = load.index(stable_marker)
+    legacy_stop = load.index(legacy_marker, stable_at)
     verify_at = load.rindex("verifyOnlyOneEngineLoaded")
-    assert rollback_at < bootstrap_at
-    assert exclusive_at < bootstrap_at
-    assert verify_at > bootstrap_at
-    assert "verifyOnlyOneEngineLoaded" in load[:bootstrap_at]
+    assert stable_at > bootstrap_at
+    assert legacy_stop > stable_at
+    assert verify_at > legacy_stop
     rollback = swift[swift.index("func rollbackToLegacyEngine") : swift.index("func rollbackNbEngineIfCutoverOff")]
     assert "nbLaunchAgentLabel" in rollback
     assert "stopAndUnloadLaunchAgent" in rollback
@@ -187,14 +188,26 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
     load = swift[
         swift.index("func loadLaunchAgent()") : swift.index("func stopEnginesThatDoNotMatchSelection")
     ]
-    assert load.index("requireNbHealthyBeforeReplacingLegacy") < load.index("enforceExclusiveEngine")
+    assert load.index("requireNbHealthyBeforeReplacingLegacy") < load.index("bootstrapLaunchAgentWithRetry")
+    stable_marker = "try waitForStableProcess(label: engine.launchAgentLabel)"
+    legacy_marker = "try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    assert stable_marker in load
+    assert load.index(stable_marker) < load.index(legacy_marker, load.index(stable_marker))
     assert "restoreLegacyDaemon" in load
+    restore = swift[swift.index("func restoreLegacyDaemon") : swift.index("func reloadLegacyDaemonIfPresent")]
+    assert "stopAndUnloadLaunchAgent(label: HearthEngineConfig.nbLaunchAgentLabel)" in restore
     stop = swift[
         swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent()")
     ]
     assert stop.index("requireNbHealthyBeforeReplacingLegacy") < stop.index("stopAndUnloadLaunchAgent")
     sync = (REPO / "scripts/hearth-sync-nb-launch-agent.sh").read_text(encoding="utf-8")
-    assert sync.index("hearth_nb doctor") < sync.index('launchctl bootout "${DOMAIN}/${LEGACY_LABEL}"')
+    main = sync[sync.index("export HEARTH_DATA_DIR=") :]
+    assert main.index('"${NB_PY}" -m hearth_nb doctor') < main.index(
+        'wait_for_stable_live_pid "${LABEL}"'
+    )
+    assert main.index('wait_for_stable_live_pid "${LABEL}"') < main.index(
+        'launchctl bootout "${DOMAIN}/${LEGACY_LABEL}"'
+    )
     assert "leaving ${LEGACY_LABEL} in place" in sync
     assert "restoring ${LEGACY_LABEL}" in sync
     assert 'DATA_DIR="${SUP}/data"' in sync
@@ -230,6 +243,21 @@ def test_nb_status_env_drops_dotenv_overrides() -> None:
     assert "loadIntoProcessEnvironment()" not in status.split("environmentForNbStatus()", 1)[0].split("kind == .nb")[1]
     doctor = swift[swift.index("func runDoctor") : swift.index("func runStatus")]
     assert "runStatus()" in doctor
+
+
+def test_bundled_nb_bootstrap_imports_dotenv_in_a_subshell() -> None:
+    bundled = (REPO / "scripts/hearth-nb-bootstrap-bundled.sh").read_text(encoding="utf-8")
+    assert "hearth_nb_source_dotenv_for_cutover" in bundled
+    assert bundled.index("(") < bundled.index("hearth_nb_source_dotenv_for_cutover")
+    assert "source ${APP_SUPPORT}/.env" not in bundled
+
+
+def test_install_dev_bootstraps_nb_when_engine_flags_select_it() -> None:
+    install = (REPO / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "bootstrap_nb_venv_if_selected" in install
+    assert "select_python_for_nb_venv" in install
+    assert "select_python_for_legacy_venv" in install
+    assert install.index("bootstrap_nb_venv_if_selected") < install.index("sync_launch_agent_if_ready")
 
 
 def test_nb_bootstrap_resolves_python3_by_absolute_path() -> None:

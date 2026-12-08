@@ -108,7 +108,33 @@ esac
 NB_PY="${SUP}/venv-nb/bin/python"
 VERSION="$("${NB_PY}" -m hearth_nb --version)"
 test "${VERSION}" = "0.1.0"
-"${NB_PY}" -m hearth_nb doctor | grep -q '"ok": true'
+export HEARTH_DATA_DIR="${SUP}/data"
+mkdir -p "${HEARTH_DATA_DIR}/nb"
+MOCK_PORT="$("${PY_BUILD}" -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
+"${PY_BUILD}" -c "
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        if self.path == '/api/tags':
+            self.send_response(200); self.end_headers()
+            self.wfile.write(b'{\"models\":[{\"name\":\"test\"}]}')
+        else:
+            self.send_response(404); self.end_headers()
+srv = HTTPServer(('127.0.0.1', ${MOCK_PORT}), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+import time; time.sleep(30)
+" &
+MOCK_PID=$!
+trap 'kill "${MOCK_PID}" 2>/dev/null || true' EXIT
+printf '%s\n' \
+  "HEARTH_OLLAMA_BASE_URL=http://127.0.0.1:${MOCK_PORT}/v1" \
+  "HEARTH_OLLAMA_MODEL=test" \
+  >> "${SUP}/.env"
+export HEARTH_OLLAMA_BASE_URL="http://127.0.0.1:${MOCK_PORT}/v1"
+export HEARTH_OLLAMA_MODEL=test
+HEARTH_DATA_DIR="${SUP}/data" "${NB_PY}" -m hearth_nb doctor | grep -q '"ok": true'
 "${NB_PY}" -c 'import sys; v=sys.version_info[:2]; raise SystemExit(0 if (3, 11) <= v < (3, 15) else 1)'
 
 test ! -d "${HOME}/hearth"

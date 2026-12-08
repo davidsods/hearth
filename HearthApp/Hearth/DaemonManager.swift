@@ -55,7 +55,7 @@ final class DaemonManager {
     }
 
     func bootstrapEnvironment(repoRoot: URL) async throws {
-        try paths.ensureDirectories()
+        try paths.ensureDirectoriesForCurrentEngine()
         if OnboardingDetection.bundledLayoutValid(at: repoRoot)
             || paths.bundledDaemonRoot()?.path == repoRoot.path
         {
@@ -85,6 +85,7 @@ final class DaemonManager {
     }
 
     func bootstrapNbEnvironment(repoRoot: URL) async throws {
+        try paths.ensureDirectories(includeNbData: true)
         guard cutoverEnabled() else {
             throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap requires cutover to be enabled")
         }
@@ -118,7 +119,7 @@ final class DaemonManager {
     /// Stable shell entrypoint so LaunchAgent `ProgramArguments` stays identical across reinstalls
     /// (Background Items / BTM treats a new argv path as a new background item).
     private func ensureDaemonLaunchWrapper() throws {
-        try paths.ensureDirectories()
+        try paths.ensureDirectoriesForCurrentEngine()
         let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
         let script = """
@@ -139,7 +140,7 @@ final class DaemonManager {
     }
 
     private func ensureNbLaunchWrapper() throws {
-        try paths.ensureDirectories()
+        try paths.ensureDirectories(includeNbData: true)
         let engine = HearthEngineConfig(kind: .nb)
         let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
@@ -471,22 +472,22 @@ final class DaemonManager {
     }
 
     /// Put com.hearth.daemon back after hearth-nb failed to stay up.
-    private func restoreLegacyDaemon(from backup: Data?) {
-        bootoutLaunchAgentIfLoaded(label: HearthEngineConfig.nbLaunchAgentLabel)
-        guard let backup else { return }
-        let label = HearthEngineConfig.legacyLaunchAgentLabel
-        let plist = launchAgentPlistURL(label: label)
-        do {
-            try FileManager.default.createDirectory(
-                at: plist.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try backup.write(to: plist)
-            enableLaunchAgent(label: label)
-            try bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
-        } catch {
+    private func restoreLegacyDaemon(from backup: Data?) throws {
+        try stopAndUnloadLaunchAgent(label: HearthEngineConfig.nbLaunchAgentLabel)
+        guard let backup else {
+            try reloadLegacyDaemonIfPresent()
             return
         }
+        let label = HearthEngineConfig.legacyLaunchAgentLabel
+        let plist = launchAgentPlistURL(label: label)
+        try FileManager.default.createDirectory(
+            at: plist.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try backup.write(to: plist)
+        enableLaunchAgent(label: label)
+        try bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
+        try waitForStableProcess(label: label)
     }
 
     private func reloadLegacyDaemonIfPresent() throws {
@@ -516,7 +517,9 @@ final class DaemonManager {
             if engine.kind == .legacy || !cutoverEnabled() {
                 try rollbackToLegacyEngine()
             }
-            try enforceExclusiveEngine(keeping: engine.launchAgentLabel)
+            if engine.kind == .legacy {
+                try enforceExclusiveEngine(keeping: engine.launchAgentLabel)
+            }
             enableLaunchAgent(label: engine.launchAgentLabel)
             EnvConfigStore.shared.loadIntoProcessEnvironment()
             let plistURL = engine.launchAgentPlist()
@@ -532,7 +535,11 @@ final class DaemonManager {
             let wrapperPath = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory).path
             if prior == data && launchctlJobRegistered(label: engine.launchAgentLabel) {
                 if let loaded = readLaunchAgentProgram(label: engine.launchAgentLabel),
-                   pathsMatch(loaded, wrapperPath) {
+                   pathsMatch(loaded, wrapperPath),
+                   isLiveProcessRunning(label: engine.launchAgentLabel) {
+                    if engine.kind == .nb {
+                        try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)
+                    }
                     try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
                     return
                 }
@@ -541,7 +548,7 @@ final class DaemonManager {
                 bootoutLaunchAgentIfLoaded(label: engine.launchAgentLabel)
                 waitForLaunchAgentGone(label: engine.launchAgentLabel)
             }
-            try? bootstrapLaunchAgentWithRetry(plistURL: plistURL, label: engine.launchAgentLabel)
+            try bootstrapLaunchAgentWithRetry(plistURL: plistURL, label: engine.launchAgentLabel)
             guard let loaded = readLaunchAgentProgram(label: engine.launchAgentLabel),
                   pathsMatch(loaded, wrapperPath) else {
                 let seen = readLaunchAgentProgram(label: engine.launchAgentLabel) ?? "(missing)"
@@ -549,10 +556,16 @@ final class DaemonManager {
                     "LaunchAgent program must be \(engine.daemonLaunchWrapperFileName) (saw \(seen))"
                 )
             }
+            if engine.kind == .nb {
+                try waitForStableProcess(label: engine.launchAgentLabel)
+                try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)
+            } else {
+                try enforceExclusiveEngine(keeping: engine.launchAgentLabel)
+            }
             try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
         } catch {
             if engine.kind == .nb {
-                restoreLegacyDaemon(from: legacyBackup)
+                try? restoreLegacyDaemon(from: legacyBackup)
             }
             throw error
         }
@@ -579,7 +592,7 @@ final class DaemonManager {
                 try reloadLegacyDaemonIfPresent()
                 return
             }
-            if !nbLoaded {
+            if !nbLoaded || !isLiveProcessRunning(label: nbLabel) {
                 return
             }
         }
@@ -691,10 +704,46 @@ final class DaemonManager {
         }
     }
 
-    /// True only when launchd reports a live PID (not `-` during a KeepAlive crash loop).
+    /// True only when launchd reports a live PID the kernel still has (not `-` after exit 0).
     func isDaemonProcessRunning() -> Bool {
-        guard let pid = readLaunchAgentSnapshot().pid, pid > 0 else { return false }
-        return true
+        isLiveProcessRunning(label: activeEngineConfig().launchAgentLabel)
+    }
+
+    private func isLiveProcessRunning(label: String) -> Bool {
+        guard let pid = readLaunchAgentSnapshot(label: label).pid, pid > 0 else { return false }
+        return kill(pid_t(pid), 0) == 0
+    }
+
+    private func waitForStableProcess(label: String, minStableSeconds: TimeInterval = 6) throws {
+        let deadline = Date().addingTimeInterval(30)
+        var lastPID: Int?
+        var lastRuns: Int?
+        var stableSince: Date?
+        while Date() < deadline {
+            let snap = readLaunchAgentSnapshot(label: label)
+            guard let pid = snap.pid, pid > 0, kill(pid_t(pid), 0) == 0 else {
+                lastPID = nil
+                lastRuns = nil
+                stableSince = nil
+                Thread.sleep(forTimeInterval: 0.3)
+                continue
+            }
+            if lastPID == pid, snap.runs == lastRuns {
+                if stableSince == nil {
+                    stableSince = Date()
+                } else if Date().timeIntervalSince(stableSince!) >= minStableSeconds {
+                    return
+                }
+            } else {
+                stableSince = Date()
+            }
+            lastPID = pid
+            lastRuns = snap.runs
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        throw DaemonManagerError.daemonUnstable(
+            "LaunchAgent \(label) did not reach a stable live PID"
+        )
     }
 
     /// Backward-compatible alias used by status refresh.
@@ -781,7 +830,7 @@ final class DaemonManager {
     }
 
     func launchAgentSnapshot() -> LaunchAgentSnapshot {
-        readLaunchAgentSnapshot()
+        readLaunchAgentSnapshot(label: activeEngineConfig().launchAgentLabel)
     }
 
     /// Wait until the LaunchAgent PID stays stable with no new stderr tracebacks.
@@ -796,9 +845,10 @@ final class DaemonManager {
         var stableSince: Date?
         var runsAtStability: Int?
 
+        let label = activeEngineConfig().launchAgentLabel
         while Date().timeIntervalSince(start) < timeout {
-            let snap = readLaunchAgentSnapshot()
-            if let pid = snap.pid, pid > 0 {
+            let snap = readLaunchAgentSnapshot(label: label)
+            if let pid = snap.pid, pid > 0, kill(pid_t(pid), 0) == 0 {
                 if lastPID == pid {
                     if stableSince == nil { stableSince = Date() }
                     if let since = stableSince, Date().timeIntervalSince(since) >= minStableSeconds {
@@ -847,8 +897,7 @@ final class DaemonManager {
         return "gui/\(getuid())/\(resolved)"
     }
 
-    private func readLaunchAgentSnapshot() -> LaunchAgentSnapshot {
-        let label = activeEngineConfig().launchAgentLabel
+    private func readLaunchAgentSnapshot(label: String) -> LaunchAgentSnapshot {
         let output: String
         do {
             output = try runProcessCaptureSync(
@@ -892,7 +941,7 @@ final class DaemonManager {
     }
 
     private func compactFailureMessage(sinceStderrOffset: Int) -> String {
-        let snap = readLaunchAgentSnapshot()
+        let snap = readLaunchAgentSnapshot(label: activeEngineConfig().launchAgentLabel)
         var lines: [String] = []
         if let exit = snap.lastExitStatus, exit != 0 {
             lines.append("Daemon last exit status \(exit).")

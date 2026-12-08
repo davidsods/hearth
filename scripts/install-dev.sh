@@ -201,8 +201,8 @@ python_supports_hearth_venv() {
   return 0
 }
 
-select_python_for_venv() {
-  # .python-for-venv is pinned to Python 3.13. hearth-nb rejects >=3.15 (and <3.11).
+select_python_for_nb_venv() {
+  # hearth-nb developer bootstrap uses .python-for-venv pinned to Python 3.13.
   local candidates=()
   local brew_py=""
   if has_cmd python3.13; then
@@ -253,7 +253,67 @@ select_python_for_venv() {
       return 0
     fi
   fi
-  die "Python 3.13 is required for .python-for-venv (hearth-nb needs >=3.11,<3.15). Install: brew install python@3.13"
+  die "Python 3.13 is required for hearth-nb (.python-for-venv pin). Install: brew install python@3.13"
+}
+
+python_triple_supported_for_legacy() {
+  local ver="$1"
+  case "${ver}" in
+    3.11.*|3.12.*|3.13.*|3.14.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+select_python_for_legacy_venv() {
+  local candidates=()
+  local hint="${HOME}/Library/Application Support/Hearth/.python-for-venv"
+  local py ver
+  if [[ -f "${hint}" ]]; then
+    candidates+=("$(tr -d '[:space:]' < "${hint}")")
+  fi
+  for minor in 12 11 13 14; do
+    if has_cmd "python3.${minor}"; then
+      candidates+=("$(command -v "python3.${minor}")")
+    fi
+  done
+  if has_cmd python3; then
+    candidates+=("$(command -v python3)")
+  fi
+  for py in $(printf '%s\n' "${candidates[@]}" | awk '!seen[$0]++'); do
+    [[ -x "${py}" ]] || continue
+    ver="$(python_version_triple "${py}")"
+    if ! python_triple_supported_for_legacy "${ver}"; then
+      continue
+    fi
+    log "Checking Python ${ver} for legacy .python-for-venv (${py})"
+    if python_supports_hearth_venv "${py}"; then
+      RECEIPT_PYTHON_FOR_VENV="${py}"
+      log "Using Python ${ver} for legacy .python-for-venv"
+      return 0
+    fi
+    warn "Python ${ver} failed venv/pydantic-ai smoke test"
+  done
+  die "Python >=3.11,<3.15 with pydantic-ai support is required for the legacy daemon venv"
+}
+
+bootstrap_nb_venv_if_selected() {
+  nb_engine_explicitly_selected || return 0
+  local sup="${HOME}/Library/Application Support/Hearth"
+  local nb_py="${sup}/venv-nb/bin/python"
+  if [[ -x "${nb_py}" ]]; then
+    return 0
+  fi
+  if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
+    log "Bootstrapping hearth-nb venv-nb (hearthEngine=nb)"
+    bash "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${BUNDLED_NB_ROOT}" "${sup}"
+    return 0
+  fi
+  if [[ -f "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" ]]; then
+    log "Bootstrapping hearth-nb venv-nb from ${CLONE_DIR}"
+    bash "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" "${CLONE_DIR}" "${sup}"
+    return 0
+  fi
+  die "hearthEngine=nb is set but hearth-nb bootstrap scripts are missing"
 }
 
 write_install_receipt() {
@@ -721,17 +781,14 @@ sync_launch_agent_if_ready() {
   fi
   if nb_engine_explicitly_selected; then
     if [[ ! -x "${nb_py}" ]]; then
-      log "com.hearth.nb sync deferred until venv-nb exists (${nb_py})"
-      log "com.hearth.daemon stays loaded until hearth-nb passes its health check"
-      return 0
+      die "hearthEngine=nb is set but venv-nb is missing at ${nb_py}"
     fi
     if [[ ! -f "${sync_nb}" ]]; then
-      warn "hearth-nb LaunchAgent sync script missing; leaving com.hearth.daemon loaded"
-      return 0
+      die "hearth-nb LaunchAgent sync script missing; com.hearth.daemon stays loaded"
     fi
-    log "Syncing com.hearth.nb after its health check (hearthEngine=nb)"
+    log "Syncing com.hearth.nb after hearth-nb health check (hearthEngine=nb)"
     if ! HEARTH_SYNC_LAUNCH_AGENT_LOAD=1 bash "${sync_nb}"; then
-      warn "hearth-nb LaunchAgent sync failed; com.hearth.daemon stays loaded if nb was not healthy"
+      die "hearth-nb LaunchAgent sync failed; com.hearth.daemon stays loaded when nb is not healthy"
     fi
     return 0
   fi
@@ -844,7 +901,11 @@ main() {
   run_mac_preflight
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     check_xcode_cli
-    select_python_for_venv
+    if nb_engine_explicitly_selected; then
+      select_python_for_nb_venv
+    else
+      select_python_for_legacy_venv
+    fi
   else
     RECEIPT_PYTHON_FOR_VENV="bundled-in-app"
   fi
@@ -868,6 +929,7 @@ main() {
   hearth_write_install_state
   log "Wrote install state to $(hearth_install_state_path)"
   launch_hearth
+  bootstrap_nb_venv_if_selected
   sync_launch_agent_if_ready
   print_next_steps
 }

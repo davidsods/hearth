@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from hearth_nb.doctor import run_doctor
+from hearth_nb.doctor import _check_python, run_doctor
 from hearth_nb.python_runtime import (
     interpreter_supported,
     require_supported_python,
@@ -37,7 +37,7 @@ def test_unsupported_python_versions_fail_loudly(
 
 
 def test_doctor_fails_on_python_315(capsys: pytest.CaptureFixture[str]) -> None:
-    code = run_doctor(version=(3, 15, 0))
+    code = run_doctor(version=(3, 15, 0), checks=[lambda: _check_python((3, 15, 0))])
     assert code == 1
     err = capsys.readouterr().err
     assert "3.15.0" in err
@@ -46,7 +46,7 @@ def test_doctor_fails_on_python_315(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_doctor_passes_on_supported_python(capsys: pytest.CaptureFixture[str]) -> None:
-    code = run_doctor(version=(3, 12, 9))
+    code = run_doctor(version=(3, 12, 9), checks=[lambda: _check_python((3, 12, 9))])
     assert code == 0
     out = capsys.readouterr().out
     assert '"ok": true' in out

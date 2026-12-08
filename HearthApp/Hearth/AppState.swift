@@ -115,6 +115,13 @@ final class AppState: ObservableObject {
         if onboardingDone, FileManager.default.fileExists(atPath: nbPython.path) {
             do {
                 try daemon.loadLaunchAgent()
+                if resolved == .nb {
+                    try await daemon.waitForStableDaemon()
+                    guard daemon.isDaemonProcessRunning() else {
+                        lastError = daemon.humanDaemonFailureMessage()
+                        return
+                    }
+                }
             } catch {
                 lastError = error.localizedDescription
             }

@@ -129,8 +129,11 @@ def test_missing_hint_discovers_python313_and_writes_it(tmp_path: Path) -> None:
 
 def test_install_dev_pins_python_for_venv_to_313() -> None:
     text = (REPO / "scripts/install-dev.sh").read_text(encoding="utf-8")
-    start = text.index("select_python_for_venv()")
-    body = text[start : text.index("\nwrite_install_receipt()", start)]
-    assert "python3.13" in body
-    assert "python@3.13" in body
-    assert "python@3.12" not in body
+    nb_start = text.index("select_python_for_nb_venv()")
+    nb_body = text[nb_start : text.index("\npython_triple_supported_for_legacy()", nb_start)]
+    assert "python3.13" in nb_body
+    assert "python@3.13" in nb_body
+    legacy_start = text.index("select_python_for_legacy_venv()")
+    legacy_body = text[legacy_start : text.index("\nbootstrap_nb_venv_if_selected()", legacy_start)]
+    assert "for minor in 12" in legacy_body
+    assert "nb_engine_explicitly_selected" in text

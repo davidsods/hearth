@@ -64,10 +64,18 @@ struct HearthPaths {
         bundledDaemonRoot() != nil
     }
 
-    func ensureDirectories() throws {
+    func ensureDirectories(includeNbData: Bool = false) throws {
         try FileManager.default.createDirectory(at: appSupportDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: nbDataDirectory, withIntermediateDirectories: true)
+        if includeNbData {
+            try FileManager.default.createDirectory(at: nbDataDirectory, withIntermediateDirectories: true)
+        }
         try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
+    }
+
+    func ensureDirectoriesForCurrentEngine() throws {
+        let config = HearthEngineConfig.current()
+        let includeNb = config.kind == .nb && HearthNbCutoverStore.isEnabled()
+        try ensureDirectories(includeNbData: includeNb)
     }
 }

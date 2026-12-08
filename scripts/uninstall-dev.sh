@@ -137,6 +137,7 @@ stop_one_launch_agent() {
   local plist="${HOME}/Library/LaunchAgents/${label}.plist"
   local domain
   domain="gui/$(id -u)/${label}"
+  launchctl enable "${domain}" 2>/dev/null || true
   if [[ -f "${plist}" ]]; then
     log "Stopping LaunchAgent ${label}"
     launchctl bootout "${domain}" 2>/dev/null \

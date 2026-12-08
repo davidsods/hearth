@@ -84,8 +84,15 @@ export PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # shellcheck source=lib/hearth-nb-cutover-env.sh
 source "${SCRIPT_DIR}/lib/hearth-nb-cutover-env.sh"
-hearth_nb_source_dotenv_for_cutover "${APP_SUPPORT}/.env"
-if ! "${VENV}/bin/python" -m hearth_nb cutover bootstrap-guard; then
+set +e
+(
+  set -euo pipefail
+  hearth_nb_source_dotenv_for_cutover "${APP_SUPPORT}/.env"
+  "${VENV}/bin/python" -m hearth_nb cutover bootstrap-guard
+)
+guard_status=$?
+set -e
+if [[ "${guard_status}" -ne 0 ]]; then
   echo "error: hearth-nb bootstrap refused (production Telegram token source without cutover)." >&2
   exit 1
 fi

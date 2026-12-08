@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Point com.hearth.nb at venv-nb.
-# com.hearth.daemon stays loaded until `python -m hearth_nb doctor` passes.
+# com.hearth.daemon stays loaded until hearth-nb has a stable live PID.
 # If nb does not come up, the legacy LaunchAgent is loaded again.
 # The app rewrites the launch wrapper if this copy drifts; the safety lines match DaemonManager.
 set -euo pipefail
@@ -22,8 +22,12 @@ BIN="${SUP}/bin"
 WRAPPER="${BIN}/hearth-nb-launch"
 PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 LEGACY_PLIST="${HOME}/Library/LaunchAgents/${LEGACY_LABEL}.plist"
+LEGACY_BACKUP="${SUP}/.hearth-legacy-launch-agent.plist.backup"
 TEMPLATE="${SCRIPT_DIR}/com.hearth.nb.plist.template"
 LOAD="${HEARTH_SYNC_LAUNCH_AGENT_LOAD:-1}"
+DOMAIN="gui/$(id -u)"
+STABLE_PID_SECONDS="${HEARTH_NB_STABLE_PID_SECONDS:-6}"
+BOOTOUT_GONE_TIMEOUT="${HEARTH_BOOTOUT_GONE_TIMEOUT:-10}"
 
 if [[ ! -x "${NB_PY}" ]]; then
   echo "error: venv-nb python missing at ${NB_PY}" >&2
@@ -35,6 +39,116 @@ if [[ ! -f "${TEMPLATE}" ]]; then
 fi
 
 mkdir -p "${BIN}" "${DATA_DIR}" "${LOGS}" "${HOME}/Library/LaunchAgents"
+
+log() { printf '==> %s\n' "$*"; }
+
+launchctl_print_field() {
+  local service="$1"
+  local field="$2"
+  local line trimmed
+  line="$(launchctl print "${service}" 2>/dev/null | awk -v want="${field}" '
+    {
+      gsub(/^[ \t]+/, "", $0)
+      if (index($0, want " = ") == 1) {
+        sub(want " = ", "")
+        print $0
+        exit
+      }
+    }
+  ')" || true
+  printf '%s' "${line}"
+}
+
+job_registered() {
+  launchctl print "${DOMAIN}/$1" >/dev/null 2>&1
+}
+
+wait_for_job_gone() {
+  local label="$1"
+  local deadline=$((SECONDS + BOOTOUT_GONE_TIMEOUT))
+  while (( SECONDS < deadline )); do
+    if ! job_registered "${label}"; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  job_registered "${label}" && return 1
+  return 0
+}
+
+bootstrap_launch_agent_with_retry() {
+  local plist="$1"
+  local attempt backoff msg
+  local backoffs=(1 2)
+  local errfile
+  errfile="$(mktemp)"
+  for attempt in 1 2 3; do
+    if launchctl bootstrap "${DOMAIN}" "${plist}" 2>"${errfile}"; then
+      rm -f "${errfile}"
+      return 0
+    fi
+    msg="$(cat "${errfile}")"
+    if [[ "${msg}" != *"Bootstrap failed: 5"* && "${msg}" != *"Input/output error"* ]]; then
+      rm -f "${errfile}"
+      printf '%s\n' "${msg}" >&2
+      return 1
+    fi
+    backoff="${backoffs[$((attempt - 1))]:-2}"
+    sleep "${backoff}"
+  done
+  rm -f "${errfile}"
+  printf '%s\n' "${msg}" >&2
+  return 1
+}
+
+wait_for_stable_live_pid() {
+  local label="$1"
+  local service="${DOMAIN}/${label}"
+  local pid1 runs1 pid2 runs2
+  pid1="$(launchctl_print_field "${service}" pid)"
+  runs1="$(launchctl_print_field "${service}" runs)"
+  if ! [[ "${pid1}" =~ ^[0-9]+$ ]] || [[ "${pid1}" -le 0 ]]; then
+    return 1
+  fi
+  if ! kill -0 "${pid1}" 2>/dev/null; then
+    return 1
+  fi
+  sleep "${STABLE_PID_SECONDS}"
+  pid2="$(launchctl_print_field "${service}" pid)"
+  runs2="$(launchctl_print_field "${service}" runs)"
+  [[ "${pid1}" == "${pid2}" ]] || return 1
+  [[ "${runs1}" == "${runs2}" ]] || return 1
+  kill -0 "${pid2}" 2>/dev/null
+}
+
+restore_legacy_agent() {
+  if [[ ! -f "${LEGACY_PLIST}" && -f "${LEGACY_BACKUP}" ]]; then
+    cp -p "${LEGACY_BACKUP}" "${LEGACY_PLIST}"
+  fi
+  if [[ ! -f "${LEGACY_PLIST}" ]]; then
+    echo "error: cannot restore ${LEGACY_LABEL}; plist backup missing" >&2
+    return 1
+  fi
+  launchctl enable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
+  if ! bootstrap_launch_agent_with_retry "${LEGACY_PLIST}"; then
+    echo "error: failed to bootstrap ${LEGACY_LABEL} during rollback" >&2
+    return 1
+  fi
+  if ! wait_for_stable_live_pid "${LEGACY_LABEL}"; then
+    echo "error: ${LEGACY_LABEL} restored but has no stable live PID" >&2
+    return 1
+  fi
+  return 0
+}
+
+rollback_to_legacy() {
+  echo "error: hearth-nb did not stay healthy; restoring ${LEGACY_LABEL}" >&2
+  launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
+  wait_for_job_gone "${LABEL}" || true
+  launchctl disable "${DOMAIN}/${LABEL}" 2>/dev/null || true
+  rm -f "${PLIST}"
+  restore_legacy_agent
+}
 
 cat > "${WRAPPER}" <<'EOF'
 #!/bin/bash
@@ -105,22 +219,36 @@ exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
 EOF
 chmod 755 "${WRAPPER}"
 
-# Health check before the classic daemon is stopped. Discard output; never log tokens.
+if [[ -f "${LEGACY_PLIST}" ]]; then
+  cp -p "${LEGACY_PLIST}" "${LEGACY_BACKUP}"
+fi
+
+export HEARTH_DATA_DIR="${DATA_DIR}"
 if ! "${NB_PY}" -m hearth_nb doctor >/dev/null 2>&1; then
-  rm -f "${PLIST}"
   echo "error: hearth-nb health check failed; leaving ${LEGACY_LABEL} in place" >&2
+  rm -f "${PLIST}"
+  if [[ "${LOAD}" == "1" ]] && ! job_registered "${LEGACY_LABEL}"; then
+    restore_legacy_agent || exit 1
+  fi
   exit 1
 fi
 
 python3 - "${TEMPLATE}" "${PLIST}" "${WRAPPER}" "${SUP}" "${LOGS}" "${DATA_DIR}" <<'PY'
-import pathlib, sys
+import pathlib
+import sys
+import xml.sax.saxutils as xs
+
 template, dest, wrapper, support, logs, data_dir = sys.argv[1:]
+
+def esc(value: str) -> str:
+    return xs.escape(value, {"'": "&apos;", '"': "&quot;"})
+
 text = pathlib.Path(template).read_text(encoding="utf-8")
 text = (
-    text.replace("__HEARTH_LAUNCH_WRAPPER__", wrapper)
-    .replace("__HEARTH_APP_SUPPORT__", support)
-    .replace("__HEARTH_LOGS_DIR__", logs)
-    .replace("__HEARTH_DATA_DIR__", data_dir)
+    text.replace("__HEARTH_LAUNCH_WRAPPER__", esc(wrapper))
+    .replace("__HEARTH_APP_SUPPORT__", esc(support))
+    .replace("__HEARTH_LOGS_DIR__", esc(logs))
+    .replace("__HEARTH_DATA_DIR__", esc(data_dir))
 )
 pathlib.Path(dest).write_text(text, encoding="utf-8")
 PY
@@ -130,31 +258,20 @@ if [[ "${LOAD}" != "1" ]]; then
   exit 0
 fi
 
-DOMAIN="gui/$(id -u)"
-
-rollback_to_legacy() {
-  echo "error: hearth-nb did not stay healthy; restoring ${LEGACY_LABEL}" >&2
-  launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
-  rm -f "${PLIST}"
-  if [[ -f "${LEGACY_PLIST}" ]]; then
-    launchctl enable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
-    launchctl bootstrap "${DOMAIN}" "${LEGACY_PLIST}" 2>/dev/null || true
-  fi
-}
-
-# The legacy plist stays on disk until nb is actually loaded.
-launchctl bootout "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
 launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
+wait_for_job_gone "${LABEL}" || true
 launchctl enable "${DOMAIN}/${LABEL}" 2>/dev/null || true
-if ! launchctl bootstrap "${DOMAIN}" "${PLIST}"; then
+if ! bootstrap_launch_agent_with_retry "${PLIST}"; then
   rollback_to_legacy
   exit 1
 fi
-if ! launchctl print "${DOMAIN}/${LABEL}" >/dev/null 2>&1; then
+if ! wait_for_stable_live_pid "${LABEL}"; then
   rollback_to_legacy
   exit 1
 fi
 
+launchctl bootout "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
+wait_for_job_gone "${LEGACY_LABEL}" || true
 launchctl disable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
 rm -f "${LEGACY_PLIST}"
 echo "com.hearth.nb synced (${NB_PY})"
