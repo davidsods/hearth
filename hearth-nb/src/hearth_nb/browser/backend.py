@@ -5,14 +5,18 @@ from __future__ import annotations
 import re
 import sys
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from hearth_nb.browser.content import cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
-from hearth_nb.browser.profile import browser_profile_dir
+from hearth_nb.browser.profile import (
+    new_ephemeral_browser_profile_dir,
+    remove_ephemeral_browser_profile_dir,
+)
 from hearth_nb.browser.route_policy import (
     cancel_browser_download,
     close_unexpected_page,
@@ -139,6 +143,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._active_tool = "browser_open"
         self._scope: BrowserHostScope | None = None
         self._context_policy_installed = False
+        self._profile_dir: Path | None = None
 
     async def _ensure(self) -> str | None:
         if sys.platform != "darwin":
@@ -151,18 +156,20 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 "Install hearth-nb with the browser extra on macOS."
             )
         if self._playwright is None:
+            self._profile_dir = new_ephemeral_browser_profile_dir()
             self._playwright = await async_playwright().start()
             self._browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(browser_profile_dir()),
+                user_data_dir=str(self._profile_dir),
                 headless=True,
                 viewport={"width": 1280, "height": 720},
                 accept_downloads=False,
                 service_workers="block",
             )
             self._context = self._browser
-            pages = self._context.pages
-            self._page = pages[0] if pages else await self._context.new_page()
             await self._install_context_policy()
+            for page in list(self._context.pages):
+                await close_unexpected_page(page, primary_page=None)
+            self._page = await self._context.new_page()
             self._wire_page_handlers(self._page)
         return None
 
@@ -234,11 +241,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if self._playwright is not None:
                 await self._playwright.stop()
         finally:
+            remove_ephemeral_browser_profile_dir(self._profile_dir)
+            self._profile_dir = None
             self._context = None
             self._browser = None
             self._playwright = None
             self._page = None
             self.page = None
+            self._context_policy_installed = False
 
 
 async def get_browser_backend() -> BrowserBackend:

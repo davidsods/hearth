@@ -14,9 +14,13 @@ from hearth_nb.browser.backend import (
     visible_text_from_html,
 )
 from hearth_nb.browser.content import wrap_browser_page_for_tool
-from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
-from hearth_nb.browser.runtime import browser_host_scope, browser_session, set_browser_session
+from hearth_nb.browser.runtime import (
+    browser_host_scope,
+    browser_session,
+    set_browser_session,
+)
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
 
 _BROWSER_TOOL_NAMES = frozenset({
@@ -72,7 +76,8 @@ class BrowserOpenTool(Tool):
         if isinstance(state, str):
             return ToolResult(state)
         body = wrap_browser_page_for_tool(state.url, state.text)
-        return ToolResult(f"Opened {state.url}\n\n{body}")
+        safe_url = sanitize_document_text(state.url) or "[page]"
+        return ToolResult(f"Opened {safe_url}\n\n{body}")
 
 
 class BrowserReadTool(Tool):
@@ -179,7 +184,7 @@ class BrowserFindLinksTool(Tool):
         lines: list[str] = []
         for href, label in links:
             safe_label = sanitize_document_text(label or "") or "(link)"
-            safe_href = sanitize_document_text(href or "") or href
+            safe_href = sanitize_document_text(href or "") or "[link]"
             lines.append(f"- {safe_label}: {safe_href}")
         body = wrap_browser_page_for_tool(state.url, "\n".join(lines))
         return ToolResult(body)
@@ -232,4 +237,4 @@ def browser_tools() -> list[Tool]:
     ]
 
 
-__all__ = ["browser_tools", "_BROWSER_TOOL_NAMES"]
+__all__ = ["_BROWSER_TOOL_NAMES", "browser_tools"]

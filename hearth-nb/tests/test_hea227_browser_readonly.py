@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,18 +15,30 @@ from hearth_nb.browser.backend import (
     reset_browser_backend_for_tests,
     set_browser_backend_for_tests,
 )
+from hearth_nb.browser.content import (
+    MAX_BROWSER_VISIBLE_TEXT_CHARS,
+    wrap_browser_page_for_tool,
+)
+from hearth_nb.browser.egress_log import log_browser_request_host
+from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.route_policy import (
     apply_redirect_grants,
     cancel_browser_download,
     close_unexpected_page,
     dispatch_browser_route,
 )
-from hearth_nb.browser.content import MAX_BROWSER_VISIBLE_TEXT_CHARS, wrap_browser_page_for_tool
-from hearth_nb.browser.egress_log import log_browser_request_host
-from hearth_nb.browser.flags import nb_browser_enabled
-from hearth_nb.browser.runtime import begin_browser_turn, browser_session, close_browser_turn_session
+from hearth_nb.browser.runtime import (
+    begin_browser_turn,
+    browser_session,
+    close_browser_turn_session,
+)
 from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
-from hearth_nb.browser.tools import BrowserExtractTool, BrowserFindLinksTool, BrowserOpenTool, BrowserReadTool
+from hearth_nb.browser.tools import (
+    BrowserExtractTool,
+    BrowserFindLinksTool,
+    BrowserOpenTool,
+    BrowserReadTool,
+)
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 
@@ -46,6 +60,26 @@ def test_browser_flag_off_pool_unchanged(monkeypatch: pytest.MonkeyPatch) -> Non
     assert nb_browser_enabled() is False
     names = {t.name for t in build_hearth_tool_pool()}
     assert "browser_open" not in names
+
+
+def test_browser_flag_off_build_pool_never_imports_browser_package() -> None:
+    hearth_nb_root = Path(__file__).resolve().parents[1]
+    src = hearth_nb_root / "src"
+    script = f"""
+import os
+import sys
+
+sys.path.insert(0, {str(src)!r})
+os.environ.pop("HEARTH_NB_BROWSER_ENABLED", None)
+before = set(sys.modules)
+from hearth_nb.tools.pool import build_hearth_tool_pool
+build_hearth_tool_pool()
+added = set(sys.modules) - before
+bad = [m for m in added if m == "hearth_nb.browser" or m.startswith("hearth_nb.browser.")]
+if bad:
+    raise SystemExit("imported browser package: " + ", ".join(sorted(bad)))
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, cwd=str(hearth_nb_root))
 
 
 def test_browser_flag_on_registers_tools(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -129,8 +163,8 @@ def test_browser_egress_log_host_only(
 ) -> None:
     log_path = tmp_path / "egress.jsonl"
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
-    from hearth_nb.egress import maybe_install_egress_logger
     import hearth_nb.egress_logger as egress_mod
+    from hearth_nb.egress import maybe_install_egress_logger
 
     egress_mod.clear_egress_audit_session()
     maybe_install_egress_logger()
@@ -231,14 +265,27 @@ class _MockContext:
         self.route_handler: object | None = None
         self.page_handler: object | None = None
         self.pages: list[_MockPage] = [_MockPage()]
+        self.new_page_calls = 0
+        self.events: list[str] = []
 
     async def route(self, pattern: str, handler: object) -> None:
+        self.events.append("route")
         self.route_pattern = pattern
         self.route_handler = handler
 
     def on(self, event: str, handler: object) -> None:
         if event == "page":
             self.page_handler = handler
+
+    async def new_page(self) -> _MockPage:
+        self.events.append("new_page")
+        self.new_page_calls += 1
+        page = _MockPage()
+        self.pages.append(page)
+        return page
+
+    async def close(self) -> None:
+        return None
 
 
 class _MockDownload:
@@ -258,6 +305,56 @@ async def _dispatch(
     route = _MockRoute()
     await dispatch_browser_route(route, request, scope=scope, tool=tool)
     return route
+
+
+def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    stale = _MockPage()
+    ctx = _MockContext()
+    ctx.pages = [stale]
+    launched_dirs: list[str] = []
+
+    class _Chromium:
+        @staticmethod
+        async def launch_persistent_context(*, user_data_dir: str, **kwargs: object) -> _MockContext:
+            launched_dirs.append(user_data_dir)
+            return ctx
+
+    class _Playwright:
+        chromium = _Chromium
+
+        async def stop(self) -> None:
+            return None
+
+    class _AsyncPlaywright:
+        async def start(self) -> _Playwright:
+            return _Playwright()
+
+    def _fake_async_playwright() -> _AsyncPlaywright:
+        return _AsyncPlaywright()
+
+    pw_api = types.ModuleType("playwright.async_api")
+    pw_api.async_playwright = _fake_async_playwright
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", pw_api)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    backend = PlaywrightBrowserBackend()
+
+    async def _run() -> None:
+        err = await backend._ensure()
+        assert err is None
+        await backend.close()
+
+    asyncio.run(_run())
+    assert stale.closed is True
+    assert ctx.events.index("route") < ctx.events.index("new_page")
+    assert ctx.new_page_calls == 1
+    assert launched_dirs
+    assert not Path(launched_dirs[0]).exists()
 
 
 def test_route_policy_registered_on_context_not_page_only() -> None:
@@ -297,6 +394,33 @@ def test_route_aborts_websocket() -> None:
         )
     )
     assert route.aborted == "blockedbyclient"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://shop.example/file",
+        "file:///etc/passwd",
+        "chrome://settings",
+        "data:text/html,<p>x</p>",
+    ],
+)
+def test_route_aborts_non_http_schemes_when_scoped(url: str) -> None:
+    scope = BrowserHostScope(user_turn_text="https://shop.example/")
+    route = asyncio.run(
+        _dispatch(_MockRequest(url=url, resource_type="document"), scope=scope)
+    )
+    assert route.aborted == "blockedbyclient"
+    assert not route.continued
+
+
+def test_route_allows_about_blank_when_scoped() -> None:
+    scope = BrowserHostScope(user_turn_text="https://shop.example/")
+    route = asyncio.run(
+        _dispatch(_MockRequest(url="about:blank", resource_type="document"), scope=scope)
+    )
+    assert route.continued is True
+    assert route.aborted is None
 
 
 def test_route_blocks_third_party_script() -> None:

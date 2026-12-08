@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from urllib.parse import urlparse
 
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
@@ -21,6 +22,22 @@ _BLOCKED_RESOURCE_TYPES = frozenset({"websocket", "eventsource", "media", "other
 
 # Allowed only when the request host is in scope (after redirect grants).
 _ALLOWED_HOST_SCOPED_TYPES = frozenset({"document", "stylesheet", "image", "font", "script"})
+
+
+def _is_about_blank(url: str) -> bool:
+    text = (url or "").strip().lower()
+    if text in {"about:blank", "about:blank/"}:
+        return True
+    parsed = urlparse(text)
+    return parsed.scheme == "about" and (parsed.path or "").strip("/") == "blank"
+
+
+def _request_scheme_allowed_when_scoped(url: str) -> bool:
+    parsed = urlparse((url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    if scheme in {"http", "https"}:
+        return bool(parsed.hostname)
+    return _is_about_blank(url)
 
 
 def resource_type_label(request: Any) -> str:
@@ -75,15 +92,26 @@ async def dispatch_browser_route(
         await route.abort("blockedbyclient")
         return
 
+    req_url = str(getattr(request, "url", "") or "")
+
     if scope is not None:
         apply_redirect_grants(request, scope, tool)
-
-    req_url = str(getattr(request, "url", "") or "")
-    host = host_from_https_url(req_url)
-    if host and scope is not None:
-        if not scope.may_request_host(host):
+        if not _request_scheme_allowed_when_scoped(req_url):
             await route.abort("blockedbyclient")
             return
+        if _is_about_blank(req_url):
+            await route.continue_()
+            return
+        host = host_from_https_url(req_url)
+        if not host or not scope.may_request_host(host):
+            await route.abort("blockedbyclient")
+            return
+        log_browser_request_host(tool, host)
+        await route.continue_()
+        return
+
+    host = host_from_https_url(req_url)
+    if host:
         log_browser_request_host(tool, host)
 
     await route.continue_()
@@ -95,7 +123,7 @@ async def close_unexpected_page(page: Any, *, primary_page: Any | None) -> None:
     logger.info("HEA-227: closing unexpected browser popup or new tab (slice 1)")
     try:
         await page.close()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("popup close failed", exc_info=True)
 
 
@@ -103,5 +131,5 @@ async def cancel_browser_download(download: Any) -> None:
     logger.info("HEA-227: cancelling browser download (slice 1 read-only)")
     try:
         await download.cancel()
-    except Exception:  # noqa: BLE001
+    except Exception:
         logger.debug("download cancel failed", exc_info=True)
