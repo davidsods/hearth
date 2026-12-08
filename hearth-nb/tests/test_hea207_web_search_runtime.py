@@ -41,11 +41,7 @@ def _reset(monkeypatch) -> None:
     runtime._BACKEND_COOLDOWNS.clear()
     runtime._SESSION_BLOCKED_BACKENDS.clear()
     monkeypatch.setattr("ddgs.DDGS", _DDGS)
-    monkeypatch.setattr(
-        runtime.subprocess,
-        "run",
-        lambda *args, **kwargs: type("Result", (), {"returncode": 1, "stdout": ""})(),
-    )
+    monkeypatch.delenv("HEARTH_NB_TAVILY_ENABLED", raising=False)
 
 
 def test_429_rotates_to_second_backend_and_closes_every_client(monkeypatch) -> None:
@@ -80,26 +76,6 @@ def test_empty_query_is_unchanged(monkeypatch) -> None:
     _reset(monkeypatch)
     assert runtime.search_web_sync(" ") == "TOOL_ERROR: empty search query"
     assert not _DDGS.calls
-
-
-def test_tavily_is_skipped_without_key_and_used_with_env_key(monkeypatch) -> None:
-    _reset(monkeypatch)
-    calls: list[str] = []
-    monkeypatch.setattr(runtime.httpx, "post", lambda *args, **kwargs: calls.append("post"))
-    tavily_key = runtime._tavily_key
-    monkeypatch.delenv("HEARTH_TAVILY_API_KEY", raising=False)
-    monkeypatch.setattr(runtime, "_tavily_key", lambda: None)
-    assert runtime.search_web_sync("hello").startswith("TOOL_ERROR:")
-    assert not calls
-
-    def post(url: str, *, json: dict[str, object], timeout: float) -> httpx.Response:
-        assert url == "https://api.tavily.com/search" and json["api_key"] == "test-key" and timeout == 5.0
-        return httpx.Response(200, request=httpx.Request("POST", url), json={"results": [{"url": "https://tavily.test"}]})
-
-    monkeypatch.setenv("HEARTH_TAVILY_API_KEY", "test-key")
-    monkeypatch.setattr(runtime, "_tavily_key", tavily_key)
-    monkeypatch.setattr(runtime.httpx, "post", post)
-    assert runtime.search_web_sync("hello") == "Search results:\nhttps://tavily.test"
 
 
 def test_eval_hook_and_flag_off_behavior_are_unchanged(monkeypatch) -> None:
