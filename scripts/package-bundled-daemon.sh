@@ -44,20 +44,72 @@ stage_hearth_nb_bundle() {
   rm -rf "${nb}/python-arm64" "${nb}/python-x86_64"
   stage_cloned_python "${BUNDLE}/python-arm64" "${nb}/python-arm64"
   stage_cloned_python "${BUNDLE}/python-x86_64" "${nb}/python-x86_64"
-  for platform in macosx_12_0_arm64 macosx_12_0_x86_64; do
+  # nanobot-ai 0.4.2 publishes macosx_13 wheels. A macosx_12 target hides them.
+  # Older macosx_11/12 wheels stay eligible for a macosx_13 request.
+  # cryptography>=49 has no macOS x86_64 wheel, so that platform skips it and
+  # the locked sdist is compiled below with the bundled CPython 3.12.
+  local filtered sdist_dir sdist sdist_sha x86_py x86_venv
+  filtered="$(mktemp)"
+  "${PY_BUILD}" - "${lock}" "${filtered}" <<'PY'
+import pathlib, sys
+src, dest = sys.argv[1:]
+lines = pathlib.Path(src).read_text(encoding="utf-8").splitlines(keepends=True)
+out = []
+i = 0
+while i < len(lines):
+    if lines[i].startswith("cryptography=="):
+        i += 1
+        while i < len(lines) and (lines[i].startswith((" ", "#")) or lines[i].strip() == ""):
+            i += 1
+        continue
+    out.append(lines[i])
+    i += 1
+pathlib.Path(dest).write_text("".join(out), encoding="utf-8")
+PY
+  for platform in macosx_13_0_arm64 macosx_13_0_x86_64; do
+    local req="${lock}"
+    if [[ "${platform}" == macosx_13_0_x86_64 ]]; then
+      req="${filtered}"
+    fi
     log "Downloading hearth-nb wheels for ${platform}"
     "${PIP}" download -q -d "${nb}/wheels" \
       --require-hashes \
+      --no-deps \
       --only-binary=:all: \
       --platform "${platform}" \
       --python-version 3.12 \
       --implementation cp \
-      -r "${lock}"
+      -r "${req}"
   done
+  rm -f "${filtered}"
+  log "Building cryptography for macOS x86_64 from the locked sdist"
+  sdist_dir="$(mktemp -d)"
+  "${PIP}" download -q -d "${sdist_dir}" --no-binary=:all: --no-deps 'cryptography==51.0.1'
+  sdist="${sdist_dir}/cryptography-51.0.1.tar.gz"
+  if [[ ! -f "${sdist}" ]]; then
+    echo "error: cryptography sdist was not downloaded" >&2
+    exit 1
+  fi
+  sdist_sha="$("${PY_BUILD}" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "${sdist}")"
+  if ! grep -q "sha256:${sdist_sha}" "${lock}"; then
+    echo "error: cryptography sdist hash is not in ${lock}" >&2
+    exit 1
+  fi
+  x86_py="${BUNDLE}/python-x86_64/bin/python3"
+  if [[ ! -x "${x86_py}" ]]; then
+    echo "error: bundled x86_64 Python missing at ${x86_py}" >&2
+    exit 1
+  fi
+  x86_venv="$(mktemp -d)"
+  "${x86_py}" -m venv "${x86_venv}"
+  "${x86_venv}/bin/pip" install -q 'pip==26.3' 'wheel==0.48.0'
+  "${x86_venv}/bin/pip" wheel -q --no-deps -w "${nb}/wheels" "${sdist}"
+  rm -rf "${sdist_dir}" "${x86_venv}"
   "${PIP}" download -q -d "${nb}/wheels" --only-binary=:all: 'pip==26.3' 'wheel==0.48.0'
   "${PIP}" wheel -q --no-deps -w "${nb}/wheels" "${REPO_ROOT}/hearth-nb"
   "${PY_BUILD}" "${REPO_ROOT}/scripts/verify_nb_wheelhouse.py" \
     --require-macos-archs \
+    --cryptography-sdist-sha256 "${sdist_sha}" \
     "${lock}" "${nb}/wheels"
   cp "${REPO_ROOT}/scripts/hearth-nb-bootstrap.sh" "${nb}/scripts/"
   cp "${REPO_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${nb}/scripts/"

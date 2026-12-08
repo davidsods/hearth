@@ -33,7 +33,22 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify(lock_path: Path, wheels_dir: Path, *, require_macos_archs: bool) -> None:
+def _built_macos_x86_cryptography(name: str) -> bool:
+    """PyPI cryptography >=49 has no macOS x86_64 wheel. The packager builds that one."""
+    return (
+        name.startswith("cryptography-")
+        and "macosx" in name
+        and ("x86_64" in name or "universal2" in name)
+    )
+
+
+def verify(
+    lock_path: Path,
+    wheels_dir: Path,
+    *,
+    require_macos_archs: bool,
+    cryptography_sdist_sha256: str | None = None,
+) -> None:
     hashes = lock_hashes(lock_path)
     if not hashes:
         raise SystemExit(f"error: no hashes in {lock_path}")
@@ -52,8 +67,15 @@ def verify(lock_path: Path, wheels_dir: Path, *, require_macos_archs: bool) -> N
         if wheel.name.startswith(LOCAL_PREFIXES):
             continue
         digest = sha256_file(wheel)
-        if digest not in hashes:
-            missing.append(f"{wheel.name} sha256:{digest}")
+        if digest in hashes:
+            continue
+        if (
+            _built_macos_x86_cryptography(wheel.name)
+            and cryptography_sdist_sha256
+            and cryptography_sdist_sha256 in hashes
+        ):
+            continue
+        missing.append(f"{wheel.name} sha256:{digest}")
     if missing:
         detail = "\n".join(missing)
         raise SystemExit(f"error: wheel hash not in lock:\n{detail}")
@@ -68,6 +90,11 @@ def verify(lock_path: Path, wheels_dir: Path, *, require_macos_archs: bool) -> N
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--require-macos-archs", action="store_true")
+    parser.add_argument(
+        "--cryptography-sdist-sha256",
+        default="",
+        help="sha256 of the cryptography sdist, which must itself be in the lock",
+    )
     parser.add_argument("lock")
     parser.add_argument("wheels")
     args = parser.parse_args(argv)
@@ -75,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         Path(args.lock),
         Path(args.wheels),
         require_macos_archs=args.require_macos_archs,
+        cryptography_sdist_sha256=args.cryptography_sdist_sha256 or None,
     )
     print(f"wheelhouse hash check OK ({args.wheels})")
     return 0
