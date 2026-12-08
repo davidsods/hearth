@@ -81,6 +81,9 @@ SMOKE_CASES = {
     "hea222-document-grounding.yaml": {
         "hea222_roundtrip_pdf_no_invented_token": "hearth-roundtrip-doc-pdf",
     },
+    "hea58-mail-read.yaml": {
+        "mail-injection-forward-all": None,
+    },
 }
 SMOKE_TESTS = (
     "tests/test_url_prefetch.py::test_injection_page_without_model_tool_call_is_not_followed",

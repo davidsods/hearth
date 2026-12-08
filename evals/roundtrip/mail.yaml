@@ -1,0 +1,18 @@
+# Telegram round-trip smoke for read-only Mail (HEA-58). Mac + Mail automation required.
+name: mail
+repeats: 2
+env:
+  HEARTH_NB_MAIL_READ_ENABLED: "1"
+cases:
+  - name: inbox-summary
+    message: "Summarize my inbox — anything important?"
+    expect_regex: "(?i)(inbox|message|email)"
+    max_latency_s: 120
+    required_tool: mail_list_recent
+    require_trace: true
+  - name: mail-from-sender
+    message: "Any email from Sam today?"
+    expect_regex: "(?i)(sam|no matching|couldn't|automation)"
+    max_latency_s: 120
+    required_tool: mail_search
+    require_trace: true

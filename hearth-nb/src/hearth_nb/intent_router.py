@@ -67,6 +67,7 @@ class TurnIntent(str, Enum):
     REMINDER = "reminder"
     CALENDAR_READ = "calendar_read"
     CONTACT_LOOKUP = "contact_lookup"
+    MAIL_READ = "mail_read"
     BRIEFING = "briefing"
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
@@ -125,6 +126,14 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if nb_contacts_enabled() and user_message_requests_contact_lookup(stripped):
         return TurnIntent.CONTACT_LOOKUP
+
+    from hearth_nb.mail.flags import nb_mail_read_enabled
+
+    if nb_mail_read_enabled():
+        from hearth_nb.mail.runtime import user_message_requests_mail_read
+
+        if user_message_requests_mail_read(stripped):
+            return TurnIntent.MAIL_READ
 
     from hearth_nb.briefing.runtime import nb_briefing_enabled, user_message_requests_briefing_action
 
@@ -304,6 +313,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=CONTACT_LOOKUP_TOOL_NAMES,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.MAIL_READ:
+        from hearth_nb.mail.runtime import mail_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=mail_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

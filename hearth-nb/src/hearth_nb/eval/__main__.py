@@ -125,6 +125,34 @@ def install_contacts_eval_skip() -> None:
     runner._hearth_nb_contacts_skip_wrap = True
 
 
+def install_mail_eval_skip() -> None:
+    """Honest skips for datasets that declare ``requires_mail`` (HEA-58)."""
+    import hearth_daemon.eval.runner as runner
+
+    if getattr(runner, "_hearth_nb_mail_skip_wrap", False):
+        return
+    orig = runner.expected_skip_from_metadata
+
+    def _wrapped(metadata: object) -> tuple[bool, str]:
+        skip, reason = orig(metadata)
+        if skip:
+            return skip, reason
+        if not isinstance(metadata, dict) or not metadata.get("requires_mail"):
+            return False, ""
+        import sys
+
+        if sys.platform != "darwin":
+            return True, "requires_mail skipped (not macOS)"
+        from hearth_nb.mail.runtime import mail_app_available_for_eval
+
+        if not mail_app_available_for_eval():
+            return True, "requires_mail skipped (Mail.app unavailable)"
+        return False, ""
+
+    runner.expected_skip_from_metadata = _wrapped  # type: ignore[assignment]
+    runner._hearth_nb_mail_skip_wrap = True
+
+
 def install_photo_ocrmac_eval_skip() -> None:
     """Skip ``requires_ocrmac`` cases when ocrmac is not installed (HEA-87)."""
     import hearth_daemon.eval.runner as runner
@@ -167,6 +195,7 @@ def install_stub_flag_lifecycle() -> None:
         apply_contacts_eval_fixture,
         clear_contacts_eval_fixture,
     )
+    from hearth_nb.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
     from hearth_nb.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb.test_quality.case_flags import (
         apply_nb_case_feature_flags,
@@ -187,6 +216,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_feature_flag_backup: dict[str, str | None] | None = None
         _nb_calendar_fixture: bool = False
         _nb_contacts_fixture: bool = False
+        _nb_mail_fixture: bool = False
         _nb_browser_fixture: bool = False
 
         async def setup(self) -> None:
@@ -196,6 +226,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
+            self._nb_mail_fixture = apply_mail_eval_fixture(meta)
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
             if self._nb_browser_fixture:
                 from hearth_nb.eval.browser_fixture import browser_eval_prompt_base_url
@@ -218,6 +249,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_contacts_fixture:
                 clear_contacts_eval_fixture()
                 self._nb_contacts_fixture = False
+            if self._nb_mail_fixture:
+                clear_mail_eval_fixture()
+                self._nb_mail_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)
@@ -243,6 +277,7 @@ def main() -> None:
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
     install_contacts_eval_skip()
+    install_mail_eval_skip()
     install_photo_ocrmac_eval_skip()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])

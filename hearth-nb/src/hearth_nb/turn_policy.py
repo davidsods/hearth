@@ -308,6 +308,14 @@ def user_message_requests_stub_capability(text: str) -> bool:
     if nb_contacts_enabled() and user_message_requests_contact_lookup(text):
         return False
 
+    from hearth_nb.mail.flags import nb_mail_read_enabled
+
+    if nb_mail_read_enabled():
+        from hearth_nb.mail.runtime import user_message_requests_mail_read
+
+        if user_message_requests_mail_read(text):
+            return False
+
     if user_message_requests_preference_recall(text):
         return False
     lowered = text.lower()
