@@ -11,12 +11,15 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sqlite3
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from nanobot.session.manager import Session
-from nanobot.session.sqlite_store import SqliteSessionStore
+
+from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
+from hearth_nb.store.session_store import HearthThreadSessionStore
 
 from hearth_nb.secret_redaction import redact_secrets
 
@@ -230,6 +233,19 @@ def wipe_thread_history(workspace: Path) -> None:
     directory = _history_dir(workspace)
     if directory.exists():
         shutil.rmtree(directory)
+    data_dir = workspace.parent if workspace.name == "nb" else workspace
+    db_path = resolve_hearth_db_path(data_dir)
+    if not db_path.is_file():
+        return
+    conn = sqlite3.connect(db_path)
+    try:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+        ).fetchone():
+            conn.execute("DELETE FROM sessions WHERE key LIKE 'hearth-nb:%'")
+            conn.commit()
+    finally:
+        conn.close()
 
 
 class ThreadHistory:
@@ -237,7 +253,10 @@ class ThreadHistory:
         directory = _history_dir(workspace)
         directory.mkdir(mode=0o700, exist_ok=True)
         self._workspace = workspace
-        self._store = SqliteSessionStore(directory)
+        data_dir = workspace.parent if workspace.name == "nb" else workspace
+        get_hearth_db(data_dir)
+        db_path = resolve_hearth_db_path(data_dir)
+        self._store = HearthThreadSessionStore(db_path)
         # Initialize against a dedicated directory so legacy nanobot sessions are never imported.
         self._store.initialize(directory)
         self._key = f"hearth-nb:{chat_id}"

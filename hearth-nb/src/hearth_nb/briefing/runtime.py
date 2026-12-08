@@ -18,6 +18,7 @@ from nanobot.cron.service import CronJobSkippedError, CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore, default_user_timezone
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 
@@ -108,20 +109,20 @@ def _should_skip_fire(
 
 class SQLiteBriefingStore:
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._c = sqlite3.connect(path, check_same_thread=False)
-        self._c.row_factory = sqlite3.Row
-        with self._lock:
-            self._c.execute(
-                "CREATE TABLE IF NOT EXISTS briefing_schedule (chat_id TEXT PRIMARY KEY,"
-                " hour INTEGER, minute INTEGER, tz TEXT, enabled INTEGER,"
-                " last_fired_local_date TEXT, updated_at TEXT)"
-            )
-            self._c.commit()
+        self.path = path.expanduser()
+        shared = lookup_hearth_handle(self.path)
+        if shared is not None:
+            self._lock = shared.lock
+            self._c = shared.conn
+            self._shared = True
+        else:
+            self._c = open_hearth_connection(self.path)
+            self._lock = threading.RLock()
+            self._shared = False
 
     def close(self) -> None:
-        self._c.close()
+        if not self._shared:
+            self._c.close()
 
     def get(self) -> BriefingSchedule | None:
         with self._lock:
@@ -207,7 +208,8 @@ class BriefingService:
         nb = data_dir / "nb"
         nb.mkdir(parents=True, exist_ok=True)
         self.data_dir = data_dir
-        self.store = SQLiteBriefingStore(nb / "briefing.db")
+        get_hearth_db(data_dir)
+        self.store = SQLiteBriefingStore(resolve_hearth_db_path(data_dir))
         self._reminders = reminder_store
         self._cron = CronService(nb / "cron" / "briefing_jobs.json", on_job=self._on_job)
         self._deliver = deliver
@@ -217,8 +219,8 @@ class BriefingService:
     def _reminder_store(self) -> SQLiteReminderStore | None:
         if self._reminders is not None:
             return self._reminders
-        path = self.data_dir / "nb" / "reminders.db"
-        return SQLiteReminderStore(path) if path.is_file() else None
+        hearth = resolve_hearth_db_path(self.data_dir)
+        return SQLiteReminderStore(hearth) if hearth.is_file() else None
 
     async def start(self) -> None:
         if self._started:

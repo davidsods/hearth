@@ -118,17 +118,11 @@ def test_rotation_keeps_seven_daily_and_four_weekly(
 
 def test_backup_uses_online_api_and_integrity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    prefs = data / "nb" / "preferences.db"
-    conn = sqlite3.connect(prefs)
-    conn.execute(
-        "CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-    )
-    conn.execute("INSERT INTO prefs VALUES ('a', '1')")
-    conn.commit()
-    conn.close()
+    store = HearthDbStore(resolve_hearth_db_path(data))
+    store.set_preference("a", "1", source="test")
 
     backup = run_backup_now(data)
-    copy = backup.root / "nb" / "preferences.db"
+    copy = backup.root / "nb" / "hearth.db"
     assert copy.is_file()
     assert sqlite_integrity_ok(copy)
     assert not backup_root(data).resolve().is_relative_to(Path.home() / ".nanobot")
@@ -260,19 +254,8 @@ def test_restore_multi_db_rolls_back_when_swap_fails(
     store = HearthDbStore(hearth)
     store.set_preference("color", "blue", source="test")
 
-    prefs = data / "nb" / "preferences.db"
-    conn = sqlite3.connect(prefs)
-    conn.execute("CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    conn.execute("INSERT INTO prefs VALUES ('a', 'blue')")
-    conn.commit()
-    conn.close()
-
     backup = run_backup_now(data)
     store.set_preference("color", "red", source="test")
-    conn = sqlite3.connect(prefs)
-    conn.execute("UPDATE prefs SET value='red' WHERE key='a'")
-    conn.commit()
-    conn.close()
 
     calls = {"n": 0}
 
@@ -287,10 +270,6 @@ def test_restore_multi_db_rolls_back_when_swap_fails(
             restore_backup(data, backup.backup_id)
 
     assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
-    conn = sqlite3.connect(prefs)
-    row = conn.execute("SELECT value FROM prefs WHERE key='a'").fetchone()
-    conn.close()
-    assert row is not None and row[0] == "red"
 
 
 def test_restore_refuses_while_daemon_running(
@@ -312,9 +291,9 @@ def test_run_backup_now_cleans_dest_root_on_failure(
 
     data = _env(monkeypatch, tmp_path, enabled=True)
     HearthDbStore(resolve_hearth_db_path(data))
-    prefs = data / "nb" / "preferences.db"
-    conn = sqlite3.connect(prefs)
-    conn.execute("CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    traces = data / "traces.db"
+    conn = sqlite3.connect(traces)
+    conn.execute("CREATE TABLE IF NOT EXISTS spans (id INTEGER PRIMARY KEY)")
     conn.commit()
     conn.close()
 

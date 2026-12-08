@@ -238,9 +238,9 @@ def _preference_is_metric(
         if all(_preference_value(hearth_db, key) == "metric" for key in keys):
             return True, ""
         return False, "hearth.db does not contain units=metric for this save"
-    if any(_preference_value(preferences_db, key) == "metric" for key in keys):
+    if all(_preference_value(hearth_db, key) == "metric" for key in keys):
         return True, ""
-    return False, "preferences.db does not contain units=metric"
+    return False, "hearth.db does not contain units=metric for this save"
 
 
 def _is_natural_confirmation(reply: str) -> bool:

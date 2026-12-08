@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.app import HearthSettings
+from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 _GATES: dict[str, ApprovalGate] = {}
 
@@ -14,8 +15,8 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
     key = str(settings.data_dir.resolve())
     gate = _GATES.get(key)
     if gate is None:
-        db = Path(settings.data_dir) / "nb" / "approvals.db"
-        db.parent.mkdir(parents=True, exist_ok=True)
+        get_hearth_db(settings.data_dir)
+        db = resolve_hearth_db_path(settings.data_dir)
         gate = ApprovalGate(PendingApprovalStore(db))
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 

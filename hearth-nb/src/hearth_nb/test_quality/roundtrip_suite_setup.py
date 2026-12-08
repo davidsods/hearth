@@ -61,7 +61,9 @@ def apply_suite_setup(hook: str, traces_path: Path | None) -> None:
             f"Refusing suite_setup {hook!r} outside a test-bot data dir ({data_dir})."
         )
     if hook == SUITE_SETUP_RESET_GROCERIES:
-        _reset_groceries_list(data_dir / "nb" / "lists.db")
+        from hearth_nb.store.db import resolve_hearth_db_path
+
+        _reset_groceries_list(resolve_hearth_db_path(data_dir))
 
 
 def _reset_groceries_list(lists_db: Path) -> None:

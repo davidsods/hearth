@@ -257,7 +257,9 @@ class AcceptanceSession:
         self.channel = self._channel()
 
     def reminder_rows(self) -> list[dict[str, Any]]:
-        path = self.settings.data_dir / "nb" / "reminders.db"
+        from hearth_nb.store.db import resolve_hearth_db_path
+
+        path = resolve_hearth_db_path(self.settings.data_dir)
         if not path.is_file():
             return []
         conn = sqlite3.connect(path)
