@@ -1,0 +1,217 @@
+"""HEA-239: persisted code-driven approvals (sqlite row, id buttons, restart, expiry)."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from hearth_nb.approval_prompt import approval_summary_for_gated_tool
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, approvable_tool_names
+from hearth_nb.approvals_store import ApprovalStatus, ApprovalsStore, _iso, _utc_now
+from hearth_nb.tools.registry import TOOL_IMPACT
+
+
+@pytest.fixture
+def gate(tmp_path: Path) -> ApprovalGate:
+    return ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+
+
+def _request_send_email(gate: ApprovalGate, chat_id: str, user_id: str, **extra: object) -> str:
+    payload = {
+        "to_address": "ada@example.com",
+        "subject": "Hello",
+        "body": "Hi",
+        **extra,
+    }
+    return gate.request(
+        chat_id,
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="ignored",
+        payload=payload,
+        user_id=user_id,
+    )
+
+
+def test_description_matches_template_for_destructive_and_send(gate: ApprovalGate) -> None:
+    for name, impact in TOOL_IMPACT.items():
+        if impact not in {ImpactTag.DESTRUCTIVE, ImpactTag.OUTBOUND}:
+            continue
+        args = {"list_name": "groceries"} if name == "clear_list" else {"name": "Demo"}
+        if name == "send_email":
+            args = {"to_address": "a@b.com", "subject": "s", "body": "b"}
+        gate.request(
+            "c",
+            action_type=name,
+            impact=impact,
+            summary="model must not win",
+            payload=args,
+            user_id="u1",
+        )
+        row = gate.store.get_pending_for_chat("c")
+        assert row is not None
+        assert row.description == approval_summary_for_gated_tool(name, args)
+        gate.clear("c")
+
+
+def test_typed_yes_maps_to_latest_pending_row(gate: ApprovalGate) -> None:
+    _request_send_email(gate, "chat1", "user42")
+    pending = gate.get_pending("chat1")
+    assert pending is not None and pending.action_id
+    runs: list[dict] = []
+
+    gate.register_executor(
+        "send_email",
+        lambda payload: runs.append(dict(payload)) or "sent",
+    )
+    out = gate.handle_user_reply("chat1", "yes", user_id="user42")
+    assert out == "sent"
+    assert len(runs) == 1
+    assert runs[0]["to_address"] == "ada@example.com"
+    assert gate.get_pending("chat1") is None
+
+
+def test_forged_button_press_refused(gate: ApprovalGate) -> None:
+    _request_send_email(gate, "chat1", "user1")
+    pending = gate.get_pending("chat1")
+    assert pending is not None
+    gate.register_executor("send_email", lambda _p: "sent")
+    bad = gate.handle_user_reply(
+        "chat1",
+        f"yes:{pending.action_id}",
+        user_id="other-user",
+    )
+    assert "did not run" in bad.lower()
+    assert gate.get_pending("chat1") is not None
+
+
+def test_other_chat_press_refused(gate: ApprovalGate) -> None:
+    _request_send_email(gate, "chat-a", "user1")
+    pending = gate.get_pending("chat-a")
+    assert pending is not None
+    gate.register_executor("send_email", lambda _p: "sent")
+    bad = gate.handle_user_reply(
+        "chat-b",
+        f"yes:{pending.action_id}",
+        user_id="user1",
+    )
+    assert "did not run" in bad.lower()
+
+
+def test_double_press_runs_once(gate: ApprovalGate) -> None:
+    _request_send_email(gate, "chat1", "user1")
+    pending = gate.get_pending("chat1")
+    assert pending is not None
+    count = {"n": 0}
+
+    def _run(_payload: dict) -> str:
+        count["n"] += 1
+        return "sent once"
+
+    gate.register_executor("send_email", _run)
+    first = gate.handle_user_reply("chat1", f"yes:{pending.action_id}", user_id="user1")
+    second = gate.handle_user_reply("chat1", f"yes:{pending.action_id}", user_id="user1")
+    assert first == "sent once"
+    assert second == "sent once"
+    assert count["n"] == 1
+
+
+def test_restart_keeps_pending_approval(tmp_path: Path) -> None:
+    db = tmp_path / "nb" / "approvals.db"
+    gate1 = ApprovalGate(PendingApprovalStore(db))
+    _request_send_email(gate1, "persist", "u1")
+    row_id = gate1.get_pending("persist").action_id  # type: ignore[union-attr]
+    gate2 = ApprovalGate(PendingApprovalStore(db))
+    pending = gate2.get_pending("persist")
+    assert pending is not None
+    assert pending.action_id == row_id
+
+
+def test_expired_approval_refused(gate: ApprovalGate, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate.request(
+        "exp",
+        action_type="clear_list",
+        impact=ImpactTag.DESTRUCTIVE,
+        summary="x",
+        payload={"list_name": "groceries"},
+        user_id="u1",
+    )
+    row = gate.store.get_pending_for_chat("exp")
+    assert row is not None
+    past = _iso(_utc_now() - timedelta(hours=1))
+    with gate.store._lock:  # noqa: SLF001
+        gate.store._conn.execute(
+            "UPDATE approvals SET expires_at=? WHERE id=?",
+            (past, row.id),
+        )
+        gate.store._conn.commit()
+    gate.register_executor("clear_list", lambda _p: "cleared")
+    msg = gate.handle_user_reply("exp", "yes", user_id="u1")
+    assert msg == "That approval has expired. I did not run the action."
+    refreshed = gate.store.get_by_id(row.id)
+    assert refreshed is not None
+    assert refreshed.status == ApprovalStatus.EXPIRED.value
+
+
+def test_execution_uses_stored_args_not_message_text(gate: ApprovalGate) -> None:
+    _request_send_email(gate, "chat1", "u1")
+    pending = gate.get_pending("chat1")
+    assert pending is not None
+    captured: list[dict] = []
+
+    gate.register_executor(
+        "send_email",
+        lambda payload: captured.append(dict(payload)) or "ok",
+    )
+    gate.handle_user_reply("chat1", "yes", user_id="u1")
+    assert captured
+    assert captured[0]["to_address"] == "ada@example.com"
+
+
+def test_model_cannot_mutate_args_after_display(gate: ApprovalGate) -> None:
+    gate.request(
+        "chat1",
+        action_type="send_outbound_message",
+        impact=ImpactTag.OUTBOUND,
+        summary="ignored",
+        payload={"recipient": "Sam", "body": "hello"},
+        user_id="u1",
+    )
+    row = gate.store.get_pending_for_chat("chat1")
+    assert row is not None
+    assert row.args.get("body") == "hello"
+    # Execution always reloads args from the sqlite row, not from model or reply text.
+    runs: list[str] = []
+
+    gate.register_executor(
+        "send_outbound_message",
+        lambda payload: runs.append(str(payload.get("body"))) or "done",
+    )
+    gate.handle_user_reply("chat1", "yes", user_id="u1")
+    assert runs == ["hello"]
+
+
+def test_approvable_tool_names_cover_send_and_destructive() -> None:
+    names = approvable_tool_names()
+    for tool, impact in TOOL_IMPACT.items():
+        if impact in {ImpactTag.DESTRUCTIVE, ImpactTag.OUTBOUND}:
+            assert tool in names
+
+
+def test_store_connect_round_trip(tmp_path: Path) -> None:
+    store = ApprovalsStore.open(db_path=tmp_path / "a.db")
+    token = store.insert_pending(
+        tool="send_email",
+        args={"to_address": "a@b.com"},
+        description="Run send_email",
+        impact="outbound",
+        chat_id="1",
+        user_id="1",
+        ttl_seconds=3600,
+    )
+    row = store.get_by_id(token)
+    assert row is not None
+    assert row.status == ApprovalStatus.PENDING.value

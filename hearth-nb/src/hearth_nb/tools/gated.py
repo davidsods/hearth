@@ -101,7 +101,11 @@ class ApprovalGatedTool(Tool):
         return str(out)
 
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
-        skip = _APPROVAL_PAYLOAD_META if self._inner.name == "run_shortcut" else {"impact", "summary"}
+        skip = (
+            _APPROVAL_PAYLOAD_META | {"_hearth_chat_id"}
+            if self._inner.name == "run_shortcut"
+            else {"impact", "summary", "_hearth_chat_id"}
+        )
         args = {k: v for k, v in payload.items() if k not in skip}
         if self._inner.name == "run_shortcut" and self._run_token:
             args["_hearth_shortcut_approved"] = self._run_token
@@ -115,7 +119,8 @@ class ApprovalGatedTool(Tool):
         except RuntimeError:
             return asyncio.run(coro)
         if loop.is_running():
-            return _pool.submit(asyncio.run, coro).result()
+            ctx = contextvars.copy_context()
+            return _pool.submit(lambda: ctx.run(asyncio.run, coro)).result()
         return loop.run_until_complete(coro)
 
     async def execute(self, **kwargs: Any) -> ToolResult:

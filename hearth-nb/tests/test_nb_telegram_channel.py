@@ -473,7 +473,7 @@ def test_pending_approval_reply_is_stored(
     assert replay[0] == {"role": "user", "content": "no"}
     assert replay[1]["role"] == "assistant"
     assert "did **not** run" in replay[1]["content"]
-    assert "Send email to Ada" in replay[1]["content"]
+    assert "Run send_email" in replay[1]["content"]
 
 
 def test_callback_query_routes_button_label(

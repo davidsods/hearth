@@ -44,7 +44,7 @@ def test_false_send_claim_with_approval_required_relays_gate_prompt() -> None:
     out = verify_claimed_actions(_USER, _FALSE_CLAIM, tool_results=records)
     assert out != MSG_SEND
     assert "approval" in out.lower()
-    assert "send_email" not in out  # prompt uses human summary, not tool id
+    assert "Run send_email" in out
     assert "Reply **yes**" in out
     assert verify_claimed_actions(_USER, out, tool_results=records) == out
 

@@ -715,6 +715,7 @@ def test_telegram_run_shortcut_decision_redacts_secrets(tmp_path: Path) -> None:
             ),
         )
 
+    live.mark_confirm_shown(chat)
     asyncio.run(_go())
     assert len(outbound) == 1
     body = outbound[0]
@@ -951,10 +952,10 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
         summary="Send email to Ada",
         payload={"to": "ada@example.com"},
     )
-    assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
+    buttons = approval_reply_buttons(gate, "mail")
     pending = gate.get_pending("mail")
-    assert pending is not None
-    assert pending.action_id == ""
+    assert pending is not None and pending.action_id
+    assert buttons == [[f"yes:{pending.action_id}"], [f"no:{pending.action_id}"]]
     gate.request(
         "mail",
         action_type="run_shortcut",
@@ -962,9 +963,12 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
         summary="Run Apple Shortcut 'Hearth Test'",
         payload={"name": "Hearth Test"},
     )
-    assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
     again = gate.get_pending("mail")
-    assert again is not None and again.action_id == ""
+    assert again is not None and again.action_id
+    assert approval_reply_buttons(gate, "mail") == [
+        [f"yes:{again.action_id}"],
+        [f"no:{again.action_id}"],
+    ]
 
 
 def test_replaced_send_email_yes_runs_the_latest_action(
@@ -991,8 +995,13 @@ def test_replaced_send_email_yes_runs_the_latest_action(
     )
     assert "no longer valid" not in first
     assert "no longer valid" not in second
-    assert "Send email to Bob" in second
-    assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
+    assert "to='bob@example.com'" in second
+    pending = gate.get_pending("mail")
+    assert pending is not None
+    assert approval_reply_buttons(gate, "mail") == [
+        [f"yes:{pending.action_id}"],
+        [f"no:{pending.action_id}"],
+    ]
     assert gate.handle_user_reply("mail", "yes") == "sent"
     assert ran == ["bob@example.com"]
 
