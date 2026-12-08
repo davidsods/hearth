@@ -20,6 +20,12 @@ _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 _SHORTCUT_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
+_BROWSER_TOOLS = frozenset({
+    "browser_open",
+    "browser_read",
+    "browser_extract",
+    "browser_find_links",
+})
 _EVERYDAY_TOOLS = frozenset({"everyday_compute"})
 _SHEETS_TOOLS = frozenset({"query_spreadsheet"})
 _NOTEBOOK_TOOLS = frozenset({
@@ -56,6 +62,26 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ),
     ToolCatalogEntry("search_web", "real", "Public web search when HEARTH_WEB_RESEARCH_ENABLED."),
     ToolCatalogEntry("research_web_page", "real", "Fetch public https pages when web research on."),
+    ToolCatalogEntry(
+        "browser_open",
+        "disabled",
+        "Read-only Hearth browser (GET only) when HEARTH_NB_BROWSER_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "browser_read",
+        "disabled",
+        "Read visible browser page text when HEARTH_NB_BROWSER_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "browser_extract",
+        "disabled",
+        "Extract browser page fragment when HEARTH_NB_BROWSER_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "browser_find_links",
+        "disabled",
+        "List links on the current browser page when HEARTH_NB_BROWSER_ENABLED.",
+    ),
     ToolCatalogEntry(
         "search_email",
         "disabled",
@@ -229,6 +255,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.notebook.flags import nb_notes_enabled
 
         return nb_notes_enabled()
+    if entry.name in _BROWSER_TOOLS:
+        from hearth_nb.browser.flags import nb_browser_enabled
+
+        return nb_browser_enabled()
     return entry.status == "real"
 
 

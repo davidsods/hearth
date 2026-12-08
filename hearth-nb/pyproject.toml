@@ -38,6 +38,10 @@ dependencies = [
 dev = [
     "pytest>=8,<9",
 ]
+# macOS-only Playwright (Apache-2.0). Omitted on Linux CI via the environment marker.
+browser = [
+    "playwright==1.49.1; sys_platform == 'darwin'",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hearth_nb"]

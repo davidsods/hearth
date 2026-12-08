@@ -1,0 +1,38 @@
+"""Sanitize and delimit browser page text (HEA-227)."""
+
+from __future__ import annotations
+
+import secrets
+
+from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
+
+MAX_BROWSER_VISIBLE_TEXT_CHARS = 12_000
+
+_UNTRUSTED_START = "HEARTH_UNTRUSTED_PAGE_START"
+_UNTRUSTED_END = "HEARTH_UNTRUSTED_PAGE_END"
+
+
+def cap_browser_visible_text(text: str, *, limit: int = MAX_BROWSER_VISIBLE_TEXT_CHARS) -> str:
+    body = (text or "").strip()
+    if len(body) <= limit:
+        return body
+    return body[: limit - len("… [truncated]")] + "… [truncated]"
+
+
+def wrap_browser_page_for_tool(url: str, raw_text: str) -> str:
+    """Untrusted page text for tool results: sanitize, cap, nonce markers."""
+    norm_url = (url or "").strip()
+    scrubbed = sanitize_document_text(raw_text or "")
+    if not scrubbed:
+        if not (raw_text or "").strip():
+            return PAGE_EMPTY_TOOL_ERROR
+        return PAGE_FILTERED_TOOL_ERROR
+    capped = cap_browser_visible_text(scrubbed)
+    token = secrets.token_hex(8)
+    return (
+        f"Content from {norm_url}:\n\n"
+        f"{_UNTRUSTED_START}:{token}\n"
+        f"{capped}\n"
+        f"{_UNTRUSTED_END}:{token}"
+    )

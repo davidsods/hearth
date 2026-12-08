@@ -79,4 +79,10 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(everyday_tools())
     if sheets_enabled_from_env():
         tools.extend(sheets_tools())
+    from hearth_nb.browser.flags import nb_browser_enabled
+
+    if nb_browser_enabled():
+        from hearth_nb.browser.tools import browser_tools
+
+        tools.extend(browser_tools())
     return tools
