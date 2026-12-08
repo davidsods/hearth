@@ -39,8 +39,9 @@ _STATUS_BY_TOOL: dict[str, str] = {
 
 
 def nb_telegram_progress_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_PROGRESS_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_PROGRESS_ENABLED_ENV)
 
 
 def safe_tool_status_line(tool_name: str) -> str:

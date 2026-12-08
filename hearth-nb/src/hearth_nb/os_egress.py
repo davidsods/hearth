@@ -64,8 +64,9 @@ class SandboxProfileError(RuntimeError):
 
 
 def os_egress_enforce_enabled() -> bool:
-    raw = os.environ.get(_ENFORCE_ENV, "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(_ENFORCE_ENV)
 
 
 def sandbox_active() -> bool:

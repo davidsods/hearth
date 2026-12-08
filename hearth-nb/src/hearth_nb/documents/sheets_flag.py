@@ -8,7 +8,6 @@ HEARTH_NB_SHEETS_ENABLED_ENV = "HEARTH_NB_SHEETS_ENABLED"
 
 
 def sheets_enabled_from_env() -> bool:
-    raw = os.environ.get(HEARTH_NB_SHEETS_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_SHEETS_ENABLED_ENV)

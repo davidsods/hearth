@@ -34,13 +34,9 @@ _TURN_NUM_CTX: contextvars.ContextVar[int] = contextvars.ContextVar(
 
 
 def fetch_relevance_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_FETCH_RELEVANCE_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    val = str(raw).strip().lower()
-    if val in {"0", "false", "no", "off"}:
-        return False
-    return val in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_FETCH_RELEVANCE_ENABLED_ENV)
 
 
 def bind_fetch_turn_context(*, user_query: str, num_ctx: int) -> Tuple[Token[str], Token[int]]:

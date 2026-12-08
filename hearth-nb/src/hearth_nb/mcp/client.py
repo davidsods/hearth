@@ -33,7 +33,9 @@ def _parse_bool_env(name: str, default: bool = False) -> bool:
 
 
 def mcp_enabled_from_env() -> bool:
-    return _parse_bool_env("HEARTH_MCP_ENABLED", default=False)
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_MCP_ENABLED")
 
 
 def resolve_mcp_config_path(

@@ -41,7 +41,9 @@ def _check_python(version: tuple[int, ...]) -> CheckResult:
 
 
 def _hearth_data_dir() -> Path:
-    return Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+    from hearth_nb.settings import get_settings
+
+    return get_settings().data_dir.expanduser()
 
 
 def _check_data_dir_writable() -> CheckResult:

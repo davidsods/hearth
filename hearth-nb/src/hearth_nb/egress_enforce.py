@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from hearth_nb.flags import flag_env_value
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
@@ -77,8 +78,7 @@ _ACTIVE_PROXY_SPAN_ID: contextvars.ContextVar[str | None] = contextvars.ContextV
 
 
 def egress_enforce_enabled() -> bool:
-    raw = os.environ.get(_ENFORCE_ENV, "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return flag_env_value(_ENFORCE_ENV)
 
 
 def maybe_install_egress_enforce() -> bool:
