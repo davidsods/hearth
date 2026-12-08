@@ -127,14 +127,12 @@ class ApprovalGatedTool(Tool):
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
-        if self._inner.name == "run_shortcut":
-            summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
-        else:
-            summary = str(kwargs.get("summary") or f"Run {self._inner.name} ({impact.value})")
+        summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
+        stored.pop("summary", None)
         if self._inner.name == "run_shortcut":
             stored.pop("_hearth_shortcut_approved", None)
-            stored["summary"] = summary
+        stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
         prompt = self._gate.request(
             self._chat_id,
