@@ -27,8 +27,16 @@ def egress_http_proxy_url() -> str | None:
     return f"http://127.0.0.1:{port}"
 
 
+def httpx_request_extra_kwargs() -> dict[str, Any]:
+    """Extra kwargs for module-level ``httpx.get`` / ``httpx.post`` (proxy only)."""
+    proxy = egress_http_proxy_url()
+    if proxy is None:
+        return {}
+    return {"proxy": proxy}
+
+
 def httpx_client_extra_kwargs(*, loopback: bool = False) -> dict[str, Any]:
-    """Extra kwargs for httpx clients that may leave loopback or the Mac via proxy."""
+    """Extra kwargs for ``httpx.Client`` / ``AsyncClient`` constructors."""
     if loopback:
         return {"trust_env": False}
     proxy = egress_http_proxy_url()

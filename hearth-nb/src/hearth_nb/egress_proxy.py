@@ -28,6 +28,17 @@ _ALLOWED_CONNECT_PORTS = frozenset({80, 443})
 _READ_CHUNK = 65_536
 
 
+def _upstream_connect(host: str, port: int) -> socket.socket:
+    """Connect upstream bypassing the in-process egress socket guard (proxy sibling)."""
+    try:
+        from hearth_nb.egress_enforce import _orig_create_connection
+    except ImportError:
+        _orig_create_connection = None  # type: ignore[assignment]
+    if _orig_create_connection is not None:
+        return _orig_create_connection((host, port), timeout=15.0)
+    return socket.create_connection((host, port), timeout=15.0)
+
+
 def default_proxy_port() -> int:
     raw = os.environ.get("HEARTH_NB_EGRESS_PROXY_PORT", "").strip()
     if raw:
@@ -130,7 +141,7 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 return
             remote: socket.socket | None = None
             try:
-                remote = socket.create_connection((host, port), timeout=15.0)
+                remote = _upstream_connect(host, port)
             except OSError as exc:
                 log_egress_blocked(
                     host=normalize_egress_host(host),
