@@ -234,22 +234,19 @@ def test_suite_setup_clears_groceries_only_on_test_bot_data(tmp_path: Path) -> N
     test_data.mkdir(parents=True)
     traces_db = test_data / "traces.db"
     traces_db.touch()
-    lists_db = test_data / "nb" / "lists.db"
-    lists_db.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(lists_db) as conn:
-        conn.execute(
-            "CREATE TABLE list_items ("
-            "id INTEGER PRIMARY KEY, chat_id TEXT, list_key TEXT, "
-            "list_label TEXT, item_text TEXT, created_at TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO list_items VALUES (1,'9','groceries','groceries','milk','t')"
-        )
-        conn.commit()
+    hearth_db = test_data / "nb" / "hearth.db"
+    from hearth_nb.store.db import open_hearth_connection
+
+    conn = open_hearth_connection(hearth_db)
+    conn.execute(
+        "INSERT INTO list_items (chat_id, list_key, list_label, item_text, created_at) "
+        "VALUES ('9', 'groceries', 'groceries', 'milk', 't')"
+    )
+    conn.commit()
 
     assert is_roundtrip_test_bot_data_dir(roundtrip_data_dir(traces_db))
     apply_suite_setup("reset_groceries_list", traces_db)
-    with sqlite3.connect(lists_db) as conn:
+    with sqlite3.connect(hearth_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
 
     prod_data = tmp_path / "Library" / "Application Support" / "Hearth" / "data"
@@ -281,18 +278,15 @@ def test_suite_setup_cli_flag_and_env_wiring(tmp_path: Path, monkeypatch: pytest
     test_data.mkdir(parents=True)
     traces_db = test_data / "traces.db"
     traces_db.touch()
-    lists_db = test_data / "nb" / "lists.db"
-    lists_db.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(lists_db) as conn:
-        conn.execute(
-            "CREATE TABLE list_items ("
-            "id INTEGER PRIMARY KEY, chat_id TEXT, list_key TEXT, "
-            "list_label TEXT, item_text TEXT, created_at TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO list_items VALUES (1,'9','groceries','groceries','milk','t')"
-        )
-        conn.commit()
+    hearth_db = test_data / "nb" / "hearth.db"
+    from hearth_nb.store.db import open_hearth_connection
+
+    conn = open_hearth_connection(hearth_db)
+    conn.execute(
+        "INSERT INTO list_items (chat_id, list_key, list_label, item_text, created_at) "
+        "VALUES ('9', 'groceries', 'groceries', 'milk', 't')"
+    )
+    conn.commit()
 
     base_argv = [
         "run",
@@ -304,20 +298,21 @@ def test_suite_setup_cli_flag_and_env_wiring(tmp_path: Path, monkeypatch: pytest
     cli_argv = [*base_argv, SUITE_SETUP_CLI_FLAG, SUITE_SETUP_RESET_GROCERIES]
     assert resolve_suite_setup_hook(cli_argv) == SUITE_SETUP_RESET_GROCERIES
     maybe_apply_suite_setup_for_run(cli_argv)
-    with sqlite3.connect(lists_db) as conn:
+    with sqlite3.connect(hearth_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
     assert strip_suite_setup_argv(cli_argv) == base_argv
 
-    with sqlite3.connect(lists_db) as conn:
+    with sqlite3.connect(hearth_db) as conn:
         conn.execute(
-            "INSERT INTO list_items VALUES (2,'9','groceries','groceries','eggs','t')"
+            "INSERT INTO list_items (chat_id, list_key, list_label, item_text, created_at) "
+            "VALUES ('9', 'groceries', 'groceries', 'eggs', 't')"
         )
         conn.commit()
     monkeypatch.delenv(SUITE_SETUP_ENV_VAR, raising=False)
     monkeypatch.setenv(SUITE_SETUP_ENV_VAR, SUITE_SETUP_RESET_GROCERIES)
     assert resolve_suite_setup_hook(base_argv) == SUITE_SETUP_RESET_GROCERIES
     maybe_apply_suite_setup_for_run(base_argv)
-    with sqlite3.connect(lists_db) as conn:
+    with sqlite3.connect(hearth_db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
 
 

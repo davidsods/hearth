@@ -71,10 +71,13 @@ def skill_runtime_for_data_dir(data_dir: Path) -> SkillRuntime:
     cached = _RUNTIMES.get(key)
     if cached is not None:
         return cached
+    from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
+
     nb = data_dir / "nb"
     nb.mkdir(parents=True, exist_ok=True)
+    get_hearth_db(data_dir)
     runtime = SkillRuntime(
-        SkillRegistry(nb / "skills.db", nb / "skills"),
+        SkillRegistry(resolve_hearth_db_path(data_dir), nb / "skills"),
         make_hearth_skills_loader(nb),
     )
     _RUNTIMES[key] = runtime

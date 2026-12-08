@@ -53,5 +53,5 @@ def test_eval_preturns_share_chat_id_and_use_throwaway_store(model, monkeypatch,
         ("assistant", "Would you like the compact layout?"),
         ("user", "Yes"),
     )[1:]
-    assert list((work / "nb-agent" / "nb").rglob("sessions.sqlite3"))
-    assert not list((tmp_path / "data").rglob("sessions.sqlite3"))
+    assert db_path.is_file()
+    assert not (tmp_path / "data" / "nb" / "hearth.db").is_file()

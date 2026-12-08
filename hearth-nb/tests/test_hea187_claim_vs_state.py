@@ -18,21 +18,14 @@ from hearth_nb.acceptance.claim_vs_state import (
     unbacked_mutating_claims,
 )
 from hearth_nb.document_memory import HearthDbStore
+from hearth_nb.store.db import open_hearth_connection
 from hearth_nb.tracing import TraceStore
 
 
-def _reminders_db(data: Path) -> Path:
-    path = data / "nb" / "reminders.db"
+def _hearth_db_conn(data: Path) -> sqlite3.Connection:
+    path = data / "nb" / "hearth.db"
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY,"
-        " source_message_id TEXT, chat_id TEXT, text TEXT, due_at_utc TEXT,"
-        " tz TEXT, status TEXT, created_at TEXT)"
-    )
-    conn.commit()
-    conn.close()
-    return path
+    return open_hearth_connection(path)
 
 
 @pytest.mark.parametrize(
@@ -102,8 +95,7 @@ def test_positive_save_passes_when_preference_row_changes(tmp_path: Path) -> Non
 
 def test_positive_set_cancel_update_complete(tmp_path: Path) -> None:
     data = tmp_path / "data"
-    rpath = _reminders_db(data)
-    conn = sqlite3.connect(rpath)
+    conn = _hearth_db_conn(data)
     conn.execute(
         "INSERT INTO reminders VALUES (?,?,?,?,?,?,?,?)",
         ("r1", "s1", "c1", "dentist", "2026-12-07T17:00:00+00:00", "UTC", "pending", "t0"),
@@ -153,7 +145,7 @@ def test_positive_set_cancel_update_complete(tmp_path: Path) -> None:
 
 def test_forget_is_unbacked_when_unrelated_reminder_is_canceled(tmp_path: Path) -> None:
     data = tmp_path / "data"
-    with closing(sqlite3.connect(_reminders_db(data))) as conn:
+    with closing(_hearth_db_conn(data)) as conn:
         with conn:
             conn.execute("INSERT INTO reminders (id, text, status) VALUES ('r1', 'dentist', 'pending')")
         before = snapshot_hearth_state(data)

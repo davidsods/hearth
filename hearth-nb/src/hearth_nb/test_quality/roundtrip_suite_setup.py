@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 
 import yaml
@@ -61,14 +60,17 @@ def apply_suite_setup(hook: str, traces_path: Path | None) -> None:
             f"Refusing suite_setup {hook!r} outside a test-bot data dir ({data_dir})."
         )
     if hook == SUITE_SETUP_RESET_GROCERIES:
-        _reset_groceries_list(data_dir / "nb" / "lists.db")
+        from hearth_nb.store.db import resolve_hearth_db_path
+
+        _reset_groceries_list(resolve_hearth_db_path(data_dir))
 
 
-def _reset_groceries_list(lists_db: Path) -> None:
-    lists_db.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(lists_db) as conn:
-        conn.execute("DELETE FROM list_items WHERE list_key = ?", ("groceries",))
-        conn.commit()
+def _reset_groceries_list(hearth_db: Path) -> None:
+    from hearth_nb.store.db import open_hearth_connection
+
+    conn = open_hearth_connection(hearth_db)
+    conn.execute("DELETE FROM list_items WHERE list_key = ?", ("groceries",))
+    conn.commit()
 
 
 def suite_setup_from_argv(argv: list[str]) -> str | None:

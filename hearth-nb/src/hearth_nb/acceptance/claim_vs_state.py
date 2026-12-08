@@ -1,6 +1,6 @@
 """HEA-187: claim-versus-state oracle for mutating verbs (acceptance + Mac runs).
 
-Snapshots ``hearth.db`` and ``reminders.db`` with stdlib ``sqlite3`` (public domain
+Snapshots unified ``hearth.db`` (preferences, reminders, notes, …) with stdlib ``sqlite3`` (public domain
 SQLite). Considered MIT options ``deepdiff`` and ``dictdiffer`` for row diffs; skipped
 because table snapshots are small and a bespoke diff keeps the dependency graph unchanged.
 
@@ -164,7 +164,7 @@ def _table_rows(path: Path, table: str) -> tuple[dict[str, Any], ...]:
 
 
 def _reminders_path(data_dir: Path) -> Path:
-    return Path(data_dir) / "nb" / "reminders.db"
+    return resolve_hearth_db_path(data_dir)
 
 
 def snapshot_hearth_state(
@@ -177,7 +177,7 @@ def snapshot_hearth_state(
         preferences=_table_rows(hearth, "preferences"),
         thread_documents=_table_rows(hearth, "thread_documents"),
         notes=_table_rows(hearth, "notes"),
-        reminders=_table_rows(_reminders_path(data_dir), "reminders"),
+        reminders=_table_rows(hearth, "reminders"),
         successful_send_tools=frozenset(
             name for name in successful_send_tools if name in _SEND_TOOLS
         ),
