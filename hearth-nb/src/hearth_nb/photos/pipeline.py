@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from hearth_nb.documents.pipeline import document_turn_route
-from hearth_nb.photos import photos_enabled
+from hearth_nb.photos import photo_ocr_persist_enabled, photos_enabled
 from hearth_nb.photos.limits import (
     NO_TEXT_REPLY,
     OCR_FAILED_REPLY,
@@ -100,6 +100,8 @@ def _store_latest_photo(
     telegram_message_id: str | None,
     image_block: str,
 ) -> None:
+    if not photo_ocr_persist_enabled():
+        return
     msg_id = (telegram_message_id or "").strip()
     if not msg_id:
         return

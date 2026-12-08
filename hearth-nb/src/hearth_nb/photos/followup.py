@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from hearth_nb.document_memory import DocumentMemoryStore, StoredPhoto
-from hearth_nb.photos import photos_enabled
+from hearth_nb.photos import photo_ocr_persist_enabled, photos_enabled
 
 _PHOTO_CUE = re.compile(
     r"\b(?:this|that|the|latest)\s+photo\b"
@@ -33,6 +33,8 @@ def prepare_photo_context_message(
     user_text: str,
 ) -> str | None:
     if not user_message_needs_photo_context(user_text):
+        return None
+    if not photo_ocr_persist_enabled():
         return None
     stored = memory.get_thread_photo(chat_id)
     if stored is None:

@@ -10,7 +10,7 @@ import pytest
 
 from hearth_nb.app import chat, load_settings
 from hearth_nb.document_memory import document_memory_store
-from hearth_nb.photos import photos_enabled
+from hearth_nb.photos import photo_ocr_persist_enabled, photos_enabled
 from hearth_nb.photos.limits import (
     NO_TEXT_REPLY,
     OCR_FAILED_REPLY,
@@ -47,6 +47,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", base_url)
     monkeypatch.setenv("HEARTH_NB_PHOTOS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_PHOTO_OCR_PERSIST", "1")
     monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
 
 
@@ -69,6 +70,11 @@ class FakePhotoOcr:
 def test_photos_flag_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_PHOTOS_ENABLED", raising=False)
     assert photos_enabled() is False
+
+
+def test_photo_ocr_persist_flag_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_PHOTO_OCR_PERSIST", raising=False)
+    assert photo_ocr_persist_enabled() is False
 
 
 def test_prepare_photo_turn_no_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -329,6 +335,86 @@ def test_deliver_photo_flag_off_returns_empty(
         )
     )
     assert reply == ""
+
+
+def test_deliver_photo_persist_off_skips_thread_photos_but_runs_ocr_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "TOTAL is 42.50."}]))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_NB_PHOTOS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_PHOTO_OCR_PERSIST", raising=False)
+    path = tmp_path / "receipt.png"
+    path.write_bytes(_RECEIPT.read_bytes())
+    settings = load_settings()
+    chat_id = "chat-persist-off"
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What is the TOTAL?",
+            download_path=path,
+            declared_bytes=path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="TOTAL 42.50 USD"),
+            telegram_message_id="901",
+        )
+    )
+    assert document_memory_store(settings.data_dir).get_thread_photo(chat_id) is None
+    combined = _combined_user_prompt(fake_ollama)
+    assert "42.50" in photo_prompt.excerpt_from_rendered_image_text(combined)
+
+
+def test_photo_followup_requires_persist_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "42.50"}, {"content": "I do not see a photo."}])
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_NB_PHOTOS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_PHOTO_OCR_PERSIST", raising=False)
+    monkeypatch.delenv("HEARTH_NB_HISTORY_ENABLED", raising=False)
+    path = tmp_path / "receipt.png"
+    path.write_bytes(_RECEIPT.read_bytes())
+    settings = load_settings()
+    chat_id = "chat-no-persist-followup"
+    memory = document_memory_store(settings.data_dir)
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What is the TOTAL?",
+            download_path=path,
+            declared_bytes=path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="TOTAL 42.50 USD"),
+            telegram_message_id="902",
+        )
+    )
+    from hearth_nb.photos.followup import prepare_photo_context_message
+
+    assert prepare_photo_context_message(memory, chat_id, "What does this photo say?") is None
+    asyncio.run(
+        chat(
+            "What does this photo say?",
+            settings=settings,
+            chat_id=chat_id,
+            trace_channel="telegram",
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    assert "42.50" not in combined
 
 
 def test_text_followup_after_two_successful_photos_uses_latest_ocr(

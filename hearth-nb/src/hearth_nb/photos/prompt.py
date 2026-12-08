@@ -145,10 +145,11 @@ def render_image_text_message(
     if msg_id:
         meta_lines.append(f"telegram_message_id: {msg_id}")
     meta_lines.append(f"scope: {scope.strip().lower() or 'current'}")
+    meta_block = "\n".join(meta_lines)
     return (
         f"{_UNTRUSTED_PREAMBLE}\n\n"
         f"{start}\n"
-        f"{'\n'.join(meta_lines)}\n\n"
+        f"{meta_block}\n\n"
         f"{body}\n"
         f"{end}"
     )
