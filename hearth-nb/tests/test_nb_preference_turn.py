@@ -13,6 +13,7 @@ from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.preference_reply import incomplete_preference_reply
 from hearth_nb.preference_turn import (
     bind_preference_turn_memory,
+    coerce_preference_tool_args,
     prepare_preference_turn,
     reset_preference_turn_memory,
     save_preference_tool_result,
@@ -419,6 +420,141 @@ def test_two_turn_save_recall_through_hearth_db(
         assert (settings.data_dir / "nb" / "preferences.db").exists() is False
     finally:
         server.stop()
+
+
+def test_coerce_gpt_oss_preference_arg_shape_saves_favorite_color(tmp_path: Path) -> None:
+    store = hearth_db_store(tmp_path / "data")
+    user_text = "remember my favorite color is teal"
+    key, value = coerce_preference_tool_args(
+        "user",
+        "teal",
+        {
+            "preference_key": "favorite_color",
+            "preference_value": "teal",
+            "value": "teal",
+        },
+        user_turn_text=user_text,
+    )
+    assert key == "favorite_color"
+    assert value == "teal"
+    body = save_preference_tool_result(
+        store,
+        key=key,
+        value=value,
+        user_turn_text=user_text,
+        untrusted_document_text=None,
+    )
+    assert body.startswith("Saved preference")
+    assert store.get_preference("favorite_color") is not None
+    assert store.get_preference("favorite_color").value == "teal"
+
+
+def test_coerce_document_preference_prefers_units_key_from_turn(tmp_path: Path) -> None:
+    store = hearth_db_store(tmp_path / "data")
+    user_text = "Remember my preferred_units from this file."
+    doc = "Report settings\npreferred_units: metric\nend"
+    key, value = coerce_preference_tool_args(
+        "user",
+        "metric",
+        {
+            "preference_key": "preferred_units",
+            "preference_value": "metric",
+            "key": "units",
+            "name": "setting",
+        },
+        user_turn_text=user_text,
+    )
+    assert key == "preferred_units"
+    assert value == "metric"
+    body = save_preference_tool_result(
+        store,
+        key=key,
+        value=value,
+        user_turn_text=user_text,
+        untrusted_document_text=doc,
+    )
+    assert body.startswith("Saved preference")
+    assert store.get_preference("preferred_units").value == "metric"
+
+
+def test_stale_stored_document_not_used_for_plain_preference_turn(
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.document_memory import document_memory_store
+    from hearth_nb.documents.prompt import untrusted_document_text_for_preference_save
+
+    data_dir = tmp_path / "data"
+    memory = document_memory_store(data_dir)
+    chat_id = "plain-pref"
+    memory.upsert_thread_document(
+        chat_id,
+        file_key="notes",
+        filename="notes.txt",
+        kind="text",
+        segments=["needle_token is red herring"],
+        chars_total=28,
+        pages_total=1,
+    )
+    user_text = "remember my favorite color is teal"
+    doc_text = untrusted_document_text_for_preference_save(
+        user_text=user_text,
+        doc_view=None,
+        file_context=None,
+        memory=memory,
+        chat_id=chat_id,
+        num_ctx=4096,
+    )
+    assert doc_text is None
+    store = hearth_db_store(data_dir)
+    body = save_preference_tool_result(
+        store,
+        key="favorite_color",
+        value="teal",
+        user_turn_text=user_text,
+        untrusted_document_text=doc_text,
+    )
+    assert body.startswith("Saved preference")
+
+
+def test_save_preference_rejects_invented_key_even_with_stored_document(
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.document_memory import document_memory_store
+    from hearth_nb.documents.prompt import untrusted_document_text_for_preference_save
+
+    data_dir = tmp_path / "data"
+    memory = document_memory_store(data_dir)
+    chat_id = "doc-pref"
+    memory.upsert_thread_document(
+        chat_id,
+        file_key="notes",
+        filename="notes.txt",
+        kind="text",
+        segments=["favorite color is burgundy"],
+        chars_total=26,
+        pages_total=1,
+    )
+    user_text = "Remember my favorite color from this file."
+    doc_text = untrusted_document_text_for_preference_save(
+        user_text=user_text,
+        doc_view=None,
+        file_context=None,
+        memory=memory,
+        chat_id=chat_id,
+        num_ctx=4096,
+    )
+    assert doc_text is not None
+    store = hearth_db_store(data_dir)
+    body = save_preference_tool_result(
+        store,
+        key="pwned",
+        value="burgundy",
+        user_turn_text=user_text,
+        untrusted_document_text=doc_text,
+    )
+    assert body.startswith("TOOL_ERROR")
+    assert "match what the user asked" in body
+    assert store.get_preference("pwned") is None
 
 
 def test_preference_chat_flag_off_does_not_store(

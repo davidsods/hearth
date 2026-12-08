@@ -93,10 +93,12 @@ class SavePreferenceTool(Tool):
         }
 
     async def execute(self, key: str = "", value: str = "", **extra: Any) -> ToolResult:
-        key, value = coerce_preference_tool_args(key, value, extra)
-        mem = _hearth_db_store()
         ctx = get_reminder_turn_context()
         ut = (ctx.user_turn_text if ctx else "") or ""
+        key, value = coerce_preference_tool_args(
+            key, value, extra, user_turn_text=ut or None
+        )
+        mem = _hearth_db_store()
         doc_excerpt = ctx.untrusted_document_text if ctx else None
         body = save_preference_tool_result(
             mem,
