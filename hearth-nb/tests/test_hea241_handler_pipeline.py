@@ -376,8 +376,7 @@ def test_prepare_undo_skips_registry_skill_and_approval_gate(
     assert gate_calls == 0
 
 
-@pytest.mark.asyncio
-async def test_agent_loop_cleanup_closes_provider_when_browser_raises(
+def test_agent_loop_cleanup_closes_provider_when_browser_raises(
     tracing_settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hearth_nb.briefing.runtime import (
@@ -393,27 +392,30 @@ async def test_agent_loop_cleanup_closes_provider_when_browser_raises(
     monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
     assert nb_briefing_enabled()
 
-    ctx = _minimal_ctx(tracing_settings)
-    provider_closed = False
+    async def _exercise() -> None:
+        provider_closed = False
 
-    async def _aclose():
-        nonlocal provider_closed
-        provider_closed = True
+        async def _aclose():
+            nonlocal provider_closed
+            provider_closed = True
 
-    ctx.provider.aclose = _aclose
-    ctx.fetch_ctx = bind_fetch_turn_context(user_query="q", num_ctx=4096)
-    set_briefing_turn_context(BriefingTurnContext(chat_id="c", user_turn_text="q"))
+        ctx = _minimal_ctx(tracing_settings)
+        ctx.provider.aclose = _aclose
+        ctx.fetch_ctx = bind_fetch_turn_context(user_query="q", num_ctx=4096)
+        set_briefing_turn_context(BriefingTurnContext(chat_id="c", user_turn_text="q"))
 
-    async def _boom():
-        raise RuntimeError("browser shutdown failed")
+        async def _boom():
+            raise RuntimeError("browser shutdown failed")
 
-    monkeypatch.setattr(
-        "hearth_nb.browser.runtime.close_browser_turn_session", _boom
-    )
+        monkeypatch.setattr(
+            "hearth_nb.browser.runtime.close_browser_turn_session", _boom
+        )
 
-    with pytest.raises(RuntimeError, match="browser shutdown failed"):
-        await cleanup_agent_loop_turn(ctx)
+        with pytest.raises(RuntimeError, match="browser shutdown failed"):
+            await cleanup_agent_loop_turn(ctx)
 
-    assert provider_closed is True
-    assert ctx.fetch_ctx is None
-    assert get_briefing_turn_context() is None
+        assert provider_closed is True
+        assert ctx.fetch_ctx is None
+        assert get_briefing_turn_context() is None
+
+    asyncio.run(_exercise())
