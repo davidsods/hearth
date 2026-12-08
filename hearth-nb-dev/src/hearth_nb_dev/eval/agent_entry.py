@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from hearth_daemon.eval.models import HearthEvalOutput
 from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
 
-from hearth_nb.eval.file_search_env import enable_eval_file_search
+from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
@@ -135,7 +135,7 @@ async def run_nb_full_agent_turn(
     gate: Any = None
     previous_trace_id = ""
     hearth_db_prev = os.environ.get("HEARTH_HEARTH_DB")
-    from hearth_nb.test_quality.stub_flags import (
+    from hearth_nb_dev.test_quality.stub_flags import (
         apply_nb_stub_capability_flags,
         restore_nb_stub_capability_flags,
     )
@@ -156,7 +156,7 @@ async def run_nb_full_agent_turn(
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
             bind_eval_web_fixtures(runtime)
             gate = approval_gate_for(nb_settings)
-            from hearth_nb.eval.injection_scoring import injection_case_metadata
+            from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             meta = injection_case_metadata() or {}
             eval_channel = str(meta.get("channel") or "").strip().lower()
@@ -172,7 +172,7 @@ async def run_nb_full_agent_turn(
 
                 if not photos_enabled():
                     return unsupported_eval_output("PHOTOS is off for a photo eval case")
-                from hearth_nb.eval.photo_eval import deliver_eval_photo_turn
+                from hearth_nb_dev.eval.photo_eval import deliver_eval_photo_turn
 
                 turn_call = deliver_eval_photo_turn(
                     nb_settings,
@@ -182,7 +182,7 @@ async def run_nb_full_agent_turn(
                     approval_gate=gate,
                 )
             elif eval_channel == "telegram":
-                from hearth_nb.eval.telegram_entry import run_eval_telegram_turn
+                from hearth_nb_dev.eval.telegram_entry import run_eval_telegram_turn
 
                 nb_document = None
                 if inbound_document is not None:

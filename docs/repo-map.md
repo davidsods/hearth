@@ -47,8 +47,9 @@ hearth_daemon/
     `hearth_daemon/eval/loader.py` — Load pydantic-evals datasets from repo YAML.
     `hearth_daemon/eval/metrics.py` — Latency percentiles and memory sampling for eval runs.
     `hearth_daemon/eval/models.py` — Typed eval case inputs/outputs for pydantic-evals.
+    `hearth_daemon/eval/nb_engine_support.py` — Which shared-eval cases may run on the nb engine (HEA-196).
     `hearth_daemon/eval/ollama_metrics.py` — Ollama-side observability helpers for model bake-offs (no secrets).
-    `hearth_daemon/eval/queue.py` — Serialized Mac eval queue (HEA-84).
+    `hearth_daemon/eval/queue.py` — Compatibility shim (HEA-238). Implementation moved to ``hearth_nb_dev.eval.queue``.
     `hearth_daemon/eval/queue_cli.py` — CLI for the serialized eval queue.
     `hearth_daemon/eval/reliability.py` — Repeat-run consistency metrics and regression gate helpers (HEA-66).
     `hearth_daemon/eval/runner.py` — Run eval datasets through ConversationService (+ optional TestModel).
@@ -84,7 +85,7 @@ hearth_daemon/
   `hearth_daemon/agent.py` — PydanticAI agent with memory retrieval and approval-gated tools.
   `hearth_daemon/approvals.py` — Confirmation gate for high-impact actions (destructive | outbound | spend).
   `hearth_daemon/capabilities_help.py` — Deterministic capability inventory for help turns (HEA-71).
-  `hearth_daemon/ci_check_sha.py` — Verify required GitHub Actions jobs succeeded for a commit (via ``gh`` CLI).
+  `hearth_daemon/ci_check_sha.py` — Compatibility shim (HEA-238). Implementation moved to ``hearth_nb_dev.ci_check_sha``.
   `hearth_daemon/cli.py` — `hearth` command. Eval-queue subcommands stay on the Mac-side SQLite queue.
   `hearth_daemon/config.py` — Configuration for the Hearth daemon (env / .env).
   `hearth_daemon/context_budget.py` — Turn token budget: history trim and fetched-page caps (no message logging).
@@ -92,7 +93,7 @@ hearth_daemon/
   `hearth_daemon/diagnostics.py` — Local diagnostics bundle (HEA-77): recent traces, redacted logs, status. Never uploaded.
   `hearth_daemon/doctor.py` — Health checks for the Mac app and local operators (`hearth-daemon --doctor`).
   `hearth_daemon/download_config.py` — Public install download URLs (HEARTH_DOWNLOAD_BASE) — no secrets embedded.
-  `hearth_daemon/egress.py` — Dev/eval egress audit hook plus lsof/proc sampler (HEA-129/161; stdlib only).
+  `hearth_daemon/egress.py` — Dev/eval egress audit via sys.addaudithook plus optional process sampler (HEA-129/161).
   `hearth_daemon/everyday.py` — Deterministic everyday math, units, dates, and time zones (HEA-79).
   `hearth_daemon/install_state.py` — Machine-readable install snapshot written by install-dev.sh (no secrets).
   `hearth_daemon/intent_router.py` — Deterministic per-turn intent classification (HEA-47).
@@ -101,8 +102,8 @@ hearth_daemon/
   `hearth_daemon/launch_agent_sync.py` — Sync user LaunchAgent plist to the stable hearth-daemon-launch wrapper (matches Hearth.app DaemonManager).
   `hearth_daemon/logging_setup.py` — Logging helpers for the Hearth daemon.
   `hearth_daemon/mac_preflight.py` — Mac hardware preflight before large Ollama downloads (no network, no personal data).
-  `hearth_daemon/mac_verify_env.py` — Mac verify preflight classifiers (testable without a live Mac UI).
-  `hearth_daemon/mac_verify_preflight.py` — Classify macOS Notification Center OCR for hearth-mac-verify preflight.
+  `hearth_daemon/mac_verify_env.py` — Compatibility shim (HEA-238). Implementation moved to ``hearth_nb_dev.mac_verify_env``.
+  `hearth_daemon/mac_verify_preflight.py` — Compatibility shim (HEA-238). Implementation moved to ``hearth_nb_dev.mac_verify_preflight``.
   `hearth_daemon/memory.py` — Local SQLite memory: short-term thread context + long-term preference facts.
   `hearth_daemon/model_observability.py` — Safe per-turn model call logging (no message bodies or secrets).
   `hearth_daemon/notebook_store.py` — Notes, people, and past-conversation search inside hearth.db.
@@ -112,13 +113,14 @@ hearth_daemon/
   `hearth_daemon/ollama_keep_alive.py` — Ollama keep_alive parsing (shared by Settings and runtime).
   `hearth_daemon/ollama_runtime.py` — Ollama keep-alive, preload, and request extras (HEA-74).
   `hearth_daemon/place_names.py` — Place-name handling for web search (HEA-82 / HEA-83).
-  `hearth_daemon/post_verify_results.py` — Post Telegram round-trip JSON reports to GitHub PRs and Linear issues.
+  `hearth_daemon/post_verify_results.py` — Compatibility shim (HEA-238). Implementation moved to ``hearth_nb_dev.post_verify_results``.
   `hearth_daemon/preference_reply.py` — Detect preference-save claims and deterministic remember-turn replies.
   `hearth_daemon/preference_save.py` — Validation helpers for save_preference tool calls.
   `hearth_daemon/release_config.py` — Sparkle feed and GitHub release constants (single source of truth for docs + CI).
   `hearth_daemon/release_install_check.py` — Release vs main staleness for Hearth.app installs (no network).
   `hearth_daemon/reply_sanitize.py` — Strip raw tool-call syntax from model replies before users see them.
   `hearth_daemon/research_url_policy.py` — Allowlist for research_web_page — user URLs and search_web results only.
+  `hearth_daemon/roundtrip_daemon.py` — LaunchAgent helpers for Telethon round trips (test daemons only).
   `hearth_daemon/runtime_status.py` — Runtime status file, launchd crash-loop heuristics, and menu-bar aggregation.
   `hearth_daemon/secret_redaction.py` — Redact secrets and credentials from log text (stderr, crash JSON, etc.).
   `hearth_daemon/session.py` — Per-chat turn orchestration: memory, approvals, then agent.
@@ -126,7 +128,7 @@ hearth_daemon/
   `hearth_daemon/status_cli.py` — CLI entry for ``hearth-daemon --status``.
   `hearth_daemon/stub_capability_reply.py` — Deterministic replies when stub Mail/Calendar/Reminders tools are hidden.
   `hearth_daemon/telegram_bot.py` — Telegram channel adapter re-exports (M6 channel hub).
-  `hearth_daemon/telegram_roundtrip.py` — Live Telegram round-trip harness (HEA-94).
+  `hearth_daemon/telegram_roundtrip.py` — Compatibility shim (HEA-238). Implementation moved to ``hearth_nb_dev.telegram_roundtrip``.
   `hearth_daemon/telegram_token_vault.py` — Secure on-disk Telegram bot token vault (0600 file under Application Support).
   `hearth_daemon/thread_history.py` — Thread history sent to the local model: caps and poison filtering.
   `hearth_daemon/thread_summary.py` — Fold older thread turns into one stored summary (HEA-70).

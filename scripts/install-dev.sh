@@ -306,14 +306,30 @@ bootstrap_nb_venv_if_selected() {
   if [[ -f "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb (hearthEngine=nb)"
     bash "${BUNDLED_NB_ROOT}/scripts/hearth-nb-bootstrap-bundled.sh" "${BUNDLED_NB_ROOT}" "${sup}"
+    install_hearth_nb_dev_editable
     return 0
   fi
   if [[ -f "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" ]]; then
     log "Bootstrapping hearth-nb venv-nb from ${CLONE_DIR}"
     bash "${CLONE_DIR}/scripts/hearth-nb-bootstrap.sh" "${CLONE_DIR}" "${sup}"
+    install_hearth_nb_dev_editable
     return 0
   fi
   die "hearthEngine=nb is set but hearth-nb bootstrap scripts are missing"
+}
+
+install_hearth_nb_dev_editable() {
+  [[ "${HEARTH_INSTALL_MODE}" == "developer" ]] || return 0
+  local dev_pkg="${CLONE_DIR}/hearth-nb-dev"
+  [[ -f "${dev_pkg}/pyproject.toml" ]] || return 0
+  local sup="${HOME}/Library/Application Support/Hearth"
+  local pip
+  for pip in "${sup}/venv-nb/bin/pip" "${sup}/venv/bin/pip"; do
+    if [[ -x "${pip}" ]]; then
+      log "Installing hearth-nb-dev (editable, no deps) into $(dirname "$(dirname "${pip}")")"
+      "${pip}" install --no-deps -e "${dev_pkg}"
+    fi
+  done
 }
 
 write_install_receipt() {
@@ -917,6 +933,7 @@ main() {
   pull_base_model
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     clone_repo
+    install_hearth_nb_dev_editable
   fi
   install_hearth_app
   ensure_hearth_ollama_variant

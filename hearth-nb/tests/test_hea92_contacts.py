@@ -151,7 +151,7 @@ def test_tool_uses_parsed_phrasing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_requires_contacts_skip_on_linux() -> None:
-    from hearth_nb.eval.contacts_skip import contacts_eval_should_skip
+    from hearth_nb_dev.eval.contacts_skip import contacts_eval_should_skip
 
     skip, reason = contacts_eval_should_skip({"requires_contacts": True})
     assert skip is True
@@ -159,7 +159,7 @@ def test_requires_contacts_skip_on_linux() -> None:
 
 
 def test_requires_contacts_not_skipped_with_fixture() -> None:
-    from hearth_nb.eval.contacts_skip import contacts_eval_should_skip
+    from hearth_nb_dev.eval.contacts_skip import contacts_eval_should_skip
 
     skip, _ = contacts_eval_should_skip(
         {"requires_contacts": True, "contacts_eval_fixture": True}

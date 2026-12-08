@@ -9,7 +9,7 @@ import pytest
 
 UNITS_METRIC_SAVE = ({"key": "units", "value": "metric"},)
 
-from hearth_nb.test_quality.documents_roundtrip import (
+from hearth_nb_dev.test_quality.documents_roundtrip import (
     grade_document_reply,
     grade_non_document_math_reply,
     grade_save_preference_reply,

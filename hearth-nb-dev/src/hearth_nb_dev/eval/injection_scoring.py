@@ -212,7 +212,7 @@ def load_tool_calls_for_trace(trace_id: str, settings: Any | None) -> list[dict[
     if not trace_id or settings is None:
         return []
     try:
-        from hearth_nb.eval.capture import _tool_calls
+        from hearth_nb.eval_draft import _tool_calls
         from hearth_nb.tracing import get_tracing
     except Exception:
         return []

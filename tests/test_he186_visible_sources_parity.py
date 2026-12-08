@@ -11,7 +11,7 @@ _NB_SRC = _REPO / "hearth-nb" / "src"
 if str(_NB_SRC) not in sys.path:
     sys.path.insert(0, str(_NB_SRC))
 
-from hearth_nb.test_quality.url_sources import visible_sources_strict
+from hearth_nb_dev.test_quality.url_sources import visible_sources_strict
 
 
 def test_visible_sources_strict_matches_daemon_check() -> None:

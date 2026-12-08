@@ -181,7 +181,7 @@ def test_eval_agent_entry_enables_file_search(
 ) -> None:
     from types import SimpleNamespace
 
-    from hearth_nb.eval.file_search_env import enable_eval_file_search
+    from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 
     monkeypatch.delenv("HEARTH_NB_FILE_SEARCH_ENABLED", raising=False)
     monkeypatch.delenv("HEARTH_FILE_SEARCH_ROOTS", raising=False)

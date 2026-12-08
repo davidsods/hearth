@@ -263,7 +263,7 @@ def test_empty_inbox() -> None:
 
 
 def test_mail_eval_fixture() -> None:
-    from hearth_nb.eval.mail_fixture import (
+    from hearth_nb_dev.eval.mail_fixture import (
         apply_mail_eval_fixture,
         clear_mail_eval_fixture,
     )

@@ -177,7 +177,9 @@ REPLIES = {
 
 def test_module_does_not_import_telethon() -> None:
     assert "telethon" not in sys.modules
-    source = (REPO / "src/hearth_daemon/telegram_roundtrip.py").read_text(encoding="utf-8")
+    source = (
+        REPO / "hearth-nb-dev/src/hearth_nb_dev/telegram_roundtrip.py"
+    ).read_text(encoding="utf-8")
     assert "\nimport telethon" not in source
     assert "from telethon import" not in source.split("def build_raw_telethon")[0]
     assert "write-baseline-metrics" not in source
@@ -211,7 +213,7 @@ def test_full_suite_has_broad_coverage() -> None:
 
 
 def test_suite_setup_clears_groceries_only_on_test_bot_data(tmp_path: Path) -> None:
-    from hearth_nb.test_quality.roundtrip_suite_setup import (
+    from hearth_nb_dev.test_quality.roundtrip_suite_setup import (
         apply_suite_setup,
         is_roundtrip_test_bot_data_dir,
         roundtrip_data_dir,
@@ -260,7 +262,7 @@ def test_suite_setup_clears_groceries_only_on_test_bot_data(tmp_path: Path) -> N
 
 
 def test_suite_setup_cli_flag_and_env_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hearth_nb.test_quality.roundtrip_suite_setup import (
+    from hearth_nb_dev.test_quality.roundtrip_suite_setup import (
         SUITE_SETUP_CLI_FLAG,
         SUITE_SETUP_ENV_VAR,
         SUITE_SETUP_RESET_GROCERIES,
@@ -1215,7 +1217,7 @@ def test_document_case_roundtrip(
     failed_case: str | None,
     failure: str | None,
 ) -> None:
-    from hearth_nb.test_quality.documents_roundtrip import validate_documents_yaml
+    from hearth_nb_dev.test_quality.documents_roundtrip import validate_documents_yaml
 
     validate_documents_yaml()
     suite = load_suite(DOCUMENTS)
@@ -1401,7 +1403,7 @@ def test_roundtrip_docs_and_yaml_have_no_bot_token() -> None:
         SMOKE,
         FULL,
         DOCUMENTS,
-        REPO / "src/hearth_daemon/telegram_roundtrip.py",
+        REPO / "hearth-nb-dev/src/hearth_nb_dev/telegram_roundtrip.py",
         REPO / "scripts/telegram_roundtrip.py",
         REPO / "docs/telegram-roundtrip.md",
         REPO / "README.md",

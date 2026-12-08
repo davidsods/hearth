@@ -1,1 +1,0 @@
-"""Thin CLI wrapper: ``python -m hearth_nb.eval`` runs the shared hearth_daemon eval harness with ``--engine nb``."""
