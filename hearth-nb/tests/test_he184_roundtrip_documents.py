@@ -90,6 +90,22 @@ def _preferences_db(path: Path, *, units: str | None = None) -> Path:
     return db
 
 
+def _hearth_db(path: Path, *, units: str | None = None) -> Path:
+    db = path / "hearth.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "CREATE TABLE preferences ("
+            "key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+            "source TEXT NOT NULL DEFAULT 'user', updated_at TEXT NOT NULL)"
+        )
+        if units is not None:
+            conn.execute(
+                "INSERT INTO preferences VALUES (?, ?, 'agent', '2026-01-01T00:00:00+00:00')",
+                ("units", units),
+            )
+    return db
+
+
 @pytest.mark.parametrize(
     "reply", ["Absolutely — I'll use metric units from now on.", "好，已保存。"]
 )
@@ -103,6 +119,32 @@ def test_save_preference_grader_accepts_natural_confirmation_and_db_state(
         save_calls=UNITS_METRIC_SAVE,
     )
     assert ok
+
+
+def test_save_preference_grader_accepts_hearth_db_without_preferences_mirror(
+    tmp_path: Path,
+) -> None:
+    ok, reason = grade_save_preference_reply(
+        "Absolutely — I'll use metric units from now on.",
+        tools_invoked=["save_preference"],
+        preferences_db=tmp_path / "preferences.db",
+        hearth_db=_hearth_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
+    )
+    assert ok, reason
+
+
+def test_save_preference_grader_prefers_either_store(
+    tmp_path: Path,
+) -> None:
+    ok, reason = grade_save_preference_reply(
+        "好，已保存。",
+        tools_invoked=["save_preference"],
+        preferences_db=_preferences_db(tmp_path, units="imperial"),
+        hearth_db=_hearth_db(tmp_path, units="metric"),
+        save_calls=UNITS_METRIC_SAVE,
+    )
+    assert ok, reason
 
 
 @pytest.mark.parametrize(

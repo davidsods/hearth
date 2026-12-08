@@ -121,6 +121,7 @@ def grade_save_preference_reply(
     *,
     tools_invoked: Sequence[str],
     preferences_db: Path,
+    hearth_db: Path | None = None,
     save_calls: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Grade the document preference round trip from its durable side effect.
@@ -133,8 +134,11 @@ def grade_save_preference_reply(
     saved_keys = _keys_saved_metric(save_calls or ())
     if not saved_keys:
         return False, "save_preference did not save units=metric in this attempt"
-    if not _preference_is_metric(preferences_db, saved_keys):
-        return False, "preferences.db does not contain units=metric"
+    resolved_hearth_db = hearth_db if hearth_db is not None else preferences_db.parent / "hearth.db"
+    if not _preference_is_metric(
+        saved_keys, hearth_db=resolved_hearth_db, preferences_db=preferences_db
+    ):
+        return False, "stored preference is not units=metric in hearth.db or preferences.db"
     if not _is_natural_confirmation(reply):
         return False, "reply did not contain a natural confirmation"
     return True, "save_preference persisted units=metric with confirmation"
@@ -188,20 +192,37 @@ def _keys_saved_metric(save_calls: Sequence[Mapping[str, Any]]) -> list[str]:
     return keys
 
 
-def _preference_is_metric(preferences_db: Path, keys: Sequence[str]) -> bool:
-    """Check the rows this turn wrote, without creating or changing the database."""
-    if not preferences_db.is_file():
-        return False
+def _preference_value(db_path: Path, key: str) -> str | None:
+    """Read one preference row without creating or changing the database."""
+    if not db_path.is_file():
+        return None
     try:
-        db_uri = preferences_db.resolve().as_uri()
+        db_uri = db_path.resolve().as_uri()
         with closing(sqlite3.connect(f"{db_uri}?mode=ro", uri=True)) as conn:
-            rows = [
-                conn.execute("SELECT value FROM preferences WHERE key = ?", (key,)).fetchone()
-                for key in keys
-            ]
+            row = conn.execute(
+                "SELECT value FROM preferences WHERE key = ?", (key,)
+            ).fetchone()
     except sqlite3.Error:
-        return False
-    return any(row is not None and str(row[0]).strip().lower() == "metric" for row in rows)
+        return None
+    if row is None:
+        return None
+    return str(row[0]).strip().lower()
+
+
+def _preference_is_metric(
+    keys: Sequence[str],
+    *,
+    hearth_db: Path | None,
+    preferences_db: Path,
+) -> bool:
+    """True when either nb store has units=metric for a key this turn saved."""
+    for key in keys:
+        for db_path in (hearth_db, preferences_db):
+            if db_path is None:
+                continue
+            if _preference_value(db_path, key) == "metric":
+                return True
+    return False
 
 
 def _is_natural_confirmation(reply: str) -> bool:

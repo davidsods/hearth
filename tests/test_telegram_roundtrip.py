@@ -209,6 +209,58 @@ def test_full_suite_has_broad_coverage() -> None:
     assert suite.name == "full"
 
 
+def test_suite_setup_clears_groceries_only_on_test_bot_data(tmp_path: Path) -> None:
+    from hearth_nb.test_quality.roundtrip_suite_setup import (
+        apply_suite_setup,
+        is_roundtrip_test_bot_data_dir,
+        roundtrip_data_dir,
+        suite_setup_from_yaml,
+    )
+
+    suite_path = tmp_path / "lists.yaml"
+    suite_path.write_text(
+        "name: listson\n"
+        "suite_setup: reset_groceries_list\n"
+        "cases:\n"
+        "  - name: add-milk-eggs\n"
+        '    message: "add milk and eggs to groceries"\n'
+        '    expect_regex: "(?i)added"\n'
+        "    max_latency_s: 60\n",
+        encoding="utf-8",
+    )
+    assert suite_setup_from_yaml(suite_path) == "reset_groceries_list"
+
+    test_data = tmp_path / ".hearth" / "nb-test" / "data"
+    test_data.mkdir(parents=True)
+    traces_db = test_data / "traces.db"
+    traces_db.touch()
+    lists_db = test_data / "nb" / "lists.db"
+    lists_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute(
+            "CREATE TABLE list_items ("
+            "id INTEGER PRIMARY KEY, chat_id TEXT, list_key TEXT, "
+            "list_label TEXT, item_text TEXT, created_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO list_items VALUES (1,'9','groceries','groceries','milk','t')"
+        )
+        conn.commit()
+
+    assert is_roundtrip_test_bot_data_dir(roundtrip_data_dir(traces_db))
+    apply_suite_setup("reset_groceries_list", traces_db)
+    with sqlite3.connect(lists_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
+
+    prod_data = tmp_path / "Library" / "Application Support" / "Hearth" / "data"
+    prod_data.mkdir(parents=True)
+    prod_traces = prod_data / "traces.db"
+    prod_traces.touch()
+    assert not is_roundtrip_test_bot_data_dir(roundtrip_data_dir(prod_traces))
+    with pytest.raises(RoundtripUsage):
+        apply_suite_setup("reset_groceries_list", prod_traces)
+
+
 def test_web_roundtrip_rejects_stray_citation_markers() -> None:
     case = next(case for case in load_suite(FULL).cases if case.name == "web-japan")
     trace = {"tools_invoked": ["search_web"]}
