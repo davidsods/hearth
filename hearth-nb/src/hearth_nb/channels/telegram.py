@@ -680,6 +680,7 @@ async def deliver_turn(
             meta=meta,
             approval_user_id=approval_user_id,
             integrity_out=integrity_out,
+            prior_messages=prior_messages,
         )
     finally:
         from hearth_nb.approvals import _APPROVAL_USER_ID
@@ -698,6 +699,7 @@ async def _deliver_turn_body(
     meta: dict,
     approval_user_id: str,
     integrity_out: list | None,
+    prior_messages: list[tuple[str, str]] | None,
 ) -> None:
     if gate.has_pending(chat_id):
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
