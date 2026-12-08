@@ -164,6 +164,8 @@ def replay_stored_assistant(message: dict[str, Any] | str) -> list[dict[str, str
     Untrusted records are already fenced and are returned as user data.
     Raw tool output is never returned as assistant text.
     """
+    from hearth_nb.reply_prompt_guard import reply_looks_like_system_prompt_leak
+
     if isinstance(message, str):
         content = message
         untrusted = False
@@ -171,6 +173,8 @@ def replay_stored_assistant(message: dict[str, Any] | str) -> list[dict[str, str
         content = str(message.get("content") or "")
         untrusted = message.get(_UNTRUSTED) is True
     if not content:
+        return []
+    if reply_looks_like_system_prompt_leak(content):
         return []
     if untrusted:
         if not fence_is_closed(content):

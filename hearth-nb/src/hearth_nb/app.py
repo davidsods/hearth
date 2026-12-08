@@ -972,6 +972,7 @@ async def chat(
                 skills_section=skills_section,
                 hearth_db=pref_setup.store,
             )
+        integrity._system_prompt = composed
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
         if doc_view is not None:

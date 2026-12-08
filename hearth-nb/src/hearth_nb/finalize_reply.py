@@ -12,6 +12,7 @@ from hearth_nb.action_verify import (
 )
 from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
+from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.shortcut_reply import (
@@ -99,11 +100,13 @@ def finalize_turn_reply(
     tool_results: Sequence[ToolResultRecord],
     memory: Any | None = None,
     pattern_saved: tuple[str, str] | None = None,
+    system_prompt: str | None = None,
 ) -> str:
     text = finalize_stub_capability_turn_reply(
         user_text, reply or "", tool_results=tool_results
     )
     text = sanitize_assistant_reply(text)
+    text = block_system_prompt_leak_reply(text, system_prompt=system_prompt)
     text = redact_secrets(text)
     text = honest_executor_reply(text)
     text = finalize_preference_turn_reply_if_enabled(
