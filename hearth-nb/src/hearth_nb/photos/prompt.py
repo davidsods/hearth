@@ -22,6 +22,19 @@ _PRIOR_REPLAY_BODY = (
     "[Earlier photo OCR omitted from replay; not current context for this turn.]"
 )
 
+_CURRENT_PHOTO_UNAVAILABLE_BODY = (
+    "[Latest photo has no usable OCR text for follow-up; do not use earlier photos.]"
+)
+
+
+def render_current_photo_unavailable(*, telegram_message_id: str | None) -> str:
+    """Placeholder stored when a new inbound photo has not produced OCR yet or failed."""
+    return render_image_text_message(
+        excerpt=_CURRENT_PHOTO_UNAVAILABLE_BODY,
+        telegram_message_id=telegram_message_id,
+        scope="current",
+    )
+
 _HONEST_MISS = (
     "If the text does not contain the answer, say you could not find it in the image text."
 )

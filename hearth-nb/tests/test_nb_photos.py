@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from hearth_nb.app import load_settings
+from hearth_nb.app import chat, load_settings
+from hearth_nb.document_memory import document_memory_store
 from hearth_nb.photos import photos_enabled
 from hearth_nb.photos.limits import (
     NO_TEXT_REPLY,
@@ -328,3 +329,120 @@ def test_deliver_photo_flag_off_returns_empty(
         )
     )
     assert reply == ""
+
+
+def test_text_followup_after_two_successful_photos_uses_latest_ocr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(
+            replies=[
+                {"content": "42.50"},
+                {"content": "HEARTH-07"},
+                {"content": "Sign text only."},
+            ]
+        )
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    chat_id = "chat-followup-latest"
+    receipt_path = tmp_path / "receipt.png"
+    receipt_path.write_bytes(_RECEIPT.read_bytes())
+    sign_path = tmp_path / "sign.png"
+    sign_path.write_bytes(_SIGN.read_bytes())
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What is the TOTAL?",
+            download_path=receipt_path,
+            declared_bytes=receipt_path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="TOTAL 42.50 USD"),
+            telegram_message_id="601",
+        )
+    )
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What ZONE?",
+            download_path=sign_path,
+            declared_bytes=sign_path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="ZONE HEARTH-07"),
+            telegram_message_id="602",
+        )
+    )
+    asyncio.run(
+        chat(
+            "What does this photo say?",
+            settings=settings,
+            chat_id=chat_id,
+            trace_channel="telegram",
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    excerpt = photo_prompt.excerpt_from_latest_current_image_text(combined)
+    assert "HEARTH-07" in excerpt
+    assert "42.50" not in excerpt
+    stored = document_memory_store(settings.data_dir).get_thread_photo(chat_id)
+    assert stored is not None
+    assert stored.telegram_message_id == "602"
+    assert "HEARTH-07" in stored.image_block
+    assert "42.50" not in stored.image_block
+
+
+def test_failed_second_photo_does_not_replay_first_ocr_on_followup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "42.50"}, {"content": "Nothing readable."}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    chat_id = "chat-followup-failed-second"
+    receipt_path = tmp_path / "receipt.png"
+    receipt_path.write_bytes(_RECEIPT.read_bytes())
+    blank_path = tmp_path / "blank.png"
+    blank_path.write_bytes(_BLANK.read_bytes())
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What is the TOTAL?",
+            download_path=receipt_path,
+            declared_bytes=receipt_path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="TOTAL 42.50 USD"),
+            telegram_message_id="701",
+        )
+    )
+    immediate = asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "",
+            download_path=blank_path,
+            declared_bytes=blank_path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="   "),
+            telegram_message_id="702",
+        )
+    )
+    assert immediate == NO_TEXT_REPLY
+    asyncio.run(
+        chat(
+            "What does this photo say?",
+            settings=settings,
+            chat_id=chat_id,
+            trace_channel="telegram",
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    assert "42.50" not in combined
+    assert "no usable OCR text" in combined
+    stored = document_memory_store(settings.data_dir).get_thread_photo(chat_id)
+    assert stored is not None
+    assert stored.telegram_message_id == "702"
+    assert "42.50" not in stored.image_block
