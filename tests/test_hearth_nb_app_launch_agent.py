@@ -13,6 +13,8 @@ def test_nb_production_plist_template_paths() -> None:
     assert "com.hearth.daemon" not in plist
     assert "__HEARTH_LAUNCH_WRAPPER__" in plist
     assert "hearth-nb.stdout.log" in plist
+    assert "HEARTH_DATA_DIR" in plist
+    assert "__HEARTH_DATA_DIR__" in plist
     assert "<key>SuccessfulExit</key>" in plist
     assert "<key>KeepAlive</key>\n\t<true/>" not in plist
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
@@ -74,11 +76,15 @@ def test_nb_launch_wrapper_reads_env_without_sourcing_it() -> None:
     assert section.index("unset HEARTH_NB_CUTOVER") < section.index(
         'exec "${SUP}/venv-nb/bin/python"'
     )
+    assert 'export HEARTH_DATA_DIR="${SUP}/data"' in section
+    assert "/data/nb" not in section
+    assert section.index("HEARTH_DATA_DIR") < section.index('exec "${SUP}/venv-nb/bin/python"')
 
 
 def test_pip_and_wheel_versions_are_pinned() -> None:
     for relative in (
         "scripts/hearth-nb-bootstrap.sh",
+        "scripts/hearth-nb-bootstrap-bundled.sh",
         "scripts/hearth-daemon-bootstrap.sh",
         "scripts/hearth-daemon-bootstrap-bundled.sh",
     ):
@@ -91,16 +97,17 @@ def test_pip_and_wheel_versions_are_pinned() -> None:
 def test_daemon_manager_switch_and_rollback_are_exclusive() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     load_start = swift.index("func loadLaunchAgent()")
-    load_end = swift.index("func unloadLaunchAgent()", load_start)
+    load_end = swift.index("func stopEnginesThatDoNotMatchSelection()", load_start)
     load = swift[load_start:load_end]
-    rollback_at = load.index("rollbackToLegacyEngine")
-    exclusive_at = load.index("enforceExclusiveEngine")
     bootstrap_at = load.index("bootstrapLaunchAgentWithRetry")
+    stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
+    legacy_marker = "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    stable_at = load.index(stable_marker)
+    legacy_stop = load.index(legacy_marker, stable_at)
     verify_at = load.rindex("verifyOnlyOneEngineLoaded")
-    assert rollback_at < bootstrap_at
-    assert exclusive_at < bootstrap_at
-    assert verify_at > bootstrap_at
-    assert "verifyOnlyOneEngineLoaded" in load[:bootstrap_at]
+    assert stable_at > bootstrap_at
+    assert legacy_stop > stable_at
+    assert verify_at > legacy_stop
     rollback = swift[swift.index("func rollbackToLegacyEngine") : swift.index("func rollbackNbEngineIfCutoverOff")]
     assert "nbLaunchAgentLabel" in rollback
     assert "stopAndUnloadLaunchAgent" in rollback
@@ -116,6 +123,29 @@ def test_engine_store_tests_do_not_write_userdefaults_standard() -> None:
     assert "HearthEngineStoreTests" in text
 
 
+def test_app_launch_does_not_turn_cutover_on() -> None:
+    swift = (REPO / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
+    store = (REPO / "HearthApp/Hearth/HearthEngineStore.swift").read_text(encoding="utf-8")
+    install = (REPO / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "applyFactoryDefaultsIfNeeded" not in swift
+    assert "stopUnselectedEnginesAtLaunch" in swift
+    assert "applyFactoryDefaultsIfNeeded" not in store
+    assert "return .legacy" in store
+    assert "hearthNbCutoverEnabled -bool true" not in install
+    assert "hearthEngine -string nb" not in install
+    assert "unload_legacy_daemon_for_nb_upgrade" not in install
+    assert "hearthEngine" not in (REPO / "HearthApp/Hearth/HearthSettingsView.swift").read_text(encoding="utf-8")
+
+
+def test_app_doctor_checks_venv_nb_before_legacy_doctor() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    start = swift.index("func runDoctor()")
+    body = swift[start : swift.index("func runStatus()", start)]
+    assert '"-m", "hearth_nb", "doctor"' in body
+    assert '"-m", "hearth_daemon", "--doctor"' in body
+    assert body.index("hearth_nb") < body.index("hearth_daemon")
+
+
 def test_settings_view_has_no_engine_toggle() -> None:
     swift = (REPO / "HearthApp/Hearth/HearthSettingsView.swift").read_text(encoding="utf-8")
     assert "Toggle(" not in swift
@@ -127,14 +157,15 @@ def test_stop_and_launch_cleanup_boot_out_unselected_engine() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     app = (REPO / "HearthApp/Hearth/AppState.swift").read_text(encoding="utf-8")
     stop = swift[
-        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() throws")
+        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() async throws")
     ]
     assert "legacyLaunchAgentLabel" in stop
     assert "nbLaunchAgentLabel" in stop
     assert "stopAndUnloadLaunchAgent" in stop
     unload = swift[
-        swift.index("func unloadLaunchAgent() throws") : swift.index("private func readLaunchAgentProgram")
+        swift.index("func unloadLaunchAgent() async throws") : swift.index("private func readLaunchAgentProgram")
     ]
+    assert "engineOperations.perform" in unload
     assert "stopEnginesThatDoNotMatchSelection()" in unload
     assert "bootoutLaunchAgentIfLoaded" in unload
     init_body = app[app.index("init()") : app.index("func revealEnv")]
@@ -142,17 +173,50 @@ def test_stop_and_launch_cleanup_boot_out_unselected_engine() -> None:
     assert "XCTestConfigurationFilePath" in init_body
 
 
-def test_packaged_nb_bootstrap_fails_loudly() -> None:
+def test_packaged_nb_bootstraps_only_when_the_engine_setting_selects_it() -> None:
     swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
     start = swift.index("func bootstrapEnvironment")
     body = swift[start : swift.index("func bootstrapNbEnvironment", start)]
-    bundled = body.index("hearth-daemon-bootstrap-bundled.sh")
-    failure = body.index("Packaged Hearth.app cannot install the hearth-nb engine yet")
-    ret = body.index("return", failure)
-    assert bundled < failure < ret
-    assert "cutoverEnabled()" in body[bundled:failure]
+    assert "hearth-daemon-bootstrap-bundled.sh" in body
+    assert "cannot install the hearth-nb engine yet" not in body
+    assert body.index("cutoverEnabled()") < body.index("bootstrapNbEnvironment")
     package = (REPO / "scripts/package-bundled-daemon.sh").read_text(encoding="utf-8")
-    assert "hearth-nb-bootstrap.sh" not in package
+    assert "hearth-nb-bootstrap-bundled.sh" in package
+
+
+def test_legacy_daemon_stays_until_nb_health_check() -> None:
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    load = swift[
+        swift.index("func loadLaunchAgent()") : swift.index("func stopEnginesThatDoNotMatchSelection")
+    ]
+    assert load.index("await requireNbHealthyBeforeReplacingLegacy") < load.index("bootstrapLaunchAgentWithRetry")
+    stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
+    legacy_marker = "try await stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
+    assert stable_marker in load
+    assert load.index(stable_marker) < load.index(legacy_marker, load.index(stable_marker))
+    assert "restoreLegacyDaemon" in load
+    restore = swift[
+        swift.index("private func restoreLegacyDaemon") : swift.index("func restoreLegacyDaemonForTests")
+    ]
+    assert "await stopAndUnloadLaunchAgent(label: nbLabel)" in restore
+    assert "launchctlJobRegistered(label: nbLabel)" in restore
+    assert "still registered" in restore
+    stop = swift[
+        swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent() async throws")
+    ]
+    assert stop.index("await requireNbHealthyBeforeReplacingLegacy") < stop.index("stopAndUnloadLaunchAgent")
+    sync = (REPO / "scripts/hearth-sync-nb-launch-agent.sh").read_text(encoding="utf-8")
+    main = sync[sync.index("export HEARTH_DATA_DIR=") :]
+    assert main.index('"${NB_PY}" -m hearth_nb doctor') < main.index(
+        'wait_for_stable_live_pid "${LABEL}"'
+    )
+    assert main.index('wait_for_stable_live_pid "${LABEL}"') < main.index(
+        'ensure_job_gone "${LEGACY_LABEL}"'
+    )
+    assert "leaving ${LEGACY_LABEL} in place" in sync
+    assert "restoring ${LEGACY_LABEL}" in sync
+    assert 'DATA_DIR="${SUP}/data"' in sync
+    assert 'DATA_DIR="${SUP}/data/nb"' not in sync
 
 
 def test_nb_status_env_drops_dotenv_overrides() -> None:
@@ -184,6 +248,21 @@ def test_nb_status_env_drops_dotenv_overrides() -> None:
     assert "loadIntoProcessEnvironment()" not in status.split("environmentForNbStatus()", 1)[0].split("kind == .nb")[1]
     doctor = swift[swift.index("func runDoctor") : swift.index("func runStatus")]
     assert "runStatus()" in doctor
+
+
+def test_bundled_nb_bootstrap_imports_dotenv_in_a_subshell() -> None:
+    bundled = (REPO / "scripts/hearth-nb-bootstrap-bundled.sh").read_text(encoding="utf-8")
+    assert "hearth_nb_source_dotenv_for_cutover" in bundled
+    assert bundled.index("(") < bundled.index("hearth_nb_source_dotenv_for_cutover")
+    assert "source ${APP_SUPPORT}/.env" not in bundled
+
+
+def test_install_dev_bootstraps_nb_when_engine_flags_select_it() -> None:
+    install = (REPO / "scripts/install-dev.sh").read_text(encoding="utf-8")
+    assert "bootstrap_nb_venv_if_selected" in install
+    assert "select_python_for_nb_venv" in install
+    assert "select_python_for_legacy_venv" in install
+    assert install.index("bootstrap_nb_venv_if_selected") < install.index("sync_launch_agent_if_ready")
 
 
 def test_nb_bootstrap_resolves_python3_by_absolute_path() -> None:

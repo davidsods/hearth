@@ -140,12 +140,16 @@ jobs:
             CODE_SIGNING_ALLOWED=YES \
             ONLY_ACTIVE_ARCH=NO \
             build
-      - name: Bundle hearth-daemon into Hearth.app
+      - name: Bundle hearth-daemon and hearth-nb into Hearth.app
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
           bash scripts/package-bundled-daemon.sh "$APP"
           test -f "$APP/Contents/Resources/hearth-daemon/manifest.json"
+          test -f "$APP/Contents/Resources/hearth-nb/manifest.json"
+          test -x "$APP/Contents/Resources/hearth-nb/python-arm64/bin/python3"
+          test -x "$APP/Contents/Resources/hearth-nb/python-x86_64/bin/python3"
+          test -d "$APP/Contents/Resources/hearth-nb/wheels"
           test -s "$APP/Contents/Resources/NOTICE"
       - name: Zip Hearth.app (adhoc)
         run: |

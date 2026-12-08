@@ -1,0 +1,138 @@
+"""Health check for the hearth-nb interpreter (`python -m hearth_nb doctor`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from hearth_nb.python_runtime import require_supported_python
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    name: str
+    ok: bool
+    detail: str
+
+
+def _check_python(version: tuple[int, ...]) -> CheckResult:
+    try:
+        require_supported_python(version)
+    except SystemExit:
+        text = ".".join(str(part) for part in version[:3])
+        return CheckResult(
+            name="python",
+            ok=False,
+            detail=f"venv-nb Python {text} is outside >=3.11,<3.15.",
+        )
+    text = ".".join(str(part) for part in version[:3])
+    return CheckResult(
+        name="python",
+        ok=True,
+        detail=f"venv-nb Python {text} is within >=3.11,<3.15.",
+    )
+
+
+def _hearth_data_dir() -> Path:
+    return Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+
+
+def _check_data_dir_writable() -> CheckResult:
+    base = _hearth_data_dir()
+    nb_dir = base / "nb"
+    try:
+        nb_dir.mkdir(parents=True, exist_ok=True)
+        probe = nb_dir / ".hearth_doctor_write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except OSError as exc:
+        return CheckResult(
+            name="data_dir",
+            ok=False,
+            detail=f"Cannot write under {nb_dir} ({exc}).",
+        )
+    return CheckResult(
+        name="data_dir",
+        ok=True,
+        detail=f"Data directory is writable ({nb_dir}).",
+    )
+
+
+def _check_telegram_token_source() -> CheckResult:
+    from hearth_nb.cutover import assert_resolved_source_allowed
+    from hearth_nb.telegram_token_source import resolve_nb_telegram_token_source
+
+    try:
+        ref = resolve_nb_telegram_token_source()
+        if ref is None:
+            return CheckResult(
+                name="telegram_token",
+                ok=False,
+                detail="No Telegram bot token source is configured.",
+            )
+        assert_resolved_source_allowed()
+    except (RuntimeError, ValueError) as exc:
+        return CheckResult(name="telegram_token", ok=False, detail=str(exc))
+    return CheckResult(
+        name="telegram_token",
+        ok=True,
+        detail="Telegram token source is configured.",
+    )
+
+
+def _check_ollama_loopback() -> CheckResult:
+    from hearth_nb.app import load_settings
+    from hearth_nb.status_cli import _loopback_ollama_root
+
+    try:
+        settings = load_settings()
+        root = _loopback_ollama_root(settings.ollama_base_url)
+    except ValueError as exc:
+        return CheckResult(name="ollama", ok=False, detail=str(exc))
+    try:
+        with httpx.Client(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+            response = client.get(f"{root}/api/tags")
+            response.raise_for_status()
+    except httpx.HTTPError as exc:
+        return CheckResult(
+            name="ollama",
+            ok=False,
+            detail=f"Ollama is not reachable on loopback ({exc}).",
+        )
+    return CheckResult(name="ollama", ok=True, detail="Ollama is reachable on loopback.")
+
+
+def run_doctor(
+    version: tuple[int, ...] | None = None,
+    *,
+    checks: list[Callable[[], CheckResult]] | None = None,
+) -> int:
+    """Run pre-cutover health checks. Output JSON on stdout; failures go to stderr."""
+    ver = tuple(version) if version is not None else tuple(sys.version_info[:3])
+    runners = checks or [
+        lambda: _check_python(ver),
+        _check_telegram_token_source,
+        _check_data_dir_writable,
+        _check_ollama_loopback,
+    ]
+    results = [runner() for runner in runners]
+    ok = all(item.ok for item in results)
+    payload: dict[str, Any] = {
+        "ok": ok,
+        "checks": [{"name": item.name, "ok": item.ok, "detail": item.detail} for item in results],
+    }
+    json.dump(payload, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    if not ok:
+        for item in results:
+            if not item.ok:
+                print(item.detail, file=sys.stderr)
+        return 1
+    return 0

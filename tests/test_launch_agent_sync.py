@@ -65,6 +65,27 @@ def test_launchctl_program_path_parses_print() -> None:
     assert _program_path_from_print(sample) == "/tmp/hearth-daemon-launch"
 
 
+def test_reload_launch_agent_enables_before_bootstrap(monkeypatch, tmp_path: Path) -> None:
+    plist = tmp_path / "job.plist"
+    plist.write_text("<?xml version='1.0'?><plist/>")
+    wrap = tmp_path / "wrap"
+    wrap.write_text("#!/bin/sh")
+    calls: list[str] = []
+
+    monkeypatch.setattr(las, "launchctl_job_registered", lambda uid=None: True)
+    monkeypatch.setattr(las, "bootout_launch_agent", lambda uid=None: calls.append("bootout"))
+    monkeypatch.setattr(las, "wait_for_job_gone", lambda uid=None: calls.append("wait"))
+    monkeypatch.setattr(las, "enable_launch_agent", lambda uid=None: calls.append("enable"))
+    monkeypatch.setattr(
+        las,
+        "bootstrap_launch_agent_with_retry",
+        lambda _p, uid=None, sleep_fn=None: calls.append("bootstrap"),
+    )
+
+    las.reload_launch_agent_job(plist, wrap, sleep_fn=lambda _s: None)
+    assert calls == ["bootout", "wait", "enable", "bootstrap"]
+
+
 def test_bootstrap_retries_io_error_then_succeeds(monkeypatch, tmp_path: Path) -> None:
     plist = tmp_path / "job.plist"
     plist.write_text("<?xml version='1.0'?><plist/>")

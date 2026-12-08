@@ -7,6 +7,7 @@ final class AppState: ObservableObject {
     @Published var lastError: String?
     @Published var showOnboarding: Bool
     @Published var hearthStatus: HearthStatusSnapshot = .unknown
+    @Published private(set) var daemonProcessLive = false
 
     private let daemon = DaemonManager.shared
     private let paths = HearthPaths.shared
@@ -18,8 +19,9 @@ final class AppState: ObservableObject {
         let completed = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         showOnboarding = !completed
         // Unit tests construct AppState. Skip launchd so a test run does not bootout
-        // a developer's agents. The real app stops whichever engine is not selected,
-        // including com.hearth.nb when the selection is legacy and cutover is still on.
+        // a developer's agents. The real app stops whichever engine is not selected.
+        // hearth-nb stays off unless the engine setting selects it, and the classic
+        // daemon is not removed until that engine passes its health check.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             daemon.stopUnselectedEnginesAtLaunch { [weak self] message in
                 self?.lastError = message
@@ -32,7 +34,7 @@ final class AppState: ObservableObject {
     }
 
     var daemonRunning: Bool {
-        daemon.isDaemonProcessRunning()
+        daemonProcessLive
     }
 
     var statusIcon: String {
@@ -84,32 +86,60 @@ final class AppState: ObservableObject {
     }
 
     func applyEngineSelection(_ kind: HearthEngineKind) async {
-        guard HearthNbCutoverStore.isEnabled() else { return }
-        let prior = HearthEngineStore.effectiveKind()
-        guard prior != kind else { return }
-        let wasRunning = daemonRunning
-        if wasRunning {
-            stopDaemon()
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-        }
-        HearthEngineStore.writeKind(kind)
-        if wasRunning {
-            if kind == .nb, let repo = paths.defaultRepoRootFromBundle()
-                ?? InstallState.load(from: paths.appSupportDirectory).map({
-                    URL(fileURLWithPath: $0.repoPath, isDirectory: true)
-                }) {
+        let resolved: HearthEngineKind = HearthNbCutoverStore.isEnabled() ? kind : .legacy
+        let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
+        if resolved != .nb {
+            do {
+                try await daemon.rollbackToLegacyEngine()
+            } catch {
+                lastError = error.localizedDescription
+            }
+            if onboardingDone {
                 do {
-                    try await daemon.bootstrapNbEnvironment(repoRoot: repo)
+                    try await daemon.loadLaunchAgent()
                 } catch {
                     lastError = error.localizedDescription
                 }
             }
-            startDaemon()
+            await runStatus(refreshOnly: true)
+            return
+        }
+        let nbPython = HearthEngineConfig(kind: .nb).venvPython(appSupport: paths.appSupportDirectory)
+        if !FileManager.default.fileExists(atPath: nbPython.path), onboardingDone {
+            let root = paths.bundledNbRoot()
+                ?? InstallState.load(from: paths.appSupportDirectory).map {
+                    URL(fileURLWithPath: $0.repoPath, isDirectory: true)
+                }
+                ?? paths.defaultRepoRootFromBundle()
+            if let root {
+                do {
+                    try await daemon.bootstrapNbEnvironment(repoRoot: root)
+                } catch {
+                    lastError = error.localizedDescription
+                    return
+                }
+            }
+        }
+        // loadLaunchAgent health-checks hearth-nb before it stops com.hearth.daemon.
+        if onboardingDone, FileManager.default.fileExists(atPath: nbPython.path) {
+            do {
+                try await daemon.loadLaunchAgent()
+                if resolved == .nb {
+                    try await daemon.waitForStableDaemon()
+                    guard await daemon.isDaemonProcessRunning() else {
+                        lastError = await daemon.humanDaemonFailureMessage()
+                        return
+                    }
+                }
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
         await runStatus(refreshOnly: true)
     }
 
     private func runStatus(refreshOnly: Bool) async {
+        daemonProcessLive = await daemon.isDaemonProcessRunning()
         guard FileManager.default.fileExists(atPath: activeVenvPython().path) else {
             hearthStatus = HearthStatusSnapshot(
                 state: daemonRunning ? .starting : .off,
@@ -151,7 +181,7 @@ final class AppState: ObservableObject {
                 fixLabel: "Open logs",
                 crashLoop: false
             )
-            lastError = daemon.humanDaemonFailureMessage()
+            lastError = await daemon.humanDaemonFailureMessage()
         }
     }
 
@@ -206,11 +236,11 @@ final class AppState: ObservableObject {
             try await daemon.bootstrapEnvironment(repoRoot: config.repoRootURL)
             try EnvConfigStore.shared.write(config: config)
             try daemon.writeLaunchAgentPlist()
-            try daemon.loadLaunchAgent()
+            try await daemon.loadLaunchAgent()
             try await daemon.waitForStableDaemon()
             await runStatus(refreshOnly: false)
-            guard daemon.isDaemonProcessRunning() else {
-                lastError = daemon.humanDaemonFailureMessage()
+            guard await daemon.isDaemonProcessRunning() else {
+                lastError = await daemon.humanDaemonFailureMessage()
                 hearthStatus = HearthStatusSnapshot(
                     state: .needsAttention,
                     summary: "Install finished but daemon is not running.",
@@ -227,7 +257,7 @@ final class AppState: ObservableObject {
         } catch {
             lastError = error.localizedDescription
             if lastError == nil || lastError?.isEmpty == true {
-                lastError = daemon.humanDaemonFailureMessage()
+                lastError = await daemon.humanDaemonFailureMessage()
             }
             hearthStatus = HearthStatusSnapshot(
                 state: .needsAttention,
@@ -240,31 +270,35 @@ final class AppState: ObservableObject {
     }
 
     func stopDaemon() {
-        do {
-            try daemon.unloadLaunchAgent()
-        } catch {
-            lastError = error.localizedDescription
+        Task { @MainActor in
+            do {
+                try await daemon.unloadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
+            await runStatus(refreshOnly: true)
         }
-        Task { await runStatus(refreshOnly: true) }
     }
 
     func startDaemon() {
-        do {
-            try daemon.loadLaunchAgent()
-        } catch {
-            lastError = error.localizedDescription
+        Task { @MainActor in
+            do {
+                try await daemon.loadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
+            await runStatus(refreshOnly: true)
         }
-        Task { await runStatus(refreshOnly: true) }
     }
 
     private func restartDaemon() {
-        do {
-            try daemon.unloadLaunchAgent()
-            try daemon.loadLaunchAgent()
-        } catch {
-            lastError = error.localizedDescription
-        }
         Task { @MainActor in
+            do {
+                try await daemon.unloadLaunchAgent()
+                try await daemon.loadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             await runStatus(refreshOnly: true)
         }

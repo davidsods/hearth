@@ -117,6 +117,13 @@ def bootout_launch_agent(uid: int | None = None) -> None:
     )
 
 
+def enable_launch_agent(uid: int | None = None) -> None:
+    subprocess.run(
+        ["/bin/launchctl", "enable", launchctl_service_name(uid)],
+        capture_output=True,
+    )
+
+
 def bootstrap_launch_agent(plist: Path, uid: int | None = None) -> None:
     subprocess.run(
         ["/bin/launchctl", "bootstrap", launchctl_gui_domain(uid), str(plist)],
@@ -174,6 +181,7 @@ def reload_launch_agent_job(
     if launchctl_job_registered(uid):
         bootout_launch_agent(uid)
         wait_for_job_gone(uid)
+    enable_launch_agent(uid)
     return bootstrap_launch_agent_with_retry(plist, uid, sleep_fn=sleep_fn)
 
 

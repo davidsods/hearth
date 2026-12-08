@@ -37,8 +37,8 @@ hearth_uninstall_interactive_choose_mode() {
 Hearth uninstall / reset — choose one:
 
   1) Uninstall, keep my data
-     Removes Hearth.app and the daemon LaunchAgent only.
-     Keeps memory (hearth.db), preferences, logs, .env, and the saved Telegram connection.
+     Removes Hearth.app and the LaunchAgents (com.hearth.daemon and com.hearth.nb).
+     Keeps memory (hearth.db and data/nb), preferences, logs, .env, venv, venv-nb, and the saved Telegram connection.
 
   2) Remove everything
      Also removes Application Support, preferences, caches, install receipt, optional dev clone,
@@ -91,7 +91,7 @@ hearth_uninstall_print_plan() {
     hearth_uninstall_note "${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL:-com.hearth.daemon}.plist"
     hearth_uninstall_note "${HOME}/Library/LaunchAgents/${NB_LAUNCH_AGENT_LABEL:-com.hearth.nb}.plist"
     printf 'Will keep:\n'
-    hearth_uninstall_note "${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth} (including data/hearth.db, secrets, .env, logs, venv)"
+    hearth_uninstall_note "${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth} (including data/hearth.db, data/nb, secrets, .env, logs, venv, venv-nb)"
     hearth_uninstall_note "${HOME}/Library/Preferences/${APP_BUNDLE_ID:-com.hearth.app}.plist"
     hearth_uninstall_note "${HOME}/Library/Caches/${APP_BUNDLE_ID:-com.hearth.app}"
     hearth_uninstall_note "Dev clone ${CLONE_DIR:-${HOME}/hearth} (if present)"
@@ -102,7 +102,7 @@ hearth_uninstall_print_plan() {
   hearth_uninstall_note "${APP_PATH:-/Applications/Hearth.app}"
   hearth_uninstall_note "${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL:-com.hearth.daemon}.plist"
   hearth_uninstall_note "${HOME}/Library/LaunchAgents/${NB_LAUNCH_AGENT_LABEL:-com.hearth.nb}.plist"
-  hearth_uninstall_note "${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth} (all data, logs, secrets)"
+  hearth_uninstall_note "${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth} (all data, logs, secrets, venv, venv-nb, data/nb)"
   hearth_uninstall_note "${HOME}/Library/Preferences/${APP_BUNDLE_ID:-com.hearth.app}.plist"
   hearth_uninstall_note "${HOME}/Library/Caches/${APP_BUNDLE_ID:-com.hearth.app}"
   hearth_uninstall_note "${HOME}/Library/Saved Application State/${APP_BUNDLE_ID:-com.hearth.app}.savedState"
@@ -115,7 +115,7 @@ hearth_uninstall_print_plan() {
     hearth_uninstall_note "Ollama installed by Hearth (${OLLAMA_METHOD:-unknown})"
   fi
   if [[ "${BREW_PYTHON_INSTALLED:-0}" == "1" ]]; then
-    hearth_uninstall_note "Homebrew python@3.12 (if still installed)"
+    hearth_uninstall_note "Homebrew python@3.13 or python@3.12 (if the installer added it)"
   fi
   if [[ "${MODEL_PULLED_BY_HEARTH:-0}" == "1" && -n "${OLLAMA_MODEL:-}" ]]; then
     if [[ "${HEARTH_UNINSTALL_REMOVE_OLLAMA_MODELS}" == "1" ]]; then
@@ -192,6 +192,15 @@ hearth_uninstall_verify_results() {
       _hearth_verify_line kept "${db}" || failed=1
     else
       hearth_uninstall_note "(no hearth.db yet — OK for fresh install)"
+    fi
+    local nb_data="${sup}/data/nb"
+    if [[ -d "${nb_data}" ]]; then
+      _hearth_verify_line kept "${nb_data}" || failed=1
+    else
+      hearth_uninstall_note "(no data/nb yet — OK for fresh install)"
+    fi
+    if [[ -d "${sup}/venv-nb" ]]; then
+      _hearth_verify_line kept "${sup}/venv-nb" || failed=1
     fi
     if [[ -f "${prefs}" ]]; then
       _hearth_verify_line kept "${prefs}" || failed=1

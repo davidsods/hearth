@@ -36,6 +36,23 @@ def _connect_loopback_discard() -> None:
         sock.close()
 
 
+def _assert_discard_connect_carries_call_id(rows: list[dict], call_id: str) -> None:
+    """The tool socket on port 9 must carry the call id.
+
+    GitHub runners also connect to the 127.0.0.53 stub resolver. That line has
+    no tool_call_id. Anything that is not loopback still fails this check.
+    """
+    discard = [row for row in rows if row.get("host") == "127.0.0.1" and row.get("port") == 9]
+    assert discard
+    assert all(row.get("tool_call_id") == call_id for row in discard)
+    for row in rows:
+        if row.get("kind") == "tool" or row.get("phase") in {"start", "end", "redirect"}:
+            continue
+        if row.get("host") == "127.0.0.1" and row.get("port") == 9:
+            continue
+        assert str(row.get("host") or "").startswith("127."), row
+
+
 def test_search_web_propagates_tool_call_id_through_thread(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -55,9 +72,8 @@ def test_search_web_propagates_tool_call_id_through_thread(
 
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     starts = [r for r in rows if r.get("kind") == "tool" and r.get("phase") == "start"]
-    connects = [r for r in rows if r.get("kind") != "tool"]
     assert starts and starts[0].get("egress_hosts")
-    assert connects and connects[0].get("tool_call_id") == starts[0]["tool_call_id"]
+    _assert_discard_connect_carries_call_id(rows, starts[0]["tool_call_id"])
     assert summarize(log) == 0
 
 
@@ -82,9 +98,8 @@ def test_research_web_page_propagates_tool_call_id_through_thread(
 
     rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
     start = next(r for r in rows if r.get("kind") == "tool" and r.get("phase") == "start")
-    connect = next(r for r in rows if r.get("kind") != "tool")
     assert start["egress_hosts"] == ["example.com"]
-    assert connect.get("tool_call_id") == start["tool_call_id"]
+    _assert_discard_connect_carries_call_id(rows, start["tool_call_id"])
     assert summarize(log) == 0
 
 
