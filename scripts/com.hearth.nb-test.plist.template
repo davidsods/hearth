@@ -27,6 +27,8 @@
 		<string>1</string>
 		<key>HEARTH_NB_DOCUMENT_QA_ENABLED</key>
 		<string>1</string>
+		<key>HEARTH_NB_EVERYDAY_ENABLED</key>
+		<string>1</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

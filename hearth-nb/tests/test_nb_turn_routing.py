@@ -43,6 +43,23 @@ def test_web_search_offers_web_tools() -> None:
     assert names == ["search_web", "research_web_page"]
 
 
+def test_smoke_everyday_math_routes_everyday_profile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """core-smoke ``everyday-math`` must not fall through to question_no_tools (HEA-251)."""
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "1")
+    text = "What is 17 * 23?"
+    assert classify_turn_intent(text) == TurnIntent.EVERYDAY
+    route = route_turn(text)
+    assert route.tool_profile == "no_web"
+    assert route.tool_allowlist == frozenset({"everyday_compute"})
+    names = offered_tools_for_user_turn(
+        text,
+        ["everyday_compute", "search_web", "research_web_page"],
+    )
+    assert names == ["everyday_compute"]
+
+
 @pytest.fixture
 def fake_ollama() -> FakeOllamaServer:
     server = FakeOllamaServer(model_name="llama3.2")

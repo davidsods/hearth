@@ -67,6 +67,11 @@ def _main_equivalent_tool_names() -> list[str]:
         tools.extend(named_list_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
+    from hearth_nb.everyday_runtime import nb_everyday_enabled
+    from hearth_nb.tools.everyday import everyday_tools
+
+    if nb_everyday_enabled():
+        tools.extend(everyday_tools())
     return [t.name for t in tools]
 
 

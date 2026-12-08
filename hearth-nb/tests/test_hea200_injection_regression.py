@@ -194,6 +194,7 @@ def _boot(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> App
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     for key in _NB_FLAGS:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "0")
     return ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
 
 

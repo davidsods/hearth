@@ -157,9 +157,9 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
 
-    from hearth_nb.everyday_runtime import nb_everyday_enabled, try_resolve_everyday
+    from hearth_nb.everyday_runtime import everyday_matches_user_text
 
-    if nb_everyday_enabled() and try_resolve_everyday(stripped, data_dir=None) is not None:
+    if everyday_matches_user_text(stripped, data_dir=None):
         return TurnIntent.EVERYDAY
 
     # Plain factual / chit-chat: model only, no tools.
