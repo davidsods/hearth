@@ -26,6 +26,17 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 
 
 def approval_reply_buttons(gate: ApprovalGate, chat_id: str) -> list[list[str]]:
-    if not gate.has_pending(str(chat_id)):
+    pending = gate.get_pending(str(chat_id))
+    if pending is None:
         return []
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+    # Bound ids are only for an enabled shortcut run. Every other pending
+    # action, and every action while the flag is off, stays plain yes/no.
+    if (
+        pending.action_type == "run_shortcut"
+        and nb_shortcuts_enabled()
+        and pending.action_id
+    ):
+        return [[f"yes:{pending.action_id}"], [f"no:{pending.action_id}"]]
     return [["yes"], ["no"]]

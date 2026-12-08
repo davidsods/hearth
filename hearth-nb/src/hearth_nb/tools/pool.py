@@ -29,6 +29,7 @@ from hearth_nb.tools.local import SearchLocalFilesTool as StubSearchLocalFilesTo
 from hearth_nb.tools.calendar_read import calendar_read_tools
 from hearth_nb.tools.notebook import notebook_tools
 from hearth_nb.tools.reminders import reminder_tools
+from hearth_nb.tools.shortcuts import nb_shortcuts_enabled, shortcut_tools
 from hearth_nb.tools.everyday import everyday_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 from hearth_nb.everyday_runtime import nb_everyday_enabled
@@ -70,6 +71,8 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(named_list_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
+    if nb_shortcuts_enabled():
+        tools.extend(shortcut_tools())
     if nb_everyday_enabled():
         tools.extend(everyday_tools())
     return tools
