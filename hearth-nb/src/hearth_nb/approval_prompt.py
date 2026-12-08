@@ -85,6 +85,43 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
 
         if nb_send_enabled():
             return f"Send outbound message:\n{format_tool_args_for_approval(kwargs)}"
+    if tool_name in {"create_event", "update_event"}:
+        from hearth_nb.calendar_write import (
+            CalendarWriteClarify,
+            CalendarWriteValidationError,
+            format_event_plain_language,
+            validate_create_request,
+            validate_update_request,
+        )
+        from hearth_nb.reminders.runtime import default_user_timezone
+
+        try:
+            if tool_name == "create_event":
+                req = validate_create_request(
+                    title=str(kwargs.get("title") or ""),
+                    start=str(kwargs.get("start") or ""),
+                    end=str(kwargs.get("end") or ""),
+                    duration_minutes=kwargs.get("duration_minutes"),
+                    calendar=kwargs.get("calendar"),
+                    location=kwargs.get("location"),
+                    notes=kwargs.get("notes"),
+                    tz_name=default_user_timezone(),
+                )
+                return format_event_plain_language(req, verb="schedule")
+            req = validate_update_request(
+                event_id=str(kwargs.get("event_id") or ""),
+                title=kwargs.get("title"),
+                start=kwargs.get("start"),
+                end=kwargs.get("end"),
+                duration_minutes=kwargs.get("duration_minutes"),
+                calendar=kwargs.get("calendar"),
+                location=kwargs.get("location"),
+                notes=kwargs.get("notes"),
+                tz_name=default_user_timezone(),
+            )[1]
+            return format_event_plain_language(req, verb="move")
+        except (CalendarWriteClarify, CalendarWriteValidationError):
+            return f"Calendar change: {format_pending_tool_args(kwargs)}"
     if tool_name == "run_shortcut":
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))

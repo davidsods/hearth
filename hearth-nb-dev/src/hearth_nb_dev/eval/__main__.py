@@ -56,6 +56,14 @@ def _ensure_nb_eval_file_search() -> None:
     os.environ.setdefault("HEARTH_NB_FILE_SEARCH_ENABLED", "1")
 
 
+def register_calendar_write_evaluators() -> None:
+    from hearth_daemon.eval import evaluators as ev_mod
+    from hearth_nb_dev.eval.calendar_write_evaluators import CalendarEventParseCheck
+
+    if CalendarEventParseCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+        ev_mod.CUSTOM_EVALUATOR_TYPES.append(CalendarEventParseCheck)
+
+
 def register_injection_evaluators() -> None:
     """Register HEA-213 evaluators before the shared loader reads the dataset."""
     from hearth_daemon.eval import evaluators as ev_mod
@@ -273,6 +281,7 @@ def main() -> None:
     maybe_install_egress_hooks()
     from hearth_nb_dev.eval.injection_scoring import install_injection_thread_seed_hook
 
+    register_calendar_write_evaluators()
     register_injection_evaluators()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()

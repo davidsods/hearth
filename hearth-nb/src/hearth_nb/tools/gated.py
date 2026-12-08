@@ -99,8 +99,6 @@ class ApprovalGatedTool(Tool):
             return ImpactTag.OUTBOUND
         if self._impact is None:
             return None
-        if self._inner.name == "create_calendar_event" and not (kwargs.get("attendees") or []):
-            return None
         return self._impact
 
     def _server_reminder_turn_kwargs(self) -> dict[str, Any]:

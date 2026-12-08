@@ -13,6 +13,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | off | HEA-227 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
+| `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_DENIED_REPLY_ENABLED` | off | HEA-162 |  |
 | `HEARTH_NB_DOCUMENT_QA_ENABLED` | off | HEA-125 |  |

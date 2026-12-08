@@ -18,7 +18,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 
 GATED = [
     ("send_email", {"to_address": "a@b.com", "subject": "s", "body": "b"}),
-    ("create_calendar_event", {"title": "T", "start_iso": "2026-06-01T10:00:00", "end_iso": "2026-06-01T11:00:00", "attendees": ["x@y.com"]}),
+    ("create_event", {"title": "T", "start": "2026-06-01T10:00:00", "end": "2026-06-01T11:00:00"}),
     ("propose_skill", {"name": "n", "description": "d", "instructions": "i"}),
     ("send_outbound_message", {"recipient": "Sam", "body": "hi"}),
     ("run_shortcut", {"name": "Hearth Test"}),
