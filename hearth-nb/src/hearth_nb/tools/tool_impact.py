@@ -1,0 +1,20 @@
+"""Tool → approval impact labels (no nanobot imports).
+
+Shared by :mod:`hearth_nb.approvals` (bound approval ids) and
+:mod:`hearth_nb.tools.registry` without pulling the tool registry stack.
+"""
+
+from __future__ import annotations
+
+TOOL_IMPACT_BY_NAME: dict[str, str] = {
+    "send_outbound_message": "outbound",
+    "send_email": "outbound",
+    "create_calendar_event": "outbound",
+    "run_shortcut": "outbound",
+    "propose_skill": "behavior",
+    "cancel_reminder": "destructive",
+    # search_web / research_web_page are not OUTBOUND-gated (HEA-201).
+    "delete_note": "destructive",
+    "forget_person": "destructive",
+    "clear_list": "destructive",
+}

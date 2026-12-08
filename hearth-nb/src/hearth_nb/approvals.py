@@ -86,13 +86,14 @@ def parse_bound_confirmation(text: str) -> tuple[bool, str | None] | None:
 
 def approvable_tool_names() -> frozenset[str]:
     """Tools that use persisted ids and the fixed executor registry (destructive + send)."""
-    from hearth_nb.tools.registry import TOOL_IMPACT
+    from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 
-    names: set[str] = set()
-    for name, impact in TOOL_IMPACT.items():
-        if impact in {ImpactTag.DESTRUCTIVE, ImpactTag.OUTBOUND}:
-            names.add(name)
-    return frozenset(names)
+    gated_tags = {ImpactTag.DESTRUCTIVE.value, ImpactTag.OUTBOUND.value}
+    return frozenset(
+        name
+        for name, tag in TOOL_IMPACT_BY_NAME.items()
+        if tag in gated_tags
+    )
 
 
 def uses_bound_approval_id(action_type: str) -> bool:
