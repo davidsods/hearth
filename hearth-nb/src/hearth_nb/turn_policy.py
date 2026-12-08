@@ -30,7 +30,6 @@ _GREETING_ONLY = re.compile(
 
 # User must explicitly ask for web lookup — not for identity, exact text, or chit-chat.
 _PREFERENCE_SAVE_CUES = (
-    "remember",
     "don't forget",
     "dont forget",
     "do not forget",
@@ -39,6 +38,14 @@ _PREFERENCE_SAVE_CUES = (
     "i prefer",
     "call me ",
     "preferred name",
+)
+_REMEMBER_SAVE_REQUEST = re.compile(
+    r"(?:\bplease\s+remember\b|\bremember\s+(?:that|my|this|the|to)\b)",
+    re.IGNORECASE,
+)
+_REMEMBER_RECALL_OR_ASSERTION = re.compile(
+    r"\b(?:do\s+you\s+remember|i\s+remember|i['']ll\s+remember|i\s+will\s+remember)\b",
+    re.IGNORECASE,
 )
 
 _WEB_RESEARCH_CUES = (
@@ -199,7 +206,14 @@ def user_message_requests_preference_recall(text: str) -> bool:
 
 def user_message_requests_preference_save(text: str) -> bool:
     """True when the user asked to remember or set a durable preference."""
-    lowered = text.lower()
+    stripped = text.strip()
+    if not stripped:
+        return False
+    lowered = stripped.lower()
+    if _REMEMBER_RECALL_OR_ASSERTION.search(lowered):
+        return False
+    if _REMEMBER_SAVE_REQUEST.search(stripped):
+        return True
     return any(cue in lowered for cue in _PREFERENCE_SAVE_CUES)
 
 

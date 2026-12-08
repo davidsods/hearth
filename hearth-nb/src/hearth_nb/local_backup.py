@@ -91,8 +91,11 @@ def _copy_sidecar_if_exists(src_sidecar: Path, dest_path: Path) -> Path | None:
 
 def _wal_checkpoint_truncate(live: Path) -> None:
     """Flush WAL into the main db file when the live database opens cleanly."""
+    live_path = live.expanduser().resolve()
+    if not live_path.is_file():
+        return
     try:
-        conn = sqlite3.connect(f"file:{live.expanduser().resolve()}?mode=rw", uri=True)
+        conn = sqlite3.connect(f"file:{live_path}?mode=rw", uri=True)
     except sqlite3.Error:
         return
     try:
