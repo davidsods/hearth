@@ -332,12 +332,9 @@ def _parse_nb_doc_followup_enabled() -> bool:
 
 
 def _parse_nb_research_enabled() -> bool:
-    from hearth_nb.research_turn import HEARTH_NB_RESEARCH_ENABLED_ENV
+    from hearth_nb.research_turn import nb_research_enabled
 
-    raw = os.environ.get(HEARTH_NB_RESEARCH_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    return nb_research_enabled()
 
 
 def _parse_allowed_chat_ids() -> tuple[int, ...]:

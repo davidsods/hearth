@@ -36,6 +36,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_PREFERENCE_TURN_ENABLED` | on | HEA-173 | HEA-203 |
 | `HEARTH_NB_PROGRESS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_REMINDERS_ENABLED` | off | HEA-60 |  |
+| `HEARTH_NB_RESEARCH_ENABLED` | off | HEA-98 |  |
 | `HEARTH_NB_REWRITE_ENABLED` | off | HEA-171 |  |
 | `HEARTH_NB_SEND_ENABLED` | off | HEA-53 |  |
 | `HEARTH_NB_SHEETS_ENABLED` | off | HEA-89 |  |

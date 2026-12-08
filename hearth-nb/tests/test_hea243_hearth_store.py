@@ -50,6 +50,12 @@ def test_migrations_from_empty(tmp_path: Path) -> None:
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='preferences'"
     ).fetchone()
+    assert (
+        conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+        ).fetchone()
+        is None
+    )
 
 
 def test_migrations_from_version_2_applies_three_through_five(
@@ -85,6 +91,24 @@ def test_migrations_from_version_2_applies_three_through_five(
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='thread_photos'"
     ).fetchone()
+    assert (
+        conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+        ).fetchone()
+        is None
+    )
+    conn.close()
+
+
+def test_research_cache_table_created_when_flag_on_at_migrate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.store.db import reset_hearth_db_cache_for_tests
+
+    monkeypatch.setenv("HEARTH_NB_RESEARCH_ENABLED", "1")
+    reset_hearth_db_cache_for_tests()
+    db = tmp_path / "flag-on.db"
+    conn = open_hearth_connection(db)
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
     ).fetchone()

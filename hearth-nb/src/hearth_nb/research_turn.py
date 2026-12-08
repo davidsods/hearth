@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import logging
-import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -71,10 +71,9 @@ _BUDGET_EMPTY = "I couldn't finish the research in time and have no cited findin
 
 
 def nb_research_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_RESEARCH_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_RESEARCH_ENABLED_ENV)
 
 
 def user_message_starts_research_prefix(text: str) -> bool:
@@ -135,6 +134,9 @@ class ResearchBudget:
     def timed_out(self) -> bool:
         return _monotonic() >= self.deadline
 
+    def remaining_seconds(self) -> float:
+        return max(0.0, self.deadline - _monotonic())
+
     def can_search(self) -> bool:
         return not self.exhausted and not self.timed_out() and self.searches < MAX_SEARCHES
 
@@ -168,6 +170,14 @@ class ResearchRunResult:
     partial: bool = False
 
 
+def _ensure_research_cache_schema(conn: Any) -> None:
+    from hearth_nb.store.migrations.m0006_research_turn_cache import (
+        ensure_research_turn_cache_table,
+    )
+
+    ensure_research_turn_cache_table(conn)
+
+
 def _cached_reply(data_dir: Any, chat_id: str, source_message_id: str | None) -> str | None:
     if not source_message_id:
         return None
@@ -175,9 +185,10 @@ def _cached_reply(data_dir: Any, chat_id: str, source_message_id: str | None) ->
 
     handle = get_hearth_db(data_dir)
     with handle.lock:
+        _ensure_research_cache_schema(handle.conn)
         row = handle.conn.execute(
-            "SELECT reply_text FROM research_turn_cache WHERE source_message_id=?",
-            (source_message_id,),
+            "SELECT reply_text FROM research_turn_cache WHERE chat_id=? AND source_message_id=?",
+            (str(chat_id), source_message_id),
         ).fetchone()
     if row is None:
         return None
@@ -195,11 +206,12 @@ def _store_cached_reply(
 
     handle = get_hearth_db(data_dir)
     with handle.lock:
+        _ensure_research_cache_schema(handle.conn)
         handle.conn.execute(
-            "INSERT INTO research_turn_cache (source_message_id, chat_id, reply_text, created_at) "
+            "INSERT INTO research_turn_cache (chat_id, source_message_id, reply_text, created_at) "
             "VALUES (?,?,?,?) "
-            "ON CONFLICT(source_message_id) DO UPDATE SET reply_text=excluded.reply_text",
-            (source_message_id, str(chat_id), reply, _utc_now()),
+            "ON CONFLICT(chat_id, source_message_id) DO UPDATE SET reply_text=excluded.reply_text",
+            (str(chat_id), source_message_id, reply, _utc_now()),
         )
         handle.conn.commit()
 
@@ -225,45 +237,76 @@ def _fallback_plan(topic: str) -> list[str]:
     ]
 
 
-async def _plan_sub_questions(topic: str, settings: Any) -> list[str]:
+async def _await_with_budget(budget: ResearchBudget, coro: Any) -> Any:
+    remaining = budget.remaining_seconds()
+    if remaining <= 0:
+        budget.exhausted = True
+        raise asyncio.TimeoutError
+    try:
+        return await asyncio.wait_for(coro, timeout=remaining)
+    except asyncio.TimeoutError:
+        budget.exhausted = True
+        raise
+
+
+async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget) -> list[str]:
     hook = _PLAN_HOOK.get()
-    if hook is not None:
-        planned = await hook(topic, settings)
-        if planned:
-            return planned[:6]
-    parsed = await ollama_json_chat(
-        settings,
-        system=_PLAN_SYSTEM,
-        user=f"User research topic:\n{topic}",
-        schema=research_plan_json_schema(),
-        model_cls=ResearchPlanOutput,
-    )
+    try:
+        if hook is not None:
+            planned = await _await_with_budget(budget, hook(topic, settings))
+            if planned:
+                return planned[:6]
+        parsed = await _await_with_budget(
+            budget,
+            ollama_json_chat(
+                settings,
+                system=_PLAN_SYSTEM,
+                user=f"User research topic:\n{topic}",
+                schema=research_plan_json_schema(),
+                model_cls=ResearchPlanOutput,
+                timeout_seconds=budget.remaining_seconds(),
+            ),
+        )
+    except asyncio.TimeoutError:
+        return _fallback_plan(topic)
     if parsed is not None and parsed.sub_questions:
         return parsed.sub_questions[:6]
     return _fallback_plan(topic)
 
 
 async def _extract_facts(
-    sub_question: str, source: FetchedSource, settings: Any
+    sub_question: str,
+    source: FetchedSource,
+    settings: Any,
+    budget: ResearchBudget,
 ) -> list[tuple[str, str]]:
     hook = _EXTRACT_HOOK.get()
-    if hook is not None:
-        extracted = await hook(sub_question, source.url, source.plain, settings)
-        if extracted is not None:
-            return extracted
-    page_block = (
-        f"Sub-question: {sub_question}\n"
-        f"Source URL (must appear on every claim): {source.url}\n\n"
-        f"<<<UNTRUSTED PAGE TEXT>>>\n{source.plain[:6000]}\n<<<END>>>"
-    )
-    parsed = await ollama_json_chat(
-        settings,
-        system=_EXTRACT_SYSTEM,
-        user=page_block,
-        schema=fact_extraction_json_schema(),
-        model_cls=FactExtractionOutput,
-        max_ctx=8192,
-    )
+    try:
+        if hook is not None:
+            extracted = await _await_with_budget(
+                budget, hook(sub_question, source.url, source.plain, settings)
+            )
+            if extracted is not None:
+                return extracted
+        page_block = (
+            f"Sub-question: {sub_question}\n"
+            f"Source URL (must appear on every claim): {source.url}\n\n"
+            f"<<<UNTRUSTED PAGE TEXT>>>\n{source.plain[:6000]}\n<<<END>>>"
+        )
+        parsed = await _await_with_budget(
+            budget,
+            ollama_json_chat(
+                settings,
+                system=_EXTRACT_SYSTEM,
+                user=page_block,
+                schema=fact_extraction_json_schema(),
+                model_cls=FactExtractionOutput,
+                max_ctx=8192,
+                timeout_seconds=budget.remaining_seconds(),
+            ),
+        )
+    except asyncio.TimeoutError:
+        return []
     if parsed is None:
         return []
     out: list[tuple[str, str]] = []
@@ -313,14 +356,86 @@ def _format_inline_report(
     return "\n".join(lines).strip()
 
 
+_CITE_INDEX_RE = re.compile(r"\[(\d+)\]")
+
+
+def _sources_block_entries(sources_block: str) -> list[tuple[int, str]]:
+    lines = (sources_block or "").splitlines()
+    if not lines or not lines[0].strip().lower().startswith("sources:"):
+        return []
+    entries: list[tuple[int, str]] = []
+    index = 1
+    for line in lines[1:]:
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            entries.append((index, stripped))
+            index += 1
+    return entries
+
+
+def _renumber_inline_citations(text: str, old_to_new: dict[int, int]) -> str:
+    def repl(match: re.Match[str]) -> str:
+        old = int(match.group(1))
+        new = old_to_new.get(old)
+        if new is None:
+            return ""
+        return f"[{new}]"
+
+    return _CITE_INDEX_RE.sub(repl, text)
+
+
 def _deliver_report(body: str) -> str:
     text = (body or "").strip()
     if not text:
         return text
     if len(text) <= REPORT_INLINE_MAX_CHARS:
         return text
-    truncated = text[: REPORT_INLINE_MAX_CHARS - 120].rstrip()
-    return truncated + "\n\n(Report truncated; full text exceeded the chat limit.)"
+
+    split_at = re.search(r"\n+Sources:\s*", text, re.IGNORECASE)
+    if split_at:
+        main = text[: split_at.start()].rstrip()
+        sources_block = text[split_at.start() :].strip()
+    else:
+        main = text
+        sources_block = ""
+
+    notice = "\n\n(Report truncated; full text exceeded the chat limit.)"
+    tail = notice
+    if sources_block:
+        tail = f"{notice}\n\n{sources_block}"
+    max_main = REPORT_INLINE_MAX_CHARS - len(tail) - 1
+    if max_main < 80:
+        max_main = max(80, REPORT_INLINE_MAX_CHARS // 3)
+
+    truncated_main = main
+    while len(truncated_main) + len(tail) + 1 > REPORT_INLINE_MAX_CHARS and len(truncated_main) > 80:
+        truncated_main = truncated_main[: max(80, len(truncated_main) - 400)].rstrip()
+        if "\n" in truncated_main:
+            truncated_main = truncated_main.rsplit("\n", 1)[0].rstrip()
+
+    used = {int(match.group(1)) for match in _CITE_INDEX_RE.finditer(truncated_main)}
+    kept = [(idx, line) for idx, line in _sources_block_entries(sources_block) if idx in used]
+    old_to_new = {old: new for new, (old, _) in enumerate(kept, start=1)}
+    truncated_main = _renumber_inline_citations(truncated_main, old_to_new)
+    truncated_main = re.sub(r"  +", " ", truncated_main)
+    truncated_main = re.sub(r" -\s*$", "", truncated_main, flags=re.MULTILINE)
+
+    new_sources = ""
+    if kept:
+        new_sources = "Sources:\n" + "\n".join(line for _, line in kept)
+
+    out = truncated_main + notice
+    if new_sources:
+        out = f"{out}\n\n{new_sources}"
+    if len(out) > REPORT_INLINE_MAX_CHARS and new_sources:
+        # Last resort: shorten source lines, never drop the block.
+        budget = REPORT_INLINE_MAX_CHARS - len(truncated_main) - len(notice) - len("Sources:\n") - 2
+        compact = []
+        per = max(40, budget // max(1, len(kept)))
+        for _, line in kept:
+            compact.append(line[:per].rstrip() + ("…" if len(line) > per else ""))
+        out = f"{truncated_main}{notice}\n\nSources:\n" + "\n".join(compact)
+    return out.strip()
 
 
 async def _notify_progress(step: int, total: int) -> None:
@@ -345,9 +460,15 @@ async def _search_step(
     budget.note_search()
     body = SEARCH_ALL_BACKENDS_FAILED_MESSAGE
     with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
-        try:
+
+        async def _run() -> str:
             raw = await search_web(query)
-            body = sanitize_search_web_tool_body(raw)
+            return sanitize_search_web_tool_body(raw)
+
+        try:
+            body = await _await_with_budget(budget, _run())
+        except asyncio.TimeoutError:
+            body = SEARCH_ALL_BACKENDS_FAILED_MESSAGE
         except Exception as exc:  # noqa: BLE001 — user-facing path
             body = f"TOOL_ERROR: search_web failed ({type(exc).__name__})"
     if tracing_hook is not None:
@@ -373,10 +494,18 @@ async def _fetch_step(
     budget.note_fetch()
     body = RESEARCH_FETCH_FAILED_MESSAGE
     with user_egress_tool("research_web_page", declared_hosts=(host,)):
-        try:
+
+        async def _run() -> str:
+            result_body = RESEARCH_FETCH_FAILED_MESSAGE
             fetched = await fetch_https_page_result(url)
             if fetched.ok:
-                body = adopt_research_page_for_tool(url, fetched.text)
+                result_body = adopt_research_page_for_tool(url, fetched.text)
+            return result_body
+
+        try:
+            body = await _await_with_budget(budget, _run())
+        except asyncio.TimeoutError:
+            body = RESEARCH_FETCH_FAILED_MESSAGE
         except Exception:  # noqa: BLE001 — user-facing path
             body = RESEARCH_FETCH_FAILED_MESSAGE
     if tracing_hook is not None:
@@ -427,7 +556,7 @@ async def run_research_turn(
         )
 
     budget = ResearchBudget(deadline=_monotonic() + MAX_WALL_SECONDS)
-    sub_questions = await _plan_sub_questions(topic, settings)
+    sub_questions = await _plan_sub_questions(topic, settings, budget)
     if len(sub_questions) < 3:
         sub_questions = _fallback_plan(topic)
 
@@ -457,7 +586,7 @@ async def run_research_turn(
                 if source is None:
                     continue
                 fetched_by_url[url] = source
-            for claim, claim_url in await _extract_facts(question, source, settings):
+            for claim, claim_url in await _extract_facts(question, source, settings, budget):
                 if claim_url != source.url:
                     continue
                 if not _claim_supported(claim, source.plain):

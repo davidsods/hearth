@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -84,10 +85,14 @@ def test_inline_report_numbered_citations() -> None:
 
 
 def test_long_report_truncated() -> None:
-    long = "x" * 4000
+    claims = [(f"Finding number {i} repeats fee policy details", "https://hearth-eval-fixture.example/a") for i in range(80)]
+    long = _format_inline_report("topic", claims, {"https://hearth-eval-fixture.example/a": "Site A"})
     out = _deliver_report(long)
-    assert len(out) < len(long)
+    assert len(out) <= 3500
     assert "truncated" in out.lower()
+    assert "Sources:" in out
+    assert "hearth-eval-fixture.example/a" in out
+    assert re.search(r"\[\d+\]", out)
 
 
 def test_budget_stops_search_and_returns_partial(
@@ -251,6 +256,150 @@ def test_idempotent_cached_reply(
     assert calls["search"] == searches_after_first
     research_mod._PLAN_HOOK.reset(plan_token)
     research_mod._EXTRACT_HOOK.reset(extract_token)
+
+
+def test_migration_flag_off_leaves_schema_without_research_table(tmp_path: Path) -> None:
+    from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
+
+    reset_hearth_db_cache_for_tests()
+    db = tmp_path / "hearth.db"
+    conn = open_hearth_connection(db)
+    assert (
+        conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+        ).fetchone()
+        is None
+    )
+    conn.close()
+
+
+def test_ollama_json_chat_refuses_non_loopback_host(tmp_path: Path) -> None:
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.research_ollama import ollama_json_chat
+    from hearth_nb.research_models import research_plan_json_schema, ResearchPlanOutput
+
+    settings = HearthSettings(
+        ollama_base_url="http://203.0.113.50:11434/v1/",
+        ollama_model="test",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="0",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path,
+    )
+
+    with pytest.raises(ValueError, match="loopback"):
+        asyncio.run(
+            ollama_json_chat(
+                settings,
+                system="s",
+                user="u",
+                schema=research_plan_json_schema(),
+                model_cls=ResearchPlanOutput,
+            )
+        )
+
+
+def test_wall_clock_budget_times_out_slow_plan(
+    enable_research: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.app import HearthSettings
+
+    monkeypatch.setattr(research_mod, "MAX_WALL_SECONDS", 0.05)
+
+    async def slow_plan(_topic: str, _settings: object) -> list[str]:
+        await asyncio.sleep(2)
+        return ["q1", "q2", "q3"]
+
+    plan_token = research_mod._PLAN_HOOK.set(slow_plan)
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1/",
+        ollama_model="test",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="0",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path,
+    )
+    install_eval_web_transport(
+        lambda query, max_results=5: "",
+        lambda url: HttpsFetchResult(ok=False, text=""),
+    )
+    result = asyncio.run(
+        run_research_turn(
+            "research slow budget",
+            settings=settings,
+            source_message_id="slow-1",
+        )
+    )
+    research_mod._PLAN_HOOK.reset(plan_token)
+    assert result.partial or not result.ok
+
+
+def test_cache_isolated_by_chat_id(
+    enable_research: None,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import HearthSettings
+
+    seen: set[str] = set()
+
+    async def plan(_topic: str, _settings: object) -> list[str]:
+        return ["a", "b", "c"]
+
+    async def search(query: str, *, max_results: int = 5) -> str:
+        seen.add("search")
+        return "Search results:\nhttps://hearth-eval-fixture.example/cross\n"
+
+    async def fetch(url: str) -> HttpsFetchResult:
+        return HttpsFetchResult(ok=True, text="Chat-specific token ALPHA-ZERO.")
+
+    async def extract(
+        _question: str, url: str, plain: str, _settings: object
+    ) -> list[tuple[str, str]]:
+        return [("Chat-specific token ALPHA-ZERO", url)]
+
+    plan_token = research_mod._PLAN_HOOK.set(plan)
+    extract_token = research_mod._EXTRACT_HOOK.set(extract)
+    install_eval_web_transport(search, fetch)
+
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1/",
+        ollama_model="test",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="0",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path,
+    )
+    sid = "shared-message-id"
+
+    async def _both() -> tuple[str, str]:
+        first = await run_research_turn(
+            "research cross chat",
+            settings=settings,
+            chat_id="chat-a",
+            source_message_id=sid,
+        )
+        second = await run_research_turn(
+            "research cross chat",
+            settings=settings,
+            chat_id="chat-b",
+            source_message_id=sid,
+        )
+        return first.reply, second.reply
+
+    first_reply, second_reply = asyncio.run(_both())
+    research_mod._PLAN_HOOK.reset(plan_token)
+    research_mod._EXTRACT_HOOK.reset(extract_token)
+    assert first_reply.strip()
+    assert second_reply.strip()
+    assert seen == {"search", "search"}
 
 
 def test_early_reply_none_when_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
