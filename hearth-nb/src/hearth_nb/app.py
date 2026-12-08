@@ -768,7 +768,7 @@ async def chat(
         redact_send_trace_user_message,
     )
 
-    is_send_turn = intent == TurnIntent.GATED_SEND
+    is_send_turn = intent is not None and intent.value == "gated_send"
     traced_user_message = redact_send_trace_user_message(user_text, is_send_turn=is_send_turn)
     with trace_db.turn_trace(
         settings,
