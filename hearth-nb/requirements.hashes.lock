@@ -1514,6 +1514,8 @@ nanobot-ai==0.4.2 \
     --hash=sha256:bfe9488ec0703ea624cbcba9a916e09bdc63b98831e19a912c94a2be652dd3f0 \
     --hash=sha256:e41ce2bb607485ee37c57716576929f15cf04d455d34b9480be8a30cd347bff9
     # via hearth-nb (hearth-nb/pyproject.toml)
+ocrmac==1.0.1; sys_platform == "darwin" \
+    --hash=sha256:1cef25426f7ae6bbd57fe3dc5553b25461ae8ad0d2b428a9bbadbf5907349024
 oauth-cli-kit==0.1.6 \
     --hash=sha256:7252f57e1a2f9dba7a94894c11b979f83884b3c88af3b4fe0206370a2b120499 \
     --hash=sha256:d4a73beae7333ae642a9e5766ab0a04de53279667fefdf064c23db77a3494e7f

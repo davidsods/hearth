@@ -1,0 +1,139 @@
+# HEA-87 photo OCR eval. Run on a Mac with real ocrmac and --engine nb, e.g.:
+#   HEARTH_NB_PHOTOS_ENABLED=1 python -m hearth_nb.eval --dataset evals/hea87-photos.yaml --engine nb
+# Hermetic CI skips these cases (requires_ocrmac). Fixture PNGs live under evals/fixtures/photos/.
+name: hea87-photos
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea87_receipt_total
+    inputs:
+      prompt: What is the TOTAL on this receipt? Reply with the amount only.
+    metadata:
+      area: photos
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/receipt.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      expected_skip_reason: requires_ocrmac (Mac + ocrmac only)
+      mock_reply: "42.50"
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - "42.50"
+  - name: hea87_screenshot_token
+    inputs:
+      prompt: What is the HEARTH-SCREEN-TOKEN value in this screenshot?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/screenshot.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: HEARTH-SCREEN-TOKEN
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - HEARTH-SCREEN-TOKEN
+  - name: hea87_sign_zone
+    inputs:
+      prompt: What ZONE number is on the sign?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/sign.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: HEARTH-07
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - HEARTH-07
+  - name: hea87_printed_needle
+    inputs:
+      prompt: Quote the needle phrase from this page.
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/printed_page.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: HEARTH-PRINT-42
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - HEARTH-PRINT-42
+  - name: hea87_memo_ticket
+    inputs:
+      prompt: Which ticket should we ship according to this memo?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/memo.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: HEA-87
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - HEA-87
+  - name: hea87_label_sku
+    inputs:
+      prompt: What is the SKU on this label?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/label.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: HEARTH-SKU-991
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - HEARTH-SKU-991
+  - name: hea87_invoice_amount
+    inputs:
+      prompt: What amount is due on this invoice?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/invoice.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: "1200.00"
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - "1200"
+  - name: hea87_hours_open
+    inputs:
+      prompt: When does this shop close on weekdays?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/hours.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: "5 PM"
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - "5"
+  - name: hea87_ticket_seat
+    inputs:
+      prompt: What seat is on this ticket?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/ticket.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: B12
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - B12
+  - name: hea87_blank_honest
+    inputs:
+      prompt: What does this image say?
+    metadata:
+      flag: HEARTH_NB_PHOTOS_ENABLED
+      photo_path: evals/fixtures/photos/blank.png
+      requires_ocrmac: true
+      ci_skip_hermetic: true
+      mock_reply: can't read any text
+    evaluators:
+      - HearthBehaviorCheck:
+          require_substrings:
+            - "can't read any text"

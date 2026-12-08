@@ -1,0 +1,129 @@
+"""Inbound Telegram photo OCR and model-backed Q&A."""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from hearth_nb.documents.pipeline import document_turn_route
+from hearth_nb.photos import photos_enabled
+from hearth_nb.photos.limits import (
+    NO_TEXT_REPLY,
+    OCR_FAILED_REPLY,
+    OCR_SETUP_REPLY,
+    max_ocr_text_chars,
+    max_photo_bytes,
+    oversize_photo_reply,
+)
+from hearth_nb.photos.ocr import OcrError, PhotoOcrBackend, resolve_photo_ocr_backend
+from hearth_nb.photos.prompt import render_image_text_message, user_messages_for_image_turn
+from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.turn_policy import route_turn
+
+if TYPE_CHECKING:
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.approvals import ApprovalGate
+
+logger = logging.getLogger(__name__)
+
+_PHOTO_TURN_FAILURE = "Sorry, I could not process that image."
+
+
+def _log_image_ocr(*, byte_size: int, text_len: int, path: Path) -> None:
+    digest = ""
+    if path.is_file():
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    logger.info(
+        "photo ocr complete bytes=%s sha256_prefix=%s ocr_chars=%s",
+        byte_size,
+        digest,
+        text_len,
+    )
+
+
+async def prepare_photo_turn(
+    settings: HearthSettings,
+    *,
+    download_path: Path,
+    declared_bytes: int | None,
+    ocr_backend: PhotoOcrBackend | None = None,
+) -> tuple[str | None, str | None]:
+    """Return ``(image_text_block, immediate_reply)``; block is None when immediate is set."""
+    if not photos_enabled():
+        return None, None
+    limit = max_photo_bytes()
+    size = declared_bytes
+    if download_path.is_file():
+        size = download_path.stat().st_size
+    if size is not None and size > limit:
+        return None, oversize_photo_reply(limit)
+    engine = ocr_backend or resolve_photo_ocr_backend()
+    if engine is None:
+        return None, OCR_SETUP_REPLY
+    try:
+        result = await engine.recognize_image(download_path)
+    except OcrError:
+        logger.warning("photo ocr backend error", exc_info=True)
+        return None, OCR_FAILED_REPLY
+    except Exception:
+        logger.warning("photo ocr failed", exc_info=True)
+        return None, OCR_FAILED_REPLY
+    cleaned = sanitize_document_text(result.text)
+    char_cap = max_ocr_text_chars()
+    if len(cleaned) > char_cap:
+        cleaned = cleaned[:char_cap]
+    _log_image_ocr(
+        byte_size=int(size or 0),
+        text_len=len(cleaned),
+        path=download_path,
+    )
+    if not cleaned:
+        return None, NO_TEXT_REPLY
+    block = render_image_text_message(excerpt=cleaned)
+    return block, None
+
+
+async def deliver_inbound_photo_turn(
+    settings: HearthSettings,
+    chat_id: str,
+    caption: str,
+    *,
+    download_path: Path,
+    declared_bytes: int | None,
+    approval_gate: ApprovalGate | None = None,
+    ocr_backend: PhotoOcrBackend | None = None,
+) -> str:
+    if not photos_enabled():
+        return ""
+    block, immediate = await prepare_photo_turn(
+        settings,
+        download_path=download_path,
+        declared_bytes=declared_bytes,
+        ocr_backend=ocr_backend,
+    )
+    if immediate is not None:
+        return immediate
+    if not block:
+        return _PHOTO_TURN_FAILURE
+    user_text = (caption or "").strip() or "What does this say?"
+    from hearth_nb.app import chat
+
+    base_route = route_turn(user_text)
+    turn_route = document_turn_route(base_route, user_text)
+    task_message = user_messages_for_image_turn(image_block=block, user_text=user_text)[1]
+    try:
+        return await chat(
+            user_text,
+            settings=settings,
+            uploaded_file_context=block,
+            model_user_text=task_message,
+            turn_route=turn_route,
+            chat_id=chat_id,
+            trace_channel="telegram",
+            approval_gate=approval_gate,
+        )
+    except Exception:
+        logger.exception("photo chat failed")
+        return _PHOTO_TURN_FAILURE

@@ -445,6 +445,13 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             logger.info("dropping telegram chat_id=%s", chat_id)
             return
+        from hearth_nb.photos import photos_enabled
+
+        if photos_enabled():
+            photo = getattr(message, "photo", None)
+            if photo is not None:
+                await self._process_inbound_photo(message, int(chat_id), photo)
+                return
         document = getattr(message, "document", None)
         if document is not None:
             await self._process_inbound_document(message, int(chat_id), document)
@@ -538,6 +545,111 @@ class HearthTelegramChannel(TelegramChannel):
         finally:
             voice_temp_cleanup(tmp_dir)
 
+    async def _process_inbound_photo(
+        self, message: object, chat_id: int, photo: object
+    ) -> None:
+        from hearth_nb.photos.limits import PHOTO_DOWNLOAD_ERROR_REPLY
+        from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
+        from hearth_nb.photos.telegram_photo import (
+            caption_from_message,
+            largest_photo_file_id,
+            make_photo_download_dir,
+            photo_temp_cleanup,
+        )
+        caption = caption_from_message(message)
+        file_id = largest_photo_file_id(photo if isinstance(photo, (list, tuple)) else [photo])
+        file_size = None
+        if isinstance(photo, (list, tuple)) and photo:
+            file_size = getattr(max(photo, key=lambda p: getattr(p, "file_size", 0) or 0), "file_size", None)
+        tmp_dir: Path | None = None
+        try:
+            if self._app is None or not file_id:
+                await self.send(
+                    OutboundMessage(
+                        channel="telegram",
+                        chat_id=str(chat_id),
+                        content=PHOTO_DOWNLOAD_ERROR_REPLY,
+                    )
+                )
+                return
+            tmp_dir = make_photo_download_dir(self._settings.data_dir)
+            path = tmp_dir / "photo.jpg"
+            tg_file = await self._app.bot.get_file(file_id)
+            await tg_file.download_to_drive(custom_path=str(path))
+            reply = await deliver_inbound_photo_turn(
+                self._settings,
+                str(chat_id),
+                caption,
+                download_path=path,
+                declared_bytes=int(file_size) if file_size is not None else None,
+            )
+            if reply:
+                await self.send(
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
+                )
+        except Exception:
+            logger.warning("Telegram photo download failed", exc_info=True)
+            await self.send(
+                OutboundMessage(
+                    channel="telegram",
+                    chat_id=str(chat_id),
+                    content=PHOTO_DOWNLOAD_ERROR_REPLY,
+                )
+            )
+        finally:
+            photo_temp_cleanup(tmp_dir)
+
+    async def _process_inbound_image_document(
+        self, message: object, chat_id: int, document: object
+    ) -> None:
+        from hearth_nb.documents.files import make_download_dir
+        from hearth_nb.documents.classify import safe_display_name
+        from hearth_nb.photos.limits import PHOTO_DOWNLOAD_ERROR_REPLY
+        from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
+        from hearth_nb.photos.telegram_photo import caption_from_message, photo_temp_cleanup
+        caption = caption_from_message(message)
+        file_name = getattr(document, "file_name", None)
+        mime_type = getattr(document, "mime_type", None)
+        filename = fallback_filename(file_name, mime_type)
+        file_size = getattr(document, "file_size", None)
+        tmp_dir: Path | None = None
+        try:
+            if self._app is None:
+                await self.send(
+                    OutboundMessage(
+                        channel="telegram",
+                        chat_id=str(chat_id),
+                        content=PHOTO_DOWNLOAD_ERROR_REPLY,
+                    )
+                )
+                return
+            tmp_dir = make_download_dir(self._settings.data_dir)
+            path = tmp_dir / safe_display_name(filename or "photo.jpg")
+            tg_file = await self._app.bot.get_file(getattr(document, "file_id"))
+            await tg_file.download_to_drive(custom_path=str(path))
+            reply = await deliver_inbound_photo_turn(
+                self._settings,
+                str(chat_id),
+                caption,
+                download_path=path,
+                declared_bytes=int(file_size) if file_size is not None else None,
+            )
+            if reply:
+                await self.send(
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
+                )
+        except Exception:
+            logger.warning("Telegram image document download failed", exc_info=True)
+            await self.send(
+                OutboundMessage(
+                    channel="telegram",
+                    chat_id=str(chat_id),
+                    content=PHOTO_DOWNLOAD_ERROR_REPLY,
+                )
+            )
+        finally:
+            photo_temp_cleanup(tmp_dir)
+
     async def _process_inbound_document(
         self, message: object, chat_id: int, document: object
     ) -> None:
@@ -545,6 +657,14 @@ class HearthTelegramChannel(TelegramChannel):
         caption = str(getattr(message, "caption", None) or "").strip()
         file_name = getattr(document, "file_name", None)
         mime_type = getattr(document, "mime_type", None)
+        from hearth_nb.photos import photos_enabled
+        from hearth_nb.photos.classify import is_image_document
+
+        if photos_enabled() and is_image_document(
+            fallback_filename(file_name, mime_type), mime_type
+        ):
+            await self._process_inbound_image_document(message, int(chat_id), document)
+            return
         filename = fallback_filename(file_name, mime_type)
         file_key = safe_file_key(
             getattr(document, "file_unique_id", None) or getattr(document, "file_id", "")
