@@ -87,6 +87,38 @@ def _check_telegram_token_source() -> CheckResult:
     )
 
 
+def _check_os_egress_sandbox() -> CheckResult:
+    from hearth_nb.os_egress import os_egress_enforce_enabled
+    from hearth_nb.os_egress import sandbox_active
+
+    if not os_egress_enforce_enabled():
+        return CheckResult(
+            name="os_egress_sandbox",
+            ok=True,
+            detail="OS egress enforcement is off (default).",
+        )
+    if sys.platform != "darwin":
+        return CheckResult(
+            name="os_egress_sandbox",
+            ok=False,
+            detail="HEARTH_NB_OS_EGRESS_ENFORCE is set but requires macOS.",
+        )
+    if sandbox_active():
+        return CheckResult(
+            name="os_egress_sandbox",
+            ok=True,
+            detail="Process is running under the OS egress sandbox wrapper.",
+        )
+    return CheckResult(
+        name="os_egress_sandbox",
+        ok=False,
+        detail=(
+            "HEARTH_NB_OS_EGRESS_ENFORCE is on without HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE; "
+            "start via scripts/hearth-nb-os-egress-wrap.sh (LaunchAgent template)."
+        ),
+    )
+
+
 def _check_ollama_loopback() -> CheckResult:
     from hearth_nb.app import load_settings
     from hearth_nb.status_cli import _loopback_ollama_root
@@ -118,6 +150,7 @@ def run_doctor(
     ver = tuple(version) if version is not None else tuple(sys.version_info[:3])
     runners = checks or [
         lambda: _check_python(ver),
+        _check_os_egress_sandbox,
         _check_telegram_token_source,
         _check_data_dir_writable,
         _check_ollama_loopback,

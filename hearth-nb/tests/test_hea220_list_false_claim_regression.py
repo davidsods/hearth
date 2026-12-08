@@ -176,5 +176,12 @@ def test_hea220_false_list_add_claim_corrected(
     expected = MSG_LIST if lists_enabled else MSG_STUB_LISTS
     assert reply == expected
     assert _FALSE_CLAIM not in reply
+    import sqlite3
+
     db = lists_db_path()
-    assert not db.exists() or db.stat().st_size == 0
+    if db.is_file():
+        with sqlite3.connect(db) as conn:
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='list_items'"
+            ).fetchone():
+                assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone()[0] == 0

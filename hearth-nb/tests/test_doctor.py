@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from hearth_nb.doctor import (
     CheckResult,
     _check_data_dir_writable,
+    _check_os_egress_sandbox,
     _check_python,
     run_doctor,
 )
@@ -19,6 +21,7 @@ def test_doctor_reports_all_check_names(capsys: pytest.CaptureFixture[str], monk
     monkeypatch.setenv("HEARTH_DATA_DIR", "/tmp/hearth-doctor-test-data")
     results = [
         CheckResult("python", True, "ok"),
+        CheckResult("os_egress_sandbox", True, "ok"),
         CheckResult("telegram_token", True, "ok"),
         CheckResult("data_dir", True, "ok"),
         CheckResult("ollama", True, "ok"),
@@ -31,13 +34,28 @@ def test_doctor_reports_all_check_names(capsys: pytest.CaptureFixture[str], monk
             lambda r=results[1]: r,
             lambda r=results[2]: r,
             lambda r=results[3]: r,
+            lambda r=results[4]: r,
         ],
     )
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     names = [item["name"] for item in payload["checks"]]
-    assert names == ["python", "telegram_token", "data_dir", "ollama"]
+    assert names == ["python", "os_egress_sandbox", "telegram_token", "data_dir", "ollama"]
+
+
+def test_doctor_os_egress_fails_when_enforce_on_without_sandbox_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_OS_EGRESS_ENFORCE", "1")
+    monkeypatch.delenv("HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE", raising=False)
+    result = _check_os_egress_sandbox()
+    if sys.platform == "darwin":
+        assert result.ok is False
+        assert "SANDBOX_ACTIVE" in result.detail
+    else:
+        assert result.ok is False
+        assert "macOS" in result.detail
 
 
 def test_doctor_fails_when_data_dir_is_not_writable(

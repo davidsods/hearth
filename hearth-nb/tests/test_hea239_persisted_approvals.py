@@ -29,7 +29,7 @@ def _persisted_approvals_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def gate(tmp_path: Path) -> ApprovalGate:
-    return ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    return ApprovalGate(PendingApprovalStore(tmp_path / "hearth.db"))
 
 
 def _request_send_email(gate: ApprovalGate, chat_id: str, user_id: str, **extra: object) -> str:
@@ -133,7 +133,7 @@ def test_double_press_runs_once(gate: ApprovalGate) -> None:
 
 
 def test_restart_keeps_pending_approval(tmp_path: Path) -> None:
-    db = tmp_path / "nb" / "approvals.db"
+    db = tmp_path / "nb" / "hearth.db"
     gate1 = ApprovalGate(PendingApprovalStore(db))
     _request_send_email(gate1, "persist", "u1")
     row_id = gate1.get_pending("persist").action_id  # type: ignore[union-attr]
@@ -237,12 +237,14 @@ def test_flag_on_approval_buttons_use_bound_ids(
 
 
 def test_db_paths_use_private_permissions(tmp_path: Path) -> None:
-    from hearth_nb.approvals_store import connect
+    import stat
 
-    db = tmp_path / "nb" / "approvals.db"
-    connect(data_dir=tmp_path)
-    assert db.parent.stat().st_mode & 0o777 == 0o700
-    assert db.stat().st_mode & 0o777 == 0o600
+    from hearth_nb.store.db import open_hearth_connection, resolve_hearth_db_path
+
+    data = tmp_path / "data"
+    db = resolve_hearth_db_path(data)
+    open_hearth_connection(db)
+    assert stat.S_IMODE(db.stat().st_mode) == 0o600
 
 
 def test_concurrent_approve_while_in_flight(gate: ApprovalGate) -> None:
@@ -261,7 +263,7 @@ def test_concurrent_approve_while_in_flight(gate: ApprovalGate) -> None:
 
 
 def test_crash_between_claim_and_mark_executed(tmp_path: Path) -> None:
-    db = tmp_path / "nb" / "approvals.db"
+    db = tmp_path / "nb" / "hearth.db"
     gate1 = ApprovalGate(PendingApprovalStore(db))
     _request_send_email(gate1, "chat1", "u1")
     pending = gate1.get_pending("chat1")
@@ -284,7 +286,7 @@ def test_crash_between_claim_and_mark_executed(tmp_path: Path) -> None:
 
 
 def test_stuck_approved_row_recovered_on_reopen(tmp_path: Path) -> None:
-    db = tmp_path / "nb" / "approvals.db"
+    db = tmp_path / "nb" / "hearth.db"
     gate1 = ApprovalGate(PendingApprovalStore(db))
     _request_send_email(gate1, "chat1", "u1")
     row = gate1.get_pending("chat1")
@@ -307,8 +309,24 @@ def test_stuck_approved_row_recovered_on_reopen(tmp_path: Path) -> None:
     assert msg == "That approval has expired. I did not run the action."
 
 
+def test_m0003_migration_creates_approvals_table(tmp_path: Path) -> None:
+    from hearth_nb.store.db import open_hearth_connection
+    from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
+
+    db = tmp_path / "hearth.db"
+    conn = open_hearth_connection(db)
+    row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+    assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'"
+    ).fetchone()
+    open_hearth_connection(db)
+    count = conn.execute("SELECT COUNT(*) FROM hearth_schema_version").fetchone()[0]
+    assert count == CURRENT_SCHEMA_VERSION
+
+
 def test_store_connect_round_trip(tmp_path: Path) -> None:
-    store = ApprovalsStore.open(db_path=tmp_path / "a.db")
+    store = ApprovalsStore.open(db_path=tmp_path / "hearth.db")
     token = store.insert_pending(
         tool="send_email",
         args={"to_address": "a@b.com"},

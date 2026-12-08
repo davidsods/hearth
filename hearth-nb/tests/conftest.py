@@ -28,3 +28,18 @@ def _clear_egress_audit_session_after_test() -> None:
     from hearth_nb.egress_logger import clear_egress_audit_session
 
     clear_egress_audit_session()
+
+
+@pytest.fixture(autouse=True)
+def _reset_hearth_store_caches_between_tests() -> None:
+    from hearth_nb.action_journal import reset_journal_store_for_tests
+    from hearth_nb.lists.runtime import reset_lists_store_for_tests
+    from hearth_nb.store.db import reset_hearth_db_cache_for_tests
+
+    reset_hearth_db_cache_for_tests()
+    reset_lists_store_for_tests()
+    reset_journal_store_for_tests()
+    yield
+    reset_hearth_db_cache_for_tests()
+    reset_lists_store_for_tests()
+    reset_journal_store_for_tests()

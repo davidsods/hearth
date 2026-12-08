@@ -1,4 +1,4 @@
-"""Hermetic regression coverage for HEA-207's fixed no-account search loop."""
+"""Hermetic regression coverage for HEA-207 search backend chain."""
 
 from __future__ import annotations
 
@@ -41,41 +41,89 @@ def _reset(monkeypatch) -> None:
     runtime._BACKEND_COOLDOWNS.clear()
     runtime._SESSION_BLOCKED_BACKENDS.clear()
     monkeypatch.setattr("ddgs.DDGS", _DDGS)
+    monkeypatch.setattr(runtime, "_uniform", lambda _a, _b: 1.0)
     monkeypatch.delenv("HEARTH_NB_TAVILY_ENABLED", raising=False)
 
 
-def test_429_rotates_to_second_backend_and_closes_every_client(monkeypatch) -> None:
+def test_429_retries_with_backoff_then_rotates_backend(monkeypatch) -> None:
     _reset(monkeypatch)
     backoffs: list[float] = []
     monkeypatch.setattr(runtime, "_sleep", backoffs.append)
-    _DDGS.outcomes = {"yahoo": RuntimeError("HTTP 429"), "startpage": [{"href": "https://ok.test"}]}
+    _DDGS.outcomes = {
+        "duckduckgo": RuntimeError("HTTP 429"),
+        "yahoo": [{"href": "https://ok.test"}],
+    }
     assert runtime.search_web_sync("hello") == "Search results:\nhttps://ok.test"
-    assert _DDGS.calls == ["yahoo", "startpage"]
-    assert _DDGS.closed == ["yahoo", "startpage"]
-    assert "yahoo" in runtime._BACKEND_COOLDOWNS
-    assert backoffs == [0.5]
+    assert _DDGS.calls == ["duckduckgo", "duckduckgo", "yahoo"]
+    assert "duckduckgo" in runtime._BACKEND_COOLDOWNS
+    assert len(backoffs) == 1
+    assert backoffs[0] == runtime._INITIAL_BACKOFF_SECONDS * 1.0
+
+
+def test_empty_results_rotate_without_stopping(monkeypatch) -> None:
+    _reset(monkeypatch)
+    _DDGS.outcomes = {
+        "duckduckgo": [],
+        "yahoo": [],
+        "brave": [{"href": "https://ok.test"}],
+    }
+    body = runtime.search_web_sync("hello")
+    assert body == "Search results:\nhttps://ok.test"
+    assert _DDGS.calls == ["duckduckgo", "yahoo", "brave"]
+
+
+def test_all_backends_fail_user_message_has_no_traceback(monkeypatch) -> None:
+    _reset(monkeypatch)
+    _DDGS.outcomes = {name: [] for name in runtime._SEARCH_BACKENDS}
+    body = runtime.search_web_sync("hello")
+    assert body == runtime.SEARCH_ALL_BACKENDS_FAILED_MESSAGE
+    assert "Traceback" not in body
+    assert "DDGSException" not in body
+    assert _DDGS.calls == list(runtime._SEARCH_BACKENDS)
 
 
 def test_403_blocks_backend_for_session(monkeypatch) -> None:
     _reset(monkeypatch)
-    _DDGS.outcomes = {"yahoo": RuntimeError("HTTP 403"), "startpage": [{"href": "https://ok.test"}]}
+    _DDGS.outcomes = {
+        "duckduckgo": RuntimeError("HTTP 403"),
+        "yahoo": [{"href": "https://ok.test"}],
+    }
     runtime.search_web_sync("first")
     runtime.search_web_sync("second")
-    assert _DDGS.calls == ["yahoo", "startpage", "startpage"]
+    assert _DDGS.calls == ["duckduckgo", "yahoo", "yahoo"]
 
 
-def test_only_fixed_enabled_backends_are_requested(monkeypatch) -> None:
+def test_only_explicit_backends_are_requested(monkeypatch) -> None:
     _reset(monkeypatch)
-    _DDGS.outcomes = {"yahoo": [{"href": "https://ok.test"}]}
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://ok.test"}]}
     runtime.search_web_sync("hello")
-    assert _DDGS.calls == ["yahoo"]
-    assert "auto" not in _DDGS.calls
+    assert _DDGS.calls == ["duckduckgo"]
+    assert set(runtime._SEARCH_BACKENDS) == {"duckduckgo", "yahoo", "brave"}
+    assert "auto" not in runtime._SEARCH_BACKENDS
 
 
 def test_empty_query_is_unchanged(monkeypatch) -> None:
     _reset(monkeypatch)
     assert runtime.search_web_sync(" ") == "TOOL_ERROR: empty search query"
     assert not _DDGS.calls
+
+
+def test_wall_time_cap_stops_before_last_backend(monkeypatch) -> None:
+    _reset(monkeypatch)
+    clock = {"t": 0.0}
+
+    def monotonic() -> float:
+        return clock["t"]
+
+    def sleep(delay: float) -> None:
+        clock["t"] += delay
+
+    monkeypatch.setattr(runtime.time, "monotonic", monotonic)
+    monkeypatch.setattr(runtime, "_sleep", sleep)
+    _DDGS.outcomes = {"duckduckgo": RuntimeError("HTTP 429")}
+    body = runtime.search_web_sync("hello")
+    assert body == runtime.SEARCH_ALL_BACKENDS_FAILED_MESSAGE
+    assert clock["t"] <= runtime._MAX_WALL_SECONDS + 0.01
 
 
 def test_eval_hook_and_flag_off_behavior_are_unchanged(monkeypatch) -> None:
@@ -96,7 +144,40 @@ def test_eval_hook_and_flag_off_behavior_are_unchanged(monkeypatch) -> None:
         runtime.clear_eval_web_transport()
 
 
-def test_new_egress_hosts_are_declared() -> None:
-    from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
+def test_disabled_or_unknown_backend_never_widens_engine_set(monkeypatch) -> None:
+    _reset(monkeypatch)
+    monkeypatch.setattr(
+        runtime,
+        "_SEARCH_BACKENDS",
+        ("duckduckgo", "bing", "not_a_backend", "brave"),
+    )
+    _DDGS.outcomes = {
+        "duckduckgo": [],
+        "brave": [{"href": "https://ok.test"}],
+    }
+    body = runtime.search_web_sync("hello")
+    assert body == "Search results:\nhttps://ok.test"
+    assert _DDGS.calls == ["duckduckgo", "brave"]
+    assert "bing" not in _DDGS.calls
+    assert "not_a_backend" not in _DDGS.calls
+    assert "auto" not in _DDGS.calls
 
-    assert {"search.yahoo.com", "www.startpage.com", "www.mojeek.com", "api.tavily.com"} <= SEARCH_WEB_BACKEND_HOSTS
+
+def test_each_rotation_backend_maps_to_declared_egress_hosts() -> None:
+    from ddgs.engines import ENGINES
+
+    from hearth_nb.egress_hosts import (
+        SEARCH_WEB_BACKEND_HOSTS,
+        SEARCH_WEB_DDGS_BACKEND_HOSTS,
+        SEARCH_WEB_DDGS_BACKENDS,
+        TAVILY_SEARCH_HOSTS,
+    )
+
+    enabled_text = frozenset(ENGINES.get("text", {}))
+    assert runtime._SEARCH_BACKENDS == SEARCH_WEB_DDGS_BACKENDS
+    for backend in SEARCH_WEB_DDGS_BACKENDS:
+        assert backend in enabled_text, f"ddgs backend {backend!r} is disabled or missing"
+        declared = SEARCH_WEB_DDGS_BACKEND_HOSTS.get(backend, frozenset())
+        assert declared, f"missing host map for ddgs backend {backend!r}"
+        assert declared <= SEARCH_WEB_BACKEND_HOSTS
+    assert TAVILY_SEARCH_HOSTS <= SEARCH_WEB_BACKEND_HOSTS

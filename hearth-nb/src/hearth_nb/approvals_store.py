@@ -1,4 +1,4 @@
-"""SQLite-backed approval rows (HEA-239). Single ``connect`` for HEA-243 cutover."""
+"""SQLite-backed approval rows (HEA-239) in unified ``hearth.db`` (HEA-243)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,9 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
+
+from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
+from hearth_nb.store.migrate import apply_migrations
 
 _LEGACY_TABLE = "pending_approvals"
 
@@ -29,8 +32,6 @@ ClaimKind = Literal["ok", "forged", "expired", "gone", "replay", "in_flight"]
 _STUCK_APPROVED_OUTCOME = (
     "That approval was interrupted before it finished. I did not run the action."
 )
-_DB_FILE_MODE = 0o600
-_DB_DIR_MODE = 0o700
 
 
 def default_approval_ttl_seconds() -> int:
@@ -38,45 +39,6 @@ def default_approval_ttl_seconds() -> int:
     if raw.isdigit():
         return max(60, int(raw))
     return 24 * 3600
-
-
-def approvals_db_path(data_dir: Path) -> Path:
-    return Path(data_dir) / "nb" / "approvals.db"
-
-
-def _chmod_db_family(path: Path) -> None:
-    for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
-        if candidate.exists():
-            os.chmod(candidate, _DB_FILE_MODE)
-
-
-def _prepare_db_path(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, _DB_DIR_MODE)
-    if path.exists():
-        _chmod_db_family(path)
-
-
-def connect(
-    data_dir: Path | None = None,
-    *,
-    db_path: Path | str | None = None,
-) -> sqlite3.Connection:
-    """Open the approvals database and ensure schema (stdlib sqlite3 only)."""
-    if db_path is None:
-        if data_dir is None:
-            raise ValueError("connect requires data_dir or db_path")
-        path = approvals_db_path(data_dir)
-    else:
-        path = Path(db_path) if str(db_path) != ":memory:" else Path(":memory:")
-    if str(path) != ":memory:":
-        _prepare_db_path(path)
-    conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
-    conn.row_factory = sqlite3.Row
-    _ensure_schema(conn)
-    if str(path) != ":memory:":
-        _chmod_db_family(path)
-    return conn
 
 
 def _utc_now() -> datetime:
@@ -91,40 +53,10 @@ def _parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
-def _ensure_schema(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS approvals ("
-        "id TEXT PRIMARY KEY, "
-        "tool TEXT NOT NULL, "
-        "args_json TEXT NOT NULL, "
-        "description TEXT NOT NULL, "
-        "impact TEXT NOT NULL, "
-        "created_at TEXT NOT NULL, "
-        "expires_at TEXT NOT NULL, "
-        "chat_id TEXT NOT NULL, "
-        "user_id TEXT NOT NULL, "
-        "status TEXT NOT NULL, "
-        "outcome_message TEXT, "
-        "extra_json TEXT)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_approvals_chat_user_status "
-        "ON approvals(chat_id, user_id, status)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_approvals_chat_status "
-        "ON approvals(chat_id, status)"
-    )
-    conn.execute(
-        f"CREATE TABLE IF NOT EXISTS {_LEGACY_TABLE} ("
-        "chat_id TEXT PRIMARY KEY, "
-        "action_type TEXT NOT NULL, "
-        "payload_json TEXT NOT NULL, "
-        "created_at TEXT NOT NULL)"
-    )
-    conn.commit()
-    _migrate_legacy_pending(conn)
+def _on_store_open(conn: sqlite3.Connection) -> None:
+    """One-time safety work when the persisted store opens (flag may be on)."""
     _recover_stuck_approved_rows(conn)
+    _migrate_legacy_pending(conn)
 
 
 def _recover_stuck_approved_rows(conn: sqlite3.Connection) -> None:
@@ -287,9 +219,16 @@ def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
 
 
 class ApprovalsStore:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        lock: threading.RLock | None = None,
+    ) -> None:
         self._conn = conn
-        self._lock = threading.RLock()
+        self._lock = lock or threading.RLock()
+        with self._lock:
+            _on_store_open(self._conn)
 
     def _legacy_clear_chat(self, chat_id: str, *, locked: bool = False) -> None:
         def _run() -> None:
@@ -341,7 +280,28 @@ class ApprovalsStore:
         *,
         db_path: Path | str | None = None,
     ) -> ApprovalsStore:
-        return cls(connect(data_dir, db_path=db_path))
+        if db_path is not None and str(db_path) == ":memory:":
+            conn = sqlite3.connect(":memory:", check_same_thread=False, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            apply_migrations(conn)
+            conn.commit()
+            return cls(conn)
+
+        if db_path is not None:
+            path = Path(db_path).expanduser()
+        elif data_dir is not None:
+            path = resolve_hearth_db_path(Path(data_dir))
+        else:
+            raise ValueError("ApprovalsStore.open requires data_dir or db_path")
+
+        shared = lookup_hearth_handle(path)
+        if shared is not None:
+            return cls(shared.conn, lock=shared.lock)
+        conn = open_hearth_connection(path)
+        shared = lookup_hearth_handle(path)
+        if shared is not None:
+            return cls(shared.conn, lock=shared.lock)
+        return cls(conn)
 
     def insert_pending(
         self,

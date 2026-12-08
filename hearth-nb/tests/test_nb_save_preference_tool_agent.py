@@ -18,7 +18,7 @@ from hearth_nb.document_memory import hearth_db_store, resolve_hearth_db_path
 from hearth_nb.preference_turn import SavePreferenceTool as TurnSavePreferenceTool
 from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 from hearth_nb.tools.gated import ApprovalGatedTool
-from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool, _db_path
+from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import build_routed_tool_registry
 from hearth_nb.turn_policy import route_turn
@@ -113,8 +113,9 @@ def test_document_preference_value_in_file_via_registry(
     assert fact is not None
     assert fact.value == "metric"
     if preference_turn_flag == "0":
-        assert _db_path().is_file()
-        row = sqlite3.connect(_db_path()).execute(
+        hearth_db = resolve_hearth_db_path(settings.data_dir)
+        assert hearth_db.is_file()
+        row = sqlite3.connect(hearth_db).execute(
             "SELECT value FROM preferences WHERE key = ?", ("units",)
         ).fetchone()
         assert row is not None and row[0] == "metric"

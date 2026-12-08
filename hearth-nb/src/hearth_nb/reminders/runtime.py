@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
 
+from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from nanobot.cron.service import CronJobSkippedError, CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
@@ -23,10 +24,10 @@ _ACTIVE: ReminderService | None = None
 
 
 def nb_reminders_enabled() -> bool:
-    """Default on; set HEARTH_NB_REMINDERS_ENABLED=0 to disable reminder tools."""
+    """Default off; set HEARTH_NB_REMINDERS_ENABLED=1 to expose reminder tools."""
     raw = os.environ.get("HEARTH_NB_REMINDERS_ENABLED")
     if raw is None or not str(raw).strip():
-        return True
+        return False
     return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
@@ -61,10 +62,29 @@ class ReminderTurnContext:
 
 
 _TURN: ContextVar[ReminderTurnContext | None] = ContextVar("nb_rem_turn", default=None)
+_TURN_SOURCE_ANCHOR: ContextVar[str | None] = ContextVar("nb_rem_source_anchor", default=None)
+
+
+def reset_reminder_turn_source_anchor() -> None:
+    _TURN_SOURCE_ANCHOR.set(None)
+
+
+def resolve_reminder_source_message_id(explicit: str | None) -> str:
+    """One synthetic nb-turn id per async turn when Telegram does not supply a message id."""
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    anchored = _TURN_SOURCE_ANCHOR.get()
+    if anchored:
+        return anchored
+    new_id = f"nb-turn:{uuid.uuid4()}"
+    _TURN_SOURCE_ANCHOR.set(new_id)
+    return new_id
 
 
 def set_reminder_turn_context(ctx: ReminderTurnContext | None) -> None:
     _TURN.set(ctx)
+    if ctx is None:
+        _TURN_SOURCE_ANCHOR.set(None)
 
 
 def get_reminder_turn_context() -> ReminderTurnContext | None:
@@ -105,20 +125,20 @@ def format_reminder_list(items: list[Reminder]) -> str:
 
 class SQLiteReminderStore:
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._c = sqlite3.connect(path, check_same_thread=False)
-        self._c.row_factory = sqlite3.Row
-        with self._lock:
-            self._c.execute(
-                "CREATE TABLE IF NOT EXISTS reminders (id TEXT PRIMARY KEY,"
-                " source_message_id TEXT UNIQUE, chat_id TEXT, text TEXT, due_at_utc TEXT,"
-                " tz TEXT, status TEXT, created_at TEXT)"
-            )
-            self._c.commit()
+        self.path = path.expanduser()
+        shared = lookup_hearth_handle(self.path)
+        if shared is not None:
+            self._lock = shared.lock
+            self._c = shared.conn
+            self._shared = True
+        else:
+            self._c = open_hearth_connection(self.path)
+            self._lock = threading.RLock()
+            self._shared = False
 
     def close(self) -> None:
-        self._c.close()
+        if not self._shared:
+            self._c.close()
 
     def _one(self, row: sqlite3.Row | None) -> Reminder | None:
         return Reminder(**dict(row)) if row else None
@@ -193,7 +213,8 @@ class ReminderService:
     ) -> None:
         nb = data_dir / "nb"
         nb.mkdir(parents=True, exist_ok=True)
-        self.store = SQLiteReminderStore(nb / "reminders.db")
+        get_hearth_db(data_dir)
+        self.store = SQLiteReminderStore(resolve_hearth_db_path(data_dir))
         self._cron = CronService(nb / "cron" / "jobs.json", on_job=self._on_job)
         self._deliver = deliver
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))

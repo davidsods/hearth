@@ -13,6 +13,8 @@ _PAYLOAD_META_KEYS = frozenset({
     "impact",
     "summary",
     "_hearth_chat_id",
+    "_hearth_user_turn_text",
+    "_hearth_source_message_id",
     "action_id",
     "supersedes_action_id",
     "confirm_shown",

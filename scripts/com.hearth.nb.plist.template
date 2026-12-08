@@ -22,6 +22,8 @@
 		<string>com.hearth.nb</string>
 		<key>HEARTH_DATA_DIR</key>
 		<string>__HEARTH_DATA_DIR__</string>
+		<key>HEARTH_NB_REMINDERS_ENABLED</key>
+		<string>1</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

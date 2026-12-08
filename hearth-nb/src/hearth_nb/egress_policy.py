@@ -998,15 +998,24 @@ def summarize(log_path: Path | str) -> int:
     sampler_sockets = _build_sampler_socket_index(rows, spans, ip_cache)
     sampler_first_sight = _build_sampler_first_sight_index(rows)
     old_engine_pids = _load_old_engine_pids(rows)
+    blocked_rows = [row for row in rows if row.get("kind") == "egress_blocked"]
     connect_rows = [
         row
         for row in rows
-        if row.get("kind") not in {"tool", "channel", "egress_scope"}
+        if row.get("kind") not in {"tool", "channel", "egress_scope", "egress_blocked"}
     ]
     failures = 0
     out_of_scope = 0
-    if not connect_rows:
+    for row in blocked_rows:
+        host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
+        layer = row.get("layer") or "unknown"
+        print(
+            f"{row.get('ts', '')}  [blocked/{layer}]  {host}:{port}  LOGGED"
+        )
+    if not connect_rows and not blocked_rows:
         print("(no connections logged)")
+    elif not connect_rows:
+        print("(no successful outbound connections logged)")
     for row in connect_rows:
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
