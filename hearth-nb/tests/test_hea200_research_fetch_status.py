@@ -9,7 +9,11 @@ import pytest
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
-from hearth_nb.web_search_runtime import HttpsFetchResult, RESEARCH_FETCH_FAILED_MESSAGE
+from hearth_nb.web_search_runtime import (
+    HttpsFetchResult,
+    RESEARCH_FETCH_FAILED_MESSAGE,
+    page_fetch_failed_tool_message,
+)
 from hearth_nb.web_turn_context import web_turn_context_from_tool_results
 
 
@@ -27,7 +31,7 @@ def test_research_tool_dead_url_fixed_error_no_wrap(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(web_mod, "fetch_https_page_result", dead_fetch)
     body = asyncio.run(ResearchWebPageTool().execute(url))
     text = str(body)
-    assert text.strip() == RESEARCH_FETCH_FAILED_MESSAGE
+    assert text.strip() == page_fetch_failed_tool_message(url)
     assert "HEARTH_UNTRUSTED_PAGE_START" not in text
     rec = classify_tool_result("research_web_page", text, research_url=url)
     assert rec.status == "error"
@@ -48,7 +52,7 @@ def test_research_tool_http_502_classified_error_no_phrase_list(
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
     monkeypatch.setattr(web_mod, "fetch_https_page_result", bad_gateway)
     text = str(asyncio.run(ResearchWebPageTool().execute(url)))
-    assert text.strip() == RESEARCH_FETCH_FAILED_MESSAGE
+    assert text.strip() == page_fetch_failed_tool_message(url)
     rec = classify_tool_result("research_web_page", text, research_url=url)
     assert rec.status == "error"
     assert "http 502" not in text.lower()
