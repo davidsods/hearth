@@ -36,6 +36,8 @@ final class DaemonManager {
     static var launchAgentGoneTimeout: TimeInterval = 10
     /// Replaces the status executable. Tests point this at a script. Nil in the app.
     static var statusProcessOverride: (executable: String, arguments: [String])?
+    /// Overrides stable-PID wait duration. Tests set this to a small value.
+    static var stableProcessMinSecondsOverride: TimeInterval?
 
     private let paths = HearthPaths.shared
 
@@ -565,7 +567,25 @@ final class DaemonManager {
             try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
         } catch {
             if engine.kind == .nb {
-                try? restoreLegacyDaemon(from: legacyBackup)
+                var restoreFailed: Error?
+                let backoffs: [TimeInterval] = [0.5, 1.0, 2.0]
+                for attempt in 0..<3 {
+                    do {
+                        try restoreLegacyDaemon(from: legacyBackup)
+                        restoreFailed = nil
+                        break
+                    } catch let restoreError {
+                        restoreFailed = restoreError
+                        if attempt < 2 {
+                            Thread.sleep(forTimeInterval: backoffs[attempt])
+                        }
+                    }
+                }
+                if let restoreFailed {
+                    throw DaemonManagerError.bootstrapFailed(
+                        "\(error.localizedDescription); could not restore com.hearth.daemon after \(restoreFailed.localizedDescription)"
+                    )
+                }
             }
             throw error
         }
@@ -712,6 +732,15 @@ final class DaemonManager {
     private func isLiveProcessRunning(label: String) -> Bool {
         guard let pid = readLaunchAgentSnapshot(label: label).pid, pid > 0 else { return false }
         return kill(pid_t(pid), 0) == 0
+    }
+
+    func waitForStableProcessForTests(label: String) throws {
+        let minStable = Self.stableProcessMinSecondsOverride ?? 6
+        try waitForStableProcess(label: label, minStableSeconds: minStable)
+    }
+
+    func isLiveProcessRunningForTests(label: String) -> Bool {
+        isLiveProcessRunning(label: label)
     }
 
     private func waitForStableProcess(label: String, minStableSeconds: TimeInterval = 6) throws {

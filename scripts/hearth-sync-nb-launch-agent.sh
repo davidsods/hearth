@@ -76,6 +76,23 @@ wait_for_job_gone() {
   return 0
 }
 
+# Boot nb (or another job) out and confirm launchd dropped it before loading legacy.
+ensure_job_gone() {
+  local label="$1"
+  local attempt
+  for attempt in 1 2 3; do
+    launchctl bootout "${DOMAIN}/${label}" 2>/dev/null || true
+    if wait_for_job_gone "${label}"; then
+      return 0
+    fi
+  done
+  if job_registered "${label}"; then
+    echo "error: ${label} is still registered after bootout; refusing to load ${LEGACY_LABEL} (would run two engines)" >&2
+    return 1
+  fi
+  return 0
+}
+
 bootstrap_launch_agent_with_retry() {
   local plist="$1"
   local attempt backoff msg
@@ -143,8 +160,7 @@ restore_legacy_agent() {
 
 rollback_to_legacy() {
   echo "error: hearth-nb did not stay healthy; restoring ${LEGACY_LABEL}" >&2
-  launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
-  wait_for_job_gone "${LABEL}" || true
+  ensure_job_gone "${LABEL}" || return 1
   launchctl disable "${DOMAIN}/${LABEL}" 2>/dev/null || true
   rm -f "${PLIST}"
   restore_legacy_agent
@@ -258,15 +274,16 @@ if [[ "${LOAD}" != "1" ]]; then
   exit 0
 fi
 
-launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
-wait_for_job_gone "${LABEL}" || true
+if job_registered "${LABEL}"; then
+  ensure_job_gone "${LABEL}" || exit 1
+fi
 launchctl enable "${DOMAIN}/${LABEL}" 2>/dev/null || true
 if ! bootstrap_launch_agent_with_retry "${PLIST}"; then
-  rollback_to_legacy
+  rollback_to_legacy || exit 1
   exit 1
 fi
 if ! wait_for_stable_live_pid "${LABEL}"; then
-  rollback_to_legacy
+  rollback_to_legacy || exit 1
   exit 1
 fi
 

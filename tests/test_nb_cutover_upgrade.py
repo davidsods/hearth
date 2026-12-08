@@ -88,7 +88,14 @@ def _write_doctor_env(home: Path, port: int) -> None:
     token_file.chmod(0o600)
 
 
-def _launchctl_stub(state: Path, nb_bootstrap_exit: int, *, nb_short_lived: bool = False) -> str:
+def _launchctl_stub(
+    state: Path,
+    nb_bootstrap_exit: int,
+    *,
+    nb_short_lived: bool = False,
+    ignore_nb_bootout: bool = False,
+    nb_unstable_stable: bool = False,
+) -> str:
     return f"""#!/bin/bash
 set -euo pipefail
 state="{state}"
@@ -121,8 +128,18 @@ if [[ "$1" == "print" ]]; then
     if [[ -f "$state/nb.pid" ]]; then
       pid="$(cat "$state/nb.pid")"
       if kill -0 "$pid" 2>/dev/null; then
+        prints=0
+        if [[ -f "$state/nb.prints" ]]; then
+          prints="$(cat "$state/nb.prints")"
+        fi
+        prints=$((prints + 1))
+        echo "${{prints}}" > "$state/nb.prints"
+        runs="$(cat "$state/nb.runs")"
+        if [[ {'1' if nb_unstable_stable else '0'} -eq 1 && "${{prints}}" -ge 3 ]]; then
+          runs=99
+        fi
         echo "pid = $pid"
-        echo "runs = $(cat "$state/nb.runs")"
+        echo "runs = ${{runs}}"
         exit 0
       fi
     fi
@@ -143,6 +160,9 @@ fi
 if [[ "$1" == "bootout" ]]; then
   target="$2"
   if [[ "$target" == *com.hearth.nb ]]; then
+    if [[ {'1' if ignore_nb_bootout else '0'} -eq 1 ]]; then
+      exit 0
+    fi
     if [[ -f "$state/nb.pid" ]]; then
       kill "$(cat "$state/nb.pid")" 2>/dev/null || true
       rm -f "$state/nb.pid"
@@ -167,6 +187,8 @@ def _run_sync(
     nb_bootstrap_exit: int = 0,
     nb_short_lived: bool = False,
     skip_doctor_env: bool = False,
+    ignore_nb_bootout: bool = False,
+    nb_unstable_stable: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     server, _thread, port = _ollama_server()
     home = tmp_path / "home"
@@ -190,7 +212,13 @@ def _run_sync(
     _stub(bin_dir / "uname", "#!/bin/sh\necho Darwin\n")
     _stub(
         bin_dir / "launchctl",
-        _launchctl_stub(state, nb_bootstrap_exit, nb_short_lived=nb_short_lived),
+        _launchctl_stub(
+            state,
+            nb_bootstrap_exit,
+            nb_short_lived=nb_short_lived,
+            ignore_nb_bootout=ignore_nb_bootout,
+            nb_unstable_stable=nb_unstable_stable,
+        ),
     )
     env = os.environ.copy()
     env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
@@ -249,6 +277,19 @@ def test_exited_nb_pid_restores_legacy_without_removing_classic_plist(tmp_path: 
     assert proc.returncode != 0
     assert "restoring com.hearth.daemon" in proc.stderr
     assert legacy.exists()
+
+
+def test_rollback_refuses_legacy_while_nb_still_registered(tmp_path: Path) -> None:
+    proc = _run_sync(
+        tmp_path,
+        ignore_nb_bootout=True,
+        nb_unstable_stable=True,
+    )
+    calls = proc.calls_log
+    assert proc.returncode != 0
+    assert "still registered after bootout" in proc.stderr
+    assert "would run two engines" in proc.stderr
+    assert "bootstrap" not in calls or "com.hearth.daemon" not in calls
 
 
 def test_healthy_nb_waits_for_stable_pid_before_legacy_removal(tmp_path: Path) -> None:

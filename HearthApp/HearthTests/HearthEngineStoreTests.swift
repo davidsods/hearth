@@ -28,6 +28,7 @@ final class HearthEngineStoreTests: XCTestCase {
         DaemonManager.launchAgentGoneTimeout = 10
         DaemonManager.launchctlRunner = SystemLaunchctlRunner.shared
         DaemonManager.statusProcessOverride = nil
+        DaemonManager.stableProcessMinSecondsOverride = nil
         if let home {
             try? FileManager.default.removeItem(at: home)
         }
@@ -383,6 +384,39 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(label, HearthEngineConfig.nbLaunchAgentLabel)
         let testDaemon = try String(contentsOf: marker.appendingPathExtension("test"), encoding: .utf8)
         XCTAssertEqual(testDaemon, "unset")
+    }
+
+    func testIsLiveProcessRunningWhenPrintReportsCurrentPid() {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(label)"
+        let fake = FakeLaunchctlRunner()
+        let pid = Int(getpid())
+        fake.responses[service] = "pid = \(pid)\nruns = 1"
+        DaemonManager.launchctlRunner = fake
+
+        XCTAssertTrue(DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+    }
+
+    func testIsLiveProcessRunningFalseWhenPidIsNotLive() {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(label)"
+        let fake = FakeLaunchctlRunner()
+        fake.responses[service] = "pid = 1\nruns = 1"
+        DaemonManager.launchctlRunner = fake
+
+        XCTAssertFalse(DaemonManager.shared.isLiveProcessRunningForTests(label: label))
+    }
+
+    func testWaitForStableProcessSucceedsWhenPidUnchanged() throws {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(label)"
+        let fake = FakeLaunchctlRunner()
+        let pid = Int(getpid())
+        fake.responses[service] = "pid = \(pid)\nruns = 2"
+        DaemonManager.launchctlRunner = fake
+        DaemonManager.stableProcessMinSecondsOverride = 0.01
+
+        XCTAssertNoThrow(try DaemonManager.shared.waitForStableProcessForTests(label: label))
     }
 
     func testLaunchCleanupSurfacesFailureOffTheMainThread() {
