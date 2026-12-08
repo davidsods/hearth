@@ -129,7 +129,13 @@ def _check_ollama_loopback() -> CheckResult:
     except ValueError as exc:
         return CheckResult(name="ollama", ok=False, detail=str(exc))
     try:
-        with httpx.Client(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+        from hearth_nb.http_egress import httpx_client_extra_kwargs
+
+        with httpx.Client(
+            timeout=5.0,
+            follow_redirects=False,
+            **httpx_client_extra_kwargs(loopback=True),
+        ) as client:
             response = client.get(f"{root}/api/tags")
             response.raise_for_status()
     except httpx.HTTPError as exc:

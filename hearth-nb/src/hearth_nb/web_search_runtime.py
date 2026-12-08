@@ -203,11 +203,14 @@ def _research_page_request_headers() -> dict[str, str]:
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
     try:
+        from hearth_nb.http_egress import httpx_client_extra_kwargs
+
         response = httpx.get(
             url,
             follow_redirects=True,
             timeout=8.0,
             headers=_research_page_request_headers(),
+            **httpx_client_extra_kwargs(),
         )
         _record_research_redirects(response)
         response.raise_for_status()

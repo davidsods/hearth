@@ -223,11 +223,14 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
         max_results=max_results,
     )
     try:
+        from hearth_nb.http_egress import httpx_client_extra_kwargs
+
         response = httpx.post(
             _TAVILY_SEARCH_URL,
             json={"query": query, "max_results": max_results},
             headers={"Authorization": f"Bearer {key}"},
             timeout=5.0,
+            **httpx_client_extra_kwargs(),
         )
         response.raise_for_status()
         payload: Any = response.json()

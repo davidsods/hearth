@@ -80,7 +80,29 @@ def maybe_install_egress_enforce() -> bool:
     """Install connect guard when ``HEARTH_NB_EGRESS_ENFORCE_ENABLED`` is on."""
     if not egress_enforce_enabled():
         return False
-    return _install_guard()
+    installed = _install_guard()
+    _sync_proxy_permits()
+    return installed
+
+
+def _proxy_permits_enabled() -> bool:
+    return bool(os.environ.get("HEARTH_NB_EGRESS_PROXY_PORT", "").strip())
+
+
+def _sync_proxy_permits() -> None:
+    if not _proxy_permits_enabled():
+        return
+    from hearth_nb.egress_proxy_permits import write_proxy_permit_hosts
+
+    hosts: set[str] = set()
+    tool_live = _ACTIVE_TOOL.get()
+    if tool_live is not None:
+        hosts.update(tool_live.declared_hosts)
+        hosts.update(tool_live.redirect_hosts)
+    channel_live = _ACTIVE_CHANNEL.get()
+    if channel_live is not None:
+        hosts.update(channel_live.declared_hosts)
+    write_proxy_permit_hosts(frozenset(hosts))
 
 
 def uninstall_egress_enforce_for_tests() -> None:
@@ -264,10 +286,12 @@ def _tool_enforce_context(
         ips_pinned_at_open=True,
     )
     token = _ACTIVE_TOOL.set(span)
+    _sync_proxy_permits()
     try:
         yield
     finally:
         _ACTIVE_TOOL.reset(token)
+        _sync_proxy_permits()
 
 
 @contextmanager
@@ -287,10 +311,12 @@ def _channel_enforce_context(
         pinned_ips=_pin_hosts(hosts),
     )
     token = _ACTIVE_CHANNEL.set(span)
+    _sync_proxy_permits()
     try:
         yield
     finally:
         _ACTIVE_CHANNEL.reset(token)
+        _sync_proxy_permits()
 
 
 @contextmanager
@@ -330,4 +356,5 @@ def note_tool_redirect(tool: str, to_host: str) -> None:
         return
     live.redirect_hosts.add(dst)
     live.pinned_ips = live.pinned_ips | _resolve_host_ips(dst)
+    _sync_proxy_permits()
 

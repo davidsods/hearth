@@ -1,10 +1,11 @@
 """macOS OS-level egress enforcement for hearth-nb (HEA-242; stdlib only).
 
 Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: deny-by-default
-with loopback Ollama, optional ``*:443`` / ``*:80`` port backstops, and
-mDNSResponder for DNS. Per-host allowlisting stays in-process; macOS Seatbelt
-does not accept non-loopback IP literals in ``remote ip``. No GPL/AGPL deps;
-subprocesses inherit the sandbox.
+with loopback Ollama, a localhost CONNECT egress proxy port, and mDNSResponder
+for DNS. Optional ``*:443`` / ``*:80`` wildcards are opt-in only. Per-host
+allowlisting is enforced in-process and in the proxy; macOS Seatbelt does not
+accept non-loopback IP literals in ``remote ip``. No GPL/AGPL deps; subprocesses
+inherit the sandbox.
 """
 
 from __future__ import annotations
@@ -25,7 +26,9 @@ from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import _resolve_host_ips
+from hearth_nb.egress_policy import sbpl_egress_proxy_loopback_rules
 from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
+from hearth_nb.egress_policy import sbpl_profile_has_wildcard_remote
 from hearth_nb.egress_policy import sbpl_remote_egress_port_rules
 
 _LOG = logging.getLogger(__name__)
@@ -39,6 +42,9 @@ _SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 CRITICAL_PROFILE_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
 
 _DEFAULT_OLLAMA_PORT = 11434
+_DEFAULT_PROXY_PORT = 18443
+_WILDCARD_PORTS_ENV = "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS"
+_PROXY_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_PORT"
 
 _PROXY_ENV_VARS: frozenset[str] = frozenset({
     "HTTP_PROXY",
@@ -63,6 +69,24 @@ def os_egress_enforce_enabled() -> bool:
 
 def sandbox_active() -> bool:
     raw = os.environ.get(_SANDBOX_ACTIVE_ENV, "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def egress_proxy_port_from_env() -> int:
+    raw = os.environ.get(_PROXY_PORT_ENV, "").strip()
+    if raw:
+        try:
+            port = int(raw)
+            if 1 <= port <= 65535:
+                return port
+        except ValueError:
+            pass
+    return _DEFAULT_PROXY_PORT
+
+
+def os_egress_sbpl_wildcard_ports_enabled() -> bool:
+    """Opt-in ``*:443`` / ``*:80`` SBPL backstop (default off; prefer localhost proxy)."""
+    raw = os.environ.get(_WILDCARD_PORTS_ENV, "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
 
 
@@ -137,8 +161,14 @@ def render_sandbox_profile(
     allow_remote_hosts: bool = True,
     allow_plain_http_remote: bool | None = None,
     ollama_port: int = _DEFAULT_OLLAMA_PORT,
+    proxy_port: int | None = None,
+    use_wildcard_remote_ports: bool | None = None,
 ) -> str:
-    """Return SBPL text: deny default; loopback Ollama; port-level remote backstop."""
+    """Return SBPL text: deny default; loopback Ollama + proxy; optional wildcard ports."""
+    if proxy_port is None:
+        proxy_port = egress_proxy_port_from_env()
+    if use_wildcard_remote_ports is None:
+        use_wildcard_remote_ports = os_egress_sbpl_wildcard_ports_enabled()
     if allow_plain_http_remote is None:
         allow_plain_http_remote = (
             baseline_policy_allows_plain_http_remote() if allow_remote_hosts else False
@@ -152,12 +182,24 @@ def render_sandbox_profile(
         "(allow mach-lookup)",
         "(allow iokit-open)",
         "(allow file-read* file-write* file-ioctl file-map-executable)",
-        *loopback_ollama_allow_rules(ollama_port),
-        *sbpl_remote_egress_port_rules(
-            allow_https=allow_remote_hosts,
-            allow_plain_http=allow_plain_http_remote,
-        ),
     ]
+    if allow_remote_hosts and not use_wildcard_remote_ports:
+        lines.extend(
+            sbpl_egress_proxy_loopback_rules(
+                proxy_port=int(proxy_port),
+                ollama_port=int(ollama_port),
+            )
+        )
+    elif allow_remote_hosts and use_wildcard_remote_ports:
+        lines.extend(loopback_ollama_allow_rules(ollama_port))
+        lines.extend(
+            sbpl_remote_egress_port_rules(
+                allow_https=True,
+                allow_plain_http=allow_plain_http_remote,
+            )
+        )
+    else:
+        lines.extend(loopback_ollama_allow_rules(ollama_port))
     lines.append("(deny network-outbound)")
     lines.append("")
     return "\n".join(lines)
@@ -181,6 +223,14 @@ def profile_includes_ollama_loopback(text: str, ollama_port: int) -> bool:
         and "127.0.0.1" not in text
         and "[::1]" not in text
     )
+
+
+def profile_includes_egress_proxy_loopback(text: str, proxy_port: int) -> bool:
+    return sbpl_loopback_port_allow_rule(int(proxy_port)) in text
+
+
+def profile_excludes_wildcard_remote_ports(text: str) -> bool:
+    return not sbpl_profile_has_wildcard_remote(text)
 
 
 def _host_resolution_report(
@@ -245,6 +295,7 @@ def write_sandbox_profile(
     text = render_sandbox_profile(
         allow_remote_hosts=allow_remote,
         ollama_port=effective_port,
+        proxy_port=egress_proxy_port_from_env(),
     )
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)

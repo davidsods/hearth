@@ -7,12 +7,12 @@ if [[ $# -lt 1 ]]; then
   exit 2
 fi
 
-_strip_proxy_env() {
-  # Proxies would route egress around the Seatbelt remote-IP allowlist.
+_strip_foreign_proxy_env() {
+  # Drop operator-supplied proxies; hearth sets its own localhost CONNECT proxy below.
   local var
   for var in \
-    HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY \
-    http_proxy https_proxy all_proxy no_proxy; do
+    HTTP_PROXY HTTPS_PROXY ALL_PROXY \
+    http_proxy https_proxy all_proxy; do
     unset -v "${var}" 2>/dev/null || true
   done
 }
@@ -29,7 +29,7 @@ case "${_enforce_lower}" in
     ;;
 esac
 
-_strip_proxy_env
+_strip_foreign_proxy_env
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "HEARTH_NB_OS_EGRESS_ENFORCE is set but OS egress sandbox requires macOS." >&2
@@ -45,6 +45,8 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NB_SRC="${REPO_ROOT}/hearth-nb/src"
 LEGACY_SRC="${REPO_ROOT}/src"
 PROFILE="${HEARTH_DATA_DIR}/os-egress.sb"
+PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18443}"
+PROXY_PID=""
 
 _resolve_python() {
   if [[ -n "${HEARTH_NB_OS_EGRESS_PYTHON:-}" && -x "${HEARTH_NB_OS_EGRESS_PYTHON}" ]]; then
@@ -64,6 +66,26 @@ _resolve_python() {
 
 PY="$(_resolve_python "$1")"
 export PYTHONPATH="${NB_SRC}:${LEGACY_SRC}${PYTHONPATH:+:${PYTHONPATH}}"
+export HEARTH_NB_EGRESS_PROXY_PORT="${PROXY_PORT}"
+
+_stop_proxy() {
+  if [[ -n "${PROXY_PID}" ]]; then
+    kill "${PROXY_PID}" 2>/dev/null || true
+    wait "${PROXY_PID}" 2>/dev/null || true
+    PROXY_PID=""
+  fi
+}
+
+trap _stop_proxy EXIT INT TERM
+
+"${PY}" -m hearth_nb.egress_proxy serve --port "${PROXY_PORT}" &
+PROXY_PID=$!
+sleep 0.2
+if ! kill -0 "${PROXY_PID}" 2>/dev/null; then
+  echo "egress proxy failed to start; refusing to start." >&2
+  exit 1
+fi
+
 if ! "${PY}" -m hearth_nb.os_egress write-profile "${PROFILE}"; then
   echo "OS egress profile generation failed; refusing to start." >&2
   exit 1
@@ -75,4 +97,8 @@ if [[ ! -x /usr/bin/sandbox-exec ]]; then
 fi
 
 export HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1
+export HTTP_PROXY="http://127.0.0.1:${PROXY_PORT}"
+export HTTPS_PROXY="http://127.0.0.1:${PROXY_PORT}"
+export NO_PROXY="127.0.0.1,localhost,[::1]"
+export no_proxy="${NO_PROXY}"
 exec /usr/bin/sandbox-exec -f "${PROFILE}" "$@"

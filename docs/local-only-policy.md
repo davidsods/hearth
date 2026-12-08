@@ -31,10 +31,10 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 
 | Risk | Mitigation today | Gap |
 |------|------------------|-----|
-| **Raw TCP on an allowed port to any host** | OS SBPL allows only **ports** (e.g. `*:443` when remote hosts exist in policy); in-process guard still requires tool/channel attribution for Python connects | A non-Python client in the sandbox could open TCP to an arbitrary host on 443 without tool attribution |
+| **Raw TCP to arbitrary remote hosts** | Default SBPL allows **only** `localhost:<Ollama>` and `localhost:<egress-proxy>`; a **localhost CONNECT proxy** (sibling of the sandboxed daemon) enforces baseline + dynamic tool hosts | Clients that ignore `HTTP_PROXY`/`HTTPS_PROXY` and open direct remote sockets are blocked at the OS layer |
 | **DNS rebinding** | In-process enforcement matches **declared hostnames** and pinned IPs at span open | OS layer cannot express per-host rules; rebinding is partly covered in-process, not at the kernel for every client |
 | **Stale policy** | Profile is rewritten at daemon start (wrapper) | Port rules rarely change; host additions are enforced in-process without SBPL edits |
-| **HTTP(S) proxies in the environment** | `hearth-nb-os-egress-wrap.sh` unsets proxy variables before `sandbox-exec` | Direct connects still rely on the SBPL |
+| **HTTP(S) proxies in the environment** | `hearth-nb-os-egress-wrap.sh` strips operator proxies, starts the hearth proxy, then sets `HTTP_PROXY`/`HTTPS_PROXY` to loopback only | Misconfigured clients with `trust_env` off bypass the proxy (still blocked for non-loopback by SBPL) |
 
 ## OS enforcement options (research)
 
@@ -43,16 +43,16 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 | **`sandbox-exec` SBPL** (chosen) | Ships on macOS; inherited by child processes; port rules macOS accepts (`localhost:N`, `*:N`); no install | Deprecated API but still active on Sonoma/Sequoia; **no per-host OS allowlist** (Seatbelt rejects non-loopback IPs) | **Neither** |
 | **Network Extension content filter** | Per-flow policy, host rules | Needs Apple entitlement (`com.apple.developer.networking.networkextension`) | Entitlement |
 | **`pf` anchors** | Powerful firewall | Requires root to install rules at runtime | Root |
-| **Local allowlisting proxy** | Dynamic per-span rules | Every client must honor `HTTP_PROXY`/`HTTPS_PROXY`; raw TCP tools bypass | Neither (if combined with loopback-only sandbox) |
+| **Local allowlisting proxy** | Dynamic per-span rules; works with loopback-only SBPL | Every HTTPS client must use the proxy; raw TCP to remote IPs is denied by Seatbelt | Neither |
 
 **Choice:** **`sandbox-exec`** with a generated Seatbelt profile under `HEARTH_DATA_DIR/os-egress.sb`, launched from `scripts/hearth-nb-os-egress-wrap.sh` when `HEARTH_NB_OS_EGRESS_ENFORCE=1`.
 
 - **Default:** off (`HEARTH_NB_OS_EGRESS_ENFORCE` unset or any value other than `1`/`true`/`yes`/`on`). When off, the wrapper removes `os-egress.sb` from `HEARTH_DATA_DIR` if present.
 - **Test bot:** `scripts/com.hearth.nb-test.plist.template` enables the flag and sets `HEARTH_EGRESS_LOG` for attribution.
-- **OS layer = port-level backstop:** deny-by-default with **Ollama on `localhost:<port>` only** plus **`*:443`** (and **`*:80`** only when policy allows cleartext HTTP). DNS uses the **mDNSResponder** Unix socket, not `*:53`. No `(remote ip "<IPv4>")` rules — macOS Seatbelt only accepts `localhost:<port>` and `*:<port>`.
-- **Per-host allowlisting stays in-process** (`HEARTH_NB_EGRESS_ENFORCE_ENABLED` / tool spans). When no remote hosts are declared, the SBPL omits `*:443`/`*:80` and blocks all non-loopback egress at the OS layer.
+- **OS layer + localhost CONNECT proxy:** deny-by-default with **only** `localhost:<Ollama port>`, `localhost:<egress-proxy port>`, and the **mDNSResponder** Unix socket for DNS. No `*:443` or `*:80` unless **`HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS=1`** (default off; legacy port backstop — macOS Seatbelt cannot express per-host remote rules).
+- The wrapper starts **`python -m hearth_nb.egress_proxy serve`** on `HEARTH_NB_EGRESS_PROXY_PORT` (default `18443`) **outside** `sandbox-exec`, then runs the daemon under Seatbelt with `HTTP_PROXY`/`HTTPS_PROXY` pointed at that loopback port. The proxy allows CONNECT only to **baseline infrastructure hosts** plus **dynamic tool/channel hosts** mirrored to `egress-proxy-permits.json`.
+- **In-process** guard (`HEARTH_NB_EGRESS_ENFORCE_ENABLED` / tool spans) remains authoritative for Python socket hooks and audit attribution.
 - Profile write still **resolves** baseline hosts (Telegram API, search backends, Open-Meteo) for validation: **fails** if `api.telegram.org` does not resolve; other empty hosts log a warning. Resolution does **not** emit per-IP SBPL rows.
-- **Possible follow-up:** a **localhost allowlisting proxy** so host-level policy could be enforced at the OS layer for non-Python clients too.
 - **Process marker:** the wrapper sets `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1`. `python -m hearth_nb` refuses to start on macOS when OS enforce is on without this marker.
 - Novel `research_web_page` hosts rely on in-process enforcement unless their IPs are added via a refreshed profile (follow-up: dynamic proxy).
 
@@ -84,6 +84,7 @@ Disable OS egress: unset `HEARTH_NB_OS_EGRESS_ENFORCE` (or set to `0`) and reloa
 ## Related code
 
 - `hearth_nb/os_egress.py` — profile generation and probes
+- `hearth_nb/egress_proxy.py` — localhost CONNECT proxy (outside Seatbelt)
 - `hearth_nb/egress_enforce.py` — in-process guard
 - `hearth_nb/egress_logger.py` — audit log + `egress_blocked` rows
 - `scripts/hearth-nb-os-egress-wrap.sh` — launchd entry wrapper

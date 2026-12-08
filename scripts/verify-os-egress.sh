@@ -12,6 +12,8 @@ NB_TEST_DIR="${HEARTH_NB_TEST_DIR:-${HOME}/.hearth/nb-test}"
 EGRESS_LOG="${NB_TEST_DIR}/logs/egress.jsonl"
 LABEL="com.hearth.nb-test"
 DOMAIN="gui/$(id -u)"
+PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18443}"
+PROXY_PID=""
 
 resolve_nb_python() {
   if [[ -n "${HEARTH_NB_PYTHON:-}" && -x "${HEARTH_NB_PYTHON}" ]]; then
@@ -25,11 +27,20 @@ resolve_nb_python() {
   command -v python3
 }
 
+cleanup() {
+  if [[ -n "${PROXY_PID}" ]]; then
+    kill "${PROXY_PID}" 2>/dev/null || true
+    wait "${PROXY_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
 NB_PYTHON="$(resolve_nb_python)"
 export PYTHONPATH="${REPO_ROOT}/hearth-nb/src:${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
 export HEARTH_DATA_DIR="${NB_TEST_DIR}"
 export HEARTH_EGRESS_LOG="${EGRESS_LOG}"
 export HEARTH_NB_OS_EGRESS_ENFORCE=1
+export HEARTH_NB_EGRESS_PROXY_PORT="${PROXY_PORT}"
 
 mkdir -p "${NB_TEST_DIR}/logs"
 touch "${EGRESS_LOG}"
@@ -47,72 +58,75 @@ program="$(
 )"
 echo "    program=${program:-unknown}"
 
+echo "==> start localhost egress proxy on 127.0.0.1:${PROXY_PORT}"
+"${NB_PYTHON}" -m hearth_nb.egress_proxy serve --port "${PROXY_PORT}" &
+PROXY_PID=$!
+sleep 0.3
+if ! kill -0 "${PROXY_PID}" 2>/dev/null; then
+  echo "error: egress proxy failed to start" >&2
+  exit 1
+fi
+
 PROFILE="${NB_TEST_DIR}/os-egress.sb"
 "${NB_PYTHON}" -m hearth_nb.os_egress write-profile "${PROFILE}"
 echo "==> wrote profile ${PROFILE}"
 
-EVIL_IP="93.184.216.34"
-BLOCKED_PORT="80"
-echo "==> probe blocked remote port ${EVIL_IP}:${BLOCKED_PORT} (expect OS deny)"
-if /usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -m hearth_nb.os_egress probe-connect "${EVIL_IP}" "${BLOCKED_PORT}"; then
-  echo "error: probe unexpectedly connected on a non-allowed port" >&2
+if grep -q 'remote ip "\*:' "${PROFILE}"; then
+  echo "error: profile must not contain wildcard remote ip rules (use localhost proxy)" >&2
   exit 1
 fi
-echo "    connect refused at OS layer (good)"
 
-echo "==> subprocess curl HTTP on blocked port (OS deny)"
-if /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/curl -sS -m 2 "http://${EVIL_IP}/" >/dev/null 2>&1; then
-  echo "error: curl reached remote host on port 80" >&2
+EVIL_HOST="93.184.216.34"
+ALLOW_HOST="api.telegram.org"
+
+echo "==> direct sandbox TCP to ${EVIL_HOST}:443 (expect OS refuse)"
+set +e
+probe_rc=0
+/usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -m hearth_nb.os_egress probe-connect "${EVIL_HOST}" 443 || probe_rc=$?
+set -e
+if [[ "${probe_rc}" -eq 0 ]]; then
+  echo "error: direct external :443 connect unexpectedly succeeded" >&2
   exit 1
 fi
-echo "    curl blocked (good)"
+echo "    direct :443 blocked (good)"
 
-DENIED_HOST="api.openai.com"
-DENIED_PORT="443"
-echo "==> probe non-allowlisted host ${DENIED_HOST}:${DENIED_PORT} (expect in-process egress_blocked)"
-export HEARTH_NB_EGRESS_ENFORCE_ENABLED=1
+echo "==> CONNECT via proxy to non-allowlisted host (expect proxy deny)"
 before_lines="$(wc -l <"${EGRESS_LOG}" | tr -d ' ')"
-PROBE_ENFORCE="$(
-  cat <<'PY'
-import socket
-from hearth_nb.egress import maybe_install_egress_hooks
-
-maybe_install_egress_hooks()
-try:
-    socket.create_connection(("api.openai.com", 443), timeout=2)
-except OSError:
-    pass
-PY
+set +e
+proxy_status="$(
+  /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/curl -sS -o /dev/null -w '%{http_code}' -m 5 \
+    --proxy "http://127.0.0.1:${PROXY_PORT}" "https://${EVIL_HOST}/" 2>/dev/null
 )"
-if /usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -c "${PROBE_ENFORCE}"; then
-  echo "error: in-process guard allowed a blocked host on 443" >&2
+set -e
+if [[ "${proxy_status}" == "200" || "${proxy_status}" == "301" || "${proxy_status}" == "302" ]]; then
+  echo "error: proxy allowed non-allowlisted host (http_code=${proxy_status})" >&2
   exit 1
 fi
 after_lines="$(wc -l <"${EGRESS_LOG}" | tr -d ' ')"
 if [[ "${after_lines}" -le "${before_lines}" ]]; then
-  echo "error: expected egress_blocked row in ${EGRESS_LOG}" >&2
+  echo "error: expected egress_blocked row after proxy deny in ${EGRESS_LOG}" >&2
   exit 1
 fi
-if ! "${NB_PYTHON}" -c "
-import json
-from pathlib import Path
-found = False
-for line in Path('${EGRESS_LOG}').read_text(encoding='utf-8').splitlines():
-    row = json.loads(line)
-    if row.get('kind') != 'egress_blocked':
-        continue
-    if row.get('host') == '${DENIED_HOST}' and row.get('layer') == 'enforce':
-        found = True
-        break
-raise SystemExit(0 if found else 1)
-"; then
-  echo "error: expected egress_blocked with layer=enforce for ${DENIED_HOST}" >&2
+echo "    proxy deny logged (good)"
+
+echo "==> CONNECT via proxy to allowlisted ${ALLOW_HOST} (expect success)"
+set +e
+allow_rc=0
+/usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/curl -sS -m 10 -o /dev/null \
+  --proxy "http://127.0.0.1:${PROXY_PORT}" "https://${ALLOW_HOST}/" || allow_rc=$?
+set -e
+if [[ "${allow_rc}" -ne 0 ]]; then
+  echo "error: proxy could not reach allowlisted ${ALLOW_HOST} (curl exit ${allow_rc})" >&2
   exit 1
 fi
-echo "    in-process guard logged egress_blocked (good)"
+echo "    allowlisted host reachable via proxy (good)"
 
 echo "==> loopback Ollama port check"
-if /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/nc -z -w 2 127.0.0.1 11434; then
+set +e
+ollama_rc=0
+/usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/nc -z -w 2 127.0.0.1 11434 || ollama_rc=$?
+set -e
+if [[ "${ollama_rc}" -eq 0 ]]; then
   echo "    127.0.0.1:11434 reachable (Ollama or listener expected on your Mac)"
 else
   echo "    note: nothing listening on 127.0.0.1:11434 — start Ollama if you expect PASS here"

@@ -587,6 +587,23 @@ def sbpl_remote_egress_port_rules(
     return lines
 
 
+def sbpl_egress_proxy_loopback_rules(*, proxy_port: int, ollama_port: int) -> list[str]:
+    """Loopback-only outbound: Ollama inference + localhost CONNECT proxy + DNS socket."""
+    port = int(proxy_port)
+    ollama = int(ollama_port)
+    return [
+        "; Egress via localhost CONNECT proxy (host allowlist enforced in proxy).",
+        sbpl_loopback_port_allow_rule(ollama),
+        sbpl_loopback_port_allow_rule(port),
+        *sbpl_dns_resolver_allow_rules(),
+    ]
+
+
+def sbpl_profile_has_wildcard_remote(text: str) -> bool:
+    """True when the profile contains ``remote ip \"*:<port>\"`` rules."""
+    return 'remote ip "*:' in text
+
+
 def _span_open_at(span: _ToolCallSpan, ts: datetime) -> bool:
     if ts < span.start:
         return False

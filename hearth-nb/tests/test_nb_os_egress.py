@@ -42,25 +42,34 @@ def test_os_egress_flag_explicit_on(monkeypatch: pytest.MonkeyPatch, value: str)
     assert os_egress_enforce_enabled() is True
 
 
-def test_render_sandbox_profile_port_backstop_no_per_ip() -> None:
+def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
     import re
 
     from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
     from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
     from hearth_nb.os_egress import profile_disallows_broad_loopback
+    from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
+    from hearth_nb.os_egress import profile_includes_egress_proxy_loopback
     from hearth_nb.os_egress import profile_includes_ollama_loopback
     from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
     from hearth_nb.os_egress import render_sandbox_profile
 
-    text = render_sandbox_profile(allow_remote_hosts=True, ollama_port=11434)
+    text = render_sandbox_profile(
+        allow_remote_hosts=True,
+        ollama_port=11434,
+        proxy_port=18443,
+        use_wildcard_remote_ports=False,
+    )
     assert "(deny network-outbound)" in text
     assert profile_disallows_broad_loopback(text)
     assert profile_includes_ollama_loopback(text, 11434)
+    assert profile_includes_egress_proxy_loopback(text, 18443)
     assert sbpl_loopback_port_allow_rule(11434) in text
-    assert sbpl_wildcard_port_allow_rule(443) in text
+    assert sbpl_loopback_port_allow_rule(18443) in text
+    assert sbpl_wildcard_port_allow_rule(443) not in text
     assert sbpl_wildcard_port_allow_rule(80) not in text
     assert profile_omits_per_ip_remote_rules(text)
-    assert 'remote ip "*:443"' in text
+    assert profile_excludes_wildcard_remote_ports(text)
     assert re.search(r'remote ip "[0-9]', text) is None
     assert "/private/var/run/mDNSResponder" in text
     assert "api.openai.com" not in text
@@ -146,6 +155,7 @@ def test_baseline_hosts_include_telegram_and_search() -> None:
 def test_write_profile_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("hearth_nb.os_egress._resolve_host_ips", _fake_resolve)
+    from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
     from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
     from hearth_nb.os_egress import write_sandbox_profile
 
@@ -154,7 +164,7 @@ def test_write_profile_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert "(version 1)" in text
     assert path.is_file()
     assert profile_omits_per_ip_remote_rules(text)
-    assert 'remote ip "*:443"' in text
+    assert profile_excludes_wildcard_remote_ports(text)
 
 
 def test_write_profile_fails_when_critical_host_unresolved(
@@ -236,20 +246,13 @@ def test_nb_test_plist_enables_os_egress_wrap() -> None:
     assert "HEARTH_EGRESS_LOG" in plist
 
 
-def test_wrap_script_unsets_proxy_env_vars() -> None:
+def test_wrap_script_configures_localhost_egress_proxy() -> None:
     text = _WRAP.read_text(encoding="utf-8")
-    for var in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-    ):
-        assert var in text
-    assert "_strip_proxy_env" in text
+    assert "hearth_nb.egress_proxy serve" in text
+    assert "HEARTH_NB_EGRESS_PROXY_PORT" in text
+    assert "HTTP_PROXY=" in text
+    assert "NO_PROXY=" in text
+    assert "_strip_foreign_proxy_env" in text
 
 
 def test_wrap_removes_profile_when_os_egress_disabled(tmp_path: Path) -> None:
@@ -291,20 +294,21 @@ def test_main_refuses_without_sandbox_marker_when_os_enforce_on(
         assert "macOS" in proc.stderr
 
 
-def test_local_only_policy_documents_os_port_backstop() -> None:
+def test_local_only_policy_documents_egress_proxy() -> None:
     text = _POLICY_DOC.read_text(encoding="utf-8")
     assert "Residual risks" in text
     assert "DNS rebinding" in text
-    assert "port-level backstop" in text
-    assert "per-host allowlisting stays in-process" in text.lower() or "Per-host allowlisting stays in-process" in text
+    assert "egress proxy" in text.lower() or "CONNECT proxy" in text
+    assert "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS" in text
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS-only")
-def test_wrap_strips_http_proxy_before_child_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_wrap_sets_hearth_proxy_for_sandboxed_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("hearth_nb.os_egress._resolve_host_ips", _fake_resolve)
     env = os.environ.copy()
     env["HEARTH_DATA_DIR"] = str(tmp_path)
     env["HEARTH_NB_OS_EGRESS_ENFORCE"] = "1"
+    env["HEARTH_NB_EGRESS_PROXY_PORT"] = "18443"
     env["HTTP_PROXY"] = "http://127.0.0.1:9999/"
     env["PYTHONPATH"] = f"{_NB_SRC}{os.pathsep}{env.get('PYTHONPATH', '')}"
     proc = subprocess.run(
@@ -320,7 +324,7 @@ def test_wrap_strips_http_proxy_before_child_runs(tmp_path: Path, monkeypatch: p
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "<unset>"
+    assert proc.stdout.strip() == "http://127.0.0.1:18443"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS-only")
