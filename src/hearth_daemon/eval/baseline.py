@@ -66,6 +66,11 @@ NEVER_FLAKY_EXEMPT_CASES = frozenset(
         "rel-web-not-found-no-sources-line",
         "hea72_fetch_404_honest",
         "hea72_fetch_empty_honest",
+        # HEA-212b backfill: fetch-failure and unavailable-capability false claims
+        "hea201_missing_named_article",
+        "hea127_calendar_fixed_reply",
+        "hea127_email_fixed_reply",
+        "hea127_reminder_fixed_reply",
     }
 )
 

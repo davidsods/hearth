@@ -32,7 +32,7 @@ export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
 # .env stays inside this subshell. A bot token in that file must not be
 # exported into this script, where the pip installs below would inherit it.
 # Exit 2 is a production-token refusal. Exit 4 is a missing token file.
-# Any other failure is the interpreter, not a refusal.
+# Exit 5 is no token source at all. Any other failure is the interpreter.
 set +e
 (
   set -euo pipefail
@@ -43,6 +43,10 @@ guard_status=$?
 set -e
 if [[ "${guard_status}" -eq 4 ]]; then
   echo "error: hearth-nb bootstrap refused (HEARTH_NB_TOKEN_FILE is missing or empty)." >&2
+  exit 1
+fi
+if [[ "${guard_status}" -eq 5 ]]; then
+  echo "error: hearth-nb bootstrap refused (no Telegram bot token is configured)." >&2
   exit 1
 fi
 if [[ "${guard_status}" -eq 2 ]]; then

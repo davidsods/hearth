@@ -30,6 +30,7 @@ from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.documents.limits import (
     DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT,
     DOCUMENT_MAX_BYTES_DEFAULT,
@@ -80,8 +81,10 @@ from hearth_nb.mcp.client import mcp_enabled_from_env, resolve_mcp_config_path
 from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
 from hearth_nb import tracing as trace_db
 from hearth_nb.tracing_hook import TracingHook
+from hearth_nb.thread_history import ThreadHistory, replay_text_messages, thread_history_enabled
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 from hearth_nb.why_command import record_why_for_completed_turn
+from hearth_nb.capabilities_help import capabilities_help_turn_reply
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -173,7 +176,9 @@ def require_loopback_ollama_url(url: str) -> str:
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
     if parsed.scheme not in {"http", "https"} or not host:
-        raise ValueError(f"Ollama base URL must be loopback http(s), got {url!r}")
+        raise ValueError(
+            "Ollama base URL must be loopback http(s) (127.0.0.1, ::1, or localhost)."
+        )
     if host == "localhost":
         return url
     try:
@@ -181,7 +186,9 @@ def require_loopback_ollama_url(url: str) -> str:
     except ValueError:
         addr = None
     if addr is None or not addr.is_loopback:
-        raise ValueError(f"Ollama base URL must be loopback, got {url!r}")
+        raise ValueError(
+            "Ollama base URL must be loopback (127.0.0.1, ::1, or localhost)."
+        )
     return url
 
 
@@ -211,6 +218,7 @@ class HearthSettings:
     sheets_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
+    thread_history_enabled: bool = False
 
 
 def load_settings() -> HearthSettings:
@@ -264,6 +272,7 @@ def load_settings() -> HearthSettings:
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
         mcp_config_path=resolve_mcp_config_path(),
+        thread_history_enabled=thread_history_enabled(),
     )
 
 
@@ -522,6 +531,51 @@ async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> 
     return None
 
 
+def _tool_output_text(state: TurnIntegrityState) -> list[str]:
+    """Tool bodies from this turn. Stored untrusted; not replayed as assistant text."""
+    return [rec.content for rec in state.tool_results if (rec.content or "").strip()]
+
+
+def _remember_turn(
+    history: ThreadHistory | None,
+    user_text: str,
+    reply: str,
+    *,
+    state: TurnIntegrityState | None = None,
+    doc_view: object | None = None,
+    file_context: str | None = None,
+    carry_untrusted: bool = False,
+) -> None:
+    """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
+    if history is None or not (reply or "").strip():
+        return
+    sources = _tool_output_text(state) if state is not None else []
+    excerpt = getattr(doc_view, "excerpt", None) if doc_view is not None else None
+    if isinstance(excerpt, str) and excerpt.strip():
+        sources.append(excerpt)
+    elif file_context and file_context.strip():
+        sources.append(file_context)
+    history.append(
+        user_text,
+        reply,
+        tool_outputs=sources,
+        untrusted=(
+            doc_view is not None
+            or bool(file_context and file_context.strip())
+            or carry_untrusted
+        ),
+    )
+
+
+def remember_channel_turn(settings: HearthSettings, chat_id: str, user_text: str, reply: str) -> None:
+    """Store a completed turn that never entered ``chat`` (approval, help)."""
+    if not settings.thread_history_enabled or not (reply or "").strip():
+        return
+    ThreadHistory(settings.data_dir / "nb", str(chat_id), settings.ollama_num_ctx).append(
+        user_text, reply
+    )
+
+
 async def chat(
     user_text: str,
     *,
@@ -550,11 +604,15 @@ async def chat(
         from hearth_nb.channels.telegram_approvals import approval_gate_for
 
         approval_gate = approval_gate_for(settings)
+    history = (
+        ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
+        if settings.thread_history_enabled else None
+    )
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
         if pending_reply is not None:
+            _remember_turn(history, user_text, pending_reply)
             return pending_reply
-
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
@@ -618,6 +676,24 @@ async def chat(
             source_message_id=turn_source_id,
         )
     )
+    from hearth_nb.undo_turn import try_undo_turn_reply
+
+    undo_reply = try_undo_turn_reply(
+        user_text, chat_id=chat_id, source_message_id=source_message_id
+    )
+    if undo_reply is not None:
+        from hearth_nb.document_memory import hearth_db_store as _hearth_db_for_undo
+        from hearth_nb.finalize_reply import finalize_turn_reply as _finalize_undo_reply
+
+        finalized = _finalize_undo_reply(
+            user_text,
+            undo_reply,
+            tool_results=[],
+            memory=_hearth_db_for_undo(settings.data_dir),
+        )
+        set_reminder_turn_context(None)
+        _remember_turn(history, user_text, finalized)
+        return finalized
     if nb_briefing_enabled():
         set_briefing_turn_context(
             BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text)
@@ -665,6 +741,18 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        # HEA-246: answer help turns without the model, so it cannot name itself.
+        if model_user_text is None and doc_view is None and not file_context:
+            help_reply = capabilities_help_turn_reply(user_text)
+            if help_reply is not None:
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                if traced.enabled:
+                    traced.final_reply = help_reply
+                return help_reply
+
         from hearth_nb.fetch_relevance import bind_fetch_turn_context, reset_fetch_turn_context
 
         fetch_ctx = bind_fetch_turn_context(
@@ -724,6 +812,9 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
             return finalized
 
         from hearth_nb.weather_turn import apply_weather_time_early_reply
@@ -743,6 +834,9 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
             return finalized
 
         pref_setup = await apply_preference_turn_before_agent(
@@ -775,6 +869,9 @@ async def chat(
             if traced.enabled:
                 traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
             return finalized
 
         if pref_setup.early_reply is not None:
@@ -800,6 +897,9 @@ async def chat(
                 pref_store=pref_setup.store,
                 early_reply=True,
                 doc_filename=doc_view.filename if doc_view is not None else None,
+            )
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
             )
             return finalized
 
@@ -841,6 +941,9 @@ async def chat(
                 if traced.enabled:
                     traced.final_reply = finalized
                     traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(
+                    history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+                )
                 return finalized
             if skill_setup.model_user_text is not None:
                 user_message_for_model = skill_setup.model_user_text
@@ -870,12 +973,6 @@ async def chat(
             )
         log_turn_system_prompt(composed)
         messages.append({"role": "system", "content": composed})
-        for role, content in prior_messages or ():
-            if role not in ("user", "assistant", "system"):
-                continue
-            text = str(content or "")
-            if text:
-                messages.append({"role": role, "content": text})
         if doc_view is not None:
             for content in user_messages_for_document_view(doc_view):
                 messages.append({"role": "user", "content": content})
@@ -901,7 +998,19 @@ async def chat(
             workspace=config.workspace_path,
             session_key="hearth-nb",
         )
+        saw_untrusted_history = False
         try:
+            # One replay source. Stored thread history wins so prior rows are not sent again.
+            if history is not None and history.messages(10**12):
+                used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
+                room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
+                budget_chars = max(0, estimated_tokens_to_chars(room))
+                replay = history.messages(budget_chars)
+                saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
+            else:
+                replay = replay_text_messages(prior_messages or ())
+            if replay:
+                messages[1:1] = replay
             result = await AgentRunner().run(spec)
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
@@ -935,6 +1044,16 @@ async def chat(
             doc_filename=doc_view.filename if doc_view is not None else None,
         )
         if result.final_content:
+            if not result.error:
+                _remember_turn(
+                    history,
+                    user_text,
+                    result.final_content,
+                    state=state,
+                    doc_view=doc_view,
+                    file_context=file_context,
+                    carry_untrusted=saw_untrusted_history,
+                )
             return result.final_content
         if result.error:
             raise RuntimeError(result.error)

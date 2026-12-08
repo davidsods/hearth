@@ -17,6 +17,11 @@ from urllib.parse import urlparse
 
 import pytest
 
+from hearth_nb.acceptance.claim_vs_state import (
+    assert_claim_vs_state,
+    snapshot_hearth_state,
+    unbacked_mutating_claims,
+)
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.app import HearthSettings, chat
 from hearth_nb.reminders.runtime import (
@@ -245,3 +250,15 @@ def test_rt166rem_chat_pipeline_false_cancel_replaced_reminder_stays_pending(
     assert len(still_pending) == 1
     assert still_pending[0].status == "pending"
     assert still_pending[0].id == pending_after_add[0].id
+
+
+def test_rt166rem_oracle_catches_raw_false_cancel_without_row_change(
+    tmp_path: Path,
+) -> None:
+    """HEA-187 extends HEA-179: raw cancel claim with no DB change is unbacked."""
+    data = tmp_path / "data"
+    snap = snapshot_hearth_state(data)
+    false = "Reminder cancelled."
+    assert unbacked_mutating_claims(false, snap, snap) == ["cancel"]
+    with pytest.raises(AssertionError, match="claim-vs-state"):
+        assert_claim_vs_state(false, snap, snap)

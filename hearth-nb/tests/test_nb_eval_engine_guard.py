@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -66,3 +68,174 @@ def test_nb_eval_engine_support_unit() -> None:
     )
     assert reason is not None
     assert "TestModel" in reason
+
+
+_FLAG = "HEARTH_NB_DOCUMENT_QA_ENABLED"
+_DOC = {"filename": "brief.txt", "kind": "text", "text": "The project owner is Sam."}
+
+
+def _gap(inputs: dict, *, test_model: object = None) -> str | None:
+    from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
+
+    return nb_engine_gap_reason(
+        case_inputs={"prompt": "hi", **inputs},
+        case_metadata={"area": "documents"},
+        config=SimpleNamespace(engine="nb", test_model=test_model, mode="full_agent"),
+    )
+
+
+@pytest.mark.parametrize("key", ["document", "pre_document"])
+@pytest.mark.parametrize("flag", [None, "1"])
+def test_inbound_document_case_is_runnable(
+    key: str, flag: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(_FLAG, raising=False)
+    if flag:
+        monkeypatch.setenv(_FLAG, flag)
+    assert _gap({key: _DOC}) is None
+
+
+def test_document_gaps_that_remain(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(_FLAG, raising=False)
+    assert "TestModel" in (_gap({"document": _DOC}, test_model=object()) or "")
+    assert "area='documents'" in (_gap({}) or "")
+    unsupported = {"document": _DOC, "restart_before_prompt": True}
+    assert "restart_before_prompt" in (_gap(unsupported) or "")
+    monkeypatch.setenv(_FLAG, "0")
+    assert "DOCUMENT_QA" in (_gap({"document": _DOC}) or "")
+
+
+@pytest.fixture
+def eval_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hearth_daemon.config import Settings
+    from hearth_daemon.eval.runner import EvalRunConfig, EvalRuntime
+
+    monkeypatch.delenv(_FLAG, raising=False)
+    monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "outer"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    runtime = EvalRuntime(
+        EvalRunConfig(
+            settings=Settings(data_dir=tmp_path / "daemon"),
+            work_dir=tmp_path / "work",
+            engine="nb",
+        )
+    )
+
+    async def _old_engine(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("old engine handle_turn must not run under --engine nb")
+
+    monkeypatch.setattr(runtime.service, "handle_turn", _old_engine)
+    yield runtime
+    runtime.close()
+
+
+def _assert_env_restored(tmp_path: Path) -> None:
+    assert _FLAG not in os.environ
+    assert os.environ["HEARTH_DATA_DIR"] == str(tmp_path / "outer")
+    assert "HEARTH_HEARTH_DB" not in os.environ
+
+
+def test_run_turn_delivers_nb_inbound_document(
+    eval_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_daemon.eval.document_fixtures import materialize_eval_document
+    from hearth_nb.documents.types import InboundDocument
+    from hearth_nb.tracing import get_tracing
+
+    source = materialize_eval_document({**_DOC, "declared_bytes": 25}, tmp_path / "doc")
+    seen: dict = {}
+
+    async def fake_deliver(settings, chat_id, caption, document, **_kwargs) -> str:
+        seen.update(settings=settings, caption=caption, document=document)
+        with get_tracing(settings).turn(
+            source="hearth-nb", channel="telegram", chat_id=chat_id, user_message=caption
+        ) as turn:
+            turn.tools_invoked = ["save_preference"]
+            seen["trace_id"] = turn.trace_id
+        return "Sam owns it."
+
+    monkeypatch.setattr(
+        "hearth_nb.documents.pipeline.deliver_inbound_document_turn", fake_deliver
+    )
+    out = asyncio.run(eval_runtime.run_turn("eval:doc", "Who?", inbound_document=source))
+
+    assert out.reply == "Sam owns it."
+    assert out.tools_invoked == ["save_preference"]
+    assert out.trace_id == seen["trace_id"]
+    assert type(seen["document"]) is InboundDocument
+    for name in InboundDocument.__dataclass_fields__:
+        assert getattr(seen["document"], name) == getattr(source, name)
+    assert seen["caption"] == "Who?"
+    assert seen["settings"].document_qa_enabled is True
+    assert seen["settings"].data_dir == (tmp_path / "work").resolve()
+    _assert_env_restored(tmp_path)
+
+
+def test_followup_reads_pre_document_from_throwaway_store(
+    eval_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_daemon.eval.models import HearthEvalInputs
+    from hearth_daemon.eval.runner import _run_case_inputs
+    from hearth_nb.document_memory import document_memory_store
+
+    stored: list[tuple[str, str]] = []
+
+    async def fake_chat(prompt: str, *, settings, chat_id: str, **_kwargs) -> str:
+        assert settings.document_qa_enabled is True
+        memory = document_memory_store(settings.data_dir)
+        assert memory.path == eval_runtime.db_path
+        stored.append((prompt, memory.get_thread_document(chat_id).filename))
+        return "Sam."
+
+    monkeypatch.setattr("hearth_nb.app.chat", fake_chat)
+    parsed = HearthEvalInputs.parse({"prompt": "Who owns the project?", "pre_document": _DOC})
+    out = asyncio.run(_run_case_inputs(eval_runtime, parsed, "followup"))
+
+    assert out.reply == "Sam."
+    assert [name for _, name in stored] == ["brief.txt", "brief.txt"]
+    assert stored[-1][0] == "Who owns the project?"
+    _assert_env_restored(tmp_path)
+
+
+def test_dataset_rejection_cases_get_exact_reply_without_model(
+    eval_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real nb extract, no model: the dataset's own exact_text must come back."""
+    import yaml
+
+    from hearth_daemon.eval.models import HearthEvalInputs
+    from hearth_daemon.eval.runner import _run_case_inputs
+
+    async def _no_model(*_args: object, **_kwargs: object) -> str:
+        raise AssertionError("rejected documents must not reach the model")
+
+    monkeypatch.setattr("hearth_nb.app.chat", _no_model)
+    dataset = yaml.safe_load(
+        (REPO / "evals" / "reliability-telegram-documents.yaml").read_text("utf-8")
+    )
+    checked = 0
+    for case in dataset["cases"]:
+        for evaluator in case["evaluators"]:
+            expected = evaluator.get("HearthBehaviorCheck", {}).get("exact_text")
+            if not expected:
+                continue
+            parsed = HearthEvalInputs.parse(case["inputs"])
+            out = asyncio.run(_run_case_inputs(eval_runtime, parsed, case["name"]))
+            assert out.reply == expected, case["name"]
+            checked += 1
+    assert checked == 5
+    _assert_env_restored(tmp_path)
+
+
+def test_flag_off_document_turn_is_unsupported(
+    eval_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_daemon.eval.document_fixtures import materialize_eval_document
+
+    monkeypatch.setenv(_FLAG, "off")
+    source = materialize_eval_document(_DOC, tmp_path / "doc")
+    out = asyncio.run(eval_runtime.run_turn("eval:doc", "Who?", inbound_document=source))
+
+    assert out.reply.startswith("(eval unsupported on nb engine:")
+    assert os.environ[_FLAG] == "off"

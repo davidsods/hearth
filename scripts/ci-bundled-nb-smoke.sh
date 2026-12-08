@@ -79,6 +79,11 @@ Path(sys.argv[3]).write_text(json.dumps(payload, indent=2) + '\n', encoding='utf
 
 SUP="${WORK}/app-support"
 mkdir -p "${SUP}"
+# Bootstrap refuses when no token source exists. This is not a real token and
+# is not logged. The guard only checks that a test source is present.
+mkdir -p "${HOME}/.hearth"
+printf '%s\n' 'HEARTH_TELEGRAM_BOT_TOKEN=ci-smoke-not-a-token' > "${HOME}/.hearth/test-bot.env"
+chmod 600 "${HOME}/.hearth/test-bot.env"
 
 # A dead index makes a forgotten --no-index fail closed.
 export PIP_INDEX_URL="http://127.0.0.1:9/simple"

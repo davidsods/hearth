@@ -1,8 +1,10 @@
 """Registered Hearth tools for one nb runtime.
 
 The provider ``tools`` array is this pool after per-turn routing. Web, preference,
-and file tools are always registered (same as the old daemon). Reminder, skill,
-and gated-send tools join when their flags are on.
+and file tools are always registered (same as the old daemon). When
+``HEARTH_NB_FILE_SEARCH_ENABLED`` is on, the full read-only search tool replaces
+the default local stub. Reminder, skill, and gated-send tools join when their
+flags are on.
 """
 
 from __future__ import annotations
@@ -12,25 +14,34 @@ from typing import TYPE_CHECKING
 from nanobot.agent.tools.base import Tool
 
 from hearth_nb.lists.runtime import nb_lists_enabled
+from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.preference_turn import preference_tools, preference_turn_enabled
 from hearth_nb.briefing.runtime import nb_briefing_enabled
 from hearth_nb.reminders.runtime import nb_reminders_enabled
 from hearth_nb.tools.briefing import briefing_tools
+from hearth_nb.tools.file_search import SearchLocalFilesTool as FullSearchLocalFilesTool
+from hearth_nb.tools.file_search import file_search_enabled
 from hearth_nb.tools.gated_send import SendOutboundMessageTool, gated_send_enabled
+from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
-from hearth_nb.tools.local import SearchLocalFilesTool
+from hearth_nb.tools.local import SearchLocalFilesTool as StubSearchLocalFilesTool
 from hearth_nb.tools.calendar_read import calendar_read_tools
-from hearth_nb.notebook.flags import nb_notes_enabled
-from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.notebook import notebook_tools
 from hearth_nb.tools.reminders import reminder_tools
+from hearth_nb.tools.shortcuts import nb_shortcuts_enabled, shortcut_tools
 from hearth_nb.tools.everyday import everyday_tools
 from hearth_nb.tools.web import ResearchWebPageTool, SearchWebTool
 from hearth_nb.everyday_runtime import nb_everyday_enabled
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
+
+
+def _search_local_files_tool() -> Tool:
+    if file_search_enabled():
+        return FullSearchLocalFilesTool()
+    return StubSearchLocalFilesTool()
 
 
 def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]:
@@ -41,7 +52,7 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.append(ListPreferencesTool())
     tools.extend(
         [
-            SearchLocalFilesTool(),
+            _search_local_files_tool(),
             SearchWebTool(),
             ResearchWebPageTool(),
         ]
@@ -60,6 +71,8 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(named_list_tools())
     if gated_send_enabled():
         tools.append(SendOutboundMessageTool())
+    if nb_shortcuts_enabled():
+        tools.extend(shortcut_tools())
     if nb_everyday_enabled():
         tools.extend(everyday_tools())
     return tools

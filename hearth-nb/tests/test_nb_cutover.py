@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.cutover import (
+    MissingTelegramToken,
     assert_nb_bootstrap_allowed,
     assert_resolved_source_allowed,
     nb_cutover_enabled,
@@ -329,6 +330,34 @@ def test_telegram_command_refusal_exits_2_without_traceback(
     assert "refuses the production Telegram token" in err
 
 
+def test_prod_label_and_empty_home_exits_cleanly_without_traceback(tmp_path: Path) -> None:
+    """LaunchAgent com.hearth.nb with no token must not crash-loop via a traceback."""
+    import subprocess
+    import sys
+
+    src = Path(__file__).resolve().parents[1] / "src"
+    proc = subprocess.run(
+        [sys.executable, "-m", "hearth_nb", "telegram"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+        env={
+            "HOME": str(tmp_path),
+            "PATH": "/usr/bin:/bin",
+            "PYTHONPATH": str(src),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "HEARTH_LAUNCH_AGENT_LABEL": "com.hearth.nb",
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "Traceback" not in proc.stdout
+    assert proc.stderr.strip()
+    assert "token" in proc.stderr.lower() or "cutover" in proc.stderr
+    assert "not allowed" in proc.stderr or "not configured" in proc.stderr or "test bot" in proc.stderr
+
+
 def test_bootstrap_guard_does_not_import_third_party(tmp_path: Path) -> None:
     import subprocess
     import sys
@@ -361,13 +390,16 @@ main()
         text=True,
         env=env,
     )
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 5, proc.stderr
     assert "third-party" not in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert "token" in proc.stderr.lower() or "cutover" in proc.stderr
 
 
-def test_bootstrap_allowed_when_only_production_exists_but_run_uses_test_policy(
+def test_bootstrap_refuses_when_no_token_source_is_usable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Cutover off does not select the production vault, so there is no token to run with."""
     monkeypatch.setattr("hearth_nb.cutover.nb_cutover_enabled", lambda: False)
     monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
     monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
@@ -375,7 +407,10 @@ def test_bootstrap_allowed_when_only_production_exists_but_run_uses_test_policy(
     monkeypatch.delenv(TOKEN_FILE_ENV, raising=False)
     _production_vault(tmp_path)
     assert resolve_nb_telegram_token_source(tmp_path) is None
-    assert_nb_bootstrap_allowed(tmp_path)
+    with pytest.raises(MissingTelegramToken) as caught:
+        assert_nb_bootstrap_allowed(tmp_path)
+    assert "redacted-token" not in str(caught.value)
+    assert "token" in str(caught.value).lower() or "cutover" in str(caught.value)
 
 
 def test_cutover_env_does_not_enable_cutover(monkeypatch: pytest.MonkeyPatch) -> None:

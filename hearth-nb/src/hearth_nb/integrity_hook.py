@@ -79,15 +79,29 @@ class HearthIntegrityHook(AgentHook):
         name = str(getattr(tool_call, "name", "") or "unknown")
         text = "" if result is None else str(result)
         research_url = _research_url_for_tool(name, params)
-        self._state.tool_results.append(
-            classify_tool_result(
-                name,
-                text,
-                outcome="success",
-                source="nanobot",
-                research_url=research_url,
-            )
+        record = classify_tool_result(
+            name,
+            text,
+            outcome="success",
+            source="nanobot",
+            research_url=research_url,
         )
+        self._state.tool_results.append(record)
+        from hearth_nb.tools.shortcuts import absorb_shortcut_names_from_untrusted_tool
+
+        absorb_shortcut_names_from_untrusted_tool(name, text)
+        if record.status == "ok":
+            from hearth_nb.action_journal import record_non_undoable, undo_enabled
+            from hearth_nb.reminders.runtime import get_reminder_turn_context
+
+            if undo_enabled() and name == "send_outbound_message":
+                ctx = get_reminder_turn_context()
+                record_non_undoable(
+                    chat_id=str(ctx.chat_id) if ctx else "hearth-nb",
+                    action_type="send_outbound_message",
+                    forward={"summary": text[:240]},
+                    source_message_id=ctx.source_message_id if ctx else None,
+                )
 
     async def on_execute_tool_error(
         self,

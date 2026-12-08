@@ -15,6 +15,12 @@ def test_nb_production_plist_template_paths() -> None:
     assert "hearth-nb.stdout.log" in plist
     assert "HEARTH_DATA_DIR" in plist
     assert "__HEARTH_DATA_DIR__" in plist
+    assert "<key>SuccessfulExit</key>" in plist
+    assert "<key>KeepAlive</key>\n\t<true/>" not in plist
+    swift = (REPO / "HearthApp/Hearth/DaemonManager.swift").read_text(encoding="utf-8")
+    start = swift.index("private func nbLaunchAgentPlistData")
+    end = swift.index("private func renderNbLaunchAgentPlist", start)
+    assert '"SuccessfulExit": false' in swift[start:end]
 
 
 def test_nb_bootstrap_script_uses_separate_venv() -> None:
@@ -36,6 +42,8 @@ def test_swift_engine_store_key_documented() -> None:
 def test_bootstrap_script_runs_cutover_guard() -> None:
     script = (REPO / "scripts/hearth-nb-bootstrap.sh").read_text(encoding="utf-8")
     assert "hearth_nb.bootstrap_guard" in script
+    assert "guard_status}\" -eq 5" in script or '[[ "${guard_status}" -eq 5 ]]' in script
+    assert "no Telegram bot token is configured" in script
 
 
 def _nb_launch_wrapper_source() -> str:

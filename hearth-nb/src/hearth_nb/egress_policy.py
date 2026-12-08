@@ -32,6 +32,15 @@ from hearth_nb.egress_hosts import normalize_egress_host
 _T = TypeVar("_T")
 
 USER_EGRESS_TOOLS = frozenset({"search_web", "research_web_page", "weather_lookup"})
+# CLI spans with no declared hosts. ``run_shortcut`` can still reach the network;
+# see ``SHORTCUT_EGRESS_NOTE``. The frozenset name is historical.
+SHORTCUT_EGRESS_NOTE = (
+    "run_shortcut can reach the network because the shortcut itself may send "
+    "messages, open URLs, or call other apps. An empty host list does not mean "
+    "the run stayed on-device."
+)
+LOCAL_ONLY_EGRESS_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
+TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
 _EGRESS_ENV = "HEARTH_EGRESS_LOG"
@@ -170,7 +179,7 @@ def log_tool_phase(
     pid: int | None = None,
     egress_hosts: Iterable[str] | None = None,
 ) -> None:
-    if phase not in {"start", "end"} or tool not in USER_EGRESS_TOOLS:
+    if phase not in {"start", "end"} or tool not in TRACKED_EGRESS_TOOLS:
         raise ValueError(f"bad tool phase {phase!r} / {tool!r}")
     if not call_id.strip():
         raise ValueError("call_id required")
@@ -326,6 +335,26 @@ def user_egress_tool(
             log_tool_phase("end", tool, call_id=call_id)
 
 
+@contextmanager
+def local_only_egress_tool(tool: str) -> Iterator[None]:
+    """Record a shortcut CLI span with no declared egress hosts.
+
+    ``list_shortcuts`` only reads names on this Mac. ``run_shortcut`` can reach the network
+    because the shortcut itself may send messages, open URLs, or call other apps.
+    An empty host list does not mean the run stayed on-device.
+    """
+    if tool not in LOCAL_ONLY_EGRESS_TOOLS:
+        raise ValueError(f"{tool!r} is not a shortcut CLI span ({SHORTCUT_EGRESS_NOTE})")
+    call_id = secrets.token_hex(8)
+    log_tool_phase("start", tool, call_id=call_id, egress_hosts=())
+    token = _TOOL_CALL_ID.set(call_id)
+    try:
+        yield
+    finally:
+        _TOOL_CALL_ID.reset(token)
+        log_tool_phase("end", tool, call_id=call_id)
+
+
 async def to_thread_with_context(func: Callable[..., _T], /, *args: Any, **kwargs: Any) -> _T:
     """Run sync work on a thread pool worker with the current contextvars."""
     ctx = contextvars.copy_context()
@@ -373,7 +402,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             or not isinstance(tool, str)
             or not isinstance(call_id, str)
             or not isinstance(pid, int)
-            or tool not in USER_EGRESS_TOOLS
+            or tool not in TRACKED_EGRESS_TOOLS
             or ts is None
         ):
             continue
@@ -739,6 +768,28 @@ def _build_sampler_socket_index(
     return pinned_rows
 
 
+def _build_sampler_first_sight_index(
+    rows: Iterable[dict[str, object]],
+) -> dict[tuple[int, str, str | None, str, int], datetime]:
+    """Earliest sampler timestamp per socket identity (pid, local, device, peer)."""
+    first: dict[tuple[int, str, str | None, str, int], datetime] = {}
+    sampler_rows: list[tuple[datetime, int, dict[str, object]]] = []
+    for order, row in enumerate(rows):
+        if str(row.get("source") or "audit-hook") != "sampler":
+            continue
+        ts = _parse_ts(str(row.get("ts") or ""))
+        if ts is not None:
+            sampler_rows.append((ts, order, row))
+    sampler_rows.sort(key=lambda item: (item[0], item[1]))
+    for ts, _order, row in sampler_rows:
+        key = _sampler_socket_key(row)
+        if key is None:
+            continue
+        if key not in first:
+            first[key] = ts
+    return first
+
+
 def _build_attributed_connect_index(
     rows: Iterable[dict[str, object]],
 ) -> list[_AttributedConnect]:
@@ -850,6 +901,7 @@ def _classify(
     channel_spans: dict[str, _ChannelSpan],
     attributed: list[_AttributedConnect],
     sampler_sockets: dict[int, str],
+    sampler_first_sight: dict[tuple[int, str, str | None, str, int], datetime],
     ip_cache: dict[str, frozenset[str]],
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
@@ -870,17 +922,17 @@ def _classify(
     call_id = row.get("tool_call_id")
     if isinstance(call_id, str) and call_id.strip():
         span = spans.get(call_id)
-        if (
-            span is not None
-            and span.tool in USER_EGRESS_TOOLS
-            and ts is not None
-            and _span_open_at(span, ts)
-        ):
-            if _loopback_connect_allowed(host, port, labels):
-                return True, "tool-loopback"
-            if _tool_destination_allowed(span, labels, ip_cache):
-                return True, "tool"
-            return False, "tool-destination"
+        if span is not None and ts is not None and _span_open_at(span, ts):
+            if span.tool in USER_EGRESS_TOOLS:
+                if _loopback_connect_allowed(host, port, labels):
+                    return True, "tool-loopback"
+                if _tool_destination_allowed(span, labels, ip_cache):
+                    return True, "tool"
+                return False, "tool-destination"
+            if span.tool in LOCAL_ONLY_EGRESS_TOOLS:
+                if _loopback_connect_allowed(host, port, labels):
+                    return True, "local-tool-loopback"
+                return False, "local-tool-egress"
         return False, "unattributed"
     if (
         ts is not None
@@ -898,6 +950,15 @@ def _classify(
         if isinstance(conn_pid, int) and labels:
             for span in spans.values():
                 if span.root_pid != conn_pid or not _span_open_at(span, ts):
+                    continue
+                if span.tool in LOCAL_ONLY_EGRESS_TOOLS:
+                    if _loopback_connect_allowed(host, port, labels):
+                        return True, "local-tool-sampler-loopback"
+                    socket_key = _sampler_socket_key(row)
+                    if socket_key is not None:
+                        first_seen = sampler_first_sight.get(socket_key)
+                        if first_seen is not None and first_seen >= span.start:
+                            return False, "local-tool-sampler-egress"
                     continue
                 if _tool_destination_allowed(span, labels, ip_cache):
                     return True, "tool-sampler"
@@ -935,6 +996,7 @@ def summarize(log_path: Path | str) -> int:
     attributed = _build_attributed_connect_index(rows)
     ip_cache: dict[str, frozenset[str]] = {}
     sampler_sockets = _build_sampler_socket_index(rows, spans, ip_cache)
+    sampler_first_sight = _build_sampler_first_sight_index(rows)
     old_engine_pids = _load_old_engine_pids(rows)
     connect_rows = [
         row
@@ -956,7 +1018,13 @@ def summarize(log_path: Path | str) -> int:
             out_of_scope += 1
             continue
         ok, why = _classify(
-            row, spans, channel_spans, attributed, sampler_sockets, ip_cache
+            row,
+            spans,
+            channel_spans,
+            attributed,
+            sampler_sockets,
+            sampler_first_sight,
+            ip_cache,
         )
         if ok:
             tag = f"PASS ({why})" if why.startswith("tool-sampler-pinned") else "PASS"

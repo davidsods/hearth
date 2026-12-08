@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
+import re
 import shutil
 import signal
 import sys
@@ -33,10 +35,16 @@ from pathlib import Path
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
-from telegram import BotCommand, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CommandHandler, ContextTypes
 
-from hearth_nb.app import HearthSettings, bootstrap_hearth_nb, chat, load_settings
+from hearth_nb.app import (
+    HearthSettings,
+    bootstrap_hearth_nb,
+    chat,
+    load_settings,
+    remember_channel_turn,
+)
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
@@ -142,6 +150,13 @@ def remember_token_for_traces(settings: HearthSettings, token: str) -> None:
         runtime.redactor.add_secret(token)
 
 
+_LITERAL_SHORTCUT_CONFIRM: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hearth_literal_shortcut_confirm",
+    default=False,
+)
+_BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9a-fA-F]+)$")
+
+
 class HearthTelegramChannel(TelegramChannel):
     """Nanobot Telegram transport with Hearth allow rules and pairing left off."""
 
@@ -163,6 +178,67 @@ class HearthTelegramChannel(TelegramChannel):
 
     def __repr__(self) -> str:
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
+
+    async def send(self, msg: OutboundMessage) -> None:
+        from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
+
+        literal = telegram_outbound_is_literal_shortcut_confirm(msg.content or "")
+        token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
+        try:
+            await super().send(msg)
+        finally:
+            _LITERAL_SHORTCUT_CONFIRM.reset(token)
+
+    async def _send_text(
+        self,
+        chat_id: int,
+        text: str,
+        reply_params: object = None,
+        thread_kwargs: dict[str, int] | None = None,
+        render_as_blockquote: bool = False,
+        reply_markup: object = None,
+    ) -> None:
+        if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
+            app = self._require_app()
+            await self._call_with_retry(
+                app.bot.send_message,
+                chat_id=chat_id,
+                text=text,
+                reply_parameters=reply_params,
+                reply_markup=reply_markup,
+                **(thread_kwargs or {}),
+            )
+            return
+        await super()._send_text(
+            chat_id,
+            text,
+            reply_params,
+            thread_kwargs,
+            render_as_blockquote=render_as_blockquote,
+            reply_markup=reply_markup,
+        )
+
+    def _build_keyboard(self, buttons: list[list[str]]) -> InlineKeyboardMarkup | None:
+        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+        if not nb_shortcuts_enabled():
+            return super()._build_keyboard(buttons)
+        if not any(
+            _BOUND_SHORTCUT_BUTTON.fullmatch(label) for row in buttons for label in row
+        ):
+            return super()._build_keyboard(buttons)
+        if not buttons or not self.config.inline_keyboards:
+            return None
+
+        def _button(label: str) -> InlineKeyboardButton:
+            match = _BOUND_SHORTCUT_BUTTON.fullmatch(label)
+            # The callback keeps the action id. The label the user sees is yes/no.
+            display = match.group(1) if match else label
+            return InlineKeyboardButton(
+                display, callback_data=self._safe_callback_data(label)
+            )
+
+        return InlineKeyboardMarkup([[_button(label) for label in row] for row in buttons])
 
     def is_allowed(self, sender_id: str) -> bool:
         # Chat id only. Do not consult nanobot's pairing store (that creates
@@ -213,9 +289,9 @@ class HearthTelegramChannel(TelegramChannel):
             int(chat_id), allowed=self._allowed, unrestricted=self._unrestricted
         ):
             return
-        await message.reply_text(
-            build_telegram_help_reply(web_research_enabled=web_research_enabled_from_env())
-        )
+        help_reply = build_telegram_help_reply(web_research_enabled=web_research_enabled_from_env())
+        await message.reply_text(help_reply)
+        remember_channel_turn(self._settings, str(chat_id), message.text or "/help", help_reply)
 
     async def _on_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
@@ -589,14 +665,28 @@ async def deliver_turn(
                 source_message_id=None,
             )
         )
+        pending_before = gate.get_pending(chat_id)
         try:
             decision = gate.handle_user_reply(chat_id, message.content)
         finally:
             set_reminder_turn_context(None)
         if decision:
+            if pending_before is not None and pending_before.action_type == "run_shortcut":
+                from hearth_nb.tools.shortcuts import present_shortcut_user_decision
+
+                decision = present_shortcut_user_decision(decision)
             await channel.send(
-                OutboundMessage(channel="telegram", chat_id=chat_id, content=decision)
+                OutboundMessage(
+                    channel="telegram",
+                    chat_id=chat_id,
+                    content=decision,
+                    buttons=approval_reply_buttons(gate, chat_id),
+                )
             )
+            from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+
+            mark_shortcut_confirm_shown_after_send(gate, chat_id, decision)
+            remember_channel_turn(settings, chat_id, message.content, decision)
         return
     deliveries: list[str] = []
     progress: TelegramTurnProgress | None = None
@@ -648,6 +738,12 @@ async def deliver_turn(
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
             await progress.finish()
+    from hearth_nb.shortcut_reply import (
+        deliver_pending_shortcut_confirm,
+        mark_shortcut_confirm_shown_after_send,
+    )
+
+    reply = deliver_pending_shortcut_confirm(gate, chat_id, reply or "")
     if not reply:
         return
     heard = (meta or {}).get("voice_heard_for_note")
@@ -664,6 +760,7 @@ async def deliver_turn(
             buttons=approval_reply_buttons(gate, chat_id),
         )
     )
+    mark_shortcut_confirm_shown_after_send(gate, chat_id, reply)
 
 
 async def dispatch_inbound_once(
@@ -693,30 +790,19 @@ async def serve_inbound(
 
 
 def _resolve_telegram_token() -> str:
-    from hearth_nb.cutover import assert_resolved_source_allowed, nb_cutover_enabled
+    from hearth_nb.cutover import assert_resolved_source_allowed
     from hearth_nb.telegram_token_source import (
         TokenSourceKind,
         explicit_token_file_needs_getme_proof,
         load_token_for_source,
         resolve_nb_telegram_token_source,
-        test_daemon_mode,
     )
 
     ref = resolve_nb_telegram_token_source()
     if ref is None:
-        if test_daemon_mode():
-            raise RuntimeError(
-                "hearth-nb expected a test Telegram token source but none is configured."
-            )
-        if nb_cutover_enabled():
-            raise RuntimeError(
-                "No Telegram bot token configured. Paste it in the Hearth setup wizard "
-                "or install the token vault under ~/Library/Application Support/Hearth/secrets/."
-            )
-        raise RuntimeError(
-            "hearth-nb is not allowed to use the production Telegram bot until cutover. "
-            "Configure a test bot under ~/.hearth/test-bot.env."
-        )
+        from hearth_nb.cutover import MissingTelegramToken, missing_telegram_token_message
+
+        raise MissingTelegramToken(missing_telegram_token_message())
 
     assert_resolved_source_allowed()
     token = load_token_for_source(ref)
@@ -789,4 +875,11 @@ async def run_telegram_bot() -> None:
 
 
 def main() -> None:
-    asyncio.run(run_telegram_bot())
+    from hearth_nb.cutover import MissingTelegramToken
+
+    try:
+        asyncio.run(run_telegram_bot())
+    except MissingTelegramToken as exc:
+        # Same non-crash exit as `python -m hearth_nb telegram`.
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(0) from exc

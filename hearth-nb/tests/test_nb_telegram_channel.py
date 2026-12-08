@@ -431,6 +431,51 @@ def test_approval_yes_no_text_and_buttons(
     assert outbound[0].content
 
 
+def test_pending_approval_reply_is_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.thread_history import ThreadHistory
+
+    _home_with_token(tmp_path, monkeypatch)
+    monkeypatch.setenv("HEARTH_NB_THREAD_HISTORY_ENABLED", "1")
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1", thread_history_enabled=True)
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    gate.register_executor("send_email", lambda _p: "Email sent (stub).")
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    outbound: list[OutboundMessage] = []
+
+    async def _send(msg: OutboundMessage) -> None:
+        outbound.append(msg)
+
+    channel.send = _send  # type: ignore[method-assign]
+    asyncio.run(
+        deliver_turn(
+            channel,
+            settings,
+            TOKEN,
+            InboundMessage(
+                channel="telegram",
+                sender_id=str(ALLOWED),
+                chat_id=str(ALLOWED),
+                content="no",
+            ),
+        )
+    )
+    assert outbound and "did **not** run" in outbound[0].content
+    replay = ThreadHistory(tmp_path / "data" / "nb", str(ALLOWED), settings.ollama_num_ctx).messages(10_000)
+    assert replay[0] == {"role": "user", "content": "no"}
+    assert replay[1]["role"] == "assistant"
+    assert "did **not** run" in replay[1]["content"]
+    assert "Send email to Ada" in replay[1]["content"]
+
+
 def test_callback_query_routes_button_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

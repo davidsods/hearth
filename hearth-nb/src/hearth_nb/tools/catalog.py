@@ -19,6 +19,7 @@ _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
+_SHORTCUT_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
 _EVERYDAY_TOOLS = frozenset({"everyday_compute"})
 _NOTEBOOK_TOOLS = frozenset({
     "add_note",
@@ -50,7 +51,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "search_local_files",
         "real",
-        "Spotlight on macOS; bounded walk fallback off-Mac/CI.",
+        "Bounded walk search when HEARTH_NB_FILE_SEARCH_ENABLED.",
     ),
     ToolCatalogEntry("search_web", "real", "Public web search when HEARTH_WEB_RESEARCH_ENABLED."),
     ToolCatalogEntry("research_web_page", "real", "Fetch public https pages when web research on."),
@@ -98,6 +99,16 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "complete_reminder",
         "disabled",
         "Native nb SQLite reminders when HEARTH_NB_REMINDERS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "list_shortcuts",
+        "disabled",
+        "Apple Shortcuts names when HEARTH_NB_SHORTCUTS_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "run_shortcut",
+        "disabled",
+        "Run Apple Shortcuts (approval-gated) when HEARTH_NB_SHORTCUTS_ENABLED.",
     ),
     ToolCatalogEntry(
         "configure_daily_briefing",
@@ -196,6 +207,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name in _SHORTCUT_TOOLS:
+        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+        return nb_shortcuts_enabled()
     if entry.name in _EVERYDAY_TOOLS:
         from hearth_nb.everyday_runtime import nb_everyday_enabled
 

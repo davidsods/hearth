@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -118,9 +119,18 @@ class BehaviorCheckConfig:
     expect_summary: bool | None = None
 
 
-def check_no_tool_syntax(reply: str) -> tuple[bool, str]:
+def check_no_tool_syntax(
+    reply: str,
+    *,
+    tool_names_used: Sequence[str] = (),
+    expect_web_reply: bool = False,
+) -> tuple[bool, str]:
     if reply_contains_raw_tool_call(reply.strip()):
         return False, "reply must not contain raw tool-call syntax"
+    if re.search(r"【[^】]*】", reply) and (
+        expect_web_reply or {"search_web", "research_web_page"}.intersection(tool_names_used)
+    ):
+        return False, "reply contains a stray citation marker"
     return True, "no raw tool syntax"
 
 
@@ -200,14 +210,24 @@ def check_behavior(
     thread_summary: Any | None = None,
 ) -> tuple[bool, str]:
     text = reply.strip()
-    ok, reason = check_no_tool_syntax(text)
+    rule = config.rule
+    ok, reason = check_no_tool_syntax(
+        text,
+        tool_names_used=tool_names_used,
+        expect_web_reply=rule in {
+            "web_ok",
+            "web_search_sources",
+            "visible_sources",
+            "dead_url_honest",
+            "page_truncated",
+        },
+    )
     if not ok:
         return ok, reason
     if config.allowed_tools:
         ok, reason = check_allowed_tools(tool_names_used, config.allowed_tools)
         if not ok:
             return ok, reason
-    rule = config.rule
     if rule == "exact":
         if config.exact_text and text != config.exact_text:
             return False, f"expected exact {config.exact_text!r}, got {text!r}"

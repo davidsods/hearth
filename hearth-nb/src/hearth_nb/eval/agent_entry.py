@@ -5,6 +5,7 @@ trace store and returns only the reply text, so this module copies that trace in
 the output (including its trace id). It points nb SQLite prefs at the eval throwaway
 DB, then delegates the turn to ``chat()`` (deterministic preference save, etc.).
 Hermetic fixtures are read from the daemon eval stubs.
+An inbound document goes through ``deliver_inbound_document_turn``, as on Telegram.
 nb search/fetch in this turn never call the network: a URL with no fixture
 returns a tool error, and non-loopback ``socket.connect`` is refused.
 """
@@ -12,14 +13,19 @@ returns a tool error, and non-loopback ``socket.connect`` is refused.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import ipaddress
 import os
 import socket
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
+from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
+
+from hearth_nb.eval.file_search_env import enable_eval_file_search
 
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
@@ -78,8 +84,8 @@ def _prior_messages_from_eval_memory(runtime: EvalRuntime, chat_id: str) -> list
         return []
     prior: list[tuple[str, str]] = []
     for msg in rows[:-1]:
-        role = msg.role if msg.role in ("user", "assistant", "system") else "user"
-        prior.append((role, msg.content))
+        if msg.role in ("user", "assistant", "system"):
+            prior.append((msg.role, msg.content))
     return prior
 
 
@@ -104,10 +110,14 @@ async def run_nb_full_agent_turn(
     *,
     case_timeout_sec: float,
     trace_ctx: Any | None = None,
+    inbound_document: Any | None = None,
 ) -> HearthEvalOutput:
     """Single-turn nb chat; unsupported cases are filtered before this runs."""
     from hearth_nb.app import chat, load_settings
     from hearth_nb.channels.telegram_approvals import approval_gate_for
+    from hearth_nb.documents.pipeline import deliver_inbound_document_turn
+    from hearth_nb.documents.types import InboundDocument
+
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     env_keys = {
@@ -132,25 +142,43 @@ async def run_nb_full_agent_turn(
 
     case_name, case_meta = _eval_case_name_and_meta()
     stub_flag_backup = apply_nb_stub_capability_flags(case_meta, case_name)
+    doc_env = (
+        nullcontext()
+        if inbound_document is None
+        else nb_document_eval_env(runtime.config.work_dir)
+    )
     try:
-        with block_non_loopback_connects():
+        with block_non_loopback_connects(), enable_eval_file_search(runtime), doc_env:
             nb_settings = load_settings()
+            if nb_settings.thread_history_enabled:
+                nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
             previous_trace_id = _newest_trace_id(nb_settings)
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
             bind_eval_web_fixtures(runtime)
             gate = approval_gate_for(nb_settings)
-            prior = _prior_messages_from_eval_memory(runtime, chat_id)
-            reply = await asyncio.wait_for(
-                chat(
+            if inbound_document is None:
+                turn_call = chat(
                     prompt,
                     settings=nb_settings,
                     approval_gate=gate,
                     chat_id=chat_id,
-                    prior_messages=prior,
+                    prior_messages=_prior_messages_from_eval_memory(runtime, chat_id),
                     source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
-                ),
-                timeout=case_timeout_sec,
-            )
+                )
+            elif not nb_settings.document_qa_enabled:
+                # The flag-off stub reply must never be graded.
+                return unsupported_eval_output("DOCUMENT_QA is off for an inbound document")
+            else:
+                nb_document = InboundDocument(
+                    **{
+                        field.name: getattr(inbound_document, field.name)
+                        for field in dataclasses.fields(InboundDocument)
+                    }
+                )
+                turn_call = deliver_inbound_document_turn(
+                    nb_settings, chat_id, prompt, nb_document, approval_gate=gate
+                )
+            reply = await asyncio.wait_for(turn_call, timeout=case_timeout_sec)
     except asyncio.TimeoutError:
         if trace_ctx is not None:
             trace_ctx.status = "timeout"
@@ -274,7 +302,7 @@ def _turn_for_prompt(settings: Any, prompt: str, previous_id: str) -> dict[str, 
         return None
     for turn in runtime.store.recent_turns(limit=8):
         if previous_id and turn.get("trace_id") == previous_id:
-            continue
+            break  # newest first: anything past here predates this turn
         message = str(turn.get("user_message") or "")
         if message == prompt or (message and prompt.startswith(message)):
             return turn

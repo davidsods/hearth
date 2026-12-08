@@ -14,6 +14,11 @@ from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.shortcut_reply import (
+    finalize_shortcut_turn_reply_if_enabled,
+    hold_run_shortcut_confirm,
+    restore_run_shortcut_confirm,
+)
 from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
 from hearth_nb.exact_reply_turn import finalize_exact_reply_turn
 from hearth_nb.web_citations import ensure_web_sources_cited
@@ -154,5 +159,10 @@ def finalize_turn_reply(
         pattern_saved=pattern_saved,
     )
     text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
+    text = finalize_shortcut_turn_reply_if_enabled(
+        user_text, text, tool_results=tool_results
+    )
     text = finalize_exact_reply_turn(user_text, text)
-    return redact_secrets(text)
+    text, held_confirm = hold_run_shortcut_confirm(text, tool_results)
+    text = redact_secrets(text)
+    return restore_run_shortcut_confirm(text, held_confirm)

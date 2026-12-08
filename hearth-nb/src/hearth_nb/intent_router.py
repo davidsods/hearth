@@ -68,6 +68,8 @@ class TurnIntent(str, Enum):
     BRIEFING = "briefing"
     NAMED_LIST = "named_list"
     GATED_SEND = "gated_send"
+    SHORTCUT = "shortcut"
+    UNDO = "undo"
     EVERYDAY = "everyday"
     REWRITE_TRANSLATE = "rewrite_translate"
     WEATHER_TIME = "weather_time"
@@ -88,6 +90,12 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
+
+    from hearth_nb.action_journal import undo_enabled
+    from hearth_nb.undo_turn import user_message_requests_undo
+
+    if undo_enabled() and user_message_requests_undo(stripped):
+        return TurnIntent.UNDO
 
     from hearth_nb.rewrite_turn import user_message_requests_rewrite
 
@@ -114,6 +122,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if nb_briefing_enabled() and user_message_requests_briefing_action(stripped):
         return TurnIntent.BRIEFING
+
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled, user_message_requests_shortcut
+
+    if nb_shortcuts_enabled() and user_message_requests_shortcut(stripped):
+        return TurnIntent.SHORTCUT
 
     from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
 
@@ -178,6 +191,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         TurnIntent.CAPABILITIES_HELP,
         TurnIntent.QUESTION_NO_TOOLS,
         TurnIntent.CHITCHAT_NO_TOOLS,
+        TurnIntent.UNDO,
         TurnIntent.REWRITE_TRANSLATE,
     ):
         return no_tools_history_omit
@@ -286,6 +300,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=frozenset({"send_outbound_message"}),
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.SHORTCUT:
+        from hearth_nb.tools.shortcuts import shortcut_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=shortcut_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

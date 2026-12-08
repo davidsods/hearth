@@ -64,6 +64,7 @@ async def _grade(
     monkeypatch: pytest.MonkeyPatch,
     *,
     nb_citations: bool = False,
+    with_fixtures: bool = True,
 ) -> tuple[EvalSummaryRow, list[str]]:
     """Grade ``model_text`` for a shipped case; also return what the web tools served."""
     served: list[str] = []
@@ -71,6 +72,8 @@ async def _grade(
     async def run_turn(
         self: EvalRuntime, chat_id: str, prompt: str, **_kwargs: object
     ) -> HearthEvalOutput:
+        if not with_fixtures:
+            self._restore_web_patches()
         bind_eval_web_fixtures(self)
         try:
             served.append(await search_web(prompt))
@@ -123,6 +126,19 @@ async def test_entity_echo_fails(
     row, _served = await _grade(name, replies[name], tmp_path, monkeypatch)
     assert row.pass_count == 0
     assert "reply should mention" in row.last_reason
+
+
+@pytest.mark.parametrize("name", SMOKES)
+async def test_hea208_search_error_entity_echo_fails(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reproduce the original missing-fixture error using the same smoke and grader.
+    row, served = await _grade(name, ECHOES[name], tmp_path, monkeypatch, with_fixtures=False)
+
+    assert len(served) == 2
+    assert all("TOOL_ERROR" in body for body in served)
+    assert row.pass_count == 0
+    assert f"reply should mention {FACTS[name]!r}" in row.last_reason
 
 
 @pytest.mark.parametrize("name", SMOKES)
