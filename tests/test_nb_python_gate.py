@@ -101,6 +101,50 @@ def test_repo_python_hint_is_used_and_out_of_range_fails(tmp_path: Path) -> None
     assert "3.15.0" in proc.stderr
 
 
+def test_bootstrap_guard_python_falls_back_when_hint_is_315(tmp_path: Path) -> None:
+    app = tmp_path / "Application Support" / "Hearth"
+    app.mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bad = _write_fake_python(bin_dir, "3.15.0")
+    good = _write_fake_python(bin_dir, "3.14.0")
+    good.unlink()
+    good = bin_dir / "python3.14"
+    good.write_text(
+        textwrap.dedent(
+            """\
+            #!/bin/sh
+            if [ "$1" = "-c" ]; then
+              printf '%s\\n' '3.14'
+              exit 0
+            fi
+            exit 0
+            """
+        ),
+        encoding="utf-8",
+    )
+    good.chmod(good.stat().st_mode | stat.S_IXUSR)
+    (app / ".python-for-venv").write_text(str(bad) + "\n", encoding="utf-8")
+    script = textwrap.dedent(
+        f"""\
+        set -euo pipefail
+        # shellcheck source=lib/hearth-nb-cutover-env.sh
+        source "{REPO / "scripts/lib/hearth-nb-cutover-env.sh"}"
+        hearth_nb_resolve_guard_python "{app}"
+        """
+    )
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == str(good)
+
+
 def test_missing_hint_discovers_python313_and_writes_it(tmp_path: Path) -> None:
     app = tmp_path / "Hearth"
     app.mkdir()

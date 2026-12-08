@@ -151,6 +151,17 @@ jobs:
           test -x "$APP/Contents/Resources/hearth-nb/python-x86_64/bin/python3"
           test -d "$APP/Contents/Resources/hearth-nb/wheels"
           test -s "$APP/Contents/Resources/NOTICE"
+      - name: Code sign Hearth.app (adhoc, after bundle)
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          export HEARTH_CODE_SIGN_ENTITLEMENTS="${GITHUB_WORKSPACE}/HearthApp/Hearth/Hearth.entitlements"
+          bash scripts/codesign-hearth-app.sh "$APP"
+      - name: Verify code signature (deep strict)
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release/Hearth.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
       - name: Zip Hearth.app (adhoc)
         run: |
           set -euo pipefail

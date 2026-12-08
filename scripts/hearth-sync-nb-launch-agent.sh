@@ -11,6 +11,8 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/hearth-nb-cutover-env.sh
+source "${SCRIPT_DIR}/lib/hearth-nb-cutover-env.sh"
 SUP="${HEARTH_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth}"
 NB_PY="${SUP}/venv-nb/bin/python"
 LABEL="com.hearth.nb"
@@ -138,6 +140,13 @@ wait_for_stable_live_pid() {
   kill -0 "${pid2}" 2>/dev/null
 }
 
+launch_agent_has_live_pid() {
+  local label="$1"
+  local pid
+  pid="$(launchctl_print_field "${DOMAIN}/${label}" pid)"
+  [[ "${pid}" =~ ^[0-9]+$ ]] && [[ "${pid}" -gt 0 ]] && kill -0 "${pid}" 2>/dev/null
+}
+
 restore_legacy_agent() {
   if [[ ! -f "${LEGACY_PLIST}" && -f "${LEGACY_BACKUP}" ]]; then
     cp -p "${LEGACY_BACKUP}" "${LEGACY_PLIST}"
@@ -146,8 +155,17 @@ restore_legacy_agent() {
     echo "error: cannot restore ${LEGACY_LABEL}; plist backup missing" >&2
     return 1
   fi
+  if job_registered "${LEGACY_LABEL}" && launch_agent_has_live_pid "${LEGACY_LABEL}"; then
+    return 0
+  fi
+  if job_registered "${LEGACY_LABEL}"; then
+    ensure_job_gone "${LEGACY_LABEL}" || return 1
+  fi
   launchctl enable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
   if ! bootstrap_launch_agent_with_retry "${LEGACY_PLIST}"; then
+    if job_registered "${LEGACY_LABEL}" && launch_agent_has_live_pid "${LEGACY_LABEL}"; then
+      return 0
+    fi
     echo "error: failed to bootstrap ${LEGACY_LABEL} during rollback" >&2
     return 1
   fi
@@ -156,6 +174,20 @@ restore_legacy_agent() {
     return 1
   fi
   return 0
+}
+
+ensure_legacy_agent_running() {
+  if job_registered "${LEGACY_LABEL}" && launch_agent_has_live_pid "${LEGACY_LABEL}"; then
+    return 0
+  fi
+  if job_registered "${LEGACY_LABEL}"; then
+    launchctl kickstart -k "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
+    sleep 0.5
+    if launch_agent_has_live_pid "${LEGACY_LABEL}"; then
+      return 0
+    fi
+  fi
+  restore_legacy_agent
 }
 
 rollback_to_legacy() {
@@ -239,12 +271,26 @@ if [[ -f "${LEGACY_PLIST}" ]]; then
   cp -p "${LEGACY_PLIST}" "${LEGACY_BACKUP}"
 fi
 
-export HEARTH_DATA_DIR="${DATA_DIR}"
-if ! "${NB_PY}" -m hearth_nb doctor >/dev/null 2>&1; then
+run_nb_doctor() {
+  (
+    set -euo pipefail
+    hearth_nb_environment_for_nb_status "${SUP}"
+    exec "${NB_PY}" -m hearth_nb doctor
+  )
+}
+
+if ! run_nb_doctor >/dev/null 2>&1; then
   echo "error: hearth-nb health check failed; leaving ${LEGACY_LABEL} in place" >&2
-  rm -f "${PLIST}"
-  if [[ "${LOAD}" == "1" ]] && ! job_registered "${LEGACY_LABEL}"; then
-    restore_legacy_agent || exit 1
+  if [[ "${LOAD}" == "1" ]]; then
+    if job_registered "${LABEL}"; then
+      if ! ensure_job_gone "${LABEL}"; then
+        echo "error: ${LABEL} is still registered after bootout; refusing to change ${LEGACY_LABEL} (would run two engines)" >&2
+        exit 1
+      fi
+      launchctl disable "${DOMAIN}/${LABEL}" 2>/dev/null || true
+    fi
+    rm -f "${PLIST}"
+    ensure_legacy_agent_running || exit 1
   fi
   exit 1
 fi
@@ -282,12 +328,15 @@ if ! bootstrap_launch_agent_with_retry "${PLIST}"; then
   rollback_to_legacy || exit 1
   exit 1
 fi
+if ! ensure_job_gone "${LEGACY_LABEL}"; then
+  rollback_to_legacy || exit 1
+  exit 1
+fi
+launchctl disable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
 if ! wait_for_stable_live_pid "${LABEL}"; then
   rollback_to_legacy || exit 1
   exit 1
 fi
 
-ensure_job_gone "${LEGACY_LABEL}" || exit 1
-launchctl disable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
 rm -f "${LEGACY_PLIST}"
 echo "com.hearth.nb synced (${NB_PY})"

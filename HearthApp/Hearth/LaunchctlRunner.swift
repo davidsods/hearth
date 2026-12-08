@@ -33,6 +33,9 @@ final class FakeLaunchctlRunner: LaunchctlRunning {
     var throwLabels: Set<String> = []
     /// Targets that stay "loaded" after bootout/disable, so exclusivity checks can fail closed.
     var ignoreBootoutTargets: Set<String> = []
+    /// `bootstrap` throws for these targets (e.g. Bootstrap failed: 5 while the job is already loaded).
+    var bootstrapFailTargets: Set<String> = []
+    var bootstrapFailMessage: String = "Bootstrap failed: 5: Input/output error"
     /// When set, each launchctl capture sleeps off the caller thread (tests only).
     var artificialCaptureDelayNanoseconds: UInt64 = 0
     private var unloadedTargets: Set<String> = []
@@ -49,6 +52,12 @@ final class FakeLaunchctlRunner: LaunchctlRunning {
         if action == "bootout" || action == "disable" {
             if !ignoreBootoutTargets.contains(target) {
                 unloadedTargets.insert(target)
+            }
+            return ""
+        }
+        if action == "bootstrap" {
+            if bootstrapFailTargets.contains(target) {
+                throw DaemonManagerError.launchctlFailed(bootstrapFailMessage)
             }
             return ""
         }

@@ -18,16 +18,8 @@ fi
 
 # shellcheck source=lib/hearth-nb-cutover-env.sh
 source "${REPO_ROOT}/scripts/lib/hearth-nb-cutover-env.sh"
-PYTHON_HINT_EARLY="${APP_SUPPORT}/.python-for-venv"
-PYTHON_HINT_VALUE=""
-if [[ -f "${PYTHON_HINT_EARLY}" ]]; then
-  PYTHON_HINT_VALUE="$(tr -d '[:space:]' < "${PYTHON_HINT_EARLY}")"
-fi
-# Resolved before .env is read, and only from an absolute path.
-GUARD_PYTHON="$(hearth_nb_absolute_python3 "${PYTHON_HINT_VALUE}")"
-if ! hearth_nb_require_python_in_range "${GUARD_PYTHON}"; then
-  exit 1
-fi
+# Resolved before .env is read; ignores a stale .python-for-venv outside >=3.11,<3.15.
+GUARD_PYTHON="$(hearth_nb_resolve_guard_python "${APP_SUPPORT}")" || exit 1
 export PYTHONPATH="${REPO_ROOT}/hearth-nb/src${PYTHONPATH:+:${PYTHONPATH}}"
 # .env stays inside this subshell. A bot token in that file must not be
 # exported into this script, where the pip installs below would inherit it.
