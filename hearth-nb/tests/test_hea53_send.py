@@ -1,0 +1,742 @@
+"""HEA-53: outbound send only after explicit yes."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("hearth_daemon")
+
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+from hearth_nb.send.backend import MailAppSendBackend, recording_backend
+from hearth_nb.send.delivery import NEEDS_APPROVAL_MESSAGE, deliver_outbound
+from hearth_nb.send.delivery_approval import (
+    _record_send_delivery_claim,
+    mint_send_delivery_token_for_claimed_approval,
+    payload_hash_for_tool_args,
+)
+from hearth_nb.send.privacy import SEND_TRACE_REPLY, SEND_TRACE_USER_MESSAGE
+from hearth_nb.send.flags import HEARTH_NB_SEND_ENABLED_ENV, nb_send_enabled
+from hearth_nb.send.schema import SendValidationError, parse_send_request
+from hearth_nb.tools.outbound_send import SendOutboundMessageTool
+from hearth_nb.tools.pool import build_hearth_tool_pool
+from hearth_nb.tools.registry import wrap_tool
+
+
+@pytest.fixture(autouse=True)
+def _recording_backend(tmp_path: Path) -> None:
+    import os
+
+    os.environ.setdefault("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    recording_backend().reset()
+    yield
+    recording_backend().reset()
+
+
+def test_flag_off_tool_pool_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(HEARTH_NB_SEND_ENABLED_ENV, raising=False)
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "0")
+    assert nb_send_enabled() is False
+    names = {t.name for t in build_hearth_tool_pool()}
+    assert "send_outbound_message" not in names
+
+
+def test_flag_on_registers_send_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    names = {t.name for t in build_hearth_tool_pool()}
+    assert "send_outbound_message" in names
+
+
+def test_schema_rejects_invalid_channel() -> None:
+    with pytest.raises(SendValidationError):
+        parse_send_request(recipient="sam@example.com", channel="sms", text="hi")
+
+
+@pytest.mark.asyncio
+async def test_draft_then_yes_sends_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53",
+        impact=ImpactTag.OUTBOUND,
+    )
+    out = await wrapped.execute(
+        recipient="Sam",
+        channel="telegram_contact",
+        text="I'm running late",
+    )
+    assert "APPROVAL_REQUIRED" in str(out)
+    assert gate.has_pending("hea53")
+    assert len(recording_backend().sent_by_key) == 0
+
+    reply = gate.handle_user_reply("hea53", "yes", user_id="u1")
+    assert reply is not None
+    assert "sent" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 1
+    assert not gate.has_pending("hea53")
+
+    again = gate.handle_user_reply("hea53", "yes", user_id="u1")
+    assert again is None or "not" in (again or "").lower() or "forged" in (again or "").lower()
+    assert len(recording_backend().sent_by_key) == 1
+
+
+@pytest.mark.asyncio
+async def test_draft_then_no_does_not_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-no",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="Sam",
+        channel="telegram_contact",
+        text="ping",
+    )
+    reply = gate.handle_user_reply("hea53-no", "no", user_id="u1")
+    assert reply is not None
+    assert "not" in reply.lower() or "denied" in reply.lower() or "cancel" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_reply_does_not_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-maybe",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(recipient="Sam", channel="telegram_contact", text="late")
+    reply = gate.handle_user_reply("hea53-maybe", "maybe later", user_id="u1")
+    assert reply is not None
+    assert gate.has_pending("hea53-maybe")
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
+async def test_edit_restarts_confirmation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-edit",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(recipient="Sam", channel="telegram_contact", text="late")
+    first = gate.get_pending("hea53-edit")
+    assert first is not None
+    await wrapped.execute(recipient="Sam", channel="telegram_contact", text="ten minutes late")
+    second = gate.get_pending("hea53-edit")
+    assert second is not None
+    assert second.payload.get("text") == "ten minutes late"
+
+
+@pytest.mark.asyncio
+async def test_backend_failure_honest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    recording_backend().fail_next = True
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-fail",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(recipient="jordan@example.com", channel="email", text="ping")
+    reply = gate.handle_user_reply("hea53-fail", "yes", user_id="u1")
+    assert reply is not None
+    assert "could not" in reply.lower() or "failure" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
+async def test_inner_tool_without_approval_token_never_delivers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    out = await SendOutboundMessageTool().execute(
+        recipient="jordan@example.com",
+        channel="email",
+        text="hi",
+    )
+    assert NEEDS_APPROVAL_MESSAGE.lower() in str(out).lower()
+    assert len(recording_backend().attempts) == 0
+
+
+@pytest.mark.asyncio
+async def test_allowlist_blocks_unknown_recipient_after_approval_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_ALLOWED_RECIPIENTS", "sam@example.com")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-allow",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(recipient="other@example.com", channel="email", text="hi")
+    reply = gate.handle_user_reply("hea53-allow", "yes", user_id="u1")
+    assert reply is not None
+    assert "allow-list" in reply.lower()
+    assert len(recording_backend().attempts) == 0
+
+
+def test_routing_text_sam_phrase(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    assert classify_turn_intent("Text Sam that I'm running late") == TurnIntent.GATED_SEND
+
+
+def test_flag_off_imports_without_send_heavy_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "0")
+    roots = (
+        "hearth_nb.send_turn",
+        "hearth_nb.tools.outbound_send",
+        "hearth_nb.tools.pool",
+    )
+    for name in list(sys.modules):
+        if any(name == root or name.startswith(f"{root}.") for root in roots):
+            sys.modules.pop(name, None)
+    from hearth_nb.tools.pool import build_hearth_tool_pool
+
+    assert "send_outbound_message" not in {t.name for t in build_hearth_tool_pool()}
+
+
+@pytest.mark.asyncio
+async def test_tool_disabled_when_flag_off() -> None:
+    out = await SendOutboundMessageTool().execute(
+        recipient="Sam", channel="telegram_contact", text="x"
+    )
+    assert "disabled" in str(out).lower()
+
+
+@pytest.mark.asyncio
+async def test_durable_idempotency_blocks_duplicate_delivery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "idem.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-idem",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="jordan@example.com",
+        channel="email",
+        text="once",
+    )
+    gate.handle_user_reply("hea53-idem", "yes", user_id="u1")
+    await wrapped.execute(
+        recipient="jordan@example.com",
+        channel="email",
+        text="once",
+    )
+    second = gate.handle_user_reply("hea53-idem", "yes", user_id="u1")
+    assert second is not None
+    assert "duplicate" in second.lower() or "already sent" in second.lower()
+    assert len(recording_backend().sent_by_key) == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_after_definitive_backend_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "retry.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-retry",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(recipient="jordan@example.com", channel="email", text="retry-me")
+    recording_backend().fail_next = True
+    fail_reply = gate.handle_user_reply("hea53-retry", "yes", user_id="u1")
+    assert fail_reply is not None
+    assert "could not" in fail_reply.lower() or "failure" in fail_reply.lower()
+    assert len(recording_backend().sent_by_key) == 0
+
+    await wrapped.execute(recipient="jordan@example.com", channel="email", text="retry-me")
+    ok_reply = gate.handle_user_reply("hea53-retry", "yes", user_id="u1")
+    assert ok_reply is not None
+    assert "sent" in ok_reply.lower()
+    assert len(recording_backend().sent_by_key) == 1
+
+
+def test_mint_without_pending_approval_fails(tmp_path: Path) -> None:
+    import os
+
+    os.environ["HEARTH_DATA_DIR"] = str(tmp_path)
+    args = {"recipient": "a@example.com", "channel": "email", "text": "hi"}
+    with pytest.raises(PermissionError):
+        mint_send_delivery_token_for_claimed_approval(args)
+
+
+def test_mint_for_different_payload_fails(tmp_path: Path) -> None:
+    import os
+
+    from hearth_nb.send.delivery_approval import SendDeliveryMintScope, bind_send_delivery_mint_scope
+
+    os.environ["HEARTH_DATA_DIR"] = str(tmp_path)
+    args = {"recipient": "a@example.com", "channel": "email", "text": "hi"}
+    digest = payload_hash_for_tool_args(args)
+    _record_send_delivery_claim(approval_id="ap1", chat_id="c", payload_hash=digest)
+    token = bind_send_delivery_mint_scope(
+        SendDeliveryMintScope(approval_id="ap1", chat_id="c", payload_hash=digest)
+    )
+    try:
+        bad = dict(args)
+        bad["text"] = "different body"
+        with pytest.raises(ValueError):
+            mint_send_delivery_token_for_claimed_approval(bad)
+    finally:
+        from hearth_nb.send.delivery_approval import reset_send_delivery_mint_scope
+
+        reset_send_delivery_mint_scope(token)
+
+
+def test_mint_twice_for_same_approval_fails(tmp_path: Path) -> None:
+    import os
+
+    from hearth_nb.send.delivery_approval import SendDeliveryMintScope, bind_send_delivery_mint_scope
+
+    os.environ["HEARTH_DATA_DIR"] = str(tmp_path)
+    args = {"recipient": "a@example.com", "channel": "email", "text": "hi"}
+    digest = payload_hash_for_tool_args(args)
+    _record_send_delivery_claim(approval_id="ap2", chat_id="c", payload_hash=digest)
+    token = bind_send_delivery_mint_scope(
+        SendDeliveryMintScope(approval_id="ap2", chat_id="c", payload_hash=digest)
+    )
+    try:
+        mint_send_delivery_token_for_claimed_approval(args)
+        with pytest.raises(RuntimeError):
+            mint_send_delivery_token_for_claimed_approval(args)
+    finally:
+        from hearth_nb.send.delivery_approval import reset_send_delivery_mint_scope
+
+        reset_send_delivery_mint_scope(token)
+
+
+def test_mail_osascript_passes_user_text_as_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):  # type: ignore[no-untyped-def]
+        captured.append(list(argv))
+        class _Proc:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return _Proc()
+
+    monkeypatch.setattr("hearth_nb.send.backend.subprocess.run", fake_run)
+    monkeypatch.setattr("hearth_nb.send.backend.sys.platform", "darwin")
+    req = parse_send_request(
+        recipient='evil"@example.com',
+        channel="email",
+        text='line1\n"injected"',
+        subject="Hi \"there\"",
+    )
+    MailAppSendBackend().send(req, idempotency_key="k")
+    assert captured
+    argv = captured[0]
+    assert argv[:2] == ["osascript", "-e"]
+    assert req.subject in argv
+    assert req.text in argv
+    assert req.recipient in argv
+    joined_script = argv[2]
+    assert req.text not in joined_script
+    assert req.recipient not in joined_script
+
+
+@pytest.mark.asyncio
+async def test_send_turn_tracing_omits_body_and_address(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+    from hearth_nb.intent_router import TurnIntent
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.send_turn import apply_send_turn_before_agent
+    from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
+    from hearth_nb.tracing_hook import TracingHook
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "trace-ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="trace-chat",
+        impact=ImpactTag.OUTBOUND,
+    )
+    registry = ToolRegistry()
+    registry.register(wrapped)
+    assert_registry_wrapped(registry)
+
+    class _Turn:
+        runtime = None
+
+    captured_attrs: list[dict] = []
+    hook = TracingHook(_Turn(), model_name="test", num_ctx=4096, registry=registry)
+
+    def capture_insert(**kwargs):  # type: ignore[no-untyped-def]
+        captured_attrs.append(dict(kwargs.get("attrs") or {}))
+
+    hook._insert_span = capture_insert  # type: ignore[method-assign]
+
+    secret_addr = "sensitive-friend@example.com"
+    secret_body = "secret appointment details"
+    route = type("R", (), {"turn_intent": TurnIntent.GATED_SEND})()
+    await apply_send_turn_before_agent(
+        f"Email {secret_addr} that {secret_body}",
+        turn_route=route,
+        registry=registry,
+        state=TurnIntegrityState(user_text=f"Email {secret_addr} that {secret_body}"),
+        tracing_hook=hook,
+    )
+    assert captured_attrs
+    attrs = captured_attrs[-1]
+    assert secret_body not in str(attrs)
+    assert secret_addr not in str(attrs)
+    assert attrs.get("text_len") == len(secret_body)
+    assert attrs.get("status") == "approval_required"
+
+
+@pytest.mark.asyncio
+async def test_send_flow_trace_db_rows_redact_recipient_and_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import sqlite3
+
+    from hearth_nb import tracing as nb_tracing
+    from hearth_nb.intent_router import TurnIntent
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.send.privacy import SEND_TOOL_TRACE_ARGS
+    from hearth_nb.send_turn import apply_send_turn_before_agent
+    from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
+    from hearth_nb.tracing_hook import TracingHook
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    nb_tracing._RUNTIMES.clear()
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "trace-store.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="trace-db",
+        impact=ImpactTag.OUTBOUND,
+    )
+    registry = ToolRegistry()
+    registry.register(wrapped)
+    assert_registry_wrapped(registry)
+
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    runtime = nb_tracing.TracingRuntime(db_path)
+    secret_addr = "trace-victim@example.com"
+    secret_body = "do not store this line in traces"
+    user_line = f"Email {secret_addr} saying {secret_body}"
+    route = type("R", (), {"turn_intent": TurnIntent.GATED_SEND})()
+
+    with runtime.turn(
+        source="test",
+        channel="telegram",
+        chat_id="trace-db",
+        user_message=SEND_TRACE_USER_MESSAGE,
+    ) as traced:
+        hook = TracingHook(
+            traced,
+            model_name="test",
+            num_ctx=4096,
+            registry=registry,
+            intent=TurnIntent.GATED_SEND.value,
+        )
+        await apply_send_turn_before_agent(
+            user_line,
+            turn_route=route,
+            registry=registry,
+            state=TurnIntegrityState(user_text=user_line),
+            tracing_hook=hook,
+        )
+        traced.final_reply = SEND_TRACE_REPLY
+        traced.tools_invoked = list(hook.tools_invoked)
+
+    runtime.store.close()
+    with sqlite3.connect(db_path) as conn:
+        user_message, final_reply = conn.execute(
+            "SELECT user_message, final_reply FROM turns"
+        ).fetchone()
+        span_blobs = [str(row[0]) for row in conn.execute("SELECT attrs FROM spans").fetchall()]
+    joined = " ".join([user_message, final_reply, *span_blobs])
+    assert secret_addr not in joined
+    assert secret_body not in joined
+    assert SEND_TRACE_USER_MESSAGE in user_message
+    assert SEND_TRACE_REPLY in final_reply
+    assert any(SEND_TOOL_TRACE_ARGS in blob for blob in span_blobs) or not span_blobs
+
+
+def _history_blob(tmp_path: Path, chat_id: str) -> str:
+    import json
+
+    from hearth_nb.thread_history import ThreadHistory
+
+    history = ThreadHistory(tmp_path / "data" / "nb", chat_id, 4096)
+    return json.dumps(history.messages(1_000_000))
+
+
+def _trace_user_message(tmp_path: Path) -> str:
+    import sqlite3
+
+    from hearth_nb import tracing as nb_tracing
+
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    if not db_path.is_file():
+        return ""
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT user_message FROM turns LIMIT 1").fetchone()
+    return str(row[0]) if row and row[0] else ""
+
+
+def _trace_db_blob(tmp_path: Path) -> str:
+    import sqlite3
+
+    from hearth_nb import tracing as nb_tracing
+
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    if not db_path.is_file():
+        return ""
+    with sqlite3.connect(db_path) as conn:
+        turn_row = conn.execute(
+            "SELECT user_message, final_reply FROM turns LIMIT 1"
+        ).fetchone()
+        span_blobs = [str(row[0]) for row in conn.execute("SELECT attrs FROM spans").fetchall()]
+    parts = [str(x) for x in (turn_row or ()) if x]
+    parts.extend(span_blobs)
+    return " ".join(parts)
+
+
+@pytest.mark.asyncio
+async def test_deterministic_send_chat_redacts_sqlite_and_thread_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "deterministic-victim@example.com"
+    secret_body = "sqlite must not store this deterministic body"
+    user_line = f"Text {secret_addr} that {secret_body}"
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-hist-det")
+
+        assert server.state.chat_requests == []
+        history_blob = _history_blob(tmp_path, "hea53-hist-det")
+        trace_blob = _trace_db_blob(tmp_path)
+        joined = f"{history_blob} {trace_blob}"
+        assert secret_addr not in joined
+        assert secret_body not in joined
+        assert SEND_TRACE_USER_MESSAGE in joined
+        assert SEND_TRACE_REPLY in joined
+    finally:
+        server.stop()
+
+
+def _script_server():
+    from hearth_nb.acceptance.suite import load_handlers
+
+    import hearth_nb.acceptance.suite as acceptance_suite
+
+    load_handlers()
+    return acceptance_suite._script_server()
+
+
+@pytest.mark.asyncio
+async def test_model_send_chat_redacts_sqlite_and_thread_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+
+    secret_addr = "model-victim@example.com"
+    secret_body = "model path must not persist this content"
+    user_line = f"Please send message to {secret_addr} about {secret_body}"
+    tool_args = {
+        "recipient": secret_addr,
+        "channel": "email",
+        "text": secret_body,
+    }
+    model_leak = f"Draft for {secret_addr}: {secret_body}"
+
+    server = _script_server()
+    server.script(
+        [
+            {"tool": "send_outbound_message", "arguments": tool_args},
+            {"content": model_leak},
+        ]
+    )
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-hist-model")
+
+        history_blob = _history_blob(tmp_path, "hea53-hist-model")
+        trace_blob = _trace_db_blob(tmp_path)
+        joined = f"{history_blob} {trace_blob}"
+        assert secret_addr not in joined
+        assert secret_body not in joined
+        assert SEND_TRACE_USER_MESSAGE in joined
+        assert SEND_TRACE_REPLY in joined
+        assert "send_outbound_message" in joined
+        assert SEND_TRACE_USER_MESSAGE in _trace_user_message(tmp_path)
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_tracing_hook_redacts_user_message_when_send_scheduled_mid_turn(
+    tmp_path: Path,
+) -> None:
+    from nanobot.agent.hook import AgentHookContext
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.providers.base import LLMResponse, ToolCallRequest
+
+    from hearth_nb import tracing as nb_tracing
+    from hearth_nb.tracing_hook import TracingHook
+
+    secret_line = "Email midturn-victim@example.com that redact after tool call"
+    runtime = nb_tracing.TracingRuntime(tmp_path / "data" / nb_tracing.TRACES_DB_NAME)
+    hook: TracingHook | None = None
+    with runtime.turn(
+        source="test",
+        channel="telegram",
+        chat_id="hea53-mid",
+        user_message=secret_line,
+    ) as traced:
+        hook = TracingHook(
+            traced,
+            model_name="llama3.2",
+            num_ctx=4096,
+            registry=ToolRegistry(),
+        )
+        context = AgentHookContext(
+            iteration=2,
+            messages=[{"role": "user", "content": secret_line}],
+            response=LLMResponse(content=None, finish_reason="tool_calls"),
+            tool_calls=[
+                ToolCallRequest(
+                    id="call_mid",
+                    name="send_outbound_message",
+                    arguments={
+                        "recipient": "midturn-victim@example.com",
+                        "channel": "email",
+                        "text": "redact after tool call",
+                    },
+                )
+            ],
+        )
+        await hook.after_iteration(context)
+        assert traced.user_message == SEND_TRACE_USER_MESSAGE
+    runtime.store.close()
+    assert hook is not None
+    assert secret_line not in _trace_user_message(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_send_tool_offered_but_not_called_keeps_full_history_and_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    visible_name = "Sam"
+    visible_body = "visible lunch plans"
+    user_line = f"Please send message to {visible_name} about {visible_body}"
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(
+        ChatScript(replies=[{"content": "What should the message say to them?"}])
+    )
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-offer-only")
+
+        history_blob = _history_blob(tmp_path, "hea53-offer-only")
+        trace_user = _trace_user_message(tmp_path)
+        assert visible_name in history_blob
+        assert visible_body in history_blob
+        assert visible_name in trace_user
+        assert visible_body in trace_user
+        assert SEND_TRACE_USER_MESSAGE not in trace_user
+        assert SEND_TRACE_USER_MESSAGE not in history_blob
+    finally:
+        server.stop()

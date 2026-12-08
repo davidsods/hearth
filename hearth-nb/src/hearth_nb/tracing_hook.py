@@ -11,6 +11,13 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
+from hearth_nb.send.privacy import (
+    mark_send_trace_user_message_redacted,
+    redact_send_tool_trace_text,
+    redact_send_trace_final_reply,
+    redact_send_trace_user_message,
+    send_privacy_redaction_needed,
+)
 from hearth_nb.tools.everyday import EVERYDAY_TOOL_NAME, EVERYDAY_TRACE_MARKER
 from hearth_nb.tools.registry import offered_tool_names
 
@@ -42,10 +49,32 @@ class TracingHook(AgentHook):
         self._tool_profile = tool_profile
         self._intent = intent
         self.tools_invoked: list[str] = []
+        self._send_approval_in_turn = False
         self._iter_started: float | None = None
 
     def has_run_hooks(self) -> bool:
         return True
+
+    def wants_streaming(self) -> bool:
+        # Non-streaming responses preserve tool_calls on the fake-Ollama / OpenAI path.
+        return False
+
+    @property
+    def send_approval_in_turn(self) -> bool:
+        return self._send_approval_in_turn
+
+    def note_send_approval_in_turn(self) -> None:
+        self._send_approval_in_turn = True
+        mark_send_trace_user_message_redacted(self._turn)
+
+    def mark_send_invoked(self) -> None:
+        mark_send_trace_user_message_redacted(self._turn)
+
+    def _send_trace_redaction(self) -> bool:
+        return send_privacy_redaction_needed(
+            tools_invoked=self.tools_invoked,
+            send_approval_in_turn=self._send_approval_in_turn,
+        )
 
     def _store(self) -> tracing.TraceStore | None:
         rt = self._turn.runtime
@@ -100,6 +129,11 @@ class TracingHook(AgentHook):
     async def after_iteration(self, context: AgentHookContext) -> None:
         if not self._turn.enabled or context.response is None:
             return
+        for call in context.tool_calls or []:
+            name = str(getattr(call, "name", "") or "")
+            if name == "send_outbound_message":
+                self.mark_send_invoked()
+                break
         usage = context.usage
         started = time.time()
         if self._iter_started is not None:
@@ -116,7 +150,13 @@ class TracingHook(AgentHook):
             attrs["input_tokens"] = usage.input_tokens
             attrs["output_tokens"] = usage.output_tokens
         if context.response.content:
-            attrs["output_messages"] = red.text(context.response.content, tracing.MAX_MESSAGE_CHARS)
+            out_text = context.response.content
+            if self._send_trace_redaction():
+                out_text = redact_send_trace_final_reply(out_text, is_send_turn=True)
+            attrs["output_messages"] = red.text(out_text, tracing.MAX_MESSAGE_CHARS)
+        if self._send_trace_redaction() and getattr(context, "messages", None):
+            raw_in = red.text(context.messages, tracing.MAX_MESSAGE_CHARS)
+            attrs["input_messages"] = redact_send_trace_user_message(raw_in, is_send_turn=True)
         status = "ok"
         error: str | None = None
         if context.error:
@@ -172,7 +212,11 @@ class TracingHook(AgentHook):
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if traced == "send_outbound_message":
+            self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        arg_text = redact_send_tool_trace_text(name, red.text(params, tracing.MAX_MESSAGE_CHARS))
+        result_text = redact_send_tool_trace_text(name, red.text(result, tracing.MAX_MESSAGE_CHARS))
         started = time.time()
         self._insert_span(
             name="running tool",
@@ -181,8 +225,8 @@ class TracingHook(AgentHook):
             duration_ms=0.0,
             attrs={
                 "tool": traced,
-                "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
-                "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
+                "arguments": arg_text,
+                "result": result_text,
             },
         )
 
@@ -199,6 +243,8 @@ class TracingHook(AgentHook):
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if traced == "send_outbound_message":
+            self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         started = time.time()
         self._insert_span(
@@ -210,14 +256,19 @@ class TracingHook(AgentHook):
             error=red.text(error, 1000),
             attrs={
                 "tool": traced,
-                "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
+                "arguments": redact_send_tool_trace_text(
+                    name, red.text(params, tracing.MAX_MESSAGE_CHARS)
+                ),
             },
         )
 
     async def after_run(self, context: AgentRunHookContext) -> None:
         self._turn.tools_invoked = list(self.tools_invoked)
         if context.final_content is not None:
-            self._turn.final_reply = context.final_content
+            reply = context.final_content
+            if self._send_trace_redaction():
+                reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+            self._turn.final_reply = reply
         if context.error and not self._turn.error:
             self._turn.status = "error"
             red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
@@ -227,18 +278,40 @@ class TracingHook(AgentHook):
         del context
         return content
 
-    def record_deterministic_tool(self, name: str, *, result: str) -> None:
+    def record_deterministic_tool(
+        self,
+        name: str,
+        *,
+        result: str = "",
+        status: str = "",
+        channel: str = "",
+        recipient_hash: str = "",
+        text_len: int | None = None,
+    ) -> None:
         """Record a tool that ran outside the nanobot agent loop (pattern preference save)."""
         traced = _trace_tool_name(name)
         if traced and traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if traced == "send_outbound_message":
+            self.mark_send_invoked()
         if self._turn is None:
             return
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        attrs: dict[str, Any] = {"tool": traced}
+        if status:
+            attrs["status"] = status
+        if channel:
+            attrs["channel"] = channel
+        if recipient_hash:
+            attrs["recipient_hash"] = recipient_hash
+        if text_len is not None:
+            attrs["text_len"] = int(text_len)
+        if result:
+            attrs["result"] = red.text(result, tracing.MAX_MESSAGE_CHARS)
         self._insert_span(
             name="running tool",
             kind="tool",
             started_at=time.time(),
             duration_ms=0.0,
-            attrs={"tool": traced, "result": red.text(result, tracing.MAX_MESSAGE_CHARS)},
+            attrs=attrs,
         )

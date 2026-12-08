@@ -79,6 +79,12 @@ def render_shortcut_input_for_confirm(value: Any) -> str | None:
 
 def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> str:
     """Build approval summary from tool call args only — never model ``summary`` text."""
+    if tool_name == "send_outbound_message":
+        from hearth_nb.send.flags import nb_send_enabled
+        from hearth_nb.tools.outbound_send import format_tool_args_for_approval
+
+        if nb_send_enabled():
+            return f"Send outbound message:\n{format_tool_args_for_approval(kwargs)}"
     if tool_name == "run_shortcut":
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))

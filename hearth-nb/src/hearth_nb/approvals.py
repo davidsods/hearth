@@ -53,6 +53,8 @@ _PAYLOAD_META_KEYS = frozenset({
     "confirm_shown",
     "confirm_prompt",
     "_hearth_shortcut_approved",
+    "_hearth_send_delivery_token",
+    "_send_payload_hash",
 })
 
 _BOUND_CONFIRMATION_LEGACY = re.compile(
@@ -184,6 +186,49 @@ def _stale_approval_reply(pending: "PendingAction") -> str:
 
 def _tool_args_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in payload.items() if k not in _PAYLOAD_META_KEYS}
+
+
+def _enter_send_delivery_mint_for_tool(
+    action_type: str,
+    payload: dict[str, Any],
+    *,
+    chat_id: str,
+    approval_id: str,
+) -> contextvars.Token[Any] | None:
+    if action_type != "send_outbound_message":
+        return None
+    from hearth_nb.send.delivery_approval import (
+        SendDeliveryMintScope,
+        bind_send_delivery_mint_scope,
+        payload_hash_for_tool_args,
+        _record_send_delivery_claim,
+    )
+    from hearth_nb.send.schema import SendValidationError
+
+    args = _tool_args_from_payload(payload)
+    stored = str(payload.get("_send_payload_hash") or "").strip()
+    try:
+        digest = payload_hash_for_tool_args(args)
+    except SendValidationError:
+        if stored:
+            raise ValueError("approved send payload does not match the pending draft") from None
+        return None
+    if stored and stored != digest:
+        raise ValueError("approved send payload does not match the pending draft")
+    aid = str(approval_id or payload.get("action_id") or chat_id).strip()
+    if not _record_send_delivery_claim(approval_id=aid, chat_id=str(chat_id), payload_hash=digest):
+        raise RuntimeError("send delivery already claimed for this approval")
+    return bind_send_delivery_mint_scope(
+        SendDeliveryMintScope(approval_id=aid, chat_id=str(chat_id), payload_hash=digest)
+    )
+
+
+def _reset_send_delivery_mint(token: contextvars.Token[Any] | None) -> None:
+    if token is None:
+        return
+    from hearth_nb.send.delivery_approval import reset_send_delivery_mint_scope
+
+    reset_send_delivery_mint_scope(token)
 
 
 @dataclass(frozen=True)
@@ -408,6 +453,18 @@ class ApprovalGate:
                 body.pop("supersedes_action_id", None)
             prompt = _approval_prompt_text(impact, summary, replaced_summary=replaced)
             body["confirm_prompt"] = prompt
+        elif action_type == "send_outbound_message":
+            from hearth_nb.send.delivery_approval import payload_hash_for_tool_args
+            from hearth_nb.send.schema import SendValidationError
+
+            body["action_id"] = secrets.token_hex(8)
+            try:
+                body["_send_payload_hash"] = payload_hash_for_tool_args(
+                    _tool_args_from_payload(body)
+                )
+            except SendValidationError:
+                body.pop("_send_payload_hash", None)
+            prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
         else:
             for key in (
                 "action_id",
@@ -442,9 +499,23 @@ class ApprovalGate:
             if action_type == "run_shortcut" and existing.action_type == "run_shortcut":
                 extra["supersedes_action_id"] = existing.action_id or "previous"
                 replaced = existing.summary
+            elif (
+                action_type == "send_outbound_message"
+                and existing.action_type == "send_outbound_message"
+            ):
+                extra["supersedes_action_id"] = existing.action_id or "previous"
+                replaced = existing.summary
 
         prompt = _approval_prompt_text(impact, description, replaced_summary=replaced)
         extra["confirm_prompt"] = prompt
+        if action_type == "send_outbound_message":
+            from hearth_nb.send.delivery_approval import payload_hash_for_tool_args
+            from hearth_nb.send.schema import SendValidationError
+
+            try:
+                extra["_send_payload_hash"] = payload_hash_for_tool_args(tool_args)
+            except SendValidationError:
+                extra.pop("_send_payload_hash", None)
 
         self._store.insert_pending(  # type: ignore[union-attr]
             tool=action_type,
@@ -503,11 +574,21 @@ class ApprovalGate:
         args["_hearth_chat_id"] = row.chat_id
         args["impact"] = row.impact
         args["summary"] = row.description
+        args["action_id"] = row.id
+        mint_payload = {**row.args, **row.extra, "action_id": row.id}
+        mint_token = _enter_send_delivery_mint_for_tool(
+            row.tool,
+            mint_payload,
+            chat_id=row.chat_id,
+            approval_id=row.id,
+        )
         try:
             outcome = executor(args)
         except Exception:
             self._store.mark_executed(row.id, "")  # type: ignore[union-attr]
             raise
+        finally:
+            _reset_send_delivery_mint(mint_token)
         if not self._store.mark_executed(row.id, outcome):  # type: ignore[union-attr]
             stored = self._store.get_by_id(row.id)  # type: ignore[union-attr]
             if stored and stored.outcome_message is not None:
@@ -537,9 +618,16 @@ class ApprovalGate:
             if ex is None:
                 self.clear(chat_id)
                 raise RuntimeError(f"No executor for {pending.action_type!r}")
+            mint_token = _enter_send_delivery_mint_for_tool(
+                pending.action_type,
+                pending.payload,
+                chat_id=chat_id,
+                approval_id=pending.action_id or chat_id,
+            )
             try:
                 return ex(pending.payload)
             finally:
+                _reset_send_delivery_mint(mint_token)
                 self.clear(chat_id)
         uid = str(user_id or current_approval_user_id(chat_id))
         kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]

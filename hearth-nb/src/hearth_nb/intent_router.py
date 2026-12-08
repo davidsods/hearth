@@ -149,8 +149,12 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
         return TurnIntent.NAMED_LIST
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
+    from hearth_nb.send.flags import nb_send_enabled
+    from hearth_nb.send.routing import user_message_requests_nb_send
     from hearth_nb.tools.gated_send import gated_send_enabled, user_message_requests_gated_send
 
+    if nb_send_enabled() and user_message_requests_nb_send(stripped):
+        return TurnIntent.GATED_SEND
     if gated_send_enabled() and user_message_requests_gated_send(stripped):
         return TurnIntent.GATED_SEND
     from hearth_nb.weather_turn import nb_weather_enabled, user_message_requests_nb_weather_time
