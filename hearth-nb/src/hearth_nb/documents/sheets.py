@@ -7,6 +7,7 @@ Formulas are never evaluated; macro-enabled ``.xlsm`` files are rejected.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import logging
 import re
@@ -261,29 +262,39 @@ def parse_tabular_file(
     )
 
 
-def csv_data_row_count(path: Path) -> int:
-    """Count non-empty data rows after the header row (for sheets extract limits)."""
+def _csv_text_from_path(path: Path) -> str:
     raw = path.read_bytes()
     if b"\x00" in raw:
         raise OSError("binary csv")
-    text = raw.decode("utf-8", errors="replace")
-    rows_out = 0
-    for row in csv.reader(text.splitlines()):
+    return raw.decode("utf-8", errors="replace")
+
+
+def _non_empty_csv_rows(path: Path, *, max_rows: int | None = None) -> list[list[str]]:
+    """RFC 4180 rows via one csv.reader over the whole decoded file."""
+    limit = max_rows if max_rows is not None else SHEET_MAX_ROWS + 1
+    rows_out: list[list[str]] = []
+    for row in csv.reader(io.StringIO(_csv_text_from_path(path))):
         if not any(cell.strip() for cell in row):
             continue
-        rows_out += 1
+        rows_out.append(row)
+        if len(rows_out) > limit:
+            break
+    return rows_out
+
+
+def csv_data_row_count(path: Path) -> int:
+    """Count non-empty data rows after the header row (for sheets extract limits)."""
+    rows_out = len(_non_empty_csv_rows(path, max_rows=SHEET_MAX_ROWS + 2))
     return max(0, rows_out - 1)
 
 
 def _read_csv(path: Path) -> TableData | None:
-    raw = path.read_bytes()
-    if b"\x00" in raw:
+    try:
+        rows_raw = _non_empty_csv_rows(path)
+    except OSError:
         return None
-    text = raw.decode("utf-8", errors="replace")
     rows_out: list[list[str]] = []
-    for row in csv.reader(text.splitlines()):
-        if not any(cell.strip() for cell in row):
-            continue
+    for row in rows_raw:
         rows_out.append([_sanitize_cell(c) for c in row])
         if len(rows_out) > SHEET_MAX_ROWS + 1:
             break

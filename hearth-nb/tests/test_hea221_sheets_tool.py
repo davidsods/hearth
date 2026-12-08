@@ -13,6 +13,7 @@ from hearth_nb.app import chat, load_settings
 from hearth_nb.document_memory import HearthDbStore, document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
+from hearth_nb.documents.prompt import prepare_document_view
 from hearth_nb.documents.sheets import (
     SHEET_MAX_ROWS,
     SpreadsheetStoreError,
@@ -274,6 +275,54 @@ def test_flag_off_unchanged_for_csv(
         )
     )
     assert "couldn't read" in reply.lower()
+    assert not fake_ollama.state.chat_requests
+
+
+def test_binary_csv_ingest_fail_closed_no_stored_or_prompt_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer
+) -> None:
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    path = tmp_path / "binary.csv"
+    path.write_bytes(b"Month,Sales\x00\xff\nJan,LEAKED_CELL\nFeb,200")
+    memory = document_memory_store(settings.data_dir)
+    chat_id = "chat-binary-csv"
+    inbound = InboundDocument(
+        filename="binary.csv",
+        file_key="binary",
+        path=path,
+        mime_type="text/csv",
+    )
+    outcome = asyncio.run(
+        ingest_inbound_document(
+            settings,
+            memory,
+            chat_id,
+            "What is the total of the sales column?",
+            inbound,
+        )
+    )
+    assert not outcome.ok
+    assert memory.get_thread_document(chat_id) is None
+    doc_view = prepare_document_view(
+        memory,
+        chat_id,
+        "What is the total of the sales column?",
+        num_ctx=settings.ollama_num_ctx,
+        just_ingested=False,
+    )
+    assert doc_view is None
+
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            chat_id,
+            "What is the total of the sales column?",
+            inbound,
+        )
+    )
+    assert "couldn't read" in reply.lower()
+    assert "LEAKED_CELL" not in reply
     assert not fake_ollama.state.chat_requests
 
 

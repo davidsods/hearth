@@ -76,6 +76,31 @@ def test_user_message_detects_aggregate_intent() -> None:
     assert user_message_requests_sheet_aggregate("Which month had the most sales?")
 
 
+def test_csv_quoted_embedded_newline_single_logical_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHEETS_ENABLED", "1")
+    path = tmp_path / "quoted.csv"
+    path.write_text(
+        'Month,Note,Sales\n'
+        'Jan,"line one\nline two",10\n'
+        'Feb,plain,20\n',
+        encoding="utf-8",
+    )
+    parsed = parse_tabular_file(
+        path, filename=path.name, mime_type="text/csv", max_bytes=1024 * 1024
+    )
+    assert parsed.ok
+    assert parsed.table is not None
+    assert parsed.table.row_count == 2
+    assert "line one\nline two" in parsed.table.rows[0][1]
+    q = infer_sheet_query("sum of column C", parsed.table)
+    assert q is not None
+    result = execute_sheet_query(parsed.table, q)
+    assert result is not None
+    assert result.value == 30.0
+
+
 def test_csv_sum_mean_group_by() -> None:
     table = _sales_table()
     sum_q = infer_sheet_query("What's the total of column B?", table)
