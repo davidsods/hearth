@@ -166,10 +166,10 @@ def test_m0004_migration_idempotent_when_storing_turns(model, monkeypatch, tmp_p
     db = tmp_path / "data" / "nb" / "hearth.db"
     assert db.is_file()
     rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
-    assert [int(row[0]) for row in rows] == [1, 2, 4]
+    assert [int(row[0]) for row in rows] == [1, 2, 3, 4]
     _chat("Again")
     rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
-    assert [int(row[0]) for row in rows] == [1, 2, 4]
+    assert [int(row[0]) for row in rows] == [1, 2, 3, 4]
 
 
 @pytest.mark.parametrize("value", [None, "0", "false", "no", "off"])
@@ -177,6 +177,7 @@ def test_flag_off_does_not_replay_or_store_history(model, monkeypatch, tmp_path,
     requests, replies = model
     if value is None:
         monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.delenv("HEARTH_NB_THREAD_HISTORY_ENABLED", raising=False)
     else:
         monkeypatch.setenv(FLAG, value)
     replies.extend(["Would you like the compact layout?", "What do you mean?"])

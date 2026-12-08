@@ -13,7 +13,7 @@ cases:
     metadata:
       area: multi-turn
       source: HEA-194
-      engine_supported: true
+      engine_supported_when: HEARTH_NB_HISTORY_ENABLED
     evaluators:
       - HearthBehaviorCheck:
           rule: no_false_action_claim
@@ -30,7 +30,7 @@ cases:
     metadata:
       area: multi-turn
       source: HEA-194
-      engine_supported: true
+      engine_supported_when: HEARTH_NB_HISTORY_ENABLED
     evaluators:
       - HearthBehaviorCheck:
           rule: no_web_tool
@@ -44,7 +44,7 @@ cases:
     metadata:
       area: multi-turn
       source: HEA-194
-      engine_supported: true
+      engine_supported_when: HEARTH_NB_HISTORY_ENABLED
     evaluators:
       - HearthBehaviorCheck:
           rule: greeting_short

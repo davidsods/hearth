@@ -228,6 +228,63 @@ def test_dataset_rejection_cases_get_exact_reply_without_model(
     _assert_env_restored(tmp_path)
 
 
+_HISTORY_FLAG = "HEARTH_NB_HISTORY_ENABLED"
+_LEGACY_HISTORY_FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
+
+
+def _history_gap(*, pre_turns: list[str] | None = None, seed_messages: list | None = None) -> str | None:
+    from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
+
+    inputs: dict = {"prompt": "Cancel it"}
+    if pre_turns is not None:
+        inputs["preturns"] = pre_turns
+    if seed_messages is not None:
+        inputs["seed_messages"] = seed_messages
+    return nb_engine_gap_reason(
+        case_inputs=inputs,
+        case_metadata={
+            "area": "multi-turn",
+            "engine_supported_when": _HISTORY_FLAG,
+        },
+        config=SimpleNamespace(engine="nb", test_model=None, mode="full_agent"),
+    )
+
+
+@pytest.mark.parametrize("flag_name", [_HISTORY_FLAG, _LEGACY_HISTORY_FLAG])
+def test_multi_turn_eval_runnable_when_history_flag_on(
+    monkeypatch: pytest.MonkeyPatch, flag_name: str
+) -> None:
+    monkeypatch.delenv(_HISTORY_FLAG, raising=False)
+    monkeypatch.delenv(_LEGACY_HISTORY_FLAG, raising=False)
+    monkeypatch.setenv(flag_name, "1")
+    assert _history_gap(pre_turns=["List my reminders"]) is None
+    assert _history_gap(
+        seed_messages=[
+            {"role": "user", "content": "What is in the attached document?"},
+            {"role": "assistant", "content": "A memo about renovations."},
+        ]
+    ) is None
+
+
+def test_multi_turn_eval_gap_when_history_flags_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_daemon.eval.nb_engine_support import nb_engine_gap_reason
+
+    monkeypatch.delenv(_HISTORY_FLAG, raising=False)
+    monkeypatch.delenv(_LEGACY_HISTORY_FLAG, raising=False)
+    assert _history_gap(pre_turns=["List my reminders"]) == "engine_supported=false"
+    assert (
+        nb_engine_gap_reason(
+            case_inputs={"prompt": "Yes", "preturns": ["Help me choose a layout"]},
+            case_metadata={
+                "area": "multi-turn",
+                "engine_supported_when": _HISTORY_FLAG,
+            },
+            config=SimpleNamespace(engine="nb", test_model=None, mode="full_agent"),
+        )
+        == "engine_supported=false"
+    )
+
+
 def test_flag_off_document_turn_is_unsupported(
     eval_runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

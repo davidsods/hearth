@@ -52,6 +52,39 @@ def test_migrations_from_empty(tmp_path: Path) -> None:
     ).fetchone()
 
 
+def test_migrations_from_version_2_applies_three_and_four(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database stopped at m0002 still picks up m0003 and m0004 in order."""
+    from hearth_nb.store import migrate as migrate_mod
+    from hearth_nb.store.db import reset_hearth_db_cache_for_tests
+
+    db = tmp_path / "v2.db"
+    partial = {1: _MIGRATIONS_BY_VERSION[1], 2: _MIGRATIONS_BY_VERSION[2]}
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", partial)
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(partial))
+    reset_hearth_db_cache_for_tests()
+    open_hearth_connection(db)
+    conn = sqlite3.connect(db)
+    versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
+    assert versions == {1, 2}
+    conn.close()
+
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", CURRENT_SCHEMA_VERSION)
+    reset_hearth_db_cache_for_tests()
+    conn = open_hearth_connection(db)
+    versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
+    assert versions == {1, 2, 3, 4}
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'"
+    ).fetchone()
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
+    ).fetchone()
+    conn.close()
+
+
 def test_migrations_idempotent(tmp_path: Path) -> None:
     db = tmp_path / "hearth.db"
     open_hearth_connection(db)
@@ -185,20 +218,23 @@ def test_m0001_rolls_back_when_a_statement_fails(
 def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Databases that skipped m0003 (gap) still accept m0003 when it lands later."""
     from hearth_nb.store import migrate as migrate_mod
+    from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 
     db = tmp_path / "gap.db"
+    without_three = {k: v for k, v in _MIGRATIONS_BY_VERSION.items() if k != 3}
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", without_three)
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(without_three))
+    reset_hearth_db_cache_for_tests()
     open_hearth_connection(db)
     conn = sqlite3.connect(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
     assert versions == {1, 2, 4}
+    conn.close()
 
-    def _migrate_3(c: sqlite3.Connection) -> None:
-        c.execute("CREATE TABLE IF NOT EXISTS hea239_placeholder (id TEXT PRIMARY KEY)")
-
-    patched = dict(migrate_mod._MIGRATIONS_BY_VERSION)
-    patched[3] = _migrate_3
-    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", patched)
-    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(patched))
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", CURRENT_SCHEMA_VERSION)
+    reset_hearth_db_cache_for_tests()
+    conn = open_hearth_connection(db)
     apply_migrations(conn)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
     assert versions == {1, 2, 3, 4}
