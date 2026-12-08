@@ -15,17 +15,27 @@ WEATHER_API_HOSTS: frozenset[str] = frozenset({
     "geocoding-api.open-meteo.com",
 })
 
-SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset({
-    "duckduckgo.com",
-    "html.duckduckgo.com",
-    "search.brave.com",
-    "search.yahoo.com",
-    "www.startpage.com",
-    "www.mojeek.com",
-    "en.wikipedia.org",
-    "grokipedia.com",
-    "api.tavily.com",
-})
+# Explicit ddgs backends only (no ``auto`` — it can reach undeclared hosts).
+SEARCH_WEB_DDGS_BACKENDS: tuple[str, ...] = ("duckduckgo", "yahoo", "brave")
+
+SEARCH_WEB_DDGS_BACKEND_HOSTS: dict[str, frozenset[str]] = {
+    "duckduckgo": frozenset({
+        "duckduckgo.com",
+        "html.duckduckgo.com",
+    }),
+    "yahoo": frozenset({
+        "search.yahoo.com",
+    }),
+    "brave": frozenset({
+        "search.brave.com",
+    }),
+}
+
+TAVILY_SEARCH_HOSTS: frozenset[str] = frozenset({"api.tavily.com"})
+
+SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset(
+    host for hosts in SEARCH_WEB_DDGS_BACKEND_HOSTS.values() for host in hosts
+) | TAVILY_SEARCH_HOSTS
 
 
 def normalize_egress_host(label: str) -> str:

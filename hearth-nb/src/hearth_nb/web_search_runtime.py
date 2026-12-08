@@ -7,6 +7,7 @@ without this module importing hearth_daemon. Production leaves the hooks unset.
 from __future__ import annotations
 
 import contextvars
+import random
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -15,6 +16,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKENDS
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
@@ -46,15 +48,23 @@ _EVAL_FETCH: contextvars.ContextVar[_FetchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_fetch", default=None
 )
 
-# Do not pass a disabled DDGS backend: DDGS then silently falls back to "auto".
-_SEARCH_BACKENDS = ("yahoo", "startpage", "duckduckgo", "brave", "mojeek")
-_SUPPLEMENT_BACKENDS = ("wikipedia", "grokipedia")
+# Explicit ddgs backends only; hosts must stay in SEARCH_WEB_DDGS_BACKEND_HOSTS.
+_SEARCH_BACKENDS = SEARCH_WEB_DDGS_BACKENDS
+_MAX_WALL_SECONDS = 20.0
+_MAX_RETRIES_PER_BACKEND = 2
 _COOLDOWN_SECONDS = 60.0
 _INITIAL_BACKOFF_SECONDS = 0.5
-_MAX_BACKOFF_SECONDS = 2.0
+_MAX_BACKOFF_SECONDS = 4.0
 _BACKEND_COOLDOWNS: dict[str, float] = {}
 _SESSION_BLOCKED_BACKENDS: set[str] = set()
 _sleep: Callable[[float], None] = time.sleep
+_uniform: Callable[[float, float], float] = random.uniform
+
+
+def _backoff_delay(attempt: int) -> float:
+    """Exponential backoff with jitter for rate limits and transient errors."""
+    capped = min(_INITIAL_BACKOFF_SECONDS * (2**attempt), _MAX_BACKOFF_SECONDS)
+    return capped * _uniform(0.5, 1.5)
 
 
 def install_eval_web_transport(
@@ -74,41 +84,59 @@ def eval_fetch_hook() -> _FetchHook | None:
     return _EVAL_FETCH.get()
 
 
+def ddgs_rotation_backends(configured: tuple[str, ...] | None = None) -> tuple[str, ...]:
+    """Configured backends that exist and are enabled in the installed ddgs (never ``auto``)."""
+    from ddgs.engines import ENGINES
+
+    enabled = ENGINES.get("text", {})
+    names = configured if configured is not None else _SEARCH_BACKENDS
+    return tuple(name for name in names if name in enabled)
+
+
 def _free_engine_search_sync(query: str, *, max_results: int) -> list[str]:
-    """No-account DDGS rotation (unchanged free-engine cap and backends)."""
+    """No-account DDGS rotation with bounded wall time and per-backend retry."""
     from ddgs import DDGS
 
-    backoff_total = 0.0
-    rate_limit_count = 0
-    for backend in (*_SEARCH_BACKENDS, *_SUPPLEMENT_BACKENDS):
+    deadline = time.monotonic() + _MAX_WALL_SECONDS
+    for backend in ddgs_rotation_backends():
+        if time.monotonic() >= deadline:
+            break
         if (
             backend in _SESSION_BLOCKED_BACKENDS
             or _BACKEND_COOLDOWNS.get(backend, 0) > time.monotonic()
         ):
             continue
-        try:
-            # DDGS has no close() (its primp client does not expose one); __exit__ is
-            # still mandatory so future DDGS releases cannot outlive this tool span.
-            with DDGS(timeout=5) as client:
-                rows = client.text(query, max_results=max_results, backend=backend) or []
-        except Exception as exc:  # DDGS exposes backend HTTP status only in some failures.
-            status = _http_status(exc)
-            if status == 403:
-                _SESSION_BLOCKED_BACKENDS.add(backend)
-            elif status == 429:
-                _BACKEND_COOLDOWNS[backend] = time.monotonic() + _COOLDOWN_SECONDS
-                delay = min(
-                    _INITIAL_BACKOFF_SECONDS * 2**rate_limit_count,
-                    _MAX_BACKOFF_SECONDS - backoff_total,
-                )
-                if delay > 0:
-                    _sleep(delay)
-                    backoff_total += delay
-                rate_limit_count += 1
-            continue
-        if lines := _result_urls(rows, max_results):
-            return lines
+        for attempt in range(_MAX_RETRIES_PER_BACKEND):
+            if time.monotonic() >= deadline:
+                break
+            try:
+                # DDGS has no close() (its primp client does not expose one); __exit__ is
+                # still mandatory so future DDGS releases cannot outlive this tool span.
+                with DDGS(timeout=5) as client:
+                    rows = client.text(query, max_results=max_results, backend=backend) or []
+            except Exception as exc:  # DDGS exposes backend HTTP status only in some failures.
+                status = _http_status(exc)
+                if status == 403:
+                    _SESSION_BLOCKED_BACKENDS.add(backend)
+                elif status == 429:
+                    _BACKEND_COOLDOWNS[backend] = time.monotonic() + _COOLDOWN_SECONDS
+                retryable = status in {429, None}
+                if retryable and attempt + 1 < _MAX_RETRIES_PER_BACKEND:
+                    remaining = deadline - time.monotonic()
+                    delay = min(_backoff_delay(attempt), remaining)
+                    if delay > 0:
+                        _sleep(delay)
+                    continue
+                break
+            if lines := _result_urls(rows, max_results):
+                return lines
+            break
     return []
+
+
+SEARCH_ALL_BACKENDS_FAILED_MESSAGE = (
+    "TOOL_ERROR: web search failed across all available backends"
+)
 
 
 def search_web_sync(query: str, *, max_results: int = 5) -> str:
@@ -125,7 +153,7 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
     lines = _free_engine_search_sync(q, max_results=max_results)
     if lines:
         return "Search results:\n" + "\n".join(lines)
-    return "TOOL_ERROR: web search failed across all available backends"
+    return SEARCH_ALL_BACKENDS_FAILED_MESSAGE
 
 
 def _result_urls(rows: object, max_results: int) -> list[str]:
