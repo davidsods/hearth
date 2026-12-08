@@ -306,13 +306,28 @@ def test_invented_dotted_numeric_run_flagged(hea252_enabled: None) -> None:
         "The total of the sales column is.",
         "The totals are.",
         "The prior balance was:",
-        "A trailing fragment of.",
     ],
 )
 def test_dangling_claim_lines_detected_when_flag_on(
     hea252_enabled: None, reply: str
 ) -> None:
     assert reply_is_dangling_claim(reply)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "That's what I was thinking of.",
+        "Which one are you thinking of?",
+        "that is what it is",
+        "here you are",
+        "A trailing fragment of.",
+    ],
+)
+def test_ordinary_sentences_not_dangling_claims(
+    hea252_enabled: None, reply: str
+) -> None:
+    assert not reply_is_dangling_claim(reply)
 
 
 def test_dangling_sales_column_total_gives_honest_miss_without_retry(

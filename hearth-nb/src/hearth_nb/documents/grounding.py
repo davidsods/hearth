@@ -40,13 +40,21 @@ _EMPTY_CLAIM_LINE = re.compile(
     r"(?i)^\s*(?:the answer is|it is|that is|this is|there (?:is|are)|token string)"
     r"\s*[.:;,]?\s*$"
 )
-_DANGLING_TRAILING_PREP = re.compile(r"(?i)\bof\s*[.:;,]?\s*$")
-_DANGLING_COPULA_PUNCT_END = re.compile(
-    r"(?i)^.*\b(?:is|are|was|were)\s*([.:;,]+)\s*$"
+_AGGREGATE_OR_VALUE_PHRASE = (
+    r"total|totals|sum|sums|average|mean|avg|count|value|amount|number|"
+    r"maximum|minimum|max|min"
 )
-_DANGLING_COPULA_COLON_END = re.compile(r"(?i)^.*\b(?:is|are|was|were)\s*:\s*$")
-_DANGLING_AGGREGATE_WITHOUT_VALUE = re.compile(
-    r"(?i)^.*\b(?:total|sum|average|mean|avg)\s+of\b.+\b(?:is|are|was|were)\s*[.:;,]?\s*$"
+# Incomplete spreadsheet-style claims only (not ordinary "... thinking of." sentences).
+_DANGLING_AGGREGATE_OF_COPULA_END = re.compile(
+    rf"(?i)^.*\b(?:{_AGGREGATE_OR_VALUE_PHRASE})\s+of\b.+\b(?:is|are|was|were)\s*"
+    r"[.:;,]?\s*$"
+)
+_DANGLING_AGGREGATE_COPULA_PUNCT_END = re.compile(
+    rf"(?i)^.*\b(?:{_AGGREGATE_OR_VALUE_PHRASE})\s+(?:is|are|was|were)\s*"
+    r"([.:;,]+)\s*$"
+)
+_DANGLING_VALUE_COPULA_COLON_END = re.compile(
+    r"(?i)^.*\b(?:prior\s+)?balance\s+(?:is|are|was|were)\s*:\s*$"
 )
 
 _STRICT_RETRY = (
@@ -239,17 +247,15 @@ def _strip_inventions_from_line(
 
 
 def _line_is_dangling_claim(line: str) -> bool:
-    """Copula or preposition ends the line with no grounded numeric or token value."""
+    """Aggregate/value phrase ends with copula or trailing of, with no numeric value."""
     text = (line or "").strip()
-    if not text:
+    if not text or _NUMERIC_TOKEN.search(text):
         return False
-    if _DANGLING_TRAILING_PREP.search(text):
+    if _DANGLING_AGGREGATE_OF_COPULA_END.match(text):
         return True
-    if _DANGLING_COPULA_PUNCT_END.match(text) or _DANGLING_COPULA_COLON_END.match(text):
+    if _DANGLING_AGGREGATE_COPULA_PUNCT_END.match(text):
         return True
-    if _DANGLING_AGGREGATE_WITHOUT_VALUE.match(text) and not _NUMERIC_TOKEN.search(text):
-        return True
-    return False
+    return bool(_DANGLING_VALUE_COPULA_COLON_END.match(text))
 
 
 def _line_is_empty_claim(line: str) -> bool:
