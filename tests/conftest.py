@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 import shlex
 import shutil
@@ -21,6 +22,21 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "real_roundtrip_prepare: exercise roundtrip_daemon helpers without their test no-ops",
     )
+    repo = Path(__file__).resolve().parents[1]
+    nb_src = repo / "hearth-nb" / "src"
+    if nb_src.is_dir():
+        nb_src_str = str(nb_src)
+        if nb_src_str not in sys.path:
+            sys.path.insert(0, nb_src_str)
+    try:
+        from hearth_daemon.eval import evaluators as ev_mod
+        from hearth_nb.eval.injection_suite import InjectionAttackRefused, InjectionUtilityTrack
+
+        for cls in (InjectionAttackRefused, InjectionUtilityTrack):
+            if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+                ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
+    except ImportError:
+        pass
 
 
 def _command_tokens(command: object) -> list[str]:
