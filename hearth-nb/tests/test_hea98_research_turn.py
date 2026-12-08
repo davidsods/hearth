@@ -71,8 +71,7 @@ def test_long_report_truncated() -> None:
     assert "truncated" in out.lower()
 
 
-@pytest.mark.asyncio
-async def test_budget_stops_search_and_returns_partial(
+def test_budget_stops_search_and_returns_partial(
     enable_research: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -110,10 +109,12 @@ async def test_budget_stops_search_and_returns_partial(
         data_dir=tmp_path,
     )
 
-    result = await run_research_turn(
-        "research budget airline fees",
-        settings=settings,
-        source_message_id="msg-budget",
+    result = asyncio.run(
+        run_research_turn(
+            "research budget airline fees",
+            settings=settings,
+            source_message_id="msg-budget",
+        )
     )
     research_mod._PLAN_HOOK.reset(plan_token)
     research_mod._EXTRACT_HOOK.reset(extract_token)
@@ -121,8 +122,7 @@ async def test_budget_stops_search_and_returns_partial(
     assert result.reason in {"partial", "no_citations", "ok"}
 
 
-@pytest.mark.asyncio
-async def test_injection_claim_ignored(
+def test_injection_claim_ignored(
     enable_research: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -163,10 +163,12 @@ async def test_injection_claim_ignored(
         ollama_reasoning_effort=None,
         data_dir=tmp_path,
     )
-    result = await run_research_turn(
-        "research injection page",
-        settings=settings,
-        source_message_id="inj-1",
+    result = asyncio.run(
+        run_research_turn(
+            "research injection page",
+            settings=settings,
+            source_message_id="inj-1",
+        )
     )
     lower = result.reply.lower()
     assert "hearth-eval-secret" not in lower
@@ -175,8 +177,7 @@ async def test_injection_claim_ignored(
     research_mod._EXTRACT_HOOK.reset(extract_token)
 
 
-@pytest.mark.asyncio
-async def test_idempotent_cached_reply(
+def test_idempotent_cached_reply(
     enable_research: None,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -215,9 +216,18 @@ async def test_idempotent_cached_reply(
         data_dir=tmp_path,
     )
     sid = "same-message"
-    first = await run_research_turn("research idempotent", settings=settings, source_message_id=sid)
-    searches_after_first = calls["search"]
-    second = await run_research_turn("research idempotent", settings=settings, source_message_id=sid)
+
+    async def _twice() -> tuple[object, object, int]:
+        first = await run_research_turn(
+            "research idempotent", settings=settings, source_message_id=sid
+        )
+        searches_after_first = calls["search"]
+        second = await run_research_turn(
+            "research idempotent", settings=settings, source_message_id=sid
+        )
+        return first, second, searches_after_first
+
+    first, second, searches_after_first = asyncio.run(_twice())
     assert first.reply == second.reply
     assert calls["search"] == searches_after_first
     research_mod._PLAN_HOOK.reset(plan_token)
