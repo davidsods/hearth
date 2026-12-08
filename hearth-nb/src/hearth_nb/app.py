@@ -1041,6 +1041,48 @@ async def chat(
             if replay:
                 messages[1:1] = replay
             result = await AgentRunner().run(spec)
+            if doc_view is not None and result.final_content:
+                from hearth_nb.documents.grounding import (
+                    document_grounding_strict_retry_message,
+                    enforce_document_answer_grounding,
+                )
+
+                grounded, needs_retry = enforce_document_answer_grounding(
+                    result.final_content,
+                    document_excerpt=doc_view.excerpt,
+                    user_text=user_text,
+                )
+                if needs_retry:
+                    retry_messages = list(messages)
+                    retry_messages.append({"role": "assistant", "content": grounded})
+                    retry_messages.append(
+                        {
+                            "role": "user",
+                            "content": document_grounding_strict_retry_message(
+                                user_text
+                            ),
+                        }
+                    )
+                    retry_spec = AgentRunSpec(
+                        initial_messages=retry_messages,
+                        tools=registry,
+                        runtime=runtime,
+                        max_iterations=1,
+                        max_tool_result_chars=spec.max_tool_result_chars,
+                        hook=hook,
+                        consolidate_history=_keep_history,
+                        workspace=config.workspace_path,
+                        session_key="hearth-nb",
+                    )
+                    result = await AgentRunner().run(retry_spec)
+                    if result.final_content:
+                        grounded, _ = enforce_document_answer_grounding(
+                            result.final_content,
+                            document_excerpt=doc_view.excerpt,
+                            user_text=user_text,
+                            allow_retry=False,
+                        )
+                result.final_content = grounded
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
 
