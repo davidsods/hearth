@@ -32,10 +32,19 @@ MSG_AMBIGUOUS = (
 CONTACT_LOOKUP_TOOL_NAMES = frozenset({FIND_CONTACT_TOOL_NAME})
 
 _POSSESSIVE = r"(?:['\u2019]s)"
-_PHONE_KIND = r"(?:phone|cell|mobile)\s+"
-_PHONE_PHRASE = re.compile(
+_PHONE_KIND = r"(?:phone|cell|mobile|telephone)\s+"
+_PHONE_WITH_KIND_PHRASE = re.compile(
     rf"(?:what(?:'s|s| is)\s+)?"
-    rf"(?P<name>[\w][\w\s.'-]{{0,80}}?){_POSSESSIVE}\s+(?:{_PHONE_KIND})?number\b",
+    rf"(?P<name>[\w][\w\s.'-]{{0,80}}?){_POSSESSIVE}\s+{_PHONE_KIND}number\b",
+    re.IGNORECASE,
+)
+_PHONE_BARE_NUMBER_PHRASE = re.compile(
+    rf"(?:what(?:'s|s| is)\s+)?"
+    rf"(?P<name>[\w][\w\s.'-]{{0,80}}?){_POSSESSIVE}\s+number(?:\s*\?|\s+for\b|\s*$)",
+    re.IGNORECASE,
+)
+_ORDINAL_AFTER_NUMBER = re.compile(
+    r"\bnumber\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b",
     re.IGNORECASE,
 )
 _BIRTHDAY_PHRASE = re.compile(
@@ -113,13 +122,27 @@ def _contact_name_from_match(match: re.Match[str]) -> str | None:
     return query
 
 
+def _match_phone_lookup_phrase(stripped: str) -> re.Match[str] | None:
+    if _ORDINAL_AFTER_NUMBER.search(stripped):
+        return None
+    for pattern in (_PHONE_WITH_KIND_PHRASE, _PHONE_BARE_NUMBER_PHRASE):
+        match = pattern.search(stripped)
+        if match:
+            return match
+    return None
+
+
 def parse_contact_lookup_request(text: str) -> tuple[str, tuple[ContactField, ...]] | None:
     """Map common phrasings to query + fields (fixed path for routing/tests)."""
     stripped = text.strip()
     if not stripped:
         return None
+    phone_match = _match_phone_lookup_phrase(stripped)
+    if phone_match is not None:
+        query = _contact_name_from_match(phone_match)
+        if query:
+            return query, ("phone",)
     for pattern, fields in (
-        (_PHONE_PHRASE, ("phone",)),
         (_BIRTHDAY_PHRASE, ("birthday",)),
         (_ADDRESS_PHRASE, ("address",)),
         (_EMAIL_PHRASE, ("email",)),

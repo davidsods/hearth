@@ -174,6 +174,9 @@ _NEGATIVE_ROUTING: tuple[str, ...] = (
     "email me later",
     "when is my birthday",
     "what is a phone number",
+    "the team's number one priority is shipping",
+    "my number one fan",
+    "what's the number one movie",
 )
 
 
