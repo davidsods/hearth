@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-import hearth_daemon.eval.runner as runner
-from hearth_nb.eval.__main__ import install_photo_ocrmac_eval_skip
+# hearth-nb CI job runs without src/ on PYTHONPATH; the legacy runner only exists in the full tree.
+runner = pytest.importorskip("hearth_daemon.eval.runner")
+
+from hearth_nb.eval.__main__ import install_photo_ocrmac_eval_skip  # noqa: E402
 
 
 def test_requires_ocrmac_skips_when_backend_missing(monkeypatch: pytest.MonkeyPatch) -> None:
