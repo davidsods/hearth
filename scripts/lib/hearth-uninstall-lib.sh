@@ -89,6 +89,7 @@ hearth_uninstall_print_plan() {
     printf 'Will remove:\n'
     hearth_uninstall_note "${APP_PATH:-/Applications/Hearth.app}"
     hearth_uninstall_note "${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL:-com.hearth.daemon}.plist"
+    hearth_uninstall_note "${HOME}/Library/LaunchAgents/${NB_LAUNCH_AGENT_LABEL:-com.hearth.nb}.plist"
     printf 'Will keep:\n'
     hearth_uninstall_note "${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth} (including data/hearth.db, secrets, .env, logs, venv)"
     hearth_uninstall_note "${HOME}/Library/Preferences/${APP_BUNDLE_ID:-com.hearth.app}.plist"
@@ -100,6 +101,7 @@ hearth_uninstall_print_plan() {
   printf 'Will remove:\n'
   hearth_uninstall_note "${APP_PATH:-/Applications/Hearth.app}"
   hearth_uninstall_note "${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL:-com.hearth.daemon}.plist"
+  hearth_uninstall_note "${HOME}/Library/LaunchAgents/${NB_LAUNCH_AGENT_LABEL:-com.hearth.nb}.plist"
   hearth_uninstall_note "${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth} (all data, logs, secrets)"
   hearth_uninstall_note "${HOME}/Library/Preferences/${APP_BUNDLE_ID:-com.hearth.app}.plist"
   hearth_uninstall_note "${HOME}/Library/Caches/${APP_BUNDLE_ID:-com.hearth.app}"
@@ -172,6 +174,7 @@ hearth_uninstall_verify_results() {
   local mode="$1"
   local failed=0
   local plist="${HOME}/Library/LaunchAgents/${LAUNCH_AGENT_LABEL:-com.hearth.daemon}.plist"
+  local nb_plist="${HOME}/Library/LaunchAgents/${NB_LAUNCH_AGENT_LABEL:-com.hearth.nb}.plist"
   local app_path="${APP_PATH:-/Applications/Hearth.app}"
   local sup="${DEFAULT_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth}"
   local prefs="${HOME}/Library/Preferences/${APP_BUNDLE_ID:-com.hearth.app}.plist"
@@ -181,6 +184,7 @@ hearth_uninstall_verify_results() {
   printf '\n==> Verification\n'
   _hearth_verify_line gone "${app_path}" || failed=1
   _hearth_verify_line gone "${plist}" || failed=1
+  _hearth_verify_line gone "${nb_plist}" || failed=1
 
   if [[ "${mode}" == "keep-data" ]]; then
     _hearth_verify_line kept "${sup}" || failed=1

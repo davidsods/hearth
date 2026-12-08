@@ -64,7 +64,7 @@ from hearth_nb.documents.types import InboundDocument
 from hearth_nb.eval.capture import telegram_badreply_reply
 from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
-from hearth_nb.test_bot_token import require_test_bot_token
+from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
 from hearth_nb.why_command import telegram_why_reply, why_enabled
 from hearth_nb.channels.telegram_progress import (
@@ -789,8 +789,32 @@ async def serve_inbound(
             logger.exception("telegram delivery failed")
 
 
+def _resolve_telegram_token() -> str:
+    from hearth_nb.cutover import assert_resolved_source_allowed
+    from hearth_nb.telegram_token_source import (
+        TokenSourceKind,
+        explicit_token_file_needs_getme_proof,
+        load_token_for_source,
+        resolve_nb_telegram_token_source,
+    )
+
+    ref = resolve_nb_telegram_token_source()
+    if ref is None:
+        from hearth_nb.cutover import MissingTelegramToken, missing_telegram_token_message
+
+        raise MissingTelegramToken(missing_telegram_token_message())
+
+    assert_resolved_source_allowed()
+    token = load_token_for_source(ref)
+    # Known test paths and arbitrary files both need the real getMe id+username
+    # check. An env label is not enough to treat a file as the test token.
+    if ref.kind == TokenSourceKind.TEST or explicit_token_file_needs_getme_proof(ref):
+        verify_test_bot_token(token)
+    return token
+
+
 async def run_telegram_bot() -> None:
-    token = require_test_bot_token()
+    token = _resolve_telegram_token()
     install_log_redaction(token)
     logging.basicConfig(level=os.environ.get("HEARTH_LOG_LEVEL", "INFO"))
     install_log_redaction(token)
@@ -851,4 +875,11 @@ async def run_telegram_bot() -> None:
 
 
 def main() -> None:
-    asyncio.run(run_telegram_bot())
+    from hearth_nb.cutover import MissingTelegramToken
+
+    try:
+        asyncio.run(run_telegram_bot())
+    except MissingTelegramToken as exc:
+        # Same non-crash exit as `python -m hearth_nb telegram`.
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(0) from exc

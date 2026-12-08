@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum DaemonManagerError: LocalizedError {
@@ -26,7 +27,32 @@ struct LaunchAgentSnapshot {
 
 final class DaemonManager {
     static let shared = DaemonManager()
+    static var launchctlRunner: LaunchctlRunning = SystemLaunchctlRunner.shared
+    /// Preferences for engine + cutover. Tests inject a suite; the app uses standard.
+    static var preferences: UserDefaults = .standard
+    /// Home used when unloading LaunchAgent plists. Tests point this at a temp directory.
+    static var launchAgentHome: URL = FileManager.default.homeDirectoryForCurrentUser
+    /// How long to wait for launchd to drop a job. Tests set this to 0.
+    static var launchAgentGoneTimeout: TimeInterval = 10
+    /// Replaces the status executable. Tests point this at a script. Nil in the app.
+    static var statusProcessOverride: (executable: String, arguments: [String])?
+
     private let paths = HearthPaths.shared
+
+    func activeEngineConfig() -> HearthEngineConfig {
+        HearthEngineConfig.current(defaults: Self.preferences)
+    }
+
+    private func cutoverEnabled() -> Bool {
+        HearthNbCutoverStore.isEnabled(defaults: Self.preferences)
+    }
+
+    private func resolvedRepoRoot() -> URL? {
+        if let state = InstallState.load(from: paths.appSupportDirectory) {
+            return URL(fileURLWithPath: state.repoPath, isDirectory: true)
+        }
+        return paths.defaultRepoRootFromBundle()
+    }
 
     func bootstrapEnvironment(repoRoot: URL) async throws {
         try paths.ensureDirectories()
@@ -42,6 +68,11 @@ final class DaemonManager {
                 executable: "/bin/bash",
                 arguments: [script.path, bundleRoot.path, paths.appSupportDirectory.path]
             )
+            if cutoverEnabled(), activeEngineConfig().kind == .nb {
+                throw DaemonManagerError.bootstrapFailed(
+                    "Packaged Hearth.app cannot install the hearth-nb engine yet. Keep the classic engine, or install hearth-nb from a source checkout."
+                )
+            }
             return
         }
         let script = repoRoot.appendingPathComponent("scripts/hearth-daemon-bootstrap.sh")
@@ -49,6 +80,26 @@ final class DaemonManager {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         }
 
+        try await runProcess(
+            executable: "/bin/bash",
+            arguments: [script.path, repoRoot.path, paths.appSupportDirectory.path]
+        )
+        if cutoverEnabled(), activeEngineConfig().kind == .nb {
+            try await bootstrapNbEnvironment(repoRoot: repoRoot)
+        }
+    }
+
+    func bootstrapNbEnvironment(repoRoot: URL) async throws {
+        guard cutoverEnabled() else {
+            throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap requires cutover to be enabled")
+        }
+        let script = repoRoot.appendingPathComponent("scripts/hearth-nb-bootstrap.sh")
+        guard FileManager.default.fileExists(atPath: script.path) else {
+            throw DaemonManagerError.bootstrapFailed("hearth-nb bootstrap script missing in repo")
+        }
+        if !FileManager.default.isExecutableFile(atPath: script.path) {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        }
         try await runProcess(
             executable: "/bin/bash",
             arguments: [script.path, repoRoot.path, paths.appSupportDirectory.path]
@@ -68,7 +119,8 @@ final class DaemonManager {
         exec "${SUP}/venv/bin/python" -m hearth_daemon
         """
         let data = Data(script.utf8)
-        let url = paths.daemonLaunchWrapper
+        let engine = HearthEngineConfig(kind: .legacy)
+        let url = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
         if let existing = try? Data(contentsOf: url), existing == data,
            FileManager.default.isExecutableFile(atPath: url.path) {
             return
@@ -77,19 +129,111 @@ final class DaemonManager {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 
-    private func launchAgentPlistData() throws -> Data {
-        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
+    private func ensureNbLaunchWrapper() throws {
+        try paths.ensureDirectories()
+        let engine = HearthEngineConfig(kind: .nb)
+        let binDir = paths.appSupportDirectory.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        // Keep in sync with scripts/lib/hearth-nb-cutover-env.sh: .env is read as
+        // literal KEY=value lines and is never sourced. Shell syntax is rejected.
+        // HEARTH_NB_CUTOVER, HEARTH_NB_TEST_DAEMON, HEARTH_ALLOWED_TEST_BOT_IDS,
+        // PATH, HOME, proxy and certificate variables, and names starting with
+        // _hearth_ or hearth_nb_ are not imported.
+        let script = """
+        #!/bin/bash
+        set -euo pipefail
+        SUP="$(cd "$(dirname "$0")/.." && pwd)"
+        if [[ -f "${SUP}/.env" ]]; then
+          # Literal KEY=value only. Do not source: a value like $(...) would run.
+          _hearth_dotenv_ok=1
+          _hearth_pass=0
+          while [[ "${_hearth_pass}" -lt 2 ]]; do
+            while IFS= read -r _hearth_line || [[ -n "${_hearth_line}" ]]; do
+              _hearth_line="${_hearth_line%$'\\r'}"
+              _hearth_line="${_hearth_line#"${_hearth_line%%[![:space:]]*}"}"
+              [[ -z "${_hearth_line}" ]] && continue
+              case "${_hearth_line}" in
+                "#"*) continue ;;
+              esac
+              if [[ "${_hearth_line}" == export[[:space:]]* ]]; then
+                _hearth_line="${_hearth_line#export}"
+                _hearth_line="${_hearth_line#"${_hearth_line%%[![:space:]]*}"}"
+              fi
+              case "${_hearth_line}" in
+                *=*) ;;
+                *) _hearth_dotenv_ok=0 ;;
+              esac
+              [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+              _hearth_key="${_hearth_line%%=*}"
+              _hearth_value="${_hearth_line#*=}"
+              case "${_hearth_key}" in
+                [A-Za-z_][A-Za-z0-9_]*) ;;
+                *) _hearth_dotenv_ok=0 ;;
+              esac
+              case "${_hearth_key}" in
+                *[!A-Za-z0-9_]*) _hearth_dotenv_ok=0 ;;
+              esac
+              [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+              if printf '%s' "${_hearth_value}" | /usr/bin/grep -q '[$`\\\\;&|<>()]'; then
+                _hearth_dotenv_ok=0
+                break
+              fi
+              if [[ "${_hearth_pass}" -eq 1 ]]; then
+                case "${_hearth_key}" in
+                  PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
+                    continue
+                    ;;
+                  *[!A-Za-z0-9_]*|[0-9]*)
+                    continue
+                    ;;
+                esac
+                export "${_hearth_key}=${_hearth_value}"
+              fi
+            done < "${SUP}/.env"
+            [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+            _hearth_pass=$((_hearth_pass + 1))
+          done
+          if [[ "${_hearth_dotenv_ok}" -ne 1 ]]; then
+            echo "error: refusing Application Support .env because a line is not a literal KEY=value." >&2
+            exit 1
+          fi
+        fi
+        unset HEARTH_NB_CUTOVER
+        unset HEARTH_NB_TEST_DAEMON
+        unset HEARTH_NB_PRODUCTION_TOKEN
+        exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
+        """
+        let data = Data(script.utf8)
+        let url = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
+        if let existing = try? Data(contentsOf: url), existing == data,
+           FileManager.default.isExecutableFile(atPath: url.path) {
+            return
+        }
+        try data.write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+    }
+
+    private func launchAgentPlistData(engine: HearthEngineConfig) throws -> Data {
+        switch engine.kind {
+        case .legacy:
+            return try legacyLaunchAgentPlistData(engine: engine)
+        case .nb:
+            return try nbLaunchAgentPlistData(engine: engine)
+        }
+    }
+
+    private func legacyLaunchAgentPlistData(engine: HearthEngineConfig) throws -> Data {
+        guard FileManager.default.fileExists(atPath: engine.venvPython(appSupport: paths.appSupportDirectory).path) else {
             throw DaemonManagerError.bootstrapFailed("venv python missing — run onboarding first")
         }
         try ensureDaemonLaunchWrapper()
-        let stdout = paths.logsDirectory.appendingPathComponent("hearth-daemon.stdout.log").path
-        let stderr = paths.logsDirectory.appendingPathComponent("hearth-daemon.stderr.log").path
+        let wrapper = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
+        let stdout = paths.logsDirectory.appendingPathComponent(engine.stdoutLogFileName).path
+        let stderr = paths.logsDirectory.appendingPathComponent(engine.stderrLogFileName).path
 
         let plist: [String: Any] = [
-            "Label": paths.launchAgentLabel,
-            "ProgramArguments": [
-                paths.daemonLaunchWrapper.path,
-            ],
+            "Label": engine.launchAgentLabel,
+            "ProgramArguments": [wrapper.path],
             "AssociatedBundleIdentifiers": [
                 Bundle.main.bundleIdentifier ?? "com.hearth.app",
             ],
@@ -110,23 +254,82 @@ final class DaemonManager {
         )
     }
 
-    func writeLaunchAgentPlist() throws {
-        let data = try launchAgentPlistData()
-        try FileManager.default.createDirectory(
-            at: paths.launchAgentPlist.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        if let existing = try? Data(contentsOf: paths.launchAgentPlist), existing == data {
-            return
+    private func nbLaunchAgentPlistData(engine: HearthEngineConfig) throws -> Data {
+        guard FileManager.default.fileExists(atPath: engine.venvPython(appSupport: paths.appSupportDirectory).path) else {
+            throw DaemonManagerError.bootstrapFailed("hearth-nb venv missing — run onboarding first")
         }
-        try data.write(to: paths.launchAgentPlist)
+        try ensureNbLaunchWrapper()
+        if let repo = resolvedRepoRoot() {
+            let template = repo.appendingPathComponent("scripts/com.hearth.nb.plist.template")
+            if FileManager.default.fileExists(atPath: template.path),
+               let rendered = try? renderNbLaunchAgentPlist(templateURL: template, engine: engine) {
+                return rendered
+            }
+        }
+        let wrapper = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory)
+        let stdout = paths.logsDirectory.appendingPathComponent(engine.stdoutLogFileName).path
+        let stderr = paths.logsDirectory.appendingPathComponent(engine.stderrLogFileName).path
+        let plist: [String: Any] = [
+            "Label": engine.launchAgentLabel,
+            "ProgramArguments": [wrapper.path],
+            "AssociatedBundleIdentifiers": [
+                Bundle.main.bundleIdentifier ?? "com.hearth.app",
+            ],
+            "WorkingDirectory": paths.appSupportDirectory.path,
+            "EnvironmentVariables": [
+                "PYTHONUNBUFFERED": "1",
+                "HEARTH_LAUNCH_AGENT_LABEL": engine.launchAgentLabel,
+            ],
+            "RunAtLoad": true,
+            // Restart only after a non-zero exit. A missing token exits 0.
+            "KeepAlive": [
+                "SuccessfulExit": false,
+            ],
+            "StandardOutPath": stdout,
+            "StandardErrorPath": stderr,
+        ]
+        return try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
     }
 
-    private func launchctlJobRegistered() -> Bool {
+    private func renderNbLaunchAgentPlist(templateURL: URL, engine: HearthEngineConfig) throws -> Data {
+        let wrapper = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory).path
+        let text = try String(contentsOf: templateURL, encoding: .utf8)
+            .replacingOccurrences(of: "__HEARTH_LAUNCH_WRAPPER__", with: wrapper)
+            .replacingOccurrences(of: "__HEARTH_APP_SUPPORT__", with: paths.appSupportDirectory.path)
+            .replacingOccurrences(of: "__HEARTH_LOGS_DIR__", with: paths.logsDirectory.path)
+        guard let plist = try PropertyListSerialization.propertyList(
+            from: Data(text.utf8),
+            options: [],
+            format: nil
+        ) as? [String: Any] else {
+            throw DaemonManagerError.bootstrapFailed("Invalid hearth-nb LaunchAgent template")
+        }
+        return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    }
+
+    func writeLaunchAgentPlist() throws {
+        let engine = activeEngineConfig()
+        let data = try launchAgentPlistData(engine: engine)
+        let plistURL = engine.launchAgentPlist()
+        try FileManager.default.createDirectory(
+            at: plistURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        if let existing = try? Data(contentsOf: plistURL), existing == data {
+            return
+        }
+        try data.write(to: plistURL)
+    }
+
+    private func launchctlJobRegistered(label: String) -> Bool {
         do {
             _ = try runProcessCaptureSync(
                 executable: "/bin/launchctl",
-                arguments: ["print", launchAgentServiceName()]
+                arguments: ["print", launchAgentServiceName(label: label)]
             )
             return true
         } catch {
@@ -134,46 +337,191 @@ final class DaemonManager {
         }
     }
 
+    func unloadLaunchAgent(label: String) throws {
+        bootoutLaunchAgentIfLoaded(label: label)
+    }
+
+    func launchAgentPlistURL(label: String) -> URL {
+        Self.launchAgentHome
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("\(label).plist")
+    }
+
+    /// Stop the job and remove its plist so login cannot load it again.
+    func stopAndUnloadLaunchAgent(label: String) throws {
+        let service = launchAgentServiceName(label: label)
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["bootout", service]
+        )
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["disable", service]
+        )
+        let plist = launchAgentPlistURL(label: label)
+        if FileManager.default.fileExists(atPath: plist.path) {
+            try FileManager.default.removeItem(at: plist)
+        }
+        waitForLaunchAgentGone(label: label)
+    }
+
+    /// Stop and unload whichever engine is not `activeLabel`. Refuse to continue if it stays loaded.
+    func enforceExclusiveEngine(keeping activeLabel: String) throws {
+        let peer = activeLabel == HearthEngineConfig.nbLaunchAgentLabel
+            ? HearthEngineConfig.legacyLaunchAgentLabel
+            : HearthEngineConfig.nbLaunchAgentLabel
+        try stopAndUnloadLaunchAgent(label: peer)
+        if launchctlJobRegistered(label: peer) {
+            throw DaemonManagerError.launchctlFailed(
+                "refusing to start \(activeLabel) while \(peer) is still loaded"
+            )
+        }
+    }
+
+    /// Cutover off, or a switch back to the legacy daemon: com.hearth.nb must not keep running.
+    func rollbackToLegacyEngine() throws {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let plistExists = FileManager.default.fileExists(atPath: launchAgentPlistURL(label: label).path)
+        let loaded = launchctlJobRegistered(label: label)
+        if !plistExists && !loaded {
+            return
+        }
+        try stopAndUnloadLaunchAgent(label: label)
+        if launchctlJobRegistered(label: label) {
+            throw DaemonManagerError.launchctlFailed("rollback left \(label) loaded")
+        }
+    }
+
+    func rollbackNbEngineIfCutoverOff() throws {
+        guard !cutoverEnabled() else { return }
+        try rollbackToLegacyEngine()
+    }
+
+    func unloadPeerEngineIfLoaded() throws {
+        try stopAndUnloadLaunchAgent(label: activeEngineConfig().peerLaunchAgentLabel)
+    }
+
+    /// After a start, exactly one of the two engine jobs may be loaded.
+    func verifyOnlyOneEngineLoaded(expectedLabel: String) throws {
+        let labels = [
+            HearthEngineConfig.legacyLaunchAgentLabel,
+            HearthEngineConfig.nbLaunchAgentLabel,
+        ]
+        func loadedLabels() -> [String] {
+            labels.filter { launchctlJobRegistered(label: $0) }
+        }
+        if loadedLabels() != [expectedLabel] {
+            for label in labels where label != expectedLabel {
+                try stopAndUnloadLaunchAgent(label: label)
+            }
+        }
+        let loaded = loadedLabels()
+        if loaded != [expectedLabel] {
+            let seen = loaded.isEmpty ? "none" : loaded.joined(separator: ", ")
+            throw DaemonManagerError.launchctlFailed(
+                "expected only \(expectedLabel) to be loaded (saw \(seen))"
+            )
+        }
+    }
+
     func loadLaunchAgent() throws {
+        let engine = activeEngineConfig()
+        let python = engine.venvPython(appSupport: paths.appSupportDirectory)
+        guard FileManager.default.fileExists(atPath: python.path) else {
+            throw DaemonManagerError.bootstrapFailed(
+                engine.kind == .nb
+                    ? "hearth-nb venv missing — run Install & start first"
+                    : "venv python missing — run onboarding first"
+            )
+        }
+        if engine.kind == .legacy || !cutoverEnabled() {
+            try rollbackToLegacyEngine()
+        }
+        try enforceExclusiveEngine(keeping: engine.launchAgentLabel)
+        enableLaunchAgent(label: engine.launchAgentLabel)
         EnvConfigStore.shared.loadIntoProcessEnvironment()
-        let data = try launchAgentPlistData()
-        let prior = try? Data(contentsOf: paths.launchAgentPlist)
+        let plistURL = engine.launchAgentPlist()
+        let data = try launchAgentPlistData(engine: engine)
+        let prior = try? Data(contentsOf: plistURL)
         if prior != data {
             try FileManager.default.createDirectory(
-                at: paths.launchAgentPlist.deletingLastPathComponent(),
+                at: plistURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try data.write(to: paths.launchAgentPlist)
+            try data.write(to: plistURL)
         }
-        let wrapperPath = paths.daemonLaunchWrapper.path
-        if prior == data && launchctlJobRegistered() {
-            if let loaded = readLaunchAgentProgram(),
+        let wrapperPath = engine.daemonLaunchWrapper(appSupport: paths.appSupportDirectory).path
+        if prior == data && launchctlJobRegistered(label: engine.launchAgentLabel) {
+            if let loaded = readLaunchAgentProgram(label: engine.launchAgentLabel),
                pathsMatch(loaded, wrapperPath) {
+                try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
                 return
             }
         }
-        if launchctlJobRegistered() {
-            bootoutLaunchAgentIfLoaded()
-            waitForLaunchAgentGone()
+        if launchctlJobRegistered(label: engine.launchAgentLabel) {
+            bootoutLaunchAgentIfLoaded(label: engine.launchAgentLabel)
+            waitForLaunchAgentGone(label: engine.launchAgentLabel)
         }
-        try? bootstrapLaunchAgentWithRetry()
-        guard let loaded = readLaunchAgentProgram(),
+        try? bootstrapLaunchAgentWithRetry(plistURL: plistURL, label: engine.launchAgentLabel)
+        guard let loaded = readLaunchAgentProgram(label: engine.launchAgentLabel),
               pathsMatch(loaded, wrapperPath) else {
-            let seen = readLaunchAgentProgram() ?? "(missing)"
+            let seen = readLaunchAgentProgram(label: engine.launchAgentLabel) ?? "(missing)"
             throw DaemonManagerError.launchctlFailed(
-                "LaunchAgent program must be hearth-daemon-launch (saw \(seen))"
+                "LaunchAgent program must be \(engine.daemonLaunchWrapperFileName) (saw \(seen))"
             )
+        }
+        try verifyOnlyOneEngineLoaded(expectedLabel: engine.launchAgentLabel)
+    }
+
+    /// Boot out every engine whose label is not the current selection.
+    /// Cutover does not keep the unselected engine running.
+    func stopEnginesThatDoNotMatchSelection() throws {
+        let selected = activeEngineConfig().launchAgentLabel
+        let labels = [
+            HearthEngineConfig.legacyLaunchAgentLabel,
+            HearthEngineConfig.nbLaunchAgentLabel,
+        ]
+        for label in labels where label != selected {
+            let plistExists = FileManager.default.fileExists(atPath: launchAgentPlistURL(label: label).path)
+            let loaded = launchctlJobRegistered(label: label)
+            if !plistExists && !loaded {
+                continue
+            }
+            try stopAndUnloadLaunchAgent(label: label)
+            if launchctlJobRegistered(label: label) {
+                throw DaemonManagerError.launchctlFailed(
+                    "left \(label) loaded; selection is \(selected)"
+                )
+            }
         }
     }
 
     func unloadLaunchAgent() throws {
-        bootoutLaunchAgentIfLoaded()
+        // Boot out the selected engine first. Peer cleanup can throw, and that
+        // must not leave the engine the user asked to stop still running.
+        bootoutLaunchAgentIfLoaded(label: activeEngineConfig().launchAgentLabel)
+        try stopEnginesThatDoNotMatchSelection()
     }
 
-    private func readLaunchAgentProgram() -> String? {
+    /// Launch cleanup. launchd work stays off the main thread. Failures are surfaced.
+    func stopUnselectedEnginesAtLaunch(surfaceError: @escaping (String) -> Void) {
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                try self.stopEnginesThatDoNotMatchSelection()
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    surfaceError(message)
+                }
+            }
+        }
+    }
+
+    private func readLaunchAgentProgram(label: String? = nil) -> String? {
+        let resolved = label ?? activeEngineConfig().launchAgentLabel
         guard let output = try? runProcessCaptureSync(
             executable: "/bin/launchctl",
-            arguments: ["print", launchAgentServiceName()]
+            arguments: ["print", launchAgentServiceName(label: resolved)]
         ) else { return nil }
         for line in output.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -190,27 +538,36 @@ final class DaemonManager {
         return a == b
     }
 
-    private func bootoutLaunchAgentIfLoaded() {
+    private func bootoutLaunchAgentIfLoaded(label: String) {
         _ = try? runProcessCaptureSync(
             executable: "/bin/launchctl",
-            arguments: ["bootout", launchAgentServiceName()]
+            arguments: ["bootout", launchAgentServiceName(label: label)]
         )
     }
 
-    private func waitForLaunchAgentGone(timeout: TimeInterval = 10) {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func enableLaunchAgent(label: String) {
+        _ = try? runProcessCaptureSync(
+            executable: "/bin/launchctl",
+            arguments: ["enable", launchAgentServiceName(label: label)]
+        )
+    }
+
+    private func waitForLaunchAgentGone(label: String, timeout: TimeInterval? = nil) {
+        let limit = timeout ?? Self.launchAgentGoneTimeout
+        let deadline = Date().addingTimeInterval(limit)
         while Date() < deadline {
-            if !launchctlJobRegistered() { return }
+            if !launchctlJobRegistered(label: label) { return }
             Thread.sleep(forTimeInterval: 0.2)
         }
     }
 
-    private func bootstrapLaunchAgentWithRetry() throws {
+    private func bootstrapLaunchAgentWithRetry(plistURL: URL, label: String) throws {
         let backoffs: [TimeInterval] = [1.0, 2.0]
         var lastMsg: String?
         for attempt in 0..<3 {
             do {
-                try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", paths.launchAgentPlist.path])
+                try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", plistURL.path])
+                _ = label
                 return
             } catch DaemonManagerError.launchctlFailed(let msg) {
                 lastMsg = msg
@@ -239,12 +596,17 @@ final class DaemonManager {
     }
 
     func runDoctor() async throws -> String {
-        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
+        let engine = activeEngineConfig()
+        let python = engine.venvPython(appSupport: paths.appSupportDirectory)
+        guard FileManager.default.fileExists(atPath: python.path) else {
             throw DaemonManagerError.bootstrapFailed("venv not installed")
+        }
+        if engine.kind == .nb {
+            return try await runStatus()
         }
         EnvConfigStore.shared.loadIntoProcessEnvironment()
         return try await runProcessCapture(
-            executable: paths.venvPython.path,
+            executable: python.path,
             arguments: ["-m", "hearth_daemon", "--doctor"],
             environment: processEnvironmentWithEnvFile(),
             workingDirectory: paths.appSupportDirectory
@@ -252,15 +614,35 @@ final class DaemonManager {
     }
 
     func runStatus() async throws -> String {
-        guard FileManager.default.fileExists(atPath: paths.venvPython.path) else {
-            throw DaemonManagerError.bootstrapFailed("venv not installed")
+        let engine = activeEngineConfig()
+        let executable: String
+        let arguments: [String]
+        if let override = Self.statusProcessOverride {
+            executable = override.executable
+            arguments = override.arguments
+        } else {
+            let python = engine.venvPython(appSupport: paths.appSupportDirectory)
+            guard FileManager.default.fileExists(atPath: python.path) else {
+                throw DaemonManagerError.bootstrapFailed("venv not installed")
+            }
+            executable = python.path
+            arguments = engine.statusPythonArguments
         }
-        EnvConfigStore.shared.loadIntoProcessEnvironment()
+        let env: [String: String]
+        if engine.kind == .nb {
+            env = environmentForNbStatus()
+        } else if Self.statusProcessOverride == nil {
+            EnvConfigStore.shared.loadIntoProcessEnvironment()
+            env = processEnvironmentWithEnvFile()
+        } else {
+            env = ProcessInfo.processInfo.environment
+        }
         return try await runProcessCapture(
-            executable: paths.venvPython.path,
-            arguments: ["-m", "hearth_daemon", "--status"],
-            environment: processEnvironmentWithEnvFile(),
-            workingDirectory: paths.appSupportDirectory
+            executable: executable,
+            arguments: arguments,
+            environment: env,
+            workingDirectory: Self.statusProcessOverride == nil ? paths.appSupportDirectory : nil,
+            returnStatusJSONOnFailure: true
         )
     }
 
@@ -273,7 +655,7 @@ final class DaemonManager {
         minStableSeconds: TimeInterval = 10,
         timeout: TimeInterval = 30
     ) async throws {
-        let stderrFile = paths.logsDirectory.appendingPathComponent("hearth-daemon.stderr.log")
+        let stderrFile = paths.logsDirectory.appendingPathComponent(activeEngineConfig().stderrLogFileName)
         let baselineSize = fileSize(stderrFile)
         let start = Date()
         var lastPID: Int?
@@ -311,7 +693,7 @@ final class DaemonManager {
     }
 
     func readRecentStderrTail(maxBytes: Int = 4000) -> String? {
-        let file = paths.logsDirectory.appendingPathComponent("hearth-daemon.stderr.log")
+        let file = paths.logsDirectory.appendingPathComponent(activeEngineConfig().stderrLogFileName)
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
@@ -326,16 +708,18 @@ final class DaemonManager {
         compactFailureMessage(sinceStderrOffset: 0)
     }
 
-    private func launchAgentServiceName() -> String {
-        "gui/\(getuid())/\(paths.launchAgentLabel)"
+    private func launchAgentServiceName(label: String? = nil) -> String {
+        let resolved = label ?? activeEngineConfig().launchAgentLabel
+        return "gui/\(getuid())/\(resolved)"
     }
 
     private func readLaunchAgentSnapshot() -> LaunchAgentSnapshot {
+        let label = activeEngineConfig().launchAgentLabel
         let output: String
         do {
             output = try runProcessCaptureSync(
                 executable: "/bin/launchctl",
-                arguments: ["print", launchAgentServiceName()]
+                arguments: ["print", launchAgentServiceName(label: label)]
             )
         } catch {
             return LaunchAgentSnapshot(pid: nil, runs: nil, lastExitStatus: nil)
@@ -362,7 +746,7 @@ final class DaemonManager {
     }
 
     private func stderrHasNewTraceback(sinceOffset: Int) -> Bool {
-        let file = paths.logsDirectory.appendingPathComponent("hearth-daemon.stderr.log")
+        let file = paths.logsDirectory.appendingPathComponent(activeEngineConfig().stderrLogFileName)
         guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? handle.close() }
         let size = fileSize(file)
@@ -397,7 +781,7 @@ final class DaemonManager {
     }
 
     private func readStderrTail(sinceOffset: Int, maxBytes: Int) -> String? {
-        let file = paths.logsDirectory.appendingPathComponent("hearth-daemon.stderr.log")
+        let file = paths.logsDirectory.appendingPathComponent(activeEngineConfig().stderrLogFileName)
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
         let size = fileSize(file)
@@ -410,9 +794,72 @@ final class DaemonManager {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Env for `hearth_nb status` and nb doctor. Drops .env overrides that can
+    /// retarget Python, the account home, or the production-token decision.
+    /// When cutover is on and hearth-nb is selected, the child checks that
+    /// engine's identity (`com.hearth.nb`), not a label planted in `.env`.
+    func environmentForNbStatus(
+        processEnvironment: [String: String]? = nil,
+        envFile: URL? = nil
+    ) -> [String: String] {
+        var env = environmentByReadingEnvFile(
+            base: processEnvironment ?? ProcessInfo.processInfo.environment,
+            file: envFile ?? paths.envFile
+        )
+        let denied: Set<String> = [
+            "PATH",
+            "HOME",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "PYTHONEXECUTABLE",
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE",
+            "BASH_ENV",
+            "PYTHONSTARTUP",
+            "HEARTH_NB_TEST_DAEMON",
+            "HEARTH_NB_CUTOVER",
+            "HEARTH_NB_PRODUCTION_TOKEN",
+            "HEARTH_LAUNCH_AGENT_LABEL",
+            "HEARTH_ALLOWED_TEST_BOT_IDS",
+        ]
+        for key in Array(env.keys) {
+            if denied.contains(key)
+                || key.hasPrefix("DYLD_")
+                || key.hasPrefix("LD_")
+                || key.hasPrefix("_hearth_")
+                || key.hasPrefix("hearth_nb_") {
+                env.removeValue(forKey: key)
+            }
+        }
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        if let dir = getpwuid(getuid())?.pointee.pw_dir {
+            env["HOME"] = String(cString: dir)
+        }
+        if cutoverEnabled(), activeEngineConfig().kind == .nb {
+            env["HEARTH_LAUNCH_AGENT_LABEL"] = HearthEngineConfig.nbLaunchAgentLabel
+        }
+        return env
+    }
+
     private func processEnvironmentWithEnvFile() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        guard let contents = try? String(contentsOf: paths.envFile, encoding: .utf8) else { return env }
+        environmentByReadingEnvFile(
+            base: ProcessInfo.processInfo.environment,
+            file: paths.envFile
+        )
+    }
+
+    private func environmentByReadingEnvFile(base: [String: String], file: URL) -> [String: String] {
+        var env = base
+        guard let contents = try? String(contentsOf: file, encoding: .utf8) else { return env }
         for line in contents.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
@@ -434,20 +881,7 @@ final class DaemonManager {
 
     @discardableResult
     private func runProcessCaptureSync(executable: String, arguments: [String]) throws -> String {
-        let pipe = Pipe()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        if process.terminationStatus != 0 {
-            throw DaemonManagerError.launchctlFailed(text)
-        }
-        return text
+        try DaemonManager.launchctlRunner.capture(executable: executable, arguments: arguments)
     }
 
     private func runProcess(executable: String, arguments: [String]) async throws {
@@ -458,23 +892,49 @@ final class DaemonManager {
         executable: String,
         arguments: [String],
         environment: [String: String]?,
-        workingDirectory: URL?
+        workingDirectory: URL?,
+        returnStatusJSONOnFailure: Bool = false
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let pipe = Pipe()
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                let combined = Pipe()
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
                 process.arguments = arguments
                 if let environment { process.environment = environment }
                 if let workingDirectory { process.currentDirectoryURL = workingDirectory }
-                process.standardOutput = pipe
-                process.standardError = pipe
+                if returnStatusJSONOnFailure {
+                    process.standardOutput = stdoutPipe
+                    process.standardError = stderrPipe
+                } else {
+                    process.standardOutput = combined
+                    process.standardError = combined
+                }
                 do {
                     try process.run()
                     process.waitUntilExit()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    let text = String(data: data, encoding: .utf8) ?? ""
+                    if returnStatusJSONOnFailure {
+                        let stdout =
+                            String(data: stdoutPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                        let stderr =
+                            String(data: stderrPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                        if process.terminationStatus != 0 {
+                            if let data = stdout.data(using: .utf8),
+                               HearthStatusSnapshot.parse(jsonData: data) != nil {
+                                continuation.resume(returning: stdout)
+                                return
+                            }
+                            let detail = stdout.isEmpty ? stderr : stdout
+                            continuation.resume(throwing: DaemonManagerError.bootstrapFailed(detail))
+                        } else {
+                            continuation.resume(returning: stdout)
+                        }
+                        return
+                    }
+                    let text =
+                        String(data: combined.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                     if process.terminationStatus != 0 {
                         continuation.resume(throwing: DaemonManagerError.bootstrapFailed(text))
                     } else {

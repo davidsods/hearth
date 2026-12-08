@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hearth.nb</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HEARTH_LAUNCH_WRAPPER__</string>
+	</array>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>com.hearth.app</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>__HEARTH_APP_SUPPORT__</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PYTHONUNBUFFERED</key>
+		<string>1</string>
+		<key>HEARTH_LAUNCH_AGENT_LABEL</key>
+		<string>com.hearth.nb</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>__HEARTH_LOGS_DIR__/hearth-nb.stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>__HEARTH_LOGS_DIR__/hearth-nb.stderr.log</string>
+</dict>
+</plist>

@@ -5,19 +5,58 @@ from __future__ import annotations
 import sys
 
 
+def _exit_for_telegram_refusal(exc: BaseException) -> None:
+    """Print the refusal and exit. Never a traceback, and never the token.
+
+    A missing token exits 0. The LaunchAgent restarts only a non-zero exit, so
+    launchd does not hot-loop. Any other refusal stays exit 2.
+    """
+    from hearth_nb.cutover import MissingTelegramToken
+
+    print(str(exc), file=sys.stderr)
+    if isinstance(exc, MissingTelegramToken):
+        raise SystemExit(0) from exc
+    raise SystemExit(2) from exc
+
+
 def main() -> None:
     from hearth_nb.egress import maybe_install_egress_hooks
 
     maybe_install_egress_hooks()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: python -m hearth_nb [telegram]")
+        print("usage: python -m hearth_nb [telegram|status|cutover …]")
         raise SystemExit(0)
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
         command = sys.argv[1]
+    if command == "cutover":
+        from hearth_nb.cutover import assert_nb_bootstrap_allowed, assert_nb_may_use_telegram_source
+
+        sub = sys.argv[2] if len(sys.argv) > 2 else ""
+        try:
+            if sub == "bootstrap-guard":
+                assert_nb_bootstrap_allowed()
+            elif sub == "telegram-guard":
+                assert_nb_may_use_telegram_source()
+            else:
+                raise SystemExit("usage: python -m hearth_nb cutover [bootstrap-guard|telegram-guard]")
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(1) from exc
+        raise SystemExit(0)
+    if command in ("status", "--status"):
+        from hearth_nb.status_cli import run_status
+
+        raise SystemExit(run_status())
     if command == "telegram":
         import asyncio
 
+        from hearth_nb.cutover import MissingTelegramToken, assert_nb_may_use_telegram_source
+
+        try:
+            assert_nb_may_use_telegram_source()
+        except (MissingTelegramToken, RuntimeError, ValueError) as exc:
+            _exit_for_telegram_refusal(exc)
         from hearth_nb.channels.telegram import run_telegram_bot
         from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
         from hearth_nb.egress_policy import channel_egress_lifecycle
@@ -26,7 +65,12 @@ def main() -> None:
             async with channel_egress_lifecycle("telegram", egress_hosts=TELEGRAM_API_HOSTS):
                 await run_telegram_bot()
 
-        asyncio.run(_telegram_with_channel_egress())
+        try:
+            asyncio.run(_telegram_with_channel_egress())
+        except MissingTelegramToken as exc:
+            # The guard returned only when a source existed. Resolving it can
+            # still find nothing; that must not become a traceback.
+            _exit_for_telegram_refusal(exc)
         return
     raise SystemExit(f"unknown command: {command}")
 
