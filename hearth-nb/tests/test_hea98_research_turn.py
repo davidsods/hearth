@@ -20,7 +20,26 @@ from hearth_nb.research_turn import (
     run_research_turn,
     user_message_requests_research_turn,
 )
-from hearth_nb.web_search_runtime import HttpsFetchResult, install_eval_web_transport
+from hearth_nb.web_search_runtime import (
+    HttpsFetchResult,
+    clear_eval_web_transport,
+    install_eval_web_transport,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_research_hooks_after_test() -> None:
+    yield
+    clear_eval_web_transport()
+    research_mod._PLAN_HOOK.set(None)
+    research_mod._EXTRACT_HOOK.set(None)
+    research_mod._MONO_TIME.set(None)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _clear_eval_transport_after_module() -> None:
+    yield
+    clear_eval_web_transport()
 
 
 @pytest.fixture
