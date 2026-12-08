@@ -16,6 +16,7 @@ from hearth_nb.research_turn import (
     _claim_supported,
     _deliver_report,
     _format_inline_report,
+    _SOURCE_LINE_RE,
     apply_research_turn_early_reply,
     nb_research_enabled,
     run_research_turn,
@@ -41,6 +42,24 @@ def _clear_research_hooks_after_test() -> None:
 def _clear_eval_transport_after_module() -> None:
     yield
     clear_eval_web_transport()
+
+
+def _assert_each_citation_has_full_url_line(report: str) -> None:
+    cite_nums = sorted({int(m) for m in re.findall(r"\[(\d+)\]", report)})
+    split = re.search(r"\nSources:\n", report, re.IGNORECASE)
+    assert split is not None, "expected Sources block in truncated report"
+    source_lines = [ln.strip() for ln in report[split.end() :].strip().splitlines() if ln.strip()]
+    assert len(source_lines) == len(cite_nums)
+    for expected_idx, line in enumerate(source_lines, start=1):
+        match = _SOURCE_LINE_RE.match(line)
+        assert match is not None, f"source line must be intact title + full URL: {line!r}"
+        title, url = match.group(1), match.group(2)
+        assert url.startswith("https://")
+        assert "…" not in url
+        assert url in line
+        assert expected_idx in cite_nums
+        assert f"({url})" in report
+        assert title in line
 
 
 @pytest.fixture
@@ -93,6 +112,36 @@ def test_long_report_truncated() -> None:
     assert "Sources:" in out
     assert "hearth-eval-fixture.example/a" in out
     assert re.search(r"\[\d+\]", out)
+    _assert_each_citation_has_full_url_line(out)
+
+
+def test_deliver_report_long_title_and_url_keeps_full_urls() -> None:
+    long_url = "https://hearth-eval-fixture.example/" + "/".join(f"path{i}" for i in range(30)) + "/end"
+    long_title = "A" * 600 + " Airlines Comprehensive Fee Schedule Review"
+    claims = [("Carrier publishes standard fees for checked bags.", long_url)]
+    claims.extend(
+        (f"Additional narrative sentence {i} about airline fee disclosures.", long_url)
+        for i in range(90)
+    )
+    body = _format_inline_report("fees", claims, {long_url: long_title})
+    out = _deliver_report(body)
+    assert len(out) <= 3500
+    if re.search(r"\[\d+\]", out):
+        _assert_each_citation_has_full_url_line(out)
+
+
+def test_deliver_report_many_sources_drop_renumbers_citations() -> None:
+    claims: list[tuple[str, str]] = []
+    titles: dict[str, str] = {}
+    for i in range(12):
+        url = f"https://hearth-eval-fixture.example/report{i}/{'segment' * 12}"
+        claims.append((f"Finding {i} documents policy clause {i}", url))
+        titles[url] = f"Source title {i} " + ("verbose " * 40)
+    body = _format_inline_report("policy scan", claims, titles)
+    out = _deliver_report(body)
+    assert len(out) <= 3500
+    if "Sources:" in out and re.search(r"\[\d+\]", out):
+        _assert_each_citation_has_full_url_line(out)
 
 
 def test_budget_stops_search_and_returns_partial(

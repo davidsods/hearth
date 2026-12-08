@@ -359,6 +359,9 @@ def _format_inline_report(
 _CITE_INDEX_RE = re.compile(r"\[(\d+)\]")
 
 
+_SOURCE_LINE_RE = re.compile(r"^- (.+) \((https://\S+)\)\s*$")
+
+
 def _sources_block_entries(sources_block: str) -> list[tuple[int, str]]:
     lines = (sources_block or "").splitlines()
     if not lines or not lines[0].strip().lower().startswith("sources:"):
@@ -371,6 +374,79 @@ def _sources_block_entries(sources_block: str) -> list[tuple[int, str]]:
             entries.append((index, stripped))
             index += 1
     return entries
+
+
+def _parse_source_entry_line(line: str) -> tuple[str, str] | None:
+    match = _SOURCE_LINE_RE.match(line.strip())
+    if match is None:
+        return None
+    return match.group(1).strip(), match.group(2).strip()
+
+
+def _format_source_entry(title: str, url: str) -> str:
+    return f"- {title} ({url})"
+
+
+def _shorten_title(title: str, max_len: int) -> str:
+    if max_len <= 0:
+        return ""
+    if len(title) <= max_len:
+        return title
+    if max_len == 1:
+        return "…"
+    return title[: max_len - 1].rstrip() + "…"
+
+
+def _assemble_delivered_report(main: str, notice: str, source_lines: list[str]) -> str:
+    out = f"{main}{notice}"
+    if source_lines:
+        out = f"{out}\n\nSources:\n" + "\n".join(source_lines)
+    return out.strip()
+
+
+def _fit_delivered_report(
+    truncated_main: str,
+    notice: str,
+    kept: list[tuple[int, str]],
+    *,
+    max_chars: int,
+) -> str:
+    """Fit body + Sources within max_chars without truncating URLs."""
+    parsed: list[tuple[int, str, str]] = []
+    for old_idx, line in kept:
+        parts = _parse_source_entry_line(line)
+        if parts is None:
+            continue
+        parsed.append((old_idx, parts[0], parts[1]))
+
+    while True:
+        old_to_new = {old: new for new, (old, _, _) in enumerate(parsed, start=1)}
+        main = _renumber_inline_citations(truncated_main, old_to_new)
+        main = re.sub(r"  +", " ", main)
+        main = re.sub(r" -\s*$", "", main, flags=re.MULTILINE)
+
+        for title_budget in range(200, -1, -4):
+            lines = [
+                _format_source_entry(_shorten_title(title, title_budget), url)
+                for _, title, url in parsed
+            ]
+            out = _assemble_delivered_report(main, notice, lines)
+            if len(out) <= max_chars:
+                return out
+
+        if not parsed:
+            bare = _renumber_inline_citations(truncated_main, {})
+            return _assemble_delivered_report(bare, notice, [])
+
+        if len(parsed) == 1:
+            _, _title, url = parsed[0]
+            min_line = _format_source_entry("", url)
+            bare_main = _renumber_inline_citations(truncated_main, {})
+            overhead = len(bare_main) + len(notice) + len("Sources:\n") + 2
+            if overhead + len(min_line) > max_chars:
+                return _assemble_delivered_report(bare_main, notice, [])
+
+        parsed.pop()
 
 
 def _renumber_inline_citations(text: str, old_to_new: dict[int, int]) -> str:
@@ -415,27 +491,13 @@ def _deliver_report(body: str) -> str:
 
     used = {int(match.group(1)) for match in _CITE_INDEX_RE.finditer(truncated_main)}
     kept = [(idx, line) for idx, line in _sources_block_entries(sources_block) if idx in used]
-    old_to_new = {old: new for new, (old, _) in enumerate(kept, start=1)}
-    truncated_main = _renumber_inline_citations(truncated_main, old_to_new)
-    truncated_main = re.sub(r"  +", " ", truncated_main)
-    truncated_main = re.sub(r" -\s*$", "", truncated_main, flags=re.MULTILINE)
 
-    new_sources = ""
-    if kept:
-        new_sources = "Sources:\n" + "\n".join(line for _, line in kept)
-
-    out = truncated_main + notice
-    if new_sources:
-        out = f"{out}\n\n{new_sources}"
-    if len(out) > REPORT_INLINE_MAX_CHARS and new_sources:
-        # Last resort: shorten source lines, never drop the block.
-        budget = REPORT_INLINE_MAX_CHARS - len(truncated_main) - len(notice) - len("Sources:\n") - 2
-        compact = []
-        per = max(40, budget // max(1, len(kept)))
-        for _, line in kept:
-            compact.append(line[:per].rstrip() + ("…" if len(line) > per else ""))
-        out = f"{truncated_main}{notice}\n\nSources:\n" + "\n".join(compact)
-    return out.strip()
+    return _fit_delivered_report(
+        truncated_main,
+        notice,
+        kept,
+        max_chars=REPORT_INLINE_MAX_CHARS,
+    )
 
 
 async def _notify_progress(step: int, total: int) -> None:
