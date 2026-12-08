@@ -104,7 +104,37 @@ class CalendarEvent:
     start_local: datetime
     end_local: datetime
     location: str | None = None
+    notes: str | None = None
+    organizer: str | None = None
+    attendees: tuple[str, ...] = ()
+    url: str | None = None
     all_day: bool = False
+
+
+def _sanitize_calendar_field(text: str | None) -> str | None:
+    if not text:
+        return None
+    cleaned = sanitize_document_text(text)
+    return cleaned or None
+
+
+def _sanitize_calendar_fields(event: CalendarEvent) -> CalendarEvent:
+    attendees = tuple(
+        part
+        for raw in event.attendees
+        if (part := _sanitize_calendar_field(raw))
+    )
+    return CalendarEvent(
+        title=_sanitize_calendar_field(event.title) or "[event]",
+        start_local=event.start_local,
+        end_local=event.end_local,
+        location=_sanitize_calendar_field(event.location),
+        notes=_sanitize_calendar_field(event.notes),
+        organizer=_sanitize_calendar_field(event.organizer),
+        attendees=attendees,
+        url=_sanitize_calendar_field(event.url),
+        all_day=event.all_day,
+    )
 
 
 @dataclass(frozen=True)
@@ -457,12 +487,28 @@ class EventKitCalendarBackend:
             for ek in store.eventsMatchingPredicate_(pred) or []:
                 st = datetime.fromtimestamp(float(ek.startDate().timeIntervalSince1970()), tz=timezone.utc)
                 en = datetime.fromtimestamp(float(ek.endDate().timeIntervalSince1970()), tz=timezone.utc)
+                org_name: str | None = None
+                organizer = ek.organizer()
+                if organizer is not None:
+                    org_name = str(organizer.name() or "").strip() or None
+                attendee_names: list[str] = []
+                for person in ek.attendees() or []:
+                    label = str(person.name() or "").strip()
+                    if label:
+                        attendee_names.append(label)
+                event_url: str | None = None
+                if ek.URL() is not None:
+                    event_url = str(ek.URL().absoluteString() or "").strip() or None
                 out.append(
                     CalendarEvent(
                         str(ek.title() or "(No title)"),
                         st.astimezone(start.tzinfo or timezone.utc),
                         en.astimezone(end.tzinfo or timezone.utc),
                         (str(ek.location() or "").strip() or None),
+                        (str(ek.notes() or "").strip() or None),
+                        org_name,
+                        tuple(attendee_names),
+                        event_url,
                         bool(ek.isAllDay()),
                     )
                 )
@@ -506,12 +552,21 @@ def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> s
         else f"{len(result.events)} event(s) for {window}:"
     )
     lines = [head]
-    for ev in result.events:
-        title = sanitize_document_text(ev.title) or "[event]"
+    for raw in result.events:
+        ev = _sanitize_calendar_fields(raw)
         when = "all day" if ev.all_day else (
             f"{ev.start_local.strftime('%I:%M %p').lstrip('0')} – "
             f"{ev.end_local.strftime('%I:%M %p').lstrip('0')}"
         )
         loc = f" @ {ev.location}" if ev.location else ""
-        lines.append(f"- {title!r}: {when}{loc}")
+        lines.append(f"- {ev.title!r}: {when}{loc}")
+        for label, value in (
+            ("notes", ev.notes),
+            ("organizer", ev.organizer),
+            ("url", ev.url),
+        ):
+            if value:
+                lines.append(f"  {label}: {value}")
+        if ev.attendees:
+            lines.append(f"  attendees: {', '.join(ev.attendees)}")
     return "\n".join(lines)
