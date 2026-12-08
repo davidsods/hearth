@@ -39,11 +39,6 @@ _CUE = (
 )
 _READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
 _WHATS_ON = re.compile(r"\bwhat(?:'s|s| is)\s+on\b", re.I)
-# Named-list targets. A day word in the same line must not turn these into calendar.
-_LIST_SUBJECT = re.compile(
-    r"\blists?\b|\bto[\s-]?dos\b|\bto[\s-]?do\s+list\b|\bgrocer(?:y|ies)\b|\bshopping\b|\bpacking\b",
-    re.I,
-)
 _AGENDA = re.compile(rf"\b{_CUE}\b", re.I)
 _AT_TIME = re.compile(
     r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+(?:noon|\d{1,2}(?::\d{2})?\s*[ap]\.?m)\b", re.I
@@ -54,6 +49,8 @@ _ABBREV_DOT = re.compile(
     r"\b(?:Mrs|Mr|Ms|Miss|Mx|Dr|Prof|Rev|St|Inc|Corp|Ltd|Co|Jr|Sr|vs|etc)\.",
     re.I,
 )
+# Title-case token + period before a following word (Capt. Reed, Ph. D., Lt. Gov.).
+_CAPITAL_ABBREV_DOT = re.compile(r"\b(?:[A-Z][a-z]{1,4}|[A-Z]{1,2})\.(?=\s+[A-Za-z])")
 _ABBREV_MARK = "\x00"
 # "Dec. 12" is a date, not a sentence end.
 _MONTH_DOT = re.compile(r"\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.(?=\s*\d)", re.I)
@@ -100,19 +97,37 @@ def _prepare_calendar_text(text: str) -> str:
 def user_message_whats_on_calendar(text: str) -> bool:
     """True when "what's on ..." names the calendar or agenda, not a list.
 
-    The list router uses this so "what's on tomorrow" is not read_list, while
-    "what's on my groceries today" stays a list. "what's on my plate" is agenda.
+    Groceries or shopping elsewhere in the sentence do not veto agenda reads
+    ("what's on today before shopping"). Only vetoes when the list is the
+    object of "on" (see lists.runtime.user_message_whats_on_list_object).
     """
-    if _LIST_SUBJECT.search(text):
+    from hearth_nb.lists.runtime import (
+        user_message_on_named_list,
+        user_message_whats_on_list_object,
+    )
+
+    if not _WHATS_ON.search(text) or not _AGENDA.search(text):
         return False
-    return _WHATS_ON.search(text) is not None and _AGENDA.search(text) is not None
+    if user_message_on_named_list(text) or user_message_whats_on_list_object(text):
+        return False
+    return True
+
+
+def message_clauses(text: str) -> list[str]:
+    """Split on sentence ends for per-clause list/calendar routing."""
+    return _calendar_sentences(text)
+
+
+def _protect_abbrev_periods(text: str) -> str:
+    def _mark(match: re.Match[str]) -> str:
+        return match.group(0)[:-1] + _ABBREV_MARK
+
+    text = _ABBREV_DOT.sub(_mark, text)
+    return _CAPITAL_ABBREV_DOT.sub(_mark, text)
 
 
 def _calendar_sentences(text: str) -> list[str]:
-    prepared = _ABBREV_DOT.sub(
-        lambda match: match.group(0)[:-1] + _ABBREV_MARK,
-        _prepare_calendar_text(text),
-    )
+    prepared = _protect_abbrev_periods(_prepare_calendar_text(text))
     parts: list[str] = []
     for raw in _SENTENCE_END.split(prepared):
         sentence = raw.replace(_ABBREV_MARK, ".").strip()
@@ -125,15 +140,8 @@ def _calendar_sentences(text: str) -> list[str]:
 
 def _sentence_is_list_request(text: str) -> bool:
     """True when this sentence is a list action, same predicate as the list router."""
-    from hearth_nb.lists.runtime import (
-        user_message_on_named_list,
-        user_message_requests_list_action,
-    )
+    from hearth_nb.lists.runtime import user_message_requests_list_action
 
-    # A free-check in this same sentence stays calendar
-    # ("am I free Friday to work on the guest list?").
-    if _FREE.search(text) and not user_message_on_named_list(text):
-        return False
     return user_message_requests_list_action(text)
 
 
@@ -177,12 +185,16 @@ def _sentence_requests_calendar_read(text: str) -> bool:
 
 
 def _message_free_check(text: str) -> bool:
-    """Free-time is per sentence. A list sentence does not inherit it from another."""
+    """Free-time is per sentence. Comma-joined list+free in one sentence counts."""
+    from hearth_nb.lists.runtime import user_message_requests_list_action
+
     sentences = _calendar_sentences(text)
     has_list = any(_sentence_is_list_request(s) for s in sentences)
     for sentence in sentences:
         if not _FREE.search(sentence):
             continue
+        if user_message_requests_list_action(sentence):
+            return True
         if _sentence_is_list_request(sentence):
             continue
         if has_list and _sentence_free_check_only(sentence):
