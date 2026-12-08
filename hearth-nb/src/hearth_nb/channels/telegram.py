@@ -180,9 +180,13 @@ class HearthTelegramChannel(TelegramChannel):
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
 
     async def send(self, msg: OutboundMessage) -> None:
+        from hearth_nb.approval_prompt import telegram_outbound_is_literal_approval_confirm
         from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
 
-        literal = telegram_outbound_is_literal_shortcut_confirm(msg.content or "")
+        content = msg.content or ""
+        literal = telegram_outbound_is_literal_approval_confirm(
+            content
+        ) or telegram_outbound_is_literal_shortcut_confirm(content)
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
         try:
             await super().send(msg)
@@ -738,12 +742,10 @@ async def deliver_turn(
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
             await progress.finish()
-    from hearth_nb.shortcut_reply import (
-        deliver_pending_shortcut_confirm,
-        mark_shortcut_confirm_shown_after_send,
-    )
+    from hearth_nb.approval_prompt import deliver_pending_gate_confirm
+    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
 
-    reply = deliver_pending_shortcut_confirm(gate, chat_id, reply or "")
+    reply = deliver_pending_gate_confirm(gate, chat_id, reply or "")
     if not reply:
         return
     heard = (meta or {}).get("voice_heard_for_note")

@@ -132,7 +132,9 @@ class HearthIntegrityHook(AgentHook):
         if response is not None and getattr(response, "should_execute_tools", False):
             return content
         if not content:
-            return content
+            if not any(rec.status == "approval_required" for rec in self._state.tool_results):
+                return content
+            content = ""
         finalized = finalize_turn_reply(
             self._state.user_text,
             content,

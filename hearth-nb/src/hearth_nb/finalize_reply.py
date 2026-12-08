@@ -11,6 +11,7 @@ from hearth_nb.action_verify import (
     verify_claimed_actions,
 )
 from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
+from hearth_nb.approval_prompt import merge_model_reply_with_approval_prompt
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
 from hearth_nb.reply_prompt_guard import (
     block_system_prompt_leak_reply,
@@ -185,6 +186,7 @@ def finalize_turn_reply(
         pattern_saved=pattern_saved,
     )
     text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
+    text = merge_model_reply_with_approval_prompt(text, tool_results)
     approval_over_leak = _approval_reply_when_leak_blocked(text, tool_results)
     if approval_over_leak is not None:
         text = approval_over_leak
