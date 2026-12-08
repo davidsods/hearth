@@ -47,6 +47,7 @@ LEGACY_SRC="${REPO_ROOT}/src"
 PROFILE="${HEARTH_DATA_DIR}/os-egress.sb"
 PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18443}"
 PROXY_PID=""
+PERMIT_SOCK="${HEARTH_NB_EGRESS_PERMIT_SOCKET:-${TMPDIR:-/tmp}/hearth-nb-egress-permit.$$}"
 
 _resolve_python() {
   if [[ -n "${HEARTH_NB_OS_EGRESS_PYTHON:-}" && -x "${HEARTH_NB_OS_EGRESS_PYTHON}" ]]; then
@@ -67,6 +68,15 @@ _resolve_python() {
 PY="$(_resolve_python "$1")"
 export PYTHONPATH="${NB_SRC}:${LEGACY_SRC}${PYTHONPATH:+:${PYTHONPATH}}"
 export HEARTH_NB_EGRESS_PROXY_PORT="${PROXY_PORT}"
+export HEARTH_NB_EGRESS_PERMIT_SOCKET="${PERMIT_SOCK}"
+if [[ -z "${HEARTH_NB_EGRESS_PROXY_TOKEN:-}" ]]; then
+  HEARTH_NB_EGRESS_PROXY_TOKEN="$("${PY}" -c 'import secrets; print(secrets.token_hex(16))' 2>/dev/null || true)"
+fi
+if [[ -z "${HEARTH_NB_EGRESS_PROXY_TOKEN:-}" ]]; then
+  echo "failed to generate HEARTH_NB_EGRESS_PROXY_TOKEN" >&2
+  exit 1
+fi
+export HEARTH_NB_EGRESS_PROXY_TOKEN
 
 _stop_proxy() {
   if [[ -n "${PROXY_PID}" ]]; then

@@ -58,6 +58,12 @@ program="$(
 )"
 echo "    program=${program:-unknown}"
 
+export HEARTH_NB_EGRESS_PERMIT_SOCKET="${HEARTH_NB_EGRESS_PERMIT_SOCKET:-${TMPDIR:-/tmp}/hearth-nb-egress-permit-verify.$$}"
+if [[ -z "${HEARTH_NB_EGRESS_PROXY_TOKEN:-}" ]]; then
+  HEARTH_NB_EGRESS_PROXY_TOKEN="$("${NB_PYTHON}" -c 'import secrets; print(secrets.token_hex(16))')"
+fi
+export HEARTH_NB_EGRESS_PROXY_TOKEN
+
 echo "==> start localhost egress proxy on 127.0.0.1:${PROXY_PORT}"
 "${NB_PYTHON}" -m hearth_nb.egress_proxy serve --port "${PROXY_PORT}" &
 PROXY_PID=$!

@@ -45,6 +45,7 @@ _DEFAULT_OLLAMA_PORT = 11434
 _DEFAULT_PROXY_PORT = 18443
 _WILDCARD_PORTS_ENV = "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS"
 _PROXY_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_PORT"
+_PERMIT_SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 
 _PROXY_ENV_VARS: frozenset[str] = frozenset({
     "HTTP_PROXY",
@@ -70,6 +71,10 @@ def os_egress_enforce_enabled() -> bool:
 def sandbox_active() -> bool:
     raw = os.environ.get(_SANDBOX_ACTIVE_ENV, "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def egress_permit_socket_from_env() -> str:
+    return os.environ.get(_PERMIT_SOCKET_ENV, "").strip()
 
 
 def egress_proxy_port_from_env() -> int:
@@ -162,11 +167,14 @@ def render_sandbox_profile(
     allow_plain_http_remote: bool | None = None,
     ollama_port: int = _DEFAULT_OLLAMA_PORT,
     proxy_port: int | None = None,
+    permit_socket_path: str | None = None,
     use_wildcard_remote_ports: bool | None = None,
 ) -> str:
     """Return SBPL text: deny default; loopback Ollama + proxy; optional wildcard ports."""
     if proxy_port is None:
         proxy_port = egress_proxy_port_from_env()
+    if permit_socket_path is None:
+        permit_socket_path = egress_permit_socket_from_env()
     if use_wildcard_remote_ports is None:
         use_wildcard_remote_ports = os_egress_sbpl_wildcard_ports_enabled()
     if allow_plain_http_remote is None:
@@ -190,6 +198,11 @@ def render_sandbox_profile(
                 ollama_port=int(ollama_port),
             )
         )
+        if permit_socket_path:
+            from hearth_nb.egress_proxy import permit_socket_sbpl_rule
+
+            lines.append("; Permit IPC (authenticated Unix socket to egress proxy sibling).")
+            lines.append(permit_socket_sbpl_rule(permit_socket_path))
     elif allow_remote_hosts and use_wildcard_remote_ports:
         lines.extend(loopback_ollama_allow_rules(ollama_port))
         lines.extend(
@@ -296,6 +309,7 @@ def write_sandbox_profile(
         allow_remote_hosts=allow_remote,
         ollama_port=effective_port,
         proxy_port=egress_proxy_port_from_env(),
+        permit_socket_path=egress_permit_socket_from_env(),
     )
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)

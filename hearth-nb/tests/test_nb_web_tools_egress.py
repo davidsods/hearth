@@ -120,19 +120,24 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
         follow_redirects: bool = True,
         timeout: float = 8.0,
         headers: dict[str, str] | None = None,
+        **kwargs: object,
     ) -> httpx.Response:
         from hearth_nb.web_search_runtime import HEARTH_HTTP_USER_AGENT
 
         assert headers == {"User-Agent": HEARTH_HTTP_USER_AGENT}
-        del follow_redirects, timeout
-        first = httpx.Request("GET", "https://example.com/start")
-        second = httpx.Request("GET", "https://cdn.example.com/final")
-        hop = httpx.Response(
-            302,
-            request=first,
-            headers={"location": "https://cdn.example.com/final"},
+        assert follow_redirects is False
+        del timeout, kwargs
+        if url == "https://example.com/start":
+            return httpx.Response(
+                302,
+                request=httpx.Request("GET", url),
+                headers={"location": "https://cdn.example.com/final"},
+            )
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            text="<p>ok</p>",
         )
-        return httpx.Response(200, request=second, text="<p>ok</p>", history=[hop])
 
     monkeypatch.setattr(runtime.httpx, "get", _mock_get)
     result = asyncio.run(ResearchWebPageTool().execute("https://example.com/start"))

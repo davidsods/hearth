@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextvars
 import os
 import socket
+import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -69,6 +70,10 @@ _ACTIVE_CHANNEL: contextvars.ContextVar[_LiveChannelSpan | None] = contextvars.C
     "hearth_nb_egress_enforce_channel",
     default=None,
 )
+_ACTIVE_PROXY_SPAN_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "hearth_nb_egress_proxy_span_id",
+    default=None,
+)
 
 
 def egress_enforce_enabled() -> bool:
@@ -80,29 +85,48 @@ def maybe_install_egress_enforce() -> bool:
     """Install connect guard when ``HEARTH_NB_EGRESS_ENFORCE_ENABLED`` is on."""
     if not egress_enforce_enabled():
         return False
-    installed = _install_guard()
-    _sync_proxy_permits()
-    return installed
+    return _install_guard()
 
 
-def _proxy_permits_enabled() -> bool:
-    return bool(os.environ.get("HEARTH_NB_EGRESS_PROXY_PORT", "").strip())
+def active_proxy_span_id() -> str | None:
+    return _ACTIVE_PROXY_SPAN_ID.get()
 
 
-def _sync_proxy_permits() -> None:
-    if not _proxy_permits_enabled():
+def _proxy_ipc_enabled() -> bool:
+    from hearth_nb.egress_proxy_client import permit_ipc_configured
+
+    return permit_ipc_configured()
+
+
+def _register_tool_span_proxy(span_id: str, tool: str, declared_hosts: Iterable[str] | None) -> None:
+    if not _proxy_ipc_enabled():
         return
-    from hearth_nb.egress_proxy_permits import write_proxy_permit_hosts
+    from hearth_nb.egress_proxy_client import span_open_tool
 
-    hosts: set[str] = set()
-    tool_live = _ACTIVE_TOOL.get()
-    if tool_live is not None:
-        hosts.update(tool_live.declared_hosts)
-        hosts.update(tool_live.redirect_hosts)
-    channel_live = _ACTIVE_CHANNEL.get()
-    if channel_live is not None:
-        hosts.update(channel_live.declared_hosts)
-    write_proxy_permit_hosts(frozenset(hosts))
+    hosts = list(declared_hosts or ())
+    if not span_open_tool(span_id, tool, hosts):
+        raise RuntimeError("egress proxy refused tool span permit request")
+
+
+def _register_channel_span_proxy(
+    span_id: str,
+    channel: str,
+    declared_hosts: Iterable[str],
+) -> None:
+    if not _proxy_ipc_enabled():
+        return
+    from hearth_nb.egress_proxy_client import span_open_channel
+
+    if not span_open_channel(span_id, channel, declared_hosts):
+        raise RuntimeError("egress proxy refused channel span permit request")
+
+
+def _close_proxy_span(span_id: str) -> None:
+    if not _proxy_ipc_enabled():
+        return
+    from hearth_nb.egress_proxy_client import span_close
+
+    span_close(span_id)
 
 
 def uninstall_egress_enforce_for_tests() -> None:
@@ -285,13 +309,16 @@ def _tool_enforce_context(
         pinned_ips=_pin_hosts(effective),
         ips_pinned_at_open=True,
     )
-    token = _ACTIVE_TOOL.set(span)
-    _sync_proxy_permits()
+    span_id = uuid.uuid4().hex
+    span_token = _ACTIVE_TOOL.set(span)
+    proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
+    _register_tool_span_proxy(span_id, tool, declared_hosts)
     try:
         yield
     finally:
-        _ACTIVE_TOOL.reset(token)
-        _sync_proxy_permits()
+        _close_proxy_span(span_id)
+        _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
+        _ACTIVE_TOOL.reset(span_token)
 
 
 @contextmanager
@@ -310,13 +337,16 @@ def _channel_enforce_context(
         declared_hosts=hosts,
         pinned_ips=_pin_hosts(hosts),
     )
-    token = _ACTIVE_CHANNEL.set(span)
-    _sync_proxy_permits()
+    span_id = uuid.uuid4().hex
+    channel_token = _ACTIVE_CHANNEL.set(span)
+    proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
+    _register_channel_span_proxy(span_id, channel, declared_hosts)
     try:
         yield
     finally:
-        _ACTIVE_CHANNEL.reset(token)
-        _sync_proxy_permits()
+        _close_proxy_span(span_id)
+        _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
+        _ACTIVE_CHANNEL.reset(channel_token)
 
 
 @contextmanager
@@ -356,5 +386,10 @@ def note_tool_redirect(tool: str, to_host: str) -> None:
         return
     live.redirect_hosts.add(dst)
     live.pinned_ips = live.pinned_ips | _resolve_host_ips(dst)
-    _sync_proxy_permits()
+    if _proxy_ipc_enabled():
+        from hearth_nb.egress_proxy_client import span_redirect
+
+        span_id = _ACTIVE_PROXY_SPAN_ID.get()
+        if not span_id or not span_redirect(span_id, dst):
+            raise RuntimeError("egress proxy refused redirect host")
 

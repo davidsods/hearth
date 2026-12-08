@@ -205,38 +205,52 @@ async def search_web(query: str, *, max_results: int = 5) -> str:
     return await to_thread_with_context(search_web_sync, query, max_results=max_results)
 
 
-def _record_research_redirects(response: httpx.Response) -> None:
-    for prior in response.history:
-        location = prior.headers.get("location")
-        if not location:
-            continue
-        from_host = host_from_https_url(str(prior.url))
-        to_host = host_from_https_url(urljoin(str(prior.url), location))
-        if from_host and to_host:
-            log_tool_redirect("research_web_page", from_host, to_host)
-
-
 def _research_page_request_headers() -> dict[str, str]:
     return {"User-Agent": HEARTH_HTTP_USER_AGENT}
 
 
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_HTTPS_REDIRECT_HOPS = 8
+
+
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
     try:
+        from hearth_nb.egress_enforce import active_proxy_span_id
+        from hearth_nb.egress_proxy_client import permit_ipc_configured
+        from hearth_nb.egress_proxy_client import request_redirect_host
         from hearth_nb.http_egress import httpx_request_extra_kwargs
 
-        response = httpx.get(
-            url,
-            follow_redirects=True,
-            timeout=8.0,
-            headers=_research_page_request_headers(),
-            **httpx_request_extra_kwargs(),
-        )
-        _record_research_redirects(response)
-        response.raise_for_status()
-        text = response.text
-        if len(text) > max_bytes:
-            text = text[:max_bytes]
-        return HttpsFetchResult(ok=True, text=text or "(empty page)")
+        current = url
+        for _hop in range(_MAX_HTTPS_REDIRECT_HOPS):
+            response = httpx.get(
+                current,
+                follow_redirects=False,
+                timeout=8.0,
+                headers=_research_page_request_headers(),
+                **httpx_request_extra_kwargs(),
+            )
+            if response.status_code in _REDIRECT_STATUS_CODES:
+                location = response.headers.get("location")
+                if not location:
+                    return HttpsFetchResult(ok=False, status_code=response.status_code)
+                from_host = host_from_https_url(current)
+                next_url = urljoin(current, location)
+                to_host = host_from_https_url(next_url)
+                if not to_host:
+                    return HttpsFetchResult(ok=False, status_code=response.status_code)
+                if from_host:
+                    log_tool_redirect("research_web_page", from_host, to_host)
+                elif permit_ipc_configured():
+                    if not request_redirect_host(active_proxy_span_id(), to_host):
+                        return HttpsFetchResult(ok=False)
+                current = next_url
+                continue
+            response.raise_for_status()
+            text = response.text
+            if len(text) > max_bytes:
+                text = text[:max_bytes]
+            return HttpsFetchResult(ok=True, text=text or "(empty page)")
+        return HttpsFetchResult(ok=False)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code if exc.response is not None else None
         return HttpsFetchResult(ok=False, status_code=code)
