@@ -134,6 +134,22 @@ def test_everyday_tools_when_flag_on(
     assert fake_ollama.state.chat_requests == []
 
 
+def test_smoke_everyday_math_offers_everyday_compute_when_preturn_skips(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    """If pre-turn does not resolve, the model request must still advertise everyday_compute (HEA-251)."""
+    _boot(monkeypatch, tmp_path, fake_ollama.base_url)
+    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "17 * 23 = 391"}]))
+
+    monkeypatch.setattr("hearth_nb.everyday_turn.try_resolve_everyday", lambda *_a, **_k: None)
+    _chat("What is 17 * 23?")
+    assert fake_ollama.state.chat_requests, "everyday route should reach the model when pre-turn skips"
+    assert _names(fake_ollama.state.chat_requests[0]) == ["everyday_compute"]
+
+
 def test_factual_turn_still_omits_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer
 ) -> None:

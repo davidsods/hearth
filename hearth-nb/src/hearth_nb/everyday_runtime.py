@@ -15,8 +15,18 @@ HEARTH_NB_EVERYDAY_ENABLED_ENV = "HEARTH_NB_EVERYDAY_ENABLED"
 
 
 def nb_everyday_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_EVERYDAY_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    """Default on for nb cutover smoke; set ``HEARTH_NB_EVERYDAY_ENABLED=0`` to disable."""
+    raw = os.environ.get(HEARTH_NB_EVERYDAY_ENABLED_ENV)
+    if raw is None or not str(raw).strip():
+        return True
+    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+
+
+def everyday_matches_user_text(user_text: str, *, data_dir: Path | None = None) -> bool:
+    """True when ``resolve_everyday`` would handle this turn (intent routing only)."""
+    if not nb_everyday_enabled():
+        return False
+    return resolve_everyday(user_text.strip(), now=everyday_now_for_data_dir(data_dir)) is not None
 
 
 def everyday_now_for_data_dir(data_dir: Path | None = None) -> datetime:

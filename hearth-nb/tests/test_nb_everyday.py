@@ -39,13 +39,18 @@ def test_malformed_and_injection_refused() -> None:
 
 @pytest.mark.parametrize(
     "raw,enabled",
-    [("1", True), ("true", True), ("yes", True), ("on", True), ("0", False), ("false", False), ("no", False), ("off", False), ("", False)],
+    [("1", True), ("true", True), ("yes", True), ("on", True), ("0", False), ("false", False), ("no", False), ("off", False)],
 )
 def test_everyday_flag_parsing(monkeypatch: pytest.MonkeyPatch, raw: str, enabled: bool) -> None:
     monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
     if raw:
         monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", raw)
     assert nb_everyday_enabled() is enabled
+
+
+def test_everyday_default_on_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    assert nb_everyday_enabled() is True
 
 
 def test_everyday_tool_execute(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,7 +60,7 @@ def test_everyday_tool_execute(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_flag_off_hides_tool_from_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "0")
     names = {t.name for t in build_hearth_tool_pool()}
     assert "everyday_compute" not in names
 
@@ -67,7 +72,7 @@ def test_flag_on_registers_tool(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_flag_off_tool_returns_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "0")
     out = asyncio.run(EverydayComputeTool().execute(query="1+1"))
     assert "disabled" in str(out).lower()
 
@@ -96,7 +101,7 @@ def _evict_hearth_nb_modules_with_everyday() -> None:
 
 def test_flag_off_imports_without_everyday_optional_deps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Flag off must not require simpleeval/pint/dateparser at import or pool build time."""
-    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "0")
     for mod in _EVERYDAY_OPTIONAL_MODULES:
         monkeypatch.setitem(sys.modules, mod, None)
     _evict_hearth_nb_modules_with_everyday()
