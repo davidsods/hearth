@@ -1,15 +1,23 @@
-"""Static allowlist policy for the egress CONNECT proxy (HEA-242; stdlib only)."""
+"""Static CONNECT policy for the egress proxy (HEA-242; stdlib only).
+
+The proxy process (outside Seatbelt) reads feature flags from its own environment.
+CONNECT targets are decided only here; Unix-socket IPC is attribution bookkeeping.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from dataclasses import dataclass
 
+from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
+from hearth_nb.egress_hosts import TAVILY_SEARCH_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import CHANNEL_EGRESS
 from hearth_nb.egress_policy import USER_EGRESS_TOOLS
+from hearth_nb.prompts.loader import web_research_enabled_from_env
+from hearth_nb.tavily_search import tavily_enabled
 
 _BROWSER_TOOLS = frozenset({
     "browser_open",
@@ -18,36 +26,68 @@ _BROWSER_TOOLS = frozenset({
     "browser_find_links",
 })
 
-_REDIRECT_TOOLS = frozenset({"search_web", "research_web_page"}) | _BROWSER_TOOLS
+_RESEARCH_TOOLS = frozenset({"research_web_page"})
 
 
-def granted_hosts_for_tool_open(tool: str, requested_hosts: Iterable[str]) -> frozenset[str] | None:
-    """Hosts a tool span may use; ``None`` when the request is invalid."""
-    if tool not in USER_EGRESS_TOOLS:
-        return None
-    if tool == "search_web":
-        return frozenset(SEARCH_WEB_BACKEND_HOSTS)
-    if tool == "weather_lookup":
-        return frozenset(WEATHER_API_HOSTS)
-    if tool in _BROWSER_TOOLS or tool == "research_web_page":
-        hosts = {normalize_egress_host(item) for item in requested_hosts}
-        granted = frozenset(host for host in hosts if host)
-        return granted if granted else None
-    return None
+def static_connect_allowlist_hosts() -> frozenset[str]:
+    """Hosts always eligible when flags allow (telegram, weather, search backends)."""
+    hosts: set[str] = set(TELEGRAM_API_HOSTS) | set(WEATHER_API_HOSTS)
+    if web_research_enabled_from_env():
+        hosts |= set(SEARCH_WEB_BACKEND_HOSTS)
+        if not tavily_enabled():
+            hosts -= set(TAVILY_SEARCH_HOSTS)
+    return frozenset(normalize_egress_host(h) for h in hosts if normalize_egress_host(h))
 
 
-def granted_hosts_for_channel_open(channel: str, requested_hosts: Iterable[str]) -> frozenset[str] | None:
-    if channel not in CHANNEL_EGRESS:
-        return None
-    if channel == "telegram":
-        requested = {normalize_egress_host(item) for item in requested_hosts if str(item).strip()}
-        if requested and not requested.issubset(TELEGRAM_API_HOSTS):
-            return None
-        return frozenset(TELEGRAM_API_HOSTS)
-    return None
+@dataclass(frozen=True)
+class ConnectVerdict:
+    allowed: bool
+    static_baseline: bool
+    unattributed: bool
+    reason: str
 
 
-def redirect_host_permitted(tool: str, host: str) -> bool:
-    if tool not in _REDIRECT_TOOLS:
-        return False
-    return bool(normalize_egress_host(host))
+def evaluate_connect_destination(
+    hostname: str,
+    *,
+    has_active_span: bool,
+    active_tool_names: frozenset[str],
+) -> ConnectVerdict:
+    label = normalize_egress_host(hostname)
+    if not label:
+        return ConnectVerdict(False, False, True, "invalid-host")
+
+    static = static_connect_allowlist_hosts()
+    if label in static:
+        return ConnectVerdict(
+            True,
+            True,
+            not has_active_span,
+            "static-baseline",
+        )
+
+    if web_research_enabled_from_env() and active_tool_names & _RESEARCH_TOOLS:
+        return ConnectVerdict(
+            True,
+            False,
+            not has_active_span,
+            "research-dynamic",
+        )
+
+    if nb_browser_enabled() and active_tool_names & _BROWSER_TOOLS:
+        return ConnectVerdict(
+            True,
+            False,
+            not has_active_span,
+            "browser-dynamic",
+        )
+
+    return ConnectVerdict(False, False, True, "policy-deny")
+
+
+def ipc_tool_span_valid(tool: str) -> bool:
+    return tool in USER_EGRESS_TOOLS
+
+
+def ipc_channel_span_valid(channel: str) -> bool:
+    return channel in CHANNEL_EGRESS

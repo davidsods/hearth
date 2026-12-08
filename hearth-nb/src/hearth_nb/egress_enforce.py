@@ -312,11 +312,14 @@ def _tool_enforce_context(
     span_id = uuid.uuid4().hex
     span_token = _ACTIVE_TOOL.set(span)
     proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
-    _register_tool_span_proxy(span_id, tool, declared_hosts)
+    registered = False
     try:
+        _register_tool_span_proxy(span_id, tool, declared_hosts)
+        registered = True
         yield
     finally:
-        _close_proxy_span(span_id)
+        if registered:
+            _close_proxy_span(span_id)
         _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
         _ACTIVE_TOOL.reset(span_token)
 
@@ -340,11 +343,14 @@ def _channel_enforce_context(
     span_id = uuid.uuid4().hex
     channel_token = _ACTIVE_CHANNEL.set(span)
     proxy_token = _ACTIVE_PROXY_SPAN_ID.set(span_id)
-    _register_channel_span_proxy(span_id, channel, declared_hosts)
+    registered = False
     try:
+        _register_channel_span_proxy(span_id, channel, declared_hosts)
+        registered = True
         yield
     finally:
-        _close_proxy_span(span_id)
+        if registered:
+            _close_proxy_span(span_id)
         _ACTIVE_PROXY_SPAN_ID.reset(proxy_token)
         _ACTIVE_CHANNEL.reset(channel_token)
 

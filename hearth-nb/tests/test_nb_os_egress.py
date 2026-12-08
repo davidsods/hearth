@@ -251,7 +251,7 @@ def test_wrap_script_configures_localhost_egress_proxy() -> None:
     assert "hearth_nb.egress_proxy serve" in text
     assert "HEARTH_NB_EGRESS_PROXY_PORT" in text
     assert "HEARTH_NB_EGRESS_PERMIT_SOCKET" in text
-    assert "HEARTH_NB_EGRESS_PROXY_TOKEN" in text
+    assert "unset HEARTH_NB_EGRESS_PROXY_TOKEN" in text
     assert "HTTP_PROXY=" in text
     assert "NO_PROXY=" in text
     assert "_strip_foreign_proxy_env" in text

@@ -1,7 +1,8 @@
 """Localhost HTTP CONNECT proxy for OS egress (HEA-242; stdlib only).
 
-Runs **outside** ``sandbox-exec``. Dynamic host permits are held in-process and
-granted only via an authenticated Unix-socket IPC API (see ``egress_proxy_client``).
+Runs **outside** ``sandbox-exec``. CONNECT allow/deny is decided only from
+``egress_proxy_policy`` (static hosts + proxy-side feature flags). Unix-socket
+IPC (``egress_proxy_client``) is **attribution only** — not a security boundary.
 """
 
 from __future__ import annotations
@@ -10,27 +11,26 @@ import argparse
 import json
 import logging
 import os
-import secrets
 import select
 import socket
 import socketserver
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_proxy_permits import remove_legacy_permits_file
-from hearth_nb.egress_proxy_policy import granted_hosts_for_channel_open
-from hearth_nb.egress_proxy_policy import granted_hosts_for_tool_open
-from hearth_nb.egress_proxy_policy import redirect_host_permitted
+from hearth_nb.egress_proxy_policy import ConnectVerdict
+from hearth_nb.egress_proxy_policy import evaluate_connect_destination
+from hearth_nb.egress_proxy_policy import ipc_channel_span_valid
+from hearth_nb.egress_proxy_policy import ipc_tool_span_valid
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
-from hearth_nb.os_egress import baseline_infrastructure_hosts
 from hearth_nb.os_egress import log_egress_blocked
+from hearth_nb.os_egress import log_egress_connect
 
 _LOG = logging.getLogger(__name__)
 
 _DEFAULT_PORT = 18443
-_TOKEN_ENV = "HEARTH_NB_EGRESS_PROXY_TOKEN"
 _SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 _HTTP_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_ALLOW_HTTP"
 _READ_CHUNK = 65_536
@@ -45,82 +45,65 @@ class _SpanRecord:
     span_id: str
     kind: str
     name: str
-    hosts: frozenset[str] = field(default_factory=frozenset)
 
 
 class PermitRegistry:
+    """Active spans for CONNECT attribution (not CONNECT authorization)."""
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._spans: dict[str, _SpanRecord] = {}
-        self._host_refs: dict[str, int] = {}
 
     def clear(self) -> None:
         with self._lock:
             self._spans.clear()
-            self._host_refs.clear()
 
-    def active_dynamic_hosts(self) -> frozenset[str]:
+    def has_active_span(self) -> bool:
         with self._lock:
-            return frozenset(host for host, count in self._host_refs.items() if count > 0)
+            return bool(self._spans)
 
-    def _add_hosts(self, hosts: frozenset[str]) -> None:
-        for host in hosts:
-            self._host_refs[host] = self._host_refs.get(host, 0) + 1
+    def active_tool_names(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(
+                span.name for span in self._spans.values() if span.kind == "tool"
+            )
 
-    def _remove_hosts(self, hosts: frozenset[str]) -> None:
-        for host in hosts:
-            count = self._host_refs.get(host, 0)
-            if count <= 1:
-                self._host_refs.pop(host, None)
-            else:
-                self._host_refs[host] = count - 1
+    def attribution_label(self) -> str | None:
+        with self._lock:
+            if not self._spans:
+                return None
+            span = next(iter(self._spans.values()))
+            if span.kind == "tool":
+                return f"tool:{span.name}"
+            return f"channel:{span.name}"
 
-    def open_tool(self, span_id: str, tool: str, requested: list[str]) -> bool:
-        granted = granted_hosts_for_tool_open(tool, requested)
-        if not granted:
+    def open_tool(self, span_id: str, tool: str, _requested: list[str]) -> bool:
+        if not ipc_tool_span_valid(tool):
             return False
         with self._lock:
             if span_id in self._spans:
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "tool", tool, granted)
-            self._add_hosts(granted)
+            self._spans[span_id] = _SpanRecord(span_id, "tool", tool)
         return True
 
-    def open_channel(self, span_id: str, channel: str, requested: list[str]) -> bool:
-        granted = granted_hosts_for_channel_open(channel, requested)
-        if not granted:
+    def open_channel(self, span_id: str, channel: str, _requested: list[str]) -> bool:
+        if not ipc_channel_span_valid(channel):
             return False
         with self._lock:
             if span_id in self._spans:
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "channel", channel, granted)
-            self._add_hosts(granted)
+            self._spans[span_id] = _SpanRecord(span_id, "channel", channel)
         return True
 
     def close(self, span_id: str) -> bool:
         with self._lock:
-            span = self._spans.pop(span_id, None)
-            if span is None:
-                return False
-            self._remove_hosts(span.hosts)
-        return True
+            return self._spans.pop(span_id, None) is not None
 
     def redirect(self, span_id: str, host: str) -> bool:
-        label = normalize_egress_host(host)
-        if not label:
+        if not normalize_egress_host(host):
             return False
         with self._lock:
-            span = self._spans.get(span_id)
-            if span is None or span.kind != "tool":
-                return False
-            if not redirect_host_permitted(span.name, label):
-                return False
-            if label in span.hosts:
-                return True
-            updated = frozenset(set(span.hosts) | {label})
-            self._spans[span_id] = _SpanRecord(span.span_id, span.kind, span.name, updated)
-            self._add_hosts(frozenset({label}))
-        return True
+            return span_id in self._spans
 
 
 def _get_registry() -> PermitRegistry:
@@ -148,17 +131,19 @@ def default_proxy_port() -> int:
     return _DEFAULT_PORT
 
 
-def effective_allowlist_hosts() -> frozenset[str]:
-    return baseline_infrastructure_hosts() | _get_registry().active_dynamic_hosts()
+def evaluate_connect_for_proxy(hostname: str, port: int) -> ConnectVerdict:
+    if int(port) not in _allowed_connect_ports():
+        return ConnectVerdict(False, False, True, "bad-port")
+    registry = _get_registry()
+    return evaluate_connect_destination(
+        hostname,
+        has_active_span=registry.has_active_span(),
+        active_tool_names=registry.active_tool_names(),
+    )
 
 
 def proxy_destination_allowed(hostname: str, port: int) -> bool:
-    label = normalize_egress_host(hostname)
-    if not label:
-        return False
-    if int(port) not in _allowed_connect_ports():
-        return False
-    return label in effective_allowlist_hosts()
+    return evaluate_connect_for_proxy(hostname, port).allowed
 
 
 def _parse_connect_target(request_line: str) -> tuple[str, int] | None:
@@ -245,15 +230,25 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 client.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
                 return
             host, port = target
-            if not proxy_destination_allowed(host, port):
+            label = normalize_egress_host(host)
+            verdict = evaluate_connect_for_proxy(host, port)
+            if not verdict.allowed:
                 log_egress_blocked(
-                    host=normalize_egress_host(host),
+                    host=label,
                     port=port,
                     layer="proxy",
-                    detail=f"CONNECT denied for {host}:{port}",
+                    detail=f"CONNECT denied ({verdict.reason}) for {host}:{port}",
                 )
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                 return
+            registry = _get_registry()
+            attribution = "unattributed" if verdict.unattributed else (registry.attribution_label() or "attributed")
+            log_egress_connect(
+                host=label,
+                port=port,
+                attribution=attribution,
+                reason=verdict.reason,
+            )
             try:
                 remote = _upstream_connect(host, port)
             except OSError as exc:
@@ -280,15 +275,7 @@ class ThreadingTCPServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def _expected_token() -> str:
-    return os.environ.get(_TOKEN_ENV, "").strip()
-
-
 def _handle_permit_request(payload: dict[str, Any]) -> dict[str, object]:
-    token = str(payload.get("token") or "")
-    expected = _expected_token()
-    if not expected or not secrets.compare_digest(token, expected):
-        return {"ok": False, "error": "unauthorized"}
     op = str(payload.get("op") or "")
     registry = _get_registry()
     span_id = str(payload.get("span_id") or "")

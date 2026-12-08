@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import socket
 import threading
 from pathlib import Path
@@ -15,12 +14,12 @@ from hearth_nb.egress_policy import sbpl_profile_has_wildcard_remote
 from hearth_nb.egress_proxy import _parse_connect_target
 from hearth_nb.egress_proxy import _start_permit_server
 from hearth_nb.egress_proxy import _STOCK_CREATE_CONNECTION
-from hearth_nb.egress_proxy import effective_allowlist_hosts
+from hearth_nb.egress_proxy import evaluate_connect_for_proxy
 from hearth_nb.egress_proxy import proxy_destination_allowed
 from hearth_nb.egress_proxy import serve_proxy
 from hearth_nb.egress_proxy_client import span_close
 from hearth_nb.egress_proxy_client import span_open_tool
-from hearth_nb.egress_proxy_policy import granted_hosts_for_tool_open
+from hearth_nb.egress_proxy_policy import static_connect_allowlist_hosts
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
 from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
 from hearth_nb.os_egress import render_sandbox_profile
@@ -37,10 +36,11 @@ def _restore_stock_socket(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def proxy_ipc_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     sock_path = tmp_path / "permit.sock"
-    monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_TOKEN", "test-token")
     monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", str(sock_path))
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     return sock_path
 
 
@@ -56,31 +56,67 @@ def test_proxy_allows_baseline_host() -> None:
     assert proxy_destination_allowed("api.telegram.org", 443) is True
 
 
-def test_policy_rejects_search_web_extra_hosts() -> None:
-    granted = granted_hosts_for_tool_open("search_web", ["evil.example"])
-    assert granted is not None
-    assert "evil.example" not in granted
-    assert "api.telegram.org" in granted or "duckduckgo.com" in granted
-
-
-def test_ipc_rejects_out_of_policy_tool_hosts(proxy_ipc_env: Path) -> None:
+def test_span_ipc_does_not_authorize_arbitrary_host(proxy_ipc_env: Path) -> None:
     permit_server = _start_permit_server()
     try:
-        assert span_open_tool("span-a", "search_web", ["evil.example"]) is True
-        assert "evil.example" not in effective_allowlist_hosts()
+        assert span_open_tool("span-a", "research_web_page", ["evil.example"]) is True
+        assert evaluate_connect_for_proxy("evil.example", 443).allowed is False
     finally:
         permit_server.close()
 
 
-def test_ipc_dynamic_research_host(proxy_ipc_env: Path) -> None:
+def test_research_dynamic_requires_flag_and_active_span(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     permit_server = _start_permit_server()
     try:
+        monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "0")
         assert span_open_tool("span-b", "research_web_page", ["research.example"]) is True
-        assert proxy_destination_allowed("research.example", 443) is True
-        assert span_close("span-b") is True
-        assert not proxy_destination_allowed("research.example", 443)
+        assert evaluate_connect_for_proxy("research.example", 443).allowed is False
+        monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+        assert evaluate_connect_for_proxy("research.example", 443).allowed is False
+        assert span_open_tool("span-c", "research_web_page", ["research.example"]) is True
+        assert evaluate_connect_for_proxy("research.example", 443).allowed is True
+        assert span_close("span-c") is True
     finally:
         permit_server.close()
+
+
+def test_unattributed_baseline_connect_logged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
+    server = serve_proxy(port=0)
+    host, port = server.server_address
+    assert isinstance(port, int)
+    try:
+        client = _STOCK_CREATE_CONNECTION((host, port), timeout=3.0)
+        try:
+            client.sendall(
+                b"CONNECT api.telegram.org:443 HTTP/1.1\r\nHost: api.telegram.org\r\n\r\n"
+            )
+            data = client.recv(256)
+            assert b"200" in data.split(b"\r\n", 1)[0] or b"502" in data.split(b"\r\n", 1)[0]
+        finally:
+            client.close()
+        log = tmp_path / "egress.jsonl"
+        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        connect_rows = [row for row in rows if row.get("kind") == "egress_connect"]
+        assert connect_rows
+        assert any(row.get("attribution") == "unattributed" for row in connect_rows)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_static_allowlist_excludes_tavily_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_TAVILY_ENABLED", "0")
+    hosts = static_connect_allowlist_hosts()
+    assert "api.tavily.com" not in hosts
+    assert "duckduckgo.com" in hosts
 
 
 def test_render_sandbox_profile_has_no_wildcard_remote_by_default() -> None:
@@ -92,43 +128,10 @@ def test_render_sandbox_profile_has_no_wildcard_remote_by_default() -> None:
     )
     assert profile_excludes_wildcard_remote_ports(text)
     assert sbpl_profile_has_wildcard_remote(text) is False
-    assert "/tmp/hearth-nb-permit.sock" in text
 
 
 def test_vetted_upstream_refuses_ip_literal() -> None:
     assert vetted_upstream_peer("93.184.216.34", 443) is None
-
-
-def _connect_expect(host: str, port: int, request_host: str, *, expect_ok: bool) -> bytes:
-    client = _STOCK_CREATE_CONNECTION((host, port), timeout=3.0)
-    try:
-        client.sendall(
-            f"CONNECT {request_host}:443 HTTP/1.1\r\nHost: {request_host}\r\n\r\n".encode()
-        )
-        data = client.recv(4096)
-        status = data.split(b"\r\n", 1)[0]
-        if expect_ok:
-            assert b"200" in status
-        else:
-            assert b"403" in status or b"502" in status
-        return data
-    finally:
-        client.close()
-
-
-def test_proxy_server_denies_and_allows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
-    server = serve_proxy(port=0)
-    host, port = server.server_address
-    assert isinstance(port, int)
-    try:
-        _connect_expect(host, port, "evil.example", expect_ok=False)
-        log = tmp_path / "egress.jsonl"
-        rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-        assert any(row.get("kind") == "egress_blocked" and row.get("layer") == "proxy" for row in rows)
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def test_connect_relays_bytes(
@@ -158,8 +161,6 @@ def test_connect_relays_bytes(
         if port_holder:
             break
         threading.Event().wait(0.01)
-    assert port_holder
-
     echo_port = port_holder[0]
 
     def _fake_vetted(hostname: str, port: int) -> tuple[str, int] | None:
@@ -177,9 +178,7 @@ def test_connect_relays_bytes(
         assert span_open_tool("relay-span", "research_web_page", ["relay.test"]) is True
         client = _STOCK_CREATE_CONNECTION((proxy_host, proxy_port), timeout=3.0)
         try:
-            client.sendall(
-                b"CONNECT relay.test:443 HTTP/1.1\r\nHost: relay.test\r\n\r\n"
-            )
+            client.sendall(b"CONNECT relay.test:443 HTTP/1.1\r\nHost: relay.test\r\n\r\n")
             header = client.recv(256)
             assert b"200" in header.split(b"\r\n", 1)[0]
             client.sendall(payload)

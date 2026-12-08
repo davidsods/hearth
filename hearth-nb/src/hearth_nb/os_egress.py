@@ -347,6 +347,31 @@ def log_egress_blocked(
     )
 
 
+def log_egress_connect(
+    *,
+    host: str,
+    port: int,
+    attribution: str,
+    reason: str,
+    pid: int | None = None,
+) -> None:
+    from hearth_nb.egress_logger import append_egress_record
+
+    append_egress_record(
+        {
+            "kind": "egress_connect",
+            "host": host,
+            "port": port,
+            "layer": "proxy",
+            "attribution": attribution,
+            "detail": reason,
+            "pid": pid if pid is not None else os.getpid(),
+            "source": "os-egress",
+            "engine": "nb",
+        }
+    )
+
+
 def _try_connect(host: str, port: int, *, timeout: float = 2.0) -> OSError | None:
     try:
         with socket.create_connection((host, port), timeout=timeout):

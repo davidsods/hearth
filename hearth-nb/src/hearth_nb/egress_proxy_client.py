@@ -1,4 +1,4 @@
-"""Daemon-side IPC to the egress CONNECT proxy permit service (HEA-242; stdlib only)."""
+"""Daemon-side IPC to the egress CONNECT proxy (attribution only; HEA-242)."""
 
 from __future__ import annotations
 
@@ -7,24 +7,18 @@ import os
 import socket
 from collections.abc import Iterable
 
-_TOKEN_ENV = "HEARTH_NB_EGRESS_PROXY_TOKEN"
 _SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 
 
 def permit_ipc_configured() -> bool:
-    return bool(os.environ.get(_TOKEN_ENV, "").strip()) and bool(
-        os.environ.get(_SOCKET_ENV, "").strip()
-    )
+    return bool(os.environ.get(_SOCKET_ENV, "").strip())
 
 
 def _send(payload: dict[str, object]) -> bool:
-    token = os.environ.get(_TOKEN_ENV, "").strip()
     path = os.environ.get(_SOCKET_ENV, "").strip()
-    if not token or not path:
+    if not path:
         return False
-    body = dict(payload)
-    body["token"] = token
-    line = (json.dumps(body, separators=(",", ":")) + "\n").encode("utf-8")
+    line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         sock.settimeout(2.0)
@@ -75,7 +69,6 @@ def span_redirect(span_id: str, host: str) -> bool:
 
 
 def request_redirect_host(span_id: str | None, host: str) -> bool:
-    """Fail closed when IPC is configured but redirect registration fails."""
     if not permit_ipc_configured():
         return True
     if not span_id:

@@ -53,6 +53,18 @@ def _stop_after_guard(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...
     return seen
 
 
+def test_tool_context_resets_when_proxy_registration_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", "/nonexistent/hearth-egress-permit.sock")
+    from hearth_nb.egress_enforce import active_proxy_span_id
+
+    with pytest.raises(RuntimeError, match="egress proxy refused"):
+        with user_egress_tool("research_web_page", declared_hosts=("example.com",)):
+            pass
+    assert egress_enforce_mod._ACTIVE_TOOL.get() is None
+    assert active_proxy_span_id() is None
+
+
 def test_enforce_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", raising=False)
     assert egress_enforce_enabled() is False
