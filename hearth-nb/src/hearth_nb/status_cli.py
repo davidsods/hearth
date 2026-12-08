@@ -80,7 +80,10 @@ class RuntimeStatusDocument:
 
 
 def read_launchd_snapshot(label: str | None = None) -> LaunchdSnapshot:
-    label = (label or os.environ.get("HEARTH_LAUNCH_AGENT_LABEL") or DEFAULT_LAUNCH_AGENT_LABEL).strip()
+    from hearth_nb.settings import get_settings
+
+    env_label = get_settings().launch_agent_label.strip()
+    label = (label or env_label or DEFAULT_LAUNCH_AGENT_LABEL).strip()
     uid = os.getuid()
     target = f"gui/{uid}/{label}"
     try:

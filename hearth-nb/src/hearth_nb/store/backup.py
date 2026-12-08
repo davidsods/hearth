@@ -12,12 +12,43 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from hearth_nb.flags import flag_env_value
 from hearth_nb.store.db import resolve_backups_dir, resolve_hearth_db_path
 from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_BACKUP_ENABLED_ENV = "HEARTH_NB_BACKUP_ENABLED"
+_REQUIRED_HEARTH_TABLES: frozenset[str] = frozenset(
+    {
+        "hearth_schema_version",
+        "thread_documents",
+        "preferences",
+        "action_journal",
+        "undo_turn_log",
+        "pending_approvals",
+        "reminders",
+        "list_items",
+        "briefing_schedule",
+        "skills",
+        "skill_allowlist",
+        "notes",
+        "notes_fts",
+        "people",
+        "pending_notebook_confirmations",
+        "approvals",
+        "storage_meta",
+        "sessions",
+        "messages",
+        "checkpoints",
+        "pending_inputs",
+        "history_heads",
+        "history_turns",
+        "history_entries",
+        "session_archives",
+        "thread_photos",
+    }
+)
 _BACKUP_NAME_RE = re.compile(r"^hearth-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
 _DAILY_KEEP = 7
 _WEEKLY_KEEP = 4
@@ -29,8 +60,7 @@ class PreMigrationBackupError(RuntimeError):
 
 
 def nb_backup_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_BACKUP_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    return flag_env_value(HEARTH_NB_BACKUP_ENABLED_ENV)
 
 
 # Back-compat alias used by existing call sites.
@@ -162,25 +192,24 @@ def online_sqlite_backup(src: Path, dest: Path) -> None:
             src_conn.close()
 
 
-def _read_max_schema_version(path: Path) -> int | None:
-    try:
-        conn = sqlite3.connect(f"file:{path.expanduser().resolve()}?mode=ro", uri=True)
-    except sqlite3.Error:
+def _open_backup_db(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{path.expanduser().resolve()}?mode=ro", uri=True)
+
+
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'virtual')"
+    ).fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def _read_max_schema_version(conn: sqlite3.Connection) -> int | None:
+    if "hearth_schema_version" not in _table_names(conn):
         return None
-    try:
-        row = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='hearth_schema_version'"
-        ).fetchone()
-        if row is None:
-            return None
-        max_row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
-        if max_row is None or max_row[0] is None:
-            return 0
-        return int(max_row[0])
-    except (sqlite3.Error, TypeError, ValueError):
-        return None
-    finally:
-        conn.close()
+    max_row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+    if max_row is None or max_row[0] is None:
+        return 0
+    return int(max_row[0])
 
 
 def validate_hearth_backup_file(path: Path) -> None:
@@ -189,14 +218,29 @@ def validate_hearth_backup_file(path: Path) -> None:
         raise ValueError(f"backup file not found: {path}")
     if not sqlite_integrity_ok(resolved):
         raise ValueError(f"refusing corrupted backup file {path}")
-    version = _read_max_schema_version(resolved)
-    if version is None:
-        raise ValueError("refusing backup: not a Hearth hearth.db (missing hearth_schema_version)")
-    if version > CURRENT_SCHEMA_VERSION:
-        raise ValueError(
-            f"refusing backup: schema version {version} is newer than this build "
-            f"(supports up to {CURRENT_SCHEMA_VERSION}); upgrade hearth-nb first"
-        )
+    try:
+        conn = _open_backup_db(resolved)
+    except sqlite3.Error as exc:
+        raise ValueError(f"refusing backup: cannot open {path}") from exc
+    try:
+        tables = _table_names(conn)
+        missing = sorted(_REQUIRED_HEARTH_TABLES - tables)
+        if missing:
+            raise ValueError(
+                f"refusing backup: not a Hearth hearth.db (missing tables: {', '.join(missing)})"
+            )
+        version = _read_max_schema_version(conn)
+        if version is None:
+            raise ValueError("refusing backup: not a Hearth hearth.db (missing hearth_schema_version)")
+        if version > CURRENT_SCHEMA_VERSION:
+            raise ValueError(
+                f"refusing backup: schema version {version} is newer than this build "
+                f"(supports up to {CURRENT_SCHEMA_VERSION}); upgrade hearth-nb first"
+            )
+    except sqlite3.Error as exc:
+        raise ValueError(f"refusing backup: cannot read schema from {path}") from exc
+    finally:
+        conn.close()
 
 
 @dataclass(frozen=True)
@@ -285,7 +329,7 @@ def run_backup_now(
     now: datetime | None = None,
     require_flag: bool = True,
 ) -> HearthBackup:
-    """Snapshot ``hearth.db`` into ``$HEARTH_DATA_DIR/../backups/``."""
+    """Snapshot ``hearth.db`` into ``$HEARTH_DATA_DIR/backups/``."""
     if require_flag and not nb_backup_enabled():
         raise RuntimeError("HEARTH_NB_BACKUP_ENABLED is off")
     moment = _utc_now(now)
@@ -372,6 +416,8 @@ def restore_hearth_db(
     force: bool = False,
 ) -> Path:
     """Restore ``hearth.db`` from a backup file; keeps the prior db as ``.pre-restore``."""
+    if not nb_backup_enabled():
+        raise RuntimeError("HEARTH_NB_BACKUP_ENABLED is off")
     if not force and _daemon_appears_running():
         raise RuntimeError(
             "refusing restore while hearth-nb daemon is running; stop com.hearth.nb-test / "
@@ -384,7 +430,6 @@ def restore_hearth_db(
     live = resolve_hearth_db_path(root).expanduser().resolve()
     live.parent.mkdir(parents=True, exist_ok=True)
 
-    # Always snapshot the live db before swapping (even when the feature flag is off).
     safety: Path | None = None
     staged: Path | None = None
     try:

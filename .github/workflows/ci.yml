@@ -174,7 +174,9 @@ jobs:
           cache: pip
           cache-dependency-path: hearth-nb/requirements.hashes.lock
       - name: Compile hearth-nb sources (Python 3.11)
-        run: python3.11 -m compileall -q hearth-nb/src
+        run: |
+          python3.11 -m compileall -q hearth-nb/src
+          python3.11 -m py_compile scripts/gen-flags-table.py scripts/ci-check-nb-environ-reads.py
       - name: Prove hash pin rejects tampered wheels (HEA-150)
         run: bash hearth-nb/scripts/prove-hash-pin-rejects-tamper.sh
       - name: Install hearth-nb from the hash lock (separate venv)
@@ -184,6 +186,12 @@ jobs:
           .venv-hearth-nb/bin/python -m pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb
           .venv-hearth-nb/bin/python -m pip install --no-deps -e hearth-nb-dev
+      - name: hearth-nb flags table up to date
+        run: |
+          .venv-hearth-nb/bin/python scripts/gen-flags-table.py
+          git diff --exit-code docs/flags.md
+      - name: hearth-nb environ reads (report mode)
+        run: .venv-hearth-nb/bin/python scripts/ci-check-nb-environ-reads.py
       - name: Pytest (hash-pinned nanobot; keep hearth-daemon out of this venv)
         run: |
           .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \

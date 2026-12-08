@@ -41,13 +41,9 @@ _EMPTY_MARKERS = frozenset({"", "(empty page)", "… [truncated]", "[truncated]"
 
 
 def url_prefetch_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_URL_PREFETCH_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return True
-    val = str(raw).strip().lower()
-    if val in {"0", "false", "no", "off"}:
-        return False
-    return val in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_URL_PREFETCH_ENABLED_ENV)
 
 
 @dataclass(frozen=True)

@@ -27,10 +27,9 @@ TYPICAL_USER_MESSAGE_HEADROOM_CHARS = 500
 
 
 def web_research_enabled_from_env() -> bool:
-    raw = os.environ.get("HEARTH_WEB_RESEARCH_ENABLED")
-    if raw is None or not str(raw).strip():
-        return True
-    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_WEB_RESEARCH_ENABLED")
 
 
 @lru_cache(maxsize=1)

@@ -92,7 +92,7 @@ After **`--keep-data`**, run **install** again — Telegram and `hearth.db` shou
 
 ### hearth.db backup and restore (optional)
 
-When `HEARTH_NB_BACKUP_ENABLED=1`, hearth-nb copies `nb/hearth.db` each night (and before schema migrations) into `~/Library/Application Support/Hearth/backups/` via SQLite’s online backup API. The daemon keeps the last seven daily and four weekly files (mode `0600` / `0700`).
+When `HEARTH_NB_BACKUP_ENABLED=1`, hearth-nb copies `nb/hearth.db` each night (and before schema migrations) into `$HEARTH_DATA_DIR/backups/` (on the Mac app install that is `~/Library/Application Support/Hearth/backups/`) via SQLite’s online backup API. The daemon keeps the last seven daily and four weekly files (mode `0600` / `0700`).
 
 Manual commands (from the nb venv, with the same `HEARTH_DATA_DIR` as the LaunchAgent):
 

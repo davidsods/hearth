@@ -17,15 +17,17 @@ _HANDLE_LOCK = threading.Lock()
 
 def resolve_hearth_db_path(data_dir: Path) -> Path:
     """``$HEARTH_DATA_DIR/nb/hearth.db``; override via ``HEARTH_HEARTH_DB``."""
-    override = os.environ.get("HEARTH_HEARTH_DB", "").strip()
+    from hearth_nb.settings import get_settings
+
+    override = get_settings().hearth_db.strip()
     if override:
         return Path(override).expanduser()
     return Path(data_dir).expanduser() / "nb" / "hearth.db"
 
 
 def resolve_backups_dir(data_dir: Path) -> Path:
-    """``$HEARTH_DATA_DIR/../backups`` (e.g. ``~/Library/Application Support/Hearth/backups``)."""
-    return Path(data_dir).expanduser().resolve().parent / "backups"
+    """``$HEARTH_DATA_DIR/backups`` (e.g. ``~/Library/Application Support/Hearth/backups``)."""
+    return Path(data_dir).expanduser().resolve() / "backups"
 
 
 def _chmod_secure_db_files(db_path: Path) -> None:

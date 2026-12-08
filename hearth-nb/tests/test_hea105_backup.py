@@ -29,7 +29,11 @@ from hearth_nb.store.backup import (
     run_scheduled_backup,
     sqlite_integrity_ok,
 )
-from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
+from hearth_nb.store.db import (
+    open_hearth_connection,
+    resolve_backups_dir,
+    reset_hearth_db_cache_for_tests,
+)
 from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 
 
@@ -89,6 +93,41 @@ def test_restore_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert restored.get_preference("color").value == "blue"  # type: ignore[union-attr]
 
 
+def test_restore_rejects_foreign_sqlite_with_only_schema_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("keep", "live", source="test")
+    fake = tmp_path / "fake-hearth.db"
+    conn = sqlite3.connect(fake)
+    conn.execute(
+        "CREATE TABLE hearth_schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
+    )
+    conn.execute("INSERT INTO hearth_schema_version (version, applied_at) VALUES (?, ?)", (5, "t"))
+    conn.commit()
+    conn.close()
+    with pytest.raises(ValueError, match="missing tables"):
+        restore_hearth_db(data, fake)
+    assert store.get_preference("keep").value == "live"  # type: ignore[union-attr]
+
+
+def test_restore_refuses_when_flag_off_direct_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("keep", "live", source="test")
+    backup = run_backup_now(data)
+    store.set_preference("keep", "mutated", source="test")
+    monkeypatch.delenv("HEARTH_NB_BACKUP_ENABLED", raising=False)
+    with pytest.raises(RuntimeError, match="off"):
+        restore_hearth_db(data, backup.path)
+    assert store.get_preference("keep").value == "mutated"  # type: ignore[union-attr]
+
+
 def test_restore_refuses_corrupted_backup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
     db = resolve_hearth_db_path(data)
@@ -124,7 +163,9 @@ def test_backup_uses_online_api_and_integrity(monkeypatch: pytest.MonkeyPatch, t
     backup = run_backup_now(data)
     assert backup.path.is_file()
     assert sqlite_integrity_ok(backup.path)
-    assert backup_root(data).resolve() == (data.resolve().parent / "backups").resolve()
+    assert backup_root(data).resolve() == resolve_backups_dir(data).resolve()
+    hearth_root = Path.home() / "Library" / "Application Support" / "Hearth"
+    assert resolve_backups_dir(hearth_root) == hearth_root / "backups"
     assert not backup_root(data).resolve().is_relative_to(Path.home() / ".nanobot")
 
 
@@ -296,7 +337,7 @@ def test_backups_dir_refuses_symlink(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     reset_hearth_db_cache_for_tests()
     real = tmp_path / "real-backups"
     real.mkdir()
-    link = data.parent / "backups"
+    link = data / "backups"
     link.symlink_to(real)
     monkeypatch.setenv("HEARTH_NB_BACKUP_ENABLED", "1")
     with pytest.raises(ValueError, match="symlink"):
