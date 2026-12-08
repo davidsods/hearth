@@ -57,7 +57,7 @@ async def _add_reminder_without_turn_context_sets_pending_row(
     assert not body.startswith("TOOL_ERROR")
     assert body.lower().startswith("reminder set")
 
-    db = tmp_path / "data" / "nb" / "reminders.db"
+    db = tmp_path / "data" / "nb" / "hearth.db"
     assert db.is_file()
     import sqlite3
 
