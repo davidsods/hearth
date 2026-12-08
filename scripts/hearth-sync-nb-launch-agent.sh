@@ -287,8 +287,7 @@ if ! wait_for_stable_live_pid "${LABEL}"; then
   exit 1
 fi
 
-launchctl bootout "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
-wait_for_job_gone "${LEGACY_LABEL}" || true
+ensure_job_gone "${LEGACY_LABEL}" || exit 1
 launchctl disable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
 rm -f "${LEGACY_PLIST}"
 echo "com.hearth.nb synced (${NB_PY})"

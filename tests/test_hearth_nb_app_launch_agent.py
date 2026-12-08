@@ -100,7 +100,7 @@ def test_daemon_manager_switch_and_rollback_are_exclusive() -> None:
     load_end = swift.index("func unloadLaunchAgent()", load_start)
     load = swift[load_start:load_end]
     bootstrap_at = load.index("bootstrapLaunchAgentWithRetry")
-    stable_marker = "try waitForStableProcess(label: engine.launchAgentLabel)"
+    stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
     legacy_marker = "try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
     stable_at = load.index(stable_marker)
     legacy_stop = load.index(legacy_marker, stable_at)
@@ -189,13 +189,17 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
         swift.index("func loadLaunchAgent()") : swift.index("func stopEnginesThatDoNotMatchSelection")
     ]
     assert load.index("requireNbHealthyBeforeReplacingLegacy") < load.index("bootstrapLaunchAgentWithRetry")
-    stable_marker = "try waitForStableProcess(label: engine.launchAgentLabel)"
+    stable_marker = "try await waitForStableProcess(label: engine.launchAgentLabel)"
     legacy_marker = "try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)"
     assert stable_marker in load
     assert load.index(stable_marker) < load.index(legacy_marker, load.index(stable_marker))
     assert "restoreLegacyDaemon" in load
-    restore = swift[swift.index("func restoreLegacyDaemon") : swift.index("func reloadLegacyDaemonIfPresent")]
-    assert "stopAndUnloadLaunchAgent(label: HearthEngineConfig.nbLaunchAgentLabel)" in restore
+    restore = swift[
+        swift.index("private func restoreLegacyDaemon") : swift.index("func restoreLegacyDaemonForTests")
+    ]
+    assert "stopAndUnloadLaunchAgent(label: nbLabel)" in restore
+    assert "launchctlJobRegistered(label: nbLabel)" in restore
+    assert "still registered" in restore
     stop = swift[
         swift.index("func stopEnginesThatDoNotMatchSelection") : swift.index("func unloadLaunchAgent()")
     ]
@@ -206,7 +210,7 @@ def test_legacy_daemon_stays_until_nb_health_check() -> None:
         'wait_for_stable_live_pid "${LABEL}"'
     )
     assert main.index('wait_for_stable_live_pid "${LABEL}"') < main.index(
-        'launchctl bootout "${DOMAIN}/${LEGACY_LABEL}"'
+        'ensure_job_gone "${LEGACY_LABEL}"'
     )
     assert "leaving ${LEGACY_LABEL} in place" in sync
     assert "restoring ${LEGACY_LABEL}" in sync

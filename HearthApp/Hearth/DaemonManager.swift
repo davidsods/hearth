@@ -27,6 +27,9 @@ struct LaunchAgentSnapshot {
 
 final class DaemonManager {
     static let shared = DaemonManager()
+
+    private let engineSwitchLock = NSLock()
+    private var engineSwitchInProgress = false
     static var launchctlRunner: LaunchctlRunning = SystemLaunchctlRunner.shared
     /// Preferences for engine + cutover. Tests inject a suite; the app uses standard.
     static var preferences: UserDefaults = .standard
@@ -376,7 +379,25 @@ final class DaemonManager {
         if FileManager.default.fileExists(atPath: plist.path) {
             try FileManager.default.removeItem(at: plist)
         }
-        waitForLaunchAgentGone(label: label)
+        try ensureLaunchAgentGone(label: label)
+    }
+
+    /// Retry bootout and wait until launchd drops the job (mirrors `ensure_job_gone` in shell).
+    private func ensureLaunchAgentGone(label: String) throws {
+        for _ in 0..<3 {
+            bootoutLaunchAgentIfLoaded(label: label)
+            _ = try? runProcessCaptureSync(
+                executable: "/bin/launchctl",
+                arguments: ["disable", launchAgentServiceName(label: label)]
+            )
+            try waitForLaunchAgentGoneOrThrow(label: label)
+            if !launchctlJobRegistered(label: label) { return }
+        }
+        if launchctlJobRegistered(label: label) {
+            throw DaemonManagerError.launchctlFailed(
+                "\(label) is still registered after bootout; refusing to continue (would run two engines)"
+            )
+        }
     }
 
     /// Stop and unload whichever engine is not `activeLabel`. Refuse to continue if it stays loaded.
@@ -474,8 +495,14 @@ final class DaemonManager {
     }
 
     /// Put com.hearth.daemon back after hearth-nb failed to stay up.
-    private func restoreLegacyDaemon(from backup: Data?) throws {
-        try stopAndUnloadLaunchAgent(label: HearthEngineConfig.nbLaunchAgentLabel)
+    private func restoreLegacyDaemon(from backup: Data?) async throws {
+        let nbLabel = HearthEngineConfig.nbLaunchAgentLabel
+        try stopAndUnloadLaunchAgent(label: nbLabel)
+        if launchctlJobRegistered(label: nbLabel) {
+            throw DaemonManagerError.launchctlFailed(
+                "\(nbLabel) is still registered after bootout; refusing to restore com.hearth.daemon (would run two engines)"
+            )
+        }
         guard let backup else {
             try reloadLegacyDaemonIfPresent()
             return
@@ -488,8 +515,12 @@ final class DaemonManager {
         )
         try backup.write(to: plist)
         enableLaunchAgent(label: label)
-        try bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
-        try waitForStableProcess(label: label)
+        try await bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
+        try await waitForStableProcess(label: label)
+    }
+
+    func restoreLegacyDaemonForTests(from backup: Data?) async throws {
+        try await restoreLegacyDaemon(from: backup)
     }
 
     private func reloadLegacyDaemonIfPresent() throws {
@@ -501,7 +532,20 @@ final class DaemonManager {
         try bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
     }
 
-    func loadLaunchAgent() throws {
+    func loadLaunchAgent() async throws {
+        engineSwitchLock.lock()
+        if engineSwitchInProgress {
+            engineSwitchLock.unlock()
+            throw DaemonManagerError.launchctlFailed("engine switch already in progress")
+        }
+        engineSwitchInProgress = true
+        engineSwitchLock.unlock()
+        defer {
+            engineSwitchLock.lock()
+            engineSwitchInProgress = false
+            engineSwitchLock.unlock()
+        }
+
         let engine = activeEngineConfig()
         let python = engine.venvPython(appSupport: paths.appSupportDirectory)
         guard FileManager.default.fileExists(atPath: python.path) else {
@@ -548,9 +592,9 @@ final class DaemonManager {
             }
             if launchctlJobRegistered(label: engine.launchAgentLabel) {
                 bootoutLaunchAgentIfLoaded(label: engine.launchAgentLabel)
-                waitForLaunchAgentGone(label: engine.launchAgentLabel)
+                try await waitForLaunchAgentGone(label: engine.launchAgentLabel)
             }
-            try bootstrapLaunchAgentWithRetry(plistURL: plistURL, label: engine.launchAgentLabel)
+            try await bootstrapLaunchAgentWithRetry(plistURL: plistURL, label: engine.launchAgentLabel)
             guard let loaded = readLaunchAgentProgram(label: engine.launchAgentLabel),
                   pathsMatch(loaded, wrapperPath) else {
                 let seen = readLaunchAgentProgram(label: engine.launchAgentLabel) ?? "(missing)"
@@ -559,7 +603,7 @@ final class DaemonManager {
                 )
             }
             if engine.kind == .nb {
-                try waitForStableProcess(label: engine.launchAgentLabel)
+                try await waitForStableProcess(label: engine.launchAgentLabel)
                 try stopAndUnloadLaunchAgent(label: HearthEngineConfig.legacyLaunchAgentLabel)
             } else {
                 try enforceExclusiveEngine(keeping: engine.launchAgentLabel)
@@ -571,13 +615,13 @@ final class DaemonManager {
                 let backoffs: [TimeInterval] = [0.5, 1.0, 2.0]
                 for attempt in 0..<3 {
                     do {
-                        try restoreLegacyDaemon(from: legacyBackup)
+                        try await restoreLegacyDaemon(from: legacyBackup)
                         restoreFailed = nil
                         break
                     } catch let restoreError {
                         restoreFailed = restoreError
                         if attempt < 2 {
-                            Thread.sleep(forTimeInterval: backoffs[attempt])
+                            try await Task.sleep(nanoseconds: UInt64(backoffs[attempt] * 1_000_000_000))
                         }
                     }
                 }
@@ -692,12 +736,31 @@ final class DaemonManager {
         )
     }
 
-    private func waitForLaunchAgentGone(label: String, timeout: TimeInterval? = nil) {
+    private func waitForLaunchAgentGoneOrThrow(label: String, timeout: TimeInterval? = nil) throws {
         let limit = timeout ?? Self.launchAgentGoneTimeout
         let deadline = Date().addingTimeInterval(limit)
         while Date() < deadline {
             if !launchctlJobRegistered(label: label) { return }
             Thread.sleep(forTimeInterval: 0.2)
+        }
+        if launchctlJobRegistered(label: label) {
+            throw DaemonManagerError.launchctlFailed(
+                "\(label) is still registered after bootout (waited \(limit)s)"
+            )
+        }
+    }
+
+    private func waitForLaunchAgentGone(label: String, timeout: TimeInterval? = nil) async throws {
+        let limit = timeout ?? Self.launchAgentGoneTimeout
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline {
+            if !launchctlJobRegistered(label: label) { return }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        if launchctlJobRegistered(label: label) {
+            throw DaemonManagerError.launchctlFailed(
+                "\(label) is still registered after bootout (waited \(limit)s)"
+            )
         }
     }
 
@@ -724,6 +787,31 @@ final class DaemonManager {
         }
     }
 
+    private func bootstrapLaunchAgentWithRetry(plistURL: URL, label: String) async throws {
+        let backoffs: [TimeInterval] = [1.0, 2.0]
+        var lastMsg: String?
+        for attempt in 0..<3 {
+            do {
+                try runLaunchctl(arguments: ["bootstrap", "gui/\(getuid())", plistURL.path])
+                _ = label
+                return
+            } catch DaemonManagerError.launchctlFailed(let msg) {
+                lastMsg = msg
+                let lower = msg.lowercased()
+                let ioError = lower.contains("bootstrap failed: 5") || lower.contains("input/output error")
+                if !ioError || attempt >= 2 {
+                    throw DaemonManagerError.launchctlFailed(msg)
+                }
+                try await Task.sleep(
+                    nanoseconds: UInt64(backoffs[min(attempt, backoffs.count - 1)] * 1_000_000_000)
+                )
+            }
+        }
+        if let lastMsg {
+            throw DaemonManagerError.launchctlFailed(lastMsg)
+        }
+    }
+
     /// True only when launchd reports a live PID the kernel still has (not `-` after exit 0).
     func isDaemonProcessRunning() -> Bool {
         isLiveProcessRunning(label: activeEngineConfig().launchAgentLabel)
@@ -734,16 +822,16 @@ final class DaemonManager {
         return kill(pid_t(pid), 0) == 0
     }
 
-    func waitForStableProcessForTests(label: String) throws {
+    func waitForStableProcessForTests(label: String) async throws {
         let minStable = Self.stableProcessMinSecondsOverride ?? 6
-        try waitForStableProcess(label: label, minStableSeconds: minStable)
+        try await waitForStableProcess(label: label, minStableSeconds: minStable)
     }
 
     func isLiveProcessRunningForTests(label: String) -> Bool {
         isLiveProcessRunning(label: label)
     }
 
-    private func waitForStableProcess(label: String, minStableSeconds: TimeInterval = 6) throws {
+    private func waitForStableProcess(label: String, minStableSeconds: TimeInterval = 6) async throws {
         let deadline = Date().addingTimeInterval(30)
         var lastPID: Int?
         var lastRuns: Int?
@@ -754,7 +842,7 @@ final class DaemonManager {
                 lastPID = nil
                 lastRuns = nil
                 stableSince = nil
-                Thread.sleep(forTimeInterval: 0.3)
+                try await Task.sleep(nanoseconds: 300_000_000)
                 continue
             }
             if lastPID == pid, snap.runs == lastRuns {
@@ -768,7 +856,7 @@ final class DaemonManager {
             }
             lastPID = pid
             lastRuns = snap.runs
-            Thread.sleep(forTimeInterval: 0.3)
+            try await Task.sleep(nanoseconds: 300_000_000)
         }
         throw DaemonManagerError.daemonUnstable(
             "LaunchAgent \(label) did not reach a stable live PID"

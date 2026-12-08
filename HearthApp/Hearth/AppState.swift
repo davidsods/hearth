@@ -88,9 +88,17 @@ final class AppState: ObservableObject {
         let resolved: HearthEngineKind = HearthNbCutoverStore.isEnabled() ? kind : .legacy
         let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingStore.completedKey)
         if resolved != .nb {
-            try? daemon.rollbackToLegacyEngine()
+            do {
+                try daemon.rollbackToLegacyEngine()
+            } catch {
+                lastError = error.localizedDescription
+            }
             if onboardingDone {
-                try? daemon.loadLaunchAgent()
+                do {
+                    try await daemon.loadLaunchAgent()
+                } catch {
+                    lastError = error.localizedDescription
+                }
             }
             await runStatus(refreshOnly: true)
             return
@@ -114,7 +122,7 @@ final class AppState: ObservableObject {
         // loadLaunchAgent health-checks hearth-nb before it stops com.hearth.daemon.
         if onboardingDone, FileManager.default.fileExists(atPath: nbPython.path) {
             do {
-                try daemon.loadLaunchAgent()
+                try await daemon.loadLaunchAgent()
                 if resolved == .nb {
                     try await daemon.waitForStableDaemon()
                     guard daemon.isDaemonProcessRunning() else {
@@ -226,7 +234,7 @@ final class AppState: ObservableObject {
             try await daemon.bootstrapEnvironment(repoRoot: config.repoRootURL)
             try EnvConfigStore.shared.write(config: config)
             try daemon.writeLaunchAgentPlist()
-            try daemon.loadLaunchAgent()
+            try await daemon.loadLaunchAgent()
             try await daemon.waitForStableDaemon()
             await runStatus(refreshOnly: false)
             guard daemon.isDaemonProcessRunning() else {
@@ -269,22 +277,24 @@ final class AppState: ObservableObject {
     }
 
     func startDaemon() {
-        do {
-            try daemon.loadLaunchAgent()
-        } catch {
-            lastError = error.localizedDescription
+        Task { @MainActor in
+            do {
+                try await daemon.loadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
+            await runStatus(refreshOnly: true)
         }
-        Task { await runStatus(refreshOnly: true) }
     }
 
     private func restartDaemon() {
-        do {
-            try daemon.unloadLaunchAgent()
-            try daemon.loadLaunchAgent()
-        } catch {
-            lastError = error.localizedDescription
-        }
         Task { @MainActor in
+            do {
+                try daemon.unloadLaunchAgent()
+                try await daemon.loadLaunchAgent()
+            } catch {
+                lastError = error.localizedDescription
+            }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             await runStatus(refreshOnly: true)
         }

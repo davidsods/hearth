@@ -94,6 +94,7 @@ def _launchctl_stub(
     *,
     nb_short_lived: bool = False,
     ignore_nb_bootout: bool = False,
+    ignore_legacy_bootout: bool = False,
     nb_unstable_stable: bool = False,
 ) -> str:
     return f"""#!/bin/bash
@@ -170,6 +171,9 @@ if [[ "$1" == "bootout" ]]; then
     exit 0
   fi
   if [[ "$target" == *com.hearth.daemon ]]; then
+    if [[ {'1' if ignore_legacy_bootout else '0'} -eq 1 ]]; then
+      exit 0
+    fi
     if [[ -f "$state/legacy.pid" ]]; then
       kill "$(cat "$state/legacy.pid")" 2>/dev/null || true
       rm -f "$state/legacy.pid"
@@ -188,6 +192,7 @@ def _run_sync(
     nb_short_lived: bool = False,
     skip_doctor_env: bool = False,
     ignore_nb_bootout: bool = False,
+    ignore_legacy_bootout: bool = False,
     nb_unstable_stable: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     server, _thread, port = _ollama_server()
@@ -217,6 +222,7 @@ def _run_sync(
             nb_bootstrap_exit,
             nb_short_lived=nb_short_lived,
             ignore_nb_bootout=ignore_nb_bootout,
+            ignore_legacy_bootout=ignore_legacy_bootout,
             nb_unstable_stable=nb_unstable_stable,
         ),
     )
@@ -290,6 +296,18 @@ def test_rollback_refuses_legacy_while_nb_still_registered(tmp_path: Path) -> No
     assert "still registered after bootout" in proc.stderr
     assert "would run two engines" in proc.stderr
     assert "bootstrap" not in calls or "com.hearth.daemon" not in calls
+
+
+def test_success_path_fails_when_legacy_stays_registered(tmp_path: Path) -> None:
+    proc = _run_sync(tmp_path, ignore_legacy_bootout=True)
+    home = tmp_path / "home"
+    legacy = home / "Library" / "LaunchAgents" / "com.hearth.daemon.plist"
+    nb_plist = home / "Library" / "LaunchAgents" / "com.hearth.nb.plist"
+    assert proc.returncode != 0
+    assert "still registered after bootout" in proc.stderr
+    assert "would run two engines" in proc.stderr
+    assert nb_plist.exists()
+    assert legacy.exists()
 
 
 def test_healthy_nb_waits_for_stable_pid_before_legacy_removal(tmp_path: Path) -> None:

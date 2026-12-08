@@ -108,6 +108,36 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertEqual(DaemonManager.shared.activeEngineConfig().kind, .legacy)
     }
 
+    func testRollbackToLegacyEngineRefusesWhenNbStaysRegistered() {
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(label)"
+        let fake = FakeLaunchctlRunner()
+        fake.responses[service] = "program = /tmp/hearth-nb-launch"
+        fake.ignoreBootoutTargets.insert(service)
+        DaemonManager.launchctlRunner = fake
+
+        XCTAssertThrowsError(try DaemonManager.shared.rollbackToLegacyEngine()) { error in
+            XCTAssertTrue(String(describing: error).contains("still registered"))
+        }
+    }
+
+    func testRestoreLegacyRefusesWhenNbStillRegistered() async {
+        let nb = HearthEngineConfig.nbLaunchAgentLabel
+        let nbService = "gui/\(getuid())/\(nb)"
+        let fake = FakeLaunchctlRunner()
+        fake.responses[nbService] = "program = /tmp/hearth-nb-launch"
+        fake.ignoreBootoutTargets.insert(nbService)
+        DaemonManager.launchctlRunner = fake
+
+        do {
+            try await DaemonManager.shared.restoreLegacyDaemonForTests(from: nil)
+            XCTFail("expected restore to refuse while nb stays registered")
+        } catch {
+            XCTAssertTrue(String(describing: error).contains(nb))
+            XCTAssertTrue(String(describing: error).contains("still registered"))
+        }
+    }
+
     func testRollbackStopsAndUnloadsNbWhenCutoverOff() throws {
         defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
@@ -407,7 +437,7 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertFalse(DaemonManager.shared.isLiveProcessRunningForTests(label: label))
     }
 
-    func testWaitForStableProcessSucceedsWhenPidUnchanged() throws {
+    func testWaitForStableProcessSucceedsWhenPidUnchanged() async {
         let label = HearthEngineConfig.nbLaunchAgentLabel
         let service = "gui/\(getuid())/\(label)"
         let fake = FakeLaunchctlRunner()
@@ -416,7 +446,31 @@ final class HearthEngineStoreTests: XCTestCase {
         DaemonManager.launchctlRunner = fake
         DaemonManager.stableProcessMinSecondsOverride = 0.01
 
-        XCTAssertNoThrow(try DaemonManager.shared.waitForStableProcessForTests(label: label))
+        do {
+            try await DaemonManager.shared.waitForStableProcessForTests(label: label)
+        } catch {
+            XCTFail("unexpected: \(error)")
+        }
+    }
+
+    @MainActor
+    func testApplyEngineSelectionSurfacesRollbackFailure() async {
+        defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
+        HearthEngineStore.writeKind(.nb, defaults: defaults)
+        let label = HearthEngineConfig.nbLaunchAgentLabel
+        let service = "gui/\(getuid())/\(label)"
+        let nbPlist = home.appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        try? Data("plist".utf8).write(to: nbPlist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[service] = "program = /tmp/hearth-nb-launch"
+        fake.ignoreBootoutTargets.insert(service)
+        DaemonManager.launchctlRunner = fake
+
+        let appState = AppState()
+        await appState.applyEngineSelection(.legacy)
+
+        XCTAssertNotNil(appState.lastError)
+        XCTAssertTrue(appState.lastError?.contains("still registered") == true)
     }
 
     func testLaunchCleanupSurfacesFailureOffTheMainThread() {
