@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime, time as dt_time, timedelta, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Literal, Protocol
 from zoneinfo import ZoneInfo
 
@@ -61,6 +61,32 @@ _MSG_DENIED = (
     "Calendar access isn't granted yet. Open System Settings → Privacy & Security → "
     "Calendars and allow Hearth, then ask again."
 )
+CALENDAR_DAY_UNRESOLVED_MSG = "which day do you mean?"
+_MONTHS = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9, "october": 10, "oct": 10,
+    "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+_MONTH_NAMES = (
+    "",
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+_RE_NAMED_MONTH_DAY = re.compile(
+    r"\b("
+    + "|".join(sorted(_MONTHS.keys(), key=len, reverse=True))
+    + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+    re.I,
+)
+_RE_SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b")
+_RE_THE_ORDINAL = re.compile(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+_RE_NEXT_MONTH = re.compile(r"\bnext\s+month\b", re.I)
+_RE_NEXT_WEEK = re.compile(r"\bnext\s+week\b", re.I)
+_RE_CLOCK_AT = re.compile(
+    r"\bat\s+(?:noon|midnight|(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?)\b", re.I
+)
+_RE_CLOCK_BARE = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -69,6 +95,7 @@ class CalendarQuery:
     end_local: datetime
     label: str
     free_check: bool
+    resolved: bool = True
 
 
 @dataclass(frozen=True)
@@ -206,21 +233,154 @@ def _message_free_check(text: str) -> bool:
     return False
 
 
+def _expand_year(raw: str | None, *, default: int) -> int:
+    if raw is None:
+        return default
+    year = int(raw)
+    return 2000 + year if year < 100 else year
+
+
+def _next_calendar_date(month: int, day: int, ref: date) -> date | None:
+    for year in (ref.year, ref.year + 1):
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            return None
+        if candidate >= ref:
+            return candidate
+    return None
+
+
+def _date_label(day: date) -> str:
+    return f"{_MONTH_NAMES[day.month]} {day.day}"
+
+
+def _parse_named_month_day(low: str, ref: date) -> date | None:
+    match = _RE_NAMED_MONTH_DAY.search(low)
+    if match is None:
+        return None
+    month = _MONTHS[match.group(1).lower()]
+    return _next_calendar_date(month, int(match.group(2)), ref)
+
+
+def _parse_slash_date(low: str, ref: date) -> date | None:
+    match = _RE_SLASH_DATE.search(low)
+    if match is None:
+        return None
+    month, day = int(match.group(1)), int(match.group(2))
+    year = _expand_year(match.group(3), default=ref.year)
+    try:
+        candidate = date(year, month, day)
+    except ValueError:
+        return None
+    if match.group(3) is None and candidate < ref:
+        try:
+            candidate = date(ref.year + 1, month, day)
+        except ValueError:
+            return None
+    return candidate
+
+
+def _parse_ordinal_day(low: str, ref: date) -> date | None:
+    if _RE_NAMED_MONTH_DAY.search(low):
+        return None
+    match = _RE_THE_ORDINAL.search(low)
+    if match is None:
+        return None
+    day_num = int(match.group(1))
+    if not 1 <= day_num <= 31:
+        return None
+    try:
+        candidate = date(ref.year, ref.month, day_num)
+    except ValueError:
+        return None
+    if candidate < ref:
+        next_month = ref.month + 1
+        next_year = ref.year
+        if next_month > 12:
+            next_month, next_year = 1, ref.year + 1
+        try:
+            candidate = date(next_year, next_month, day_num)
+        except ValueError:
+            return None
+    return candidate
+
+
+def _next_week_range(ref: date) -> tuple[date, date]:
+    this_monday = ref - timedelta(days=ref.weekday())
+    next_monday = this_monday + timedelta(days=7)
+    return next_monday, next_monday + timedelta(days=6)
+
+
+def _next_month_range(ref: date) -> tuple[date, date]:
+    if ref.month == 12:
+        start = date(ref.year + 1, 1, 1)
+    else:
+        start = date(ref.year, ref.month + 1, 1)
+    if start.month == 12:
+        end = date(start.year, 12, 31)
+    else:
+        end = date(start.year, start.month + 1, 1) - timedelta(days=1)
+    return start, end
+
+
+def _parse_clock_window(low: str) -> tuple[int, int, int, int, str] | None:
+    if re.search(r"\b(?:at\s+)?noon\b", low):
+        return 12, 0, 13, 0, "at noon"
+    if re.search(r"\b(?:at\s+)?midnight\b", low):
+        return 0, 0, 1, 0, "at midnight"
+    match = _RE_CLOCK_AT.search(low) or _RE_CLOCK_BARE.search(low)
+    if match is None:
+        return None
+    hour12 = int(match.group(1))
+    minute = int(match.group(2) or 0)
+    meridian = match.group(3).lower()
+    hour24 = hour12 % 12 + (12 if meridian == "p" else 0)
+    end_h = min(hour24 + 1, 24)
+    clock_lbl = f"at {hour12}{'' if minute == 0 else f':{minute:02d}'}{meridian}m"
+    return hour24, minute, end_h, 0, clock_lbl
+
+
+def _unresolved_query(ref: datetime, tz: ZoneInfo, text: str) -> CalendarQuery:
+    return CalendarQuery(
+        ref,
+        ref,
+        "",
+        _message_free_check(text),
+        resolved=False,
+    )
+
+
 def parse_calendar_query(
     text: str, *, tz_name: str, reference_utc: datetime | None = None
 ) -> CalendarQuery:
     tz = ZoneInfo(tz_name)
     ref = (reference_utc or datetime.now(tz=tz)).astimezone(tz)
-    low = text.lower().replace("’", "'")
+    low = _prepare_calendar_text(text).lower()
     start_h, end_h, part_lbl = 0, 24, ""
     for part, (lo, hi) in _PARTS.items():
         if part in low:
             start_h, end_h, part_lbl = lo, hi, f" {part}"
             break
-    day, lbl = None, ""
-    if "tomorrow" in low:
+    clock = _parse_clock_window(low)
+    if clock is not None:
+        start_h, _, end_h, _, clock_lbl = clock
+        part_lbl = ""
+    else:
+        clock_lbl = ""
+    range_start: date | None = None
+    range_end: date | None = None
+    day: date | None = None
+    lbl = ""
+    if _RE_NEXT_MONTH.search(low):
+        range_start, range_end = _next_month_range(ref.date())
+        lbl = "next month"
+    elif _RE_NEXT_WEEK.search(low):
+        range_start, range_end = _next_week_range(ref.date())
+        lbl = "next week"
+    elif "tomorrow" in low:
         day, lbl = (ref + timedelta(days=1)).date(), "tomorrow"
-    elif "today" in low:
+    elif "today" in low or "tonight" in low:
         day, lbl = ref.date(), "today"
     else:
         for name in _WD:
@@ -228,16 +388,33 @@ def parse_calendar_query(
                 day = ref.date() + timedelta(days=(_WD[name] - ref.weekday()) % 7)
                 lbl = name
                 break
-    if day is None:
-        day = (ref + timedelta(days=1)).date() if _READ.search(low) else ref.date()
-        lbl = "tomorrow" if day != ref.date() else "today"
-    start = datetime.combine(day, dt_time(start_h), tzinfo=tz)
-    end = (
-        datetime.combine(day, dt_time(23, 59, 59), tzinfo=tz)
-        if end_h >= 24
-        else datetime.combine(day, dt_time(end_h), tzinfo=tz)
-    )
-    return CalendarQuery(start, end, f"{lbl or day.strftime('%A')}{part_lbl}".strip(), _message_free_check(text))
+    if day is None and range_start is None:
+        for parser in (_parse_named_month_day, _parse_slash_date, _parse_ordinal_day):
+            day = parser(low, ref.date())
+            if day is not None:
+                lbl = _date_label(day)
+                break
+    if day is None and range_start is None and clock is not None:
+        day, lbl = ref.date(), "today"
+    if day is None and range_start is None:
+        if _READ.search(low):
+            return _unresolved_query(ref, tz, text)
+        day, lbl = ref.date(), "today"
+    if range_start is not None and range_end is not None:
+        start = datetime.combine(range_start, dt_time(0), tzinfo=tz)
+        end = datetime.combine(range_end, dt_time(23, 59, 59), tzinfo=tz)
+    else:
+        assert day is not None
+        start = datetime.combine(day, dt_time(start_h, clock[1] if clock else 0), tzinfo=tz)
+        end = (
+            datetime.combine(day, dt_time(23, 59, 59), tzinfo=tz)
+            if end_h >= 24
+            else datetime.combine(day, dt_time(end_h), tzinfo=tz)
+        )
+    label = " ".join(p for p in (lbl, clock_lbl, part_lbl.strip()) if p).strip()
+    if not label and day is not None:
+        label = day.strftime("%A")
+    return CalendarQuery(start, end, label, _message_free_check(text))
 
 
 class CalendarReadBackend(Protocol):
