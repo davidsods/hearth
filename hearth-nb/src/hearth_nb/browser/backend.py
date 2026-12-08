@@ -24,6 +24,7 @@ from hearth_nb.browser.route_policy import (
 )
 from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _NAV_TIMEOUT_MS = 25_000
 _MAX_PAGE_BYTES = 2_000_000
@@ -284,7 +285,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._scope = scope
         err = scope.note_open(url)
         if err:
-            return err
+            return page_fetch_failed_tool_message(url)
         boot = await self._ensure_primary_page()
         if boot:
             return boot
@@ -292,9 +293,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
         try:
             response = await self._goto_with_recovery(url)
         except Exception as exc:  # noqa: BLE001
-            return f"TOOL_ERROR: browser_open failed ({type(exc).__name__})"
+            del exc
+            return page_fetch_failed_tool_message(url)
         if response is not None and response.status >= 400:
-            return f"TOOL_ERROR: browser_open returned HTTP {response.status}"
+            return page_fetch_failed_tool_message(url)
         html = await self._page.content()
         if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
             html = html[:_MAX_PAGE_BYTES]

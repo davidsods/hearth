@@ -92,8 +92,9 @@ def test_browser_open_blocks_disallowed_host(browser_flag_on: None) -> None:
     set_browser_backend_for_tests(FakeBrowserBackend(fixtures={"example.com": "<p>hi</p>"}))
     begin_browser_turn("summarize my notes")
     out = asyncio.run(BrowserOpenTool().execute(url="https://evil.example/"))
-    assert "TOOL_ERROR" in str(out)
-    assert "evil.example" in str(out)
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    assert str(out).strip() == page_fetch_failed_tool_message("https://evil.example/")
 
 
 def test_browser_open_blocks_post_navigation(browser_flag_on: None) -> None:
@@ -652,6 +653,17 @@ _HEA227_ROUTING_PROMPT = (
 )
 
 
+def test_url_turn_flag_on_bare_url_still_offers_research_only(browser_flag_on: None) -> None:
+    from hearth_nb.tool_prepare import offered_tools_for_user_turn
+
+    names = offered_tools_for_user_turn(
+        "Summarize https://dead.example/nope",
+        list(_WEB_AND_BROWSER_POOL),
+    )
+    assert names == ["research_web_page"]
+    assert "browser_open" not in names
+
+
 def test_url_turn_flag_off_offers_research_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
     from hearth_nb.tool_prepare import offered_tools_for_user_turn
@@ -723,3 +735,44 @@ def test_browser_read_system_prompt_overrides_fetch_guidance(
     assert format_browser_read_tools_block(["research_web_page", "browser_open"]) is None
     assert format_browser_read_tools_block(["search_web", "browser_open"]) is None
     assert format_browser_read_tools_block(["search_web", "research_web_page"]) is None
+
+    assert "HEARTH_UNTRUSTED_PAGE_START" in browser_block
+    assert "dead or unreachable" in browser_block
+    template = compose_hearth_system_prompt(settings, offered_tool_names=browser_names)
+    untrusted_idx = template.index("HEARTH_UNTRUSTED_PAGE_START")
+    browser_idx = template.index("Read-only browser mode")
+    assert untrusted_idx < browser_idx
+
+
+def test_browser_open_fetch_failure_maps_to_safe_tool_message(browser_flag_on: None) -> None:
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    set_browser_backend_for_tests(FakeBrowserBackend())
+    begin_browser_turn("open https://dead.example/")
+    out = asyncio.run(BrowserOpenTool().execute(url="https://no-such-host.invalid/"))
+    expected = page_fetch_failed_tool_message("https://no-such-host.invalid/")
+    assert str(out).strip() == expected
+    assert "InvalidURLError" not in str(out)
+    assert "allow-list" not in str(out).lower()
+
+
+def test_finalize_dead_url_honest_after_browser_open_failure() -> None:
+    from hearth_nb.action_verify import classify_tool_result
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    url = "https://dead.example/nope"
+    user_text = f"Summarize {url}"
+    rec = classify_tool_result(
+        "browser_open",
+        page_fetch_failed_tool_message(url),
+        research_url=url,
+    )
+    reply = finalize_turn_reply(
+        user_text,
+        "Quantum computing will change everything by 2030.",
+        tool_results=[rec],
+    )
+    low = reply.lower()
+    assert "quantum" not in low
+    assert "couldn't fetch" in low or "could not" in low

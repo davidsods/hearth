@@ -96,7 +96,7 @@ def _finalize_baseline_dead_url_honest(
     if not urls_from_user_text(user_text):
         return reply
     ctx = web_turn_context_from_tool_results(tool_results, user_text=user_text)
-    if "research_web_page" not in ctx.tools_invoked:
+    if not {"research_web_page", "browser_open"} & set(ctx.tools_invoked):
         return reply
 
     blocked = research_approval_blocked_urls(tool_results)
