@@ -13,7 +13,12 @@ pytest.importorskip("hearth_daemon")
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.send.backend import MailAppSendBackend, recording_backend
 from hearth_nb.send.delivery import NEEDS_APPROVAL_MESSAGE, deliver_outbound
-from hearth_nb.send.delivery_approval import issue_send_delivery_token_for_tool_args
+from hearth_nb.send.delivery_approval import (
+    _record_send_delivery_claim,
+    mint_send_delivery_token_for_claimed_approval,
+    payload_hash_for_tool_args,
+)
+from hearth_nb.send.privacy import SEND_TRACE_REPLY, SEND_TRACE_USER_MESSAGE
 from hearth_nb.send.flags import HEARTH_NB_SEND_ENABLED_ENV, nb_send_enabled
 from hearth_nb.send.schema import SendValidationError, parse_send_request
 from hearth_nb.tools.outbound_send import SendOutboundMessageTool
@@ -182,23 +187,25 @@ async def test_inner_tool_without_approval_token_never_delivers(
     assert len(recording_backend().attempts) == 0
 
 
-def test_allowlist_blocks_unknown_recipient_after_approval_token(
+@pytest.mark.asyncio
+async def test_allowlist_blocks_unknown_recipient_after_approval_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
     monkeypatch.setenv("HEARTH_NB_SEND_ALLOWED_RECIPIENTS", "sam@example.com")
     monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
-    args = {
-        "recipient": "other@example.com",
-        "channel": "email",
-        "text": "hi",
-    }
-    token = issue_send_delivery_token_for_tool_args(args, approval_id="allowlist-test")
-    out = asyncio.run(
-        SendOutboundMessageTool().execute(**args, _hearth_send_delivery_token=token)
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-allow",
+        impact=ImpactTag.OUTBOUND,
     )
-    assert "allow-list" in str(out).lower()
+    await wrapped.execute(recipient="other@example.com", channel="email", text="hi")
+    reply = gate.handle_user_reply("hea53-allow", "yes", user_id="u1")
+    assert reply is not None
+    assert "allow-list" in reply.lower()
     assert len(recording_backend().attempts) == 0
 
 
@@ -232,31 +239,117 @@ async def test_tool_disabled_when_flag_off() -> None:
     assert "disabled" in str(out).lower()
 
 
-def test_durable_idempotency_blocks_duplicate_delivery(
+@pytest.mark.asyncio
+async def test_durable_idempotency_blocks_duplicate_delivery(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
     monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
-    req = parse_send_request(
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "idem.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-idem",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
         recipient="jordan@example.com",
         channel="email",
         text="once",
     )
-    tool_args = {
-        "recipient": req.recipient,
-        "channel": req.channel,
-        "text": req.text,
-        "subject": req.subject,
-    }
-    first_token = issue_send_delivery_token_for_tool_args(tool_args, approval_id="one")
-    second_token = issue_send_delivery_token_for_tool_args(tool_args, approval_id="two")
-    first = deliver_outbound(req, delivery_token=first_token)
-    second = deliver_outbound(req, delivery_token=second_token)
-    assert first.ok
-    assert second.ok
-    assert "duplicate" in second.message.lower() or "already sent" in second.message.lower()
+    gate.handle_user_reply("hea53-idem", "yes", user_id="u1")
+    await wrapped.execute(
+        recipient="jordan@example.com",
+        channel="email",
+        text="once",
+    )
+    second = gate.handle_user_reply("hea53-idem", "yes", user_id="u1")
+    assert second is not None
+    assert "duplicate" in second.lower() or "already sent" in second.lower()
     assert len(recording_backend().sent_by_key) == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_after_definitive_backend_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "retry.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-retry",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(recipient="jordan@example.com", channel="email", text="retry-me")
+    recording_backend().fail_next = True
+    fail_reply = gate.handle_user_reply("hea53-retry", "yes", user_id="u1")
+    assert fail_reply is not None
+    assert "could not" in fail_reply.lower() or "failure" in fail_reply.lower()
+    assert len(recording_backend().sent_by_key) == 0
+
+    await wrapped.execute(recipient="jordan@example.com", channel="email", text="retry-me")
+    ok_reply = gate.handle_user_reply("hea53-retry", "yes", user_id="u1")
+    assert ok_reply is not None
+    assert "sent" in ok_reply.lower()
+    assert len(recording_backend().sent_by_key) == 1
+
+
+def test_mint_without_pending_approval_fails(tmp_path: Path) -> None:
+    import os
+
+    os.environ["HEARTH_DATA_DIR"] = str(tmp_path)
+    args = {"recipient": "a@example.com", "channel": "email", "text": "hi"}
+    with pytest.raises(PermissionError):
+        mint_send_delivery_token_for_claimed_approval(args)
+
+
+def test_mint_for_different_payload_fails(tmp_path: Path) -> None:
+    import os
+
+    from hearth_nb.send.delivery_approval import SendDeliveryMintScope, bind_send_delivery_mint_scope
+
+    os.environ["HEARTH_DATA_DIR"] = str(tmp_path)
+    args = {"recipient": "a@example.com", "channel": "email", "text": "hi"}
+    digest = payload_hash_for_tool_args(args)
+    _record_send_delivery_claim(approval_id="ap1", chat_id="c", payload_hash=digest)
+    token = bind_send_delivery_mint_scope(
+        SendDeliveryMintScope(approval_id="ap1", chat_id="c", payload_hash=digest)
+    )
+    try:
+        bad = dict(args)
+        bad["text"] = "different body"
+        with pytest.raises(ValueError):
+            mint_send_delivery_token_for_claimed_approval(bad)
+    finally:
+        from hearth_nb.send.delivery_approval import reset_send_delivery_mint_scope
+
+        reset_send_delivery_mint_scope(token)
+
+
+def test_mint_twice_for_same_approval_fails(tmp_path: Path) -> None:
+    import os
+
+    from hearth_nb.send.delivery_approval import SendDeliveryMintScope, bind_send_delivery_mint_scope
+
+    os.environ["HEARTH_DATA_DIR"] = str(tmp_path)
+    args = {"recipient": "a@example.com", "channel": "email", "text": "hi"}
+    digest = payload_hash_for_tool_args(args)
+    _record_send_delivery_claim(approval_id="ap2", chat_id="c", payload_hash=digest)
+    token = bind_send_delivery_mint_scope(
+        SendDeliveryMintScope(approval_id="ap2", chat_id="c", payload_hash=digest)
+    )
+    try:
+        mint_send_delivery_token_for_claimed_approval(args)
+        with pytest.raises(RuntimeError):
+            mint_send_delivery_token_for_claimed_approval(args)
+    finally:
+        from hearth_nb.send.delivery_approval import reset_send_delivery_mint_scope
+
+        reset_send_delivery_mint_scope(token)
 
 
 def test_mail_osascript_passes_user_text_as_argv(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -343,3 +436,77 @@ async def test_send_turn_tracing_omits_body_and_address(
     assert secret_addr not in str(attrs)
     assert attrs.get("text_len") == len(secret_body)
     assert attrs.get("status") == "approval_required"
+
+
+@pytest.mark.asyncio
+async def test_send_flow_trace_db_rows_redact_recipient_and_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+    import sqlite3
+
+    from hearth_nb import tracing as nb_tracing
+    from hearth_nb.intent_router import TurnIntent
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.send.privacy import SEND_TOOL_TRACE_ARGS
+    from hearth_nb.send_turn import apply_send_turn_before_agent
+    from hearth_nb.tools.registry import assert_registry_wrapped, wrap_tool
+    from hearth_nb.tracing_hook import TracingHook
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    nb_tracing._RUNTIMES.clear()
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "trace-store.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="trace-db",
+        impact=ImpactTag.OUTBOUND,
+    )
+    registry = ToolRegistry()
+    registry.register(wrapped)
+    assert_registry_wrapped(registry)
+
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    runtime = nb_tracing.TracingRuntime(db_path)
+    secret_addr = "trace-victim@example.com"
+    secret_body = "do not store this line in traces"
+    user_line = f"Email {secret_addr} saying {secret_body}"
+    route = type("R", (), {"turn_intent": TurnIntent.GATED_SEND})()
+
+    with runtime.turn(
+        source="test",
+        channel="telegram",
+        chat_id="trace-db",
+        user_message=SEND_TRACE_USER_MESSAGE,
+    ) as traced:
+        hook = TracingHook(
+            traced,
+            model_name="test",
+            num_ctx=4096,
+            registry=registry,
+            intent=TurnIntent.GATED_SEND.value,
+        )
+        await apply_send_turn_before_agent(
+            user_line,
+            turn_route=route,
+            registry=registry,
+            state=TurnIntegrityState(user_text=user_line),
+            tracing_hook=hook,
+        )
+        traced.final_reply = SEND_TRACE_REPLY
+        traced.tools_invoked = list(hook.tools_invoked)
+
+    runtime.store.close()
+    with sqlite3.connect(db_path) as conn:
+        user_message, final_reply = conn.execute(
+            "SELECT user_message, final_reply FROM turns"
+        ).fetchone()
+        span_blobs = [str(row[0]) for row in conn.execute("SELECT attrs FROM spans").fetchall()]
+    joined = " ".join([user_message, final_reply, *span_blobs])
+    assert secret_addr not in joined
+    assert secret_body not in joined
+    assert SEND_TRACE_USER_MESSAGE in user_message
+    assert SEND_TRACE_REPLY in final_reply
+    assert any(SEND_TOOL_TRACE_ARGS in blob for blob in span_blobs) or not span_blobs

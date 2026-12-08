@@ -11,6 +11,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
+from hearth_nb.send.privacy import redact_send_tool_trace_text
 from hearth_nb.tools.everyday import EVERYDAY_TOOL_NAME, EVERYDAY_TRACE_MARKER
 from hearth_nb.tools.registry import offered_tool_names
 
@@ -173,6 +174,8 @@ class TracingHook(AgentHook):
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        arg_text = redact_send_tool_trace_text(name, red.text(params, tracing.MAX_MESSAGE_CHARS))
+        result_text = redact_send_tool_trace_text(name, red.text(result, tracing.MAX_MESSAGE_CHARS))
         started = time.time()
         self._insert_span(
             name="running tool",
@@ -181,8 +184,8 @@ class TracingHook(AgentHook):
             duration_ms=0.0,
             attrs={
                 "tool": traced,
-                "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
-                "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
+                "arguments": arg_text,
+                "result": result_text,
             },
         )
 
@@ -210,7 +213,9 @@ class TracingHook(AgentHook):
             error=red.text(error, 1000),
             attrs={
                 "tool": traced,
-                "arguments": red.text(params, tracing.MAX_MESSAGE_CHARS),
+                "arguments": redact_send_tool_trace_text(
+                    name, red.text(params, tracing.MAX_MESSAGE_CHARS)
+                ),
             },
         )
 

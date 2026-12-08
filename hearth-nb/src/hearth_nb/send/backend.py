@@ -34,6 +34,7 @@ end run
 class SendDeliveryResult:
     ok: bool
     message: str
+    definitive_failure: bool = False
 
 
 class SendBackend(Protocol):
@@ -66,6 +67,7 @@ class RecordingSendBackend:
             return SendDeliveryResult(
                 ok=False,
                 message="I could not send that — Mail reported a failure.",
+                definitive_failure=True,
             )
         if idempotency_key in self.sent_by_key:
             prior = self.sent_by_key[idempotency_key]
@@ -95,11 +97,13 @@ class MailAppSendBackend:
             return SendDeliveryResult(
                 ok=False,
                 message="I can only send email through Mail on this Mac — not other channels yet.",
+                definitive_failure=True,
             )
         if sys.platform != "darwin":
             return SendDeliveryResult(
                 ok=False,
                 message="Mail.app delivery is only available on macOS.",
+                definitive_failure=True,
             )
         subject = request.subject or "(no subject)"
         argv = [
@@ -118,7 +122,7 @@ class MailAppSendBackend:
                 timeout=60,
                 check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
             logger.info(
                 "send_delivery outcome=failed channel=email recipient_hash=%s err=%s",
                 hash_recipient(request.recipient),
@@ -127,6 +131,17 @@ class MailAppSendBackend:
             return SendDeliveryResult(
                 ok=False,
                 message="I could not send that email — Mail did not complete the send.",
+            )
+        except OSError as exc:
+            logger.info(
+                "send_delivery outcome=failed channel=email recipient_hash=%s err=%s",
+                hash_recipient(request.recipient),
+                type(exc).__name__,
+            )
+            return SendDeliveryResult(
+                ok=False,
+                message="I could not send that email — Mail did not complete the send.",
+                definitive_failure=True,
             )
         if proc.returncode != 0:
             logger.info(
@@ -137,6 +152,7 @@ class MailAppSendBackend:
             return SendDeliveryResult(
                 ok=False,
                 message="I could not send that email — Mail reported a failure.",
+                definitive_failure=True,
             )
         logger.info(
             "send_delivery outcome=ok channel=email recipient_hash=%s",

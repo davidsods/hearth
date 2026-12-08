@@ -8,10 +8,20 @@ from hearth_nb.send.backend import SendDeliveryResult, resolve_send_backend
 from hearth_nb.send.delivery_approval import consume_send_delivery_token
 from hearth_nb.send.flags import send_allowed_recipients
 from hearth_nb.send.schema import SendRequest
-from hearth_nb.send.sent_keys import try_claim_send_idempotency_key
+from hearth_nb.send.sent_keys import (
+    SendIdempotencyBegin,
+    begin_send_idempotency,
+    confirm_send_idempotency,
+    release_send_idempotency,
+)
 
 NEEDS_APPROVAL_MESSAGE = (
     "This outbound send needs your approval before I can deliver it — nothing was sent."
+)
+
+_IN_FLIGHT_MESSAGE = (
+    "That outbound send is already in progress or may have been sent — "
+    "I did not send a duplicate."
 )
 
 
@@ -41,9 +51,19 @@ def deliver_outbound(
                 "That recipient is not on the send allow-list for this Mac, "
                 "so I did not send anything."
             ),
+            definitive_failure=True,
         )
     key = idempotency_key_for(req)
-    if not try_claim_send_idempotency_key(key):
+    begin = begin_send_idempotency(key)
+    if begin == SendIdempotencyBegin.DUPLICATE:
         return SendDeliveryResult(ok=True, message="Already sent (duplicate request ignored).")
+    if begin == SendIdempotencyBegin.IN_FLIGHT:
+        return SendDeliveryResult(ok=False, message=_IN_FLIGHT_MESSAGE)
     backend = resolve_send_backend()
-    return backend.send(req, idempotency_key=key)
+    outcome = backend.send(req, idempotency_key=key)
+    if outcome.ok:
+        confirm_send_idempotency(key)
+        return outcome
+    if outcome.definitive_failure:
+        release_send_idempotency(key)
+    return outcome

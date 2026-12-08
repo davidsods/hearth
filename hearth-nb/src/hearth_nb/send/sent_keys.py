@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+from enum import Enum
 from pathlib import Path
 
 _LOCK = threading.RLock()
@@ -13,9 +14,19 @@ _HANDLES: dict[str, sqlite3.Connection] = {}
 _SENT_KEYS_TABLE = """
 CREATE TABLE IF NOT EXISTS outbound_send_keys (
     idempotency_key TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
     sent_at TEXT NOT NULL
 )
 """
+
+_STATUS_PENDING = "pending"
+_STATUS_SENT = "sent"
+
+
+class SendIdempotencyBegin(str, Enum):
+    OK = "ok"
+    DUPLICATE = "duplicate"
+    IN_FLIGHT = "in_flight"
 
 
 def _sent_keys_db_path() -> Path:
@@ -39,8 +50,11 @@ def _connection() -> sqlite3.Connection:
         return conn
 
 
-def try_claim_send_idempotency_key(idempotency_key: str) -> bool:
-    """Atomically record a send key; False when this payload was already sent."""
+def begin_send_idempotency(idempotency_key: str) -> SendIdempotencyBegin:
+    """Reserve a send key before delivery. DUPLICATE when already delivered successfully.
+
+    IN_FLIGHT when a pending reservation exists (ambiguous crash/timeout — at-most-once).
+    """
     from datetime import UTC, datetime
 
     stamp = datetime.now(UTC).replace(microsecond=0).isoformat()
@@ -48,15 +62,51 @@ def try_claim_send_idempotency_key(idempotency_key: str) -> bool:
         conn = _connection()
         conn.execute("BEGIN IMMEDIATE")
         try:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO outbound_send_keys (idempotency_key, sent_at) VALUES (?, ?)",
-                (idempotency_key, stamp),
-            )
+            row = conn.execute(
+                "SELECT status FROM outbound_send_keys WHERE idempotency_key=?",
+                (idempotency_key,),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO outbound_send_keys (idempotency_key, status, sent_at) VALUES (?, ?, ?)",
+                    (idempotency_key, _STATUS_PENDING, stamp),
+                )
+                conn.commit()
+                return SendIdempotencyBegin.OK
+            status = str(row[0])
             conn.commit()
-            return cur.rowcount == 1
+            if status == _STATUS_SENT:
+                return SendIdempotencyBegin.DUPLICATE
+            return SendIdempotencyBegin.IN_FLIGHT
         except sqlite3.Error:
             conn.rollback()
             raise
+
+
+def confirm_send_idempotency(idempotency_key: str) -> None:
+    """Mark a pending reservation as successfully sent."""
+    from datetime import UTC, datetime
+
+    stamp = datetime.now(UTC).replace(microsecond=0).isoformat()
+    with _LOCK:
+        conn = _connection()
+        conn.execute(
+            "UPDATE outbound_send_keys SET status=?, sent_at=? "
+            "WHERE idempotency_key=? AND status=?",
+            (_STATUS_SENT, stamp, idempotency_key, _STATUS_PENDING),
+        )
+        conn.commit()
+
+
+def release_send_idempotency(idempotency_key: str) -> None:
+    """Drop a pending reservation after a definitive send failure so the user can retry."""
+    with _LOCK:
+        conn = _connection()
+        conn.execute(
+            "DELETE FROM outbound_send_keys WHERE idempotency_key=? AND status=?",
+            (idempotency_key, _STATUS_PENDING),
+        )
+        conn.commit()
 
 
 def reset_sent_keys_for_tests() -> None:

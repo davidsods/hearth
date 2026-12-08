@@ -763,12 +763,19 @@ async def chat(
     if integrity_state is not None and not integrity_state.user_text:
         state.user_text = user_text
     intent_label = intent.value if intent is not None else ""
+    from hearth_nb.send.privacy import (
+        redact_send_trace_final_reply,
+        redact_send_trace_user_message,
+    )
+
+    is_send_turn = intent == TurnIntent.GATED_SEND
+    traced_user_message = redact_send_trace_user_message(user_text, is_send_turn=is_send_turn)
     with trace_db.turn_trace(
         settings,
         source="hearth-nb",
         channel=trace_channel,
         chat_id=chat_id,
-        user_message=user_text,
+        user_message=traced_user_message,
     ) as traced:
         # HEA-246: answer help turns without the model, so it cannot name itself.
         if model_user_text is None and doc_view is None and not file_context:
@@ -924,7 +931,9 @@ async def chat(
             await provider.aclose()
             set_reminder_turn_context(None)
             if traced.enabled:
-                traced.final_reply = finalized
+                traced.final_reply = redact_send_trace_final_reply(
+                    finalized, is_send_turn=True
+                )
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
             _remember_turn(
                 history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
