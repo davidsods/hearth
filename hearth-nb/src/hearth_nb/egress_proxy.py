@@ -26,17 +26,13 @@ _LOG = logging.getLogger(__name__)
 _DEFAULT_PORT = 18443
 _ALLOWED_CONNECT_PORTS = frozenset({80, 443})
 _READ_CHUNK = 65_536
+# Captured before any egress guard patches (proxy may run beside enforce in tests).
+_STOCK_CREATE_CONNECTION = socket.create_connection
 
 
 def _upstream_connect(host: str, port: int) -> socket.socket:
     """Connect upstream bypassing the in-process egress socket guard (proxy sibling)."""
-    try:
-        from hearth_nb.egress_enforce import _orig_create_connection
-    except ImportError:
-        _orig_create_connection = None  # type: ignore[assignment]
-    if _orig_create_connection is not None:
-        return _orig_create_connection((host, port), timeout=15.0)
-    return socket.create_connection((host, port), timeout=15.0)
+    return _STOCK_CREATE_CONNECTION((host, port), timeout=15.0)
 
 
 def default_proxy_port() -> int:

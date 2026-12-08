@@ -71,6 +71,9 @@ def test_proxy_server_denies_and_allows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from hearth_nb.egress_enforce import uninstall_egress_enforce_for_tests
+
+    uninstall_egress_enforce_for_tests()
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
     server = serve_proxy(port=0)
