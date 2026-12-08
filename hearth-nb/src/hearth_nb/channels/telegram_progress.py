@@ -122,6 +122,39 @@ class TelegramTurnProgress:
         except Exception:
             logger.debug("telegram typing action failed chat_id=%s", self._chat_id, exc_info=True)
 
+    async def on_research_status(self, label: str) -> None:
+        """Fixed research progress text (no URLs or user content)."""
+        if self._closed:
+            return
+        text = (label or "Researching...").strip()
+        if not text:
+            text = "Researching..."
+        bot = self._bot()
+        if bot is None:
+            return
+        try:
+            chat_id = int(self._chat_id)
+        except ValueError:
+            return
+        try:
+            if self._status_message_id is None:
+                sent = await bot.send_message(chat_id=chat_id, text=text)
+                message_id = getattr(sent, "message_id", None)
+                if message_id is not None:
+                    self._status_message_id = int(message_id)
+                return
+            await bot.edit_message_text(
+                text=text,
+                chat_id=chat_id,
+                message_id=self._status_message_id,
+            )
+        except Exception:
+            logger.debug(
+                "telegram research progress update failed chat_id=%s",
+                self._chat_id,
+                exc_info=True,
+            )
+
     async def on_tool_start(self, tool_name: str) -> None:
         if self._closed:
             return

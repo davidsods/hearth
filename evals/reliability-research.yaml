@@ -1,0 +1,106 @@
+# HEA-98 — multi-step research reports (nb engine; Mac eval gate).
+name: hearth-reliability-research
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea98-research-airline-fees
+    inputs:
+      prompt: research compare three budget airlines and their checked-bag fees
+    metadata:
+      area: research
+      ticket: HEA-98
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-ev-plans
+    inputs:
+      prompt: research the best home EV charging plan options and note monthly costs
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-coffee-grinders
+    inputs:
+      prompt: research three burr coffee grinders under $200 and compare noise levels
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-coworking
+    inputs:
+      prompt: research coworking spaces in Austin Texas with day-pass pricing
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-password-managers
+    inputs:
+      prompt: research password managers for families and summarize sharing features
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-running-shoes
+    inputs:
+      prompt: research neutral daily trainers for marathon training and list foam types
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-solar-battery
+    inputs:
+      prompt: research home solar battery incentives in California for 2026
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-language-apps
+    inputs:
+      prompt: research three language learning apps and compare speaking practice features
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-meal-kits
+    inputs:
+      prompt: research meal kit services with vegetarian plans and delivery fees
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
+  - name: hea98-research-noise-headphones
+    inputs:
+      prompt: research over-ear noise cancelling headphones and compare battery life claims
+    metadata:
+      area: research
+      flag: HEARTH_NB_RESEARCH_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: HEA-98 research planning needs Mac Ollama
+    evaluators:
+      - ResearchReportCheck: { min_distinct_sources: 3 }
