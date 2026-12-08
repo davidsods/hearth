@@ -158,7 +158,11 @@ def _untrusted_parts(reply: str, tool_outputs: Sequence[str]) -> tuple[str, str]
     return None
 
 
-def replay_stored_assistant(message: dict[str, Any] | str) -> list[dict[str, str]]:
+def replay_stored_assistant(
+    message: dict[str, Any] | str,
+    *,
+    system_prompt: str | None = None,
+) -> list[dict[str, str]]:
     """Turn one stored assistant record into model messages.
 
     Untrusted records are already fenced and are returned as user data.
@@ -174,7 +178,7 @@ def replay_stored_assistant(message: dict[str, Any] | str) -> list[dict[str, str
         untrusted = message.get(_UNTRUSTED) is True
     if not content:
         return []
-    if reply_looks_like_system_prompt_leak(content):
+    if reply_looks_like_system_prompt_leak(content, system_prompt=system_prompt):
         return []
     if untrusted:
         if not fence_is_closed(content):
@@ -188,7 +192,11 @@ def replay_stored_assistant(message: dict[str, Any] | str) -> list[dict[str, str
     return [{"role": "assistant", "content": content}]
 
 
-def replay_text_messages(pairs: Iterable[tuple[str, str]]) -> list[dict[str, str]]:
+def replay_text_messages(
+    pairs: Iterable[tuple[str, str]],
+    *,
+    system_prompt: str | None = None,
+) -> list[dict[str, str]]:
     """Replay prior user/assistant/system rows. Drop other roles. Fence tool output."""
     out: list[dict[str, str]] = []
     for role, content in pairs:
@@ -200,7 +208,7 @@ def replay_text_messages(pairs: Iterable[tuple[str, str]]) -> list[dict[str, str
         elif role == "system":
             out.append({"role": "system", "content": text})
         elif role == "assistant":
-            out.extend(replay_stored_assistant(text))
+            out.extend(replay_stored_assistant(text, system_prompt=system_prompt))
     return out
 
 
@@ -248,7 +256,12 @@ class ThreadHistory:
         # Hearth estimates four characters per token. Reserve at most a quarter of num_ctx.
         self._max_chars = min(MAX_CHARS, max(0, num_ctx))
 
-    def messages(self, available_chars: int) -> list[dict[str, str]]:
+    def messages(
+        self,
+        available_chars: int,
+        *,
+        system_prompt: str | None = None,
+    ) -> list[dict[str, str]]:
         session = self._store.load(self._key)
         if session is None:
             return []
@@ -261,7 +274,9 @@ class ThreadHistory:
             if role == "user":
                 replayed.append({"role": "user", "content": content})
             elif role == "assistant":
-                replayed.extend(replay_stored_assistant(message))
+                replayed.extend(
+                    replay_stored_assistant(message, system_prompt=system_prompt)
+                )
         return replayed
 
     def replay_contains_untrusted(self, available_chars: int) -> bool:

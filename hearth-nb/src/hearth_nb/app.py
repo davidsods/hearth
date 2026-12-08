@@ -1009,14 +1009,16 @@ async def chat(
             # replays for other no-tool turns that omit channel prior_messages (HEA-81).
             if turn_route.turn_intent != TurnIntent.REWRITE_TRANSLATE:
                 # One replay source. Stored thread history wins so prior rows are not sent again.
-                if history is not None and history.messages(10**12):
+                if history is not None and history.messages(10**12, system_prompt=composed):
                     used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
                     room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
                     budget_chars = max(0, estimated_tokens_to_chars(room))
-                    replay = history.messages(budget_chars)
+                    replay = history.messages(budget_chars, system_prompt=composed)
                     saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
                 elif not turn_route.omit_model_history:
-                    replay = replay_text_messages(prior_messages or ())
+                    replay = replay_text_messages(
+                        prior_messages or (), system_prompt=composed
+                    )
             if replay:
                 messages[1:1] = replay
             result = await AgentRunner().run(spec)

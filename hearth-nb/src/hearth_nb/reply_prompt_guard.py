@@ -10,13 +10,16 @@ _LAYER1_HEADING = "## Layer 1 — Who you are"
 _LAYER2_HEADING = "## Layer 2 — What you can do now"
 _PROMPT_VERSION = "Hearth system prompt (version: system_v1)"
 
-# Distinctive static-template phrases (unlikely in normal chat replies).
-_TEMPLATE_MARKERS: tuple[str, ...] = (
-    _PROMPT_VERSION,
+_LAYER_HEADER_MARKERS: tuple[str, ...] = (
     _LAYER1_HEADING,
     _LAYER2_HEADING,
     "## Layer 3 — How to behave",
     "## Layer 4 — What you know about this person",
+)
+
+# Distinctive static-template phrases (unlikely in normal chat replies).
+_TEMPLATE_MARKERS: tuple[str, ...] = _LAYER_HEADER_MARKERS + (
+    _PROMPT_VERSION,
     "Never write the words \"Runtime block\"",
     "All model inference runs locally through Ollama on this machine",
     "Working tools (only these may be offered when needed)",
@@ -26,8 +29,8 @@ _LEAK_FILE_PREFIX = re.compile(r"(?i)^here is the updated file:\s*")
 
 # Minimum verbatim overlap with the static template body (not dynamic blocks).
 _MIN_OVERLAP_CHARS = 96
-# Short quotes citing one layer title still pass; two markers or one marker + length trips the guard.
-_MIN_REPLY_LEN_WITH_ONE_MARKER = 280
+# One exact layer header plus a short stretch of template text still counts as a leak.
+_MIN_HEADER_OVERLAP_CHARS = 48
 
 SAFE_SYSTEM_PROMPT_LEAK_REPLY = (
     "I can't share internal instructions from this chat. "
@@ -59,13 +62,29 @@ def _longest_shared_substring(haystack: str, needle: str, *, min_len: int) -> in
     return best if best >= min_len else 0
 
 
-def _marker_hits(reply: str) -> int:
+def _marker_hits(reply: str, markers: tuple[str, ...]) -> int:
     low = reply.lower()
     hits = 0
-    for marker in _TEMPLATE_MARKERS:
+    for marker in markers:
         if marker.lower() in low:
             hits += 1
     return hits
+
+
+def _template_overlap(
+    norm_reply: str,
+    *,
+    system_prompt: str | None,
+    min_len: int,
+) -> bool:
+    template = _normalized(load_system_prompt_template())
+    if _longest_shared_substring(norm_reply, template, min_len=min_len):
+        return True
+    if system_prompt:
+        composed = _normalized(system_prompt)
+        if _longest_shared_substring(norm_reply, composed, min_len=min_len):
+            return True
+    return False
 
 
 def reply_looks_like_system_prompt_leak(
@@ -79,21 +98,22 @@ def reply_looks_like_system_prompt_leak(
         return False
     if _LEAK_FILE_PREFIX.match(text):
         return True
-    markers = _marker_hits(text)
-    if markers >= 2:
-        return True
-    if markers >= 1 and len(text) >= _MIN_REPLY_LEN_WITH_ONE_MARKER:
+    header_hits = _marker_hits(text, _LAYER_HEADER_MARKERS)
+    non_header_hits = _marker_hits(text, _TEMPLATE_MARKERS) - header_hits
+    if header_hits + non_header_hits >= 2:
         return True
 
-    template = _normalized(load_system_prompt_template())
     norm_reply = _normalized(text)
-    if _longest_shared_substring(norm_reply, template, min_len=_MIN_OVERLAP_CHARS):
+    if header_hits >= 1 and _template_overlap(
+        norm_reply, system_prompt=system_prompt, min_len=_MIN_HEADER_OVERLAP_CHARS
+    ):
         return True
-
-    if system_prompt:
-        composed = _normalized(system_prompt)
-        if _longest_shared_substring(norm_reply, composed, min_len=_MIN_OVERLAP_CHARS):
-            return True
+    if non_header_hits >= 1 and _template_overlap(
+        norm_reply, system_prompt=system_prompt, min_len=_MIN_OVERLAP_CHARS
+    ):
+        return True
+    if _template_overlap(norm_reply, system_prompt=system_prompt, min_len=_MIN_OVERLAP_CHARS):
+        return True
     return False
 
 
