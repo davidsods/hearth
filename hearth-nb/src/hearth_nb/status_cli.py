@@ -365,6 +365,9 @@ async def build_menu_status() -> RuntimeStatusDocument:
 
 
 def run_status() -> int:
+    from hearth_nb.python_runtime import require_supported_python
+
+    require_supported_python()
     try:
         doc = asyncio.run(build_menu_status())
     except ValueError as exc:

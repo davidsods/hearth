@@ -6,6 +6,7 @@ struct HearthPaths {
     let appSupportDirectory: URL
     let envFile: URL
     let dataDirectory: URL
+    let nbDataDirectory: URL
     let logsDirectory: URL
     let venvDirectory: URL
     let venvPython: URL
@@ -19,12 +20,21 @@ struct HearthPaths {
         appSupportDirectory = base
         envFile = base.appendingPathComponent(".env")
         dataDirectory = base.appendingPathComponent("data", isDirectory: true)
+        nbDataDirectory = dataDirectory.appendingPathComponent("nb", isDirectory: true)
         logsDirectory = base.appendingPathComponent("logs", isDirectory: true)
         venvDirectory = base.appendingPathComponent("venv", isDirectory: true)
         venvPython = venvDirectory.appendingPathComponent("bin/python")
         daemonLaunchWrapper = base.appendingPathComponent("bin/hearth-daemon-launch", isDirectory: false)
         launchAgentPlist = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+    }
+
+    func bundledNbRoot() -> URL? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let root = resources.appendingPathComponent("hearth-nb", isDirectory: true)
+        let manifest = root.appendingPathComponent("manifest.json")
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return nil }
+        return root
     }
 
     func bundledDaemonRoot() -> URL? {
@@ -54,9 +64,18 @@ struct HearthPaths {
         bundledDaemonRoot() != nil
     }
 
-    func ensureDirectories() throws {
+    func ensureDirectories(includeNbData: Bool = false) throws {
         try FileManager.default.createDirectory(at: appSupportDirectory, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        if includeNbData {
+            try FileManager.default.createDirectory(at: nbDataDirectory, withIntermediateDirectories: true)
+        }
         try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
+    }
+
+    func ensureDirectoriesForCurrentEngine() throws {
+        let config = HearthEngineConfig.current()
+        let includeNb = config.kind == .nb && HearthNbCutoverStore.isEnabled()
+        try ensureDirectories(includeNbData: includeNb)
     }
 }

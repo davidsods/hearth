@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# Point com.hearth.nb at venv-nb.
+# com.hearth.daemon stays loaded until hearth-nb has a stable live PID.
+# If nb does not come up, the legacy LaunchAgent is loaded again.
+# The app rewrites the launch wrapper if this copy drifts; the safety lines match DaemonManager.
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "error: hearth-nb LaunchAgent sync requires macOS" >&2
+  exit 1
+fi
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUP="${HEARTH_APP_SUPPORT:-${HOME}/Library/Application Support/Hearth}"
+NB_PY="${SUP}/venv-nb/bin/python"
+LABEL="com.hearth.nb"
+LEGACY_LABEL="com.hearth.daemon"
+# Existing data directory. hearth-nb stores files under $HEARTH_DATA_DIR/nb.
+DATA_DIR="${SUP}/data"
+LOGS="${SUP}/logs"
+BIN="${SUP}/bin"
+WRAPPER="${BIN}/hearth-nb-launch"
+PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
+LEGACY_PLIST="${HOME}/Library/LaunchAgents/${LEGACY_LABEL}.plist"
+LEGACY_BACKUP="${SUP}/.hearth-legacy-launch-agent.plist.backup"
+TEMPLATE="${SCRIPT_DIR}/com.hearth.nb.plist.template"
+LOAD="${HEARTH_SYNC_LAUNCH_AGENT_LOAD:-1}"
+DOMAIN="gui/$(id -u)"
+STABLE_PID_SECONDS="${HEARTH_NB_STABLE_PID_SECONDS:-6}"
+BOOTOUT_GONE_TIMEOUT="${HEARTH_BOOTOUT_GONE_TIMEOUT:-10}"
+
+if [[ ! -x "${NB_PY}" ]]; then
+  echo "error: venv-nb python missing at ${NB_PY}" >&2
+  exit 1
+fi
+if [[ ! -f "${TEMPLATE}" ]]; then
+  echo "error: missing ${TEMPLATE}" >&2
+  exit 1
+fi
+
+mkdir -p "${BIN}" "${DATA_DIR}" "${LOGS}" "${HOME}/Library/LaunchAgents"
+
+log() { printf '==> %s\n' "$*"; }
+
+launchctl_print_field() {
+  local service="$1"
+  local field="$2"
+  local line trimmed
+  line="$(launchctl print "${service}" 2>/dev/null | awk -v want="${field}" '
+    {
+      gsub(/^[ \t]+/, "", $0)
+      if (index($0, want " = ") == 1) {
+        sub(want " = ", "")
+        print $0
+        exit
+      }
+    }
+  ')" || true
+  printf '%s' "${line}"
+}
+
+job_registered() {
+  launchctl print "${DOMAIN}/$1" >/dev/null 2>&1
+}
+
+wait_for_job_gone() {
+  local label="$1"
+  local deadline=$((SECONDS + BOOTOUT_GONE_TIMEOUT))
+  while (( SECONDS < deadline )); do
+    if ! job_registered "${label}"; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  job_registered "${label}" && return 1
+  return 0
+}
+
+# Boot nb (or another job) out and confirm launchd dropped it before loading legacy.
+ensure_job_gone() {
+  local label="$1"
+  local attempt
+  for attempt in 1 2 3; do
+    launchctl bootout "${DOMAIN}/${label}" 2>/dev/null || true
+    if wait_for_job_gone "${label}"; then
+      return 0
+    fi
+  done
+  if job_registered "${label}"; then
+    echo "error: ${label} is still registered after bootout; refusing to load ${LEGACY_LABEL} (would run two engines)" >&2
+    return 1
+  fi
+  return 0
+}
+
+bootstrap_launch_agent_with_retry() {
+  local plist="$1"
+  local attempt backoff msg
+  local backoffs=(1 2)
+  local errfile
+  errfile="$(mktemp)"
+  for attempt in 1 2 3; do
+    if launchctl bootstrap "${DOMAIN}" "${plist}" 2>"${errfile}"; then
+      rm -f "${errfile}"
+      return 0
+    fi
+    msg="$(cat "${errfile}")"
+    if [[ "${msg}" != *"Bootstrap failed: 5"* && "${msg}" != *"Input/output error"* ]]; then
+      rm -f "${errfile}"
+      printf '%s\n' "${msg}" >&2
+      return 1
+    fi
+    backoff="${backoffs[$((attempt - 1))]:-2}"
+    sleep "${backoff}"
+  done
+  rm -f "${errfile}"
+  printf '%s\n' "${msg}" >&2
+  return 1
+}
+
+wait_for_stable_live_pid() {
+  local label="$1"
+  local service="${DOMAIN}/${label}"
+  local pid1 runs1 pid2 runs2
+  pid1="$(launchctl_print_field "${service}" pid)"
+  runs1="$(launchctl_print_field "${service}" runs)"
+  if ! [[ "${pid1}" =~ ^[0-9]+$ ]] || [[ "${pid1}" -le 0 ]]; then
+    return 1
+  fi
+  if ! kill -0 "${pid1}" 2>/dev/null; then
+    return 1
+  fi
+  sleep "${STABLE_PID_SECONDS}"
+  pid2="$(launchctl_print_field "${service}" pid)"
+  runs2="$(launchctl_print_field "${service}" runs)"
+  [[ "${pid1}" == "${pid2}" ]] || return 1
+  [[ "${runs1}" == "${runs2}" ]] || return 1
+  kill -0 "${pid2}" 2>/dev/null
+}
+
+restore_legacy_agent() {
+  if [[ ! -f "${LEGACY_PLIST}" && -f "${LEGACY_BACKUP}" ]]; then
+    cp -p "${LEGACY_BACKUP}" "${LEGACY_PLIST}"
+  fi
+  if [[ ! -f "${LEGACY_PLIST}" ]]; then
+    echo "error: cannot restore ${LEGACY_LABEL}; plist backup missing" >&2
+    return 1
+  fi
+  launchctl enable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
+  if ! bootstrap_launch_agent_with_retry "${LEGACY_PLIST}"; then
+    echo "error: failed to bootstrap ${LEGACY_LABEL} during rollback" >&2
+    return 1
+  fi
+  if ! wait_for_stable_live_pid "${LEGACY_LABEL}"; then
+    echo "error: ${LEGACY_LABEL} restored but has no stable live PID" >&2
+    return 1
+  fi
+  return 0
+}
+
+rollback_to_legacy() {
+  echo "error: hearth-nb did not stay healthy; restoring ${LEGACY_LABEL}" >&2
+  ensure_job_gone "${LABEL}" || return 1
+  launchctl disable "${DOMAIN}/${LABEL}" 2>/dev/null || true
+  rm -f "${PLIST}"
+  restore_legacy_agent
+}
+
+cat > "${WRAPPER}" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+SUP="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -f "${SUP}/.env" ]]; then
+  # Literal KEY=value only. Do not source: a value like $(...) would run.
+  _hearth_dotenv_ok=1
+  _hearth_pass=0
+  while [[ "${_hearth_pass}" -lt 2 ]]; do
+    while IFS= read -r _hearth_line || [[ -n "${_hearth_line}" ]]; do
+      _hearth_line="${_hearth_line%$'\r'}"
+      _hearth_line="${_hearth_line#"${_hearth_line%%[![:space:]]*}"}"
+      [[ -z "${_hearth_line}" ]] && continue
+      case "${_hearth_line}" in
+        "#"*) continue ;;
+      esac
+      if [[ "${_hearth_line}" == export[[:space:]]* ]]; then
+        _hearth_line="${_hearth_line#export}"
+        _hearth_line="${_hearth_line#"${_hearth_line%%[![:space:]]*}"}"
+      fi
+      case "${_hearth_line}" in
+        *=*) ;;
+        *) _hearth_dotenv_ok=0 ;;
+      esac
+      [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+      _hearth_key="${_hearth_line%%=*}"
+      _hearth_value="${_hearth_line#*=}"
+      case "${_hearth_key}" in
+        [A-Za-z_][A-Za-z0-9_]*) ;;
+        *) _hearth_dotenv_ok=0 ;;
+      esac
+      case "${_hearth_key}" in
+        *[!A-Za-z0-9_]*) _hearth_dotenv_ok=0 ;;
+      esac
+      [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+      if printf '%s' "${_hearth_value}" | /usr/bin/grep -q '[$`\\;&|<>()]'; then
+        _hearth_dotenv_ok=0
+        break
+      fi
+      if [[ "${_hearth_pass}" -eq 1 ]]; then
+        case "${_hearth_key}" in
+          PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
+            continue
+            ;;
+          *[!A-Za-z0-9_]*|[0-9]*)
+            continue
+            ;;
+        esac
+        export "${_hearth_key}=${_hearth_value}"
+      fi
+    done < "${SUP}/.env"
+    [[ "${_hearth_dotenv_ok}" -eq 1 ]] || break
+    _hearth_pass=$((_hearth_pass + 1))
+  done
+  if [[ "${_hearth_dotenv_ok}" -ne 1 ]]; then
+    echo "error: refusing Application Support .env because a line is not a literal KEY=value." >&2
+    exit 1
+  fi
+fi
+unset HEARTH_NB_CUTOVER
+unset HEARTH_NB_TEST_DAEMON
+unset HEARTH_NB_PRODUCTION_TOKEN
+# Existing data directory. hearth-nb writes under $HEARTH_DATA_DIR/nb.
+export HEARTH_DATA_DIR="${SUP}/data"
+mkdir -p "${HEARTH_DATA_DIR}"
+exec "${SUP}/venv-nb/bin/python" -m hearth_nb telegram
+EOF
+chmod 755 "${WRAPPER}"
+
+if [[ -f "${LEGACY_PLIST}" ]]; then
+  cp -p "${LEGACY_PLIST}" "${LEGACY_BACKUP}"
+fi
+
+export HEARTH_DATA_DIR="${DATA_DIR}"
+if ! "${NB_PY}" -m hearth_nb doctor >/dev/null 2>&1; then
+  echo "error: hearth-nb health check failed; leaving ${LEGACY_LABEL} in place" >&2
+  rm -f "${PLIST}"
+  if [[ "${LOAD}" == "1" ]] && ! job_registered "${LEGACY_LABEL}"; then
+    restore_legacy_agent || exit 1
+  fi
+  exit 1
+fi
+
+python3 - "${TEMPLATE}" "${PLIST}" "${WRAPPER}" "${SUP}" "${LOGS}" "${DATA_DIR}" <<'PY'
+import pathlib
+import sys
+import xml.sax.saxutils as xs
+
+template, dest, wrapper, support, logs, data_dir = sys.argv[1:]
+
+def esc(value: str) -> str:
+    return xs.escape(value, {"'": "&apos;", '"': "&quot;"})
+
+text = pathlib.Path(template).read_text(encoding="utf-8")
+text = (
+    text.replace("__HEARTH_LAUNCH_WRAPPER__", esc(wrapper))
+    .replace("__HEARTH_APP_SUPPORT__", esc(support))
+    .replace("__HEARTH_LOGS_DIR__", esc(logs))
+    .replace("__HEARTH_DATA_DIR__", esc(data_dir))
+)
+pathlib.Path(dest).write_text(text, encoding="utf-8")
+PY
+
+if [[ "${LOAD}" != "1" ]]; then
+  echo "com.hearth.nb plist written; ${LEGACY_LABEL} left loaded"
+  exit 0
+fi
+
+if job_registered "${LABEL}"; then
+  ensure_job_gone "${LABEL}" || exit 1
+fi
+launchctl enable "${DOMAIN}/${LABEL}" 2>/dev/null || true
+if ! bootstrap_launch_agent_with_retry "${PLIST}"; then
+  rollback_to_legacy || exit 1
+  exit 1
+fi
+if ! wait_for_stable_live_pid "${LABEL}"; then
+  rollback_to_legacy || exit 1
+  exit 1
+fi
+
+ensure_job_gone "${LEGACY_LABEL}" || exit 1
+launchctl disable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
+rm -f "${LEGACY_PLIST}"
+echo "com.hearth.nb synced (${NB_PY})"

@@ -219,6 +219,48 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
     assert "http://evil-proxy" not in proc.stdout
 
 
+def test_launch_wrapper_keeps_existing_data_dir_when_dotenv_nests_nb(tmp_path: Path) -> None:
+    """An upgrade must not move nb data from data/nb to data/nb/nb.
+
+    hearth-nb appends ``/nb`` itself (document_memory.resolve_hearth_db_path).
+    HEARTH_DATA_DIR stays the existing Application Support data directory.
+    """
+    app = tmp_path / "Application Support" / "Hearth"
+    existing = app / "data" / "nb" / "hearth.db"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("existing-nb-rows", encoding="utf-8")
+    nested = app / "data" / "nb"
+    (app / ".env").write_text(f"HEARTH_DATA_DIR={nested}\nHEARTH_OLLAMA_MODEL=llama-test\n", encoding="utf-8")
+    py_dir = app / "venv-nb" / "bin"
+    bin_dir = app / "bin"
+    py_dir.mkdir(parents=True)
+    bin_dir.mkdir()
+    python = py_dir / "python"
+    python.write_text(
+        "#!/bin/bash\nprintf '%s\\n' \"${HEARTH_DATA_DIR}\"\n",
+        encoding="utf-8",
+    )
+    python.chmod(python.stat().st_mode | stat.S_IEXEC)
+    wrapper = bin_dir / "hearth-nb-launch"
+    wrapper.write_text(_launch_wrapper_script(), encoding="utf-8")
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC)
+    proc = subprocess.run(
+        [str(wrapper)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    resolved = Path(proc.stdout.strip())
+    assert resolved == (app / "data").resolve()
+    assert resolved / "nb" / "hearth.db" == existing.resolve()
+    assert existing.read_text(encoding="utf-8") == "existing-nb-rows"
+    assert not (app / "data" / "nb" / "nb").exists()
+    memory = (REPO / "hearth-nb/src/hearth_nb/document_memory.py").read_text(encoding="utf-8")
+    assert 'Path(data_dir) / "nb" / "hearth.db"' in memory
+
+
 def test_bootstrap_reports_interpreter_error_separately_from_refusal(tmp_path: Path) -> None:
     """A guard crash is not reported as a cutover refusal."""
     script = REPO / "scripts/hearth-nb-bootstrap.sh"

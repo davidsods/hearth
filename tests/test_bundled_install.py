@@ -43,6 +43,20 @@ def test_ci_bundled_smoke_script():
     assert "gh " not in (REPO / "scripts/hearth-daemon-bootstrap-bundled.sh").read_text()
 
 
+@pytest.mark.timeout(600)
+def test_ci_bundled_nb_smoke_script():
+    proc = subprocess.run(
+        ["bash", str(REPO / "scripts/ci-bundled-nb-smoke.sh")],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=540,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert "bundled hearth-nb smoke OK" in proc.stdout
+
+
 def test_daemon_layout_valid_for_bundle(tmp_path):
     from hearth_daemon.install_state import bundled_layout_valid, daemon_layout_valid
 

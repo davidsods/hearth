@@ -557,6 +557,24 @@ def test_save_preference_rejects_invented_key_even_with_stored_document(
     assert store.get_preference("pwned") is None
 
 
+@pytest.mark.parametrize(
+    ("phrase", "expects_save"),
+    [
+        ("Please remember that my favorite color is green", True),
+        ("remember my tea preference is oolong", True),
+        ("do you remember my favorite color?", False),
+        ("I remember visiting Paris last year", False),
+        ("What do you remember about me?", False),
+    ],
+)
+def test_remember_cue_requires_save_request_not_recall(
+    phrase: str, expects_save: bool
+) -> None:
+    from hearth_nb.turn_policy import user_message_requests_preference_save
+
+    assert user_message_requests_preference_save(phrase) is expects_save
+
+
 def test_preference_chat_flag_off_does_not_store(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

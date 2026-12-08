@@ -241,6 +241,8 @@ def test_run_shortcut_timeout(monkeypatch: pytest.MonkeyPatch, gate: ApprovalGat
     "phrase",
     [
         "list my shortcuts",
+        "list my grocery shortcuts",
+        "my shortcuts",
         "what shortcuts do I have",
         "List my shortcuts?",
     ],
