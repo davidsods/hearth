@@ -118,6 +118,7 @@ jobs:
       - name: Install package
         run: |
           pip install -e ".[dev]"
+          pip install --require-hashes -r hearth-nb/requirements.hashes.lock
           pip install --no-deps -e hearth-nb
           pip install --no-deps -e hearth-nb-dev
       - name: hearth-nb must not import hearth_daemon (HEA-238)
