@@ -240,9 +240,16 @@ def test_briefing_context_not_leaked_when_undo_shortcut_wins(
         "hearth_nb.turn.handlers.undo.user_message_requests_undo", lambda _: True
     )
 
-    ctx = _minimal_ctx(tracing_settings)
-    ctx.user_text = "undo"
-    asyncio.run(run_handler_pipeline(ctx))
+    from hearth_nb.turn import prepare as prepare_mod
+
+    monkeypatch.setattr(
+        "hearth_nb.undo_turn.try_undo_turn_reply",
+        lambda *a, **k: "Restored preference.",
+    )
+    provider = MagicMock()
+    provider.aclose = AsyncMock()
+    kwargs = _minimal_prepare_kwargs(tracing_settings, provider)
+    asyncio.run(prepare_mod.prepare_turn_context("undo", **kwargs))
     assert briefing_sets == 0
     assert briefing_runtime.get_briefing_turn_context() is None
 
@@ -291,3 +298,122 @@ def test_notebook_match_handle_calls_hook_once(
     assert handler.match(ctx) is True
     asyncio.run(handler.handle(ctx))
     assert calls == 1
+
+
+def _minimal_prepare_kwargs(settings, provider):
+    from nanobot.agent.tools.registry import ToolRegistry
+    from hearth_nb.integrity_hook import TurnIntegrityState
+
+    config = MagicMock()
+    config.workspace_path = settings.data_dir / "nb"
+    return {
+        "settings": settings,
+        "config": config,
+        "system_prompt": None,
+        "registry": None,
+        "tool_pool": None,
+        "approval_gate": None,
+        "chat_id": "undo-prep",
+        "prior_messages": None,
+        "integrity_state": TurnIntegrityState(user_text="undo"),
+        "channel_deliveries": None,
+        "trace_channel": "test",
+        "model_user_text": None,
+        "inbound_document_view": None,
+        "uploaded_file_context": None,
+        "turn_route": None,
+        "source_message_id": None,
+        "reply_target_text": None,
+        "user_id": None,
+        "provider": provider,
+    }
+
+
+def test_prepare_undo_skips_registry_skill_and_approval_gate(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.turn import prepare as prepare_mod
+
+    pool_calls = 0
+    skill_reg_calls = 0
+    gate_calls = 0
+
+    def _pool(*args, **kwargs):
+        nonlocal pool_calls
+        pool_calls += 1
+        return []
+
+    def _skill_reg(*args, **kwargs):
+        nonlocal skill_reg_calls
+        skill_reg_calls += 1
+
+    def _gate(*args, **kwargs):
+        nonlocal gate_calls
+        gate_calls += 1
+        return MagicMock()
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_SKILLS_ENABLED", raising=False)
+    monkeypatch.setattr("hearth_nb.undo_turn.try_undo_turn_reply", lambda *a, **k: "undone")
+    monkeypatch.setattr("hearth_nb.app.build_hearth_tool_pool", _pool)
+    monkeypatch.setattr(
+        "hearth_nb.skills.loader.register_skill_enable_executor", _skill_reg
+    )
+    monkeypatch.setattr(
+        "hearth_nb.channels.telegram_approvals.approval_gate_for", _gate
+    )
+
+    provider = MagicMock()
+    provider.aclose = AsyncMock()
+    kwargs = _minimal_prepare_kwargs(tracing_settings, provider)
+    _, approval, _redact, undo_imm = asyncio.run(
+        prepare_mod.prepare_turn_context("undo", **kwargs)
+    )
+    assert undo_imm is not None
+    assert approval is None
+    assert pool_calls == 0
+    assert skill_reg_calls == 0
+    assert gate_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_cleanup_closes_provider_when_browser_raises(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.briefing.runtime import (
+        BriefingTurnContext,
+        get_briefing_turn_context,
+        nb_briefing_enabled,
+        set_briefing_turn_context,
+    )
+    from hearth_nb.fetch_relevance import bind_fetch_turn_context
+    from hearth_nb.turn.completion import cleanup_agent_loop_turn
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
+    assert nb_briefing_enabled()
+
+    ctx = _minimal_ctx(tracing_settings)
+    provider_closed = False
+
+    async def _aclose():
+        nonlocal provider_closed
+        provider_closed = True
+
+    ctx.provider.aclose = _aclose
+    ctx.fetch_ctx = bind_fetch_turn_context(user_query="q", num_ctx=4096)
+    set_briefing_turn_context(BriefingTurnContext(chat_id="c", user_turn_text="q"))
+
+    async def _boom():
+        raise RuntimeError("browser shutdown failed")
+
+    monkeypatch.setattr(
+        "hearth_nb.browser.runtime.close_browser_turn_session", _boom
+    )
+
+    with pytest.raises(RuntimeError, match="browser shutdown failed"):
+        await cleanup_agent_loop_turn(ctx)
+
+    assert provider_closed is True
+    assert ctx.fetch_ctx is None
+    assert get_briefing_turn_context() is None

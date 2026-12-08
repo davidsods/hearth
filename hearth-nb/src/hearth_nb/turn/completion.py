@@ -43,15 +43,42 @@ async def reset_turn_context_vars(
         _AGENT_LOOP.reset(ctx.loop_token)
         ctx.loop_token = None
     set_reminder_turn_context(None)
-    if _browser_turn_enabled():
-        from hearth_nb.browser.runtime import close_browser_turn_session
+    try:
+        if _browser_turn_enabled():
+            from hearth_nb.browser.runtime import close_browser_turn_session
 
-        await close_browser_turn_session()
-    if reset_fetch and ctx.fetch_ctx is not None:
-        reset_fetch_turn_context(ctx.fetch_ctx)
-        ctx.fetch_ctx = None
-    if reset_briefing and nb_briefing_enabled():
-        set_briefing_turn_context(None)
+            await close_browser_turn_session()
+    finally:
+        if reset_fetch and ctx.fetch_ctx is not None:
+            reset_fetch_turn_context(ctx.fetch_ctx)
+            ctx.fetch_ctx = None
+        if reset_briefing and nb_briefing_enabled():
+            set_briefing_turn_context(None)
+
+
+async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
+    """Agent-loop teardown: provider first, then browser; errors must not skip fetch/briefing."""
+    reset_preference_turn_memory(ctx.mem_token)
+    if ctx.loop_token is not None:
+        from hearth_nb.tools.gated import _AGENT_LOOP
+
+        _AGENT_LOOP.reset(ctx.loop_token)
+        ctx.loop_token = None
+    set_reminder_turn_context(None)
+    try:
+        await ctx.provider.aclose()
+    finally:
+        try:
+            if _browser_turn_enabled():
+                from hearth_nb.browser.runtime import close_browser_turn_session
+
+                await close_browser_turn_session()
+        finally:
+            if ctx.fetch_ctx is not None:
+                reset_fetch_turn_context(ctx.fetch_ctx)
+                ctx.fetch_ctx = None
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
 
 
 async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
@@ -107,7 +134,7 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
             ctx.traced.tools_invoked = list(hook.tools_invoked)
         update_turn(tools_invoked=list(ctx.traced.tools_invoked or []))
 
-    if result.record_why:
+    if result.record_why and not send_redact:
         pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
         record_why_for_completed_turn(
             user_text=ctx.user_text,

@@ -600,28 +600,32 @@ async def chat(
 
     settings, config = bootstrap_hearth_nb(settings)
     provider = _provider(config, settings)
-    ctx, approval_pending_reply, approval_redact_send_history = await prepare_turn_context(
-        user_text,
-        settings=settings,
-        config=config,
-        system_prompt=system_prompt,
-        registry=registry,
-        tool_pool=tool_pool,
-        approval_gate=approval_gate,
-        chat_id=chat_id,
-        prior_messages=prior_messages,
-        integrity_state=integrity_state,
-        channel_deliveries=channel_deliveries,
-        trace_channel=trace_channel,
-        model_user_text=model_user_text,
-        inbound_document_view=inbound_document_view,
-        uploaded_file_context=uploaded_file_context,
-        turn_route=turn_route,
-        source_message_id=source_message_id,
-        reply_target_text=reply_target_text,
-        user_id=user_id,
-        provider=provider,
+    ctx, approval_pending_reply, approval_redact_send_history, undo_immediate_reply = (
+        await prepare_turn_context(
+            user_text,
+            settings=settings,
+            config=config,
+            system_prompt=system_prompt,
+            registry=registry,
+            tool_pool=tool_pool,
+            approval_gate=approval_gate,
+            chat_id=chat_id,
+            prior_messages=prior_messages,
+            integrity_state=integrity_state,
+            channel_deliveries=channel_deliveries,
+            trace_channel=trace_channel,
+            model_user_text=model_user_text,
+            inbound_document_view=inbound_document_view,
+            uploaded_file_context=uploaded_file_context,
+            turn_route=turn_route,
+            source_message_id=source_message_id,
+            reply_target_text=reply_target_text,
+            user_id=user_id,
+            provider=provider,
+        )
     )
+    if undo_immediate_reply is not None:
+        return undo_immediate_reply
     return await run_chat_handler_pipeline(
         ctx,
         approval_pending_reply=approval_pending_reply,

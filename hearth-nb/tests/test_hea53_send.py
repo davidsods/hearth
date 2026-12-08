@@ -592,6 +592,50 @@ async def test_deterministic_send_chat_redacts_sqlite_and_thread_history(
         server.stop()
 
 
+@pytest.mark.asyncio
+async def test_deterministic_send_writes_no_raw_why_events(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb import tracing as trace_db
+    from hearth_nb.app import chat
+    from hearth_nb.why_command import HEARTH_NB_WHY_ENABLED_ENV
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "why-victim@example.com"
+    secret_body = "why-store must not keep this send body raw"
+    user_line = f"Email {secret_addr} with {secret_body}"
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv(HEARTH_NB_WHY_ENABLED_ENV, "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-why-send")
+
+        from hearth_nb.app import load_settings
+
+        rt = trace_db.get_tracing(load_settings())
+        assert rt is not None
+        turn = rt.store.recent_turns(1)[0]
+        events = rt.store.events_for(turn["trace_id"]) or []
+        blob = " ".join(str(ev) for ev in events)
+        assert secret_addr not in blob
+        assert secret_body not in blob
+        assert "send_outbound_message" not in blob or secret_body not in blob
+    finally:
+        server.stop()
+
+
 def _script_server():
     from hearth_nb.acceptance.suite import load_handlers
 

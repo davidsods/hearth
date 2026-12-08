@@ -14,7 +14,7 @@ from hearth_nb.prompts.loader import (
     log_turn_system_prompt,
 )
 from hearth_nb.tools.registry import offered_tool_names
-from hearth_nb.turn.completion import reset_turn_context_vars
+from hearth_nb.turn.completion import cleanup_agent_loop_turn
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 from hearth_nb.turn_trace import update_turn
@@ -165,13 +165,7 @@ class AgentLoopHandler:
                         )
                 result.final_content = grounded
         finally:
-            await reset_turn_context_vars(
-                ctx,
-                reset_pref_memory=True,
-                reset_fetch=True,
-                reset_briefing=True,
-            )
-            await ctx.provider.aclose()
+            await cleanup_agent_loop_turn(ctx)
 
         assert result is not None
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
@@ -202,14 +196,15 @@ class AgentLoopHandler:
             else:
                 ctx.traced.final_reply = result.final_content
             ctx.traced.tools_invoked = list(tracing_hook.tools_invoked)
-        pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
-        record_why_for_completed_turn(
-            user_text=ctx.user_text,
-            tool_results=state.tool_results,
-            pref_store=pref_store,
-            early_reply=False,
-            doc_filename=ctx.doc_view.filename if ctx.doc_view is not None else None,
-        )
+        if not send_history_redact:
+            pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
+            record_why_for_completed_turn(
+                user_text=ctx.user_text,
+                tool_results=state.tool_results,
+                pref_store=pref_store,
+                early_reply=False,
+                doc_filename=ctx.doc_view.filename if ctx.doc_view is not None else None,
+            )
         if result.final_content and not result.error:
             _remember_turn(
                 ctx.history,

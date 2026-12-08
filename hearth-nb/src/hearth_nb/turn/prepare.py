@@ -47,7 +47,7 @@ async def prepare_turn_context(
     reply_target_text: str | None,
     user_id: str | None,
     provider: Any,
-) -> tuple[TurnContext, str | None, bool]:
+) -> tuple[TurnContext, str | None, bool, str | None]:
     """Return context and an optional approval-pending reply (handled outside main trace)."""
     from hearth_nb.skills import loader as skill_loader
 
@@ -95,7 +95,7 @@ async def prepare_turn_context(
                 reply_target_text=reply_target_text,
                 user_id=user_id,
             )
-            return ctx, pending_reply, send_approval_turn
+            return ctx, pending_reply, send_approval_turn, None
 
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
@@ -180,6 +180,51 @@ async def prepare_turn_context(
         from hearth_nb.browser.runtime import begin_browser_turn
 
         begin_browser_turn(user_text)
+    from hearth_nb.undo_turn import try_undo_turn_reply
+
+    undo_reply = try_undo_turn_reply(
+        user_text, chat_id=chat_id, source_message_id=source_message_id
+    )
+    if undo_reply is not None:
+        from hearth_nb.document_memory import hearth_db_store
+        from hearth_nb.finalize_reply import finalize_turn_reply as finalize_undo_reply
+
+        finalized = finalize_undo_reply(
+            user_text,
+            undo_reply,
+            tool_results=[],
+            memory=hearth_db_store(settings.data_dir),
+        )
+        set_reminder_turn_context(None)
+        if history is not None:
+            from hearth_nb.app import _remember_turn
+
+            _remember_turn(history, user_text, finalized)
+        state = integrity_state or TurnIntegrityState(user_text=user_text)
+        ctx = TurnContext(
+            user_text=user_text,
+            settings=settings,
+            config=config,
+            chat_id=chat_id,
+            trace_channel=trace_channel,
+            history=history,
+            turn_route=turn_route,
+            provider=provider,
+            registry=registry or ToolRegistry(),
+            approval_gate=approval_gate,
+            state=state,
+            prior_messages=prior_messages,
+            channel_deliveries=channel_deliveries,
+            system_prompt=system_prompt,
+            model_user_text=model_user_text,
+            doc_view=doc_view,
+            file_context=file_context,
+            source_message_id=source_message_id,
+            reply_target_text=reply_target_text,
+            user_id=user_id,
+        )
+        return ctx, None, False, finalized
+
     from hearth_nb import app as hearth_app
 
     if registry is None:
@@ -237,4 +282,4 @@ async def prepare_turn_context(
         reply_target_text=reply_target_text,
         user_id=user_id,
     )
-    return ctx, None, False
+    return ctx, None, False, None

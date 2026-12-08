@@ -28,14 +28,6 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
     handlers = registered_handlers()
     by_name = {h.name: h for h in handlers}
 
-    undo = by_name["undo"]
-    if undo.match(ctx):
-        outcome = await undo.handle(ctx)
-        if outcome is not None:
-            if outcome.skip_turn_completion:
-                return outcome.reply
-            return await complete_handler_path(ctx, outcome)
-
     briefing = by_name["briefing_setup"]
     if briefing.match(ctx):
         await briefing.handle(ctx)
