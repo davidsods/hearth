@@ -450,7 +450,8 @@ class HearthTelegramChannel(TelegramChannel):
 
         if photos_enabled():
             photo = getattr(message, "photo", None)
-            if photo is not None:
+            # python-telegram-bot sets ``photo`` to an empty tuple on text messages.
+            if photo:
                 await self._process_inbound_photo(message, int(chat_id), photo)
                 return
         document = getattr(message, "document", None)
