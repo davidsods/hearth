@@ -388,7 +388,7 @@ def serve_proxy(host: str = "127.0.0.1", port: int | None = None) -> ThreadingTC
 
 def _start_permit_server() -> _PermitUnixServer | None:
     path = os.environ.get(_SOCKET_ENV, "").strip()
-    if not path or not _expected_token():
+    if not path:
         return None
     remove_legacy_permits_file()
     _get_registry().clear()

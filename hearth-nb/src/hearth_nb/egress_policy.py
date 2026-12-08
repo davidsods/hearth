@@ -335,12 +335,12 @@ def user_egress_tool(
     call_id = secrets.token_hex(8)
     log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
     token = _TOOL_CALL_ID.set(call_id)
-    with tool_enforce_context(tool, declared_hosts=declared_hosts):
-        try:
+    try:
+        with tool_enforce_context(tool, declared_hosts=declared_hosts):
             yield
-        finally:
-            _TOOL_CALL_ID.reset(token)
-            log_tool_phase("end", tool, call_id=call_id)
+    finally:
+        _TOOL_CALL_ID.reset(token)
+        log_tool_phase("end", tool, call_id=call_id)
 
 
 @contextmanager
