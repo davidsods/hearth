@@ -102,28 +102,18 @@ def format_skills_block(skills_section: str | None = None) -> str:
     return "Enabled skills:\n(none)"
 
 
-_BROWSER_READ_TOOL_NAMES = frozenset({
-    "browser_open",
-    "browser_read",
-    "browser_extract",
-    "browser_find_links",
-})
-
-
 def format_browser_read_tools_block(offered_tool_names: list[str] | None) -> str | None:
-    """Override static web-fetch guidance when only read-only browser tools are offered."""
+    """Append browser-only guidance when this turn offers browser_* tools, not research_web_page."""
     if not offered_tool_names:
         return None
     offered = set(offered_tool_names)
-    if not _BROWSER_READ_TOOL_NAMES.intersection(offered):
+    if not any(name.startswith("browser_") for name in offered):
         return None
-    if "research_web_page" in offered:
+    if "research_web_page" in offered or "search_web" in offered:
         return None
     return (
-        "Read-only browser mode this turn: the static web guidance above does not apply. "
-        "Open pages with browser_open, list links with browser_find_links, and read text with "
-        "browser_read (or browser_extract for a selector). Invoke those tools through the tool "
-        "interface only — never type tool names, JSON, or parenthetical call syntax in your reply."
+        "Read-only browser mode: use browser_open, browser_find_links, and browser_read "
+        "(or browser_extract). Call tools via the tool interface, not plain-text call syntax."
     )
 
 

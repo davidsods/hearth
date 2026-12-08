@@ -144,6 +144,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._scope: BrowserHostScope | None = None
         self._route_policy_installed = False
         self._popup_handler_installed = False
+        self._primary_adopt_next_page = False
         self._profile_dir: Path | None = None
 
     async def _ensure(self) -> str | None:
@@ -169,8 +170,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._context = self._browser
             await self._install_route_policy()
             stale_pages = list(self._context.pages)
-            self._page = await self._context.new_page()
-            self._wire_page_handlers(self._page)
+            self._page = await self._new_primary_page()
             for page in stale_pages:
                 if page is not self._page:
                     await close_unexpected_page(page, primary_page=self._page)
@@ -206,6 +206,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return
 
         async def _on_page(page: Any) -> None:
+            if self._primary_adopt_next_page:
+                self._page = page
+                self._wire_page_handlers(page)
+                return
             await close_unexpected_page(page, primary_page=self._page)
             if page is not self._page:
                 return
@@ -213,6 +217,18 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
         self._context.on("page", _on_page)
         self._popup_handler_installed = True
+
+    async def _new_primary_page(self) -> Any:
+        assert self._context is not None
+        self._primary_adopt_next_page = True
+        try:
+            page = await self._context.new_page()
+        finally:
+            self._primary_adopt_next_page = False
+        if self._page is not page:
+            self._page = page
+            self._wire_page_handlers(page)
+        return page
 
     def _primary_page_closed(self) -> bool:
         if self._page is None:
@@ -232,8 +248,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if self._context is None:
             return "TOOL_ERROR: browser_open failed (no context)"
         if self._primary_page_closed():
-            self._page = await self._context.new_page()
-            self._wire_page_handlers(self._page)
+            await self._new_primary_page()
         return None
 
     @staticmethod
@@ -249,8 +264,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         last_exc: BaseException | None = None
         for _ in range(2):
             if self._primary_page_closed():
-                self._page = await self._context.new_page()
-                self._wire_page_handlers(self._page)
+                await self._new_primary_page()
             assert self._page is not None
             try:
                 return await self._page.goto(
@@ -306,6 +320,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self.page = None
             self._route_policy_installed = False
             self._popup_handler_installed = False
+            self._primary_adopt_next_page = False
 
 
 async def get_browser_backend() -> BrowserBackend:

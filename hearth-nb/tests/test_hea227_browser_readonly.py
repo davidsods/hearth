@@ -420,6 +420,41 @@ def test_popup_page_handler_keeps_primary_closes_popups() -> None:
     assert popup.closed
 
 
+def test_goto_with_recovery_adopts_page_when_popup_handler_fires_sync() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext(fire_page_event_on_new_page=True)
+    backend._context = ctx
+    asyncio.run(backend._install_popup_page_handler())
+
+    dead = _MockPage()
+    dead.closed = True
+    backend._page = dead
+
+    class _RecoveryPage(_MockPage):
+        async def goto(self, url: str, **kwargs: object) -> object:
+            class _Resp:
+                status = 200
+
+            return _Resp()
+
+    ctx.pages = [backend._page]
+
+    async def _new_page_during_recovery() -> _RecoveryPage:
+        ctx.new_page_calls += 1
+        page = _RecoveryPage()
+        ctx.pages.append(page)
+        if ctx.page_handler is not None:
+            await ctx.page_handler(page)
+        return page
+
+    ctx.new_page = _new_page_during_recovery  # type: ignore[method-assign]
+
+    asyncio.run(backend._goto_with_recovery("https://shop.example/"))
+    assert backend._page is not None
+    assert not backend._page.closed
+    assert isinstance(backend._page, _RecoveryPage)
+
+
 def test_goto_with_recovery_reopens_after_target_closed() -> None:
     backend = PlaywrightBrowserBackend()
     ctx = _MockContext()
@@ -669,19 +704,22 @@ def test_browser_read_system_prompt_overrides_fetch_guidance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hearth_nb.app import load_settings
-    from hearth_nb.prompts.loader import compose_hearth_system_prompt
+    from hearth_nb.prompts.loader import (
+        compose_hearth_system_prompt,
+        format_browser_read_tools_block,
+    )
     from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     settings = load_settings()
     browser_names = sorted(BROWSER_READ_INTENT_TOOLS)
+    browser_block = format_browser_read_tools_block(browser_names)
+    assert browser_block is not None
+    assert "browser_open" in browser_block
     system = compose_hearth_system_prompt(settings, offered_tool_names=browser_names)
-    assert "Read-only browser mode this turn" in system
-    assert "tool interface only" in system
+    assert browser_block in system
 
-    mixed = compose_hearth_system_prompt(
-        settings,
-        offered_tool_names=["research_web_page", "browser_open"],
-    )
-    assert "Read-only browser mode this turn" not in mixed
+    assert format_browser_read_tools_block(["research_web_page", "browser_open"]) is None
+    assert format_browser_read_tools_block(["search_web", "browser_open"]) is None
+    assert format_browser_read_tools_block(["search_web", "research_web_page"]) is None
