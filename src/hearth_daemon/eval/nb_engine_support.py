@@ -60,7 +60,7 @@ def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -
     if config.engine != "nb":
         return None
     meta = case_metadata if isinstance(case_metadata, dict) else {}
-    if meta.get("engine_supported") is False:
+    if _metadata_engine_supported(meta) is False:
         return "engine_supported=false"
     if config.test_model is not None:
         return "nb engine does not run pydantic-ai TestModel (--mock)"
@@ -75,7 +75,7 @@ def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -
         (parsed.seed_messages, "seed_messages"),
         (parsed.peer_seed_messages, "peer_seed_messages"),
     ):
-        if field and not _nb_notebook_multiturn_allowed(meta, parsed, label):
+        if field and not _nb_multiturn_setup_allowed(meta, parsed, label):
             return f"multi-turn setup {label} is an nb cutover gap"
     if parsed.with_poisoned_history or parsed.poison_peer_chat:
         return "poisoned-history fixtures are an nb cutover gap"
@@ -108,10 +108,49 @@ def _nb_notes_enabled() -> bool:
         return False
 
 
-def _nb_notebook_multiturn_allowed(meta: dict, parsed: HearthEvalInputs, label: str) -> bool:
+def _nb_thread_history_enabled() -> bool:
+    try:
+        from hearth_nb.thread_history import thread_history_enabled
+
+        return thread_history_enabled()
+    except ImportError:
+        return False
+
+
+def _metadata_engine_supported(meta: dict) -> bool | None:
+    flag = meta.get("engine_supported_when")
+    if flag:
+        if str(flag) in {
+            "HEARTH_NB_HISTORY_ENABLED",
+            "HEARTH_NB_THREAD_HISTORY_ENABLED",
+        }:
+            return _nb_thread_history_enabled()
+        return os.getenv(str(flag), "").strip().lower() in {"1", "true", "yes", "on"}
+    if "engine_supported" in meta:
+        value = meta.get("engine_supported")
+        if value is None:
+            return None
+        return bool(value)
+    return None
+
+
+def _nb_multiturn_setup_allowed(meta: dict, parsed: HearthEvalInputs, label: str) -> bool:
+    area = str(meta.get("area") or "")
+    blocked_mix = parsed.restart_before_prompt or (
+        sum(
+            bool(x)
+            for x in (parsed.pre_turns, parsed.seed_messages, parsed.peer_seed_messages)
+        )
+        > 1
+    )
+    if area == "multi-turn" and _nb_thread_history_enabled():
+        if label == "pre_turns" and parsed.pre_turns:
+            return not blocked_mix and not parsed.seed_messages and not parsed.peer_seed_messages
+        if label == "seed_messages" and parsed.seed_messages:
+            return not blocked_mix and not parsed.pre_turns and not parsed.peer_seed_messages
+        return False
     if not _nb_notes_enabled():
         return False
-    area = str(meta.get("area") or "")
     if area not in {"notes", "people"}:
         return False
     if label == "pre_turns" and parsed.pre_turns:

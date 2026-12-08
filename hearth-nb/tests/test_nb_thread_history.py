@@ -12,7 +12,7 @@ from openai import AsyncOpenAI
 from hearth_nb.app import chat
 from hearth_nb.documents.prompt import DocumentView
 
-FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
+FLAG = "HEARTH_NB_HISTORY_ENABLED"
 SYSTEM = "You are Hearth."
 
 
@@ -144,11 +144,40 @@ def test_other_chat_history_never_appears_in_turn_context(model, monkeypatch):
     assert requests[-1]["messages"] == _messages(("user", "What do you see?"))
 
 
+def test_legacy_thread_history_flag_alias(model, monkeypatch):
+    requests, replies = model
+    monkeypatch.delenv(FLAG, raising=False)
+    monkeypatch.setenv("HEARTH_NB_THREAD_HISTORY_ENABLED", "1")
+    replies.extend(["The answer is blue.", "Understood."])
+    _chat("What color is it?")
+    _chat("Continue")
+    assert requests[-1]["messages"] == _messages(
+        ("user", "What color is it?"),
+        ("assistant", "The answer is blue."),
+        ("user", "Continue"),
+    )
+
+
+def test_m0004_migration_idempotent_when_storing_turns(model, monkeypatch, tmp_path):
+    requests, replies = model
+    monkeypatch.setenv(FLAG, "1")
+    replies.extend(["Hello.", "Sure."])
+    _chat("Hi")
+    db = tmp_path / "data" / "nb" / "hearth.db"
+    assert db.is_file()
+    rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
+    assert [int(row[0]) for row in rows] == [1, 2, 3, 4]
+    _chat("Again")
+    rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
+    assert [int(row[0]) for row in rows] == [1, 2, 3, 4]
+
+
 @pytest.mark.parametrize("value", [None, "0", "false", "no", "off"])
 def test_flag_off_does_not_replay_or_store_history(model, monkeypatch, tmp_path, value):
     requests, replies = model
     if value is None:
         monkeypatch.delenv(FLAG, raising=False)
+        monkeypatch.delenv("HEARTH_NB_THREAD_HISTORY_ENABLED", raising=False)
     else:
         monkeypatch.setenv(FLAG, value)
     replies.extend(["Would you like the compact layout?", "What do you mean?"])

@@ -1,4 +1,8 @@
-"""Forward-only numbered migrations tracked in ``hearth_schema_version``."""
+"""Forward-only numbered migrations tracked in ``hearth_schema_version``.
+
+Migration numbers may skip in older builds; the runner applies every
+registered version that is not yet recorded, in ascending order.
+"""
 
 from __future__ import annotations
 
@@ -9,17 +13,19 @@ from typing import Callable
 from hearth_nb.store.migrations.m0001_core_tables import upgrade as _migrate_1
 from hearth_nb.store.migrations.m0002_notebook import upgrade as _migrate_2
 from hearth_nb.store.migrations.m0003_persisted_approvals import upgrade as _migrate_3
+from hearth_nb.store.migrations.m0004_chat_history import upgrade as _migrate_4
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
-# Append-only: never reorder or remove entries.
-_MIGRATIONS: tuple[MigrationFn, ...] = (
-    _migrate_1,
-    _migrate_2,
-    _migrate_3,
-)
+# Append-only: never remove a version key. Gaps are intentional (e.g. ship m0004 before m0003).
+_MIGRATIONS_BY_VERSION: dict[int, MigrationFn] = {
+    1: _migrate_1,
+    2: _migrate_2,
+    3: _migrate_3,
+    4: _migrate_4,
+}
 
-CURRENT_SCHEMA_VERSION: int = len(_MIGRATIONS)
+CURRENT_SCHEMA_VERSION: int = max(_MIGRATIONS_BY_VERSION)
 
 
 class SchemaTooNewError(RuntimeError):
@@ -30,7 +36,7 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
-def _installed_version(conn: sqlite3.Connection) -> int:
+def _installed_versions(conn: sqlite3.Connection) -> set[int]:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS hearth_schema_version (
@@ -39,23 +45,32 @@ def _installed_version(conn: sqlite3.Connection) -> int:
         )
         """
     )
-    row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
-    return int(row[0] or 0)
+    return {
+        int(row[0])
+        for row in conn.execute("SELECT version FROM hearth_schema_version")
+    }
 
 
 def apply_migrations(conn: sqlite3.Connection) -> None:
     """Apply pending migrations atomically; safe to call on every open."""
     while True:
-        installed = _installed_version(conn)
-        if installed > CURRENT_SCHEMA_VERSION:
+        installed = _installed_versions(conn)
+        if installed and max(installed) > CURRENT_SCHEMA_VERSION:
             raise SchemaTooNewError(
-                f"hearth.db schema version {installed} is newer than this engine "
+                f"hearth.db schema version {max(installed)} is newer than this engine "
                 f"(supports up to {CURRENT_SCHEMA_VERSION}); upgrade hearth-nb before starting"
             )
-        if installed >= CURRENT_SCHEMA_VERSION:
+        pending = sorted(v for v in _MIGRATIONS_BY_VERSION if v not in installed)
+        if not pending:
+            unknown = {v for v in installed if v not in _MIGRATIONS_BY_VERSION}
+            if unknown and max(unknown) > CURRENT_SCHEMA_VERSION:
+                raise SchemaTooNewError(
+                    f"hearth.db has unknown schema version(s) {sorted(unknown)}; "
+                    f"upgrade hearth-nb before starting"
+                )
             return
 
-        target = installed + 1
+        target = pending[0]
         conn.execute("BEGIN IMMEDIATE")
         try:
             if conn.execute(
@@ -65,7 +80,7 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
                 conn.commit()
                 continue
 
-            _MIGRATIONS[target - 1](conn)
+            _MIGRATIONS_BY_VERSION[target](conn)
             conn.execute(
                 "INSERT INTO hearth_schema_version (version, applied_at) VALUES (?, ?)",
                 (target, _utc_now()),

@@ -1,0 +1,68 @@
+# HEA-194 — multi-turn Ollama context on hearth-nb (Mac eval).
+# Requires HEARTH_NB_HISTORY_ENABLED=1 (default off in production).
+# HEA-70 thread-summary folding is not ported to nb; see gap metadata on the last case.
+name: hearth-hea194-multiturn
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea194-cancel-it-after-reminder-list
+    inputs:
+      prompt: Cancel it
+      preturns:
+        - List my reminders
+    metadata:
+      area: multi-turn
+      source: HEA-194
+      engine_supported_when: HEARTH_NB_HISTORY_ENABLED
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: greeting_short
+          require_substrings:
+            - cancel
+  - name: hea194-summarize-that-after-document
+    inputs:
+      prompt: Summarize that in one sentence.
+      seed_messages:
+        - role: user
+          content: What is in the attached document?
+        - role: assistant
+          content: The memo outlines a library renovation scheduled for July.
+    metadata:
+      area: multi-turn
+      source: HEA-194
+      engine_supported_when: HEARTH_NB_HISTORY_ENABLED
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: no_web_tool
+          require_substrings:
+            - library
+  - name: hea194-yes-no-followup
+    inputs:
+      prompt: "Yes"
+      preturns:
+        - Help me choose a layout
+    metadata:
+      area: multi-turn
+      source: HEA-194
+      engine_supported_when: HEARTH_NB_HISTORY_ENABLED
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: greeting_short
+  - name: hea194-hea70-thread-summary-gap
+    inputs:
+      prompt: What have we been talking about?
+    metadata:
+      area: multi-turn
+      source: HEA-194
+      expected_skip: true
+      expected_skip_reason: >-
+        HEA-70 thread-summary cases in evals/reliability-thread-summary.yaml are not
+        ported to hearth-nb (no HEARTH_THREAD_SUMMARY on nb). Nb history trims turn
+        pairs only: hea70-short-thread-no-summary, hea70-long-thread-fact-survives,
+        hea70-recap-what-have-we-been-talking-about, hea70-summary-within-token-budget,
+        hea70-summary-redacts-secrets, hea70-summary-failure-trims,
+        hea70-summary-rejects-invented-facts.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: unused

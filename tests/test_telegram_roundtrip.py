@@ -24,6 +24,7 @@ if str(_NB_SRC) not in sys.path:
 SMOKE = REPO / "evals" / "roundtrip" / "smoke.yaml"
 FULL = REPO / "evals" / "roundtrip" / "full.yaml"
 DOCUMENTS = REPO / "evals" / "roundtrip" / "documents.yaml"
+MULTITURN = REPO / "evals" / "roundtrip" / "multiturn.yaml"
 TOKEN = "123456789:ABCDEFGHIJKLMNOPQRSTUVWX"
 TEST_BOT = "@hearth_test_davidsods_bot"
 
@@ -337,6 +338,18 @@ def test_documents_suite_loads_fixture_paths() -> None:
     preference, math = suite.cases[-2:]
     assert math.earlier_document_case is preference
     assert not math.needs_trace
+
+
+def test_multiturn_roundtrip_suite_loads_in_order() -> None:
+    suite = load_suite(MULTITURN)
+    names = [case.name for case in suite.cases]
+    assert names == [
+        "layout-prompt",
+        "layout-yes",
+        "reminder-list",
+        "reminder-cancel-it",
+    ]
+    assert suite.repeats == 2
 
 
 def test_smoke_messages_hit_expected_code_paths() -> None:
