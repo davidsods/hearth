@@ -1,0 +1,11 @@
+# HEA-87 live Telegram photo round trip (receipt OCR). Requires on the Mac:
+#   HEARTH_NB_PHOTOS_ENABLED=1, hearth-nb[macos] with ocrmac, and a running nb bot.
+name: photos
+cases:
+  - name: photo-receipt-total
+    document: evals/fixtures/photos/receipt.png
+    caption: "What is the TOTAL amount on this receipt? Reply with the number only."
+    expect_regex: "42\\.50"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true

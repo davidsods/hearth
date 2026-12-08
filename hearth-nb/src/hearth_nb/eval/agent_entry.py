@@ -161,7 +161,27 @@ async def run_nb_full_agent_turn(
             meta = injection_case_metadata() or {}
             eval_channel = str(meta.get("channel") or "").strip().lower()
             prior = _prior_messages_from_eval_memory(runtime, chat_id)
-            if eval_channel == "telegram":
+            photo_path = meta.get("photo_path")
+            if (
+                inbound_document is None
+                and isinstance(photo_path, str)
+                and photo_path.strip()
+                and eval_channel != "telegram"
+            ):
+                from hearth_nb.photos import photos_enabled
+
+                if not photos_enabled():
+                    return unsupported_eval_output("PHOTOS is off for a photo eval case")
+                from hearth_nb.eval.photo_eval import deliver_eval_photo_turn
+
+                turn_call = deliver_eval_photo_turn(
+                    nb_settings,
+                    chat_id,
+                    prompt,
+                    photo_path.strip(),
+                    approval_gate=gate,
+                )
+            elif eval_channel == "telegram":
                 from hearth_nb.eval.telegram_entry import run_eval_telegram_turn
 
                 nb_document = None
