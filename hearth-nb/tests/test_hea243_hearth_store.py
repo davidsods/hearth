@@ -28,15 +28,13 @@ FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
 SYSTEM = "You are Hearth."
 
 
-def _concurrent_open_worker(db_path: str, errors: object) -> None:
-    try:
-        from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
-
-        reset_hearth_db_cache_for_tests()
-        open_hearth_connection(Path(db_path))
-        errors.put("")  # type: ignore[attr-defined]
-    except Exception as exc:  # noqa: BLE001
-        errors.put(str(exc))  # type: ignore[attr-defined]
+_OPEN_HEARTH_DB_SNIPPET = """
+from pathlib import Path
+import sys
+from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
+reset_hearth_db_cache_for_tests()
+open_hearth_connection(Path(sys.argv[1]))
+"""
 
 
 def test_migrations_from_empty(tmp_path: Path) -> None:
@@ -178,21 +176,22 @@ def test_open_hearth_connection_reuses_registered_handle(tmp_path: Path) -> None
 
 
 def test_concurrent_first_open_from_two_processes(tmp_path: Path) -> None:
-    import multiprocessing as mp
+    import subprocess
+    import sys
 
     db = tmp_path / "concurrent.db"
-    ctx = mp.get_context("spawn")
-    errors: mp.Queue[str] = ctx.Queue()
-    processes = [
-        ctx.Process(target=_concurrent_open_worker, args=(str(db), errors)) for _ in range(2)
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", _OPEN_HEARTH_DB_SNIPPET, str(db)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
     ]
-    for proc in processes:
-        proc.start()
-    for proc in processes:
-        proc.join(timeout=60)
-        assert proc.exitcode == 0
-    drain = [errors.get_nowait() for _ in range(2)]
-    assert drain == ["", ""]
+    for proc in procs:
+        _stderr = proc.communicate(timeout=60)[1]
+        assert proc.returncode == 0, _stderr
     conn = sqlite3.connect(db)
     try:
         row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
