@@ -13,6 +13,10 @@ from hearth_nb.action_verify import (
 from hearth_nb.approval_outcome_reply import finalize_approval_outcome_reply_if_enabled
 from hearth_nb.approval_prompt import merge_model_reply_with_approval_prompt
 from hearth_nb.preference_turn import finalize_preference_turn_reply_if_enabled
+from hearth_nb.reply_prompt_guard import (
+    block_system_prompt_leak_reply,
+    reply_looks_like_system_prompt_leak,
+)
 from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.shortcut_reply import (
@@ -41,6 +45,27 @@ from hearth_nb.web_turn_reply import (
     reply_shares_fetched_page,
     sources_for_reply,
 )
+
+
+def _approval_reply_when_leak_blocked(
+    reply: str,
+    tool_results: Sequence[ToolResultRecord],
+) -> str | None:
+    """Prefer gate copy over the leak safe-line when approval is still pending."""
+    from hearth_nb.action_verify import _send_tool_records, msg_send_approval_pending
+
+    if not reply_looks_like_system_prompt_leak(reply):
+        return None
+    pending = [
+        rec for rec in _send_tool_records(tool_results) if rec.status == "approval_required"
+    ]
+    if pending:
+        rec = pending[-1]
+        return msg_send_approval_pending(rec.name, rec.content)
+    for rec in reversed(list(tool_results)):
+        if rec.status == "approval_required":
+            return msg_send_approval_pending(rec.name, rec.content)
+    return None
 
 
 def _append_failed_url_notices(text: str, failed: Sequence[str]) -> str:
@@ -100,6 +125,7 @@ def finalize_turn_reply(
     tool_results: Sequence[ToolResultRecord],
     memory: Any | None = None,
     pattern_saved: tuple[str, str] | None = None,
+    system_prompt: str | None = None,
 ) -> str:
     text = finalize_stub_capability_turn_reply(
         user_text, reply or "", tool_results=tool_results
@@ -161,6 +187,11 @@ def finalize_turn_reply(
     )
     text = finalize_approval_outcome_reply_if_enabled(text, tool_results)
     text = merge_model_reply_with_approval_prompt(text, tool_results)
+    approval_over_leak = _approval_reply_when_leak_blocked(text, tool_results)
+    if approval_over_leak is not None:
+        text = approval_over_leak
+    else:
+        text = block_system_prompt_leak_reply(text, system_prompt=system_prompt)
     text = finalize_shortcut_turn_reply_if_enabled(
         user_text, text, tool_results=tool_results
     )

@@ -658,6 +658,7 @@ async def deliver_turn(
     message: InboundMessage,
     *,
     integrity_out: list | None = None,
+    prior_messages: list[tuple[str, str]] | None = None,
 ) -> None:
     """Run one bus message through chat() and send the finalized reply once."""
     remember_token_for_traces(settings, token)
@@ -774,6 +775,7 @@ async def _deliver_turn_body(
             source_message_id=source_message_id,
             reply_target_text=reply_target_text,
             integrity_state=integrity_state,
+            prior_messages=prior_messages,
         )
     except Exception:
         logger.exception("telegram turn failed")
