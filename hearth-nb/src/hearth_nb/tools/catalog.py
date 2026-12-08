@@ -55,7 +55,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
     ToolCatalogEntry(
         "send_outbound_message",
         "disabled",
-        "Offered when HEARTH_NB_GATED_SEND_ENABLED is on. Delivery stays off.",
+        "Outbound send when HEARTH_NB_SEND_ENABLED or stub when HEARTH_NB_GATED_SEND_ENABLED.",
     ),
     ToolCatalogEntry(
         "search_local_files",
@@ -262,9 +262,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
     if entry.name in _LIST_TOOLS:
         return nb_lists_enabled()
     if entry.name == "send_outbound_message":
+        from hearth_nb.send.flags import nb_send_enabled
         from hearth_nb.tools.gated_send import gated_send_enabled
 
-        return gated_send_enabled()
+        return nb_send_enabled() or gated_send_enabled()
     if entry.name in _SKILL_TOOLS:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
