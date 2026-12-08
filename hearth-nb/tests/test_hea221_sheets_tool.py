@@ -13,7 +13,6 @@ from hearth_nb.app import chat, load_settings
 from hearth_nb.document_memory import HearthDbStore, document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
-from hearth_nb.documents.prompt import user_messages_for_document_view
 from hearth_nb.documents.sheets import (
     SHEET_MAX_ROWS,
     SpreadsheetStoreError,

@@ -334,7 +334,7 @@ def test_web_roundtrip_rejects_stray_citation_markers() -> None:
 def test_documents_suite_loads_fixture_paths() -> None:
     suite = load_suite(DOCUMENTS)
     documents = [case for case in suite.cases if case.sends_document]
-    assert len(documents) == 4
+    assert len(documents) == 5
     for case in documents:
         assert case.document_path is not None
         assert case.document_path.is_file()
@@ -1227,6 +1227,8 @@ def test_document_case_roundtrip(
                 continue
             if case.name == "doc-save-preference":
                 return preference_reply
+            if case.name == "doc-csv-sales-sum":
+                return "The total of the Sales column is 60."
             if case.name == "math-after-doc":
                 return math_reply
             if not case.sends_document or case.document_path is None:
@@ -1274,7 +1276,7 @@ def test_document_case_roundtrip(
     )
     if failed_case and failure:
         assert failure in attempts[failed_case]["failures"][0]
-    assert len(client.files) == 4
+    assert len(client.files) == 5
     assert client.sent == ["What is 17 * 23?"]
     assert attempts["doc-txt-needle"]["overhead_s"] is not None
     assert attempts["math-after-doc"]["trace_id"] is None
