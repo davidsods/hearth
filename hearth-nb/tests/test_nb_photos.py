@@ -25,6 +25,7 @@ from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 _REPO = Path(__file__).resolve().parents[2]
 _RECEIPT = _REPO / "evals/fixtures/photos/receipt.png"
+_SIGN = _REPO / "evals/fixtures/photos/sign.png"
 _BLANK = _REPO / "evals/fixtures/photos/blank.png"
 
 
@@ -45,6 +46,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", base_url)
     monkeypatch.setenv("HEARTH_NB_PHOTOS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
 
 
 def _combined_user_prompt(fake_ollama: FakeOllamaServer) -> str:
@@ -186,6 +188,52 @@ def test_make_download_dir_uses_mode_0700(tmp_path: Path) -> None:
     root = data_dir / "inbound-tmp"
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     assert stat.S_IMODE(tmp.stat().st_mode) == 0o700
+
+
+def test_sign_photo_after_receipt_ocr_scoped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_ollama: FakeOllamaServer,
+) -> None:
+    fake_ollama.state.set_chat_script(
+        ChatScript(replies=[{"content": "42.50"}, {"content": "HEARTH-07"}])
+    )
+    _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
+    settings = load_settings()
+    receipt_path = tmp_path / "receipt.png"
+    receipt_path.write_bytes(_RECEIPT.read_bytes())
+    sign_path = tmp_path / "sign.png"
+    sign_path.write_bytes(_SIGN.read_bytes())
+    chat_id = "chat-bleed-guard"
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What is the TOTAL?",
+            download_path=receipt_path,
+            declared_bytes=receipt_path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="TOTAL 42.50 USD"),
+            telegram_message_id="501",
+        )
+    )
+    asyncio.run(
+        deliver_inbound_photo_turn(
+            settings,
+            chat_id,
+            "What ZONE number is on the sign?",
+            download_path=sign_path,
+            declared_bytes=sign_path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="ZONE HEARTH-07"),
+            telegram_message_id="502",
+        )
+    )
+    combined = _combined_user_prompt(fake_ollama)
+    current = photo_prompt.excerpt_from_latest_current_image_text(combined)
+    assert "HEARTH-07" in current
+    assert "42.50" not in current
+    assert "scope: current" in combined
+    assert "scope: prior_replay" in combined
+    assert "telegram_message_id: 502" in combined
 
 
 def test_photo_turn_reaches_model_with_caption(
