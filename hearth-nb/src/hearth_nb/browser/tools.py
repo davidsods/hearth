@@ -14,6 +14,7 @@ from hearth_nb.browser.backend import (
     visible_text_from_html,
 )
 from hearth_nb.browser.content import wrap_browser_page_for_tool
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.runtime import browser_host_scope, browser_session, set_browser_session
 from hearth_nb.egress_policy import user_egress_tool
@@ -175,8 +176,13 @@ class BrowserFindLinksTool(Tool):
         links = extract_links(state.url, state.html)[:40]
         if not links:
             return ToolResult("No links found on the page.")
-        lines = [f"- {label or '(link)'}: {href}" for href, label in links]
-        return ToolResult("\n".join(lines))
+        lines: list[str] = []
+        for href, label in links:
+            safe_label = sanitize_document_text(label or "") or "(link)"
+            safe_href = sanitize_document_text(href or "") or href
+            lines.append(f"- {safe_label}: {safe_href}")
+        body = wrap_browser_page_for_tool(state.url, "\n".join(lines))
+        return ToolResult(body)
 
 
 def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> str:

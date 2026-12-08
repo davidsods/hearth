@@ -13,6 +13,11 @@ from urllib.parse import urljoin, urlparse
 from hearth_nb.browser.content import cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.profile import browser_profile_dir
+from hearth_nb.browser.route_policy import (
+    cancel_browser_download,
+    close_unexpected_page,
+    dispatch_browser_route,
+)
 from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.egress_hosts import host_from_https_url
 
@@ -133,6 +138,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.page: BrowserPageState | None = None
         self._active_tool = "browser_open"
         self._scope: BrowserHostScope | None = None
+        self._context_policy_installed = False
 
     async def _ensure(self) -> str | None:
         if sys.platform != "darwin":
@@ -150,33 +156,47 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 user_data_dir=str(browser_profile_dir()),
                 headless=True,
                 viewport={"width": 1280, "height": 720},
+                accept_downloads=False,
+                service_workers="block",
             )
             self._context = self._browser
             pages = self._context.pages
             self._page = pages[0] if pages else await self._context.new_page()
-            await self._install_routes(self._page)
+            await self._install_context_policy()
+            self._wire_page_handlers(self._page)
         return None
 
     def _tool_name(self) -> str:
         return self._active_tool
 
-    async def _install_routes(self, page: Any) -> None:
-        async def _route(route: Any, request: Any) -> None:
-            method = str(getattr(request, "method", "GET") or "GET").upper()
-            if method != "GET":
-                await route.fulfill(status=403, body=READ_ONLY_NAVIGATION_REFUSAL)
-                return
-            req_url = str(getattr(request, "url", "") or "")
-            host = host_from_https_url(req_url)
-            scope = self._scope
-            if host and scope is not None:
-                if not scope.may_request_host(host):
-                    await route.abort("blockedbyclient")
-                    return
-                log_browser_request_host(self._tool_name(), host)
-            await route.continue_()
+    def _wire_page_handlers(self, page: Any) -> None:
+        async def _on_download(download: Any) -> None:
+            await cancel_browser_download(download)
 
-        await page.route("**/*", _route)
+        page.on("download", _on_download)
+
+    async def _install_context_policy(self) -> None:
+        if self._context is None or self._context_policy_installed:
+            return
+
+        async def _route(route: Any, request: Any) -> None:
+            await dispatch_browser_route(
+                route,
+                request,
+                scope=self._scope,
+                tool=self._tool_name(),
+            )
+
+        await self._context.route("**/*", _route)
+
+        async def _on_page(page: Any) -> None:
+            await close_unexpected_page(page, primary_page=self._page)
+            if page is not self._page:
+                return
+            self._wire_page_handlers(page)
+
+        self._context.on("page", _on_page)
+        self._context_policy_installed = True
 
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         self._active_tool = tool
@@ -203,7 +223,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             html = html[:_MAX_PAGE_BYTES]
         text = await self._page.inner_text("body")
         text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
-        self.page = BrowserPageState(url=url, html=html, text=text)
+        final_url = str(self._page.url or url)
+        self.page = BrowserPageState(url=final_url, html=html, text=text)
         return self.page
 
     async def close(self) -> None:

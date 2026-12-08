@@ -696,10 +696,14 @@ async def chat(
             source_message_id=turn_source_id,
         )
     )
-    from hearth_nb.browser.flags import nb_browser_enabled
-    from hearth_nb.browser.runtime import begin_browser_turn
+    if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        from hearth_nb.browser.runtime import begin_browser_turn
 
-    if nb_browser_enabled():
         begin_browser_turn(user_text)
     from hearth_nb.undo_turn import try_undo_turn_reply
 
@@ -1090,13 +1094,20 @@ async def chat(
                 result.final_content = grounded
         finally:
             from hearth_nb.tools.gated import _AGENT_LOOP
-            from hearth_nb.browser.runtime import close_browser_turn_session
 
             reset_preference_turn_memory(mem_token)
             _AGENT_LOOP.reset(loop_token)
             await provider.aclose()
             set_reminder_turn_context(None)
-            await close_browser_turn_session()
+            if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }:
+                from hearth_nb.browser.runtime import close_browser_turn_session
+
+                await close_browser_turn_session()
             reset_fetch_turn_context(fetch_ctx)
             if nb_briefing_enabled():
                 set_briefing_turn_context(None)
