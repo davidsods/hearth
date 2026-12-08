@@ -211,6 +211,72 @@ hearth_nb_source_dotenv_for_cutover() {
   unset HEARTH_NB_TEST_DAEMON
 }
 
+# Allow-list only: non-secret keys needed by hearth_nb doctor / settings probes.
+hearth_nb_dotenv_key_allowed_for_doctor() {
+  local key="$1"
+  case "${key}" in
+    *_TOKEN|*_KEY|*_SECRET)
+      return 1
+      ;;
+  esac
+  case "${key}" in
+    HEARTH_DATA_DIR|\
+    HEARTH_OLLAMA_BASE_URL|HEARTH_OLLAMA_MODEL|HEARTH_OLLAMA_NUM_CTX|\
+    HEARTH_INSTALL_RAM_GB|HEARTH_OLLAMA_KEEP_ALIVE|HEARTH_OLLAMA_PRELOAD_ON_STARTUP|\
+    HEARTH_OLLAMA_REASONING_EFFORT|HEARTH_INTENT_ROUTER|\
+    HEARTH_TRACING|HEARTH_TRACING_MAX_TURNS|HEARTH_TRACING_MAX_MB|\
+    HEARTH_DOCUMENT_MAX_BYTES|HEARTH_DOCUMENT_MAX_PAGES|\
+    HEARTH_DOCUMENT_MAX_STORED_CHARS|HEARTH_DOCUMENT_EXTRACT_TIMEOUT_SEC|\
+    HEARTH_NB_DOCUMENT_QA_ENABLED|HEARTH_NB_DOC_FOLLOWUP_ENABLED|\
+    HEARTH_TELEGRAM_ALLOWED_CHAT_IDS|HEARTH_TELEGRAM_ALLOW_UNRESTRICTED)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+hearth_nb_dotenv_scan_doctor_allowlist() {
+  local env_file="$1"
+  local line key value
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "${line}" ]] && continue
+    case "${line}" in
+      "#"*) continue ;;
+    esac
+    if [[ "${line}" == export[[:space:]]* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    case "${line}" in
+      *=*) ;;
+      *) return 1 ;;
+    esac
+    key="${line%%=*}"
+    value="${line#*=}"
+    if ! hearth_nb_dotenv_key_ok "${key}" || ! hearth_nb_dotenv_value_ok "${value}"; then
+      return 1
+    fi
+    if hearth_nb_dotenv_key_allowed_for_doctor "${key}"; then
+      export "${key}=${value}"
+    fi
+  done < "${env_file}"
+  return 0
+}
+
+hearth_nb_source_dotenv_for_doctor() {
+  local env_file="${1:-}"
+  if [[ -z "${env_file}" || ! -f "${env_file}" ]]; then
+    return 0
+  fi
+  if ! hearth_nb_dotenv_scan_doctor_allowlist "${env_file}"; then
+    echo "error: refusing Application Support .env because a line is not a literal KEY=value." >&2
+    return 1
+  fi
+  return 0
+}
+
 # Match DaemonManager.environmentForNbStatus: non-secret .env keys, nb launch label.
 hearth_nb_environment_for_nb_status() {
   local app_support="$1"
@@ -225,7 +291,7 @@ hearth_nb_environment_for_nb_status() {
   export HEARTH_LAUNCH_AGENT_LABEL="com.hearth.nb"
   export HEARTH_DATA_DIR="${app_support}/data"
   if [[ -f "${env_file}" ]]; then
-    hearth_nb_source_dotenv_for_cutover "${env_file}" || return 1
+    hearth_nb_source_dotenv_for_doctor "${env_file}" || return 1
   fi
   unset HEARTH_NB_CUTOVER HEARTH_NB_TEST_DAEMON HEARTH_NB_PRODUCTION_TOKEN
   export PATH="/usr/bin:/bin:/usr/sbin:/sbin"

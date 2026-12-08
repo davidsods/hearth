@@ -173,6 +173,19 @@ final class HearthEngineStoreTests: XCTestCase {
         }
     }
 
+    func testRestoreLegacySucceedsWhenBootstrapIoErrorButLegacyIsLive() async throws {
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let service = "gui/\(getuid())/\(legacy)"
+        let plist = home.appendingPathComponent("Library/LaunchAgents/\(legacy).plist")
+        try Data("legacy-plist".utf8).write(to: plist)
+        let fake = FakeLaunchctlRunner()
+        let livePid = Int(getpid())
+        fake.responses[service] = "pid = \(livePid)\nruns = 1"
+        fake.bootstrapFailTargets.insert(service)
+        DaemonManager.launchctlRunner = fake
+        try await DaemonManager.shared.restoreLegacyDaemonForTests(from: try Data(contentsOf: plist))
+    }
+
     func testRollbackStopsAndUnloadsNbWhenCutoverOff() async throws {
         defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)

@@ -632,7 +632,15 @@ final class DaemonManager {
            await isLiveProcessRunning(label: label) {
             return
         }
-        try await bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
+        do {
+            try await bootstrapLaunchAgentWithRetry(plistURL: plist, label: label)
+        } catch {
+            if await launchctlJobRegistered(label: label),
+               await isLiveProcessRunning(label: label) {
+                return
+            }
+            throw error
+        }
         try await waitForStableProcess(label: label)
     }
 

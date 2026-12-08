@@ -307,6 +307,49 @@ def test_bootstrap_reports_interpreter_error_separately_from_refusal(tmp_path: P
     assert "interpreter error" not in missing.stderr
 
 
+def test_doctor_env_allowlist_never_exports_token_keys(tmp_path: Path) -> None:
+    app = tmp_path / "Application Support" / "Hearth"
+    app.mkdir(parents=True)
+    (app / ".env").write_text(
+        "\n".join(
+            [
+                "HEARTH_OLLAMA_MODEL=llama-test",
+                "HEARTH_TELEGRAM_BOT_TOKEN=0000000000:must-not-export",
+                "HEARTH_OLLAMA_API_KEY=must-not-export",
+                "HEARTH_NB_TOKEN_FILE=/tmp/secret.env",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    script = f"""
+set -euo pipefail
+source "{LIB}"
+export PATH="/usr/bin:/bin"
+export HOME="{tmp_path}"
+hearth_nb_environment_for_nb_status "{app}"
+printf 'MODEL=%s\\n' "${{HEARTH_OLLAMA_MODEL-}}"
+if [[ -n "${{HEARTH_TELEGRAM_BOT_TOKEN+x}}" ]]; then printf 'TG_SET\\n'; else printf 'TG_UNSET\\n'; fi
+if [[ -n "${{HEARTH_OLLAMA_API_KEY+x}}" ]]; then printf 'KEY_SET\\n'; else printf 'KEY_UNSET\\n'; fi
+if [[ -n "${{HEARTH_NB_TOKEN_FILE+x}}" ]]; then printf 'FILE_SET\\n'; else printf 'FILE_UNSET\\n'; fi
+"""
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
+    flags = [line for line in proc.stdout.splitlines() if "=" not in line]
+    assert lines["MODEL"] == "llama-test"
+    assert "TG_UNSET" in flags
+    assert "KEY_UNSET" in flags
+    assert "FILE_UNSET" in flags
+    assert "must-not-export" not in proc.stdout
+
+
 def test_nb_status_env_helper_sets_launch_label_and_data_dir(tmp_path: Path) -> None:
     app = tmp_path / "Application Support" / "Hearth"
     app.mkdir(parents=True)

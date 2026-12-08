@@ -176,6 +176,20 @@ restore_legacy_agent() {
   return 0
 }
 
+ensure_legacy_agent_running() {
+  if job_registered "${LEGACY_LABEL}" && launch_agent_has_live_pid "${LEGACY_LABEL}"; then
+    return 0
+  fi
+  if job_registered "${LEGACY_LABEL}"; then
+    launchctl kickstart -k "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
+    sleep 0.5
+    if launch_agent_has_live_pid "${LEGACY_LABEL}"; then
+      return 0
+    fi
+  fi
+  restore_legacy_agent
+}
+
 rollback_to_legacy() {
   echo "error: hearth-nb did not stay healthy; restoring ${LEGACY_LABEL}" >&2
   ensure_job_gone "${LABEL}" || return 1
@@ -268,12 +282,15 @@ run_nb_doctor() {
 if ! run_nb_doctor >/dev/null 2>&1; then
   echo "error: hearth-nb health check failed; leaving ${LEGACY_LABEL} in place" >&2
   if [[ "${LOAD}" == "1" ]]; then
-    ensure_job_gone "${LABEL}" || true
-    launchctl disable "${DOMAIN}/${LABEL}" 2>/dev/null || true
-  fi
-  rm -f "${PLIST}"
-  if [[ "${LOAD}" == "1" ]] && ! job_registered "${LEGACY_LABEL}"; then
-    restore_legacy_agent || exit 1
+    if job_registered "${LABEL}"; then
+      if ! ensure_job_gone "${LABEL}"; then
+        echo "error: ${LABEL} is still registered after bootout; refusing to change ${LEGACY_LABEL} (would run two engines)" >&2
+        exit 1
+      fi
+      launchctl disable "${DOMAIN}/${LABEL}" 2>/dev/null || true
+    fi
+    rm -f "${PLIST}"
+    ensure_legacy_agent_running || exit 1
   fi
   exit 1
 fi
@@ -311,7 +328,10 @@ if ! bootstrap_launch_agent_with_retry "${PLIST}"; then
   rollback_to_legacy || exit 1
   exit 1
 fi
-ensure_job_gone "${LEGACY_LABEL}" || exit 1
+if ! ensure_job_gone "${LEGACY_LABEL}"; then
+  rollback_to_legacy || exit 1
+  exit 1
+fi
 launchctl disable "${DOMAIN}/${LEGACY_LABEL}" 2>/dev/null || true
 if ! wait_for_stable_live_pid "${LABEL}"; then
   rollback_to_legacy || exit 1

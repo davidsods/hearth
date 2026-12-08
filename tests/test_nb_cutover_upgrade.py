@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -167,6 +168,15 @@ if [[ "$1" == "print" ]]; then
     exit 1
   fi
 fi
+if [[ "$1" == "kickstart" ]]; then
+  target="$2"
+  if [[ "$target" == *com.hearth.daemon ]]; then
+    ( exec sleep 600 ) &
+    echo $! > "$state/legacy.pid"
+    echo 1 > "$state/legacy.runs"
+    exit 0
+  fi
+fi
 if [[ "$1" == "bootout" ]]; then
   target="$2"
   if [[ "$target" == *com.hearth.nb ]]; then
@@ -205,6 +215,7 @@ def _run_sync(
     nb_unstable_stable: bool = False,
     legacy_bootstrap_duplicate: bool = False,
     nb_preloaded: bool = False,
+    legacy_zombie_before_doctor_fail: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     server, _thread, port = _ollama_server()
     home = tmp_path / "home"
@@ -274,6 +285,19 @@ def _run_sync(
                 check=True,
                 env=env,
             )
+        if legacy_zombie_before_doctor_fail:
+            subprocess.run(
+                [
+                    str(bin_dir / "launchctl"),
+                    "bootstrap",
+                    f"gui/{uid}",
+                    str(legacy),
+                ],
+                check=True,
+                env=env,
+            )
+            zombie_pid = int((state / "legacy.pid").read_text(encoding="utf-8").strip())
+            os.kill(zombie_pid, signal.SIGKILL)
         proc = subprocess.run(
             ["bash", str(SYNC)],
             check=False,
@@ -313,6 +337,36 @@ def test_failed_doctor_boots_out_a_running_nb_job(tmp_path: Path) -> None:
     calls = proc.calls_log
     assert proc.returncode != 0
     assert "bootout" in calls and "com.hearth.nb" in calls
+
+
+def test_failed_doctor_kickstarts_zombie_legacy(tmp_path: Path) -> None:
+    proc = _run_sync(
+        tmp_path,
+        skip_doctor_env=True,
+        legacy_zombie_before_doctor_fail=True,
+    )
+    calls = proc.calls_log
+    assert proc.returncode != 0
+    assert "kickstart" in calls and "com.hearth.daemon" in calls
+
+
+def test_failed_doctor_refuses_legacy_when_nb_stays_registered(tmp_path: Path) -> None:
+    proc = _run_sync(
+        tmp_path,
+        skip_doctor_env=True,
+        nb_preloaded=True,
+        ignore_nb_bootout=True,
+    )
+    home = tmp_path / "home"
+    nb_plist = home / "Library" / "LaunchAgents" / "com.hearth.nb.plist"
+    calls = proc.calls_log
+    assert proc.returncode != 0
+    assert "still registered after bootout" in proc.stderr
+    assert "would run two engines" in proc.stderr
+    assert nb_plist.exists()
+    assert not any(
+        "bootstrap" in line and "com.hearth.daemon" in line for line in calls.splitlines()
+    )
 
 
 def test_failed_nb_start_restores_the_legacy_daemon(tmp_path: Path) -> None:
@@ -357,11 +411,14 @@ def test_success_path_fails_when_legacy_stays_registered(tmp_path: Path) -> None
     home = tmp_path / "home"
     legacy = home / "Library" / "LaunchAgents" / "com.hearth.daemon.plist"
     nb_plist = home / "Library" / "LaunchAgents" / "com.hearth.nb.plist"
+    calls = proc.calls_log
     assert proc.returncode != 0
+    assert "restoring com.hearth.daemon" in proc.stderr
     assert "still registered after bootout" in proc.stderr
     assert "would run two engines" in proc.stderr
-    assert nb_plist.exists()
+    assert not nb_plist.exists()
     assert legacy.exists()
+    assert "bootout" in calls and "com.hearth.nb" in calls
 
 
 def test_healthy_nb_unloads_legacy_right_after_nb_bootstrap(tmp_path: Path) -> None:
