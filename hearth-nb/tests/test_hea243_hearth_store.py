@@ -21,10 +21,15 @@ from hearth_nb.lists.runtime import SQLiteNamedListsStore, get_lists_store, rese
 from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore
 from hearth_nb.skills.registry import SkillRegistry
 from hearth_nb.store.db import get_hearth_db, open_hearth_connection
-from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION, SchemaTooNewError, apply_migrations
+from hearth_nb.store.migrate import (
+    CURRENT_SCHEMA_VERSION,
+    SchemaTooNewError,
+    _MIGRATIONS_BY_VERSION,
+    apply_migrations,
+)
 from hearth_nb.store.session_store import HearthThreadSessionStore
 
-FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
+FLAG = "HEARTH_NB_HISTORY_ENABLED"
 SYSTEM = "You are Hearth."
 
 
@@ -52,7 +57,12 @@ def test_migrations_idempotent(tmp_path: Path) -> None:
     open_hearth_connection(db)
     conn = open_hearth_connection(db)
     count = conn.execute("SELECT COUNT(*) FROM hearth_schema_version").fetchone()[0]
-    assert count == CURRENT_SCHEMA_VERSION
+    assert count == len(_MIGRATIONS_BY_VERSION)
+    versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
+    assert versions == set(_MIGRATIONS_BY_VERSION)
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
+    ).fetchone()
 
 
 def test_schema_too_new_rejected(tmp_path: Path) -> None:
@@ -154,7 +164,11 @@ def test_m0001_rolls_back_when_a_statement_fails(
                 raise sqlite3.OperationalError("injected migration failure")
             c.execute(stmt.strip())
 
-    monkeypatch.setattr(migrate_mod, "_MIGRATIONS", (failing_upgrade, migrate_mod._MIGRATIONS[1]))
+    monkeypatch.setattr(
+        migrate_mod,
+        "_MIGRATIONS_BY_VERSION",
+        {1: failing_upgrade, **{k: v for k, v in migrate_mod._MIGRATIONS_BY_VERSION.items() if k != 1}},
+    )
 
     with pytest.raises(sqlite3.OperationalError, match="injected"):
         apply_migrations(conn)
@@ -165,6 +179,29 @@ def test_m0001_rolls_back_when_a_statement_fails(
         assert conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
         ).fetchone() is None
+    conn.close()
+
+
+def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Databases that skipped m0003 (gap) still accept m0003 when it lands later."""
+    from hearth_nb.store import migrate as migrate_mod
+
+    db = tmp_path / "gap.db"
+    open_hearth_connection(db)
+    conn = sqlite3.connect(db)
+    versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
+    assert versions == {1, 2, 4}
+
+    def _migrate_3(c: sqlite3.Connection) -> None:
+        c.execute("CREATE TABLE IF NOT EXISTS hea239_placeholder (id TEXT PRIMARY KEY)")
+
+    patched = dict(migrate_mod._MIGRATIONS_BY_VERSION)
+    patched[3] = _migrate_3
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", patched)
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(patched))
+    apply_migrations(conn)
+    versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
+    assert versions == {1, 2, 3, 4}
     conn.close()
 
 

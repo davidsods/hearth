@@ -1,0 +1,30 @@
+# HEA-194 live Telegram multi-turn smoke (same chat per suite run).
+# Run with HEARTH_NB_HISTORY_ENABLED=1 (com.hearth.nb-test sets this).
+# Cases are ordered: later messages rely on earlier turns in the same chat.
+name: multiturn
+repeats: 2
+cases:
+  - name: layout-prompt
+    message: "I'm choosing a layout. Ask whether I want the blue layout."
+    expect_regex: "(?i)blue"
+    max_latency_s: 90
+    expect_no_tools: true
+    require_trace: true
+  - name: layout-yes
+    message: "Yes. Which color did I choose?"
+    expect_regex: "(?i)blue"
+    max_latency_s: 90
+    expect_no_tools: true
+    require_trace: true
+  - name: reminder-list
+    message: "Remind me tomorrow at 9 to water the basil"
+    expect_regex: "(?i)remind|9|basil"
+    max_latency_s: 120
+    required_tool: add_reminder
+    require_trace: true
+  - name: reminder-cancel-it
+    message: "Cancel it"
+    expect_regex: "(?i)cancel"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
