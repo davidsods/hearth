@@ -173,6 +173,19 @@ final class HearthEngineStoreTests: XCTestCase {
         }
     }
 
+    func testRestoreLegacySucceedsWhenBootstrapIoErrorButLegacyIsLive() async throws {
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let service = "gui/\(getuid())/\(legacy)"
+        let plist = home.appendingPathComponent("Library/LaunchAgents/\(legacy).plist")
+        try Data("legacy-plist".utf8).write(to: plist)
+        let fake = FakeLaunchctlRunner()
+        let livePid = Int(getpid())
+        fake.responses[service] = "pid = \(livePid)\nruns = 1"
+        fake.bootstrapFailTargets.insert(service)
+        DaemonManager.launchctlRunner = fake
+        try await DaemonManager.shared.restoreLegacyDaemonForTests(from: try Data(contentsOf: plist))
+    }
+
     func testRollbackStopsAndUnloadsNbWhenCutoverOff() async throws {
         defaults.set(false, forKey: HearthNbCutoverStore.userDefaultsKey)
         defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
@@ -395,6 +408,67 @@ final class HearthEngineStoreTests: XCTestCase {
         XCTAssertNil(env["BASH_ENV"])
         XCTAssertNil(env["PYTHONSTARTUP"])
         XCTAssertEqual(env["HEARTH_OLLAMA_MODEL"], "llama-test")
+    }
+
+    func testNbStatusEnvOmitsDotenvSecretsButKeepsAllowedKeys() throws {
+        defaults.set(true, forKey: HearthNbCutoverStore.userDefaultsKey)
+        defaults.set(HearthEngineKind.nb.rawValue, forKey: HearthEngineStore.userDefaultsKey)
+        let envFile = home.appendingPathComponent("secrets.env")
+        try [
+            "HEARTH_TELEGRAM_BOT_TOKEN=secret-bot-token",
+            "HEARTH_OLLAMA_API_KEY=secret-api-key",
+            "HEARTH_NB_TOKEN_FILE=/secret/path",
+            "HEARTH_CUSTOM_SECRET=shh",
+            "HEARTH_OLLAMA_MODEL=allowed-model",
+            "HEARTH_TELEGRAM_ALLOWED_CHAT_IDS=123",
+            "",
+        ].joined(separator: "\n").write(to: envFile, atomically: true, encoding: .utf8)
+
+        let env = DaemonManager.shared.environmentForNbStatus(
+            processEnvironment: [
+                "HEARTH_TELEGRAM_BOT_TOKEN": "from-process",
+                "HEARTH_OLLAMA_API_KEY": "from-process",
+            ],
+            envFile: envFile
+        )
+
+        XCTAssertNil(env["HEARTH_TELEGRAM_BOT_TOKEN"])
+        XCTAssertNil(env["HEARTH_OLLAMA_API_KEY"])
+        XCTAssertNil(env["HEARTH_NB_TOKEN_FILE"])
+        XCTAssertNil(env["HEARTH_CUSTOM_SECRET"])
+        XCTAssertEqual(env["HEARTH_OLLAMA_MODEL"], "allowed-model")
+        XCTAssertEqual(env["HEARTH_TELEGRAM_ALLOWED_CHAT_IDS"], "123")
+    }
+
+    func testReloadLegacyDaemonKickstartsWhenRegisteredWithoutLivePid() async throws {
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let service = "gui/\(getuid())/\(legacy)"
+        let plist = home.appendingPathComponent("Library/LaunchAgents/\(legacy).plist")
+        try Data("legacy-plist".utf8).write(to: plist)
+        let fake = FakeLaunchctlRunner()
+        fake.responses[service] = "program = /tmp/hearth-daemon\nruns = 1"
+        DaemonManager.launchctlRunner = fake
+
+        try await DaemonManager.shared.reloadLegacyDaemonIfPresentForTests()
+
+        XCTAssertTrue(fake.calls.contains { $0.1 == ["kickstart", "-k", service] })
+        XCTAssertTrue(fake.calls.contains { $0.1.first == "bootstrap" })
+    }
+
+    func testReloadLegacyDaemonSkipsKickstartWhenLegacyIsLive() async throws {
+        let legacy = HearthEngineConfig.legacyLaunchAgentLabel
+        let service = "gui/\(getuid())/\(legacy)"
+        let plist = home.appendingPathComponent("Library/LaunchAgents/\(legacy).plist")
+        try Data("legacy-plist".utf8).write(to: plist)
+        let fake = FakeLaunchctlRunner()
+        let livePid = Int(getpid())
+        fake.responses[service] = "pid = \(livePid)\nruns = 1"
+        DaemonManager.launchctlRunner = fake
+
+        try await DaemonManager.shared.reloadLegacyDaemonIfPresentForTests()
+
+        XCTAssertFalse(fake.calls.contains { $0.1.first == "kickstart" })
+        XCTAssertFalse(fake.calls.contains { $0.1.first == "bootstrap" })
     }
 
     func testNbStatusEnvDoesNotClaimProductionIdentityWhenCutoverOff() throws {
