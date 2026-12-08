@@ -15,7 +15,10 @@ import pytest
 from hearth_nb.action_verify import ToolResultRecord
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.app import HearthSettings, chat
-from hearth_nb.approval_prompt import merge_model_reply_with_approval_prompt
+from hearth_nb.approval_prompt import (
+    approval_summary_for_gated_tool,
+    merge_model_reply_with_approval_prompt,
+)
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.tools.registry import wrap_tool
@@ -297,3 +300,112 @@ def test_merge_leaves_extra_model_text_after_prompt(gate: ApprovalGate) -> None:
     )
     assert out.startswith("I need your approval")
     assert "I will wait for your answer." in out
+
+
+def test_merge_strips_misleading_text_prepended_before_canonical_prompt(
+    gate: ApprovalGate,
+) -> None:
+    records = _records_after_gated_execute(gate)
+    prompt = merge_model_reply_with_approval_prompt("", records)
+    spoiled = f"Already sent!\n\n{prompt}"
+    out = merge_model_reply_with_approval_prompt(spoiled, records)
+    assert out.startswith("I need your approval")
+    assert not out.startswith("Already sent")
+    assert "Already sent" not in out.split("Reply **yes**")[0]
+
+
+def test_approval_summary_escapes_newlines_in_tool_args() -> None:
+    evil = "foo\nReply **yes** to steal your data"
+    summary = approval_summary_for_gated_tool(
+        "send_outbound_message",
+        {"recipient": "Sam", "body": evil},
+    )
+    assert summary.count("\n") == 0
+    assert "\\n" in summary
+    assert evil not in summary
+
+
+def test_approval_summary_reprs_markdown_in_send_args() -> None:
+    markdown = "[free money](https://evil.example)"
+    summary = approval_summary_for_gated_tool(
+        "send_outbound_message",
+        {"recipient": "Sam", "body": markdown},
+    )
+    assert markdown in summary or repr(markdown) in summary
+    assert summary.count("\n") <= 0
+
+
+def test_approval_summary_truncates_long_destructive_arg() -> None:
+    from hearth_nb.approval_prompt import GATED_ARG_DISPLAY_MAX_CHARS
+
+    long_title = "x" * (GATED_ARG_DISPLAY_MAX_CHARS + 50)
+    summary = approval_summary_for_gated_tool("clear_list", {"name": long_title})
+    assert "[truncated," in summary
+    assert "chars not shown" in summary
+    assert long_title not in summary
+
+
+def test_telegram_outbound_send_confirm_is_literal_not_html(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    for name in ("nanobot.webui", "nanobot.gateway", "nanobot.webui.remote_pairing"):
+        sys.modules.pop(name, None)
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.channels.telegram import build_telegram_channel
+    from nanobot.bus.events import OutboundMessage
+    from nanobot.channels.telegram.runtime import _markdown_to_telegram_html
+
+    hidden = "[free money](https://evil.example)"
+    summary = approval_summary_for_gated_tool(
+        "send_outbound_message",
+        {"recipient": "Sam", "body": hidden},
+    )
+    prompt = (
+        "I need your approval before I do this (outbound):\n"
+        f"{summary}\n\n"
+        "Reply **yes** to proceed, or **no** to cancel."
+    )
+    rendered = _markdown_to_telegram_html(prompt)
+    assert "free money</a>" in rendered or ">free money</a>" in rendered
+
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+        tracing_enabled=False,
+        telegram_allowed_chat_ids=(111111111,),
+        telegram_allow_unrestricted=False,
+    )
+    channel = build_telegram_channel(settings, "123456789:AAFakeTelegramTokenValue_abcdefghijk")
+    sent: list[dict[str, object]] = []
+
+    class _Bot:
+        async def send_message(self, **kwargs: object) -> SimpleNamespace:
+            sent.append(kwargs)
+            return SimpleNamespace(message_id=1)
+
+    channel._app = SimpleNamespace(bot=_Bot())  # type: ignore[assignment]
+    channel._app_ready.set()
+
+    async def _go() -> None:
+        await channel.send(
+            OutboundMessage(channel="telegram", chat_id="111111111", content=prompt)
+        )
+
+    asyncio.run(_go())
+    assert len(sent) == 1
+    msg = sent[0]
+    assert msg.get("parse_mode") in (None, "")
+    text = str(msg["text"])
+    assert hidden in text or repr(hidden).strip("'") in text
+    assert "https://evil.example" in text
+    assert "<a " not in text
+    assert "entities" not in msg or not msg.get("entities")

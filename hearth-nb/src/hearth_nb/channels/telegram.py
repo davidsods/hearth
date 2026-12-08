@@ -180,9 +180,13 @@ class HearthTelegramChannel(TelegramChannel):
         return "HearthTelegramChannel(token=<redacted>, streaming=False)"
 
     async def send(self, msg: OutboundMessage) -> None:
+        from hearth_nb.approval_prompt import telegram_outbound_is_literal_approval_confirm
         from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
 
-        literal = telegram_outbound_is_literal_shortcut_confirm(msg.content or "")
+        content = msg.content or ""
+        literal = telegram_outbound_is_literal_approval_confirm(
+            content
+        ) or telegram_outbound_is_literal_shortcut_confirm(content)
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
         try:
             await super().send(msg)

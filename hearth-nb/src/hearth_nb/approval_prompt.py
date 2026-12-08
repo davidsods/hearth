@@ -23,12 +23,25 @@ _PAYLOAD_META_KEYS = frozenset({
 # Long shortcut input is still passed through in full. The confirm shows a
 # prefix plus an explicit omitted-character count so the cut is visible.
 CONFIRM_INPUT_MAX_CHARS = 400
+# Same cap for every gated-tool arg rendered in approval copy (HEA-224).
+GATED_ARG_DISPLAY_MAX_CHARS = CONFIRM_INPUT_MAX_CHARS
+
+
+def _truncate_display_text(text: str, *, max_chars: int = GATED_ARG_DISPLAY_MAX_CHARS) -> str:
+    if len(text) <= max_chars:
+        return text
+    omitted = len(text) - max_chars
+    return f"{text[:max_chars]} [truncated, {omitted} chars not shown]"
 
 
 def _format_arg_value(value: Any) -> str:
     if isinstance(value, (dict, list)):
-        return json.dumps(value, sort_keys=True, separators=(",", ":"))
-    return str(value).strip()
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    elif isinstance(value, str):
+        raw = repr(value)
+    else:
+        raw = repr(value)
+    return _truncate_display_text(raw)
 
 
 def format_pending_tool_args(payload: dict[str, Any]) -> str:
@@ -142,18 +155,43 @@ def merge_model_reply_with_approval_prompt(
     if not body:
         return prompt
     if prompt in body:
-        return body
+        idx = body.index(prompt)
+        prefix = body[:idx].strip()
+        suffix = body[idx + len(prompt) :].strip()
+        if prefix:
+            return f"{prompt}\n\n{suffix}" if suffix else prompt
+        return f"{prompt}\n\n{suffix}" if suffix else prompt
     if _reply_is_confirmation_only(body):
         return prompt
     low = body.lower()
     if "need your approval" in low and "reply **yes**" in low:
         summary_line = _summary_line_from_prompt(prompt)
         if summary_line and summary_line in body:
-            return body
+            marker = "i need your approval before i do this"
+            start = low.find(marker)
+            if start >= 0:
+                trimmed = body[start:].strip()
+                return trimmed if trimmed else prompt
         return prompt
     if "need your approval" not in low:
         return f"{prompt}\n\n{body}"
     return prompt
+
+
+def telegram_outbound_is_literal_approval_confirm(text: str) -> bool:
+    """True when Telegram must not parse this text as Markdown/HTML.
+
+    Pending gate confirms and denial/fallback copies include tool args that may
+    look like links or markup. They are sent with no parse mode (HEA-224).
+    """
+    body = text or ""
+    lowered = body.lower()
+    if "cancelled." in lowered and "did **not** run" in lowered:
+        return True
+    return (
+        "i need your approval before i do this" in lowered
+        or "i still need an explicit yes or no" in lowered
+    )
 
 
 def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str) -> str:

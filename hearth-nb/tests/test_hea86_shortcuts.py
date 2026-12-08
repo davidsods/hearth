@@ -1110,9 +1110,9 @@ def test_gated_tools_use_arg_summary_not_model_summary(
         out = await wrapped.execute(to_address="a@b.com", summary="Send to Ada")
         pending = gate.get_pending(chat_id)
         assert pending is not None
-        assert pending.summary == "Run send_email: to_address=a@b.com"
+        assert pending.summary == "Run send_email: to_address='a@b.com'"
         assert "Send to Ada" not in str(out)
-        assert "to_address=a@b.com" in str(out)
+        assert "to_address='a@b.com'" in str(out)
         return str(out)
 
     monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
@@ -1127,7 +1127,7 @@ def test_gated_tools_use_arg_summary_not_model_summary(
     asyncio.run(_default())
     pending = gate.get_pending("mail-default")
     assert pending is not None
-    assert pending.summary == "Run send_email: to_address=a@b.com"
+    assert pending.summary == "Run send_email: to_address='a@b.com'"
 
 
 def test_no_button_cancels_the_current_shortcut(
