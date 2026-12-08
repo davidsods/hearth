@@ -38,11 +38,21 @@ def redact_send_tool_trace_text(tool_name: str, text: str) -> str:
     return SEND_TOOL_TRACE_ARGS
 
 
-def send_trace_redaction_active(
+def send_privacy_redaction_needed(
     *,
     tools_invoked: list[str] | tuple[str, ...],
-    tools_offered: list[str] | tuple[str, ...] | frozenset[str],
+    send_approval_in_turn: bool = False,
 ) -> bool:
     if "send_outbound_message" in tools_invoked:
         return True
-    return "send_outbound_message" in tools_offered
+    return send_approval_in_turn
+
+
+def mark_send_trace_user_message_redacted(turn: Any) -> None:
+    """Persist redacted user line on the open turn (SQLite turns.user_message)."""
+    if turn is None or not getattr(turn, "enabled", False):
+        return
+    turn.user_message = SEND_TRACE_USER_MESSAGE
+    from hearth_nb import tracing
+
+    tracing.update_turn(user_message=SEND_TRACE_USER_MESSAGE)

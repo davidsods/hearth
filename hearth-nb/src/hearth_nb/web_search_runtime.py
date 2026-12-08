@@ -35,6 +35,25 @@ RESEARCH_FETCH_FAILED_MESSAGE = (
 )
 
 
+def page_fetch_failed_tool_message(url: str = "") -> str:
+    """Model-facing copy when a page fetch failed (research_web_page or browser_open)."""
+    label = (url or "").strip() or "the page"
+    return (
+        f"TOOL_ERROR: Could not fetch {label}. "
+        "Tell the user you could not load the page — it may be dead or unreachable — "
+        "and you have no summary to share. Do not invent content."
+    )
+
+
+def is_page_fetch_failure_tool_message(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if stripped == RESEARCH_FETCH_FAILED_MESSAGE:
+        return True
+    return stripped.lower().startswith("tool_error: could not fetch ")
+
+
 @dataclass(frozen=True)
 class HttpsFetchResult:
     ok: bool

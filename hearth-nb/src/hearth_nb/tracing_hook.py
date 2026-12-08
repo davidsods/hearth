@@ -12,9 +12,11 @@ from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
 from hearth_nb.send.privacy import (
+    mark_send_trace_user_message_redacted,
     redact_send_tool_trace_text,
     redact_send_trace_final_reply,
-    send_trace_redaction_active,
+    redact_send_trace_user_message,
+    send_privacy_redaction_needed,
 )
 from hearth_nb.tools.everyday import EVERYDAY_TOOL_NAME, EVERYDAY_TRACE_MARKER
 from hearth_nb.tools.registry import offered_tool_names
@@ -47,15 +49,31 @@ class TracingHook(AgentHook):
         self._tool_profile = tool_profile
         self._intent = intent
         self.tools_invoked: list[str] = []
+        self._send_approval_in_turn = False
         self._iter_started: float | None = None
 
     def has_run_hooks(self) -> bool:
         return True
 
+    def wants_streaming(self) -> bool:
+        # Non-streaming responses preserve tool_calls on the fake-Ollama / OpenAI path.
+        return False
+
+    @property
+    def send_approval_in_turn(self) -> bool:
+        return self._send_approval_in_turn
+
+    def note_send_approval_in_turn(self) -> None:
+        self._send_approval_in_turn = True
+        mark_send_trace_user_message_redacted(self._turn)
+
+    def mark_send_invoked(self) -> None:
+        mark_send_trace_user_message_redacted(self._turn)
+
     def _send_trace_redaction(self) -> bool:
-        return send_trace_redaction_active(
+        return send_privacy_redaction_needed(
             tools_invoked=self.tools_invoked,
-            tools_offered=offered_tool_names(self._registry),
+            send_approval_in_turn=self._send_approval_in_turn,
         )
 
     def _store(self) -> tracing.TraceStore | None:
@@ -111,6 +129,11 @@ class TracingHook(AgentHook):
     async def after_iteration(self, context: AgentHookContext) -> None:
         if not self._turn.enabled or context.response is None:
             return
+        for call in context.tool_calls or []:
+            name = str(getattr(call, "name", "") or "")
+            if name == "send_outbound_message":
+                self.mark_send_invoked()
+                break
         usage = context.usage
         started = time.time()
         if self._iter_started is not None:
@@ -131,6 +154,9 @@ class TracingHook(AgentHook):
             if self._send_trace_redaction():
                 out_text = redact_send_trace_final_reply(out_text, is_send_turn=True)
             attrs["output_messages"] = red.text(out_text, tracing.MAX_MESSAGE_CHARS)
+        if self._send_trace_redaction() and getattr(context, "messages", None):
+            raw_in = red.text(context.messages, tracing.MAX_MESSAGE_CHARS)
+            attrs["input_messages"] = redact_send_trace_user_message(raw_in, is_send_turn=True)
         status = "ok"
         error: str | None = None
         if context.error:
@@ -186,6 +212,8 @@ class TracingHook(AgentHook):
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if traced == "send_outbound_message":
+            self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         arg_text = redact_send_tool_trace_text(name, red.text(params, tracing.MAX_MESSAGE_CHARS))
         result_text = redact_send_tool_trace_text(name, red.text(result, tracing.MAX_MESSAGE_CHARS))
@@ -215,6 +243,8 @@ class TracingHook(AgentHook):
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if traced == "send_outbound_message":
+            self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
         started = time.time()
         self._insert_span(
@@ -262,6 +292,8 @@ class TracingHook(AgentHook):
         traced = _trace_tool_name(name)
         if traced and traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
+        if traced == "send_outbound_message":
+            self.mark_send_invoked()
         if self._turn is None:
             return
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()

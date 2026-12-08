@@ -16,7 +16,8 @@ from hearth_nb.web_content_sanitize import (
     page_plaintext_from_tool_payload,
 )
 
-_WEB_TOOLS = frozenset({"search_web", "research_web_page"})
+_WEB_TOOLS = frozenset({"search_web", "research_web_page", "browser_open"})
+_PAGE_FETCH_TOOLS = frozenset({"research_web_page", "browser_open"})
 _TOOL_ERROR = re.compile(r"^tool_error\b", re.IGNORECASE)
 _CONTENT_FROM = re.compile(r"^Content from (https?://.+?):\s*$", re.IGNORECASE | re.MULTILINE)
 _SOURCE_URL = re.compile(r"^Source:\s*(https?://\S+)", re.IGNORECASE | re.MULTILINE)
@@ -219,7 +220,7 @@ def _urls_mentioned_in_tool_content(content: str, *, failed: bool) -> set[str]:
 
 
 def _research_outcome_url(rec: ToolResultRecord) -> str:
-    if rec.name != "research_web_page":
+    if rec.name not in _PAGE_FETCH_TOOLS:
         return ""
     if rec.research_url:
         return _canonical_url(rec.research_url)
@@ -234,11 +235,11 @@ def last_fetch_outcome_by_url(
     user_text: str,
     tool_results: Sequence[ToolResultRecord],
 ) -> dict[str, str]:
-    """Last research_web_page outcome keyed on the tool-call url argument."""
+    """Last page-fetch tool outcome keyed on the tool-call url argument."""
     del user_text
     outcomes: dict[str, str] = {}
     for rec in tool_results:
-        if rec.name != "research_web_page":
+        if rec.name not in _PAGE_FETCH_TOOLS:
             continue
         key = _research_outcome_url(rec)
         if not key:
@@ -284,7 +285,7 @@ def succeeded_user_url_keys(
         return []
     ok_keys: set[str] = set()
     for rec in tool_results:
-        if rec.name != "research_web_page" or rec.status != "ok":
+        if rec.name not in _PAGE_FETCH_TOOLS or rec.status != "ok":
             continue
         key = _research_outcome_url(rec)
         if key:
@@ -298,7 +299,7 @@ def research_approval_blocked_urls(
 ) -> set[str]:
     blocked: set[str] = set()
     for rec in tool_results:
-        if rec.name != "research_web_page":
+        if rec.name not in _PAGE_FETCH_TOOLS:
             continue
         structured = rec.status == "approval_required" or rec.cause == "approval_required"
         structured = structured or (
@@ -323,7 +324,7 @@ def live_fetched_plaintext(
     outcomes = last_fetch_outcome_by_url(user_text, tool_results)
     plain_by_url: dict[str, str] = {}
     for rec in tool_results:
-        if rec.name != "research_web_page" or _tool_failed(rec):
+        if rec.name not in _PAGE_FETCH_TOOLS or _tool_failed(rec):
             continue
         key = _research_outcome_url(rec)
         if not key or _outcome_for_canonical(key, outcomes) != "ok":
@@ -361,7 +362,7 @@ def web_turn_context_from_tool_results(
             tools.append(rec.name)
         content = rec.content or ""
         low = content.lower()
-        if rec.name == "research_web_page":
+        if rec.name in _PAGE_FETCH_TOOLS:
             norm = (rec.research_url or "").strip()
             if norm:
                 if rec.status == "ok":

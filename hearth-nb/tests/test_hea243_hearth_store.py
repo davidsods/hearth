@@ -52,10 +52,10 @@ def test_migrations_from_empty(tmp_path: Path) -> None:
     ).fetchone()
 
 
-def test_migrations_from_version_2_applies_three_and_four(
+def test_migrations_from_version_2_applies_three_through_five(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A database stopped at m0002 still picks up m0003 and m0004 in order."""
+    """A database stopped at m0002 still picks up later migrations in order."""
     from hearth_nb.store import migrate as migrate_mod
     from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 
@@ -75,12 +75,15 @@ def test_migrations_from_version_2_applies_three_and_four(
     reset_hearth_db_cache_for_tests()
     conn = open_hearth_connection(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4}
+    assert versions == {1, 2, 3, 4, 5}
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'"
     ).fetchone()
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
+    ).fetchone()
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='thread_photos'"
     ).fetchone()
     conn.close()
 
@@ -228,7 +231,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     open_hearth_connection(db)
     conn = sqlite3.connect(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 4}
+    assert versions == {1, 2, 4, 5}
     conn.close()
 
     monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
@@ -237,7 +240,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     conn = open_hearth_connection(db)
     apply_migrations(conn)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4}
+    assert versions == {1, 2, 3, 4, 5}
     conn.close()
 
 

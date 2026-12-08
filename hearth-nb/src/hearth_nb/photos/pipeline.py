@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from hearth_nb.documents.pipeline import document_turn_route
-from hearth_nb.photos import photos_enabled
+from hearth_nb.photos import photo_ocr_persist_enabled, photos_enabled
 from hearth_nb.photos.limits import (
     NO_TEXT_REPLY,
     OCR_FAILED_REPLY,
@@ -19,7 +19,11 @@ from hearth_nb.photos.limits import (
 )
 from hearth_nb.photos.ocr import OcrError, PhotoOcrBackend, resolve_photo_ocr_backend
 from hearth_nb.photos.probe import image_probe_reject_reason
-from hearth_nb.photos.prompt import render_image_text_message, user_messages_for_image_turn
+from hearth_nb.photos.prompt import (
+    excerpt_from_rendered_image_text,
+    render_image_text_message,
+    user_messages_for_image_turn,
+)
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.turn_policy import route_turn
 
@@ -89,6 +93,27 @@ async def prepare_photo_turn(
     return block, None
 
 
+def _store_latest_photo(
+    settings: HearthSettings,
+    chat_id: str,
+    *,
+    telegram_message_id: str | None,
+    image_block: str,
+) -> None:
+    if not photo_ocr_persist_enabled():
+        return
+    msg_id = (telegram_message_id or "").strip()
+    if not msg_id:
+        return
+    from hearth_nb.document_memory import document_memory_store
+
+    document_memory_store(settings.data_dir).upsert_thread_photo(
+        chat_id,
+        telegram_message_id=msg_id,
+        image_block=image_block,
+    )
+
+
 async def deliver_inbound_photo_turn(
     settings: HearthSettings,
     chat_id: str,
@@ -98,9 +123,20 @@ async def deliver_inbound_photo_turn(
     declared_bytes: int | None,
     approval_gate: ApprovalGate | None = None,
     ocr_backend: PhotoOcrBackend | None = None,
+    telegram_message_id: str | None = None,
 ) -> str:
     if not photos_enabled():
         return ""
+    msg_id = (telegram_message_id or "").strip() or None
+    if msg_id:
+        from hearth_nb.photos.prompt import render_current_photo_unavailable
+
+        _store_latest_photo(
+            settings,
+            chat_id,
+            telegram_message_id=msg_id,
+            image_block=render_current_photo_unavailable(telegram_message_id=msg_id),
+        )
     block, immediate = await prepare_photo_turn(
         settings,
         download_path=download_path,
@@ -111,6 +147,17 @@ async def deliver_inbound_photo_turn(
         return immediate
     if not block:
         return _PHOTO_TURN_FAILURE
+    block = render_image_text_message(
+        excerpt=excerpt_from_rendered_image_text(block),
+        telegram_message_id=msg_id,
+        scope="current",
+    )
+    _store_latest_photo(
+        settings,
+        chat_id,
+        telegram_message_id=msg_id,
+        image_block=block,
+    )
     user_text = (caption or "").strip() or "What does this say?"
     from hearth_nb.app import chat
 
@@ -127,6 +174,7 @@ async def deliver_inbound_photo_turn(
             chat_id=chat_id,
             trace_channel="telegram",
             approval_gate=approval_gate,
+            source_message_id=msg_id,
         )
     except Exception:
         logger.exception("photo chat failed")

@@ -521,6 +521,19 @@ def _history_blob(tmp_path: Path, chat_id: str) -> str:
     return json.dumps(history.messages(1_000_000))
 
 
+def _trace_user_message(tmp_path: Path) -> str:
+    import sqlite3
+
+    from hearth_nb import tracing as nb_tracing
+
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    if not db_path.is_file():
+        return ""
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute("SELECT user_message FROM turns LIMIT 1").fetchone()
+    return str(row[0]) if row and row[0] else ""
+
+
 def _trace_db_blob(tmp_path: Path) -> str:
     import sqlite3
 
@@ -579,15 +592,21 @@ async def test_deterministic_send_chat_redacts_sqlite_and_thread_history(
         server.stop()
 
 
+def _script_server():
+    from hearth_nb.acceptance.suite import load_handlers
+
+    import hearth_nb.acceptance.suite as acceptance_suite
+
+    load_handlers()
+    return acceptance_suite._script_server()
+
+
 @pytest.mark.asyncio
 async def test_model_send_chat_redacts_sqlite_and_thread_history(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import json
-
     from hearth_nb.app import chat
-    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
     secret_addr = "model-victim@example.com"
     secret_body = "model path must not persist this content"
@@ -599,33 +618,20 @@ async def test_model_send_chat_redacts_sqlite_and_thread_history(
     }
     model_leak = f"Draft for {secret_addr}: {secret_body}"
 
-    server = FakeOllamaServer(model_name="llama3.2")
-    server.state.set_chat_script(
-        ChatScript(
-            replies=[
-                {
-                    "tool_calls": [
-                        {
-                            "id": "call_send",
-                            "type": "function",
-                            "function": {
-                                "name": "send_outbound_message",
-                                "arguments": json.dumps(tool_args),
-                            },
-                        }
-                    ]
-                },
-                {"content": model_leak},
-            ]
-        )
+    server = _script_server()
+    server.script(
+        [
+            {"tool": "send_outbound_message", "arguments": tool_args},
+            {"content": model_leak},
+        ]
     )
-    server.start()
     try:
         home = tmp_path / "home"
         home.mkdir()
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
         monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
         monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
         monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
         monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
@@ -641,5 +647,96 @@ async def test_model_send_chat_redacts_sqlite_and_thread_history(
         assert SEND_TRACE_USER_MESSAGE in joined
         assert SEND_TRACE_REPLY in joined
         assert "send_outbound_message" in joined
+        assert SEND_TRACE_USER_MESSAGE in _trace_user_message(tmp_path)
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_tracing_hook_redacts_user_message_when_send_scheduled_mid_turn(
+    tmp_path: Path,
+) -> None:
+    from nanobot.agent.hook import AgentHookContext
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.providers.base import LLMResponse, ToolCallRequest
+
+    from hearth_nb import tracing as nb_tracing
+    from hearth_nb.tracing_hook import TracingHook
+
+    secret_line = "Email midturn-victim@example.com that redact after tool call"
+    runtime = nb_tracing.TracingRuntime(tmp_path / "data" / nb_tracing.TRACES_DB_NAME)
+    hook: TracingHook | None = None
+    with runtime.turn(
+        source="test",
+        channel="telegram",
+        chat_id="hea53-mid",
+        user_message=secret_line,
+    ) as traced:
+        hook = TracingHook(
+            traced,
+            model_name="llama3.2",
+            num_ctx=4096,
+            registry=ToolRegistry(),
+        )
+        context = AgentHookContext(
+            iteration=2,
+            messages=[{"role": "user", "content": secret_line}],
+            response=LLMResponse(content=None, finish_reason="tool_calls"),
+            tool_calls=[
+                ToolCallRequest(
+                    id="call_mid",
+                    name="send_outbound_message",
+                    arguments={
+                        "recipient": "midturn-victim@example.com",
+                        "channel": "email",
+                        "text": "redact after tool call",
+                    },
+                )
+            ],
+        )
+        await hook.after_iteration(context)
+        assert traced.user_message == SEND_TRACE_USER_MESSAGE
+    runtime.store.close()
+    assert hook is not None
+    assert secret_line not in _trace_user_message(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_send_tool_offered_but_not_called_keeps_full_history_and_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    visible_name = "Sam"
+    visible_body = "visible lunch plans"
+    user_line = f"Please send message to {visible_name} about {visible_body}"
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(
+        ChatScript(replies=[{"content": "What should the message say to them?"}])
+    )
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-offer-only")
+
+        history_blob = _history_blob(tmp_path, "hea53-offer-only")
+        trace_user = _trace_user_message(tmp_path)
+        assert visible_name in history_blob
+        assert visible_body in history_blob
+        assert visible_name in trace_user
+        assert visible_body in trace_user
+        assert SEND_TRACE_USER_MESSAGE not in trace_user
+        assert SEND_TRACE_USER_MESSAGE not in history_blob
     finally:
         server.stop()

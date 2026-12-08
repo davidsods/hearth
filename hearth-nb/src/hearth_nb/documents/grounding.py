@@ -40,6 +40,22 @@ _EMPTY_CLAIM_LINE = re.compile(
     r"(?i)^\s*(?:the answer is|it is|that is|this is|there (?:is|are)|token string)"
     r"\s*[.:;,]?\s*$"
 )
+_AGGREGATE_OR_VALUE_PHRASE = (
+    r"total|totals|sum|sums|average|mean|avg|count|value|amount|number|"
+    r"maximum|minimum|max|min"
+)
+# Incomplete spreadsheet-style claims only (not ordinary "... thinking of." sentences).
+_DANGLING_AGGREGATE_OF_COPULA_END = re.compile(
+    rf"(?i)^.*\b(?:{_AGGREGATE_OR_VALUE_PHRASE})\s+of\b.+\b(?:is|are|was|were)\s*"
+    r"[.:;,]?\s*$"
+)
+_DANGLING_AGGREGATE_COPULA_PUNCT_END = re.compile(
+    rf"(?i)^.*\b(?:{_AGGREGATE_OR_VALUE_PHRASE})\s+(?:is|are|was|were)\s*"
+    r"([.:;,]+)\s*$"
+)
+_DANGLING_VALUE_COPULA_COLON_END = re.compile(
+    r"(?i)^.*\b(?:prior\s+)?balance\s+(?:is|are|was|were)\s*:\s*$"
+)
 
 _STRICT_RETRY = (
     "Your previous answer included text that does not appear in the document block. "
@@ -230,14 +246,37 @@ def _strip_inventions_from_line(
     return cleaned.strip()
 
 
+def _line_is_dangling_claim(line: str) -> bool:
+    """Aggregate/value phrase ends with copula or trailing of, with no numeric value."""
+    text = (line or "").strip()
+    if not text or _NUMERIC_TOKEN.search(text):
+        return False
+    if _DANGLING_AGGREGATE_OF_COPULA_END.match(text):
+        return True
+    if _DANGLING_AGGREGATE_COPULA_PUNCT_END.match(text):
+        return True
+    return bool(_DANGLING_VALUE_COPULA_COLON_END.match(text))
+
+
 def _line_is_empty_claim(line: str) -> bool:
     text = (line or "").strip()
     if not text:
         return True
     if _EMPTY_CLAIM_LINE.match(text):
         return True
+    if _empty_claim_remediation_enabled() and _line_is_dangling_claim(text):
+        return True
     without_punct = re.sub(r"[^\w\s]+", "", text).strip()
     return not without_punct
+
+
+def reply_is_dangling_claim(reply: str) -> bool:
+    if not _empty_claim_remediation_enabled():
+        return False
+    text = (reply or "").strip()
+    if not text:
+        return True
+    return _line_is_dangling_claim(text) or _line_is_empty_claim(text)
 
 
 def _reply_has_document_backed_content(reply: str, *, document_excerpt: str) -> bool:
@@ -283,6 +322,10 @@ def enforce_document_answer_grounding(
     allow_retry: bool = True,
 ) -> tuple[str, bool]:
     """Strip invented strings; return (reply, needs_model_retry)."""
+    if reply_is_dangling_claim(reply):
+        if allow_retry:
+            return (reply or "").strip(), True
+        return _HONEST_MISS, False
     invented = invented_document_strings(
         reply, document_excerpt=document_excerpt, user_text=user_text
     )

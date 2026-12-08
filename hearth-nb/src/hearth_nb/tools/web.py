@@ -8,7 +8,7 @@ from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
-from hearth_nb.web_search_runtime import RESEARCH_FETCH_FAILED_MESSAGE
+from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 from hearth_nb.web_search_runtime import fetch_https_page_result
 from hearth_nb.web_search_runtime import search_web
 from nanobot.agent.tools.base import Tool, ToolResult
@@ -64,15 +64,15 @@ class ResearchWebPageTool(Tool):
             return ToolResult("Web research is disabled (HEARTH_WEB_RESEARCH_ENABLED=false).")
         host = host_from_https_url(url)
         if not host:
-            return ToolResult("TOOL_ERROR: research_web_page requires an https URL")
+            return ToolResult(page_fetch_failed_tool_message(url))
         body = ""
         with user_egress_tool("research_web_page", declared_hosts=(host,)):
             try:
                 fetched = await fetch_https_page_result(url)
                 if not fetched.ok:
-                    body = RESEARCH_FETCH_FAILED_MESSAGE
+                    body = page_fetch_failed_tool_message(url)
                 else:
                     body = prepare_fetched_page_tool_payload(url, fetched.text)
             except Exception:  # noqa: BLE001 — user-facing tool error
-                body = RESEARCH_FETCH_FAILED_MESSAGE
+                body = page_fetch_failed_tool_message(url)
         return ToolResult(body)

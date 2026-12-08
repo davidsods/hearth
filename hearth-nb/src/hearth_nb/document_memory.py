@@ -27,6 +27,14 @@ class PreferenceFact:
     updated_at: str
 
 
+@dataclass(frozen=True)
+class StoredPhoto:
+    chat_id: str
+    telegram_message_id: str
+    image_block: str
+    updated_at: str
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -239,6 +247,59 @@ class HearthDbStore:
             )
             for row in rows
         ]
+
+    def upsert_thread_photo(
+        self,
+        chat_id: str,
+        *,
+        telegram_message_id: str,
+        image_block: str,
+    ) -> None:
+        cleaned = (image_block or "").strip()
+        msg_id = (telegram_message_id or "").strip()
+        if not cleaned or not msg_id:
+            return
+        if len(cleaned) > 500_000:
+            logger.warning("thread photo skipped reason=image_block_oversize")
+            return
+        updated = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO thread_photos (
+                    chat_id, telegram_message_id, image_block, updated_at
+                )
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    telegram_message_id = excluded.telegram_message_id,
+                    image_block = excluded.image_block,
+                    updated_at = excluded.updated_at
+                """,
+                (str(chat_id), msg_id, cleaned, updated),
+            )
+            self._conn.commit()
+
+    def get_thread_photo(self, chat_id: str) -> StoredPhoto | None:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT telegram_message_id, image_block, updated_at
+                FROM thread_photos WHERE chat_id = ?
+                """,
+                (str(chat_id),),
+            ).fetchone()
+        if row is None:
+            return None
+        block = str(row["image_block"])
+        if len(block) > 500_000:
+            logger.warning("thread photo skipped reason=stored_image_block_oversize")
+            return None
+        return StoredPhoto(
+            chat_id=str(chat_id),
+            telegram_message_id=str(row["telegram_message_id"]),
+            image_block=block,
+            updated_at=str(row["updated_at"]),
+        )
 
     def format_preferences_block(self) -> str:
         prefs = self.list_preferences()
