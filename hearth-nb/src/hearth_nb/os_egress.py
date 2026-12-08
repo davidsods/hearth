@@ -9,7 +9,6 @@ subprocesses inherit the sandbox.
 from __future__ import annotations
 
 import argparse
-import ipaddress
 import logging
 import os
 import socket
@@ -24,6 +23,8 @@ from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import _resolve_host_ips
+from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
+from hearth_nb.egress_policy import sbpl_remote_ip_allow_rule
 
 _LOG = logging.getLogger(__name__)
 
@@ -119,10 +120,8 @@ def loopback_ollama_allow_rules(ollama_port: int) -> list[str]:
     """Seatbelt rules for Ollama on loopback only (no broad ``local ip *``)."""
     port = int(ollama_port)
     return [
-        "; Loopback egress: Ollama inference only (no local forwarders/proxies on other ports).",
-        f'(allow network-outbound (remote tcp "127.0.0.1:{port}"))',
-        f'(allow network-outbound (remote tcp "localhost:{port}"))',
-        f'(allow network-outbound (remote tcp "[::1]:{port}"))',
+        "; Loopback egress: Ollama inference only (macOS SBPL requires localhost, not IP literals).",
+        sbpl_loopback_port_allow_rule(port),
     ]
 
 
@@ -144,11 +143,9 @@ def render_sandbox_profile(
         *loopback_ollama_allow_rules(ollama_port),
     ]
     for ip in sorted(allowed_remote_ips):
-        try:
-            ipaddress.ip_address(ip)
-        except ValueError:
-            continue
-        lines.append(f'(allow network-outbound (remote ip "{ip}"))')
+        rule = sbpl_remote_ip_allow_rule(ip)
+        if rule is not None:
+            lines.append(rule)
     lines.append("(deny network-outbound)")
     lines.append("")
     return "\n".join(lines)
@@ -162,9 +159,10 @@ def profile_disallows_broad_loopback(text: str) -> bool:
 def profile_includes_ollama_loopback(text: str, ollama_port: int) -> bool:
     port = int(ollama_port)
     return (
-        f'"127.0.0.1:{port}"' in text
-        and f'"[::1]:{port}"' in text
+        sbpl_loopback_port_allow_rule(port) in text
         and profile_disallows_broad_loopback(text)
+        and "127.0.0.1" not in text
+        and "[::1]" not in text
     )
 
 
