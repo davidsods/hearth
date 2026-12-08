@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import threading
@@ -18,9 +19,9 @@ from typing import Any
 import httpx
 
 from hearth_nb import tracing
+from hearth_nb.secret_redaction import redact_secrets
 
 HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
-HEARTH_NB_TAVILY_API_KEY_ENV = "HEARTH_NB_TAVILY_API_KEY"
 _TAVILY_KEYCHAIN_SERVICE = "hearth-tavily"
 _TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 _DEFAULT_DAILY_CAP = 30
@@ -91,8 +92,7 @@ def _reserve_tavily_call() -> str | None:
 
 
 def load_tavily_api_key() -> str | None:
-    if key := os.environ.get(HEARTH_NB_TAVILY_API_KEY_ENV, "").strip():
-        return key
+    """Read the keychain item ``hearth-tavily`` only. No env var and no logged output."""
     try:
         result = subprocess.run(
             ["security", "find-generic-password", "-s", _TAVILY_KEYCHAIN_SERVICE, "-w"],
@@ -103,9 +103,54 @@ def load_tavily_api_key() -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if result.returncode == 0 and (key := result.stdout.strip()):
-        return key
-    return None
+    if result.returncode != 0:
+        return None
+    key = result.stdout.strip()
+    return key or None
+
+
+def _scrub_secret_text(text: str) -> str:
+    with _REGISTERED_LOCK:
+        secrets = tuple(_REGISTERED_KEYS)
+    for secret in secrets:
+        if secret and secret in text:
+            text = text.replace(secret, "<REDACTED>")
+    return redact_secrets(text)
+
+
+class _TavilyKeyLogFilter(logging.Filter):
+    """Drop the keychain value and tvly-shaped tokens from log records and tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if isinstance(record.msg, str):
+                record.msg = _scrub_secret_text(record.msg)
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    _scrub_secret_text(arg) if isinstance(arg, str) else arg for arg in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    key: _scrub_secret_text(value) if isinstance(value, str) else value
+                    for key, value in record.args.items()
+                }
+            if record.exc_info:
+                record.exc_text = _scrub_secret_text(logging.Formatter().formatException(record.exc_info))
+                record.exc_info = None
+            elif isinstance(record.exc_text, str):
+                record.exc_text = _scrub_secret_text(record.exc_text)
+        except Exception:
+            return True
+        return True
+
+
+def _install_key_log_filter() -> None:
+    root = logging.getLogger()
+    if not any(isinstance(item, _TavilyKeyLogFilter) for item in root.filters):
+        root.addFilter(_TavilyKeyLogFilter())
+    for handler in list(root.handlers):
+        if not any(isinstance(item, _TavilyKeyLogFilter) for item in handler.filters):
+            handler.addFilter(_TavilyKeyLogFilter())
 
 
 def register_tavily_key_redaction(api_key: str) -> None:
@@ -113,12 +158,15 @@ def register_tavily_key_redaction(api_key: str) -> None:
     if len(cleaned) < 6:
         return
     with _REGISTERED_LOCK:
-        if cleaned in _REGISTERED_KEYS:
-            return
-        _REGISTERED_KEYS.add(cleaned)
+        fresh = cleaned not in _REGISTERED_KEYS
+        if fresh:
+            _REGISTERED_KEYS.add(cleaned)
+    _install_key_log_filter()
     turn = tracing.current_turn()
     if turn is not None and turn.runtime is not None:
         turn.runtime.redactor.add_secret(cleaned)
+    if not fresh:
+        return
     with tracing._RUNTIMES_LOCK:
         for runtime in tracing._RUNTIMES.values():
             runtime.redactor.add_secret(cleaned)
@@ -143,13 +191,17 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
     key = load_tavily_api_key()
     if not key:
         reason = "tavily enabled but no API key configured"
-        tracing.trace_event("web_search.tavily.fallback", reason=reason)
+        tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(reason))
         return None, reason
     register_tavily_key_redaction(key)
     if cap_reason := _reserve_tavily_call():
-        tracing.trace_event("web_search.tavily.fallback", reason=cap_reason)
+        tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(cap_reason))
         return None, cap_reason
-    tracing.trace_event("web_search.tavily.attempt", query=query, max_results=max_results)
+    tracing.trace_event(
+        "web_search.tavily.attempt",
+        query=_scrub_secret_text(query),
+        max_results=max_results,
+    )
     try:
         response = httpx.post(
             _TAVILY_SEARCH_URL,
@@ -160,8 +212,9 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
         response.raise_for_status()
         payload: Any = response.json()
     except (httpx.HTTPError, ValueError) as exc:
+        # Type name only: exception text can echo request headers.
         reason = f"tavily error: {type(exc).__name__}"
-        tracing.trace_event("web_search.tavily.fallback", reason=reason)
+        tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(reason))
         return None, reason
     rows = payload.get("results") if isinstance(payload, dict) else None
     urls = _result_urls(rows, max_results)
@@ -169,7 +222,7 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
         tracing.trace_event("web_search.tavily.ok", url_count=len(urls))
         return urls, None
     reason = "tavily returned no results"
-    tracing.trace_event("web_search.tavily.fallback", reason=reason)
+    tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(reason))
     return None, reason
 
 
