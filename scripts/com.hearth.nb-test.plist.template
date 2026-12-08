@@ -6,6 +6,7 @@
 	<string>com.hearth.nb-test</string>
 	<key>ProgramArguments</key>
 	<array>
+		<string>__HEARTH_REPO__/scripts/hearth-nb-os-egress-wrap.sh</string>
 		<string>__HEARTH_NB_PYTHON__</string>
 		<string>-m</string>
 		<string>hearth_nb</string>
@@ -29,6 +30,10 @@
 		<string>1</string>
 		<key>HEARTH_NB_EVERYDAY_ENABLED</key>
 		<string>1</string>
+		<key>HEARTH_NB_OS_EGRESS_ENFORCE</key>
+		<string>1</string>
+		<key>HEARTH_EGRESS_LOG</key>
+		<string>__HEARTH_NB_TEST_DIR__/logs/egress.jsonl</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>
