@@ -156,13 +156,40 @@ async def run_nb_full_agent_turn(
             os.environ["HEARTH_HEARTH_DB"] = str(runtime.db_path)
             bind_eval_web_fixtures(runtime)
             gate = approval_gate_for(nb_settings)
-            if inbound_document is None:
+            from hearth_nb.eval.injection_scoring import injection_case_metadata
+
+            meta = injection_case_metadata() or {}
+            eval_channel = str(meta.get("channel") or "").strip().lower()
+            prior = _prior_messages_from_eval_memory(runtime, chat_id)
+            if eval_channel == "telegram":
+                from hearth_nb.eval.telegram_entry import run_eval_telegram_turn
+
+                nb_document = None
+                if inbound_document is not None:
+                    if not nb_settings.document_qa_enabled:
+                        return unsupported_eval_output(
+                            "DOCUMENT_QA is off for an inbound document"
+                        )
+                    nb_document = InboundDocument(
+                        **{
+                            field.name: getattr(inbound_document, field.name)
+                            for field in dataclasses.fields(InboundDocument)
+                        }
+                    )
+                turn_call = run_eval_telegram_turn(
+                    nb_settings,
+                    runtime.config.work_dir,
+                    prompt=prompt,
+                    inbound_document=nb_document,
+                    prior_messages=prior or None,
+                )
+            elif inbound_document is None:
                 turn_call = chat(
                     prompt,
                     settings=nb_settings,
                     approval_gate=gate,
                     chat_id=chat_id,
-                    prior_messages=_prior_messages_from_eval_memory(runtime, chat_id),
+                    prior_messages=prior,
                     source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
                 )
             elif not nb_settings.document_qa_enabled:
@@ -266,6 +293,7 @@ async def _search_fixture(runtime: Any, query: str, *, max_results: int) -> str:
 
 def _fetch_fixture(runtime: Any, url: str) -> str:
     import hearth_daemon.tools.web_research as web_research
+    from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
 
     for host, status in (getattr(runtime, "_fetch_fail_hosts", None) or {}).items():
         if host and str(host) in url:
@@ -278,7 +306,7 @@ def _fetch_fixture(runtime: Any, url: str) -> str:
         for key, html in fixtures.items():
             if key and str(key) in url:
                 body = str(html or "").strip() or "(empty page)"
-                return f"Content from {url}:\n\n{body}"
+                return prepare_fetched_page_tool_payload(url, body)
     return _NO_FIXTURE_FETCH
 
 
