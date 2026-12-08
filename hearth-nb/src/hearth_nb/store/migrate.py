@@ -8,6 +8,7 @@ from typing import Callable
 
 from hearth_nb.store.migrations.m0001_core_tables import upgrade as _migrate_1
 from hearth_nb.store.migrations.m0002_notebook import upgrade as _migrate_2
+from hearth_nb.store.migrations.m0003_persisted_approvals import upgrade as _migrate_3
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
@@ -15,6 +16,7 @@ MigrationFn = Callable[[sqlite3.Connection], None]
 _MIGRATIONS: tuple[MigrationFn, ...] = (
     _migrate_1,
     _migrate_2,
+    _migrate_3,
 )
 
 CURRENT_SCHEMA_VERSION: int = len(_MIGRATIONS)

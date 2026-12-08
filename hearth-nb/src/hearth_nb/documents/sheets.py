@@ -7,6 +7,7 @@ Formulas are never evaluated; macro-enabled ``.xlsm`` files are rejected.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import logging
 import re
@@ -28,6 +29,11 @@ logger = logging.getLogger(__name__)
 SHEET_MAX_ROWS = 5_000
 SHEET_MAX_COLUMNS = 64
 SHEET_SAMPLE_ROWS = 5
+SHEET_MAX_CELL_CHARS = 32_768
+# Keep stored JSON below get_thread_document's read cap (1.5M chars).
+SHEET_MAX_STORED_JSON_CHARS = 1_200_000
+
+SHEET_GRID_TOO_LARGE = "That spreadsheet is too large to read."
 
 SheetOp = Literal["sum", "mean", "min", "max", "count", "group_max"]
 
@@ -243,7 +249,7 @@ def parse_tabular_file(
             table=None,
             summary="",
             reason="oversize",
-            user_message=user_message_for_reason("oversize", max_bytes=max_bytes),
+            user_message=SHEET_GRID_TOO_LARGE,
         )
     summary = build_table_summary(table)
     return TabularParseResult(
@@ -256,15 +262,39 @@ def parse_tabular_file(
     )
 
 
-def _read_csv(path: Path) -> TableData | None:
+def _csv_text_from_path(path: Path) -> str:
     raw = path.read_bytes()
     if b"\x00" in raw:
-        return None
-    text = raw.decode("utf-8", errors="replace")
+        raise OSError("binary csv")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _non_empty_csv_rows(path: Path, *, max_rows: int | None = None) -> list[list[str]]:
+    """RFC 4180 rows via one csv.reader over the whole decoded file."""
+    limit = max_rows if max_rows is not None else SHEET_MAX_ROWS + 1
     rows_out: list[list[str]] = []
-    for row in csv.reader(text.splitlines()):
+    for row in csv.reader(io.StringIO(_csv_text_from_path(path))):
         if not any(cell.strip() for cell in row):
             continue
+        rows_out.append(row)
+        if len(rows_out) > limit:
+            break
+    return rows_out
+
+
+def csv_data_row_count(path: Path) -> int:
+    """Count non-empty data rows after the header row (for sheets extract limits)."""
+    rows_out = len(_non_empty_csv_rows(path, max_rows=SHEET_MAX_ROWS + 2))
+    return max(0, rows_out - 1)
+
+
+def _read_csv(path: Path) -> TableData | None:
+    try:
+        rows_raw = _non_empty_csv_rows(path)
+    except OSError:
+        return None
+    rows_out: list[list[str]] = []
+    for row in rows_raw:
         rows_out.append([_sanitize_cell(c) for c in row])
         if len(rows_out) > SHEET_MAX_ROWS + 1:
             break
@@ -321,6 +351,84 @@ def build_table_summary(table: TableData) -> str:
     return sanitize_document_text("\n".join(lines))
 
 
+def build_spreadsheet_handle_summary(
+    *, filename: str, table: TableData, handle: str = "thread"
+) -> str:
+    """Metadata-only summary for prompts when SHEETS is on (no data rows)."""
+    safe_name = Path(filename or "spreadsheet").name
+    lines = [
+        f"SPREADSHEET_HANDLE={handle}",
+        f"filename={safe_name}",
+        f"rows={table.row_count}",
+        f"columns={table.column_count}",
+        "headers: " + ", ".join(
+            f"{chr(ord('A') + i)}={h}" for i, h in enumerate(table.headers)
+        ),
+        "Cell values are not inlined. Call query_spreadsheet for totals, averages, "
+        "min/max, counts, and other answers from this file.",
+    ]
+    return sanitize_document_text("\n".join(lines))
+
+
+class SpreadsheetStoreError(Exception):
+    """Stored grid rejected (oversize payload or cell); carries a user-facing message."""
+
+    def __init__(self, user_message: str) -> None:
+        super().__init__(user_message)
+        self.user_message = user_message
+
+
+def validate_table_for_storage(table: TableData) -> None:
+    """Reject tables that would exceed SQLite body_json limits at write time."""
+    for row in table.rows:
+        for cell in row:
+            if len(cell) > SHEET_MAX_CELL_CHARS:
+                raise SpreadsheetStoreError(SHEET_GRID_TOO_LARGE)
+    payload = table_to_payload(table)
+    serialized = json.dumps({"segments": ["x"], "table": payload}, ensure_ascii=False)
+    if len(serialized) > SHEET_MAX_STORED_JSON_CHARS:
+        raise SpreadsheetStoreError(SHEET_GRID_TOO_LARGE)
+
+
+def table_to_payload(table: TableData) -> dict[str, object]:
+    return {
+        "headers": list(table.headers),
+        "rows": [list(row) for row in table.rows],
+    }
+
+
+def table_from_payload(payload: dict[str, object]) -> TableData:
+    raw_headers = payload.get("headers")
+    raw_rows = payload.get("rows")
+    if not isinstance(raw_headers, list) or not all(isinstance(h, str) for h in raw_headers):
+        raise ValueError("invalid table headers")
+    if not isinstance(raw_rows, list):
+        raise ValueError("invalid table rows")
+    rows: list[tuple[str, ...]] = []
+    for item in raw_rows:
+        if not isinstance(item, list) or not all(isinstance(c, str) for c in item):
+            raise ValueError("invalid table row")
+        rows.append(tuple(item))
+    return TableData(headers=tuple(raw_headers), rows=tuple(rows))
+
+
+def is_tabular_document_kind(kind: str) -> bool:
+    return kind in {"csv", "xlsx"}
+
+
+def spreadsheet_prompt_has_cell_values(text: str, table: TableData) -> bool:
+    """True when prompt text includes a stored data cell (headers are allowed)."""
+    hay = text or ""
+    for row in table.rows:
+        for cell in row:
+            token = (cell or "").strip()
+            if len(token) < 2:
+                continue
+            if token in hay:
+                return True
+    return False
+
+
 def resolve_column_index(table: TableData, token: str) -> int | None:
     text = (token or "").strip()
     if not text:
@@ -366,6 +474,9 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
         if quoted:
             col_token = quoted.group(1) or quoted.group(2) or ""
         else:
+            col_phrase = re.search(r"\b([A-Za-z][\w ]*?)\s+column\b", text, re.IGNORECASE)
+            if col_phrase:
+                col_token = col_phrase.group(1).strip()
             for header in table.headers:
                 if re.search(rf"\b{re.escape(header)}\b", text, re.IGNORECASE):
                     col_token = header
@@ -461,80 +572,6 @@ def execute_sheet_query(table: TableData, query: SheetQuery) -> SheetComputeResu
         hi = max(values)
         return SheetComputeResult(label=f"max of {header}", value=hi, detail=f"max={hi}")
     return None
-
-
-def format_sheet_reply(filename: str, model_phrase: str, *, computed: SheetComputeResult) -> str:
-    phrase = (model_phrase or "").strip()
-    if not phrase:
-        phrase = f"The {computed.label} is {computed.value}."
-    safe_name = Path(filename or "spreadsheet").name
-    return f"I read {safe_name} (spreadsheet data). {phrase}"
-
-
-def build_sheet_op_prompt(summary: str, user_text: str) -> str:
-    return (
-        "Pick one aggregate operation for the user's spreadsheet question. "
-        "Reply with ONLY JSON, no markdown. Keys: op (sum|mean|min|max|count|group_max), "
-        "column (header name or column letter), group_column (only for group_max).\n"
-        f"TABLE_SUMMARY:\n{summary}\n\n"
-        f"QUESTION: {user_text}"
-    )
-
-
-def build_sheet_phrase_prompt(user_text: str, computed: SheetComputeResult) -> str:
-    return (
-        "Phrase a short, friendly answer using ONLY the computed result below. "
-        "Do not recalculate or guess numbers.\n"
-        f"QUESTION: {user_text}\n"
-        f"COMPUTED: {computed.detail}"
-    )
-
-
-async def maybe_deliver_spreadsheet_turn(
-    settings: HearthSettings,
-    chat_id: str,
-    caption: str,
-    document: InboundDocument,
-    *,
-    tabular: TabularParseResult | None,
-) -> str | None:
-    if not settings.sheets_enabled or not settings.document_qa_enabled:
-        return None
-    if not sheets_enabled_from_env():
-        return None
-    if tabular is None or not tabular.ok or tabular.table is None:
-        return None
-    if not user_message_requests_sheet_aggregate(caption):
-        return None
-    table = tabular.table
-    query = infer_sheet_query(caption, table)
-
-    from hearth_nb.app import chat
-
-    if query is None:
-        op_prompt = build_sheet_op_prompt(tabular.summary, caption)
-        model_raw = await chat(
-            op_prompt,
-            settings=settings,
-            chat_id=chat_id,
-            trace_channel="telegram",
-        )
-        query = parse_model_sheet_query(model_raw, table)
-        if query is None:
-            return None
-
-    computed = execute_sheet_query(table, query)
-    if computed is None:
-        return None
-
-    phrase_prompt = build_sheet_phrase_prompt(caption, computed)
-    model_phrase = await chat(
-        phrase_prompt,
-        settings=settings,
-        chat_id=chat_id,
-        trace_channel="telegram",
-    )
-    return format_sheet_reply(document.filename, model_phrase, computed=computed)
 
 
 def try_parse_before_ingest(

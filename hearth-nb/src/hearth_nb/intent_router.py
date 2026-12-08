@@ -13,6 +13,7 @@ from typing import Any
 
 from hearth_nb.tool_prepare import (
     FILE_INTENT_TOOLS,
+    SPREADSHEET_INTENT_TOOLS,
     PREFERENCE_INCOMPLETE_TOOLS,
     PREFERENCE_INTENT_TOOLS,
     PREFERENCE_LIST_TOOLS,
@@ -73,6 +74,7 @@ class TurnIntent(str, Enum):
     EVERYDAY = "everyday"
     REWRITE_TRANSLATE = "rewrite_translate"
     WEATHER_TIME = "weather_time"
+    SPREADSHEET = "spreadsheet"
 
 
 def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None) -> TurnIntent:
@@ -156,6 +158,12 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
         return TurnIntent.PREFERENCE_LIST
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
+
+    from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
+    from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
+
+    if sheets_enabled_from_env() and user_message_requests_sheet_aggregate(stripped):
+        return TurnIntent.SPREADSHEET
 
     from hearth_nb.everyday_runtime import everyday_matches_user_text
 
@@ -244,6 +252,14 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=FILE_INTENT_TOOLS,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.SPREADSHEET:
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=SPREADSHEET_INTENT_TOOLS,
             turn_intent=intent,
         )
 

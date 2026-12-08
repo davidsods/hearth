@@ -594,6 +594,7 @@ async def chat(
     turn_route: TurnRoute | None = None,
     source_message_id: str | None = None,
     reply_target_text: str | None = None,
+    user_id: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
@@ -608,7 +609,12 @@ async def chat(
         if settings.thread_history_enabled else None
     )
     if approval_gate is not None and approval_gate.has_pending(chat_id):
-        pending_reply = approval_gate.handle_user_reply(chat_id, user_text)
+        from hearth_nb.approvals import current_approval_user_id
+
+        approval_user = str(user_id or current_approval_user_id(chat_id))
+        pending_reply = approval_gate.handle_user_reply(
+            chat_id, user_text, user_id=approval_user
+        )
         if pending_reply is not None:
             _remember_turn(history, user_text, pending_reply)
             return pending_reply
@@ -643,10 +649,19 @@ async def chat(
                 user_text,
                 num_ctx=settings.ollama_num_ctx,
             )
-    from hearth_nb.documents.pipeline import document_text_tool_route, document_turn_route
+    from hearth_nb.documents.pipeline import (
+        document_text_tool_route,
+        document_turn_route,
+        spreadsheet_document_tool_route,
+    )
 
     if doc_view is not None:
-        turn_route = document_turn_route(turn_route, user_text)
+        sheet_route = spreadsheet_document_tool_route(
+            settings, chat_id, user_text, turn_route
+        )
+        turn_route = (
+            sheet_route if sheet_route is not None else document_turn_route(turn_route, user_text)
+        )
     elif file_context:
         turn_route = document_text_tool_route(turn_route, user_text)
     if skill_loader.skills_enabled_from_env():

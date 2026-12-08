@@ -17,7 +17,6 @@ from hearth_nb.documents.prompt import (
     user_message_requests_non_document_action,
 )
 from hearth_nb.documents.sheets import (
-    maybe_deliver_spreadsheet_turn,
     try_parse_before_ingest,
     user_message_requests_sheet_aggregate,
 )
@@ -57,6 +56,39 @@ def immediate_document_reply(settings: HearthSettings, document: InboundDocument
 
 
 _DOCUMENT_TEXT_TOOLS = frozenset({SAVE_PREFERENCE_TOOL_NAME})
+
+
+def spreadsheet_document_tool_route(
+    settings: HearthSettings,
+    chat_id: str,
+    user_text: str,
+    route: TurnRoute,
+) -> TurnRoute | None:
+    """Offer query_spreadsheet when a tabular file is stored and the user wants aggregates."""
+    if not settings.sheets_enabled or not settings.document_qa_enabled:
+        return None
+    from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
+    from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
+    from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
+
+    if not sheets_enabled_from_env():
+        return None
+    if not user_message_requests_sheet_aggregate(user_text):
+        return None
+    from hearth_nb.document_memory import document_memory_store
+    from hearth_nb.documents.sheets import TableData, is_tabular_document_kind
+
+    stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
+    if stored is None or not is_tabular_document_kind(stored.kind):
+        return None
+    if not isinstance(getattr(stored, "table", None), TableData):
+        return None
+    return TurnRoute(
+        tool_profile="no_web",
+        omit_model_history=route.omit_model_history,
+        tool_allowlist=frozenset({QUERY_SPREADSHEET_TOOL_NAME}),
+        turn_intent=route.turn_intent,
+    )
 
 
 def document_text_tool_route(route: TurnRoute, user_text: str) -> TurnRoute:
@@ -146,16 +178,6 @@ async def deliver_inbound_document_turn(
     ):
         return tabular.user_message
 
-    sheet_reply = await maybe_deliver_spreadsheet_turn(
-        settings,
-        chat_id,
-        caption,
-        document,
-        tabular=tabular,
-    )
-    if sheet_reply is not None:
-        return sheet_reply
-
     user_text = (caption or "").strip() or "What does this document say?"
     doc_view = prepare_document_view(
         memory,
@@ -207,7 +229,9 @@ async def deliver_inbound_document_turn(
             return _DOCUMENT_TURN_FAILURE
 
     base_route = route_turn(user_text)
-    turn_route = document_turn_route(base_route, user_text)
+    turn_route = spreadsheet_document_tool_route(
+        settings, chat_id, user_text, base_route
+    ) or document_turn_route(base_route, user_text)
     logger.info(
         "Document answer temperature=%.1f window=%d-%d",
         0.2,
