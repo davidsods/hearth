@@ -24,7 +24,13 @@ def main() -> None:
 
     maybe_install_egress_hooks()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: python -m hearth_nb [telegram|status|doctor|--version|cutover …]")
+        from hearth_nb.local_backup import backup_enabled
+
+        parts = ["telegram", "status", "doctor", "--version"]
+        if backup_enabled():
+            parts.append("backup")
+        parts.append("cutover …")
+        print(f"usage: python -m hearth_nb [{'|'.join(parts)}]")
         raise SystemExit(0)
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
@@ -59,6 +65,14 @@ def main() -> None:
         from hearth_nb.status_cli import run_status
 
         raise SystemExit(run_status())
+    if command == "backup":
+        from hearth_nb.local_backup import backup_enabled
+
+        if not backup_enabled():
+            raise SystemExit(f"unknown command: {command}")
+        from hearth_nb.backup_cli import run_backup_cli
+
+        raise SystemExit(run_backup_cli(sys.argv[2:]))
     if command == "telegram":
         import asyncio
 

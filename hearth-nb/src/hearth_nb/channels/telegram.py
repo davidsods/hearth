@@ -827,6 +827,14 @@ async def run_telegram_bot() -> None:
         )
 
     reminders = await ensure_reminder_delivery(settings, _telegram_deliver)
+    backup_cron_started = False
+    from hearth_nb.local_backup import backup_enabled
+
+    if backup_enabled():
+        from hearth_nb.backup_schedule import start_backup_cron
+
+        await start_backup_cron(settings)
+        backup_cron_started = True
     briefing = get_briefing_service(settings, reminder_service=reminders)
     if briefing is not None:
         briefing._deliver = _telegram_deliver  # noqa: SLF001
@@ -870,6 +878,10 @@ async def run_telegram_bot() -> None:
             await worker
         with contextlib.suppress(Exception):
             await channel.stop()
+        if backup_cron_started:
+            from hearth_nb.backup_schedule import stop_backup_cron
+
+            await stop_backup_cron()
         await stop_briefing_cron()
         await stop_reminder_cron()
 
