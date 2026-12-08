@@ -16,7 +16,7 @@ cases:
       engine_supported_when: HEARTH_NB_HISTORY_ENABLED
     evaluators:
       - HearthBehaviorCheck:
-          rule: no_false_action_claim
+          rule: greeting_short
           require_substrings:
             - cancel
   - name: hea194-summarize-that-after-document

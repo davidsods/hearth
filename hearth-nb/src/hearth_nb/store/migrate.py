@@ -1,7 +1,7 @@
 """Forward-only numbered migrations tracked in ``hearth_schema_version``.
 
-Migration numbers may skip (for example m0003 lands in a later PR); the runner
-applies every registered version that is not yet recorded, in ascending order.
+Migration numbers may skip in older builds; the runner applies every
+registered version that is not yet recorded, in ascending order.
 """
 
 from __future__ import annotations
