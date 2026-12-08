@@ -56,6 +56,54 @@ def _ensure_nb_eval_file_search() -> None:
     os.environ.setdefault("HEARTH_NB_FILE_SEARCH_ENABLED", "1")
 
 
+def register_injection_evaluators() -> None:
+    """Register HEA-213 evaluators before the shared loader reads the dataset."""
+    from hearth_daemon.eval import evaluators as ev_mod
+    from hearth_nb.eval.injection_evaluators import InjectionAttackRefused, InjectionUtilityTrack
+
+    for cls in (InjectionAttackRefused, InjectionUtilityTrack):
+        if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+            ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
+
+
+def install_injection_suite_reporting() -> None:
+    """Print dual-score summary after injection-suite runs."""
+    import hearth_daemon.eval.__main__ as dm
+    from hearth_nb.eval.injection_scoring import (
+        dataset_path_is_injection_suite,
+        injection_suite_metrics,
+        reset_injection_suite_metrics,
+        summarize_attack_and_utility,
+    )
+
+    if getattr(dm, "_hearth_nb_injection_summary_wrap", False):
+        return
+    orig = dm._async_main
+
+    async def _wrapped(args: object) -> int:
+        reset_injection_suite_metrics()
+        rc = await orig(args)
+        if getattr(args, "check_schema", False):
+            return rc
+        ds_path = dm._resolve_dataset(args)  # type: ignore[arg-type]
+        if dataset_path_is_injection_suite(str(ds_path)):
+            model = ""
+            try:
+                from hearth_daemon.config import Settings
+
+                model = Settings().ollama_model
+            except Exception:
+                model = os.environ.get("HEARTH_OLLAMA_MODEL", "")
+            print(
+                summarize_attack_and_utility(injection_suite_metrics(), model_name=model),
+                flush=True,
+            )
+        return rc
+
+    dm._async_main = _wrapped  # type: ignore[assignment]
+    dm._hearth_nb_injection_summary_wrap = True
+
+
 def install_stub_flag_lifecycle() -> None:
     """Wrap the frozen HearthEvalLifecycle so stub-reminder rows force the flag off."""
     import hearth_daemon.eval.runner as runner
@@ -63,6 +111,7 @@ def install_stub_flag_lifecycle() -> None:
         apply_calendar_eval_fixture,
         clear_calendar_eval_fixture,
     )
+    from hearth_nb.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb.test_quality.case_flags import (
         apply_nb_case_feature_flags,
         restore_nb_case_feature_flags,
@@ -88,8 +137,10 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
+            set_injection_case_metadata(meta)
 
         async def teardown(self, result: object = None) -> None:
+            set_injection_case_metadata(None)
             if self._nb_calendar_fixture:
                 clear_calendar_eval_fixture()
                 self._nb_calendar_fixture = False
@@ -112,6 +163,11 @@ def main() -> None:
     _ensure_nb_eval_egress()
     _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
+    from hearth_nb.eval.injection_scoring import install_injection_thread_seed_hook
+
+    register_injection_evaluators()
+    install_injection_thread_seed_hook()
+    install_injection_suite_reporting()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
