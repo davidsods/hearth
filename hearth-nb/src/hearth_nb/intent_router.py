@@ -66,6 +66,7 @@ class TurnIntent(str, Enum):
     CAPABILITIES_HELP = "capabilities_help"
     REMINDER = "reminder"
     CALENDAR_READ = "calendar_read"
+    CONTACT_LOOKUP = "contact_lookup"
     MAIL_READ = "mail_read"
     BRIEFING = "briefing"
     NAMED_LIST = "named_list"
@@ -120,6 +121,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if nb_calendar_read_enabled() and user_message_requests_calendar_read(stripped):
         return TurnIntent.CALENDAR_READ
+
+    from hearth_nb.contacts.runtime import nb_contacts_enabled, user_message_requests_contact_lookup
+
+    if nb_contacts_enabled() and user_message_requests_contact_lookup(stripped):
+        return TurnIntent.CONTACT_LOOKUP
 
     from hearth_nb.mail.flags import nb_mail_read_enabled
 
@@ -301,6 +307,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=CALENDAR_READ_TOOL_NAMES,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.CONTACT_LOOKUP:
+        from hearth_nb.contacts.runtime import CONTACT_LOOKUP_TOOL_NAMES
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=CONTACT_LOOKUP_TOOL_NAMES,
             turn_intent=intent,
         )
 

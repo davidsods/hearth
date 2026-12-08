@@ -31,6 +31,7 @@ from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
 from hearth_nb.tools.local import SearchLocalFilesTool as StubSearchLocalFilesTool
+from hearth_nb.tools.contacts import contacts_tools
 from hearth_nb.tools.notebook import notebook_tools
 from hearth_nb.tools.reminders import reminder_tools
 from hearth_nb.tools.sheets_tool import sheets_tools
@@ -66,6 +67,10 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
 
     if nb_calendar_read_enabled():
         tools.extend(calendar_read_tools())
+    from hearth_nb.contacts.runtime import nb_contacts_enabled
+
+    if nb_contacts_enabled():
+        tools.extend(contacts_tools())
     from hearth_nb.mail.flags import nb_mail_read_enabled
 
     if nb_mail_read_enabled():

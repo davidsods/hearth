@@ -21,12 +21,6 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "real_roundtrip_prepare: exercise roundtrip_daemon helpers without their test no-ops",
     )
-    try:
-        from hearth_nb.eval.schema_evaluators import register_hearth_nb_schema_evaluators
-
-        register_hearth_nb_schema_evaluators()
-    except ImportError:
-        pass
 
 
 def _command_tokens(command: object) -> list[str]:
