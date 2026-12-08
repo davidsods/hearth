@@ -257,8 +257,8 @@ def test_launch_wrapper_keeps_existing_data_dir_when_dotenv_nests_nb(tmp_path: P
     assert resolved / "nb" / "hearth.db" == existing.resolve()
     assert existing.read_text(encoding="utf-8") == "existing-nb-rows"
     assert not (app / "data" / "nb" / "nb").exists()
-    memory = (REPO / "hearth-nb/src/hearth_nb/document_memory.py").read_text(encoding="utf-8")
-    assert 'Path(data_dir) / "nb" / "hearth.db"' in memory
+    db_module = (REPO / "hearth-nb/src/hearth_nb/store/db.py").read_text(encoding="utf-8")
+    assert 'Path(data_dir).expanduser() / "nb" / "hearth.db"' in db_module
 
 
 def test_bootstrap_reports_interpreter_error_separately_from_refusal(tmp_path: Path) -> None:
