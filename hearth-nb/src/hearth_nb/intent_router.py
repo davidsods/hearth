@@ -130,7 +130,7 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
 
-    if nb_lists_enabled() and user_message_requests_list_action(stripped):
+    if nb_lists_enabled() and user_message_requests_list_action(stripped.replace("’", "'")):
         return TurnIntent.NAMED_LIST
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY
@@ -291,7 +291,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         return TurnRoute(
             tool_profile="no_web",
             omit_model_history=False,
-            tool_allowlist=list_tool_allowlist(stripped),
+            tool_allowlist=list_tool_allowlist(stripped.replace("’", "'")),
             turn_intent=intent,
         )
 

@@ -170,6 +170,103 @@ _RE_READ = re.compile(
     re.I,
 )
 _RE_CLEAR = re.compile(rf"\b(?:clear|delete|empty)\s+(?:my\s+)?(?:the\s+)?({_LNAME})(?:\s+list)?\b", re.I)
+# "my to-do list" and "my to-dos". Bare "to do" ("to do the dishes") is not a list.
+_RE_TODO_LIST = re.compile(r"\bto[\s-]?dos\b|\bto[\s-]?do\s+list\b", re.I)
+# Calendar reads: meetings/events, including "show my meetings today".
+_RE_MEETING_LIST = re.compile(
+    r"(?:"
+    r"\blist\s+(?:(?:(?:of|the|all|my|this|upcoming|me|out|today(?:'s|s)?|tomorrow(?:'s|s)?)\s+)+|"
+    r"(?:this\s+)?week(?:'s|s)?\s+)*(?:meetings|events|appointments)\b"
+    r"|\bshow\s+(?:my|the)\s+(?:meetings|events|appointments)(?:\s+today)?\b"
+    r")",
+    re.I,
+)
+_RE_WHATS_ON_LIST_OBJECT = re.compile(
+    r"\bwhat(?:'s|s| is)\s+on\s+"
+    r"(?:(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+)?"
+    r"(?:lists?\b|to[\s-]?dos?\b|to[\s-]?do\s+list\b|"
+    r"grocer(?:y|ies)(?:\s+list)?\b|shopping(?:\s+list)?\b|packing(?:\s+list)?\b)",
+    re.I,
+)
+_RE_BARE_LIST_READ = re.compile(
+    r"^\s*(?:my\s+)?(?:grocer(?:y|ies)|shopping\s+list|to[\s-]?do(?:\s+list)?|to[\s-]?dos)\s*[?.!]?\s*$",
+    re.I,
+)
+# Only a list that is the thing asked "on" (not "work on the guest list").
+_RE_ON_LIST = re.compile(
+    r"\b(?:what(?:'s|s| is)|what\s+do\s+i\s+have|anything)\s+(?:(?:still|left|currently)\s+)?"
+    r"on\s+(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+"
+    r"(?:(?!(?:for|about)\b)(?!to\b(?!-))[\w'-]+\s+){0,3}?list\b",
+    re.I,
+)
+_NEGATED_LIST_MUTATION = re.compile(
+    r"\b(?:don'?t|do\s+not|never|shouldn'?t|couldn'?t|cannot|can\s+not)\s+"
+    r"(?:\w+\s+){0,4}?(?:clear|delete|empty|remove|add)\b",
+    re.I,
+)
+
+
+def user_message_requests_meeting_list(text: str) -> bool:
+    """True for "list the meetings" / "list today's events", not grocery lists."""
+    return _RE_MEETING_LIST.search(text) is not None
+
+
+def user_message_on_named_list(text: str) -> bool:
+    """True when the sentence asks what is on a named list."""
+    return _RE_ON_LIST.search(text) is not None
+
+
+def user_message_whats_on_list_object(text: str) -> bool:
+    """True when groceries/shopping/etc. are the object of "what's on"."""
+    return _RE_WHATS_ON_LIST_OBJECT.search(text) is not None
+
+
+def _list_message_clauses(text: str) -> list[str]:
+    from hearth_nb.calendar_read import message_clauses
+
+    return message_clauses(text)
+
+
+def _clause_negates_list_write(clause: str, write_match: re.Match[str] | None) -> bool:
+    if write_match is None:
+        return False
+    neg = _NEGATED_LIST_MUTATION.search(clause)
+    if neg is None:
+        return False
+    return neg.start() <= write_match.start()
+
+
+def _clause_has_affirmative_clear(clause: str) -> bool:
+    low = clause.lower()
+    m_clear = _RE_CLEAR.search(clause)
+    if m_clear and not _clause_negates_list_write(clause, m_clear):
+        return True
+    if "delete" in low and "list" in low:
+        m_del = re.search(r"\bdelete\b", clause, re.I)
+        if m_del and not _clause_negates_list_write(clause, m_del):
+            return True
+    return False
+
+
+def _clause_has_affirmative_add(clause: str) -> bool:
+    m = _RE_ADD.search(clause)
+    return m is not None and not _clause_negates_list_write(clause, m)
+
+
+def _clause_has_affirmative_remove(clause: str) -> bool:
+    m = _RE_REM.search(clause)
+    return m is not None and not _clause_negates_list_write(clause, m)
+
+
+def user_message_requests_list_read_only(text: str) -> bool:
+    t = text.strip()
+    if not t:
+        return False
+    if _RE_BARE_LIST_READ.match(t):
+        return True
+    if user_message_on_named_list(t) or _RE_READ.search(t) or _RE_TODO_LIST.search(t):
+        return True
+    return False
 
 
 def user_message_requests_list_action(text: str) -> bool:
@@ -195,27 +292,60 @@ def user_message_requests_list_action(text: str) -> bool:
         # flag on or off, "add keyboard shortcuts to my todo list" stays a list.
         if nb_shortcuts_enabled() and user_message_requests_shortcut(t):
             return False
-    has_write = bool(_RE_ADD.search(t) or _RE_REM.search(t) or _RE_CLEAR.search(t))
-    has_read = bool(
-        _RE_READ.search(t) or re.search(r"\blist\b.+\bitems?\b", t, re.I)
+    clauses = _list_message_clauses(t)
+    has_write = any(
+        _clause_has_affirmative_add(c) or _clause_has_affirmative_remove(c) or _clause_has_affirmative_clear(c)
+        for c in clauses
     )
-    if has_read and not has_write and (
-        "calendar" in low
-        or "reminder" in low
-        or re.search(r"\bwhat(?:'s| is)\s+on\s+(?:my\s+)?calendar", low)
-    ):
+    if user_message_requests_meeting_list(t) and not has_write:
         return False
+    has_read = bool(
+        _RE_READ.search(t)
+        or _RE_TODO_LIST.search(t)
+        or _RE_BARE_LIST_READ.match(t)
+        or user_message_on_named_list(t)
+        or re.search(r"\blist\b.+\bitems?\b", t, re.I)
+    )
+    if has_read and not has_write:
+        from hearth_nb.calendar_read import user_message_whats_on_calendar
+
+        if (
+            "calendar" in low
+            or "reminder" in low
+            or re.search(r"\bwhat(?:'s| is)\s+on\s+(?:my\s+)?calendar", low)
+            or user_message_whats_on_calendar(t)
+        ):
+            return False
     return has_write or has_read
 
 
 def list_tool_allowlist(user_text: str) -> frozenset[str]:
+    clauses = _list_message_clauses(user_text.strip())
+    tools: set[str] = set()
+    for clause in clauses:
+        if _clause_has_affirmative_clear(clause):
+            tools.update({"clear_list", "read_list"})
+        if _clause_has_affirmative_remove(clause):
+            tools.update({"remove_from_list", "read_list"})
+        if _clause_has_affirmative_add(clause):
+            tools.update({"add_to_list", "read_list"})
+    if tools:
+        return frozenset(tools)
     low = user_text.lower()
-    if _RE_CLEAR.search(user_text) or ("delete" in low and "list" in low):
-        return frozenset({"clear_list", "read_list"})
-    if _RE_READ.search(user_text) or re.search(r"\bwhat(?:'s| is)\s+on\b", low):
+    if re.search(r"\bwhat(?:'s| is)\s+on\b", low) or _RE_READ.search(user_text):
+        from hearth_nb.calendar_read import (
+            nb_calendar_read_enabled,
+            user_message_requests_calendar_read,
+        )
+
+        if nb_calendar_read_enabled() and user_message_requests_calendar_read(user_text):
+            return frozenset()
         return frozenset({"read_list"})
-    if _RE_REM.search(user_text):
-        return frozenset({"remove_from_list", "read_list"})
-    if _RE_ADD.search(user_text):
-        return frozenset({"add_to_list", "read_list"})
+    if _RE_TODO_LIST.search(user_text) or user_message_requests_list_read_only(user_text):
+        return frozenset({"read_list"})
+    if any(_NEGATED_LIST_MUTATION.search(c) for c in clauses) and not any(
+        _clause_has_affirmative_clear(c) or _clause_has_affirmative_add(c) or _clause_has_affirmative_remove(c)
+        for c in clauses
+    ):
+        return frozenset()
     return LIST_TOOL_NAMES
