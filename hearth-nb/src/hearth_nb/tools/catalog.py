@@ -21,6 +21,7 @@ _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 _SHORTCUT_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
 _EVERYDAY_TOOLS = frozenset({"everyday_compute"})
+_SHEETS_TOOLS = frozenset({"query_spreadsheet"})
 _NOTEBOOK_TOOLS = frozenset({
     "add_note",
     "list_notes",
@@ -129,6 +130,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "Math, units, dates, and time zones when HEARTH_NB_EVERYDAY_ENABLED.",
     ),
     ToolCatalogEntry(
+        "query_spreadsheet",
+        "disabled",
+        "CSV/XLSX aggregates when HEARTH_NB_SHEETS_ENABLED.",
+    ),
+    ToolCatalogEntry(
         "add_note",
         "disabled",
         "Local nb notes in hearth.db when HEARTH_NB_NOTES_ENABLED.",
@@ -215,6 +221,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.everyday_runtime import nb_everyday_enabled
 
         return nb_everyday_enabled()
+    if entry.name in _SHEETS_TOOLS:
+        from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
+
+        return sheets_enabled_from_env()
     if entry.name in _NOTEBOOK_TOOLS:
         from hearth_nb.notebook.flags import nb_notes_enabled
 

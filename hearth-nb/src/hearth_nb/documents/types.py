@@ -40,6 +40,7 @@ class StoredDocument:
     pages_total: int
     last_segment_start: int
     last_segment_end: int
+    table: object | None = None
 
 
 @dataclass(frozen=True, slots=True)

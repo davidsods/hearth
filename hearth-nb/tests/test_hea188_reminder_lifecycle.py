@@ -81,7 +81,9 @@ def test_no_source_message_id_leak_in_chat_reply(
             )
         )
         assert "source message id" not in reply.lower()
-        path = settings.data_dir / "nb" / "reminders.db"
+        from hearth_nb.store.db import resolve_hearth_db_path
+
+        path = resolve_hearth_db_path(settings.data_dir)
         assert path.is_file()
     finally:
         server.stop()

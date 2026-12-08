@@ -16,6 +16,7 @@ import pytest
 
 from hearth_nb.backup_schedule import reset_backup_cron_for_tests
 from hearth_nb.document_memory import HearthDbStore, resolve_hearth_db_path
+from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 from hearth_nb.local_backup import (
     HEARTH_NB_BACKUP_ENABLED_ENV,
     backup_enabled,
@@ -81,6 +82,7 @@ def test_restore_round_trip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
 
     store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
     db.unlink()
     restore_backup(data, backup.backup_id)
     restored = HearthDbStore(db)
@@ -118,17 +120,11 @@ def test_rotation_keeps_seven_daily_and_four_weekly(
 
 def test_backup_uses_online_api_and_integrity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    prefs = data / "nb" / "preferences.db"
-    conn = sqlite3.connect(prefs)
-    conn.execute(
-        "CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-    )
-    conn.execute("INSERT INTO prefs VALUES ('a', '1')")
-    conn.commit()
-    conn.close()
+    store = HearthDbStore(resolve_hearth_db_path(data))
+    store.set_preference("a", "1", source="test")
 
     backup = run_backup_now(data)
-    copy = backup.root / "nb" / "preferences.db"
+    copy = backup.root / "nb" / "hearth.db"
     assert copy.is_file()
     assert sqlite_integrity_ok(copy)
     assert not backup_root(data).resolve().is_relative_to(Path.home() / ".nanobot")
@@ -193,6 +189,7 @@ def test_restore_wal_checkpoint_before_removing_sidecars(
     store.set_preference("ckpt", "v2", source="test")
     store._conn.commit()  # noqa: SLF001
     store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
 
     checkpoint_calls: list[Path] = []
     real_checkpoint = lb_mod._wal_checkpoint_truncate
@@ -224,6 +221,7 @@ def test_restore_wal_mode_does_not_replay_stale_sidecar(
     wal_path = db.with_name(db.name + "-wal")
     assert wal_path.is_file()
     store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
 
     restore_backup(data, backup.backup_id)
 
@@ -260,19 +258,8 @@ def test_restore_multi_db_rolls_back_when_swap_fails(
     store = HearthDbStore(hearth)
     store.set_preference("color", "blue", source="test")
 
-    prefs = data / "nb" / "preferences.db"
-    conn = sqlite3.connect(prefs)
-    conn.execute("CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    conn.execute("INSERT INTO prefs VALUES ('a', 'blue')")
-    conn.commit()
-    conn.close()
-
     backup = run_backup_now(data)
     store.set_preference("color", "red", source="test")
-    conn = sqlite3.connect(prefs)
-    conn.execute("UPDATE prefs SET value='red' WHERE key='a'")
-    conn.commit()
-    conn.close()
 
     calls = {"n": 0}
 
@@ -287,10 +274,6 @@ def test_restore_multi_db_rolls_back_when_swap_fails(
             restore_backup(data, backup.backup_id)
 
     assert store.get_preference("color").value == "red"  # type: ignore[union-attr]
-    conn = sqlite3.connect(prefs)
-    row = conn.execute("SELECT value FROM prefs WHERE key='a'").fetchone()
-    conn.close()
-    assert row is not None and row[0] == "red"
 
 
 def test_restore_refuses_while_daemon_running(
@@ -312,9 +295,9 @@ def test_run_backup_now_cleans_dest_root_on_failure(
 
     data = _env(monkeypatch, tmp_path, enabled=True)
     HearthDbStore(resolve_hearth_db_path(data))
-    prefs = data / "nb" / "preferences.db"
-    conn = sqlite3.connect(prefs)
-    conn.execute("CREATE TABLE prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    traces = data / "traces.db"
+    conn = sqlite3.connect(traces)
+    conn.execute("CREATE TABLE IF NOT EXISTS spans (id INTEGER PRIMARY KEY)")
     conn.commit()
     conn.close()
 
