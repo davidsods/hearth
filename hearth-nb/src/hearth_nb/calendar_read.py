@@ -25,40 +25,36 @@ _FREE = re.compile(
     r"\bam\s+i\s+free\b|^\s*free\s+(?:on\s+)?(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
     re.I,
 )
-# HEA-247: "what's on" needs a calendar, day or time word, else it swallows named lists.
+# HEA-247: "what's on" needs a calendar, agenda, day, or time word, else it swallows named lists.
 # Stdlib re: dateparser (BSD) search_dates is too fuzzy for intent routing.
+# Month names match with or without a day number ("December", "Dec 12", "Dec. 12").
 _CUE = (
-    r"(?:calendar|schedule|agenda|today|tonight|tomorrow|week|weekend|next\s+month|morning|afternoon|evening|"
+    r"(?:calendar|schedule|agenda|plate|standup|stand-?up|today|tonight|tomorrow|"
+    r"week|weekend|weekly|month|day|morning|afternoon|evening|night|midnight|noon|now|later|"
+    r"next\s+month|at\s+\d{1,2}(?::\d{2})?|"
     + "|".join(_WD)
-    + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m|noon|\d{1,2}(?:st|nd|rd|th)|"
+    + r"|\d{1,2}(?::\d{2})?\s*[ap]\.?m|\d{1,2}(?:st|nd|rd|th)|"
     r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec|january|february|march|april|"
-    r"august|september|october|november|december)\.?\s+\d{1,2})"
+    r"august|september|october|november|december)(?:\.?\s+\d{1,2})?)"
 )
 _READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
+_WHATS_ON = re.compile(r"\bwhat(?:'s|s| is)\s+on\b", re.I)
+# Named-list targets. A day word in the same line must not turn these into calendar.
+_LIST_SUBJECT = re.compile(
+    r"\blists?\b|\bto[\s-]?dos\b|\bto[\s-]?do\s+list\b|\bgrocer(?:y|ies)\b|\bshopping\b|\bpacking\b",
+    re.I,
+)
+_AGENDA = re.compile(rf"\b{_CUE}\b", re.I)
 _AT_TIME = re.compile(
     r"\b(?:anything|meetings?|events?|appointments?)\s+at\s+(?:noon|\d{1,2}(?::\d{2})?\s*[ap]\.?m)\b", re.I
 )
-# "list of meetings" and "list my meetings today" are calendar reads with no extra cue.
-# Same shape as hearth_nb.lists.runtime._RE_MEETING_LIST.
-_MEETING_LIST = re.compile(
-    r"\blist\s+(?:of\s+)?(?:my\s+)?(?:meetings|events|appointments)\b",
-    re.I,
-)
-# "to-do" / "todo" / "to do". A hyphen is a word boundary, so "to" in "to-do" is not
-# the preposition excluded below.
-_TODO_LIST = re.compile(r"\bto[\s-]?do\s+list\b", re.I)
-# Only a list that is the thing asked "on" (not "work on the guest list").
-_ON_LIST = re.compile(
-    r"\b(?:what(?:'s|s| is)|what\s+do\s+i\s+have|anything)\s+(?:(?:still|left|currently)\s+)?"
-    r"on\s+(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+"
-    r"(?:(?!(?:for|about)\b)(?!to\b(?!-))[\w'-]+\s+){0,3}?list\b",
-    re.I,
-)
-# Verbs the list detector also treats as a list action. "read" is omitted: the
-# list matcher does not recognize it, so it must not block a calendar sentence.
-_LIST_VERB = re.compile(r"\b(?:add|show|clear|empty|delete)\b.+\blist\b", re.I)
-# Two characters before the period keep "p.m." in one piece.
+# Two characters before a period keep "p.m." intact. "Dr." / "Inc." are protected first.
 _SENTENCE_END = re.compile(r"(?<=[?!;])\s+|(?<=[^.\s]{2}\.)\s+|\n")
+_ABBREV_DOT = re.compile(
+    r"\b(?:Mrs|Mr|Ms|Miss|Mx|Dr|Prof|Rev|St|Inc|Corp|Ltd|Co|Jr|Sr|vs|etc)\.",
+    re.I,
+)
+_ABBREV_MARK = "\x00"
 # "Dec. 12" is a date, not a sentence end.
 _MONTH_DOT = re.compile(r"\b(jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.(?=\s*\d)", re.I)
 CALENDAR_READ_TOOL_NAMES = frozenset({"list_calendar_events"})
@@ -101,32 +97,53 @@ def _prepare_calendar_text(text: str) -> str:
     return _MONTH_DOT.sub(r"\1", text.replace("’", "'"))
 
 
+def user_message_whats_on_calendar(text: str) -> bool:
+    """True when "what's on ..." names the calendar or agenda, not a list.
+
+    The list router uses this so "what's on tomorrow" is not read_list, while
+    "what's on my groceries today" stays a list. "what's on my plate" is agenda.
+    """
+    if _LIST_SUBJECT.search(text):
+        return False
+    return _WHATS_ON.search(text) is not None and _AGENDA.search(text) is not None
+
+
 def _calendar_sentences(text: str) -> list[str]:
-    prepared = _prepare_calendar_text(text)
-    parts = [s.strip() for s in _SENTENCE_END.split(prepared) if s.strip()]
-    return parts or [prepared.strip()]
+    prepared = _ABBREV_DOT.sub(
+        lambda match: match.group(0)[:-1] + _ABBREV_MARK,
+        _prepare_calendar_text(text),
+    )
+    parts: list[str] = []
+    for raw in _SENTENCE_END.split(prepared):
+        sentence = raw.replace(_ABBREV_MARK, ".").strip()
+        if sentence:
+            parts.append(sentence)
+    if parts:
+        return parts
+    return [prepared.replace(_ABBREV_MARK, ".").strip()]
 
 
 def _sentence_is_list_request(text: str) -> bool:
-    """True when this sentence asks about a named list, not the calendar."""
-    if _MEETING_LIST.search(text):
-        return False
-    if "calendar" in text.lower():
-        return False
-    if _ON_LIST.search(text):
-        return True
-    # A free-check in this same sentence stays a calendar question
+    """True when this sentence is a list action, same predicate as the list router."""
+    from hearth_nb.lists.runtime import (
+        user_message_on_named_list,
+        user_message_requests_list_action,
+    )
+
+    # A free-check in this same sentence stays calendar
     # ("am I free Friday to work on the guest list?").
-    if _FREE.search(text):
+    if _FREE.search(text) and not user_message_on_named_list(text):
         return False
-    return bool(_LIST_VERB.search(text) or _TODO_LIST.search(text))
+    return user_message_requests_list_action(text)
 
 
 def _sentence_free_check_only(text: str) -> bool:
     """True when this sentence's only calendar signal is a free-time check."""
+    from hearth_nb.lists.runtime import user_message_requests_meeting_list
+
     if not _FREE.search(text):
         return False
-    if _READ.search(text) or _AT_TIME.search(text) or _MEETING_LIST.search(text):
+    if _READ.search(text) or _AT_TIME.search(text) or user_message_requests_meeting_list(text):
         return False
     return "calendar" not in text.lower()
 
@@ -144,10 +161,13 @@ def user_message_requests_calendar_read(text: str) -> bool:
 
 
 def _sentence_requests_calendar_read(text: str) -> bool:
+    from hearth_nb.lists.runtime import user_message_requests_meeting_list
+
     low = text.lower()
     if _sentence_is_list_request(text):
         return False
-    if any(p.search(text) for p in (_FREE, _READ, _AT_TIME, _MEETING_LIST)):
+    calendar_hit = any(p.search(text) for p in (_FREE, _READ, _AT_TIME))
+    if calendar_hit or user_message_requests_meeting_list(text):
         return True
     if "tomorrow" in low and any(c in low for c in ("calendar", "what", "on my")):
         return True

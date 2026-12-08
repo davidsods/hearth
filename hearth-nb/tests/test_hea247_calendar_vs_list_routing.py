@@ -119,3 +119,90 @@ def test_free_check_does_not_cross_sentences() -> None:
     assert user_message_requests_calendar_read(same) is True
     assert classify_turn_intent(same) == TurnIntent.CALENDAR_READ
     assert parse_calendar_query(same, tz_name="UTC", reference_utc=ref).free_check is True
+
+
+def _route(text: str) -> tuple[TurnIntent, frozenset[str]]:
+    from hearth_nb.intent_router import build_turn_route
+
+    intent = classify_turn_intent(text)
+    allow = build_turn_route(text, intent).tool_allowlist
+    return intent, allow or frozenset()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "what's on this month",
+        "what's on in December",
+        "what's on for the day",
+        "what's on for the rest of the day",
+        "what's on at 3",
+        "what's on at 3:00",
+        "what's on at midnight",
+        "what's on at night",
+        "what's on right now",
+        "what's on later",
+        "what's on my weekly standup",
+        "what's on my plate",
+        "What's on for Dr. Lee tomorrow?",
+        "What's on for Dr. Kim at 3pm?",
+        "What's on at Acme Inc. today?",
+        "list the meetings",
+        "list all my meetings",
+        "list of today's meetings",
+        "list today's events",
+        "please list the meetings for tomorrow",
+    ],
+)
+def test_agenda_and_meeting_phrases_route_to_calendar(text: str) -> None:
+    intent, allow = _route(text)
+    assert intent == TurnIntent.CALENDAR_READ, text
+    assert "list_calendar_events" in allow
+    assert "read_list" not in allow
+    assert "clear_list" not in allow
+
+
+@pytest.mark.parametrize(
+    ("text", "tool"),
+    [
+        ("what's on my groceries today", "read_list"),
+        ("what's on my groceries? Am I free tomorrow?", "read_list"),
+        ("Add milk to my groceries. Am I free tomorrow?", "add_to_list"),
+        ("Show my groceries. Am I free tomorrow?", "read_list"),
+        ("my to-dos", "read_list"),
+    ],
+)
+def test_list_subjects_stay_lists_when_a_day_or_free_check_is_separate(text: str, tool: str) -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from hearth_nb.calendar_read import parse_calendar_query, user_message_requests_calendar_read
+
+    intent, allow = _route(text)
+    assert user_message_requests_calendar_read(text) is False, text
+    assert intent == TurnIntent.NAMED_LIST, text
+    assert tool in allow
+    assert "list_calendar_events" not in allow
+    ref = datetime(2026, 6, 4, tzinfo=ZoneInfo("UTC"))
+    assert parse_calendar_query(text, tz_name="UTC", reference_utc=ref).free_check is False
+
+
+def test_negated_delete_keeps_free_check_and_does_not_clear() -> None:
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from hearth_nb.calendar_read import parse_calendar_query
+    from hearth_nb.lists.runtime import list_tool_allowlist, user_message_requests_list_action
+
+    text = "don't delete that from the list. Am I free today?"
+    intent, allow = _route(text)
+    assert user_message_requests_list_action(text) is False
+    assert intent == TurnIntent.CALENDAR_READ
+    assert "list_calendar_events" in allow
+    assert "clear_list" not in allow
+    assert "clear_list" not in list_tool_allowlist(text)
+    ref = datetime(2026, 6, 4, tzinfo=ZoneInfo("UTC"))
+    assert parse_calendar_query(text, tz_name="UTC", reference_utc=ref).free_check is True
+    positive = "delete my groceries list"
+    assert classify_turn_intent(positive) == TurnIntent.NAMED_LIST
+    assert "clear_list" in list_tool_allowlist(positive)

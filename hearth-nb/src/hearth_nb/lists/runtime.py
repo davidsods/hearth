@@ -170,13 +170,36 @@ _RE_READ = re.compile(
     re.I,
 )
 _RE_CLEAR = re.compile(rf"\b(?:clear|delete|empty)\s+(?:my\s+)?(?:the\s+)?({_LNAME})(?:\s+list)?\b", re.I)
-# Bare "my to-do list" has no what's/show/list verb. Same shape as calendar_read._TODO_LIST.
-_RE_TODO_LIST = re.compile(r"\bto[\s-]?do\s+list\b", re.I)
-# Same shape as calendar_read._MEETING_LIST: these are calendar reads, not named lists.
+# "my to-do list" and "my to-dos". Bare "to do" ("to do the dishes") is not a list.
+_RE_TODO_LIST = re.compile(r"\bto[\s-]?dos\b|\bto[\s-]?do\s+list\b", re.I)
+# Calendar reads: "list the meetings", "list of today's meetings", "list my meetings".
 _RE_MEETING_LIST = re.compile(
-    r"\blist\s+(?:of\s+)?(?:my\s+)?(?:meetings|events|appointments)\b",
+    r"\blist\s+(?:(?:of|the|all|my|today(?:'s|s)?|tomorrow(?:'s|s)?)\s+)*"
+    r"(?:meetings|events|appointments)\b",
     re.I,
 )
+# Only a list that is the thing asked "on" (not "work on the guest list").
+_RE_ON_LIST = re.compile(
+    r"\b(?:what(?:'s|s| is)|what\s+do\s+i\s+have|anything)\s+(?:(?:still|left|currently)\s+)?"
+    r"on\s+(?:my|the|our|your|their|his|her|this|that|[\w-]+'s?)\s+"
+    r"(?:(?!(?:for|about)\b)(?!to\b(?!-))[\w'-]+\s+){0,3}?list\b",
+    re.I,
+)
+# "don't delete that from the list" is not a clear.
+_NEGATED_LIST_MUTATION = re.compile(
+    r"\b(?:don'?t|do\s+not|never)\s+(?:\w+\s+){0,4}?(?:clear|delete|empty|remove)\b",
+    re.I,
+)
+
+
+def user_message_requests_meeting_list(text: str) -> bool:
+    """True for "list the meetings" / "list today's events", not grocery lists."""
+    return _RE_MEETING_LIST.search(text) is not None
+
+
+def user_message_on_named_list(text: str) -> bool:
+    """True when the sentence asks what is on a named list."""
+    return _RE_ON_LIST.search(text) is not None
 
 
 def user_message_requests_list_action(text: str) -> bool:
@@ -202,33 +225,46 @@ def user_message_requests_list_action(text: str) -> bool:
         # flag on or off, "add keyboard shortcuts to my todo list" stays a list.
         if nb_shortcuts_enabled() and user_message_requests_shortcut(t):
             return False
-    has_write = bool(_RE_ADD.search(t) or _RE_REM.search(t) or _RE_CLEAR.search(t))
-    if _RE_MEETING_LIST.search(t) and not has_write:
+    negated = _NEGATED_LIST_MUTATION.search(t) is not None
+    has_write = bool(
+        _RE_ADD.search(t)
+        or (not negated and _RE_REM.search(t))
+        or (not negated and _RE_CLEAR.search(t))
+    )
+    if user_message_requests_meeting_list(t) and not has_write:
         return False
     has_read = bool(
         _RE_READ.search(t)
         or _RE_TODO_LIST.search(t)
+        or user_message_on_named_list(t)
         or re.search(r"\blist\b.+\bitems?\b", t, re.I)
     )
-    if has_read and not has_write and (
-        "calendar" in low
-        or "reminder" in low
-        or re.search(r"\bwhat(?:'s| is)\s+on\s+(?:my\s+)?calendar", low)
-    ):
-        return False
+    if has_read and not has_write:
+        from hearth_nb.calendar_read import user_message_whats_on_calendar
+
+        if (
+            "calendar" in low
+            or "reminder" in low
+            or re.search(r"\bwhat(?:'s| is)\s+on\s+(?:my\s+)?calendar", low)
+            or user_message_whats_on_calendar(t)
+        ):
+            return False
     return has_write or has_read
 
 
 def list_tool_allowlist(user_text: str) -> frozenset[str]:
     low = user_text.lower()
-    if _RE_CLEAR.search(user_text) or ("delete" in low and "list" in low):
+    negated = _NEGATED_LIST_MUTATION.search(user_text) is not None
+    if not negated and (_RE_CLEAR.search(user_text) or ("delete" in low and "list" in low)):
         return frozenset({"clear_list", "read_list"})
     if _RE_READ.search(user_text) or re.search(r"\bwhat(?:'s| is)\s+on\b", low):
         return frozenset({"read_list"})
-    if _RE_REM.search(user_text):
+    if not negated and _RE_REM.search(user_text):
         return frozenset({"remove_from_list", "read_list"})
     if _RE_ADD.search(user_text):
         return frozenset({"add_to_list", "read_list"})
     if _RE_TODO_LIST.search(user_text):
         return frozenset({"read_list"})
+    if negated:
+        return frozenset()
     return LIST_TOOL_NAMES
