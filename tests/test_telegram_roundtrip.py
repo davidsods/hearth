@@ -209,6 +209,118 @@ def test_full_suite_has_broad_coverage() -> None:
     assert suite.name == "full"
 
 
+def test_suite_setup_clears_groceries_only_on_test_bot_data(tmp_path: Path) -> None:
+    from hearth_nb.test_quality.roundtrip_suite_setup import (
+        apply_suite_setup,
+        is_roundtrip_test_bot_data_dir,
+        roundtrip_data_dir,
+        suite_setup_from_yaml,
+    )
+
+    suite_path = tmp_path / "lists.yaml"
+    suite_path.write_text(
+        "name: listson\n"
+        "suite_setup: reset_groceries_list\n"
+        "cases:\n"
+        "  - name: add-milk-eggs\n"
+        '    message: "add milk and eggs to groceries"\n'
+        '    expect_regex: "(?i)added"\n'
+        "    max_latency_s: 60\n",
+        encoding="utf-8",
+    )
+    assert suite_setup_from_yaml(suite_path) == "reset_groceries_list"
+
+    test_data = tmp_path / ".hearth" / "nb-test" / "data"
+    test_data.mkdir(parents=True)
+    traces_db = test_data / "traces.db"
+    traces_db.touch()
+    lists_db = test_data / "nb" / "lists.db"
+    lists_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute(
+            "CREATE TABLE list_items ("
+            "id INTEGER PRIMARY KEY, chat_id TEXT, list_key TEXT, "
+            "list_label TEXT, item_text TEXT, created_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO list_items VALUES (1,'9','groceries','groceries','milk','t')"
+        )
+        conn.commit()
+
+    assert is_roundtrip_test_bot_data_dir(roundtrip_data_dir(traces_db))
+    apply_suite_setup("reset_groceries_list", traces_db)
+    with sqlite3.connect(lists_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
+
+    prod_data = tmp_path / "Library" / "Application Support" / "Hearth" / "data"
+    prod_data.mkdir(parents=True)
+    prod_traces = prod_data / "traces.db"
+    prod_traces.touch()
+    assert not is_roundtrip_test_bot_data_dir(roundtrip_data_dir(prod_traces))
+    with pytest.raises(RoundtripUsage):
+        apply_suite_setup("reset_groceries_list", prod_traces)
+
+
+def test_suite_setup_cli_flag_and_env_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.test_quality.roundtrip_suite_setup import (
+        SUITE_SETUP_CLI_FLAG,
+        SUITE_SETUP_ENV_VAR,
+        SUITE_SETUP_RESET_GROCERIES,
+        maybe_apply_suite_setup_for_run,
+        resolve_suite_setup_hook,
+        strip_suite_setup_argv,
+    )
+
+    case_path = tmp_path / "no-setup.yaml"
+    case_path.write_text(
+        "name: plain\ncases:\n  - name: ping\n    message: hi\n"
+        "    expect_regex: hi\n    max_latency_s: 1\n",
+        encoding="utf-8",
+    )
+    test_data = tmp_path / ".hearth" / "nb-test" / "data"
+    test_data.mkdir(parents=True)
+    traces_db = test_data / "traces.db"
+    traces_db.touch()
+    lists_db = test_data / "nb" / "lists.db"
+    lists_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute(
+            "CREATE TABLE list_items ("
+            "id INTEGER PRIMARY KEY, chat_id TEXT, list_key TEXT, "
+            "list_label TEXT, item_text TEXT, created_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO list_items VALUES (1,'9','groceries','groceries','milk','t')"
+        )
+        conn.commit()
+
+    base_argv = [
+        "run",
+        "--cases",
+        str(case_path),
+        "--traces-db",
+        str(traces_db),
+    ]
+    cli_argv = [*base_argv, SUITE_SETUP_CLI_FLAG, SUITE_SETUP_RESET_GROCERIES]
+    assert resolve_suite_setup_hook(cli_argv) == SUITE_SETUP_RESET_GROCERIES
+    maybe_apply_suite_setup_for_run(cli_argv)
+    with sqlite3.connect(lists_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
+    assert strip_suite_setup_argv(cli_argv) == base_argv
+
+    with sqlite3.connect(lists_db) as conn:
+        conn.execute(
+            "INSERT INTO list_items VALUES (2,'9','groceries','groceries','eggs','t')"
+        )
+        conn.commit()
+    monkeypatch.delenv(SUITE_SETUP_ENV_VAR, raising=False)
+    monkeypatch.setenv(SUITE_SETUP_ENV_VAR, SUITE_SETUP_RESET_GROCERIES)
+    assert resolve_suite_setup_hook(base_argv) == SUITE_SETUP_RESET_GROCERIES
+    maybe_apply_suite_setup_for_run(base_argv)
+    with sqlite3.connect(lists_db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM list_items").fetchone() == (0,)
+
+
 def test_web_roundtrip_rejects_stray_citation_markers() -> None:
     case = next(case for case in load_suite(FULL).cases if case.name == "web-japan")
     trace = {"tools_invoked": ["search_web"]}
@@ -1099,11 +1211,7 @@ def test_document_case_roundtrip(
 
     validate_documents_yaml()
     suite = load_suite(DOCUMENTS)
-    preferences_db = tmp_path / "nb" / "preferences.db"
-    preferences_db.parent.mkdir()
-    with sqlite3.connect(preferences_db) as conn:
-        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
-        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    _seed_roundtrip_preference_stores(tmp_path / "nb", units="metric")
 
     def _fixture_has_needle(path: Path, needle: str) -> bool:
         if path.suffix.lower() == ".txt":
@@ -1477,6 +1585,23 @@ def _write_case(
     )
     return path
 
+def _seed_roundtrip_preference_stores(nb_dir: Path, *, units: str) -> None:
+    nb_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(nb_dir / "preferences.db") as conn:
+        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
+        conn.execute("INSERT INTO preferences VALUES (?, ?, 'agent')", ("units", units))
+    with sqlite3.connect(nb_dir / "hearth.db") as conn:
+        conn.execute(
+            "CREATE TABLE preferences ("
+            "key TEXT PRIMARY KEY, value TEXT NOT NULL, "
+            "source TEXT NOT NULL DEFAULT 'user', updated_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO preferences VALUES (?, ?, 'agent', '2026-01-01T00:00:00+00:00')",
+            ("units", units),
+        )
+
+
 def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: Path) -> None:
     from hearth_daemon.telegram_roundtrip import RoundtripCase, grade_attempt
 
@@ -1492,13 +1617,7 @@ def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: P
         reply_grader="save_preference",
     )
     case.document_path.write_text("Preferred units: metric.\n", encoding="utf-8")
-    db = tmp_path / "nb" / "preferences.db"
-    db.parent.mkdir()
-    import sqlite3
-
-    with sqlite3.connect(db) as conn:
-        conn.execute("CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT, source TEXT)")
-        conn.execute("INSERT INTO preferences VALUES ('units', 'metric', 'agent')")
+    _seed_roundtrip_preference_stores(tmp_path / "nb", units="metric")
     traces_path = tmp_path / "traces.db"
     traces_path.write_bytes(b"")
     trace = {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -10,6 +11,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import yaml
+
+_PREFERENCE_TURN_ENV = "HEARTH_NB_PREFERENCE_TURN_ENABLED"
 
 _REPO = Path(__file__).resolve().parents[4]
 _DOCUMENTS_YAML = _REPO / "evals" / "roundtrip" / "documents.yaml"
@@ -121,6 +124,7 @@ def grade_save_preference_reply(
     *,
     tools_invoked: Sequence[str],
     preferences_db: Path,
+    hearth_db: Path | None = None,
     save_calls: Sequence[Mapping[str, Any]] | None = None,
 ) -> tuple[bool, str]:
     """Grade the document preference round trip from its durable side effect.
@@ -133,8 +137,12 @@ def grade_save_preference_reply(
     saved_keys = _keys_saved_metric(save_calls or ())
     if not saved_keys:
         return False, "save_preference did not save units=metric in this attempt"
-    if not _preference_is_metric(preferences_db, saved_keys):
-        return False, "preferences.db does not contain units=metric"
+    resolved_hearth_db = hearth_db if hearth_db is not None else preferences_db.parent / "hearth.db"
+    ok, reason = _preference_is_metric(
+        saved_keys, hearth_db=resolved_hearth_db, preferences_db=preferences_db
+    )
+    if not ok:
+        return False, reason
     if not _is_natural_confirmation(reply):
         return False, "reply did not contain a natural confirmation"
     return True, "save_preference persisted units=metric with confirmation"
@@ -188,20 +196,51 @@ def _keys_saved_metric(save_calls: Sequence[Mapping[str, Any]]) -> list[str]:
     return keys
 
 
-def _preference_is_metric(preferences_db: Path, keys: Sequence[str]) -> bool:
-    """Check the rows this turn wrote, without creating or changing the database."""
-    if not preferences_db.is_file():
+def _preference_turn_enabled_for_grading() -> bool:
+    """Mirror ``preference_turn_enabled()`` without importing the preference-turn module."""
+    raw = os.environ.get(_PREFERENCE_TURN_ENV)
+    if raw is None or not str(raw).strip():
+        return True
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
         return False
+    return val in {"1", "true", "yes", "on"}
+
+
+def _preference_value(db_path: Path, key: str) -> str | None:
+    """Read one preference row without creating or changing the database."""
+    if not db_path.is_file():
+        return None
     try:
-        db_uri = preferences_db.resolve().as_uri()
+        db_uri = db_path.resolve().as_uri()
         with closing(sqlite3.connect(f"{db_uri}?mode=ro", uri=True)) as conn:
-            rows = [
-                conn.execute("SELECT value FROM preferences WHERE key = ?", (key,)).fetchone()
-                for key in keys
-            ]
+            row = conn.execute(
+                "SELECT value FROM preferences WHERE key = ?", (key,)
+            ).fetchone()
     except sqlite3.Error:
-        return False
-    return any(row is not None and str(row[0]).strip().lower() == "metric" for row in rows)
+        return None
+    if row is None:
+        return None
+    return str(row[0]).strip().lower()
+
+
+def _preference_is_metric(
+    keys: Sequence[str],
+    *,
+    hearth_db: Path | None,
+    preferences_db: Path,
+) -> tuple[bool, str]:
+    """Verify durable storage for keys this turn's save_preference calls wrote."""
+    if hearth_db is None:
+        hearth_db = preferences_db.parent / "hearth.db"
+    require_hearth_db = hearth_db.is_file() or _preference_turn_enabled_for_grading()
+    if require_hearth_db:
+        if all(_preference_value(hearth_db, key) == "metric" for key in keys):
+            return True, ""
+        return False, "hearth.db does not contain units=metric for this save"
+    if any(_preference_value(preferences_db, key) == "metric" for key in keys):
+        return True, ""
+    return False, "preferences.db does not contain units=metric"
 
 
 def _is_natural_confirmation(reply: str) -> bool:

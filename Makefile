@@ -26,7 +26,7 @@ eval-nightly:
 
 .PHONY: roundtrip
 roundtrip:
-	PYTHONPATH=src "$(PYTHON)" scripts/telegram_roundtrip.py run \
+	PYTHONPATH=src:hearth-nb/src "$(PYTHON)" scripts/telegram_roundtrip.py run \
 		--cases "$(CASES)" \
 		--repeats "$(REPEATS)" \
 		--target "$(TARGET)" \
