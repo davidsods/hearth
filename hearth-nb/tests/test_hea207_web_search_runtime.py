@@ -98,7 +98,8 @@ def test_only_explicit_backends_are_requested(monkeypatch) -> None:
     _DDGS.outcomes = {"duckduckgo": [{"href": "https://ok.test"}]}
     runtime.search_web_sync("hello")
     assert _DDGS.calls == ["duckduckgo"]
-    assert set(runtime._SEARCH_BACKENDS) == {"duckduckgo", "bing", "brave", "auto"}
+    assert set(runtime._SEARCH_BACKENDS) == {"duckduckgo", "bing", "brave"}
+    assert "auto" not in runtime._SEARCH_BACKENDS
 
 
 def test_empty_query_is_unchanged(monkeypatch) -> None:
@@ -143,7 +144,17 @@ def test_eval_hook_and_flag_off_behavior_are_unchanged(monkeypatch) -> None:
         runtime.clear_eval_web_transport()
 
 
-def test_new_egress_hosts_are_declared() -> None:
-    from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
+def test_each_rotation_backend_maps_to_declared_egress_hosts() -> None:
+    from hearth_nb.egress_hosts import (
+        SEARCH_WEB_BACKEND_HOSTS,
+        SEARCH_WEB_DDGS_BACKEND_HOSTS,
+        SEARCH_WEB_DDGS_BACKENDS,
+        TAVILY_SEARCH_HOSTS,
+    )
 
-    assert {"www.bing.com", "duckduckgo.com", "search.brave.com", "api.tavily.com"} <= SEARCH_WEB_BACKEND_HOSTS
+    assert runtime._SEARCH_BACKENDS == SEARCH_WEB_DDGS_BACKENDS
+    for backend in SEARCH_WEB_DDGS_BACKENDS:
+        declared = SEARCH_WEB_DDGS_BACKEND_HOSTS.get(backend, frozenset())
+        assert declared, f"missing host map for ddgs backend {backend!r}"
+        assert declared <= SEARCH_WEB_BACKEND_HOSTS
+    assert TAVILY_SEARCH_HOSTS <= SEARCH_WEB_BACKEND_HOSTS

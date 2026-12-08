@@ -78,18 +78,34 @@ def _read_counter() -> tuple[str, int]:
 
 def _write_counter(day: str, count: int) -> None:
     path = _counter_path()
-    path.write_text(json.dumps({"day": day, "count": count}), encoding="utf-8")
+    payload = json.dumps({"day": day, "count": count})
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    finally:
+        with contextlib.suppress(OSError):
+            if tmp.exists():
+                tmp.unlink()
 
 
-def _reserve_tavily_call() -> str | None:
-    """Return None when a call is allowed, or a fallback reason when capped."""
+def _daily_cap_exceeded() -> str | None:
+    """Return a fallback reason when the soft daily cap is reached."""
     cap = _daily_cap()
     with _COUNTER_LOCK:
         day, count = _read_counter()
         if count >= cap:
             return f"tavily daily cap reached ({cap}/day)"
-        _write_counter(day, count + 1)
     return None
+
+
+def _record_successful_tavily_call() -> None:
+    """Count one Tavily call only after a successful non-empty response."""
+    with _COUNTER_LOCK:
+        day, count = _read_counter()
+        _write_counter(day, count + 1)
 
 
 def load_tavily_api_key() -> str | None:
@@ -192,15 +208,15 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
     """Try Tavily when enabled. Returns (urls, None) on success or (None, fallback_reason)."""
     if not tavily_enabled():
         return None, None
+    if cap_reason := _daily_cap_exceeded():
+        tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(cap_reason))
+        return None, cap_reason
     key = load_tavily_api_key()
     if not key:
         reason = "tavily enabled but no API key configured"
         tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(reason))
         return None, reason
     register_tavily_key_redaction(key)
-    if cap_reason := _reserve_tavily_call():
-        tracing.trace_event("web_search.tavily.fallback", reason=_scrub_secret_text(cap_reason))
-        return None, cap_reason
     tracing.trace_event(
         "web_search.tavily.attempt",
         query=_scrub_secret_text(query),
@@ -223,6 +239,7 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
     rows = payload.get("results") if isinstance(payload, dict) else None
     urls = _result_urls(rows, max_results)
     if urls:
+        _record_successful_tavily_call()
         tracing.trace_event("web_search.tavily.ok", url_count=len(urls))
         return urls, None
     reason = "tavily returned no results"

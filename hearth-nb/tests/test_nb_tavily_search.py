@@ -7,6 +7,7 @@ import json
 import logging
 import subprocess
 import uuid
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -276,6 +277,78 @@ def test_daily_cap_triggers_fallback(
     body = runtime.search_web_sync("two")
     assert body == "Search results:\nhttps://free.test"
     assert len(posts) == 1
+
+
+def test_failed_tavily_does_not_consume_daily_quota(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _ddgs_reset: None,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(HEARTH_NB_TAVILY_ENABLED_ENV, "1")
+    _keychain(monkeypatch, _probe())
+    monkeypatch.setenv("HEARTH_NB_TAVILY_DAILY_CAP", "1")
+    reset_tavily_daily_counter_for_tests()
+    posts: list[str] = []
+
+    def _fail_post(*_a, **_k) -> httpx.Response:
+        posts.append("fail")
+        raise httpx.ConnectError("boom")
+
+    monkeypatch.setattr("hearth_nb.tavily_search.httpx.post", _fail_post)
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://free.test"}]}
+    assert runtime.search_web_sync("one") == "Search results:\nhttps://free.test"
+    _DDGS.outcomes = {"duckduckgo": [{"href": "https://free.test/two"}]}
+    assert runtime.search_web_sync("two") == "Search results:\nhttps://free.test/two"
+    assert len(posts) == 2
+
+
+def test_daily_cap_checked_before_keychain(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(HEARTH_NB_TAVILY_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_TAVILY_DAILY_CAP", "1")
+    reset_tavily_daily_counter_for_tests()
+    path = tmp_path / "data" / "nb" / "tavily_daily.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"day": date.today().isoformat(), "count": 1}), encoding="utf-8")
+
+    def _keychain_fail(*_a, **_k: object) -> subprocess.CompletedProcess[str]:
+        pytest.fail("keychain must not run when daily cap is already reached")
+
+    monkeypatch.setattr("hearth_nb.tavily_search.subprocess.run", _keychain_fail)
+    reason = tavily_search.tavily_search_urls("hello")[1]
+    assert reason and "daily cap" in reason
+
+
+def test_counter_file_is_private_after_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import stat
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv(HEARTH_NB_TAVILY_ENABLED_ENV, "1")
+    _keychain(monkeypatch, _probe())
+    reset_tavily_daily_counter_for_tests()
+
+    def _ok_post(*_a, **_k) -> httpx.Response:
+        url = "https://api.tavily.com/search"
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"results": [{"url": "https://tavily.test"}]},
+        )
+
+    monkeypatch.setattr("hearth_nb.tavily_search.httpx.post", _ok_post)
+    urls, _ = tavily_search.tavily_search_urls("hello")
+    assert urls
+    counter = tmp_path / "data" / "nb" / "tavily_daily.json"
+    assert counter.is_file()
+    assert stat.S_IMODE(counter.stat().st_mode) == 0o600
 
 
 def test_hearth_tavily_env_overrides_keychain(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 
 import httpx
 
+from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKENDS
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import log_tool_redirect
 from hearth_nb.egress_policy import to_thread_with_context
@@ -47,8 +48,8 @@ _EVAL_FETCH: contextvars.ContextVar[_FetchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_fetch", default=None
 )
 
-# Explicit ddgs backends only (no silent "auto" substitution for disabled names).
-_SEARCH_BACKENDS = ("duckduckgo", "bing", "brave", "auto")
+# Explicit ddgs backends only; hosts must stay in SEARCH_WEB_DDGS_BACKEND_HOSTS.
+_SEARCH_BACKENDS = SEARCH_WEB_DDGS_BACKENDS
 _MAX_WALL_SECONDS = 20.0
 _MAX_RETRIES_PER_BACKEND = 2
 _COOLDOWN_SECONDS = 60.0
