@@ -11,6 +11,7 @@ import pytest
 
 from hearth_nb.everyday import _registry, resolve_everyday
 from hearth_nb.everyday_runtime import nb_everyday_enabled
+from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.tools.everyday import EverydayComputeTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 
@@ -39,18 +40,52 @@ def test_malformed_and_injection_refused() -> None:
 
 @pytest.mark.parametrize(
     "raw,enabled",
-    [("1", True), ("true", True), ("yes", True), ("on", True), ("0", False), ("false", False), ("no", False), ("off", False)],
+    [
+        ("1", True),
+        ("true", True),
+        ("yes", True),
+        ("on", True),
+        ("0", False),
+        ("false", False),
+        ("no", False),
+        ("off", False),
+        ("flase", False),
+        ("maybe", False),
+    ],
 )
 def test_everyday_flag_parsing(monkeypatch: pytest.MonkeyPatch, raw: str, enabled: bool) -> None:
     monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
-    if raw:
-        monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", raw)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", raw)
     assert nb_everyday_enabled() is enabled
 
 
-def test_everyday_default_on_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_everyday_unset_means_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    assert nb_everyday_enabled() is False
+    assert classify_turn_intent("What is 17 * 23?") == TurnIntent.QUESTION_NO_TOOLS
+
+
+def test_everyday_empty_flag_means_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "   ")
+    assert nb_everyday_enabled() is False
+
+
+def test_everyday_flag_on_routes_smoke_math(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "1")
     assert nb_everyday_enabled() is True
+    assert classify_turn_intent("What is 17 * 23?") == TurnIntent.EVERYDAY
+
+
+def test_phone_like_strings_are_not_math() -> None:
+    assert _reply("555-123-4567") is None
+    assert _reply("(555) 123-4567") is None
+    assert _reply("555.123.4567") is None
+    assert _reply("What is 555-123-4567?") is None
+
+
+def test_math_with_translation_suffix_left_to_agent() -> None:
+    assert _reply("what's 2 + 2 in French") is None
+    assert _reply("say it in Spanish: what is 3 plus 4") is None
 
 
 def test_everyday_tool_execute(monkeypatch: pytest.MonkeyPatch) -> None:

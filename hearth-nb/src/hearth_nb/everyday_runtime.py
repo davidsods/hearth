@@ -15,11 +15,11 @@ HEARTH_NB_EVERYDAY_ENABLED_ENV = "HEARTH_NB_EVERYDAY_ENABLED"
 
 
 def nb_everyday_enabled() -> bool:
-    """Default on for nb cutover smoke; set ``HEARTH_NB_EVERYDAY_ENABLED=0`` to disable."""
+    """True only when ``HEARTH_NB_EVERYDAY_ENABLED`` is ``1``, ``true``, ``yes``, or ``on``."""
     raw = os.environ.get(HEARTH_NB_EVERYDAY_ENABLED_ENV)
     if raw is None or not str(raw).strip():
-        return True
-    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+        return False
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def everyday_matches_user_text(user_text: str, *, data_dir: Path | None = None) -> bool:

@@ -246,6 +246,21 @@ _LOOKS_MATH = re.compile(
     re.IGNORECASE,
 )
 _BARE_MATH = re.compile(r"^[\d\s.+\-*/%()^×÷]+$")
+_PHONE_LIKE = (
+    re.compile(r"^\(\d{3}\)\s*\d{3}-\d{4}$"),
+    re.compile(r"^\d{3}-\d{3}-\d{4}$"),
+    re.compile(r"^\d{3}\.\d{3}\.\d{4}$"),
+)
+_TRANSLATION_TAIL = re.compile(
+    r"\b(?:in|into)\s+(?:[a-z]{2,}(?:\s+[a-z]{2,})?)\s*\??\s*$",
+    re.IGNORECASE,
+)
+_SAY_IN_LANGUAGE = re.compile(r"\bsay\s+(?:it\s+)?in\s+[a-z]", re.IGNORECASE)
+
+
+def _looks_like_phone_number(text: str) -> bool:
+    candidate = text.strip().rstrip("?").strip()
+    return any(pattern.fullmatch(candidate) for pattern in _PHONE_LIKE)
 
 
 def _eval_arithmetic(expr: str) -> Decimal:
@@ -282,9 +297,13 @@ def _eval_arithmetic(expr: str) -> Decimal:
 def _try_math(text: str, now: datetime) -> EverydayResult | None:
     _ = now
     stripped = text.strip()
+    if _looks_like_phone_number(stripped):
+        return None
     prefix = _MATH_PREFIX.match(stripped)
     if prefix:
         body = prefix.group(1).strip()
+        if _looks_like_phone_number(body):
+            return None
         owns = bool(
             re.search(r"\d", body)
             and (_LOOKS_MATH.search(body) or re.search(r"[()]", body))
@@ -1243,6 +1262,8 @@ def _leave_to_agent(text: str) -> bool:
     if user_message_requests_stub_capability(stripped):
         return True
     if user_message_needs_mac_tools(stripped):
+        return True
+    if _TRANSLATION_TAIL.search(stripped) or _SAY_IN_LANGUAGE.search(stripped):
         return True
     return False
 

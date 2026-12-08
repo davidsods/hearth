@@ -47,7 +47,7 @@ def test_smoke_everyday_math_routes_everyday_profile(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """core-smoke ``everyday-math`` must not fall through to question_no_tools (HEA-251)."""
-    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "1")
     text = "What is 17 * 23?"
     assert classify_turn_intent(text) == TurnIntent.EVERYDAY
     route = route_turn(text)

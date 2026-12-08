@@ -141,7 +141,7 @@ def test_smoke_everyday_math_offers_everyday_compute_when_preturn_skips(
 ) -> None:
     """If pre-turn does not resolve, the model request must still advertise everyday_compute (HEA-251)."""
     _boot(monkeypatch, tmp_path, fake_ollama.base_url)
-    monkeypatch.delenv("HEARTH_NB_EVERYDAY_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "1")
     fake_ollama.state.set_chat_script(ChatScript(replies=[{"content": "17 * 23 = 391"}]))
 
     monkeypatch.setattr("hearth_nb.everyday_turn.try_resolve_everyday", lambda *_a, **_k: None)
