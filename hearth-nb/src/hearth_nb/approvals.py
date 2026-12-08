@@ -53,6 +53,7 @@ _PAYLOAD_META_KEYS = frozenset({
     "confirm_shown",
     "confirm_prompt",
     "_hearth_shortcut_approved",
+    "_hearth_send_delivery_token",
 })
 
 _BOUND_CONFIRMATION_LEGACY = re.compile(

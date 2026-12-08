@@ -14,6 +14,21 @@ from hearth_nb.send.schema import SendRequest
 
 logger = logging.getLogger(__name__)
 
+_MAIL_APPLESCRIPT = """
+on run argv
+    set msgSubject to item 1 of argv
+    set msgBody to item 2 of argv
+    set msgAddr to item 3 of argv
+    tell application "Mail"
+        set newMessage to make new outgoing message with properties {subject:msgSubject, content:msgBody, visible:false}
+        tell newMessage
+            make new to recipient at end of to recipients with properties {address:msgAddr}
+        end tell
+        send newMessage
+    end tell
+end run
+""".strip()
+
 
 @dataclass(frozen=True)
 class SendDeliveryResult:
@@ -87,21 +102,17 @@ class MailAppSendBackend:
                 message="Mail.app delivery is only available on macOS.",
             )
         subject = request.subject or "(no subject)"
-        body = request.text.replace("\\", "\\\\").replace('"', '\\"')
-        addr = request.recipient.replace("\\", "\\\\").replace('"', '\\"')
-        subj = subject.replace("\\", "\\\\").replace('"', '\\"')
-        script = f'''
-tell application "Mail"
-    set newMessage to make new outgoing message with properties {{subject:"{subj}", content:"{body}", visible:false}}
-    tell newMessage
-        make new to recipient at end of to recipients with properties {{address:"{addr}"}}
-    end tell
-    send newMessage
-end tell
-'''
+        argv = [
+            "osascript",
+            "-e",
+            _MAIL_APPLESCRIPT,
+            subject,
+            request.text,
+            request.recipient,
+        ]
         try:
             proc = subprocess.run(
-                ["osascript", "-e", script],
+                argv,
                 capture_output=True,
                 text=True,
                 timeout=60,

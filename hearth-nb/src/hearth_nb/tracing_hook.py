@@ -227,7 +227,16 @@ class TracingHook(AgentHook):
         del context
         return content
 
-    def record_deterministic_tool(self, name: str, *, result: str) -> None:
+    def record_deterministic_tool(
+        self,
+        name: str,
+        *,
+        result: str = "",
+        status: str = "",
+        channel: str = "",
+        recipient_hash: str = "",
+        text_len: int | None = None,
+    ) -> None:
         """Record a tool that ran outside the nanobot agent loop (pattern preference save)."""
         traced = _trace_tool_name(name)
         if traced and traced not in self.tools_invoked:
@@ -235,10 +244,21 @@ class TracingHook(AgentHook):
         if self._turn is None:
             return
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        attrs: dict[str, Any] = {"tool": traced}
+        if status:
+            attrs["status"] = status
+        if channel:
+            attrs["channel"] = channel
+        if recipient_hash:
+            attrs["recipient_hash"] = recipient_hash
+        if text_len is not None:
+            attrs["text_len"] = int(text_len)
+        if result:
+            attrs["result"] = red.text(result, tracing.MAX_MESSAGE_CHARS)
         self._insert_span(
             name="running tool",
             kind="tool",
             started_at=time.time(),
             duration_ms=0.0,
-            attrs={"tool": traced, "result": red.text(result, tracing.MAX_MESSAGE_CHARS)},
+            attrs=attrs,
         )

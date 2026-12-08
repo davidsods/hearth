@@ -57,8 +57,17 @@ async def apply_send_turn_before_agent(
             source="deterministic_send",
         )
     )
+    from hearth_nb.send.privacy import hash_recipient
+
     tracing_hook.tools_invoked.append("send_outbound_message")
-    tracing_hook.record_deterministic_tool("send_outbound_message", result=content[:500])
+    status = "approval_required" if "APPROVAL_REQUIRED" in content else "completed"
+    tracing_hook.record_deterministic_tool(
+        "send_outbound_message",
+        status=status,
+        channel=req.channel,
+        recipient_hash=hash_recipient(req.recipient),
+        text_len=len(req.text),
+    )
     if "APPROVAL_REQUIRED" in content:
         marker = "Tell the user: "
         reply = content.split(marker, 1)[-1].strip() if marker in content else content

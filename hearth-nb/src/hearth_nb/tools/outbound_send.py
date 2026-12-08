@@ -7,7 +7,7 @@ from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
-from hearth_nb.send.delivery import deliver_outbound
+from hearth_nb.send.delivery import NEEDS_APPROVAL_MESSAGE, deliver_outbound
 from hearth_nb.send.flags import nb_send_enabled
 from hearth_nb.send.schema import SendValidationError, parse_send_request
 
@@ -63,7 +63,7 @@ class SendOutboundMessageTool(Tool):
         channel: str = "",
         text: str = "",
         subject: str = "",
-        **_: Any,
+        **kwargs: Any,
     ) -> ToolResult:
         if not nb_send_enabled():
             who = f" to {recipient.strip()!r}" if str(recipient).strip() else ""
@@ -77,8 +77,11 @@ class SendOutboundMessageTool(Tool):
             )
         except SendValidationError as exc:
             return ToolResult(exc.user_message)
-        outcome = deliver_outbound(req)
+        token = kwargs.get("_hearth_send_delivery_token")
+        outcome = deliver_outbound(req, delivery_token=str(token) if token else None)
         if outcome.ok:
+            return ToolResult(outcome.message)
+        if outcome.message == NEEDS_APPROVAL_MESSAGE:
             return ToolResult(outcome.message)
         return ToolResult(outcome.message)
 

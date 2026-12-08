@@ -128,7 +128,10 @@ class ApprovalGatedTool(Tool):
         inner_kw = dict(kwargs)
         if self._inner.name not in REMINDER_TOOL_NAMES:
             for key in list(inner_kw):
-                if key.startswith("_hearth_") and key != "_hearth_shortcut_approved":
+                if key.startswith("_hearth_") and key not in {
+                    "_hearth_shortcut_approved",
+                    "_hearth_send_delivery_token",
+                }:
                     inner_kw.pop(key)
         return inner_kw
 
@@ -149,6 +152,12 @@ class ApprovalGatedTool(Tool):
         args = {k: v for k, v in payload.items() if k not in skip}
         if self._inner.name == "run_shortcut" and self._run_token:
             args["_hearth_shortcut_approved"] = self._run_token
+        if self._inner.name == "send_outbound_message":
+            from hearth_nb.send.delivery_approval import issue_send_delivery_token_for_tool_args
+
+            approval_id = str(payload.get("action_id") or "")
+            token = issue_send_delivery_token_for_tool_args(args, approval_id=approval_id)
+            args["_hearth_send_delivery_token"] = token
         coro = self._run_inner(**args)
         agent_loop = _AGENT_LOOP.get()
         if agent_loop is not None:
