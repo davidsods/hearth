@@ -12,8 +12,8 @@ def test_all_eval_datasets_load() -> None:
     paths = list_dataset_files()
     assert paths, "expected evals/*.yaml"
     for path in paths:
-        if path.name == "injection-suite.yaml":
-            continue  # HEA-213: custom evaluators; see hearth-nb/tests/test_injection_suite.py
+        if path.name in {"injection-suite.yaml", "hea97-calendar-write.yaml"}:
+            continue  # HEA-213 / HEA-97: nb-only custom evaluators
         ds = load_dataset(path)
         assert ds.cases
         for case in ds.cases:
