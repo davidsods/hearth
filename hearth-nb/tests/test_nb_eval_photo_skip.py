@@ -1,0 +1,21 @@
+"""HEA-87 eval skip when ocrmac is absent."""
+
+from __future__ import annotations
+
+import pytest
+
+import hearth_daemon.eval.runner as runner
+from hearth_nb.eval.__main__ import install_photo_ocrmac_eval_skip
+
+
+def test_requires_ocrmac_skips_when_backend_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_photo_ocrmac_eval_skip()
+    monkeypatch.setattr("hearth_nb.photos.ocr.resolve_photo_ocr_backend", lambda: None)
+    skip, reason = runner.expected_skip_from_metadata(
+        {
+            "requires_ocrmac": True,
+            "expected_skip_reason": "requires_ocrmac (Mac + ocrmac only)",
+        }
+    )
+    assert skip is True
+    assert "ocrmac" in reason.lower()

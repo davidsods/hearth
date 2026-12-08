@@ -18,6 +18,7 @@ from hearth_nb.photos.limits import (
     oversize_photo_reply,
 )
 from hearth_nb.photos.ocr import OcrError, PhotoOcrBackend, resolve_photo_ocr_backend
+from hearth_nb.photos.probe import image_probe_reject_reason
 from hearth_nb.photos.prompt import render_image_text_message, user_messages_for_image_turn
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.turn_policy import route_turn
@@ -59,6 +60,9 @@ async def prepare_photo_turn(
         size = download_path.stat().st_size
     if size is not None and size > limit:
         return None, oversize_photo_reply(limit)
+    dimension_reply = image_probe_reject_reason(download_path)
+    if dimension_reply is not None:
+        return None, dimension_reply
     engine = ocr_backend or resolve_photo_ocr_backend()
     if engine is None:
         return None, OCR_SETUP_REPLY

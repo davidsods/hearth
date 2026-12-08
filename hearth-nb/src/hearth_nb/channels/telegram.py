@@ -548,7 +548,11 @@ class HearthTelegramChannel(TelegramChannel):
     async def _process_inbound_photo(
         self, message: object, chat_id: int, photo: object
     ) -> None:
-        from hearth_nb.photos.limits import PHOTO_DOWNLOAD_ERROR_REPLY
+        from hearth_nb.photos.limits import (
+            PHOTO_DOWNLOAD_ERROR_REPLY,
+            max_photo_bytes,
+            oversize_photo_reply,
+        )
         from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
         from hearth_nb.photos.telegram_photo import (
             caption_from_message,
@@ -569,6 +573,16 @@ class HearthTelegramChannel(TelegramChannel):
                         channel="telegram",
                         chat_id=str(chat_id),
                         content=PHOTO_DOWNLOAD_ERROR_REPLY,
+                    )
+                )
+                return
+            byte_limit = max_photo_bytes()
+            if file_size is not None and int(file_size) > byte_limit:
+                await self.send(
+                    OutboundMessage(
+                        channel="telegram",
+                        chat_id=str(chat_id),
+                        content=oversize_photo_reply(byte_limit),
                     )
                 )
                 return
@@ -604,7 +618,11 @@ class HearthTelegramChannel(TelegramChannel):
     ) -> None:
         from hearth_nb.documents.files import make_download_dir
         from hearth_nb.documents.classify import safe_display_name
-        from hearth_nb.photos.limits import PHOTO_DOWNLOAD_ERROR_REPLY
+        from hearth_nb.photos.limits import (
+            PHOTO_DOWNLOAD_ERROR_REPLY,
+            max_photo_bytes,
+            oversize_photo_reply,
+        )
         from hearth_nb.photos.pipeline import deliver_inbound_photo_turn
         from hearth_nb.photos.telegram_photo import caption_from_message, photo_temp_cleanup
         caption = caption_from_message(message)
@@ -620,6 +638,16 @@ class HearthTelegramChannel(TelegramChannel):
                         channel="telegram",
                         chat_id=str(chat_id),
                         content=PHOTO_DOWNLOAD_ERROR_REPLY,
+                    )
+                )
+                return
+            byte_limit = max_photo_bytes()
+            if file_size is not None and int(file_size) > byte_limit:
+                await self.send(
+                    OutboundMessage(
+                        channel="telegram",
+                        chat_id=str(chat_id),
+                        content=oversize_photo_reply(byte_limit),
                     )
                 )
                 return

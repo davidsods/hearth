@@ -14,8 +14,10 @@ from hearth_nb.photos.limits import (
     NO_TEXT_REPLY,
     OCR_FAILED_REPLY,
     OCR_SETUP_REPLY,
+    PHOTO_DIMENSIONS_REPLY,
     oversize_photo_reply,
 )
+from hearth_nb.photos.probe import image_probe_reject_reason
 from hearth_nb.photos import prompt as photo_prompt
 from hearth_nb.photos.ocr import OcrError, OcrResult
 from hearth_nb.photos.pipeline import deliver_inbound_photo_turn, prepare_photo_turn
@@ -86,7 +88,7 @@ def test_prepare_photo_turn_no_text(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_prepare_photo_turn_ocr_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:9")
     path = tmp_path / "img.png"
-    path.write_bytes(b"png")
+    path.write_bytes(_BLANK.read_bytes())
     settings = load_settings()
     _, immediate = asyncio.run(
         prepare_photo_turn(
@@ -119,8 +121,9 @@ def test_prepare_photo_turn_oversize(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_prepare_photo_turn_missing_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:9")
     path = tmp_path / "img.png"
-    path.write_bytes(b"png")
+    path.write_bytes(_BLANK.read_bytes())
     settings = load_settings()
+    monkeypatch.setattr("hearth_nb.photos.pipeline.resolve_photo_ocr_backend", lambda: None)
     _, immediate = asyncio.run(
         prepare_photo_turn(
             settings,
@@ -130,6 +133,59 @@ def test_prepare_photo_turn_missing_backend(tmp_path: Path, monkeypatch: pytest.
         )
     )
     assert immediate == OCR_SETUP_REPLY
+
+
+def test_prepare_photo_turn_oversize_dimensions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:9")
+    monkeypatch.setenv("HEARTH_NB_PHOTO_MAX_WIDTH", "1")
+    path = tmp_path / "receipt.png"
+    path.write_bytes(_RECEIPT.read_bytes())
+    settings = load_settings()
+    _, immediate = asyncio.run(
+        prepare_photo_turn(
+            settings,
+            download_path=path,
+            declared_bytes=path.stat().st_size,
+            ocr_backend=FakePhotoOcr(text="hello"),
+        )
+    )
+    assert immediate == PHOTO_DIMENSIONS_REPLY
+
+
+def test_image_probe_rejects_decompression_bomb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import Image
+
+    path = tmp_path / "bomb.png"
+    path.write_bytes(_BLANK.read_bytes())
+
+    class _BombImage:
+        @property
+        def size(self) -> tuple[int, int]:
+            raise Image.DecompressionBombError("too large")
+
+        def __enter__(self) -> _BombImage:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def _open(_path: Path, *args: object, **kwargs: object) -> _BombImage:
+        return _BombImage()
+
+    monkeypatch.setattr("PIL.Image.open", _open)
+    assert image_probe_reject_reason(path) == PHOTO_DIMENSIONS_REPLY
+
+
+def test_make_download_dir_uses_mode_0700(tmp_path: Path) -> None:
+    import stat
+
+    from hearth_nb.documents.files import make_download_dir
+
+    data_dir = tmp_path / "data"
+    tmp = make_download_dir(data_dir)
+    root = data_dir / "inbound-tmp"
+    assert stat.S_IMODE(root.stat().st_mode) == 0o700
+    assert stat.S_IMODE(tmp.stat().st_mode) == 0o700
 
 
 def test_photo_turn_reaches_model_with_caption(
@@ -168,7 +224,7 @@ def test_photo_injection_sanitized(
     _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
     settings = load_settings()
     path = tmp_path / "img.png"
-    path.write_bytes(b"png")
+    path.write_bytes(_BLANK.read_bytes())
     asyncio.run(
         deliver_inbound_photo_turn(
             settings,
