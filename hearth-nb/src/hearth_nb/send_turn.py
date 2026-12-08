@@ -1,0 +1,66 @@
+"""Deterministic outbound send before the model (HEA-53 fixed code path)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from hearth_nb.intent_router import TurnIntent
+
+if TYPE_CHECKING:
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.tracing_hook import TracingHook
+
+
+@dataclass
+class SendTurnSetup:
+    early_reply: str | None = None
+
+
+async def apply_send_turn_before_agent(
+    user_text: str,
+    *,
+    turn_route: Any,
+    registry: ToolRegistry | None,
+    state: TurnIntegrityState,
+    tracing_hook: TracingHook,
+) -> SendTurnSetup:
+    from hearth_nb.send.flags import nb_send_enabled
+    from hearth_nb.send.routing import parse_user_send_phrase
+
+    if not nb_send_enabled():
+        return SendTurnSetup()
+    if turn_route.turn_intent != TurnIntent.GATED_SEND:
+        return SendTurnSetup()
+    if registry is None or "send_outbound_message" not in registry.tool_names:
+        return SendTurnSetup()
+    req = parse_user_send_phrase(user_text)
+    if req is None:
+        return SendTurnSetup()
+    tool = registry.get("send_outbound_message")
+    out = await tool.execute(
+        recipient=req.recipient,
+        channel=req.channel,
+        text=req.text,
+        subject=req.subject,
+    )
+    content = str(out)
+    from hearth_nb.action_verify import classify_tool_result
+
+    state.tool_results.append(
+        classify_tool_result(
+            "send_outbound_message",
+            content,
+            outcome="success" if "APPROVAL_REQUIRED" in content else "error",
+            source="deterministic_send",
+        )
+    )
+    tracing_hook.tools_invoked.append("send_outbound_message")
+    tracing_hook.record_deterministic_tool("send_outbound_message", result=content[:500])
+    if "APPROVAL_REQUIRED" in content:
+        marker = "Tell the user: "
+        reply = content.split(marker, 1)[-1].strip() if marker in content else content
+        return SendTurnSetup(early_reply=reply)
+    return SendTurnSetup(early_reply=content)

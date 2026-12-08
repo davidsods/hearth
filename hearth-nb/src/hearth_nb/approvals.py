@@ -442,6 +442,12 @@ class ApprovalGate:
             if action_type == "run_shortcut" and existing.action_type == "run_shortcut":
                 extra["supersedes_action_id"] = existing.action_id or "previous"
                 replaced = existing.summary
+            elif (
+                action_type == "send_outbound_message"
+                and existing.action_type == "send_outbound_message"
+            ):
+                extra["supersedes_action_id"] = existing.action_id or "previous"
+                replaced = existing.summary
 
         prompt = _approval_prompt_text(impact, description, replaced_summary=replaced)
         extra["confirm_prompt"] = prompt

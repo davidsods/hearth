@@ -26,7 +26,7 @@ from hearth_nb.tools.calendar_read import calendar_read_tools
 from hearth_nb.tools.everyday import everyday_tools
 from hearth_nb.tools.file_search import SearchLocalFilesTool as FullSearchLocalFilesTool
 from hearth_nb.tools.file_search import file_search_enabled
-from hearth_nb.tools.gated_send import SendOutboundMessageTool, gated_send_enabled
+from hearth_nb.tools.gated_send import gated_send_enabled
 from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.local import ListPreferencesTool
 from hearth_nb.tools.local import SavePreferenceTool as LocalSavePreferenceTool
@@ -72,7 +72,15 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(notebook_tools())
     if nb_lists_enabled():
         tools.extend(named_list_tools())
-    if gated_send_enabled():
+    from hearth_nb.send.flags import nb_send_enabled
+
+    if nb_send_enabled():
+        from hearth_nb.tools.outbound_send import SendOutboundMessageTool
+
+        tools.append(SendOutboundMessageTool())
+    elif gated_send_enabled():
+        from hearth_nb.tools.gated_send import SendOutboundMessageTool
+
         tools.append(SendOutboundMessageTool())
     if nb_shortcuts_enabled():
         tools.extend(shortcut_tools())

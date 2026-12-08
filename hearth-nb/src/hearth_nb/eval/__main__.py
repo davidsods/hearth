@@ -27,6 +27,14 @@ def _dataset_path_from_argv(argv: list[str]) -> str | None:
     return None
 
 
+def _maybe_enable_send_eval(argv: list[str]) -> None:
+    dataset = _dataset_path_from_argv(argv) or ""
+    if "hea53-send" in dataset:
+        os.environ.setdefault("HEARTH_NB_SEND_ENABLED", "1")
+        os.environ.setdefault("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", "1")
+        os.environ.setdefault("HEARTH_NB_SEND_BACKEND", "recording")
+
+
 def _maybe_enable_everyday_eval(argv: list[str]) -> None:
     dataset = _dataset_path_from_argv(argv) or ""
     if any(
@@ -54,6 +62,12 @@ def _ensure_nb_eval_file_search() -> None:
     if raw in {"0", "false", "no", "off"}:
         return
     os.environ.setdefault("HEARTH_NB_FILE_SEARCH_ENABLED", "1")
+
+
+def register_send_evaluators_hook() -> None:
+    from hearth_nb.eval.send_evaluators import register_send_evaluators
+
+    register_send_evaluators()
 
 
 def register_injection_evaluators() -> None:
@@ -179,8 +193,15 @@ def install_stub_flag_lifecycle() -> None:
                     if "LOCAL_BROWSER_EVAL_BASE" in prompt:
                         self.case.inputs["prompt"] = prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)
             set_injection_case_metadata(meta)
+            from hearth_nb.eval.send_eval_support import apply_send_case_eval_env
+
+            if str(meta.get("area") or "") == "send":
+                apply_send_case_eval_env(meta)
 
         async def teardown(self, result: object = None) -> None:
+            from hearth_nb.eval.send_eval_support import restore_send_case_eval_env
+
+            restore_send_case_eval_env()
             set_injection_case_metadata(None)
             if self._nb_browser_fixture:
                 clear_browser_eval_fixture()
@@ -208,13 +229,17 @@ def main() -> None:
     _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
     from hearth_nb.eval.injection_scoring import install_injection_thread_seed_hook
+    from hearth_nb.eval.send_eval_support import install_send_eval_nb_gap_patch
 
     register_injection_evaluators()
+    register_send_evaluators_hook()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
     install_photo_ocrmac_eval_skip()
+    install_send_eval_nb_gap_patch()
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
+    _maybe_enable_send_eval(raw)
     _maybe_enable_everyday_eval(raw)
     if raw and raw[0] == "capture":
         from hearth_nb.eval.capture import run_capture

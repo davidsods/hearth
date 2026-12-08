@@ -903,6 +903,34 @@ async def chat(
             )
             return finalized
 
+        from hearth_nb.send_turn import apply_send_turn_before_agent
+
+        send_setup = await apply_send_turn_before_agent(
+            user_text,
+            turn_route=turn_route,
+            registry=registry,
+            state=state,
+            tracing_hook=tracing_hook,
+        )
+        if send_setup.early_reply is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                send_setup.early_reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
+            return finalized
+
         if pref_setup.early_reply is not None:
             finalized = finalize_turn_reply(
                 user_text,
