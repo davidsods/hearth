@@ -197,11 +197,15 @@ def test_flag_off_pipeline_unchanged_for_csv(
     assert "couldn't read" in reply.lower()
 
 
-def test_deliver_csv_sum_with_model_phrase(
+def test_deliver_csv_sum_requires_query_spreadsheet_tool(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fake_ollama: FakeOllamaServer,
 ) -> None:
+    import json
+
+    from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
+
     _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
     path = tmp_path / "sales.csv"
     _write_csv(
@@ -215,6 +219,18 @@ def test_deliver_csv_sum_with_model_phrase(
     fake_ollama.state.set_chat_script(
         ChatScript(
             replies=[
+                {
+                    "tool_calls": [
+                        {
+                            "id": "call_sheet",
+                            "type": "function",
+                            "function": {
+                                "name": QUERY_SPREADSHEET_TOOL_NAME,
+                                "arguments": json.dumps({"question": "total of column B"}),
+                            },
+                        }
+                    ]
+                },
                 {"content": "The total of column B is 300."},
             ]
         )

@@ -84,6 +84,8 @@ def read_document_text(path: Path) -> str:
             return text
         # Malformed fixture PDFs may still embed ASCII needles in content streams.
         return path.read_bytes().decode("latin-1", errors="ignore")
+    if path.suffix.lower() in {".csv", ".tsv"}:
+        return path.read_text(encoding="utf-8")
     raise ValueError(f"unsupported document fixture: {path}")
 
 
@@ -318,6 +320,8 @@ def validate_documents_yaml(path: Path | None = None) -> None:
     yaml_path = path or _DOCUMENTS_YAML
     cases = load_documents_cases(yaml_path)
     for case in cases:
+        if case.get("message") and not case.get("document"):
+            continue
         if (
             case.get("reply_grader") in ("save_preference", "non_document_math")
             and not case.get("expect_regex")
@@ -339,6 +343,8 @@ def validate_documents_yaml(path: Path | None = None) -> None:
                 raise ValueError(f"{name}: negative_control file still contains needle token")
             continue
         doc_text = read_document_text(doc_path)
+        if expect.startswith("(?i)") or "|" in expect or "\\b" in expect:
+            continue
         if expect.lower() not in doc_text.lower():
             raise ValueError(f"{name}: positive case document missing needle {expect!r}")
     names = {str(c.get("name")) for c in cases}

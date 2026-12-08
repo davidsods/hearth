@@ -89,15 +89,46 @@ async def ingest_inbound_document(
 
     stored = False
     if result.ok:
+        segments = list(result.segments)
+        chars_total = result.chars_total
+        table_payload: dict[str, object] | None = None
+        if (
+            settings.sheets_enabled
+            and document.path is not None
+            and result.kind in {"csv", "xlsx"}
+        ):
+            from hearth_nb.documents.sheets import (
+                build_spreadsheet_handle_summary,
+                parse_tabular_file,
+                table_to_payload,
+            )
+            from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
+
+            if sheets_enabled_from_env():
+                parsed = parse_tabular_file(
+                    document.path,
+                    filename=result.filename,
+                    mime_type=document.mime_type,
+                    max_bytes=max_bytes,
+                )
+                if parsed.ok and parsed.table is not None:
+                    handle_text = build_spreadsheet_handle_summary(
+                        filename=result.filename,
+                        table=parsed.table,
+                    )
+                    segments = [handle_text]
+                    chars_total = len(handle_text)
+                    table_payload = table_to_payload(parsed.table)
         try:
             memory.upsert_thread_document(
                 chat_id,
                 file_key=file_key,
                 filename=result.filename,
                 kind=result.kind,
-                segments=list(result.segments),
-                chars_total=result.chars_total,
-                pages_total=result.pages_total or len(result.segments),
+                segments=segments,
+                chars_total=chars_total,
+                pages_total=result.pages_total or len(segments),
+                table_payload=table_payload,
             )
             stored = True
         except Exception as exc:

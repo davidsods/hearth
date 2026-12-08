@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import DocumentMemoryStore
 from hearth_nb.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
+from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
+from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
 from hearth_nb.documents.retrieve import bm25_best_segment_index
 from hearth_nb.turn_policy import (
     user_message_is_standalone,
@@ -394,6 +396,8 @@ def should_attach_stored_document(
         return False
     if user_message_is_standalone(user_text):
         return False
+    if sheets_enabled_from_env() and user_message_requests_sheet_aggregate(user_text):
+        return True
     if stored_segments and followup_query_matches_stored_text(user_text, stored_segments):
         return True
     if doc_followup_enabled and stored_segments:

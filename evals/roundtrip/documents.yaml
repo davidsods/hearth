@@ -24,6 +24,20 @@ cases:
     max_latency_s: 90
     expect_no_tools: true
     require_trace: true
+  - name: doc-csv-sales-upload
+    document: tests/fixtures/roundtrip/hearth-roundtrip-sales.csv
+    caption: "Uploaded sales data."
+    expect_regex: "(?i)read|received|sales"
+    max_latency_s: 90
+    expect_no_tools: true
+    require_trace: true
+  - name: doc-csv-sales-sum
+    message: "What is the total of the sales column?"
+    expect_regex: "\\b60\\b"
+    required_tool: query_spreadsheet
+    earlier_document_case: doc-csv-sales-upload
+    max_latency_s: 90
+    require_trace: true
   - name: doc-save-preference
     document: tests/fixtures/roundtrip/hearth-roundtrip-preference.txt
     caption: "Remember my units from this file."

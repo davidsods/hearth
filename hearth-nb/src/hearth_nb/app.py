@@ -644,10 +644,19 @@ async def chat(
                 user_text,
                 num_ctx=settings.ollama_num_ctx,
             )
-    from hearth_nb.documents.pipeline import document_text_tool_route, document_turn_route
+    from hearth_nb.documents.pipeline import (
+        document_text_tool_route,
+        document_turn_route,
+        spreadsheet_document_tool_route,
+    )
 
     if doc_view is not None:
-        turn_route = document_turn_route(turn_route, user_text)
+        sheet_route = spreadsheet_document_tool_route(
+            settings, chat_id, user_text, turn_route
+        )
+        turn_route = (
+            sheet_route if sheet_route is not None else document_turn_route(turn_route, user_text)
+        )
     elif file_context:
         turn_route = document_text_tool_route(turn_route, user_text)
     if skill_loader.skills_enabled_from_env():
