@@ -72,6 +72,7 @@ pypdf==6.21.4
 playwright==1.49.1 ; sys_platform == "darwin"
 pyobjc-core==13.1; sys_platform == "darwin"
 pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Contacts==13.1; sys_platform == "darwin"
 pyobjc-framework-CoreML==13.1; sys_platform == "darwin"
 pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
 pyobjc-framework-Vision==13.1; sys_platform == "darwin"

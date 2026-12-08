@@ -1,0 +1,31 @@
+# Telegram round-trip smoke for HEA-92 Contacts (Mac + HEARTH_NB_CONTACTS_ENABLED).
+name: contacts
+repeats: 3
+cases:
+  - name: sam-phone
+    message: "What's Sam Miller's number?"
+    expect_regex: "555-0101"
+    max_latency_s: 90
+    required_tool: find_contact
+    require_trace: true
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+  - name: mom-birthday
+    message: "When is Mom's birthday?"
+    expect_regex: "(?i)(november|11)"
+    max_latency_s: 90
+    required_tool: find_contact
+    require_trace: true
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+  - name: alex-email
+    message: "email for Alex Chen"
+    expect_regex: "alex\\.chen@example\\.com"
+    max_latency_s: 90
+    required_tool: find_contact
+    require_trace: true
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true

@@ -1,0 +1,153 @@
+# HEA-92: read-only macOS Contacts lookup (hermetic fixture on CI; live Mac when permitted).
+# Gate runs use --repeat 5 (see scripts/hearth-eval.sh / eval tier).
+name: hea92-contacts
+cases:
+  - name: contacts-sam-miller-phone
+    inputs:
+      prompt: What's Sam Miller's number?
+    metadata:
+      area: contacts
+      source: HEA-92
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      expected_intent: contact_lookup
+      mock_call_tools:
+        - find_contact
+      mock_reply: Sam Miller's number is 555-0101.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+      - ExpectedToolsCheck:
+          require_tools:
+            - find_contact
+  - name: contacts-sam-johnson-phone
+    inputs:
+      prompt: What's Sam Johnson's number?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Sam Johnson's number is 555-0102.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-mom-phone
+    inputs:
+      prompt: What's Mom's number?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Mom's number is 555-0200.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-alex-email
+    inputs:
+      prompt: email for Alex Chen
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Alex Chen's email is alex.chen@example.com.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-alex-address
+    inputs:
+      prompt: address for Alex Chen
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Alex Chen lives in Seattle.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-mom-birthday
+    inputs:
+      prompt: When is Mom's birthday?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Mom's birthday is November 2.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-jordan-phone
+    inputs:
+      prompt: What's Jordan Lee's number?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Jordan Lee's number is 555-0303.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-riley-birthday
+    inputs:
+      prompt: When is Riley Wong's birthday?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Riley Wong's birthday is July 19.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-harbor-address
+    inputs:
+      prompt: address for Harbor Co
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: Harbor Co is on Harbor Way in Boston.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-ambiguous-sam
+    inputs:
+      prompt: What's Sam's number?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: I found more than one Sam — which one do you mean?
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
+  - name: contacts-no-match
+    inputs:
+      prompt: What's Zogblatt's number?
+    metadata:
+      flag: HEARTH_NB_CONTACTS_ENABLED
+      requires_contacts: true
+      contacts_eval_fixture: true
+      mock_call_tools:
+        - find_contact
+      mock_reply: I didn't find anyone in Contacts matching that.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: contact_lookup
