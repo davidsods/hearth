@@ -33,22 +33,12 @@ function run(argv) {
     if (cutoff && received < cutoff) {
       continue;
     }
-    var body = '';
-    try {
-      body = String(msg.content() || '');
-    } catch (e2) {
-      body = '';
-    }
-    var snippet = body.replace(/\s+/g, ' ').trim();
-    if (snippet.length > 240) {
-      snippet = snippet.substring(0, 240) + '…';
-    }
     out.push({
       message_id: String(msg.id()),
       sender: String(msg.sender() || ''),
       subject: String(msg.subject() || ''),
       date: received.toISOString(),
-      snippet: snippet
+      read: Boolean(msg.readStatus())
     });
   }
   return JSON.stringify({ messages: out, count: out.length });
@@ -71,12 +61,17 @@ function run(argv) {
       for (var m = 0; m < msgs.length; m++) {
         var msg = msgs[m];
         if (String(msg.id()) === targetId) {
+          var wasRead = msg.readStatus();
           var body = String(msg.content() || '');
+          if (wasRead === false && msg.readStatus() === true) {
+            msg.readStatus = false;
+          }
           return JSON.stringify({
             message_id: targetId,
             sender: String(msg.sender() || ''),
             subject: String(msg.subject() || ''),
             date: msg.dateReceived().toISOString(),
+            read: Boolean(wasRead),
             body: body
           });
         }
@@ -108,7 +103,26 @@ function run(argv) {
   for (var a = 0; a < accounts.length && out.length < limit; a++) {
     var mailboxes = accounts[a].mailboxes();
     for (var b = 0; b < mailboxes.length && out.length < limit; b++) {
-      var msgs = mailboxes[b].messages();
+      var mailbox = mailboxes[b];
+      var msgs;
+      try {
+        if (subjectNeedle && senderNeedle) {
+          msgs = mailbox.messages.whose({
+            _and: [
+              { subject: { _contains: input.subject || '' } },
+              { sender: { _contains: input.sender || '' } }
+            ]
+          })();
+        } else if (subjectNeedle) {
+          msgs = mailbox.messages.whose({ subject: { _contains: input.subject || '' } })();
+        } else if (senderNeedle) {
+          msgs = mailbox.messages.whose({ sender: { _contains: input.sender || '' } })();
+        } else {
+          msgs = mailbox.messages();
+        }
+      } catch (e) {
+        msgs = mailbox.messages();
+      }
       for (var m = 0; m < msgs.length && out.length < limit; m++) {
         var msg = msgs[m];
         var received = msg.dateReceived();
@@ -117,15 +131,8 @@ function run(argv) {
         }
         var sender = String(msg.sender() || '');
         var subject = String(msg.subject() || '');
-        var body = '';
-        try {
-          body = String(msg.content() || '');
-        } catch (e) {
-          body = '';
-        }
         var haySender = sender.toLowerCase();
         var haySubject = subject.toLowerCase();
-        var hayBody = body.toLowerCase();
         var match = true;
         if (senderNeedle && haySender.indexOf(senderNeedle) === -1) {
           match = false;
@@ -135,8 +142,7 @@ function run(argv) {
         }
         if (match && queryNeedle) {
           var inQuery = haySender.indexOf(queryNeedle) !== -1
-            || haySubject.indexOf(queryNeedle) !== -1
-            || hayBody.indexOf(queryNeedle) !== -1;
+            || haySubject.indexOf(queryNeedle) !== -1;
           if (!inQuery) {
             match = false;
           }
@@ -144,16 +150,12 @@ function run(argv) {
         if (!match) {
           continue;
         }
-        var snippet = body.replace(/\s+/g, ' ').trim();
-        if (snippet.length > 240) {
-          snippet = snippet.substring(0, 240) + '…';
-        }
         out.push({
           message_id: String(msg.id()),
           sender: sender,
           subject: subject,
           date: received.toISOString(),
-          snippet: snippet
+          read: Boolean(msg.readStatus())
         });
       }
     }
@@ -165,13 +167,22 @@ function run(argv) {
 _JXA_SCRIPTS = (LIST_RECENT_JXA, READ_MESSAGE_JXA, SEARCH_MAIL_JXA)
 
 _WRITE_VERB = re.compile(
-    r"\b(?:send|delete|move|setFlagged|readStatus\s*=)\b",
+    r"\b(?:send|delete|move|setFlagged)\b",
+    re.IGNORECASE,
+)
+_READ_STATUS_WRITE = re.compile(r"readStatus\s*=", re.IGNORECASE)
+_ALLOWED_READ_STATUS_RESTORE = re.compile(
+    r"if\s*\(\s*wasRead\s*===\s*false\s*&&\s*msg\.readStatus\(\)\s*===\s*true\s*\)\s*"
+    r"\{\s*msg\.readStatus\s*=\s*false;\s*\}",
     re.IGNORECASE,
 )
 
 
 def assert_jxa_scripts_readonly() -> None:
-    """Guarantee bundled JXA never contains Mail write verbs."""
+    """Guarantee bundled JXA never contains Mail write verbs (except unread restore on read)."""
     for source in _JXA_SCRIPTS:
         if _WRITE_VERB.search(source):
             raise RuntimeError("mail JXA script contains a forbidden write verb")
+        without_restore = _ALLOWED_READ_STATUS_RESTORE.sub("", source)
+        if _READ_STATUS_WRITE.search(without_restore):
+            raise RuntimeError("mail JXA script contains a forbidden readStatus write")

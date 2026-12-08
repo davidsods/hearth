@@ -15,11 +15,14 @@ from hearth_nb.mail.runtime import (
 
 
 def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
+    read_raw = item.get("read")
+    read_val = bool(read_raw) if isinstance(read_raw, bool) else None
     return MailMessageRow(
         str(item.get("message_id") or item.get("id") or "1"),
         str(item.get("sender") or "someone@example.com"),
         str(item.get("subject") or "Hello"),
         str(item.get("date") or "2026-12-08T12:00:00+00:00"),
+        read_val,
         str(item.get("snippet") or ""),
         str(item.get("body") or item.get("snippet") or ""),
     )

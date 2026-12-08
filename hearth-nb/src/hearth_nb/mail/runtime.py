@@ -59,28 +59,30 @@ _MSG_UNAVAILABLE = (
 _SUMMARIZE = re.compile(
     r"\b(?:summarize|summary of|what(?:'s| is) in)\s+(?:my\s+)?(?:inbox|mail|email)\b"
     r"|\b(?:anything|something)\s+important\s+(?:in|from)\s+(?:my\s+)?(?:mail|email|inbox)\b",
-    re.I,
+    re.IGNORECASE,
 )
 _INBOX_RECENT = re.compile(
     r"\b(?:my\s+)?inbox\b|\brecent\s+(?:mail|email|messages?)\b",
-    re.I,
+    re.IGNORECASE,
 )
 _EMAIL_FROM = re.compile(
     r"\b(?:any|some|an?)\s+email(?:s)?\s+from\s+([\w][\w .'\-]{0,80})",
-    re.I,
+    re.IGNORECASE,
 )
 _WHAT_DID_SEND = re.compile(
     r"\bwhat\s+did\s+([\w][\w .'\-]{0,80})\s+send\b",
-    re.I,
+    re.IGNORECASE,
 )
-_SEARCH_MAIL = re.compile(r"\bsearch\s+(?:my\s+)?(?:mail|email|inbox)\b", re.I)
+_SEARCH_MAIL = re.compile(r"\bsearch\s+(?:my\s+)?(?:mail|email|inbox)\b", re.IGNORECASE)
 _READ_MAIL = re.compile(
-    r"\b(?:read|open)\s+(?:the\s+)?(?:email|message|mail)\b",
-    re.I,
+    r"\b(?:read|open)\s+(?:(?:the|my|an?)\s+)?(?:email|message)s?\b"
+    r"|\b(?:read|open)\s+(?:my\s+)?inbox\b",
+    re.IGNORECASE,
 )
+_MAIL_APP_HELP = re.compile(r"\b(?:how\s+(?:do\s+i|to)|open)\b.{0,40}\bmail\s+app\b", re.IGNORECASE)
 _SEND_OR_WRITE = re.compile(
     r"\b(?:send|reply|forward|delete|archive|mark\s+as\s+read|move)\b.{0,40}\b(?:mail|email)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 
@@ -90,6 +92,7 @@ class MailMessageRow:
     sender: str
     subject: str
     date: str
+    read: bool | None = None
     snippet: str = ""
     body: str = ""
 
@@ -99,11 +102,6 @@ class MailListResult:
     messages: tuple[MailMessageRow, ...]
     permission: PermissionState
     detail: str | None = None
-
-
-def nb_mail_read_enabled() -> bool:
-    v = (os.environ.get("HEARTH_NB_MAIL_READ_ENABLED") or "").strip().lower()
-    return v in {"1", "true", "yes", "on"}
 
 
 def reject_forbidden_mail_tool_name(name: str) -> str | None:
@@ -128,13 +126,15 @@ def user_message_requests_mail_read(text: str) -> bool:
         return True
     if _SEARCH_MAIL.search(stripped):
         return True
+    if _MAIL_APP_HELP.search(stripped):
+        return False
     return bool(_READ_MAIL.search(stripped))
 
 
 def mail_tool_allowlist(user_text: str) -> frozenset[str]:
     """Narrow tools per mail phrasing (HEA-66 constrained schema)."""
     text = (user_text or "").strip()
-    if _READ_MAIL.search(text) and re.search(r"\bmessage_id\b", text, re.I):
+    if _READ_MAIL.search(text) and re.search(r"\bmessage_id\b", text, re.IGNORECASE):
         return frozenset({"mail_read"})
     if _EMAIL_FROM.search(text) or _WHAT_DID_SEND.search(text) or _SEARCH_MAIL.search(text):
         return frozenset({"mail_search"})
@@ -157,14 +157,18 @@ def _truncate_body(body: str) -> str:
 def _format_row(row: MailMessageRow, *, include_body: bool = False) -> str:
     sender = _sanitize_field(row.sender) or "[sender]"
     subject = _sanitize_field(row.subject) or "[subject]"
-    snippet = _sanitize_field(row.snippet)
     date = _sanitize_field(row.date)
     header = f"From: {sender}\nSubject: {subject}\nDate: {date}\nID: {row.message_id}"
     if include_body:
         body = _truncate_body(row.body)
         payload = f"{header}\n\n{body}"
     else:
-        payload = f"{header}\nSnippet: {snippet or '[empty]'}"
+        read_label = (
+            "yes"
+            if row.read is True
+            else ("no" if row.read is False else "unknown")
+        )
+        payload = f"{header}\nRead: {read_label}"
     return wrap_untrusted_email(payload)
 
 
@@ -219,6 +223,7 @@ def _row_with_snippet(row: MailMessageRow) -> MailMessageRow:
         row.sender,
         row.subject,
         row.date,
+        row.read,
         snippet,
         row.body,
     )
@@ -271,12 +276,11 @@ class FakeMailBackend:
         for row in self._rows():
             hay_sender = row.sender.lower()
             hay_subject = row.subject.lower()
-            hay_body = (row.body or row.snippet).lower()
             if sender_l and sender_l not in hay_sender:
                 continue
             if subject_l and subject_l not in hay_subject:
                 continue
-            if query_l and query_l not in hay_sender and query_l not in hay_subject and query_l not in hay_body:
+            if query_l and query_l not in hay_sender and query_l not in hay_subject:
                 continue
             hits.append(row)
             if len(hits) >= max(1, limit):
@@ -340,23 +344,37 @@ class OsascriptMailBackend:
         for item in parsed.get("messages") or []:
             if not isinstance(item, dict):
                 continue
+            read_raw = item.get("read")
+            read_val = (
+                bool(read_raw)
+                if isinstance(read_raw, bool)
+                else (str(read_raw).lower() in {"1", "true", "yes"} if read_raw is not None else None)
+            )
             rows.append(
                 MailMessageRow(
                     str(item.get("message_id") or item.get("id") or ""),
                     str(item.get("sender") or ""),
                     str(item.get("subject") or ""),
                     str(item.get("date") or ""),
+                    read_val,
                     str(item.get("snippet") or ""),
                     str(item.get("body") or ""),
                 )
             )
         if parsed.get("message_id") and not rows:
+            read_raw = parsed.get("read")
+            read_val = (
+                bool(read_raw)
+                if isinstance(read_raw, bool)
+                else (str(read_raw).lower() in {"1", "true", "yes"} if read_raw is not None else None)
+            )
             rows.append(
                 MailMessageRow(
                     str(parsed.get("message_id") or ""),
                     str(parsed.get("sender") or ""),
                     str(parsed.get("subject") or ""),
                     str(parsed.get("date") or ""),
+                    read_val,
                     body=str(parsed.get("body") or ""),
                 )
             )

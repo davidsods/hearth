@@ -216,7 +216,7 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
 
         return nb_calendar_read_enabled()
     if entry.name in _MAIL_READ_TOOLS:
-        from hearth_nb.mail.runtime import nb_mail_read_enabled
+        from hearth_nb.mail.flags import nb_mail_read_enabled
 
         return nb_mail_read_enabled()
     if entry.name in _BRIEFING_TOOLS:

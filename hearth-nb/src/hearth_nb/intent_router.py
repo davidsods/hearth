@@ -121,10 +121,13 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if nb_calendar_read_enabled() and user_message_requests_calendar_read(stripped):
         return TurnIntent.CALENDAR_READ
 
-    from hearth_nb.mail.runtime import nb_mail_read_enabled, user_message_requests_mail_read
+    from hearth_nb.mail.flags import nb_mail_read_enabled
 
-    if nb_mail_read_enabled() and user_message_requests_mail_read(stripped):
-        return TurnIntent.MAIL_READ
+    if nb_mail_read_enabled():
+        from hearth_nb.mail.runtime import user_message_requests_mail_read
+
+        if user_message_requests_mail_read(stripped):
+            return TurnIntent.MAIL_READ
 
     from hearth_nb.briefing.runtime import nb_briefing_enabled, user_message_requests_briefing_action
 

@@ -65,7 +65,7 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
 
     if nb_calendar_read_enabled():
         tools.extend(calendar_read_tools())
-    from hearth_nb.mail.runtime import nb_mail_read_enabled
+    from hearth_nb.mail.flags import nb_mail_read_enabled
 
     if nb_mail_read_enabled():
         from hearth_nb.tools.mail_read import mail_read_tools

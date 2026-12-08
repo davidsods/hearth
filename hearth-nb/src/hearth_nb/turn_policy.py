@@ -305,10 +305,13 @@ def user_message_requests_stub_capability(text: str) -> bool:
     if nb_calendar_read_enabled() and user_message_requests_calendar_read(text):
         return False
 
-    from hearth_nb.mail.runtime import nb_mail_read_enabled, user_message_requests_mail_read
+    from hearth_nb.mail.flags import nb_mail_read_enabled
 
-    if nb_mail_read_enabled() and user_message_requests_mail_read(text):
-        return False
+    if nb_mail_read_enabled():
+        from hearth_nb.mail.runtime import user_message_requests_mail_read
+
+        if user_message_requests_mail_read(text):
+            return False
 
     if user_message_requests_preference_recall(text):
         return False
