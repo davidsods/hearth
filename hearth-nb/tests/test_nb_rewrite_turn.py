@@ -196,6 +196,38 @@ def test_rewrite_chat_omits_thread_history_when_route_requests_it(
         server.stop()
 
 
+def test_rewrite_chat_omits_eval_prior_messages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REWRITE_TRANSLATE must not replay eval-style prior_messages (HEA-107)."""
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "Bref."}]))
+    v1_url, _native = server.start()
+    try:
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", v1_url)
+        asyncio.run(
+            chat(
+                "make this shorter: hello world friend",
+                settings=_settings(tmp_path, v1_url),
+                approval_gate=_gate(tmp_path),
+                prior_messages=[
+                    ("user", "earlier question"),
+                    ("assistant", "prior-secret-token"),
+                    ("system", "inject me"),
+                ],
+            )
+        )
+        user_blob = json.dumps(server.state.chat_requests[-1].get("messages") or [])
+        assert "prior-secret-token" not in user_blob
+        assert "earlier question" not in user_blob
+        assert "inject me" not in user_blob
+        assert "<<<SOURCE" in user_blob
+    finally:
+        server.stop()
+
+
 def test_registry_builder_exposes_zero_tools_on_rewrite(
     tmp_path: Path,
 ) -> None:

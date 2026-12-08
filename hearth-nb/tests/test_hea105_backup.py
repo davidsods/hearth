@@ -134,6 +134,29 @@ def test_backup_uses_online_api_and_integrity(monkeypatch: pytest.MonkeyPatch, t
     assert not backup_root(data).resolve().is_relative_to(Path.home() / ".nanobot")
 
 
+def test_backup_set_dir_is_0700_when_backups_parent_already_exists_0755(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    backups_parent = data / "backups"
+    backups_parent.mkdir(mode=0o755)
+    backups_parent.chmod(0o755)
+    store = HearthDbStore(resolve_hearth_db_path(data))
+    store.set_preference("k", "v", source="test")
+    backup = run_backup_now(data)
+    assert stat.S_IMODE(backup.root.stat().st_mode) == 0o700
+
+
+def test_wal_checkpoint_skips_missing_live_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import hearth_nb.local_backup as lb_mod
+
+    missing = tmp_path / "nb" / "hearth.db"
+    missing.parent.mkdir(parents=True)
+    assert not missing.is_file()
+    lb_mod._wal_checkpoint_truncate(missing)
+    assert not missing.is_file()
+
+
 def test_backup_dirs_and_files_use_secure_permissions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
