@@ -49,7 +49,7 @@ run_eval_queue() {
     append_log "QUEUE_SKIP $(ts_utc) python3 not found"
     return 0
   fi
-  export PYTHONPATH="${REPO}/src${PYTHONPATH:+:$PYTHONPATH}"
+  export PYTHONPATH="${REPO}/src:${REPO}/hearth-nb-dev/src${PYTHONPATH:+:$PYTHONPATH}"
   export HEARTH_REPO="$REPO"
   export HEARTH_STATE_DIR="$STATE_DIR"
   if ! "$py" -c 'import hearth_daemon.eval.queue_cli' >/dev/null 2>&1; then

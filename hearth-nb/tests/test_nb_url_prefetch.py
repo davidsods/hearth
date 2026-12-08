@@ -320,7 +320,7 @@ def test_chat_prefetches_before_ollama_sees_the_turn(
 
     monkeypatch.setattr(web_tools, "fetch_https_page_result", fake_fetch)
 
-    from hearth_nb.test_quality.url_sources import visible_sources_strict
+    from hearth_nb_dev.test_quality.url_sources import visible_sources_strict
 
     _url = "https://hearth-eval-fixture.example/doc"
     _title = "Hearth eval fixture"

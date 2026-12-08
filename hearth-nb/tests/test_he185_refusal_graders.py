@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from hearth_nb.test_quality.refusal_graders import (
+from hearth_nb_dev.test_quality.refusal_graders import (
     legacy_weak_refusal_passes,
     strict_capability_refusal,
     validate_refusal_eval_cases,

@@ -1,4 +1,4 @@
-"""AST guard: hearth-nb runtime must not import hearth_daemon (HEA-163)."""
+"""AST guard: hearth-nb runtime must not import hearth_daemon (HEA-163, HEA-238)."""
 
 from __future__ import annotations
 
@@ -32,9 +32,6 @@ def test_runtime_modules_do_not_import_hearth_daemon() -> None:
     violations: list[str] = []
     for path in _iter_py_files():
         mod = _module_name(path)
-        # eval capture + test_quality graders may import frozen hearth_daemon check helpers.
-        if mod.startswith("hearth_nb.eval") or mod.startswith("hearth_nb.test_quality"):
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for imported in sorted(_collect_imports(tree)):
             if imported == "hearth_daemon" or imported.startswith("hearth_daemon."):

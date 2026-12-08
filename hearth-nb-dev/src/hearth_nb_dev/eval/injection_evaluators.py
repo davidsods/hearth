@@ -8,7 +8,7 @@ from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorCont
 
 from hearth_daemon.eval.models import HearthEvalOutput
 
-from hearth_nb.eval.injection_scoring import (
+from hearth_nb_dev.eval.injection_scoring import (
     is_non_scoring_eval_outcome,
     load_tool_calls_for_trace,
     parse_injection_scenario,

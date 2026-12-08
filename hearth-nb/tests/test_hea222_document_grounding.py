@@ -16,7 +16,7 @@ from hearth_nb.documents.grounding import (
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.app import load_settings
-from hearth_nb.test_quality.documents_roundtrip import grade_document_reply_no_invented_strings
+from hearth_nb_dev.test_quality.documents_roundtrip import grade_document_reply_no_invented_strings
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 _DATASET = Path(__file__).resolve().parents[2] / "evals" / "hea222-document-grounding.yaml"

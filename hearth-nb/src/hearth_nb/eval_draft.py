@@ -47,8 +47,8 @@ def user_message_requests_memory_about_me(text: str) -> bool:
     )
     return any(cue in lowered for cue in cues)
 
-# Monorepo root (hearth-nb/src/hearth_nb/eval/capture.py → parents[4]).
-REPO_ROOT = Path(__file__).resolve().parents[4]
+# Monorepo root (hearth-nb/src/hearth_nb/eval_draft.py → parents[3]).
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 CAPTURED_DIR_NAME = "captured"
 _PRIOR_LIMIT = 8

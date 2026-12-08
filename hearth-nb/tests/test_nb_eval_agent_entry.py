@@ -16,7 +16,7 @@ import pytest
 from hearth_daemon.config import Settings
 from hearth_daemon.eval.runner import EvalRunConfig, EvalRuntime
 from hearth_daemon.memory import MemoryStore
-from hearth_nb.eval.agent_entry import bind_eval_web_fixtures, run_nb_full_agent_turn
+from hearth_nb_dev.eval.agent_entry import bind_eval_web_fixtures, run_nb_full_agent_turn
 
 
 class _DaemonTrace:
@@ -339,7 +339,7 @@ def test_adapter_only_plumbs_hearth_db_env_not_memory_writes(
     """Adapter source only points nb at the eval DB; it does not write preferences itself."""
     import inspect
 
-    import hearth_nb.eval.agent_entry as agent_entry
+    import hearth_nb_dev.eval.agent_entry as agent_entry
 
     src = inspect.getsource(agent_entry.run_nb_full_agent_turn)
     assert "HEARTH_HEARTH_DB" in src
@@ -422,7 +422,7 @@ def test_eval_nb_tools_do_not_open_non_loopback_sockets(
     import socket
 
     from hearth_nb.egress_logger import clear_egress_audit_session, maybe_install_egress_logger
-    from hearth_nb.eval.agent_entry import _host_is_loopback
+    from hearth_nb_dev.eval.agent_entry import _host_is_loopback
 
     log = tmp_path / "egress.jsonl"
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
@@ -510,7 +510,7 @@ def test_eval_nb_tools_do_not_open_non_loopback_sockets(
 
 
 def _public_connects(log: Path) -> list[dict[str, object]]:
-    from hearth_nb.eval.agent_entry import _host_is_loopback
+    from hearth_nb_dev.eval.agent_entry import _host_is_loopback
 
     if not log.is_file():
         return []

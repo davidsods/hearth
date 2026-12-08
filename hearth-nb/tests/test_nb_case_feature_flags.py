@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from hearth_nb.test_quality.case_flags import (
+from hearth_nb_dev.test_quality.case_flags import (
     apply_nb_case_feature_flags,
     restore_nb_case_feature_flags,
 )
