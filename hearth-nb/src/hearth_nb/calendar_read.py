@@ -146,8 +146,9 @@ class CalendarListResult:
 
 
 def nb_calendar_read_enabled() -> bool:
-    v = (os.environ.get("HEARTH_NB_CALENDAR_READ_ENABLED") or "").strip().lower()
-    return v in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_NB_CALENDAR_READ_ENABLED")
 
 
 def _prepare_calendar_text(text: str) -> str:

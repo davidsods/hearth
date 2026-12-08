@@ -1,0 +1,367 @@
+"""Central registry for hearth-nb feature flags (HEA-240).
+
+Every ``HEARTH_NB_*`` feature flag is declared once with its default, owner
+ticket, and optional Product approval reference for default-on flags. Env reads
+for flags happen only in this module.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from enum import Enum
+from typing import Final
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+
+class FlagKind(Enum):
+    """How an env string maps to a boolean (must match legacy parsers)."""
+
+    OPT_IN_STRICT = "opt_in_strict"
+    OPT_OUT_UNSET = "opt_out_unset"
+    OPT_IN_EMPTY_STRIP = "opt_in_empty_strip"
+    OPT_IN_NOT_OFF = "opt_in_not_off"
+    FETCH_RELEVANCE = "fetch_relevance"
+    FILE_SEARCH = "file_search"
+    WHY = "why"
+    OPT_OUT_NEGATION = "opt_out_negation"
+
+
+@dataclass(frozen=True, slots=True)
+class FlagSpec:
+    name: str
+    kind: FlagKind
+    default: bool
+    owner: str
+    default_on_approval: str | None = None
+    description: str = ""
+
+
+def _raw_env(name: str) -> str | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    stripped = str(raw).strip()
+    return stripped if stripped else None
+
+
+def _evaluate_kind(kind: FlagKind, name: str, *, default: bool) -> bool:
+    raw = _raw_env(name)
+    if kind is FlagKind.OPT_IN_STRICT:
+        if raw is None:
+            return default
+        return raw.lower() in _TRUTHY
+
+    if kind is FlagKind.OPT_OUT_UNSET:
+        unset = os.environ.get(name)
+        if unset is None or not str(unset).strip():
+            return True
+        val = str(unset).strip().lower()
+        if val in _FALSY:
+            return False
+        return val in _TRUTHY
+
+    if kind is FlagKind.OPT_IN_EMPTY_STRIP:
+        val = (os.environ.get(name) or "").strip().lower()
+        return val in _TRUTHY
+
+    if kind is FlagKind.OPT_IN_NOT_OFF:
+        if raw is None:
+            return default
+        return raw.lower() not in _FALSY
+
+    if kind is FlagKind.FETCH_RELEVANCE:
+        if raw is None:
+            return False
+        val = raw.lower()
+        if val in _FALSY:
+            return False
+        return val in _TRUTHY
+
+    if kind is FlagKind.FILE_SEARCH:
+        val = (os.environ.get(name) or "").strip().lower()
+        if not val:
+            return False
+        return val not in _FALSY
+
+    if kind is FlagKind.WHY:
+        unset = os.environ.get(name)
+        return bool(unset and str(unset).strip().lower() in _TRUTHY)
+
+    if kind is FlagKind.OPT_OUT_NEGATION:
+        unset = os.environ.get(name)
+        if unset is None or not str(unset).strip():
+            return True
+        return str(unset).strip().lower() not in _FALSY
+
+    raise ValueError(f"unknown FlagKind: {kind}")
+
+
+_FLAG_SPECS: tuple[FlagSpec, ...] = (
+    FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
+    FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
+    FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
+    FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
+    FlagSpec("HEARTH_NB_CONTACTS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-92"),
+    FlagSpec(
+        "HEARTH_NB_DENIED_REPLY_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-162",
+    ),
+    FlagSpec(
+        "HEARTH_NB_DOC_FOLLOWUP_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-170",
+    ),
+    FlagSpec(
+        "HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-252",
+    ),
+    FlagSpec(
+        "HEARTH_NB_DOCUMENT_QA_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-125",
+    ),
+    FlagSpec(
+        "HEARTH_NB_EGRESS_ENFORCE_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-176",
+    ),
+    FlagSpec(
+        "HEARTH_NB_EVERYDAY_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-144",
+    ),
+    FlagSpec(
+        "HEARTH_NB_FETCH_RELEVANCE_ENABLED",
+        FlagKind.FETCH_RELEVANCE,
+        False,
+        "HEA-178",
+    ),
+    FlagSpec(
+        "HEARTH_NB_FILE_SEARCH_ENABLED",
+        FlagKind.FILE_SEARCH,
+        False,
+        "HEA-83",
+    ),
+    FlagSpec(
+        "HEARTH_NB_GATED_SEND_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-224",
+    ),
+    FlagSpec(
+        "HEARTH_NB_HISTORY_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-48",
+    ),
+    FlagSpec(
+        "HEARTH_NB_LISTS_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-220",
+        default_on_approval="PR #239 (Product: David Sotir)",
+    ),
+    FlagSpec(
+        "HEARTH_NB_MAIL_READ_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-58",
+    ),
+    FlagSpec(
+        "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-55",
+        default_on_approval="PR #239 (Product: David Sotir)",
+    ),
+    FlagSpec(
+        "HEARTH_NB_NOTES_ENABLED",
+        FlagKind.OPT_IN_NOT_OFF,
+        False,
+        "HEA-149",
+    ),
+    FlagSpec(
+        "HEARTH_NB_OS_EGRESS_ENFORCE",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-176",
+    ),
+    FlagSpec(
+        "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-176",
+    ),
+    FlagSpec(
+        "HEARTH_NB_PERSISTED_APPROVALS_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-239",
+    ),
+    FlagSpec(
+        "HEARTH_NB_PHOTOS_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-87",
+    ),
+    FlagSpec(
+        "HEARTH_NB_PHOTO_OCR_PERSIST",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-243",
+    ),
+    FlagSpec(
+        "HEARTH_NB_PREFERENCE_TURN_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-173",
+        default_on_approval="HEA-203",
+    ),
+    FlagSpec(
+        "HEARTH_NB_PROGRESS_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-54",
+    ),
+    FlagSpec(
+        "HEARTH_NB_REMINDERS_ENABLED",
+        FlagKind.OPT_IN_NOT_OFF,
+        False,
+        "HEA-60",
+    ),
+    FlagSpec(
+        "HEARTH_NB_REWRITE_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-171",
+    ),
+    FlagSpec(
+        "HEARTH_NB_SEND_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-53",
+    ),
+    FlagSpec(
+        "HEARTH_NB_SHORTCUTS_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-86",
+    ),
+    FlagSpec(
+        "HEARTH_NB_SHEETS_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-89",
+    ),
+    FlagSpec(
+        "HEARTH_NB_SKILL_TURN_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-169",
+    ),
+    FlagSpec(
+        "HEARTH_NB_SKILLS_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-168",
+    ),
+    FlagSpec(
+        "HEARTH_NB_TAVILY_ENABLED",
+        FlagKind.FETCH_RELEVANCE,
+        False,
+        "HEA-179",
+    ),
+    FlagSpec(
+        "HEARTH_NB_THREAD_HISTORY_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-48",
+    ),
+    FlagSpec(
+        "HEARTH_NB_UNDO_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-104",
+    ),
+    FlagSpec(
+        "HEARTH_NB_URL_PREFETCH_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-174",
+        default_on_approval="HEA-203",
+    ),
+    FlagSpec(
+        "HEARTH_NB_VOICE_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-57",
+    ),
+    FlagSpec(
+        "HEARTH_NB_WEATHER_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-145",
+    ),
+    FlagSpec(
+        "HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED",
+        FlagKind.OPT_OUT_UNSET,
+        True,
+        "HEA-175",
+        default_on_approval="HEA-203",
+    ),
+    FlagSpec("HEARTH_NB_WHY_ENABLED", FlagKind.WHY, False, "HEA-177"),
+    FlagSpec(
+        "HEARTH_WEB_RESEARCH_ENABLED",
+        FlagKind.OPT_OUT_NEGATION,
+        True,
+        "HEA-38",
+        default_on_approval="Legacy Hearth web research default (daemon parity)",
+    ),
+    FlagSpec(
+        "HEARTH_MCP_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-140",
+    ),
+    FlagSpec(
+        "HEARTH_EGRESS_EVAL_MODE",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-176",
+    ),
+)
+
+FLAG_REGISTRY: Final[dict[str, FlagSpec]] = {spec.name: spec for spec in _FLAG_SPECS}
+
+
+def clear_flag_value_cache() -> None:
+    """No-op placeholder; kept for ``reload_settings`` compatibility."""
+
+
+def is_flag_enabled(name: str) -> bool:
+    """Return the effective value for a registered flag."""
+    return flag_env_value(name)
+
+
+def flag_env_value(name: str) -> bool:
+    """Evaluate a registered flag from the current process environment."""
+    spec = FLAG_REGISTRY.get(name)
+    if spec is None:
+        raise KeyError(f"unknown feature flag: {name}")
+    return _evaluate_kind(spec.kind, name, default=spec.default)
+
+
+def default_on_flags() -> tuple[FlagSpec, ...]:
+    """Flags whose registry default is True when unset."""
+    return tuple(spec for spec in _FLAG_SPECS if spec.default)

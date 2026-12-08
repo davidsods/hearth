@@ -27,8 +27,9 @@ _WEEKLY_KEEP = 4
 
 
 def backup_enabled() -> bool:
-    raw = (os.environ.get(HEARTH_NB_BACKUP_ENABLED_ENV) or "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_BACKUP_ENABLED_ENV)
 
 
 def _utc_now(now: datetime | None = None) -> datetime:

@@ -28,8 +28,9 @@ _ACTIVE: BriefingService | None = None
 
 
 def nb_briefing_enabled() -> bool:
-    v = (os.environ.get("HEARTH_NB_BRIEFING_ENABLED") or "").strip().lower()
-    return v in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_NB_BRIEFING_ENABLED")
 
 
 @dataclass(frozen=True)

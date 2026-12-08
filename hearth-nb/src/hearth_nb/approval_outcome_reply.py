@@ -58,10 +58,9 @@ _VAGUE_NEGATIVE = re.compile(
 
 
 def denied_reply_enabled() -> bool:
-    raw = os.environ.get(HEARTH_NB_DENIED_REPLY_ENABLED_ENV)
-    if raw is None or not str(raw).strip():
-        return False
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value(HEARTH_NB_DENIED_REPLY_ENABLED_ENV)
 
 
 def approval_denied_reply_for_action(action_type: str) -> str:
