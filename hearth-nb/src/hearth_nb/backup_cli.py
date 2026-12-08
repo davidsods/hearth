@@ -19,6 +19,7 @@ def run_backup_cli(argv: list[str]) -> int:
 
     if sub in ("help", "-h", "--help"):
         print("usage: python -m hearth_nb backup [now|list|restore [--force] <id>]")
+        print("restore removes *.pre-restore-<stamp> safety copies after a successful run")
         return 0
     if sub == "now":
         try:

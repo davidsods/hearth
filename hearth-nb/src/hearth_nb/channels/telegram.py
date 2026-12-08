@@ -828,12 +828,9 @@ async def run_telegram_bot() -> None:
 
     reminders = await ensure_reminder_delivery(settings, _telegram_deliver)
     backup_cron_started = False
-    if (os.environ.get("HEARTH_NB_BACKUP_ENABLED") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }:
+    from hearth_nb.local_backup import backup_enabled
+
+    if backup_enabled():
         from hearth_nb.backup_schedule import start_backup_cron
 
         await start_backup_cron(settings)

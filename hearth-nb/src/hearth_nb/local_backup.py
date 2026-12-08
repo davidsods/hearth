@@ -52,8 +52,65 @@ def _chmod_secure_file(path: Path) -> None:
 
 
 def _ensure_backup_dir(path: Path) -> None:
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _chmod_secure_dir(path)
+    _secure_mkdir_p(path)
+
+
+def _secure_mkdir_p(directory: Path) -> None:
+    directory = directory.expanduser().resolve()
+    if directory.is_dir():
+        _chmod_secure_dir(directory)
+        return
+    parent = directory.parent
+    if parent != directory:
+        if parent.is_dir():
+            _chmod_secure_dir(parent)
+        else:
+            _secure_mkdir_p(parent)
+    directory.mkdir(mode=0o700)
+    _chmod_secure_dir(directory)
+
+
+def _sqlite_sidecar_paths(db: Path) -> tuple[Path, Path]:
+    return db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")
+
+
+def _copy_sidecar_if_exists(src_sidecar: Path, dest_path: Path) -> Path | None:
+    if not src_sidecar.is_file():
+        return None
+    _secure_mkdir_p(dest_path.parent)
+    shutil.copy2(src_sidecar, dest_path)
+    _chmod_secure_file(dest_path)
+    return dest_path
+
+
+def _remove_sqlite_sidecars(db: Path) -> None:
+    wal, shm = _sqlite_sidecar_paths(db)
+    wal.unlink(missing_ok=True)
+    shm.unlink(missing_ok=True)
+
+
+def _restore_sidecars_from_safety(live: Path, safety_wal: Path | None, safety_shm: Path | None) -> None:
+    live_wal, live_shm = _sqlite_sidecar_paths(live)
+    if safety_wal is not None and safety_wal.is_file():
+        shutil.copy2(safety_wal, live_wal)
+        _chmod_secure_file(live_wal)
+    else:
+        live_wal.unlink(missing_ok=True)
+    if safety_shm is not None and safety_shm.is_file():
+        shutil.copy2(safety_shm, live_shm)
+        _chmod_secure_file(live_shm)
+    else:
+        live_shm.unlink(missing_ok=True)
+
+
+def _unlink_restore_safety_artifacts(
+    safety: Path | None,
+    safety_wal: Path | None,
+    safety_shm: Path | None,
+) -> None:
+    for path in (safety, safety_wal, safety_shm):
+        if path is not None:
+            path.unlink(missing_ok=True)
 
 
 def _reject_unsafe_rel_str(rel_str: str) -> Path:
@@ -165,7 +222,7 @@ def online_sqlite_backup(src: Path, dest: Path) -> None:
     _reject_nanobot(src)
     _reject_nanobot(dest)
     dest = dest.expanduser().resolve()
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    _secure_mkdir_p(dest.parent)
     if dest.exists():
         dest.unlink()
     src_uri = f"file:{src.expanduser().resolve()}?mode=ro"
@@ -294,6 +351,16 @@ class _RestoreStep:
     live: Path
     tmp: Path
     safety: Path | None
+    safety_wal: Path | None = None
+    safety_shm: Path | None = None
+
+
+@dataclass
+class _SwappedStep:
+    live: Path
+    safety: Path | None
+    safety_wal: Path | None
+    safety_shm: Path | None
 
 
 def restore_backup(
@@ -303,6 +370,12 @@ def restore_backup(
     now: datetime | None = None,
     force: bool = False,
 ) -> BackupSet:
+    """Restore SQLite stores from a local backup set.
+
+    On success, pre-restore safety copies (``*.pre-restore-<stamp>`` and matching
+    ``-wal``/``-shm`` sidecars) are removed. Failed restores roll live files and
+    any WAL sidecars back from those safety copies when possible.
+    """
     if not backup_enabled():
         raise RuntimeError("HEARTH_NB_BACKUP_ENABLED is off")
     if not force and _daemon_appears_running():
@@ -332,35 +405,51 @@ def restore_backup(
         steps.append(_RestoreStep(rel_str, src, live, tmp, safety))
 
     staged: list[Path] = []
-    safeties: list[Path] = []
-    swapped: list[tuple[Path, Path | None]] = []
+    swapped: list[_SwappedStep] = []
     try:
         for step in steps:
-            step.live.parent.mkdir(parents=True, exist_ok=True)
+            _secure_mkdir_p(step.live.parent)
             online_sqlite_backup(step.src, step.tmp)
             staged.append(step.tmp)
             if not sqlite_integrity_ok(step.tmp):
                 raise ValueError(f"restored copy failed integrity check for {step.rel_str}")
         for step in steps:
-            if step.safety is not None:
-                online_sqlite_backup(step.live, step.safety)
-                safeties.append(step.safety)
+            if step.safety is None:
+                continue
+            online_sqlite_backup(step.live, step.safety)
+            live_wal, live_shm = _sqlite_sidecar_paths(step.live)
+            if live_wal.is_file():
+                step.safety_wal = step.live.parent / f"{step.live.name}.pre-restore-{stamp}-wal"
+                _copy_sidecar_if_exists(live_wal, step.safety_wal)
+            if live_shm.is_file():
+                step.safety_shm = step.live.parent / f"{step.live.name}.pre-restore-{stamp}-shm"
+                _copy_sidecar_if_exists(live_shm, step.safety_shm)
         for step in steps:
+            _remove_sqlite_sidecars(step.live)
             os.replace(step.tmp, step.live)
-            swapped.append((step.live, step.safety))
+            _remove_sqlite_sidecars(step.live)
+            staged.remove(step.tmp)
+            swapped.append(
+                _SwappedStep(
+                    live=step.live,
+                    safety=step.safety,
+                    safety_wal=step.safety_wal,
+                    safety_shm=step.safety_shm,
+                )
+            )
     except Exception:
-        for live, safety in reversed(swapped):
-            if safety is not None and safety.is_file():
-                online_sqlite_backup(safety, live)
+        for item in reversed(swapped):
+            if item.safety is not None and item.safety.is_file():
+                online_sqlite_backup(item.safety, item.live)
+            _restore_sidecars_from_safety(item.live, item.safety_wal, item.safety_shm)
+        for step in steps:
+            _unlink_restore_safety_artifacts(step.safety, step.safety_wal, step.safety_shm)
         for path in staged:
-            path.unlink(missing_ok=True)
-        for path in safeties:
             path.unlink(missing_ok=True)
         raise
 
-    for path in staged:
-        if path.exists():
-            path.unlink(missing_ok=True)
+    for step in steps:
+        _unlink_restore_safety_artifacts(step.safety, step.safety_wal, step.safety_shm)
     logger.info("hearth-nb restore completed from id=%s", chosen.backup_id)
     return chosen
 

@@ -138,15 +138,42 @@ def test_backup_dirs_and_files_use_secure_permissions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
-    HearthDbStore(resolve_hearth_db_path(data))
+    store = HearthDbStore(resolve_hearth_db_path(data))
+    store.set_preference("perm", "check", source="test")
     backup = run_backup_now(data)
-    dir_mode = stat.S_IMODE(os.stat(backup.root).st_mode)
-    assert dir_mode == 0o700
-    db_copy = backup.root / "nb" / "hearth.db"
-    file_mode = stat.S_IMODE(os.stat(db_copy).st_mode)
-    assert file_mode == 0o600
-    manifest_mode = stat.S_IMODE(os.stat(backup.root / "manifest.json").st_mode)
-    assert manifest_mode == 0o600
+    for path in backup.root.rglob("*"):
+        mode = stat.S_IMODE(path.stat().st_mode)
+        if path.is_dir():
+            assert mode == 0o700, path
+        else:
+            assert mode == 0o600, path
+    store.set_preference("perm", "changed", source="test")
+    restore_backup(data, backup.backup_id)
+    nb_dir_mode = stat.S_IMODE((data / "nb").stat().st_mode)
+    assert nb_dir_mode == 0o700
+
+
+def test_restore_wal_mode_does_not_replay_stale_sidecar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store._conn.execute("PRAGMA journal_mode=WAL")  # noqa: SLF001
+    store._conn.commit()  # noqa: SLF001
+    store.set_preference("wal-key", "blue", source="test")
+    backup = run_backup_now(data)
+    store.set_preference("wal-key", "red", source="test")
+    store._conn.commit()  # noqa: SLF001
+    wal_path = db.with_name(db.name + "-wal")
+    assert wal_path.is_file()
+    store._conn.close()  # noqa: SLF001
+
+    restore_backup(data, backup.backup_id)
+
+    assert not wal_path.is_file()
+    reopened = HearthDbStore(db)
+    assert reopened.get_preference("wal-key").value == "blue"  # type: ignore[union-attr]
 
 
 def test_restore_refuses_tampered_manifest_paths(
