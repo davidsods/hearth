@@ -48,7 +48,11 @@ def _open_permit_socket() -> socket.socket | None:
     if not path:
         return None
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    sock.connect(path)
+    try:
+        sock.connect(path)
+    except OSError:
+        sock.close()
+        return None
     return sock
 
 
