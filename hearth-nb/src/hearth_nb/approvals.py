@@ -13,6 +13,9 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
+from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
+from hearth_nb.store.migrate import apply_migrations
+
 
 class ImpactTag(str, Enum):
     DESTRUCTIVE, OUTBOUND, SPEND, BEHAVIOR = "destructive", "outbound", "spend", "behavior"
@@ -124,16 +127,20 @@ ActionExecutor = Callable[[dict[str, Any]], str]
 
 class PendingApprovalStore:
     def __init__(self, db_path: Path | str | None = None) -> None:
-        self._conn = sqlite3.connect(
-            ":memory:" if db_path is None else str(db_path), check_same_thread=False
-        )
-        self._conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        with self._lock:
-            self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS pending_approvals ("
-                "chat_id TEXT PRIMARY KEY, action_type TEXT, payload_json TEXT, created_at TEXT)"
-            )
+        if db_path is None:
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            apply_migrations(self._conn)
+            self._conn.commit()
+        else:
+            path = Path(db_path).expanduser()
+            shared = lookup_hearth_handle(path)
+            if shared is not None:
+                self._conn = shared.conn
+                self._lock = shared.lock
+            else:
+                self._conn = open_hearth_connection(path)
+        self._conn.row_factory = sqlite3.Row
 
     def save_pending_approval(self, chat_id: str, action_type: str, payload: dict[str, Any]) -> None:
         ts = datetime.now(timezone.utc).replace(microsecond=0).isoformat()

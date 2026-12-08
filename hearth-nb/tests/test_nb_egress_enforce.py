@@ -85,6 +85,26 @@ def test_undeclared_host_refused_inside_tool(monkeypatch: pytest.MonkeyPatch) ->
             socket.create_connection(("evil.test", 443), timeout=0.01)
 
 
+def test_undeclared_hostname_with_allowlisted_ip_refused_inside_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Host scoping denies a hostname that resolves to an IP pinned for another host (HEA-242)."""
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    shared_ip = "149.154.167.220"
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        _fake_getaddrinfo({
+            "duckduckgo.com": [shared_ip],
+            "not-in-span.evil": [shared_ip],
+        }),
+    )
+    _stop_after_guard(monkeypatch)
+    with user_egress_tool("research_web_page", declared_hosts=("duckduckgo.com",)):
+        with pytest.raises(EgressRefusedError, match="not declared for tool"):
+            socket.create_connection(("not-in-span.evil", 443), timeout=0.01)
+
+
 def test_outside_span_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
     _stop_after_guard(monkeypatch)

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -17,51 +15,6 @@ from hearth_nb.preference_turn import (
     save_preference_tool_result,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
-
-_LOCK = threading.RLock()
-_CONNS: dict[str, sqlite3.Connection] = {}
-
-
-def _db_path() -> Path:
-    root = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser() / "nb"
-    root.mkdir(parents=True, exist_ok=True)
-    return root / "preferences.db"
-
-
-def _conn() -> sqlite3.Connection:
-    path = str(_db_path())
-    with _LOCK:
-        conn = _CONNS.get(path)
-        if conn is None:
-            conn = sqlite3.connect(path, check_same_thread=False)
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS preferences ("
-                "key TEXT PRIMARY KEY, value TEXT NOT NULL, source TEXT NOT NULL)"
-            )
-            conn.commit()
-            _CONNS[path] = conn
-        return conn
-
-
-def _clean_key(key: str) -> str:
-    return key.strip().lower().replace(" ", "_")
-
-
-def _mirror_roundtrip_preferences_db(*, key: str, value: str, source: str) -> None:
-    """Telegram roundtrip harness reads ``nb/preferences.db`` when the turn flag is off."""
-    cleaned = _clean_key(key)
-    if not cleaned:
-        return
-    stored = value.strip()
-    if not stored:
-        return
-    with _LOCK:
-        _conn().execute(
-            "INSERT INTO preferences (key, value, source) VALUES (?, ?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, source=excluded.source",
-            (cleaned, stored, source),
-        )
-        _conn().commit()
 
 
 def _hearth_db_store():
@@ -108,13 +61,6 @@ class SavePreferenceTool(Tool):
             user_turn_text=ut or None,
             untrusted_document_text=doc_excerpt,
         )
-        if (
-            not preference_turn_enabled()
-            and body.startswith("Saved preference ")
-        ):
-            cleaned_key = _clean_key(key)
-            stored_val = value.strip()
-            _mirror_roundtrip_preferences_db(key=cleaned_key, value=stored_val, source="agent")
         return ToolResult(body)
 
 
@@ -138,13 +84,8 @@ class ListPreferencesTool(Tool):
             mem = active_preference_memory() or _hearth_db_store()
             return ToolResult(list_preferences_tool_result(mem))
 
-        with _LOCK:
-            rows = _conn().execute(
-                "SELECT key, value FROM preferences ORDER BY key"
-            ).fetchall()
-        if not rows:
-            return ToolResult("No preferences stored yet.")
-        return ToolResult("\n".join(f"{key}: {value}" for key, value in rows))
+        mem = _hearth_db_store()
+        return ToolResult(list_preferences_tool_result(mem))
 
 
 class SearchLocalFilesTool(Tool):

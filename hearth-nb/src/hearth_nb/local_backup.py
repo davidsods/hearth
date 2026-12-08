@@ -212,15 +212,6 @@ def discover_sqlite_store_paths(data_dir: Path) -> list[tuple[Path, Path]]:
         hearth_rel = Path("_hearth_db") / hearth.name
     _add(hearth, hearth_rel)
 
-    if nb.is_dir():
-        for candidate in sorted(nb.rglob("*.db")):
-            if "backups" in candidate.parts:
-                continue
-            _add(candidate, candidate.relative_to(root))
-        sessions = nb / "thread-history" / "sessions.sqlite3"
-        if sessions.is_file():
-            _add(sessions, sessions.relative_to(root))
-
     traces = root / "traces.db"
     _add(traces, traces.relative_to(root))
 

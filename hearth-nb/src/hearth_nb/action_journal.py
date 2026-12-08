@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from hearth_nb.document_memory import PreferenceFact, hearth_db_store, resolve_hearth_db_path
+from hearth_nb.document_memory import PreferenceFact, hearth_db_store
+from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from hearth_nb.lists.runtime import get_lists_store
 from hearth_nb.reminders.runtime import Reminder, get_reminder_service
 
@@ -52,37 +53,14 @@ class ActionJournalStore:
     """Undo journal tables live in ``hearth.db`` next to preferences."""
 
     def __init__(self, db_path: Path) -> None:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.path = db_path
-        self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=5.0)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS action_journal (
-                    id TEXT PRIMARY KEY,
-                    chat_id TEXT NOT NULL,
-                    action_type TEXT NOT NULL,
-                    forward_json TEXT NOT NULL,
-                    inverse_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    undone_at TEXT,
-                    source_message_id TEXT,
-                    undoable INTEGER NOT NULL DEFAULT 1
-                );
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_action_journal_source
-                    ON action_journal(source_message_id)
-                    WHERE source_message_id IS NOT NULL;
-                CREATE TABLE IF NOT EXISTS undo_turn_log (
-                    source_message_id TEXT PRIMARY KEY,
-                    chat_id TEXT NOT NULL,
-                    reply_text TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                """
-            )
-            self._conn.commit()
+        self.path = db_path.expanduser()
+        shared = lookup_hearth_handle(self.path)
+        if shared is not None:
+            self._lock = shared.lock
+            self._conn = shared.conn
+        else:
+            self._conn = open_hearth_connection(self.path)
+            self._lock = threading.RLock()
 
     def record(
         self,
@@ -204,6 +182,10 @@ def _journal_db_path(data_dir: Path | None = None) -> Path:
 
 def journal_store(data_dir: Path | None = None) -> ActionJournalStore:
     db_path = _journal_db_path(data_dir)
+    if data_dir is not None:
+        get_hearth_db(data_dir)
+    elif os.environ.get("HEARTH_DATA_DIR"):
+        get_hearth_db(Path(os.environ["HEARTH_DATA_DIR"]).expanduser())
     key = str(db_path.resolve())
     with _STORE_LOCK:
         store = _STORES.get(key)

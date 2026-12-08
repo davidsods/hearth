@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import sqlite3
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
 from hearth_nb.documents.types import StoredDocument
+from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
 
 logger = logging.getLogger(__name__)
 
@@ -26,14 +27,6 @@ class PreferenceFact:
     updated_at: str
 
 
-def resolve_hearth_db_path(data_dir: Path) -> Path:
-    """Production default: ``$HEARTH_DATA_DIR/nb/hearth.db``; override via ``HEARTH_HEARTH_DB``."""
-    override = os.environ.get("HEARTH_HEARTH_DB", "").strip()
-    if override:
-        return Path(override).expanduser()
-    return Path(data_dir) / "nb" / "hearth.db"
-
-
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -42,38 +35,16 @@ class HearthDbStore:
     """SQLite store for nb ``hearth.db`` (documents + preferences)."""
 
     def __init__(self, db_path: Path) -> None:
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.path = db_path
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=5.0)
-        self._conn.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        with self._lock:
-            self._conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS thread_documents (
-                    chat_id TEXT PRIMARY KEY,
-                    file_key TEXT NOT NULL,
-                    filename TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    body_json TEXT NOT NULL,
-                    chars_total INTEGER NOT NULL,
-                    pages_total INTEGER NOT NULL,
-                    last_segment_start INTEGER NOT NULL DEFAULT 0,
-                    last_segment_end INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS preferences (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    source TEXT NOT NULL DEFAULT 'user',
-                    updated_at TEXT NOT NULL
-                );
-                """
-            )
-            self._conn.commit()
-            from hearth_nb.notebook.store import init_notebook_schema
+        from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 
-            init_notebook_schema(self._conn)
+        self.path = db_path.expanduser()
+        shared = lookup_hearth_handle(self.path)
+        if shared is not None:
+            self._conn = shared.conn
+            self._lock = shared.lock
+            return
+        self._conn = open_hearth_connection(self.path)
+        self._lock = threading.RLock()
 
     def upsert_thread_document(
         self,
@@ -85,8 +56,28 @@ class HearthDbStore:
         segments: list[str],
         chars_total: int,
         pages_total: int,
+        table_payload: dict[str, object] | None = None,
     ) -> None:
-        payload = json.dumps({"segments": segments}, ensure_ascii=False)
+        body: dict[str, object] = {"segments": segments}
+        if table_payload is not None:
+            from hearth_nb.documents.sheets import (
+                SpreadsheetStoreError,
+                table_from_payload,
+                validate_table_for_storage,
+            )
+
+            try:
+                validate_table_for_storage(table_from_payload(table_payload))
+            except ValueError as exc:
+                raise SpreadsheetStoreError(
+                    "That spreadsheet is too large to read."
+                ) from exc
+            body["table"] = table_payload
+        payload = json.dumps(body, ensure_ascii=False)
+        if len(payload) > 1_500_000:
+            from hearth_nb.documents.sheets import SpreadsheetStoreError
+
+            raise SpreadsheetStoreError("That spreadsheet is too large to read.")
         updated = _utc_now()
         with self._lock:
             self._conn.execute(
@@ -159,6 +150,16 @@ class HearthDbStore:
         ):
             logger.warning("Stored document skipped reason=stored_document_invalid")
             return None
+        table = None
+        raw_table = payload.get("table")
+        if isinstance(raw_table, dict):
+            try:
+                from hearth_nb.documents.sheets import table_from_payload
+
+                table = table_from_payload(raw_table)
+            except Exception:
+                logger.warning("Stored document table invalid; continuing without grid")
+                table = None
         return StoredDocument(
             chat_id=str(chat_id),
             file_key=str(row["file_key"]),
@@ -169,6 +170,7 @@ class HearthDbStore:
             pages_total=int(row["pages_total"]),
             last_segment_start=int(row["last_segment_start"]),
             last_segment_end=int(row["last_segment_end"]),
+            table=table,
         )
 
     def set_preference(self, key: str, value: str, *, source: str = "user") -> PreferenceFact:
@@ -251,10 +253,11 @@ DocumentMemoryStore = HearthDbStore
 
 def hearth_db_store(data_dir: Path) -> HearthDbStore:
     db_path = resolve_hearth_db_path(data_dir)
-    key = str(db_path.resolve())
+    key = str(db_path.expanduser().resolve())
     with _STORE_LOCK:
         store = _STORES.get(key)
         if store is None:
+            get_hearth_db(data_dir)
             store = HearthDbStore(db_path)
             _STORES[key] = store
         return store

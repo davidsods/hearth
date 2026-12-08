@@ -14,6 +14,7 @@ from enum import Enum
 from pathlib import Path
 
 from hearth_nb.skills.allowlist import assert_custom_skill_may_be_proposed, assert_skill_allowlisted, validate_skill_id
+from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 
 
 def slugify_skill_id(name: str) -> str:
@@ -109,27 +110,15 @@ def compute_skill_package_hash(package_dir: Path) -> str:
 class SkillRegistry:
     def __init__(self, db_path: Path, skills_root: Path) -> None:
         self.skills_root = Path(skills_root)
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self.path = Path(db_path).expanduser()
+        shared = lookup_hearth_handle(self.path)
+        if shared is not None:
+            self._conn = shared.conn
+            self._lock = shared.lock
+        else:
+            self._conn = open_hearth_connection(self.path)
+            self._lock = threading.RLock()
         self._conn.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        with self._lock:
-            self._conn.executescript(
-                "CREATE TABLE IF NOT EXISTS skills ("
-                "id TEXT PRIMARY KEY, name TEXT, description TEXT, status TEXT, "
-                "instructions_md TEXT, manifest_json TEXT, proposed_by TEXT, "
-                "created_at TEXT, enabled_at TEXT);"
-                "CREATE TABLE IF NOT EXISTS skill_allowlist ("
-                "id TEXT PRIMARY KEY, content_hash TEXT);"
-            )
-            cols = {
-                str(row[1])
-                for row in self._conn.execute("PRAGMA table_info(skill_allowlist)")
-            }
-            if "content_hash" not in cols:
-                self._conn.execute(
-                    "ALTER TABLE skill_allowlist ADD COLUMN content_hash TEXT"
-                )
-            self._conn.commit()
 
     def _record(self, row: sqlite3.Row) -> SkillRecord:
         try:

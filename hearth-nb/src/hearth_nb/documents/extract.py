@@ -197,8 +197,17 @@ def extract_local_document(
             path, max_pages=max_pages, max_stored_chars=max_stored_chars
         )
     elif kind == "csv":
-        segments, pages_total, reason, error_type = _read_csv_text(
-            path, max_stored_chars=max_stored_chars
+        if sheets_enabled_from_env():
+            segments, pages_total, reason, error_type = _read_tabular_sheets_extract(
+                path, kind=kind, max_bytes=max_bytes
+            )
+        else:
+            segments, pages_total, reason, error_type = _read_csv_text(
+                path, max_stored_chars=max_stored_chars
+            )
+    elif kind == "xlsx" and sheets_enabled_from_env():
+        segments, pages_total, reason, error_type = _read_tabular_sheets_extract(
+            path, kind=kind, max_bytes=max_bytes
         )
     elif kind in ("docx", "xlsx", "pptx"):
         segments, pages_total, reason, error_type = _read_office_nanobot(
@@ -280,6 +289,31 @@ def _read_pdf(
         return [], total, "empty", ""
     segments = tuple(segments_list)
     return list(segments), total, "ok", ""
+
+
+def _read_tabular_sheets_extract(
+    path: Path, *, kind: str, max_bytes: int
+) -> tuple[list[str], int, str, str]:
+    """Metadata-only tabular ingest: no row text in segments (grid parsed in ingest)."""
+    from hearth_nb.documents.sheets import SHEET_MAX_ROWS, csv_data_row_count
+
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        return [], 0, "corrupt", type(exc).__name__
+    if size > max_bytes:
+        return [], 0, "oversize", ""
+    if kind == "csv":
+        try:
+            rows = csv_data_row_count(path)
+        except OSError as exc:
+            return [], 0, "corrupt", type(exc).__name__
+        if rows < 1:
+            return [], 0, "empty", ""
+        if rows > SHEET_MAX_ROWS:
+            return [], 0, "sheet_grid_oversize", ""
+    # Placeholder segment; ingest replaces with handle text when parse succeeds.
+    return ["(spreadsheet)"], 1, "ok", ""
 
 
 def _read_csv_text(path: Path, *, max_stored_chars: int) -> tuple[list[str], int, str, str]:

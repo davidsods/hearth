@@ -1,4 +1,4 @@
-"""SQLite named lists under ``$HEARTH_DATA_DIR/nb/lists.db`` (stdlib only)."""
+"""SQLite named lists in unified ``hearth.db`` (stdlib only)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 
 HEARTH_NB_LISTS_ENABLED_ENV = "HEARTH_NB_LISTS_ENABLED"
 
@@ -30,28 +31,20 @@ def _list_key(name: str) -> str:
 
 class SQLiteNamedListsStore:
     def __init__(self, path: Path) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._c = sqlite3.connect(path, check_same_thread=False)
-        self._c.row_factory = sqlite3.Row
-        with self._lock:
-            self._c.execute(
-                "CREATE TABLE IF NOT EXISTS list_items ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                " chat_id TEXT NOT NULL,"
-                " list_key TEXT NOT NULL,"
-                " list_label TEXT NOT NULL,"
-                " item_text TEXT NOT NULL,"
-                " created_at TEXT NOT NULL)"
-            )
-            self._c.execute(
-                "CREATE INDEX IF NOT EXISTS idx_list_items_chat_key "
-                "ON list_items (chat_id, list_key)"
-            )
-            self._c.commit()
+        self.path = path.expanduser()
+        shared = lookup_hearth_handle(self.path)
+        if shared is not None:
+            self._lock = shared.lock
+            self._c = shared.conn
+            self._shared = True
+        else:
+            self._c = open_hearth_connection(self.path)
+            self._lock = threading.RLock()
+            self._shared = False
 
     def close(self) -> None:
-        self._c.close()
+        if not self._shared:
+            self._c.close()
 
     def add_items(self, *, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
         key = _list_key(list_name)
@@ -129,14 +122,15 @@ _STORE: SQLiteNamedListsStore | None = None
 
 
 def lists_db_path() -> Path:
-    root = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser() / "nb"
-    root.mkdir(parents=True, exist_ok=True)
-    return root / "lists.db"
+    data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+    return resolve_hearth_db_path(data_dir)
 
 
 def get_lists_store() -> SQLiteNamedListsStore:
     global _STORE
     if _STORE is None:
+        data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+        get_hearth_db(data_dir)
         _STORE = SQLiteNamedListsStore(lists_db_path())
     return _STORE
 

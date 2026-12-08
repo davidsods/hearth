@@ -172,115 +172,142 @@ class PendingContact:
     source_message_id: int | None
 
 
+_NOTEBOOK_BASE_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS notes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        body TEXT NOT NULL,
+        body_norm TEXT NOT NULL,
+        source_message_id INTEGER,
+        source_chat_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active'
+            CHECK (status IN ('active', 'deleted')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_notes_active_norm
+        ON notes (status, body_norm)
+    """,
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+        body,
+        content='notes',
+        content_rowid='id',
+        tokenize='porter unicode61'
+    )
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes
+    WHEN new.status = 'active' BEGIN
+        INSERT INTO notes_fts(rowid, body) VALUES (new.id, new.body);
+    END
+    """,
+    "DROP TRIGGER IF EXISTS notes_ad",
+    """
+    CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+        INSERT INTO notes_fts(notes_fts, rowid, body)
+        SELECT 'delete', old.id, old.body WHERE old.status = 'active';
+    END
+    """,
+    "DROP TRIGGER IF EXISTS notes_au",
+    """
+    CREATE TRIGGER notes_au AFTER UPDATE ON notes BEGIN
+        INSERT INTO notes_fts(notes_fts, rowid, body)
+        SELECT 'delete', old.id, old.body WHERE old.status = 'active';
+        INSERT INTO notes_fts(rowid, body)
+        SELECT new.id, new.body WHERE new.status = 'active';
+    END
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS people (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        name_norm TEXT NOT NULL,
+        relationship TEXT,
+        how_you_know TEXT,
+        preferences TEXT,
+        phone TEXT,
+        address TEXT,
+        source_message_id INTEGER,
+        source_chat_id TEXT,
+        status TEXT NOT NULL DEFAULT 'active'
+            CHECK (status IN ('active', 'deleted')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_people_rel
+        ON people (relationship, status)
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_people_active_name
+        ON people (name_norm) WHERE status = 'active'
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS pending_notebook_confirmations (
+        chat_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('phone', 'address')),
+        person_name TEXT NOT NULL,
+        value TEXT NOT NULL,
+        source_message_id INTEGER,
+        created_at TEXT NOT NULL
+    )
+    """,
+)
+
+_THREAD_MESSAGES_FTS_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS thread_messages_fts USING fts5(
+        content,
+        chat_id UNINDEXED,
+        content='thread_messages',
+        content_rowid='id',
+        tokenize='porter unicode61'
+    )
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS thread_messages_ai
+    AFTER INSERT ON thread_messages BEGIN
+        INSERT INTO thread_messages_fts(rowid, content, chat_id)
+        VALUES (new.id, new.content, new.chat_id);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS thread_messages_ad
+    AFTER DELETE ON thread_messages BEGIN
+        INSERT INTO thread_messages_fts(thread_messages_fts, rowid, content, chat_id)
+        VALUES ('delete', old.id, old.content, old.chat_id);
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS thread_messages_au
+    AFTER UPDATE ON thread_messages BEGIN
+        INSERT INTO thread_messages_fts(thread_messages_fts, rowid, content, chat_id)
+        VALUES ('delete', old.id, old.content, old.chat_id);
+        INSERT INTO thread_messages_fts(rowid, content, chat_id)
+        VALUES (new.id, new.content, new.chat_id);
+    END
+    """,
+)
+
+
 def init_notebook_schema(conn: sqlite3.Connection) -> None:
     """Create notes, people, conversation FTS, and confirmation rows.
 
     Caller must already hold the store lock (``MemoryStore._init_schema``).
     """
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS notes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            body TEXT NOT NULL,
-            body_norm TEXT NOT NULL,
-            source_message_id INTEGER,
-            source_chat_id TEXT,
-            status TEXT NOT NULL DEFAULT 'active'
-                CHECK (status IN ('active', 'deleted')),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_notes_active_norm
-            ON notes (status, body_norm);
+    from hearth_nb.store.sql_batch import execute_sql_statements
 
-        CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-            body,
-            content='notes',
-            content_rowid='id',
-            tokenize='porter unicode61'
-        );
-
-        CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes
-        WHEN new.status = 'active' BEGIN
-            INSERT INTO notes_fts(rowid, body) VALUES (new.id, new.body);
-        END;
-        DROP TRIGGER IF EXISTS notes_ad;
-        CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
-            INSERT INTO notes_fts(notes_fts, rowid, body)
-            SELECT 'delete', old.id, old.body WHERE old.status = 'active';
-        END;
-        DROP TRIGGER IF EXISTS notes_au;
-        CREATE TRIGGER notes_au AFTER UPDATE ON notes BEGIN
-            INSERT INTO notes_fts(notes_fts, rowid, body)
-            SELECT 'delete', old.id, old.body WHERE old.status = 'active';
-            INSERT INTO notes_fts(rowid, body)
-            SELECT new.id, new.body WHERE new.status = 'active';
-        END;
-
-        CREATE TABLE IF NOT EXISTS people (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            name_norm TEXT NOT NULL,
-            relationship TEXT,
-            how_you_know TEXT,
-            preferences TEXT,
-            phone TEXT,
-            address TEXT,
-            source_message_id INTEGER,
-            source_chat_id TEXT,
-            status TEXT NOT NULL DEFAULT 'active'
-                CHECK (status IN ('active', 'deleted')),
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_people_rel
-            ON people (relationship, status);
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_people_active_name
-            ON people (name_norm) WHERE status = 'active';
-
-        CREATE TABLE IF NOT EXISTS pending_notebook_confirmations (
-            chat_id TEXT PRIMARY KEY,
-            kind TEXT NOT NULL CHECK (kind IN ('phone', 'address')),
-            person_name TEXT NOT NULL,
-            value TEXT NOT NULL,
-            source_message_id INTEGER,
-            created_at TEXT NOT NULL
-        );
-        """
-    )
+    execute_sql_statements(conn, _NOTEBOOK_BASE_STATEMENTS)
     has_thread = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_messages' LIMIT 1"
     ).fetchone()
     if not has_thread:
         return
-    conn.executescript(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS thread_messages_fts USING fts5(
-            content,
-            chat_id UNINDEXED,
-            content='thread_messages',
-            content_rowid='id',
-            tokenize='porter unicode61'
-        );
-        CREATE TRIGGER IF NOT EXISTS thread_messages_ai
-        AFTER INSERT ON thread_messages BEGIN
-            INSERT INTO thread_messages_fts(rowid, content, chat_id)
-            VALUES (new.id, new.content, new.chat_id);
-        END;
-        CREATE TRIGGER IF NOT EXISTS thread_messages_ad
-        AFTER DELETE ON thread_messages BEGIN
-            INSERT INTO thread_messages_fts(thread_messages_fts, rowid, content, chat_id)
-            VALUES ('delete', old.id, old.content, old.chat_id);
-        END;
-        CREATE TRIGGER IF NOT EXISTS thread_messages_au
-        AFTER UPDATE ON thread_messages BEGIN
-            INSERT INTO thread_messages_fts(thread_messages_fts, rowid, content, chat_id)
-            VALUES ('delete', old.id, old.content, old.chat_id);
-            INSERT INTO thread_messages_fts(rowid, content, chat_id)
-            VALUES (new.id, new.content, new.chat_id);
-        END;
-        """
-    )
+    execute_sql_statements(conn, _THREAD_MESSAGES_FTS_STATEMENTS)
     _rebuild_thread_fts_if_needed(conn)
 
 

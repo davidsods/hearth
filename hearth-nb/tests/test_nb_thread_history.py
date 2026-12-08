@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import sqlite3
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,6 +14,19 @@ from hearth_nb.documents.prompt import DocumentView
 
 FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
 SYSTEM = "You are Hearth."
+
+
+def _thread_history_session_count(nb_dir: Path) -> int:
+    db = nb_dir / "hearth.db"
+    if not db.is_file():
+        return 0
+    conn = sqlite3.connect(db)
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='sessions'").fetchone() is None:
+            return 0
+        return int(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0])
+    finally:
+        conn.close()
 
 
 @pytest.fixture
@@ -98,7 +113,7 @@ def test_flag_on_request_replays_earlier_turn(model, monkeypatch, tmp_path, firs
         assert requests[-1]["messages"] == _messages(
             ("user", first), ("assistant", finalized), ("user", followup)
         )
-    assert list((tmp_path / "data" / "nb").rglob("sessions.sqlite3"))
+    assert (tmp_path / "data" / "nb" / "hearth.db").is_file()
     assert not (tmp_path / "home" / ".nanobot").exists()
 
 
@@ -140,7 +155,7 @@ def test_flag_off_does_not_replay_or_store_history(model, monkeypatch, tmp_path,
     _chat("Help me choose a layout")
     _chat("Yes")
     assert requests[-1]["messages"] == _messages(("user", "Yes"))
-    assert not list((tmp_path / "data" / "nb").rglob("sessions.sqlite3"))
+    assert _thread_history_session_count(tmp_path / "data" / "nb") == 0
 
 
 @pytest.mark.parametrize("size,count,retained", [(2000, 3, 2), (0, 10, 8)])
@@ -522,11 +537,17 @@ def test_replay_does_not_refence_or_rewrite_the_store(tmp_path, monkeypatch):
     (tmp_path / "nb").mkdir()
     history = ThreadHistory(tmp_path / "nb", "stable", 4096)
     history.append("Q", "Paris.", tool_outputs=["The capital of France is Paris."])
-    before = {
-        path.relative_to(tmp_path): path.read_bytes()
-        for path in (tmp_path / "nb").rglob("*")
-        if path.is_file()
-    }
+    def _stable_nb_files() -> dict[Path, bytes]:
+        out: dict[Path, bytes] = {}
+        for path in (tmp_path / "nb").rglob("*"):
+            if not path.is_file():
+                continue
+            if path.name.endswith(("-wal", "-shm")):
+                continue
+            out[path.relative_to(tmp_path)] = path.read_bytes()
+        return out
+
+    before = _stable_nb_files()
 
     def boom(*_args, **_kwargs):
         raise AssertionError("replay must not call adopt_research_page_for_tool")
@@ -536,12 +557,7 @@ def test_replay_does_not_refence_or_rewrite_the_store(tmp_path, monkeypatch):
     second = history.messages(20_000)
     assert first == second
     assert any("HEARTH_UNTRUSTED_PAGE_START" in message["content"] for message in first)
-    after = {
-        path.relative_to(tmp_path): path.read_bytes()
-        for path in (tmp_path / "nb").rglob("*")
-        if path.is_file()
-    }
-    assert after == before
+    assert _stable_nb_files() == before
     del adopt_research_page_for_tool
 
 

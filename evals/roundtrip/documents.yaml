@@ -24,6 +24,13 @@ cases:
     max_latency_s: 90
     expect_no_tools: true
     require_trace: true
+  - name: doc-csv-sales-sum
+    document: tests/fixtures/roundtrip/hearth-roundtrip-sales.csv
+    caption: "What is the total of the sales column?"
+    expect_regex: "\\b60\\b"
+    required_tool: query_spreadsheet
+    max_latency_s: 90
+    require_trace: true
   - name: doc-save-preference
     document: tests/fixtures/roundtrip/hearth-roundtrip-preference.txt
     caption: "Remember my units from this file."

@@ -21,6 +21,7 @@ use_cases:
     scenarios:
       - {id: reminder-add-cancel, handler: reminder_add_cancel, flag_on: true}
       - {id: reminder-flag-off-refusal, handler: reminder_flag_off, flag_on: false}
+      - {id: reminder-plain-add-no-source-id, handler: reminder_plain_add_no_source_id, flag_on: true}
 
   - id: preferences
     description: Save a preference and recall it after a fresh channel on the same store.

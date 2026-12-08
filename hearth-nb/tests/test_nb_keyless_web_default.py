@@ -104,7 +104,7 @@ def test_exhausted_rotation_without_key_stays_silent_about_keys(web, caplog, cap
     web["rows"] = []
     result = _search()
     assert "TOOL_ERROR" in result
-    assert web["engines"] == [*runtime._SEARCH_BACKENDS, *runtime._SUPPLEMENT_BACKENDS]
+    assert web["engines"] == [*runtime._SEARCH_BACKENDS]
     assert web["keychain"] == []
     assert web["posts"] == []
     _assert_no_key_talk(_output(caplog, capsys) + result)

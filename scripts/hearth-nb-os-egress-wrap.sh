@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Wrap hearth-nb under sandbox-exec when HEARTH_NB_OS_EGRESS_ENFORCE is on (HEA-242).
+set -euo pipefail
+
+if [[ $# -lt 1 ]]; then
+  echo "usage: hearth-nb-os-egress-wrap.sh <command> [args...]" >&2
+  exit 2
+fi
+
+_strip_proxy_env() {
+  # Proxies would route egress around the Seatbelt remote-IP allowlist.
+  local var
+  for var in \
+    HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY \
+    http_proxy https_proxy all_proxy no_proxy; do
+    unset -v "${var}" 2>/dev/null || true
+  done
+}
+
+_enforce="${HEARTH_NB_OS_EGRESS_ENFORCE:-}"
+case "${_enforce,,}" in
+  1 | true | yes | on) ;;
+  *)
+    if [[ -n "${HEARTH_DATA_DIR:-}" ]]; then
+      rm -f "${HEARTH_DATA_DIR}/os-egress.sb" 2>/dev/null || true
+    fi
+    exec "$@"
+    ;;
+esac
+
+_strip_proxy_env
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  echo "HEARTH_NB_OS_EGRESS_ENFORCE is set but OS egress sandbox requires macOS." >&2
+  exit 1
+fi
+
+if [[ -z "${HEARTH_DATA_DIR:-}" ]]; then
+  echo "HEARTH_DATA_DIR is required when HEARTH_NB_OS_EGRESS_ENFORCE is on." >&2
+  exit 1
+fi
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+NB_SRC="${REPO_ROOT}/hearth-nb/src"
+LEGACY_SRC="${REPO_ROOT}/src"
+PROFILE="${HEARTH_DATA_DIR}/os-egress.sb"
+
+_resolve_python() {
+  if [[ -n "${HEARTH_NB_OS_EGRESS_PYTHON:-}" && -x "${HEARTH_NB_OS_EGRESS_PYTHON}" ]]; then
+    echo "${HEARTH_NB_OS_EGRESS_PYTHON}"
+    return
+  fi
+  if [[ -x "${REPO_ROOT}/.venv-hearth-nb/bin/python" ]]; then
+    echo "${REPO_ROOT}/.venv-hearth-nb/bin/python"
+    return
+  fi
+  if [[ $# -ge 1 && -x "$1" ]]; then
+    echo "$1"
+    return
+  fi
+  command -v python3
+}
+
+PY="$(_resolve_python "$1")"
+export PYTHONPATH="${NB_SRC}:${LEGACY_SRC}${PYTHONPATH:+:${PYTHONPATH}}"
+if ! "${PY}" -m hearth_nb.os_egress write-profile "${PROFILE}"; then
+  echo "OS egress profile generation failed; refusing to start." >&2
+  exit 1
+fi
+
+if [[ ! -x /usr/bin/sandbox-exec ]]; then
+  echo "sandbox-exec not found; refusing to start without OS egress enforcement." >&2
+  exit 1
+fi
+
+export HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1
+exec /usr/bin/sandbox-exec -f "${PROFILE}" "$@"

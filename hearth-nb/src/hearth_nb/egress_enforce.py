@@ -136,20 +136,43 @@ def _policy_tool_span(live: _LiveToolSpan):
     )
 
 
+def _refuse_egress_connect(label: str, port: int, message: str) -> None:
+    from hearth_nb.egress_logger import append_egress_record
+    import os as _os
+
+    append_egress_record(
+        {
+            "kind": "egress_blocked",
+            "host": label,
+            "port": port,
+            "layer": "enforce",
+            "detail": message,
+            "pid": _os.getpid(),
+            "source": "audit-hook",
+            "engine": "nb",
+        }
+    )
+    raise EgressRefusedError(message)
+
+
 def _assert_connect_allowed(host: str, port: int) -> None:
     label = normalize_egress_host(host)
     labels = [label]
     if (label, port) in _ALLOWED_OLLAMA:
         return
     if is_model_provider_host(label):
-        raise EgressRefusedError(
-            f"egress refused: model-provider host {label}:{port} is not permitted"
+        _refuse_egress_connect(
+            label,
+            port,
+            f"egress refused: model-provider host {label}:{port} is not permitted",
         )
     if egress_eval_mode_enabled():
         if _loopback_connect_allowed(label, port, labels):
             return
-        raise EgressRefusedError(
-            f"egress refused: non-loopback egress blocked in eval mode ({label}:{port})"
+        _refuse_egress_connect(
+            label,
+            port,
+            f"egress refused: non-loopback egress blocked in eval mode ({label}:{port})",
         )
     tool_live = _ACTIVE_TOOL.get()
     if tool_live is not None:
@@ -157,8 +180,10 @@ def _assert_connect_allowed(host: str, port: int) -> None:
             return
         if _tool_destination_allowed(_policy_tool_span(tool_live), labels, _LIVE_IP_CACHE):
             return
-        raise EgressRefusedError(
-            f"egress refused: {label}:{port} is not declared for tool {tool_live.tool!r}"
+        _refuse_egress_connect(
+            label,
+            port,
+            f"egress refused: {label}:{port} is not declared for tool {tool_live.tool!r}",
         )
     if _loopback_connect_allowed(label, port, labels):
         return
@@ -182,8 +207,10 @@ def _assert_connect_allowed(host: str, port: int) -> None:
     if channel_live is not None and channel_live.channel == "telegram":
         if _labels_match_declared(labels, channel_live.declared_hosts, channel_live.pinned_ips):
             return
-    raise EgressRefusedError(
-        f"egress refused: outbound connect to {label}:{port} outside a declared tool or channel span"
+    _refuse_egress_connect(
+        label,
+        port,
+        f"egress refused: outbound connect to {label}:{port} outside a declared tool or channel span",
     )
 
 
