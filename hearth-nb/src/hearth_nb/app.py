@@ -10,7 +10,6 @@ never sends ``max_tokens``.
 
 from __future__ import annotations
 
-import asyncio
 import os
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -19,17 +18,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from nanobot.agent.hook import CompositeHook
-from nanobot.agent.runner import AgentRunSpec, AgentRunner
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.config.home import set_home_path
 from nanobot.config.schema import Config
 from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
-from nanobot.utils.llm_runtime import LLMRuntime
 
-from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.documents.limits import (
     DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT,
     DOCUMENT_MAX_BYTES_DEFAULT,
@@ -45,45 +40,18 @@ from hearth_nb.ollama_defaults import (
     resolve_default_base_ollama_model,
 )
 from hearth_nb.approvals import ApprovalGate
-from hearth_nb.intent_router import TurnIntent, resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
-from hearth_nb.finalize_reply import finalize_turn_reply
-from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
-from hearth_nb.preference_turn import (
-    apply_preference_turn_before_agent,
-    reset_preference_turn_memory,
-)
-from hearth_nb.skill_turn import (
-    apply_skill_turn_before_agent,
-    augment_turn_route_for_enabled_skill,
-)
 from hearth_nb.ollama_keep_alive import DEFAULT_KEEP_ALIVE, validate_keep_alive
 from hearth_nb.ollama_runtime import PreloadResult, merge_openai_model_settings, preload_ollama_model
-from hearth_nb.briefing.runtime import (
-    BriefingTurnContext,
-    nb_briefing_enabled,
-    set_briefing_turn_context,
-)
-from hearth_nb.reminders.runtime import (
-    ReminderTurnContext,
-    nb_reminders_enabled,
-    set_reminder_turn_context,
-)
-from hearth_nb.tools.pool import build_hearth_tool_pool
-from hearth_nb.prompts.loader import (
-    compose_hearth_system_prompt,
-    estimate_turn_prompt_tokens,
-    log_turn_system_prompt,
-)
 from hearth_nb.mcp.client import mcp_enabled_from_env, resolve_mcp_config_path
-from hearth_nb.tools.registry import build_routed_tool_registry, offered_tool_names
+from hearth_nb.reminders.runtime import nb_reminders_enabled
+from hearth_nb.tools.pool import build_hearth_tool_pool
+from hearth_nb.tools.registry import build_routed_tool_registry
 from hearth_nb import tracing as trace_db
-from hearth_nb.tracing_hook import TracingHook
-from hearth_nb.thread_history import ThreadHistory, replay_text_messages, thread_history_enabled
-from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
-from hearth_nb.why_command import record_why_for_completed_turn
-from hearth_nb.capabilities_help import capabilities_help_turn_reply
+from hearth_nb.thread_history import ThreadHistory, thread_history_enabled
+from hearth_nb.turn_trace import current_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -525,11 +493,6 @@ def _provider(config: Config, settings: HearthSettings) -> HearthOllamaProvider:
     )
 
 
-async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> str | None:
-    del messages, summary
-    return None
-
-
 def _tool_output_text(state: TurnIntegrityState) -> list[str]:
     """Tool bodies from this turn. Stored untrusted; not replayed as assistant text."""
     return [rec.content for rec in state.tool_results if (rec.content or "").strip()]
@@ -605,600 +568,34 @@ async def chat(
     user_id: str | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
+    from hearth_nb.turn.pipeline import run_chat_handler_pipeline
+    from hearth_nb.turn.prepare import prepare_turn_context
+
     settings, config = bootstrap_hearth_nb(settings)
-    from hearth_nb.skills import loader as skill_loader
-
-    if approval_gate is None and skill_loader.skills_enabled_from_env():
-        from hearth_nb.channels.telegram_approvals import approval_gate_for
-
-        approval_gate = approval_gate_for(settings)
-    history = (
-        ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
-        if settings.thread_history_enabled else None
-    )
-    if approval_gate is not None and approval_gate.has_pending(chat_id):
-        from hearth_nb.approvals import current_approval_user_id
-
-        approval_user = str(user_id or current_approval_user_id(chat_id))
-        pending_reply = approval_gate.handle_user_reply(
-            chat_id, user_text, user_id=approval_user
-        )
-        if pending_reply is not None:
-            _remember_turn(history, user_text, pending_reply)
-            return pending_reply
-    turn_route = turn_route or await resolve_turn_route(
-        user_text, settings, reply_target_text=reply_target_text
-    )
-    from hearth_nb.documents.prompt import (
-        DocumentView,
-        prepare_uploaded_file_context_message,
-        user_message_needs_uploaded_file_context,
-        user_messages_for_document_view,
-    )
-    from hearth_nb.document_memory import document_memory_store
-    from hearth_nb.document_turn import document_view_for_chat_turn
-
-    doc_view: DocumentView | None = None
-    if inbound_document_view is not None:
-        doc_view = inbound_document_view  # type: ignore[assignment]
-    elif model_user_text is None:
-        doc_view, turn_route = document_view_for_chat_turn(
-            user_text,
-            settings=settings,
-            chat_id=chat_id,
-            turn_route=turn_route,
-        )
-    memory_store = document_memory_store(settings.data_dir)
-    file_context = uploaded_file_context
-    if file_context is None and doc_view is None and settings.document_qa_enabled:
-        if user_message_needs_uploaded_file_context(user_text):
-            file_context = prepare_uploaded_file_context_message(
-                memory_store,
-                chat_id,
-                user_text,
-                num_ctx=settings.ollama_num_ctx,
-            )
-    if file_context is None and doc_view is None:
-        from hearth_nb.photos.followup import prepare_photo_context_message
-
-        file_context = prepare_photo_context_message(memory_store, chat_id, user_text)
-    from hearth_nb.documents.pipeline import (
-        document_text_tool_route,
-        document_turn_route,
-        spreadsheet_document_tool_route,
-    )
-
-    if doc_view is not None:
-        sheet_route = spreadsheet_document_tool_route(
-            settings, chat_id, user_text, turn_route
-        )
-        turn_route = (
-            sheet_route if sheet_route is not None else document_turn_route(turn_route, user_text)
-        )
-    elif file_context:
-        turn_route = document_text_tool_route(turn_route, user_text)
-    if skill_loader.skills_enabled_from_env():
-        skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
-        turn_route = augment_turn_route_for_enabled_skill(
-            user_text, turn_route, skill_rt.registry
-        )
-    from hearth_nb.documents.prompt import untrusted_document_text_for_preference_save
-
-    untrusted_document_text = untrusted_document_text_for_preference_save(
-        user_text=user_text,
-        doc_view=doc_view,  # type: ignore[arg-type]
-        file_context=file_context,
-        memory=memory_store,
-        chat_id=chat_id,
-        num_ctx=settings.ollama_num_ctx,
-    )
     provider = _provider(config, settings)
-    from hearth_nb.reminders.runtime import reset_reminder_turn_source_anchor, resolve_reminder_source_message_id
-
-    reset_reminder_turn_source_anchor()
-    turn_source_id = (
-        resolve_reminder_source_message_id(source_message_id)
-        if nb_reminders_enabled()
-        else source_message_id
-    )
-    set_reminder_turn_context(
-        ReminderTurnContext(
-            chat_id=chat_id,
-            user_turn_text=user_text,
-            untrusted_document_text=untrusted_document_text,
-            source_message_id=turn_source_id,
-        )
-    )
-    if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }:
-        from hearth_nb.browser.runtime import begin_browser_turn
-
-        begin_browser_turn(user_text)
-    from hearth_nb.undo_turn import try_undo_turn_reply
-
-    undo_reply = try_undo_turn_reply(
-        user_text, chat_id=chat_id, source_message_id=source_message_id
-    )
-    if undo_reply is not None:
-        from hearth_nb.document_memory import hearth_db_store as _hearth_db_for_undo
-        from hearth_nb.finalize_reply import finalize_turn_reply as _finalize_undo_reply
-
-        finalized = _finalize_undo_reply(
-            user_text,
-            undo_reply,
-            tool_results=[],
-            memory=_hearth_db_for_undo(settings.data_dir),
-        )
-        set_reminder_turn_context(None)
-        _remember_turn(history, user_text, finalized)
-        return finalized
-    if nb_briefing_enabled():
-        set_briefing_turn_context(
-            BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text)
-        )
-    if registry is None:
-        pool = list(tool_pool if tool_pool is not None else build_hearth_tool_pool(settings))
-        if approval_gate is None and (pool or skill_loader.skills_enabled_from_env()):
-            from hearth_nb.channels.telegram_approvals import approval_gate_for
-
-            approval_gate = approval_gate_for(settings)
-        if skill_loader.skills_enabled_from_env():
-            if approval_gate is None:
-                raise ValueError("HEARTH_NB_SKILLS_ENABLED requires approval_gate for skill tools")
-            skill_loader.register_skill_enable_executor(approval_gate, settings.data_dir)
-            rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
-            pool.extend(skill_loader.build_wrapped_skill_tools(rt.registry, gate=approval_gate, chat_id=chat_id))
-        if pool:
-            if approval_gate is None:
-                from hearth_nb.channels.telegram_approvals import approval_gate_for
-
-                approval_gate = approval_gate_for(settings)
-            registry = build_routed_tool_registry(
-                pool,
-                user_text=user_text,
-                route=turn_route,
-                gate=approval_gate,
-                chat_id=chat_id,
-            )
-        else:
-            registry = ToolRegistry()
-    start_turn()
-    intent = turn_route.turn_intent
-    update_turn(
-        tool_profile=turn_route.tool_profile,
-        turn_intent=intent.value if intent is not None else None,
-    )
-    state = integrity_state or TurnIntegrityState(user_text=user_text)
-    if integrity_state is not None and not integrity_state.user_text:
-        state.user_text = user_text
-    intent_label = intent.value if intent is not None else ""
-    with trace_db.turn_trace(
-        settings,
-        source="hearth-nb",
-        channel=trace_channel,
+    ctx, approval_pending_reply = await prepare_turn_context(
+        user_text,
+        settings=settings,
+        config=config,
+        system_prompt=system_prompt,
+        registry=registry,
+        tool_pool=tool_pool,
+        approval_gate=approval_gate,
         chat_id=chat_id,
-        user_message=user_text,
-    ) as traced:
-        # HEA-246: answer help turns without the model, so it cannot name itself.
-        if model_user_text is None and doc_view is None and not file_context:
-            help_reply = capabilities_help_turn_reply(user_text)
-            if help_reply is not None:
-                await provider.aclose()
-                set_reminder_turn_context(None)
-                if nb_briefing_enabled():
-                    set_briefing_turn_context(None)
-                if traced.enabled:
-                    traced.final_reply = help_reply
-                return help_reply
+        prior_messages=prior_messages,
+        integrity_state=integrity_state,
+        channel_deliveries=channel_deliveries,
+        trace_channel=trace_channel,
+        model_user_text=model_user_text,
+        inbound_document_view=inbound_document_view,
+        uploaded_file_context=uploaded_file_context,
+        turn_route=turn_route,
+        source_message_id=source_message_id,
+        reply_target_text=reply_target_text,
+        user_id=user_id,
+        provider=provider,
+    )
+    return await run_chat_handler_pipeline(
+        ctx, approval_pending_reply=approval_pending_reply
+    )
 
-        from hearth_nb.fetch_relevance import bind_fetch_turn_context, reset_fetch_turn_context
-
-        fetch_ctx = bind_fetch_turn_context(
-            user_query=user_text,
-            num_ctx=settings.ollama_num_ctx,
-        )
-        integrity = HearthIntegrityHook(registry, state, channel_deliveries=channel_deliveries)
-        tracing_hook = TracingHook(
-            traced,
-            model_name=settings.ollama_model,
-            num_ctx=settings.ollama_num_ctx,
-            registry=registry,
-            tool_profile=turn_route.tool_profile,
-            intent=intent_label,
-        )
-        user_message_for_model = model_user_text if model_user_text is not None else user_text
-        if model_user_text is None and doc_view is None:
-            from hearth_nb.prompts.loader import web_research_enabled_from_env
-            from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
-
-            if url_prefetch_enabled():
-                research_tool = (
-                    registry.get("research_web_page")
-                    if registry is not None and "research_web_page" in registry.tool_names
-                    else None
-                )
-                prefetch = await url_prefetch_user_message(
-                    user_text,
-                    tool_profile=turn_route.tool_profile,
-                    web_research_enabled=web_research_enabled_from_env(),
-                    tracing_hook=tracing_hook,
-                    integrity_state=state,
-                    research_tool=research_tool,
-                    num_ctx=settings.ollama_num_ctx,
-                )
-                if prefetch is not None:
-                    user_message_for_model = prefetch.model_user_text
-        from hearth_nb.notebook.chat_hook import try_notebook_early_reply
-        from hearth_nb.tools.gated import bind_agent_event_loop
-
-        notebook_reply = try_notebook_early_reply(
-            user_text,
-            data_dir=settings.data_dir,
-            chat_id=chat_id,
-            source_message_id=source_message_id,
-        )
-        if notebook_reply is not None:
-            finalized = finalize_turn_reply(
-                user_text,
-                notebook_reply,
-                tool_results=state.tool_results,
-                memory=state.memory or document_memory_store(settings.data_dir),
-                pattern_saved=state.pattern_saved,
-            )
-            await provider.aclose()
-            set_reminder_turn_context(None)
-            if traced.enabled:
-                traced.final_reply = finalized
-                traced.tools_invoked = list(tracing_hook.tools_invoked)
-            _remember_turn(
-                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
-            )
-            return finalized
-
-        from hearth_nb.weather_turn import apply_weather_time_early_reply
-
-        weather_early = await apply_weather_time_early_reply(user_text)
-        if weather_early is not None:
-            tracing_hook.record_deterministic_tool("weather_time", result=weather_early.reply)
-            finalized = finalize_turn_reply(
-                user_text,
-                weather_early.reply,
-                tool_results=state.tool_results,
-                memory=state.memory,
-                pattern_saved=state.pattern_saved,
-            )
-            await provider.aclose()
-            set_reminder_turn_context(None)
-            if traced.enabled:
-                traced.final_reply = finalized
-                traced.tools_invoked = list(tracing_hook.tools_invoked)
-            _remember_turn(
-                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
-            )
-            return finalized
-
-        pref_setup = await apply_preference_turn_before_agent(
-            user_text,
-            settings=settings,
-            registry=registry,
-            state=state,
-            tracing_hook=tracing_hook,
-        )
-        mem_token = pref_setup.memory_token
-
-        from hearth_nb.everyday_turn import apply_everyday_turn_before_agent
-
-        everyday_setup = apply_everyday_turn_before_agent(
-            user_text,
-            data_dir=settings.data_dir,
-            tracing_hook=tracing_hook,
-        )
-        if everyday_setup.early_reply is not None:
-            finalized = finalize_turn_reply(
-                user_text,
-                everyday_setup.early_reply,
-                tool_results=state.tool_results,
-                memory=state.memory,
-                pattern_saved=state.pattern_saved,
-            )
-            reset_preference_turn_memory(mem_token)
-            await provider.aclose()
-            set_reminder_turn_context(None)
-            if traced.enabled:
-                traced.final_reply = finalized
-                traced.tools_invoked = list(tracing_hook.tools_invoked)
-            _remember_turn(
-                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
-            )
-            return finalized
-
-        from hearth_nb.spreadsheet_turn import apply_spreadsheet_turn_before_agent
-
-        sheet_setup = apply_spreadsheet_turn_before_agent(
-            user_text,
-            settings=settings,
-            chat_id=chat_id,
-            doc_view=doc_view,
-            tracing_hook=tracing_hook,
-        )
-        if sheet_setup.early_reply is not None:
-            sheet_body = sheet_setup.early_reply
-            if doc_view is not None:
-                from hearth_nb.documents.prompt import compose_document_reply
-
-                sheet_body = compose_document_reply(
-                    filename=doc_view.filename,
-                    part_label_text=doc_view.part_label,
-                    model_reply=sheet_setup.early_reply,
-                    kept=False,
-                    at_end=doc_view.at_end,
-                )
-            finalized = finalize_turn_reply(
-                user_text,
-                sheet_body,
-                tool_results=state.tool_results,
-                memory=state.memory,
-                pattern_saved=state.pattern_saved,
-            )
-            reset_preference_turn_memory(mem_token)
-            await provider.aclose()
-            set_reminder_turn_context(None)
-            if nb_briefing_enabled():
-                set_briefing_turn_context(None)
-            if traced.enabled:
-                traced.final_reply = finalized
-                traced.tools_invoked = list(tracing_hook.tools_invoked)
-            reset_fetch_turn_context(fetch_ctx)
-            _remember_turn(
-                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
-            )
-            return finalized
-
-        if pref_setup.early_reply is not None:
-            finalized = finalize_turn_reply(
-                user_text,
-                pref_setup.early_reply,
-                tool_results=state.tool_results,
-                memory=state.memory,
-                pattern_saved=state.pattern_saved,
-            )
-            reset_preference_turn_memory(mem_token)
-            await provider.aclose()
-            set_reminder_turn_context(None)
-            if nb_briefing_enabled():
-                set_briefing_turn_context(None)
-            if traced.enabled:
-                traced.final_reply = finalized
-                traced.tools_invoked = list(tracing_hook.tools_invoked)
-            reset_fetch_turn_context(fetch_ctx)
-            record_why_for_completed_turn(
-                user_text=user_text,
-                tool_results=state.tool_results,
-                pref_store=pref_setup.store,
-                early_reply=True,
-                doc_filename=doc_view.filename if doc_view is not None else None,
-            )
-            _remember_turn(
-                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
-            )
-            return finalized
-
-        if pref_setup.model_user_text is not None:
-            user_message_for_model = pref_setup.model_user_text
-
-        from hearth_nb.rewrite_turn import apply_rewrite_turn_setup
-
-        rewrite_setup = apply_rewrite_turn_setup(
-            user_text,
-            turn_route,
-            reply_target_text=reply_target_text,
-        )
-        if rewrite_setup.model_user_text is not None:
-            user_message_for_model = rewrite_setup.model_user_text
-
-        if skill_loader.skills_enabled_from_env():
-            skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
-            skill_setup = await apply_skill_turn_before_agent(
-                user_text,
-                settings=settings,
-                registry=registry,
-                skill_registry=skill_rt.registry,
-                tracing_hook=tracing_hook,
-                approval_gate=approval_gate,
-                chat_id=chat_id,
-            )
-            if skill_setup.early_reply is not None:
-                finalized = finalize_turn_reply(
-                    user_text,
-                    skill_setup.early_reply,
-                    tool_results=state.tool_results,
-                    memory=state.memory,
-                    pattern_saved=state.pattern_saved,
-                )
-                reset_preference_turn_memory(mem_token)
-                await provider.aclose()
-                set_reminder_turn_context(None)
-                if traced.enabled:
-                    traced.final_reply = finalized
-                    traced.tools_invoked = list(tracing_hook.tools_invoked)
-                _remember_turn(
-                    history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
-                )
-                return finalized
-            if skill_setup.model_user_text is not None:
-                user_message_for_model = skill_setup.model_user_text
-
-        loop_token = bind_agent_event_loop(asyncio.get_running_loop())
-        hook = CompositeHook([integrity, tracing_hook])
-        runtime = LLMRuntime.capture(
-            provider,
-            config.agents.defaults.model,
-            context_window_tokens=config.agents.defaults.context_window_tokens,
-        )
-        messages: list[dict[str, Any]] = []
-        if system_prompt is not None and system_prompt.strip():
-            composed = system_prompt.strip()
-        else:
-            wire_tools = offered_tool_names(registry) if registry.tool_names else []
-            skills_section = None
-            if skill_loader.skills_enabled_from_env():
-                skills_section = skill_loader.format_enabled_skills_prompt(
-                    skill_loader.skill_runtime_for_data_dir(settings.data_dir)
-                )
-            composed = compose_hearth_system_prompt(
-                settings,
-                offered_tool_names=wire_tools,
-                skills_section=skills_section,
-                hearth_db=pref_setup.store,
-            )
-        integrity._system_prompt = composed
-        log_turn_system_prompt(composed)
-        messages.append({"role": "system", "content": composed})
-        if doc_view is not None:
-            for content in user_messages_for_document_view(doc_view):
-                messages.append({"role": "user", "content": content})
-        elif file_context:
-            from hearth_nb.documents.prompt import web_plus_document_task_suffix
-
-            messages.append({"role": "user", "content": file_context})
-            web_suffix = web_plus_document_task_suffix(user_text)
-            model_line = user_message_for_model
-            if web_suffix:
-                model_line = f"{model_line}\n\n{web_suffix}"
-            messages.append({"role": "user", "content": model_line})
-        else:
-            messages.append({"role": "user", "content": user_message_for_model})
-        spec = AgentRunSpec(
-            initial_messages=messages,
-            tools=registry,
-            runtime=runtime,
-            max_iterations=6,
-            max_tool_result_chars=4000,
-            hook=hook,
-            consolidate_history=_keep_history,
-            workspace=config.workspace_path,
-            session_key="hearth-nb",
-        )
-        saw_untrusted_history = False
-        try:
-            from hearth_nb.intent_router import TurnIntent
-
-            replay: list[dict[str, Any]] = []
-            # Rewrite turns must not see prior chat (HEA-107). Thread history still
-            # replays for other no-tool turns that omit channel prior_messages (HEA-81).
-            if turn_route.turn_intent != TurnIntent.REWRITE_TRANSLATE:
-                # One replay source. Stored thread history wins so prior rows are not sent again.
-                if history is not None and history.messages(10**12, system_prompt=composed):
-                    used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
-                    room = effective_turn_budget_tokens(settings.ollama_num_ctx) - used
-                    budget_chars = max(0, estimated_tokens_to_chars(room))
-                    replay = history.messages(budget_chars, system_prompt=composed)
-                    saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
-                elif not turn_route.omit_model_history:
-                    replay = replay_text_messages(
-                        prior_messages or (), system_prompt=composed
-                    )
-            if replay:
-                messages[1:1] = replay
-            result = await AgentRunner().run(spec)
-            if doc_view is not None and result.final_content:
-                from hearth_nb.documents.grounding import (
-                    document_grounding_strict_retry_message,
-                    enforce_document_answer_grounding,
-                )
-
-                grounded, needs_retry = enforce_document_answer_grounding(
-                    result.final_content,
-                    document_excerpt=doc_view.excerpt,
-                    user_text=user_text,
-                )
-                if needs_retry:
-                    retry_messages = list(messages)
-                    retry_messages.append({"role": "assistant", "content": grounded})
-                    retry_messages.append(
-                        {
-                            "role": "user",
-                            "content": document_grounding_strict_retry_message(
-                                user_text
-                            ),
-                        }
-                    )
-                    retry_spec = AgentRunSpec(
-                        initial_messages=retry_messages,
-                        tools=registry,
-                        runtime=runtime,
-                        max_iterations=1,
-                        max_tool_result_chars=spec.max_tool_result_chars,
-                        hook=hook,
-                        consolidate_history=_keep_history,
-                        workspace=config.workspace_path,
-                        session_key="hearth-nb",
-                    )
-                    result = await AgentRunner().run(retry_spec)
-                    if result.final_content:
-                        grounded, _ = enforce_document_answer_grounding(
-                            result.final_content,
-                            document_excerpt=doc_view.excerpt,
-                            user_text=user_text,
-                            allow_retry=False,
-                        )
-                result.final_content = grounded
-        finally:
-            from hearth_nb.tools.gated import _AGENT_LOOP
-
-            reset_preference_turn_memory(mem_token)
-            _AGENT_LOOP.reset(loop_token)
-            await provider.aclose()
-            set_reminder_turn_context(None)
-            if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
-                "1",
-                "true",
-                "yes",
-                "on",
-            }:
-                from hearth_nb.browser.runtime import close_browser_turn_session
-
-                await close_browser_turn_session()
-            reset_fetch_turn_context(fetch_ctx)
-            if nb_briefing_enabled():
-                set_briefing_turn_context(None)
-        update_turn(tools_invoked=list(tracing_hook.tools_invoked))
-        if doc_view is not None and result.final_content is not None:
-            from hearth_nb.documents.prompt import compose_document_reply
-
-            result.final_content = compose_document_reply(
-                filename=doc_view.filename,
-                part_label_text=doc_view.part_label,
-                model_reply=result.final_content,
-                kept=False,
-                at_end=doc_view.at_end,
-            )
-        if traced.enabled and result.final_content is not None:
-            traced.final_reply = result.final_content
-            traced.tools_invoked = list(tracing_hook.tools_invoked)
-        record_why_for_completed_turn(
-            user_text=user_text,
-            tool_results=state.tool_results,
-            pref_store=pref_setup.store,
-            early_reply=False,
-            doc_filename=doc_view.filename if doc_view is not None else None,
-        )
-        if result.final_content:
-            if not result.error:
-                _remember_turn(
-                    history,
-                    user_text,
-                    result.final_content,
-                    state=state,
-                    doc_view=doc_view,
-                    file_context=file_context,
-                    carry_untrusted=saw_untrusted_history,
-                )
-            return result.final_content
-        if result.error:
-            raise RuntimeError(result.error)
-        return ""

@@ -1,0 +1,35 @@
+"""Ordered handler registry for one chat turn."""
+
+from __future__ import annotations
+
+from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
+from hearth_nb.turn.handlers.everyday import EverydayHandler
+from hearth_nb.turn.handlers.help import HelpHandler
+from hearth_nb.turn.handlers.notebook import NotebookHandler
+from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
+from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
+from hearth_nb.turn.handlers.skill import SkillEarlyHandler
+from hearth_nb.turn.handlers.spreadsheet import SpreadsheetHandler
+from hearth_nb.turn.handlers.undo import UndoHandler
+from hearth_nb.turn.handlers.weather import WeatherHandler
+from hearth_nb.turn.protocol import Handler
+
+_HANDLERS: tuple[Handler, ...] = (
+    UndoHandler(),
+    HelpHandler(),
+    NotebookHandler(),
+    WeatherHandler(),
+    PreferenceSetupHandler(),
+    EverydayHandler(),
+    SpreadsheetHandler(),
+    PreferenceEarlyHandler(),
+    RewriteSetupHandler(),
+    SkillEarlyHandler(),
+    AgentLoopHandler(),
+)
+
+HANDLER_ORDER: tuple[str, ...] = tuple(h.name for h in _HANDLERS)
+
+
+def registered_handlers() -> tuple[Handler, ...]:
+    return _HANDLERS

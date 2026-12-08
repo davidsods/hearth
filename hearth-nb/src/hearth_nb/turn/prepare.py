@@ -1,0 +1,238 @@
+"""Build ``TurnContext`` before the traced handler pipeline runs."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable
+from typing import Any
+
+from nanobot.agent.tools.base import Tool
+from nanobot.agent.tools.registry import ToolRegistry
+
+from hearth_nb.approvals import ApprovalGate
+from hearth_nb.briefing.runtime import BriefingTurnContext, nb_briefing_enabled, set_briefing_turn_context
+from hearth_nb.intent_router import resolve_turn_route
+from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.reminders.runtime import (
+    ReminderTurnContext,
+    nb_reminders_enabled,
+    reset_reminder_turn_source_anchor,
+    resolve_reminder_source_message_id,
+    set_reminder_turn_context,
+)
+from hearth_nb.skill_turn import augment_turn_route_for_enabled_skill
+from hearth_nb.thread_history import ThreadHistory
+from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn_policy import TurnRoute
+
+
+async def prepare_turn_context(
+    user_text: str,
+    *,
+    settings: Any,
+    config: Any,
+    system_prompt: str | None,
+    registry: ToolRegistry | None,
+    tool_pool: Iterable[Tool] | None,
+    approval_gate: ApprovalGate | None,
+    chat_id: str,
+    prior_messages: list[tuple[str, str]] | None,
+    integrity_state: TurnIntegrityState | None,
+    channel_deliveries: list[str] | None,
+    trace_channel: str,
+    model_user_text: str | None,
+    inbound_document_view: object | None,
+    uploaded_file_context: str | None,
+    turn_route: TurnRoute | None,
+    source_message_id: str | None,
+    reply_target_text: str | None,
+    user_id: str | None,
+    provider: Any,
+) -> tuple[TurnContext, str | None]:
+    """Return context and an optional approval-pending reply (handled outside main trace)."""
+    from hearth_nb.skills import loader as skill_loader
+
+    history = (
+        ThreadHistory(config.workspace_path, chat_id, settings.ollama_num_ctx)
+        if settings.thread_history_enabled
+        else None
+    )
+    if approval_gate is None and skill_loader.skills_enabled_from_env():
+        from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+        approval_gate = approval_gate_for(settings)
+    if approval_gate is not None and approval_gate.has_pending(chat_id):
+        from hearth_nb.approvals import current_approval_user_id
+
+        approval_user = str(user_id or current_approval_user_id(chat_id))
+        pending_reply = approval_gate.handle_user_reply(
+            chat_id, user_text, user_id=approval_user
+        )
+        if pending_reply is not None:
+            ctx = TurnContext(
+                user_text=user_text,
+                settings=settings,
+                config=config,
+                chat_id=chat_id,
+                trace_channel=trace_channel,
+                history=history,
+                turn_route=turn_route or TurnRoute(),
+                provider=provider,
+                registry=registry or ToolRegistry(),
+                approval_gate=approval_gate,
+                state=integrity_state or TurnIntegrityState(user_text=user_text),
+                prior_messages=prior_messages,
+                channel_deliveries=channel_deliveries,
+                system_prompt=system_prompt,
+                model_user_text=model_user_text,
+                doc_view=None,
+                file_context=None,
+                source_message_id=source_message_id,
+                reply_target_text=reply_target_text,
+                user_id=user_id,
+            )
+            return ctx, pending_reply
+
+    turn_route = turn_route or await resolve_turn_route(
+        user_text, settings, reply_target_text=reply_target_text
+    )
+    from hearth_nb.documents.prompt import (
+        prepare_uploaded_file_context_message,
+        user_message_needs_uploaded_file_context,
+    )
+    from hearth_nb.document_memory import document_memory_store
+    from hearth_nb.document_turn import document_view_for_chat_turn
+
+    doc_view: Any | None = None
+    if inbound_document_view is not None:
+        doc_view = inbound_document_view
+    elif model_user_text is None:
+        doc_view, turn_route = document_view_for_chat_turn(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            turn_route=turn_route,
+        )
+    memory_store = document_memory_store(settings.data_dir)
+    file_context = uploaded_file_context
+    if file_context is None and doc_view is None and settings.document_qa_enabled:
+        if user_message_needs_uploaded_file_context(user_text):
+            file_context = prepare_uploaded_file_context_message(
+                memory_store,
+                chat_id,
+                user_text,
+                num_ctx=settings.ollama_num_ctx,
+            )
+    if file_context is None and doc_view is None:
+        from hearth_nb.photos.followup import prepare_photo_context_message
+
+        file_context = prepare_photo_context_message(memory_store, chat_id, user_text)
+    from hearth_nb.documents.pipeline import (
+        document_text_tool_route,
+        document_turn_route,
+        spreadsheet_document_tool_route,
+    )
+
+    if doc_view is not None:
+        sheet_route = spreadsheet_document_tool_route(settings, chat_id, user_text, turn_route)
+        turn_route = (
+            sheet_route if sheet_route is not None else document_turn_route(turn_route, user_text)
+        )
+    elif file_context:
+        turn_route = document_text_tool_route(turn_route, user_text)
+    if skill_loader.skills_enabled_from_env():
+        skill_rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+        turn_route = augment_turn_route_for_enabled_skill(user_text, turn_route, skill_rt.registry)
+    from hearth_nb.documents.prompt import untrusted_document_text_for_preference_save
+
+    untrusted_document_text = untrusted_document_text_for_preference_save(
+        user_text=user_text,
+        doc_view=doc_view,
+        file_context=file_context,
+        memory=memory_store,
+        chat_id=chat_id,
+        num_ctx=settings.ollama_num_ctx,
+    )
+    reset_reminder_turn_source_anchor()
+    turn_source_id = (
+        resolve_reminder_source_message_id(source_message_id)
+        if nb_reminders_enabled()
+        else source_message_id
+    )
+    set_reminder_turn_context(
+        ReminderTurnContext(
+            chat_id=chat_id,
+            user_turn_text=user_text,
+            untrusted_document_text=untrusted_document_text,
+            source_message_id=turn_source_id,
+        )
+    )
+    if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        from hearth_nb.browser.runtime import begin_browser_turn
+
+        begin_browser_turn(user_text)
+    if nb_briefing_enabled():
+        set_briefing_turn_context(BriefingTurnContext(chat_id=chat_id, user_turn_text=user_text))
+    from hearth_nb import app as hearth_app
+
+    if registry is None:
+        pool = list(tool_pool if tool_pool is not None else hearth_app.build_hearth_tool_pool(settings))
+        if approval_gate is None and (pool or skill_loader.skills_enabled_from_env()):
+            from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+            approval_gate = approval_gate_for(settings)
+        if skill_loader.skills_enabled_from_env():
+            if approval_gate is None:
+                raise ValueError("HEARTH_NB_SKILLS_ENABLED requires approval_gate for skill tools")
+            skill_loader.register_skill_enable_executor(approval_gate, settings.data_dir)
+            rt = skill_loader.skill_runtime_for_data_dir(settings.data_dir)
+            pool.extend(
+                skill_loader.build_wrapped_skill_tools(
+                    rt.registry, gate=approval_gate, chat_id=chat_id
+                )
+            )
+        if pool:
+            if approval_gate is None:
+                from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+                approval_gate = approval_gate_for(settings)
+            registry = hearth_app.build_routed_tool_registry(
+                pool,
+                user_text=user_text,
+                route=turn_route,
+                gate=approval_gate,
+                chat_id=chat_id,
+            )
+        else:
+            registry = ToolRegistry()
+    state = integrity_state or TurnIntegrityState(user_text=user_text)
+    if integrity_state is not None and not integrity_state.user_text:
+        state.user_text = user_text
+    ctx = TurnContext(
+        user_text=user_text,
+        settings=settings,
+        config=config,
+        chat_id=chat_id,
+        trace_channel=trace_channel,
+        history=history,
+        turn_route=turn_route,
+        provider=provider,
+        registry=registry,
+        approval_gate=approval_gate,
+        state=state,
+        prior_messages=prior_messages,
+        channel_deliveries=channel_deliveries,
+        system_prompt=system_prompt,
+        model_user_text=model_user_text,
+        doc_view=doc_view,
+        file_context=file_context,
+        source_message_id=source_message_id,
+        reply_target_text=reply_target_text,
+        user_id=user_id,
+    )
+    return ctx, None
