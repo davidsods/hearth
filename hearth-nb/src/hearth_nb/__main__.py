@@ -20,6 +20,9 @@ def _exit_for_telegram_refusal(exc: BaseException) -> None:
 
 
 def main() -> None:
+    from hearth_nb.os_egress import require_os_egress_sandbox_when_enforced
+
+    require_os_egress_sandbox_when_enforced()
     from hearth_nb.egress import maybe_install_egress_hooks
 
     maybe_install_egress_hooks()

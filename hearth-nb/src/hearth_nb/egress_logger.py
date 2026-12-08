@@ -45,6 +45,27 @@ def _endpoint_label(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
+def append_egress_record(record: dict[str, Any]) -> bool:
+    """Append one JSON object to ``HEARTH_EGRESS_LOG`` when configured."""
+    path = _log_path
+    if path is None:
+        raw = os.environ.get(_ENV, "").strip()
+        if not raw:
+            return False
+        path = Path(raw).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if "ts" not in record:
+        record = {
+            **record,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+    line = json.dumps(record, separators=(",", ":")) + "\n"
+    with _lock:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    return True
+
+
 def clear_egress_audit_session() -> None:
     """Drop in-process audit state (tests; audit hook itself cannot be removed)."""
     global _log_path
