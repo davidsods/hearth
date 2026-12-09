@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from hearth_nb.action_journal import record_list_add
 from hearth_nb.approvals import ApprovalGate, ImpactTag
@@ -29,6 +29,7 @@ from hearth_nb.skills.registry import SkillRecord, SkillRegistry, SkillStatus, s
 from hearth_nb.store.db import resolve_hearth_db_path
 
 ROUTINE = "routine"
+_MAX_DELIVERY_ATTEMPTS = 3
 _TOOLS: dict[str, Callable[[], bool]] = {"list_reminders": nb_reminders_enabled, "add_to_list": nb_lists_enabled}
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 _SCHEDULE = re.compile(
@@ -41,7 +42,10 @@ _LOG = re.compile(r"log (?:it|that)", re.I)
 _BLOCKED = re.compile(r"(?:send|email|text|message|post|delete|clear|remove|run|buy|order|call|search|open|log)\b", re.I)
 _LIST = re.compile(r"(?:(?:list|show)(?: me)? my|what are my) (?:routines|skills)|what (?:routines|skills) do i have", re.I)
 _HISTORY = re.compile(r"(?:show )?(?:my )?routine (?:log|history|runs)|what did my routines do", re.I)
-_MANAGE = re.compile(r"(?P<verb>disable|turn off|pause|delete|remove|forget) (?:the |my )?(?P<name>.+?) (?:routine|skill)", re.I)
+_MANAGE = re.compile(
+    r"(?P<verb>disable|turn off|pause|enable|turn on|resume|delete|remove|forget|run)"
+    r" (?:the |my )?(?P<name>.+?) (?:routine|skill)", re.I
+)
 
 
 def routines_enabled() -> bool:
@@ -63,10 +67,26 @@ class Routines:
         self.skills: SkillRegistry = skill_runtime_for_data_dir(data_dir).registry
         self._db_path = resolve_hearth_db_path(data_dir)
         self._now = now or (lambda: datetime.now(timezone.utc))
-        self._sql(
-            "CREATE TABLE IF NOT EXISTS routine_runs (skill_id TEXT, run_key TEXT, chat_id TEXT,"
-            " ran_at TEXT, ok INTEGER, summary TEXT, PRIMARY KEY (skill_id, run_key))"
-        )
+        with self.skills._lock, self.skills._conn:  # noqa: SLF001
+            conn = self.skills._conn  # noqa: SLF001
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS routine_runs (skill_id TEXT, run_key TEXT, chat_id TEXT,"
+                " ran_at TEXT, ok INTEGER, summary TEXT, delivery_state TEXT,"
+                " delivery_attempts INTEGER NOT NULL DEFAULT 0, action_ok INTEGER,"
+                " PRIMARY KEY (skill_id, run_key))"
+            )
+            if "delivery_state" not in {row[1] for row in conn.execute("PRAGMA table_info(routine_runs)")}:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("ALTER TABLE routine_runs ADD COLUMN delivery_state TEXT")
+                conn.execute("ALTER TABLE routine_runs ADD COLUMN delivery_attempts INTEGER NOT NULL DEFAULT 0")
+                conn.execute("ALTER TABLE routine_runs ADD COLUMN action_ok INTEGER")
+                # Legacy cron rows marked delivery failures with a suffix on the body.
+                conn.execute(
+                    "UPDATE routine_runs SET delivery_state='failed', delivery_attempts=1,"
+                    " action_ok=summary GLOB '*: [0-9]* reminder(s) due in the next 7 days.*',"
+                    " summary=substr(summary, 1, length(summary) - length(' (not delivered)'))"
+                    " WHERE run_key LIKE 'date:%' AND ok=0 AND summary LIKE '% (not delivered)'"
+                )
 
     def _sql(self, query: str, args: tuple[Any, ...] = ()) -> list[Any]:
         with self.skills._lock:  # noqa: SLF001
@@ -74,23 +94,42 @@ class Routines:
             self.skills._conn.commit()  # noqa: SLF001
         return rows
 
-    def _spec(self, rec: SkillRecord) -> RoutineSpec:
-        # invoke_instructions re-checks enabled status and the approved content hash.
-        return RoutineSpec.model_validate_json(self.skills.invoke_instructions(rec.skill_id).splitlines()[-1])
+    def _stored_spec(self, rec: SkillRecord) -> RoutineSpec | None:
+        if rec.proposed_by != ROUTINE:
+            return None
+        try:
+            return RoutineSpec.model_validate_json(rec.instructions_md.rsplit("\n", 1)[-1])
+        except ValidationError:
+            return None
+
+    def _spec(self, rec: SkillRecord) -> RoutineSpec | None:
+        stored = self._stored_spec(rec)
+        if stored is None or rec.status != SkillStatus.ENABLED:
+            return None
+        try:
+            approved = self.skills.invoke_instructions(rec.skill_id)
+            spec = RoutineSpec.model_validate_json(approved.rsplit("\n", 1)[-1])
+        except (KeyError, ValueError):
+            return None
+        return spec if spec == stored else None
 
     def _mine(self, chat_id: str) -> list[tuple[SkillRecord, RoutineSpec]]:
-        out = [(r, self._spec(r)) for r in self.skills.list_enabled() if r.proposed_by == ROUTINE]
-        return [(r, s) for r, s in out if s.chat_id == chat_id]
+        return [
+            (r, spec) for r in self.skills.list_all()
+            if (spec := self._stored_spec(r)) and spec.chat_id == chat_id
+        ]
 
     def propose(self, spec: RoutineSpec, name: str, plain: str, gate: ApprovalGate) -> str:
         sid = slugify_skill_id(name)
         body = f"{plain}\n\n{spec.model_dump_json()}"
         old = self.skills.get(sid)
+        if old:
+            owner = self._stored_spec(old)
+            if owner is None or owner.chat_id != spec.chat_id:
+                return "I couldn't save this routine. Choose a different routine name."
         if old and old.status == SkillStatus.ENABLED and not self.skills.skill_needs_reapproval(sid):
             same = old.instructions_md == body
             return f"The {old.name} routine is already {'on' if same else 'set up differently; delete it first'}."
-        if old and old.proposed_by != ROUTINE:
-            return f"A skill called {old.name} already exists, so I didn't change anything."
         if old:  # declined draft or disabled routine: start over with a fresh yes
             self.remove(sid)
         self.skills.create_draft(name=name, description=plain, instructions_md=body, skill_id=sid, proposed_by=ROUTINE)
@@ -107,8 +146,11 @@ class Routines:
         self._sql("DELETE FROM skill_allowlist WHERE id=?", (sid,))
         shutil.rmtree(self.skills.skills_root / sid, ignore_errors=True)
 
-    def run(self, rec: SkillRecord, spec: RoutineSpec, run_key: str) -> str:
-        done = self._sql("SELECT summary FROM routine_runs WHERE skill_id=? AND run_key=? AND ok=1", (rec.skill_id, run_key))
+    def run(self, rec: SkillRecord, spec: RoutineSpec, run_key: str, *, scheduled: bool = False) -> str:
+        done = self._sql(
+            "SELECT summary FROM routine_runs WHERE skill_id=? AND run_key=? AND chat_id=? AND ok=1",
+            (rec.skill_id, run_key, spec.chat_id),
+        )
         if done:
             return str(done[0][0])
         ok = 0
@@ -133,9 +175,15 @@ class Routines:
         except Exception as exc:  # report honestly; never claim success
             text = f"failed ({type(exc).__name__}). I couldn't finish it."
         summary = f"Routine '{rec.name}': {text}"
+        conflict = " WHERE routine_runs.chat_id<>excluded.chat_id" if scheduled else ""
         self._sql(
-            "INSERT OR REPLACE INTO routine_runs VALUES (?,?,?,?,?,?)",
-            (rec.skill_id, run_key, spec.chat_id, local.isoformat(timespec="seconds"), ok, summary),
+            "INSERT INTO routine_runs"
+            " (skill_id, run_key, chat_id, ran_at, ok, summary, delivery_state, action_ok) VALUES (?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(skill_id, run_key) DO UPDATE SET chat_id=excluded.chat_id, ran_at=excluded.ran_at,"
+            " ok=excluded.ok, summary=excluded.summary, delivery_state=excluded.delivery_state,"
+            " delivery_attempts=0, action_ok=excluded.action_ok" + conflict,
+            (rec.skill_id, run_key, spec.chat_id, local.isoformat(timespec="seconds"),
+             0 if scheduled else ok, summary, "pending" if scheduled else None, ok),
         )
         return summary
 
@@ -143,19 +191,21 @@ class Routines:
         """Fixed-phrase routing; None means the message is not about routines."""
         msg = " ".join((text or "").split()).rstrip(".!?")
         spoken = msg.casefold().strip("\"'")
-        for rec, spec in self._mine(chat_id):
-            if spec.phrase and spec.phrase.casefold() == spoken:
+        for rec, stored in self._mine(chat_id):
+            if stored.phrase and stored.phrase.casefold() == spoken and (spec := self._spec(rec)):
                 return self.run(rec, spec, message_id or f"turn:{time.time_ns()}")
         if _LIST.fullmatch(msg):
-            rows = [r for r in self.skills.list_all() if r.status != SkillStatus.DRAFT]
-            live = {r.skill_id for r in self.skills.list_enabled()}  # approved hash still matches
-            lines = [f"- {r.name} ({'on' if r.skill_id in live else 'off'}) {r.description}" for r in rows]
-            return "\n".join(["Your routines and skills:", *lines]) if lines else "You have no routines or skills yet."
+            return self._manage("list", "", chat_id=chat_id)
         if _HISTORY.fullmatch(msg):
-            runs = self._sql("SELECT ran_at, summary FROM routine_runs WHERE chat_id=? ORDER BY ran_at DESC LIMIT 10", (chat_id,))
+            runs = self._sql(
+                "SELECT ran_at, summary || CASE delivery_state"
+                " WHEN 'failed' THEN ' (not delivered)' WHEN 'sending' THEN ' (delivery unconfirmed)'"
+                " WHEN 'pending' THEN ' (delivery pending)' ELSE '' END"
+                " FROM routine_runs WHERE chat_id=? ORDER BY ran_at DESC LIMIT 10", (chat_id,),
+            )
             return "\n".join(f"{r[0]} {r[1]}" for r in runs) or "No routine has run yet."
         if m := _MANAGE.fullmatch(msg):
-            return self._manage(m["verb"].lower(), m["name"].casefold())
+            return self._manage(m["verb"].lower(), m["name"], chat_id=chat_id, message_id=message_id)
         scheduled, trigger = _SCHEDULE.fullmatch(msg), _TRIGGER.fullmatch(msg)
         match = scheduled or trigger
         if match is None:
@@ -195,40 +245,85 @@ class Routines:
             plain = f"Every {day} at {hour:02d}:{minute:02d} I'll send you the reminders due in the next 7 days."
         return self.propose(spec, name, plain, gate)
 
-    def _manage(self, verb: str, wanted: str) -> str:
+    def _manage(self, verb: str, wanted: str, *, chat_id: str, message_id: str | None = None) -> str:
+        owned = [rec for rec, _ in self._mine(chat_id)]
+        if verb == "list":
+            lines = [
+                f"- {r.name} ({'on' if self._spec(r) else 'off'}) {r.description}"
+                for r in owned if r.status != SkillStatus.DRAFT
+            ]
+            return "\n".join(["Your routines:", *lines]) if lines else "You have no routines or skills to manage here yet."
         rec = next(
-            (r for r in self.skills.list_all() if wanted in (r.name.casefold(), r.skill_id, r.name.casefold().removesuffix(" log"))),
+            (r for r in owned if wanted.casefold() in (r.name.casefold(), r.skill_id, r.name.casefold().removesuffix(" log"))),
             None,
         )
         if rec is None:
-            return f"I don't have a routine or skill called {wanted}."
+            return f"I can't find a routine called {wanted}."
+        if verb == "run":
+            if spec := self._spec(rec):
+                return self.run(rec, spec, message_id or f"turn:{time.time_ns()}")
+            return f"The {rec.name} routine needs to be turned on before I can run it."
+        if verb in ("enable", "turn on", "resume"):
+            if self._spec(rec):
+                return f"The {rec.name} routine is already on."
+            if rec.enabled_at and rec.status == SkillStatus.DISABLED:
+                try:
+                    self.skills._verify_skill_allowlist(rec.skill_id)  # noqa: SLF001
+                except ValueError:
+                    pass
+                else:
+                    self._sql(
+                        "UPDATE skills SET status='enabled', enabled_at=? WHERE id=?",
+                        (self._now().isoformat(), rec.skill_id),
+                    )
+                    return f"Turned on {rec.name}."
+            return f"Set up the {rec.name} routine again so I can ask for your approval."
         if verb in ("delete", "remove", "forget"):
             self.remove(rec.skill_id)
             # State wording: action_verify has no tool record to back a "Deleted" claim here.
-            return f"{rec.name} is now gone from your routines and skills."
-        self._sql("UPDATE skills SET status='disabled' WHERE id=?", (rec.skill_id,))
-        return f"Turned off {rec.name}."
+            return f"{rec.name} is now gone from your routines."
+        if verb in ("disable", "turn off", "pause"):
+            self._sql("UPDATE skills SET status='disabled' WHERE id=?", (rec.skill_id,))
+            return f"Turned off {rec.name}."
+        raise ValueError(f"Unknown routine management verb: {verb}")
 
     async def run_due(self, deliver: Callable[[str, str], Awaitable[None]]) -> None:
         local = self._now().astimezone(ZoneInfo(default_user_timezone()))
         for rec in self.skills.list_enabled():
-            if rec.proposed_by != ROUTINE:
-                continue
             spec = self._spec(rec)
-            if spec.hour is None or spec.weekday not in (None, local.weekday()):
+            if spec is None or spec.hour is None:
                 continue
             due = local.replace(hour=spec.hour, minute=spec.minute, second=0, microsecond=0)
+            if due > local:
+                due -= timedelta(days=1)
             # Two-hour catch-up after a restart; never fire for a time before approval.
-            if not due <= local <= due + timedelta(hours=2) or datetime.fromisoformat(rec.enabled_at or "") > due:
+            if (
+                spec.weekday not in (None, due.weekday())
+                or not due <= local <= due + timedelta(hours=2)
+                or rec.enabled_at is None
+                or datetime.fromisoformat(rec.enabled_at) > due
+            ):
                 continue
-            key = f"date:{local.date()}"
-            if self._sql("SELECT 1 FROM routine_runs WHERE skill_id=? AND run_key=?", (rec.skill_id, key)):
+            run_id = (rec.skill_id, f"date:{due.date()}", spec.chat_id)
+            where = " WHERE skill_id=? AND run_key=? AND chat_id=?"
+            if not self._sql("SELECT 1 FROM routine_runs" + where, run_id):
+                self.run(rec, spec, run_id[1], scheduled=True)
+            # Persist the claim before sending. An interrupted send has an unknown
+            # outcome, so only a reported delivery failure is eligible for retry.
+            claimed = self._sql(
+                "UPDATE routine_runs SET delivery_state='sending', delivery_attempts=delivery_attempts+1"
+                + where + " AND delivery_state IN ('pending', 'failed') AND delivery_attempts<?"
+                " RETURNING summary",
+                (*run_id, _MAX_DELIVERY_ATTEMPTS),
+            )
+            if not claimed:
                 continue
-            body = self.run(rec, spec, key)
             try:
-                await deliver(spec.chat_id, body)
+                await deliver(spec.chat_id, claimed[0][0])
             except Exception:
-                self._sql("UPDATE routine_runs SET ok=0, summary=summary || ' (not delivered)' WHERE skill_id=? AND run_key=?", (rec.skill_id, key))
+                self._sql("UPDATE routine_runs SET delivery_state='failed'" + where, run_id)
+            else:
+                self._sql("UPDATE routine_runs SET delivery_state='delivered', ok=action_ok" + where, run_id)
 
 
 _CRON: CronService | None = None
