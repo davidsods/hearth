@@ -20,7 +20,7 @@
       {"say": "disable my monday reminders summary routine", "expect": "Turned off"},
       {"say": "show my routines", "expect": "monday reminders summary (off)"},
       {"say": "delete my monday reminders summary routine", "expect": "is now gone"},
-      {"say": "list my skills", "expect": "no routines or skills"}
+      {"say": "list my routines", "expect": "no routines or skills"}
     ]},
     {"id": "disallowed-tool", "turns": [
       {"say": "when I say 'ping', send a message to Sam", "expect": "I can't"},

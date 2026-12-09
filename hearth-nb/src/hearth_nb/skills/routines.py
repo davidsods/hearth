@@ -40,11 +40,11 @@ _TRIGGER = re.compile(r"when(?:ever)? i say [\"'“‘]?(?P<phrase>\w[\w \-]{0,3
 _SUMMARY = re.compile(r"(?:summari[sz]e|list|show me|send me|give me) (?:my |the )?(?:(?:this )?week'?s )?reminders(?: for the week)?", re.I)
 _LOG = re.compile(r"log (?:it|that)", re.I)
 _BLOCKED = re.compile(r"(?:send|email|text|message|post|delete|clear|remove|run|buy|order|call|search|open|log)\b", re.I)
-_LIST = re.compile(r"(?:(?:list|show)(?: me)? my|what are my) (?:routines|skills)|what (?:routines|skills) do i have", re.I)
+_LIST = re.compile(r"(?:(?:list|show)(?: me)? my|what are my) routines|what routines do i have", re.I)
 _HISTORY = re.compile(r"(?:show )?(?:my )?routine (?:log|history|runs)|what did my routines do", re.I)
 _MANAGE = re.compile(
     r"(?P<verb>disable|turn off|pause|enable|turn on|resume|delete|remove|forget|run)"
-    r" (?:the |my )?(?P<name>.+?) (?:routine|skill)", re.I
+    r" (?:the |my )?(?P<name>.+?) (?P<noun>routine|skill)", re.I
 )
 
 
@@ -209,7 +209,9 @@ class Routines:
             )
             return "\n".join(f"{r[0]} {r[1]}" for r in runs) or "No routine has run yet."
         if m := _MANAGE.fullmatch(msg):
-            return self._manage(m["verb"].lower(), m["name"], chat_id=chat_id, message_id=message_id)
+            return self._manage(
+                m["verb"].lower(), m["name"], noun=m["noun"].lower(), chat_id=chat_id, message_id=message_id
+            )
         scheduled, trigger = _SCHEDULE.fullmatch(msg), _TRIGGER.fullmatch(msg)
         match = scheduled or trigger
         if match is None:
@@ -249,7 +251,9 @@ class Routines:
             plain = f"Every {day} at {hour:02d}:{minute:02d} I'll send you the reminders due in the next 7 days."
         return self.propose(spec, name, plain, gate)
 
-    def _manage(self, verb: str, wanted: str, *, chat_id: str, message_id: str | None = None) -> str:
+    def _manage(
+        self, verb: str, wanted: str, *, chat_id: str, noun: str = "routine", message_id: str | None = None
+    ) -> str | None:
         owned = [rec for rec, _ in self._mine(chat_id)]
         if verb == "list":
             lines = [
@@ -262,7 +266,8 @@ class Routines:
             None,
         )
         if rec is None:
-            return f"I can't find a routine called {wanted}."
+            # "skill" may mean an ordinary skill, so leave it to normal skill handling.
+            return f"I can't find a routine called {wanted}." if noun == "routine" else None
         if verb == "run":
             if spec := self._spec(rec):
                 return self.run(rec, spec, message_id or f"turn:{time.time_ns()}")

@@ -1,0 +1,7 @@
+[
+  ["Write a cover letter for this job: librarian at Northwind. My experience is running a summer reading program.", "docx", "Northwind"],
+  ["Turn these notes into a one-page plan in PDF: Maple Library reopens in July, with volunteer training in June.", "pdf", "Maple Library"],
+  ["Draft a lease termination letter in Markdown for Juniper Apartments with a July 31 move-out.", "md", "Juniper Apartments"],
+  ["Create a PDF meeting agenda for Cedar Committee. Approve the budget and schedule the next meeting.", "pdf", "Cedar Committee"],
+  ["Write a Word memo to the Elm team about the office closing on Friday.", "docx", "Elm"]
+]

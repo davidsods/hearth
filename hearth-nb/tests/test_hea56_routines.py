@@ -100,7 +100,7 @@ def test_outside_or_edited_skill_package_never_runs(tmp_path: Path) -> None:
     outside = routines.skills.skills_root / "outside"
     outside.mkdir(parents=True)
     (outside / "SKILL.md").write_text("---\nname: outside\ndescription: x\n---\n")
-    assert "no routines or skills" in _say(routines, gate, "list my skills")
+    assert "no routines or skills" in _say(routines, gate, "list my routines")
     _say(routines, gate, "when I say gym, log it")
     _say(routines, gate, "yes")
     assert _say(routines, gate, "disable my gym routine") == "Turned off gym log."
@@ -129,13 +129,15 @@ def test_hea56_management_is_private_to_owning_chat(tmp_path: Path) -> None:
 
     assert "gym log (on)" in say("list my routines")
     assert "swim log (on)" in say("list my routines", "other")
-    assert "swim" not in say("list my skills")
-    assert "gym" not in say("list my skills", "other")
-    assert "Playbook" not in say("list my skills")
+    assert "swim" not in say("list my routines")
+    assert "gym" not in say("list my routines", "other")
+    assert "Playbook" not in say("list my routines")
     assert say("swim") is None
     for verb in ("disable", "enable", "delete", "run"):
         assert say(f"{verb} my swim routine") == "I can't find a routine called swim."
-        assert say(f"{verb} my Playbook skill") == "I can't find a routine called Playbook."
+        assert say(f"{verb} my Playbook skill") is None
+        assert say(f"{verb} my swim skill") is None  # another chat's routine stays private
+        assert say(f"{verb} my Playbook routine") == "I can't find a routine called Playbook."
     assert routines.skills.get("swim-log").status == SkillStatus.ENABLED
     assert routines.skills.get("playbook").status == SkillStatus.ENABLED
     assert say("disable my swim routine", "other") == "Turned off swim log."
@@ -148,6 +150,37 @@ def test_hea56_management_is_private_to_owning_chat(tmp_path: Path) -> None:
     assert "added" in say("run my swim routine", "other")
     assert "is now gone" in say("delete my swim routine", "other")
     assert routines.skills.get("swim-log") is None
+
+
+@pytest.mark.parametrize(
+    "text", ["list my skills", "show me my skills", "what are my skills?", "what skills do I have?"],
+)
+def test_hea56_skill_listing_is_not_intercepted(text: str, tmp_path: Path) -> None:
+    routines = Routines(tmp_path / "data")
+    gate = _gate(tmp_path, routines)
+    _say(routines, gate, "when I say gym, log it")
+    _say(routines, gate, "yes")
+    assert _say(routines, gate, text) is None
+
+
+def test_hea56_playbook_skill_still_runs_with_routines_on(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SKILL_TURN_ENABLED", "1")
+    settings = SimpleNamespace(data_dir=tmp_path / "data")
+    skills = Routines(settings.data_dir).skills
+    skill = skills.create_draft(name="Playbook", description="A plain skill", instructions_md="Say hello twice.")
+    skills.enable(skill.skill_id)
+    tools: list[str] = []
+    hook = SimpleNamespace(record_deterministic_tool=lambda name, **_: tools.append(name))
+
+    result = asyncio.run(apply_skill_turn_before_agent(
+        "run my Playbook skill", settings=settings, registry=None, skill_registry=skills, tracing_hook=hook,
+    ))
+
+    assert result.early_reply is None
+    assert "Say hello twice." in result.model_user_text
+    assert tools == ["invoke_skill"]
 
 
 @pytest.fixture
