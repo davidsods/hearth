@@ -1631,9 +1631,10 @@ def load_roundtrip_settings() -> Any:
 
 def _excerpt(text: str, secrets: Sequence[str]) -> str:
     flat = " ".join((text or "").split())
+    flat = public_text(flat, secrets)
     if len(flat) > 180:
         flat = flat[:177] + "..."
-    return public_text(flat, secrets)
+    return flat
 
 
 async def _poll_trace(

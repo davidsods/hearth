@@ -49,6 +49,7 @@ from hearth_daemon.telegram_roundtrip import (  # noqa: E402
     SqliteTraceSource,
     TelethonMissing,
     TelethonRoundTripClient,
+    _excerpt,
     execute,
     format_pass_rate_table,
     grade_attempt,
@@ -1721,6 +1722,13 @@ def test_observe_case_parses_and_defaults(tmp_path: Path) -> None:
     a, b = load_suite(path).cases
     assert (a.observe, a.settle_s) == (True, 6.0)
     assert (b.observe, b.settle_s) == (False, 8.0)
+
+
+def test_excerpt_redacts_credential_straddling_cutoff() -> None:
+    prefix = "x" * 166 + " "
+    credential = "synthetic-test-credential"
+
+    assert _excerpt(prefix + credential, [credential]) == prefix + "<REDACTED>"
 
 
 def test_send_observed_keeps_deleted_status_line() -> None:
