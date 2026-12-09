@@ -520,6 +520,17 @@ async def _disconnect_turn_client(client: Any) -> Exception | None:
     return None
 
 
+def _next_delay(interval_min: float, deadline: float | None, now: Callable[[], float]) -> float | None:
+    """Seconds to sleep before the next turn, or None when the deadline is reached."""
+    delay = max(0.0, interval_min * 60.0)
+    if deadline is None:
+        return delay
+    remaining = deadline - now()
+    if remaining <= 0:
+        return None
+    return min(delay, remaining)
+
+
 async def run_one_turn(*, client: Any, bot: str, turn: tuple[str, RoundtripCase, str], trace_source: Any, traces_path: Path, trace_wait_s: float, sleep: Callable[..., Any], secrets: Sequence[str] = ()) -> dict[str, Any]:
     kind, case, trace_msg = turn
     try:
@@ -640,9 +651,10 @@ async def soak_loop(
             index += 1
             if max_turns is not None and index >= max_turns:
                 break
-            if deadline is not None and now() >= deadline:
+            delay = _next_delay(interval_min, deadline, now)
+            if delay is None:
                 break
-            await pause(max(0.0, interval_min * 60.0))
+            await pause(delay)
             continue
         connected_here = False
         outcome: dict[str, Any] | None = None
@@ -700,9 +712,10 @@ async def soak_loop(
         index += 1
         if max_turns is not None and index >= max_turns:
             break
-        if deadline is not None and now() >= deadline:
+        delay = _next_delay(interval_min, deadline, now)
+        if delay is None:
             break
-        await pause(max(0.0, interval_min * 60.0))
+        await pause(delay)
 
 
 def _parser() -> argparse.ArgumentParser:
