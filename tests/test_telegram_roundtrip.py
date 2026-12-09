@@ -1747,6 +1747,10 @@ def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
     return db
 
 
+def _find(db: Path, text: str, t: float, chat: str | None = "telegram:c1", **kw):
+    return SqliteTraceSource(db, chat_ref=chat, **kw).find_trace(text, t, expect_send=True)
+
+
 def test_trace_exact_match_still_wins_over_redacted(tmp_path: Path) -> None:
     t = time.time()
     text = "send a note to Sam"
@@ -1754,50 +1758,61 @@ def test_trace_exact_match_still_wins_over_redacted(tmp_path: Path) -> None:
         tmp_path,
         [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", text)],
     )
-    found = SqliteTraceSource(db, chat_ref="telegram:c1").find_trace(text, t)
+    found = _find(db, text, t)
     assert found is not None and found["trace_id"] == "b" * 32
 
 
-def test_trace_redacted_send_found_by_chat_and_window(tmp_path: Path) -> None:
+def test_trace_redacted_send_found_for_active_chat(tmp_path: Path) -> None:
     t = time.time()
     db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:c1", _REDACTED)])
-    found = SqliteTraceSource(db, chat_ref="telegram:c1").find_trace("email Sam hello", t)
+    found = _find(db, "email Sam hello", t)
     assert found is not None and found["trace_id"] == "a" * 32
 
 
-def test_trace_redacted_other_chat_or_outside_window_not_matched(tmp_path: Path) -> None:
+def test_trace_redacted_other_chat_rejected(tmp_path: Path) -> None:
     t = time.time()
-    db = _trace_db(
-        tmp_path,
-        [
-            ("a" * 32, t + 3, "telegram:other", _REDACTED),
-            ("b" * 32, t + 500, "telegram:c1", _REDACTED),
-            ("c" * 32, t - 100, "telegram:c1", _REDACTED),
-        ],
-    )
-    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=60)
-    assert source.find_trace("send hello to Sam", t) is None
+    db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:other", _REDACTED)])
+    assert _find(db, "send hello to Sam", t) is None
 
 
-def test_trace_ordinary_turn_never_relaxed(tmp_path: Path) -> None:
+def test_trace_redacted_requires_chat_ref(tmp_path: Path) -> None:
     t = time.time()
-    db = _trace_db(
-        tmp_path,
-        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", "hi there")],
-    )
-    assert SqliteTraceSource(db, chat_ref="telegram:c1").find_trace("what is the weather", t) is None
+    db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:c1", _REDACTED)])
+    assert _find(db, "send hello to Sam", t, chat=None) is None
 
 
-def test_trace_two_redacted_rows_map_to_two_cases_in_order(tmp_path: Path) -> None:
+def test_trace_redacted_earlier_same_chat_send_not_used(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t - 1, "telegram:c1", _REDACTED)])
+    assert _find(db, "send hello to Sam", t) is None
+
+
+def test_trace_redacted_ambiguous_rows_fail(tmp_path: Path) -> None:
     t = time.time()
     db = _trace_db(
         tmp_path,
         [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", _REDACTED)],
     )
+    assert _find(db, "send one", t) is None
+
+
+def test_trace_ordinary_case_with_missing_trace_still_fails(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t + 1, "telegram:c1", _REDACTED)])
     source = SqliteTraceSource(db, chat_ref="telegram:c1")
-    first = source.find_trace("send one", t)
-    second = source.find_trace("send two", t)
+    assert source.find_trace("Hello", t) is None  # no expect_send: never relaxed
+    assert source.find_trace("send hello to Sam", t) is None  # wording alone is not enough
+
+
+def test_trace_redacted_rows_map_to_sequential_cases(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 20, "telegram:c1", _REDACTED)],
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=10)
+    first = source.find_trace("send one", t, expect_send=True)
+    second = source.find_trace("send two", t + 15, expect_send=True)
     assert first is not None and first["trace_id"] == "a" * 32
     assert second is not None and second["trace_id"] == "b" * 32
-    assert source.find_trace("send three", t) is None
-
+    assert source.find_trace("send three", t + 15, expect_send=True) is None
