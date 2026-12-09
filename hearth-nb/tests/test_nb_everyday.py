@@ -29,6 +29,18 @@ def test_arithmetic_percent_and_units() -> None:
     assert _registry().cache_folder is None
 
 
+@pytest.mark.parametrize(
+    ("prompt", "answer"),
+    [
+        ("What is 2+2? Reply with only the number.", "4"),
+        ("What is 15% of 80? Respond with just the number.", "12"),
+        ("17 * 23. Answer with only the number.", "391"),
+    ],
+)
+def test_arithmetic_honors_number_only_format(prompt: str, answer: str) -> None:
+    assert _reply(prompt).reply == answer
+
+
 def test_malformed_and_injection_refused() -> None:
     incomplete = _reply("What is 2 +")
     assert incomplete is not None and incomplete.ok is False

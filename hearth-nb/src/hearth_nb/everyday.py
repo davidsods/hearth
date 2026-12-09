@@ -241,6 +241,11 @@ _MATH_PREFIX = re.compile(
     r"^\s*(?:please\s+)?(?:what(?:'s| is|s)|calculate|compute|evaluate|how much is)\s+(.+?)\s*\??\s*$",
     re.IGNORECASE | re.DOTALL,
 )
+_NUMBER_ONLY_SUFFIX = re.compile(
+    r"[?.!]\s+(?:please\s+)?(?:reply|respond|answer)\s+with\s+"
+    r"(?:only|just)\s+the\s+number[.!]?$",
+    re.IGNORECASE,
+)
 _LOOKS_MATH = re.compile(
     r"%|percent|\b(?:plus|minus|times|divided|multiplied|modulo|mod|power)\b|[+\-*/^×÷]",
     re.IGNORECASE,
@@ -297,6 +302,9 @@ def _eval_arithmetic(expr: str) -> Decimal:
 def _try_math(text: str, now: datetime) -> EverydayResult | None:
     _ = now
     stripped = text.strip()
+    number_only = _NUMBER_ONLY_SUFFIX.search(stripped)
+    if number_only:
+        stripped = stripped[:number_only.start()].rstrip()
     if _looks_like_phone_number(stripped):
         return None
     prefix = _MATH_PREFIX.match(stripped)
@@ -320,8 +328,8 @@ def _try_math(text: str, now: datetime) -> EverydayResult | None:
     percent = _PERCENT_OF.fullmatch(_collapse(body))
     if percent:
         part = Decimal(percent.group(1)) / Decimal(100) * Decimal(percent.group(2))
-        shown = _collapse(body)
-        return _ok("math", f"{shown} = {format_number(_guard_decimal(part))}")
+        number = format_number(_guard_decimal(part))
+        return _ok("math", number if number_only else f"{_collapse(body)} = {number}")
 
     attempts = [_unicode_ops(body)]
     rewritten = _word_ops(attempts[0])
@@ -341,8 +349,8 @@ def _try_math(text: str, now: datetime) -> EverydayResult | None:
             break
         except EverydayComputeError as exc:
             return _fail("math", exc.reason, f"I can't compute that. {exc.user_message}")
-        shown = _collapse(attempt)
-        return _ok("math", f"{shown} = {format_number(value)}")
+        number = format_number(value)
+        return _ok("math", number if number_only else f"{_collapse(attempt)} = {number}")
     if owns:
         return _fail("math", last_reason, f"I can't compute that. {last_message}")
     return None

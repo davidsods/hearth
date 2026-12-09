@@ -138,6 +138,85 @@ def test_approval_replies_not_batched(tmp_path: Path) -> None:
     assert out == ["yes"]
 
 
+def test_message_arriving_as_delivery_finishes_is_preserved() -> None:
+    async def run() -> None:
+        delivered: asyncio.Queue[str] = asyncio.Queue()
+        gate = ApprovalGate(PendingApprovalStore())
+
+        async def deliver(m: InboundMessage, ib: list | None) -> None:
+            if m.content == "first":
+                # Wake up the inbound waiter on the same loop iteration as
+                # delivery completion, as a fast reply to the outbound turn can do.
+                await coordinator.submit(_msg("1", "second"))
+            delivered.put_nowait(m.content)
+
+        coordinator = ChatTurnCoordinator(gate, deliver=deliver, window_ms=0)
+        await coordinator.submit(_msg("1", "first"))
+        assert await asyncio.wait_for(delivered.get(), 1) == "first"
+        assert await asyncio.wait_for(delivered.get(), 1) == "second"
+
+    asyncio.run(run())
+
+
+def test_early_denial_waits_for_approval_prompt() -> None:
+    async def run() -> None:
+        gate = ApprovalGate(PendingApprovalStore())
+        pending = asyncio.Event()
+        finish_prompt = asyncio.Event()
+        delivered: asyncio.Queue[str] = asyncio.Queue()
+
+        async def deliver(m: InboundMessage, ib: list | None) -> None:
+            if m.content == "draft":
+                gate.request(
+                    "1",
+                    action_type="send_email",
+                    impact=ImpactTag.OUTBOUND,
+                    summary="Draft a message",
+                    payload={},
+                )
+                pending.set()
+                await finish_prompt.wait()
+                delivered.put_nowait("approval prompt")
+            else:
+                assert ib is None
+                decision = gate.handle_user_reply("1", m.content)
+                assert decision is not None
+                delivered.put_nowait(decision)
+
+        coordinator = ChatTurnCoordinator(gate, deliver=deliver, window_ms=0)
+        await coordinator.submit(_msg("1", "draft"))
+        await asyncio.wait_for(pending.wait(), 1)
+        await coordinator.submit(_msg("1", "no"))
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(delivered.get(), 0.01)
+        finish_prompt.set()
+        assert await asyncio.wait_for(delivered.get(), 1) == "approval prompt"
+        assert "Cancelled" in await asyncio.wait_for(delivered.get(), 1)
+        assert not gate.has_pending("1")
+
+    asyncio.run(run())
+
+
+def test_callback_keeps_its_position_between_batched_messages() -> None:
+    async def run() -> None:
+        delivered: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
+
+        async def deliver(m: InboundMessage, ib: list | None) -> None:
+            delivered.put_nowait((m.content, ib is not None))
+
+        coordinator = ChatTurnCoordinator(
+            ApprovalGate(PendingApprovalStore()), deliver=deliver, window_ms=5
+        )
+        callback = _msg("1", "button")
+        callback.metadata["is_callback"] = True
+        for message in (_msg("1", "first"), callback, _msg("1", "last")):
+            await coordinator.submit(message)
+        for expected in (("first", True), ("button", False), ("last", True)):
+            assert await asyncio.wait_for(delivered.get(), 1) == expected
+
+    asyncio.run(run())
+
+
 def test_per_chat_isolation() -> None:
     out: list[tuple[str, str]] = []
 

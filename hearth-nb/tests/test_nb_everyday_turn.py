@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -38,6 +40,31 @@ def test_everyday_short_circuits_model(
     reply = asyncio.run(chat("What is 17 * 23?"))
     assert "391" in reply
     assert fake_ollama.state.chat_requests == []
+
+
+def test_number_only_math_is_traced_without_a_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb import tracing
+    from hearth_nb.app import load_settings
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    provider = SimpleNamespace(aclose=AsyncMock())
+    monkeypatch.setattr("hearth_nb.app._provider", lambda _config, _settings: provider)
+    settings = load_settings()
+    text = "What is 2+2? Reply with only the number."
+    reply = asyncio.run(chat(text, settings=settings, trace_channel="telegram", tool_pool=[]))
+    assert reply == "4"
+
+    runtime = tracing.get_tracing(settings)
+    assert runtime is not None
+    [turn] = runtime.store.recent_turns(1)
+    assert turn["user_message"] == text
+    assert turn["final_reply"] == "4"
+    assert turn["tools_invoked"] == ["everyday"]
 
 
 def test_everyday_compute_maps_to_everyday_trace_marker(

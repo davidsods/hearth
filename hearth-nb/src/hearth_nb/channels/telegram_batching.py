@@ -7,11 +7,12 @@ bots; nanobot-ai 0.4.2 exposes a FIFO bus only (no inbound batching).
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import logging
 import os
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from nanobot.bus.events import InboundMessage
 
@@ -23,7 +24,8 @@ HEARTH_NB_MESSAGE_BATCHING_ENABLED_ENV = "HEARTH_NB_MESSAGE_BATCHING_ENABLED"
 HEARTH_NB_BATCH_WINDOW_MS_ENV = "HEARTH_NB_BATCH_WINDOW_MS"
 _DEFAULT_BATCH_WINDOW_MS = 1500
 
-SleepFn = Callable[[float], Awaitable[None]]
+logger = logging.getLogger(__name__)
+
 DeliverFn = Callable[
     [InboundMessage, list[TurnIntegrityState] | None],
     Awaitable[None],
@@ -56,6 +58,8 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     if not messages:
         raise ValueError("merge_inbound_messages requires at least one message")
     first = messages[0]
+    if len(messages) == 1:
+        return first
     combined = join_inbound_text(messages)
     meta = dict(first.metadata or {})
     ids: list[object] = []
@@ -113,10 +117,15 @@ def turn_blocks_interrupt(
 
 @dataclass
 class _ChatLane:
-    lock: asyncio.Lock
-    queue: asyncio.Queue[InboundMessage]
+    queue: deque[InboundMessage] = field(default_factory=deque)
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
     worker: asyncio.Task[None] | None = None
-    integrity: TurnIntegrityState | None = None
+
+    def pop(self) -> InboundMessage:
+        message = self.queue.popleft()
+        if not self.queue:
+            self.ready.clear()
+        return message
 
 
 class ChatTurnCoordinator:
@@ -128,164 +137,92 @@ class ChatTurnCoordinator:
         *,
         deliver: DeliverFn,
         window_ms: int | None = None,
-        sleep: SleepFn | None = None,
         clock: ClockFn | None = None,
     ) -> None:
         self._gate = gate
         self._deliver = deliver
         self._window_s = (window_ms if window_ms is not None else batch_window_ms()) / 1000.0
-        self._sleep = sleep or asyncio.sleep
         self._clock = clock or time.monotonic
         self._lanes: dict[str, _ChatLane] = {}
 
-    def _lane(self, chat_id: str) -> _ChatLane:
-        lane = self._lanes.get(chat_id)
-        if lane is None:
-            lane = _ChatLane(lock=asyncio.Lock(), queue=asyncio.Queue())
-            self._lanes[chat_id] = lane
-        return lane
-
     async def submit(self, message: InboundMessage) -> None:
         chat_id = str(message.chat_id)
-        lane = self._lane(chat_id)
-        async with lane.lock:
-            if lane.worker is None or lane.worker.done():
-                lane.worker = asyncio.create_task(
-                    self._worker(chat_id),
-                    name=f"hearth-nb-chat-{chat_id}",
-                )
-            await lane.queue.put(message)
+        lane = self._lanes.get(chat_id)
+        if lane is None:
+            lane = _ChatLane()
+            self._lanes[chat_id] = lane
+        lane.queue.append(message)
+        lane.ready.set()
+        if lane.worker is None or lane.worker.done():
+            lane.worker = asyncio.create_task(
+                self._worker(chat_id, lane),
+                name=f"hearth-nb-chat-{chat_id}",
+            )
 
-    async def _worker(self, chat_id: str) -> None:
-        lane = self._lane(chat_id)
-        while True:
-            first = await lane.queue.get()
-            assert isinstance(first, InboundMessage)
-            if not is_batchable_inbound(first, self._gate):
-                await self._deliver(first, None)
-                continue
-            batch = await self._collect_debounce(lane, [first])
-            while batch:
-                merged = merge_inbound_messages(batch)
-                extra = await self._run_turn_with_interrupt(chat_id, merged)
-                if not extra:
-                    break
-                batch = await self._collect_debounce(lane, extra)
+    async def _worker(self, chat_id: str, lane: _ChatLane) -> None:
+        while lane.queue:
+            first = lane.pop()
+            try:
+                if not is_batchable_inbound(first, self._gate):
+                    await self._deliver(first, None)
+                    continue
+                batch = await self._collect_debounce(lane, first)
+                await self._run_turn_with_interrupt(chat_id, lane, batch)
+            except Exception:
+                logger.exception("telegram delivery failed")
+        del self._lanes[chat_id]
 
     async def _collect_debounce(
-        self,
-        lane: _ChatLane,
-        seed: list[InboundMessage],
+        self, lane: _ChatLane, first: InboundMessage
     ) -> list[InboundMessage]:
-        batch = list(seed)
+        batch = [first]
         deadline = self._clock() + self._window_s
-        while True:
-            timeout = deadline - self._clock()
-            if timeout <= 0:
-                break
+        while (timeout := deadline - self._clock()) > 0:
             try:
-                item = await asyncio.wait_for(lane.queue.get(), timeout)
+                if not lane.queue:
+                    await asyncio.wait_for(lane.ready.wait(), timeout)
             except asyncio.TimeoutError:
                 break
-            assert isinstance(item, InboundMessage)
-            if not is_batchable_inbound(item, self._gate):
-                await self._deliver(item, None)
-                continue
-            batch.append(item)
+            if not is_batchable_inbound(lane.queue[0], self._gate):
+                break
+            batch.append(lane.pop())
             deadline = self._clock() + self._window_s
         return batch
 
     async def _run_turn_with_interrupt(
-        self,
-        chat_id: str,
-        merged: InboundMessage,
-    ) -> list[InboundMessage]:
-        lane = self._lane(chat_id)
-        deferred: list[InboundMessage] = []
-        current = merged
+        self, chat_id: str, lane: _ChatLane, batch: list[InboundMessage]
+    ) -> None:
         while True:
             integrity_box: list[TurnIntegrityState] = []
             deliver_task = asyncio.create_task(
-                self._deliver(current, integrity_box),
+                self._deliver(merge_inbound_messages(batch), integrity_box),
                 name=f"hearth-nb-deliver-{chat_id}",
             )
-            await asyncio.sleep(0)
-            get_task = asyncio.create_task(lane.queue.get())
+            # Only the lane worker dequeues. If readiness and delivery coincide,
+            # the next message stays queued for the following turn.
+            ready_task = asyncio.create_task(lane.ready.wait())
             try:
-                while True:
-                    lane.integrity = integrity_box[0] if integrity_box else None
-                    done, _pending = await asyncio.wait(
-                        {deliver_task, get_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                    if deliver_task in done:
-                        get_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await get_task
-                        lane.integrity = None
-                        deliver_task.result()
-                        return deferred
-                    assert get_task in done
-                    item = get_task.result()
-                    lane.integrity = integrity_box[0] if integrity_box else None
-                    get_task = asyncio.create_task(lane.queue.get())
-                    assert isinstance(item, InboundMessage)
-                    if not is_batchable_inbound(item, self._gate):
-                        deliver_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await deliver_task
-                        get_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await get_task
-                        lane.integrity = None
-                        await self._deliver(item, None)
-                        return deferred
-                    if turn_blocks_interrupt(lane.integrity, self._gate, chat_id):
-                        deferred.append(item)
-                        continue
-                    extras = await self._drain_batchable(lane, seed=[item])
-                    deliver_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await deliver_task
-                    get_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await get_task
-                    current = merge_inbound_messages([current, *extras])
-                    lane.integrity = None
-                    break
-                if deliver_task.done():
-                    get_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await get_task
-                    lane.integrity = None
-                    if deliver_task.cancelled():
-                        continue
-                    deliver_task.result()
-                    return deferred
-                continue
-            except asyncio.CancelledError:
-                deliver_task.cancel()
-                get_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.wait(
+                    {deliver_task, ready_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                integrity = integrity_box[0] if integrity_box else None
+                if (
+                    deliver_task.done()
+                    or turn_blocks_interrupt(integrity, self._gate, chat_id)
+                    or not is_batchable_inbound(lane.queue[0], self._gate)
+                ):
                     await deliver_task
-                    await get_task
-                raise
+                    return
 
-    async def _drain_batchable(
-        self,
-        lane: _ChatLane,
-        *,
-        seed: list[InboundMessage],
-    ) -> list[InboundMessage]:
-        out = list(seed)
-        while not lane.queue.empty():
-            item = lane.queue.get_nowait()
-            assert isinstance(item, InboundMessage)
-            if not is_batchable_inbound(item, self._gate):
-                await self._deliver(item, None)
-                continue
-            out.append(item)
-        return out
+                deliver_task.cancel()
+                await asyncio.gather(deliver_task, return_exceptions=True)
+                while lane.queue and is_batchable_inbound(lane.queue[0], self._gate):
+                    batch.append(lane.pop())
+            finally:
+                ready_task.cancel()
+                if not deliver_task.done():
+                    deliver_task.cancel()
+                await asyncio.gather(ready_task, deliver_task, return_exceptions=True)
 
 
 async def serve_inbound_batched(
