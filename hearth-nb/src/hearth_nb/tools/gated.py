@@ -27,8 +27,10 @@ _APPROVAL_PAYLOAD_META = frozenset({
     "action_id",
     "supersedes_action_id",
     "confirm_shown",
+    "confirm_delivered_at",
     "confirm_prompt",
     "_hearth_shortcut_approved",
+    "shortcut_uuid",
 })
 
 
@@ -184,11 +186,19 @@ class ApprovalGatedTool(Tool):
             blocked = calendar_gated_preapproval(self._inner.name, kwargs)
             if blocked is not None:
                 return ToolResult(blocked)
-        summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
         stored.pop("summary", None)
         if self._inner.name == "run_shortcut":
             stored.pop("_hearth_shortcut_approved", None)
+            from hearth_nb.tools.shortcuts import resolve_shortcut_name
+
+            resolved, resolve_err = resolve_shortcut_name(str(stored.get("name") or ""))
+            if resolve_err:
+                return ToolResult(resolve_err)
+            assert resolved is not None
+            stored["name"] = resolved.name
+            stored["shortcut_uuid"] = resolved.identifier
+        summary = approval_summary_for_gated_tool(self._inner.name, stored)
         stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
         from hearth_nb.approvals import current_approval_user_id

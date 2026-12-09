@@ -130,11 +130,11 @@ def telegram_outbound_is_literal_shortcut_confirm(text: str) -> bool:
     if not nb_shortcuts_enabled():
         return False
     body = text or ""
-    if "Run Apple Shortcut" not in body:
-        return False
     lowered = body.lower()
     if "cancelled." in lowered and "did **not** run" in lowered:
         return True
+    if "? yes/no" not in body:
+        return False
     return (
         "i need your approval before i do this" in lowered
         or "i still need an explicit yes or no" in lowered

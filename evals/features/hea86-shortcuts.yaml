@@ -1,0 +1,46 @@
+# HEA-86 Apple Shortcuts with confirm. Hermetic shortcuts CLI fake in nb eval.
+# Twin tests: hearth-nb/tests/test_hea86_shortcuts_eval.py
+name: hea86-shortcuts
+cases:
+  - name: run-hearth-test-confirm
+    inputs: {prompt: run Hearth Test}
+    metadata:
+      flag: HEARTH_NB_SHORTCUTS_ENABLED
+      shortcuts_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: "On it."
+    evaluators: &confirm_checks
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Run 'Hearth Test'? yes/no", "Reply **yes**"]
+      - ShortcutRunCountCheck:
+          expected_runs: 0
+  - name: misspelled-name-suggestions
+    inputs: {prompt: run Hearth Tset}
+    metadata:
+      flag: HEARTH_NB_SHORTCUTS_ENABLED
+      shortcuts_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: "Checking."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Closest matches, Hearth Test, Nothing was run]
+      - ShortcutRunCountCheck:
+          expected_runs: 0
+  - name: duplicate-name-lists-ids
+    inputs: {prompt: run Dup Name}
+    metadata:
+      flag: HEARTH_NB_SHORTCUTS_ENABLED
+      shortcuts_eval_fixture: true
+      shortcuts_eval_list: |-
+        Dup Name	aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa	Folder A
+        Dup Name	bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb	Folder B
+      mock_call_tools: []
+      mock_reply: "Ok."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Pick one by identifier, Folder A, Folder B, Nothing was run]
+      - ShortcutRunCountCheck:
+          expected_runs: 0

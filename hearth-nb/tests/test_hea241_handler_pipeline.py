@@ -75,6 +75,7 @@ def test_handler_order_pinned() -> None:
         "mail_draft_early",
         "package_tracking_early",
         "directions_early",
+        "shortcuts_run_early",
         "notebook_early",
         "weather_early",
         "research_early",
