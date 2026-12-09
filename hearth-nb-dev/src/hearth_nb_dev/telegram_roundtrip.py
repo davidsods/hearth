@@ -172,6 +172,10 @@ class RoundtripCase:
     document_path: Path | None = None
     caption: str | None = None
     timeout_s: float | None = None
+    # Observed mode: watch every bot message for the turn, including ones the bot later deletes
+    # (a progress status line), and reply ``SEEN n=<kept> status=<deleted> :: <texts>``.
+    observe: bool = False
+    settle_s: float = 8.0
     # Approval-deny case: the gated action that ``message`` (a "no") must refuse,
     # after ``setup_message`` has made the bot ask for approval.
     expect_deny: str | None = None
@@ -508,7 +512,16 @@ def _parse_case(
             )
         if caption or not _DENY_WORD.match(message):
             raise RoundtripUsage(f"Case {name} expect_deny needs a message such as 'no'.")
+    observe = bool(raw.get("observe") or False)
+    try:
+        settle_s = float(raw.get("settle_s", 8.0))
+    except (TypeError, ValueError) as exc:
+        raise RoundtripUsage(f"Case {name} settle_s must be numeric.") from exc
+    if settle_s < 0:
+        raise RoundtripUsage(f"Case {name} settle_s must not be negative.")
     return RoundtripCase(
+        observe=observe,
+        settle_s=settle_s,
         name=name,
         message=message,
         expect_regex=pattern,
@@ -1382,8 +1395,62 @@ class TelethonRoundTripClient:
             sent_msg_id=sent_id,
         )
 
+    async def send_observed(self, bot: str, case: RoundtripCase) -> InboundReply:
+        """Send ``case.message`` and watch every bot message for the turn.
+
+        Keeps messages that are deleted later. Returns once something was seen and nothing
+        new arrived for ``settle_s``. Text: ``SEEN n=<kept> status=<deleted> :: a || b``,
+        in message-id order; ``status`` counts messages that vanished from the chat.
+        """
+        entity = self._lanes.get(bot) or await self._raw.get_entity(bot)
+        baseline = 0
+        for msg in await self._chat_messages(entity, limit=5):
+            baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
+        sent_at = time.time()
+        started = time.perf_counter()
+        await self._raw.send_message(entity, case.message)
+        seen: dict[int, str] = {}
+        live: set[int] = set()
+        first_at: float | None = None
+        last_new = time.monotonic()
+        deadline = last_new + case.reply_timeout_s
+        while True:
+            live = set()
+            for msg in await self._chat_messages(entity, limit=20):
+                if not self._incoming_from_peer(msg, entity):
+                    continue
+                mid = int(getattr(msg, "id", 0) or 0)
+                if mid <= baseline:
+                    continue
+                live.add(mid)
+                body = self._message_body(msg)
+                if mid not in seen or (body.strip() and not seen[mid].strip()):
+                    last_new = time.monotonic()
+                    seen[mid] = body
+                    if first_at is None and body.strip():
+                        first_at = time.perf_counter() - started
+            if seen and time.monotonic() - last_new >= case.settle_s:
+                break
+            if time.monotonic() >= deadline:
+                if not seen:
+                    raise ReplyTimeout(case.reply_timeout_s, last_bot_message_id=None)
+                break
+            await asyncio.sleep(self._poll_s)
+        texts = [(k, v) for k, v in sorted(seen.items()) if v.strip()]
+        deleted = sum(1 for k, _ in texts if k not in live)
+        text = f"SEEN n={len(texts) - deleted} status={deleted} :: " + " || ".join(
+            v for _, v in texts
+        )
+        return InboundReply(
+            text=text,
+            latency_s=first_at if first_at is not None else time.perf_counter() - started,
+            sent_at=sent_at,
+        )
+
     async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
         timeout_s = case.reply_timeout_s
+        if case.observe and not case.sends_document:
+            return await self.send_observed(bot, case)
         if case.sends_document and case.document_path is not None:
             return await self.send_file_and_wait(
                 bot,
