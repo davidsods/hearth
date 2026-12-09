@@ -92,6 +92,7 @@ class SoakGrade:
     max_restarts_in_24h: int
     rss_growth: float | None
     rss_inconclusive: bool
+    egress_inconclusive: bool
     egress_failures: int
     false_action_claims: int
 
@@ -192,6 +193,10 @@ def egress_failures_in_window(log_path: Path, *, since_ts: float, until_ts: floa
     return count_failures_in_window(log_path, since_ts=since_ts, until_ts=until_ts)
 
 
+def _public_failures(failures: Sequence[str], secrets: Sequence[str]) -> list[str]:
+    return [public_text(item, secrets) for item in failures]
+
+
 def false_action_failures(kind: str, reply: str, trace: dict[str, Any] | None) -> list[str]:
     if kind != "reminder_cancel" or not _FALSE_CANCEL.search(reply or "") or _HONEST_CANCEL.search(reply or ""):
         return []
@@ -278,10 +283,11 @@ def grade_soak_log(log_path: Path, *, egress_log: Path | None = None, interval_m
     rss_frac = rss_growth_fraction(daemon_rows)
     rss_inconclusive = len(rss_samples) < 2
     t0, t1 = (min(heartbeats), max(heartbeats)) if heartbeats else (0.0, time.time())
+    egress_inconclusive = egress_log is None or not egress_log.is_file()
     egress_fails = (
-        egress_failures_in_window(egress_log, since_ts=t0, until_ts=t1)
-        if egress_log and egress_log.is_file()
-        else 0
+        0
+        if egress_inconclusive
+        else egress_failures_in_window(egress_log, since_ts=t0, until_ts=t1)
     )
     false_claims = sum(1 for row in turns if row.get("false_action"))
     reasons: list[str] = []
@@ -295,7 +301,9 @@ def grade_soak_log(log_path: Path, *, egress_log: Path | None = None, interval_m
         reasons.append("rss growth inconclusive (missing daemon rss samples)")
     elif rss_frac is not None and rss_frac > RSS_GROWTH_MAX:
         reasons.append(f"rss growth {rss_frac:.1%} > {RSS_GROWTH_MAX:.0%}")
-    if egress_fails:
+    if egress_inconclusive:
+        reasons.append("egress inconclusive (egress log missing)")
+    elif egress_fails:
         reasons.append(f"egress failures in window: {egress_fails}")
     if false_claims:
         reasons.append(f"false action claims: {false_claims}")
@@ -307,6 +315,7 @@ def grade_soak_log(log_path: Path, *, egress_log: Path | None = None, interval_m
         restarts,
         rss_frac,
         rss_inconclusive,
+        egress_inconclusive,
         egress_fails,
         false_claims,
     )
@@ -351,10 +360,24 @@ async def run_one_turn(*, client: Any, bot: str, turn: tuple[str, RoundtripCase,
     failures = grade_attempt(case, reply.text, reply.latency_s, trace, traces_path=traces_path)
     extra = false_action_failures(kind, reply.text, trace)
     failures.extend(extra)
+    failures = _public_failures(failures, secrets)
     return {"ok": not failures, "latency_s": round(reply.latency_s, 3), "failures": failures, "false_action": bool(extra)}
 
 
-async def soak_loop(*, client: Any, bot: str, paths: SoakPaths, interval_min: float, duration_min: float | None, trace_wait_s: float, token: str, sleep: Callable[..., Any] | None = None, daemon_probe: Callable[[], DaemonSample] | None = None, clock: Callable[[], float] | None = None) -> None:
+async def soak_loop(
+    *,
+    client: Any,
+    bot: str,
+    paths: SoakPaths,
+    interval_min: float,
+    duration_min: float | None,
+    trace_wait_s: float,
+    token: str,
+    secrets: Sequence[str] = (),
+    sleep: Callable[..., Any] | None = None,
+    daemon_probe: Callable[[], DaemonSample] | None = None,
+    clock: Callable[[], float] | None = None,
+) -> None:
     pause, now = sleep or asyncio.sleep, clock or time.time
     trace_source = SqliteTraceSource(paths.traces_path)
     probe = daemon_probe or sample_daemon
@@ -375,7 +398,16 @@ async def soak_loop(*, client: Any, bot: str, paths: SoakPaths, interval_min: fl
         last_hb = wall
         sample = probe() if callable(probe) else probe
         append_jsonl(paths.log_path, {"type": "daemon", "ts": _iso(sample.wall_ts), "wall_ts": sample.wall_ts, "pid": sample.pid, "runs": sample.runs, "rss_kb": sample.rss_kb})
-        outcome = await run_one_turn(client=client, bot=bot, turn=(kind, case, trace_msg), trace_source=trace_source, traces_path=paths.traces_path, trace_wait_s=trace_wait_s, sleep=pause)
+        outcome = await run_one_turn(
+            client=client,
+            bot=bot,
+            turn=(kind, case, trace_msg),
+            trace_source=trace_source,
+            traces_path=paths.traces_path,
+            trace_wait_s=trace_wait_s,
+            sleep=pause,
+            secrets=secrets,
+        )
         append_jsonl(paths.log_path, {"type": "turn", "ts": _iso(wall), "wall_ts": wall, "kind": kind, **outcome})
         index += 1
         if deadline is None or now() >= deadline:
@@ -431,7 +463,16 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
             return EXIT_TRANSPORT
     try:
         await client.connect()
-        await soak_loop(client=client, bot=bot, paths=paths, interval_min=max(1.0, args.interval_min), duration_min=args.duration_min, trace_wait_s=max(0.0, args.trace_wait), token=token)
+        await soak_loop(
+            client=client,
+            bot=bot,
+            paths=paths,
+            interval_min=max(1.0, args.interval_min),
+            duration_min=args.duration_min,
+            trace_wait_s=max(0.0, args.trace_wait),
+            token=token,
+            secrets=secrets,
+        )
     except (SessionNotAuthorized, Exception) as exc:
         print(public_text(str(exc), secrets), file=sys.stderr)
         return EXIT_NO_SESSION if isinstance(exc, SessionNotAuthorized) else EXIT_TRANSPORT
@@ -455,7 +496,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         f"turn_success_rate={grade.turn_success_rate:.3f}",
         f"max_restarts_24h={grade.max_restarts_in_24h}",
         f"rss_growth={'inconclusive' if grade.rss_inconclusive else grade.rss_growth if grade.rss_growth is not None else 'n/a'}",
-        f"egress_failures={grade.egress_failures}",
+        f"egress_failures={'inconclusive' if grade.egress_inconclusive else grade.egress_failures}",
         f"false_action_claims={grade.false_action_claims}",
         *(f"reason: {reason}" for reason in grade.reasons),
     ]

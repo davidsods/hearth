@@ -6,7 +6,7 @@ import io
 import json
 import sys
 import time
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,8 +50,14 @@ def _epoch(text: str) -> float:
 
 
 class FakeClient:
-    def __init__(self, *, connect_error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        connect_error: Exception | None = None,
+        send_error: Exception | None = None,
+    ) -> None:
         self.connect_error = connect_error
+        self.send_error = send_error
         self.calls = 0
 
     async def connect(self) -> None:
@@ -64,6 +70,8 @@ class FakeClient:
     async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
         del bot, case
         self.calls += 1
+        if self.send_error is not None:
+            raise self.send_error
         return InboundReply(text="Hello!", latency_s=1.0, sent_at=time.time())
 
 
@@ -99,10 +107,12 @@ def test_awake_hours_grading_thresholds(tmp_path: Path) -> None:
     long_beats = [base + interval * i for i in range(int(AWAKE_HOURS_MIN * 6) + 2)]
     short_beats = [base + interval * i for i in range(10)]
     assert awake_seconds_from_heartbeats(long_beats, max_gap_s=1800) / 3600.0 >= AWAKE_HOURS_MIN
+    egress = tmp_path / "egress-empty.jsonl"
+    egress.write_text("", encoding="utf-8")
     pass_log = _write_log(tmp_path, "pass-awake", beats=long_beats, success=1.0)
     fail_log = _write_log(tmp_path, "fail-awake", beats=short_beats, success=1.0)
-    assert grade_soak_log(pass_log).passed
-    assert not grade_soak_log(fail_log).passed
+    assert grade_soak_log(pass_log, egress_log=egress).passed
+    assert not grade_soak_log(fail_log, egress_log=egress).passed
     assert detect_sleep_gaps(long_beats + [long_beats[-1] + 7200], expected_gap_s=600, sleep_threshold_s=2000)
 
 
@@ -204,6 +214,58 @@ def test_egress_fail_with_caller_set(tmp_path: Path) -> None:
     assert summarize(egress) == 1
     window = (_epoch("2026-12-05T11:59:00Z"), _epoch("2026-12-05T12:05:00Z"))
     assert egress_failures_in_window(egress, since_ts=window[0], until_ts=window[1]) == 1
+
+
+@pytest.mark.asyncio
+async def test_soak_loop_redacts_turn_failures_in_jsonl_and_report(tmp_path: Path) -> None:
+    secret = "super-secret-api-hash-value"
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+    client = FakeClient(send_error=RuntimeError(f"telegram broke: {secret}"))
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    await soak_loop(
+        client=client,
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=0.01,
+        trace_wait_s=0.0,
+        token="tok",
+        secrets=[secret],
+        sleep=fast_sleep,
+        daemon_probe=lambda: DaemonSample(time.time(), 9, 1, 50_000),
+    )
+    log_text = paths.log_path.read_text(encoding="utf-8")
+    assert secret not in log_text
+    turn_rows = [
+        json.loads(line) for line in log_text.splitlines() if json.loads(line).get("type") == "turn"
+    ]
+    assert turn_rows and not turn_rows[0]["ok"]
+    assert "<REDACTED>" in turn_rows[0]["failures"][0]
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = execute(["report", "--log", str(paths.log_path), "--egress-log", str(paths.egress_log)])
+    report = out.getvalue()
+    assert code == 1
+    assert secret not in report
+
+
+def test_grade_fails_when_egress_log_missing(tmp_path: Path) -> None:
+    log = _write_log(tmp_path, "no-egress", success=1.0, awake_h=AWAKE_HOURS_MIN)
+    missing = tmp_path / "missing-egress.jsonl"
+    grade = grade_soak_log(log, egress_log=missing)
+    assert grade.egress_inconclusive
+    assert not grade.passed
+    assert any("egress inconclusive" in reason for reason in grade.reasons)
+
+    out = io.StringIO()
+    with redirect_stdout(out):
+        execute(["report", "--log", str(log), "--egress-log", str(missing)])
+    assert "egress_failures=inconclusive" in out.getvalue()
 
 
 def test_false_action_integrated_grading(tmp_path: Path) -> None:
