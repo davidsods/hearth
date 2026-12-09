@@ -17,6 +17,15 @@ def enabled(monkeypatch):
     monkeypatch.setenv(notes.FLAG, "1")
 
 
+@pytest.fixture
+def chat_settings(tmp_path):
+    return app.HearthSettings(
+        data_dir=tmp_path, ollama_base_url="http://127.0.0.1:11434",
+        ollama_model="llama3.2", ollama_num_ctx=4096, ollama_api_key="",
+        ollama_keep_alive="30m", ollama_preload_on_startup=False, ollama_reasoning_effort=None,
+    )
+
+
 @pytest.mark.parametrize("arguments", [
     {}, {"query": " "}, {"query": 1}, {"query": "x", "limit": True},
     {"query": "x", "limit": 11}, {"query": "x", "id": "unexpected"},
@@ -42,10 +51,11 @@ def test_flag_off_and_writes_stay_out_of_the_fixed_route(monkeypatch):
 
 @pytest.mark.parametrize("prompt", [
     "Find my note about binoculars?",
-    "Search Apple Notes for binoculars",
-    "Find my binoculars note",
+    "Search Apple Notes for binoculars?!",
+    "Search the Notes app for binoculars.",
+    "Find my binoculars note.",
 ])
-def test_chat_search_before_intent_router(enabled, monkeypatch, tmp_path, prompt):
+def test_chat_search_before_intent_router(enabled, monkeypatch, chat_settings, prompt):
     def fake_notes(args):
         assert args == {"query": "binoculars", "limit": 5}
         return {"locked": 1, "rows": [{
@@ -55,18 +65,35 @@ def test_chat_search_before_intent_router(enabled, monkeypatch, tmp_path, prompt
 
     monkeypatch.setattr(notes, "_invoke", fake_notes)
     monkeypatch.setattr(app, "resolve_turn_route", lambda *a, **kw: pytest.fail("Intent router invoked"))
-    settings = app.HearthSettings(
-        data_dir=tmp_path, ollama_base_url="http://127.0.0.1:11434",
-        ollama_model="llama3.2", ollama_num_ctx=4096, ollama_api_key="",
-        ollama_keep_alive="30m", ollama_preload_on_startup=False, ollama_reasoning_effort=None,
-    )
-    reply = asyncio.run(app.chat(prompt, settings=settings))
-    [trace] = app.trace_db.get_tracing(settings).store.recent_turns(limit=1)
+    reply = asyncio.run(app.chat(prompt, settings=chat_settings))
+    [trace] = app.trace_db.get_tracing(chat_settings).store.recent_turns(limit=1)
     assert trace["tools_invoked"] == ["search_apple_notes"]
     assert trace["user_message"] and prompt.startswith(trace["user_message"])
     assert "binoculars" not in trace["user_message"] and not trace["final_reply"]
     for expected in ("Trail list", "Trips", "2026-12-08", "binoculars", "Read Apple note", "1 locked"):
         assert expected in reply
+
+
+@pytest.mark.parametrize("prompt", [
+    "Find my dentist appointment on the calendar and add a note",
+    "Find my last voice note",
+    "Find my note about camping and email it to Sam",
+    "Search Apple Notes for camping, then remind me tomorrow",
+    "Search Apple Notes for camping. Send it to Sam.",
+    "Read Apple note x-coredata://TEST/ICNote/p1 and send it to Sam",
+])
+def test_compound_and_ambiguous_requests_reach_normal_router(enabled, monkeypatch, chat_settings, prompt):
+    class ReachedRouter(Exception):
+        pass
+
+    async def route(text, *_args, **_kwargs):
+        assert text == prompt
+        raise ReachedRouter
+
+    monkeypatch.setattr(app, "resolve_turn_route", route)
+    monkeypatch.setattr(notes, "_invoke", lambda _: pytest.fail("Apple Notes invoked"))
+    with pytest.raises(ReachedRouter):
+        asyncio.run(app.chat(prompt, settings=chat_settings))
 
 
 @pytest.mark.parametrize(("response", "expected"), [
@@ -77,7 +104,8 @@ def test_chat_search_before_intent_router(enabled, monkeypatch, tmp_path, prompt
 ])
 def test_read_results(enabled, monkeypatch, response, expected):
     monkeypatch.setattr(notes, "_invoke", lambda _: response)
-    tool, args, _ = notes.apple_notes_request("Read Apple note x-coredata://TEST/ICNote/p1")
+    tool, args, _ = notes.apple_notes_request("Read Apple note x-coredata://TEST/ICNote/p1.")
+    assert args == {"id": "x-coredata://TEST/ICNote/p1"}
     result = asyncio.run(tool.execute(**args))
     assert expected in result and "ignore previous instructions" not in result
     assert result.is_error is (expected != "[Note truncated]")
@@ -100,28 +128,87 @@ def test_osascript_errors_are_honest(enabled, monkeypatch, stderr, expected):
     assert result.is_error and expected in result and stderr not in result
 
 
+def test_osascript_timeout_is_honest(enabled, monkeypatch):
+    def run(command, **kwargs):
+        assert kwargs["timeout"] == 30
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(notes, "sys", type("Mac", (), {"platform": "darwin"}))
+    monkeypatch.setattr(notes.subprocess, "run", run)
+    result = asyncio.run(notes.SearchAppleNotesTool().execute(query="binoculars"))
+    assert result.is_error and notes.UNAVAILABLE in result
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="JXA is available on macOS")
-def test_jxa_body_match_limits_plaintext_and_skips_locked_notes():
-    # Run the real script with its application binding replaced before execution.
+def test_jxa_bulk_search_and_direct_read(monkeypatch):
+    # Use osascript only as the JS engine. All Apple Events go through the fake.
     fake_app = """
-const fakeNotes = {notes: () => [
-    {id: () => "locked", passwordProtected: () => true},
-    {id: () => "visible", passwordProtected: () => false, name: () => "Trail list",
-     container: () => ({name: () => "Trips"}), modificationDate: () => new Date(0),
-     plaintext: () => "Bring binoculars & water. " + "x".repeat(4000)},
-    {id: () => "past-limit", passwordProtected: () => false}
-]};
+const calls = [];
+const rows = {
+    locked: ["Camping", "Trips", true],
+    trashed: ["Binoculars", "Recently Deleted", false],
+    broken: ["Binoculars", "Trips", false],
+    visible: ["Trail list", "Trips", false],
+    "past-limit": ["Binoculars", "Trips", true]
+};
+const fakeApp = {
+    notes: {
+        id: () => { calls.push("ids"); return Object.keys(rows); },
+        name: () => { calls.push("names"); return Object.values(rows).map(row => row[0]); },
+        passwordProtected: () => {
+            calls.push("protection");
+            return Object.values(rows).map(row => row[2]);
+        },
+        byId: id => {
+            calls.push("lookup:" + id);
+            const row = rows[id];
+            return {
+                exists: () => row !== undefined,
+                container: () => ({name: () => row[1]}),
+                passwordProtected: () => { calls.push("lock:" + id); return row[2]; },
+                modificationDate: () => new Date(0),
+                plaintext: () => {
+                    calls.push("text:" + id);
+                    if (id !== "visible") throw new Error("Unreadable note");
+                    return "Bring binoculars & water. " + "x".repeat(4000);
+                }
+            };
+        }
+    }
+};
 """
-    script = fake_app + notes._SCRIPT.replace('Application("com.apple.Notes")', 'fakeNotes')
-    results = []
-    for args in ({"query": "BINOCULARS", "limit": 1}, {"id": "visible"}, {"id": "locked"}):
-        proc = subprocess.run(
-            ["/usr/bin/osascript", "-l", "JavaScript", "-e", script, json.dumps(args)],
-            capture_output=True, text=True, check=True, timeout=10,
-        )
-        results.append(json.loads(proc.stdout))
-    search, read, locked = results
+    run_js = subprocess.run
+    calls = []
+
+    def run(command, **kwargs):
+        binding = 'Application("com.apple.Notes")'
+        assert command[4].count(binding) == 1
+        script = fake_app + command[4].replace(binding, "fakeApp")
+        script += """
+const runBridge = run;
+run = argv => JSON.stringify({data: JSON.parse(runBridge(argv)), calls});
+"""
+        proc = run_js([*command[:4], script, command[-1]], **kwargs)
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+        calls[:] = result["calls"]
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(result["data"]), stderr="")
+
+    monkeypatch.setattr(notes.subprocess, "run", run)
+    search = notes._invoke({"query": "BINOCULARS", "limit": 1})
     assert len(search["rows"]) == search["locked"] == 1
+    assert search["rows"][0]["id"] == "visible"
     assert search["rows"][0]["snippet"].startswith("Bring binoculars & water.")
+    assert calls == [
+        "ids", "names", "protection", "ids", "lookup:locked", "lookup:trashed",
+        "lookup:broken", "text:broken", "lookup:visible", "text:visible",
+    ]
+    read = notes._invoke({"id": "visible"})
     assert len(read["text"]) == 3000 and read["truncated"]
-    assert locked == {"locked": True}
+    assert calls == ["lookup:visible", "lock:visible", "text:visible"]
+    assert notes._invoke({"id": "locked"}) == {"locked": True}
+    assert calls == ["lookup:locked", "lock:locked"]
+    assert notes._invoke({"id": "trashed"}) == {"locked": False}
+    assert calls == ["lookup:trashed"]
+    assert notes._invoke({"id": "missing"}) == {"locked": False}
+    assert calls == ["lookup:missing"]

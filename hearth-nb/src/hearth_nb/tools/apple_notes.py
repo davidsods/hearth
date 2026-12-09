@@ -24,51 +24,89 @@ DENIED = (
 _SEARCH = re.compile(
     r"(?:please\s+)?(?:(?:find|look up)\s+(?:(?:my|a|the)\s+)?"
     r"(?:apple\s+)?note\s+(?:about|containing|for)|"
-    r"search\s+(?:my\s+)?(?:apple\s+)?notes\s+for)\s+(.+?)\s*\??",
+    r"search\s+(?:(?:my|the)\s+)?(?:apple\s+)?notes(?:\s+app)?\s+for)\s+(.+)",
     re.I,
 )
-_NAMED_NOTE = re.compile(r"(?:please\s+)?find\s+my\s+(.+?)\s+note\??", re.I)
-_READ = re.compile(r"(?:please\s+)?read\s+(?:my\s+)?apple\s+note\s+(\S+)", re.I)
+_NAMED_NOTE = re.compile(r"(?:please\s+)?find\s+my\s+([\w'’-]+(?:[ \t]+[\w'’-]+){0,4})\s+note", re.I)
+_READ = re.compile(r"(?:please\s+)?read\s+(?:my\s+)?apple\s+note\s+([^\s,;!?]+)", re.I)
+_QUERY_BOUNDARY = re.compile(r"\b(?:and|or|then|but|also)\b|\s&\s|[;,!?\r\n]|\.(?=\s)", re.I)
+_OTHER_NOTE_TYPE = re.compile(r"\b(?:voice|audio|video|sticky)\Z", re.I)
+_TRAILING_PUNCTUATION = " \t\r\n.,!?;:"
 
-# Notes supplies plaintext from its HTML body. Read passwordProtected first,
-# including for notes whose password the user has already entered in Notes.
+# Require a false passwordProtected value even if the user unlocked the note in Notes.
 _SCRIPT = """
+function recentlyDeletedName() {
+    ObjC.import("Foundation");
+    const bundle = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/NotesShared.framework");
+    if (bundle.isNil()) return null;
+    return ObjC.unwrap(bundle.localizedStringForKeyValueTable(
+        "Recently Deleted", "Recently Deleted", "Localizable"
+    ));
+}
+
 function run(argv) {
     const args = JSON.parse(argv[0]);
-    const notes = Application("com.apple.Notes");
-    const rows = [];
-    let locked = 0;
-    const query = args.query ? args.query.toLowerCase().replace(/\\s+/g, " ") : "";
-    for (const note of notes.notes()) {
-        if (args.id && note.id() !== args.id) continue;
-        if (note.passwordProtected() !== false) {
-            locked++;
-            if (args.id) break;
-            continue;
-        }
-        if (args.id) {
-            const chars = Array.from(note.plaintext());
-            return JSON.stringify({
-                text: chars.slice(0, 3000).join(""), truncated: chars.length > 3000
-            });
-        }
-        if (rows.length >= args.limit) continue;
-        const title = note.name();
-        const body = note.plaintext().replace(/\\s+/g, " ").trim();
-        const index = body.toLowerCase().indexOf(query);
-        if (index === -1 && !title.toLowerCase().includes(query)) continue;
-        const start = Array.from(body.slice(0, Math.max(0, index - 45))).length;
-        const chars = Array.from(body);
-        rows.push({
-            id: note.id(),
-            title: Array.from(title).slice(0, 100).join(""),
-            folder: Array.from(note.container().name()).slice(0, 80).join(""),
-            modified_date: note.modificationDate().toISOString(),
-            snippet: (start ? "…" : "") + chars.slice(start, start + 180).join("") +
-                (start + 180 < chars.length ? "…" : "")
+    const notes = Application("com.apple.Notes").notes;
+    const trash = recentlyDeletedName();
+    const isDeleted = name => name === "Recently Deleted" || name === trash;
+    if (args.id) {
+        const note = notes.byId(args.id);
+        if (!note.exists()) return JSON.stringify({locked: false});
+        const folder = note.container().name();
+        if (typeof folder !== "string") throw new Error("Missing Apple Notes folder");
+        if (isDeleted(folder)) return JSON.stringify({locked: false});
+        if (note.passwordProtected() !== false) return JSON.stringify({locked: true});
+        const chars = Array.from(note.plaintext());
+        return JSON.stringify({
+            text: chars.slice(0, 3000).join(""), truncated: chars.length > 3000
         });
     }
-    return JSON.stringify(args.id ? {locked: locked > 0} : {rows: rows, locked: locked});
+
+    const ids = notes.id();
+    const titles = notes.name();
+    const protection = notes.passwordProtected();
+    const currentIds = notes.id();
+    // Avoid pairing a note with another note's lock state if the list changed.
+    if (![ids, titles, protection, currentIds].every(Array.isArray) ||
+        ids.length !== titles.length || ids.length !== protection.length ||
+        ids.length !== currentIds.length || ids.some((id, i) => id !== currentIds[i])) {
+        throw new Error("Inconsistent Apple Notes metadata");
+    }
+    const rows = [];
+    let locked = 0;
+    const query = args.query.toLowerCase().replace(/\\s+/g, " ");
+    for (let i = 0; i < ids.length && rows.length < args.limit; i++) {
+        const id = ids[i];
+        const title = titles[i];
+        if (typeof id !== "string" || typeof title !== "string") continue;
+        try {
+            const note = notes.byId(id);
+            const folder = note.container().name();
+            if (typeof folder !== "string" || isDeleted(folder)) continue;
+            if (protection[i] !== false) {
+                locked++;
+                continue;
+            }
+            const body = note.plaintext().replace(/\\s+/g, " ").trim();
+            const index = body.toLowerCase().indexOf(query);
+            if (index === -1 && !title.toLowerCase().includes(query)) continue;
+            const start = Array.from(body.slice(0, Math.max(0, index - 45))).length;
+            const chars = Array.from(body);
+            rows.push({
+                id: id,
+                title: Array.from(title).slice(0, 100).join(""),
+                folder: Array.from(folder).slice(0, 80).join(""),
+                modified_date: note.modificationDate().toISOString(),
+                snippet: (start ? "…" : "") + chars.slice(start, start + 180).join("") +
+                    (start + 180 < chars.length ? "…" : "")
+            });
+        } catch (error) {
+            if ([-1743, -1712].includes(error.errorNumber)) throw error;
+            // A note can disappear or fail to return a property during the scan.
+            continue;
+        }
+    }
+    return JSON.stringify({rows: rows, locked: locked});
 }
 """
 
@@ -183,11 +221,14 @@ class ReadAppleNoteTool(_NotesTool):
 def apple_notes_request(text: str) -> tuple[_NotesTool, dict[str, Any], str] | None:
     if not flag_env_value(FLAG):
         return None
-    text = text.strip()
+    text = text.strip().rstrip(_TRAILING_PUNCTUATION)
     if match := _READ.fullmatch(text):
         tool, args = ReadAppleNoteTool(), {"id": match[1]}
     elif match := _SEARCH.fullmatch(text) or _NAMED_NOTE.fullmatch(text):
-        tool, args = SearchAppleNotesTool(), {"query": match[1]}
+        query = match[1]
+        if _QUERY_BOUNDARY.search(query) or (match.re is _NAMED_NOTE and _OTHER_NOTE_TYPE.search(query)):
+            return None
+        tool, args = SearchAppleNotesTool(), {"query": query}
     else:
         return None
     return tool, args, text[:match.start(1)].rstrip()
