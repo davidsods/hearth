@@ -169,6 +169,59 @@ def test_double_undo_and_nothing_left(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert third == _MSG_NOTHING
 
 
+def test_pr237_undo_preference_round_trip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb import app
+    from hearth_nb.preference_turn import SavePreferenceTool
+
+    db = _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_PREFERENCE_TURN_ENABLED", "1")
+    monkeypatch.setattr(
+        app, "_provider", lambda *_a, **_k: pytest.fail("Undo should be handled locally")
+    )
+    memory = HearthDbStore(db)
+    save_text = "Please remember that my favorite color is teal."
+
+    async def round_trip(first_message_id: int) -> None:
+        set_reminder_turn_context(
+            ReminderTurnContext(
+                chat_id="42", user_turn_text=save_text, source_message_id=str(first_message_id)
+            )
+        )
+        try:
+            saved = await SavePreferenceTool().execute(key="favorite_color", value="teal")
+        finally:
+            set_reminder_turn_context(None)
+        assert str(saved) == "Saved preference favorite_color=teal"
+        assert memory.get_preference("favorite_color").value == "teal"
+
+        undone = await app.chat(
+            "undo that",
+            chat_id="42",
+            trace_channel="telegram",
+            source_message_id=str(first_message_id + 1),
+        )
+        assert memory.get_preference("favorite_color") is None
+        empty = await app.chat(
+            "undo",
+            chat_id="42",
+            trace_channel="telegram",
+            source_message_id=str(first_message_id + 2),
+        )
+        assert (undone, empty) == (
+            "Undid: removed saved preference favorite_color.",
+            "Nothing to undo.",
+        )
+
+    asyncio.run(round_trip(101))
+    asyncio.run(round_trip(104))
+
+
 def test_no_inverse_blocks_with_message(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _env(monkeypatch, tmp_path)
     monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")

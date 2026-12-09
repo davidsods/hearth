@@ -324,7 +324,6 @@ async def prepare_turn_context(
 
     undo_immediate = complete_undo_immediate_reply(
         user_text,
-        settings=settings,
         history=history,
         chat_id=chat_id,
         source_message_id=source_message_id,

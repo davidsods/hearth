@@ -277,9 +277,7 @@ def test_briefing_context_not_leaked_when_undo_shortcut_wins(
     assert briefing_runtime.get_briefing_turn_context() is None
 
 
-def test_undo_shortcut_calls_try_undo_once_and_finalizes(
-    tracing_settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_undo_shortcut_calls_try_undo_once_and_finalizes(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
 
     def _spy_undo(*args, **kwargs):
@@ -294,7 +292,6 @@ def test_undo_shortcut_calls_try_undo_once_and_finalizes(
 
     out = complete_undo_immediate_reply(
         "undo",
-        settings=tracing_settings,
         history=None,
         chat_id="undo-once",
         source_message_id=None,

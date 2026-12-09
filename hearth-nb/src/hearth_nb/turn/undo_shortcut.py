@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from hearth_nb.document_memory import hearth_db_store
-from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.reminders.runtime import set_reminder_turn_context
+from hearth_nb.reply_prompt_guard import block_system_prompt_leak_reply
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.secret_redaction import redact_secrets
+
+
 def complete_undo_immediate_reply(
     user_text: str,
     *,
-    settings: Any,
     history: Any,
     chat_id: str,
     source_message_id: str | None,
@@ -23,12 +25,10 @@ def complete_undo_immediate_reply(
     )
     if undo_reply is None:
         return None
-    finalized = finalize_turn_reply(
-        user_text,
-        undo_reply,
-        tool_results=[],
-        memory=hearth_db_store(settings.data_dir),
-    )
+    # The journal reports the outcome after applying the inverse. It has no model
+    # tool results for the model reply verifier to use as evidence.
+    sanitized = redact_secrets(sanitize_assistant_reply(undo_reply))
+    finalized = block_system_prompt_leak_reply(sanitized)
     set_reminder_turn_context(None)
     if history is not None:
         from hearth_nb.app import _remember_turn
