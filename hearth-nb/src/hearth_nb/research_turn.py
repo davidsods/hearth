@@ -19,7 +19,7 @@ from hearth_nb.research_models import (
 )
 from hearth_nb.research_ollama import ollama_json_chat
 from hearth_nb.research_url_policy import normalize_research_url
-from hearth_nb.web_citations import format_sources_block, split_displayed_page
+from hearth_nb.web_citations import format_sources_block, host_title, split_displayed_page
 from hearth_nb.web_content_sanitize import (
     adopt_research_page_for_tool,
     page_plaintext_from_tool_payload,
@@ -173,8 +173,6 @@ class ResearchRunResult:
 
 
 def _ensure_research_cache_schema(conn: Any) -> None:
-    if not nb_research_enabled():
-        return
     from hearth_nb.store.migrations.m0006_research_turn_cache import (
         ensure_research_turn_cache_table,
     )
@@ -369,14 +367,22 @@ def _format_inline_report(
         if url not in index_by_url:
             index_by_url[url] = len(unique_urls) + 1
             unique_urls.append(url)
-    lines = [f"Research: {topic}", ""]
+    safe_topic = _claim_text_for_report(topic) or (topic or "").strip() or "topic"
+    safe_titles = {
+        url: (_claim_text_for_report(title) or (title or "").strip() or host_title(url))
+        for url, title in (titles or {}).items()
+    }
+    for url in unique_urls:
+        if url not in safe_titles:
+            safe_titles[url] = host_title(url)
+    lines = [f"Research: {safe_topic}", ""]
     for claim, url in claims:
         n = index_by_url[url]
         body = _claim_text_for_report(claim)
         if not body:
             continue
         lines.append(f"- {body} [{n}]")
-    block = format_sources_block(unique_urls, titles)
+    block = format_sources_block(unique_urls, safe_titles)
     if block:
         lines.extend(("", block))
     return "\n".join(lines).strip()

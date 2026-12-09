@@ -15,19 +15,19 @@ from hearth_nb.store.migrations.m0002_notebook import upgrade as _migrate_2
 from hearth_nb.store.migrations.m0003_persisted_approvals import upgrade as _migrate_3
 from hearth_nb.store.migrations.m0004_chat_history import upgrade as _migrate_4
 from hearth_nb.store.migrations.m0005_thread_photos import upgrade as _migrate_5
+from hearth_nb.store.migrations.m0006_research_turn_cache import upgrade as _migrate_6
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
 # Append-only: never remove a version key. Gaps are intentional (e.g. ship m0004 before m0003).
-# HEA-98 ``research_turn_cache`` is not a numbered migration: recording m0006 while the
-# research flag is off would bump ``hearth_schema_version`` without user value. DDL lives
-# in ``m0006_research_turn_cache.ensure_research_turn_cache_table`` (lazy, flag-gated).
+# m0006 (HEA-98) uses CREATE TABLE IF NOT EXISTS only; research stays off until the flag is on.
 _MIGRATIONS_BY_VERSION: dict[int, MigrationFn] = {
     1: _migrate_1,
     2: _migrate_2,
     3: _migrate_3,
     4: _migrate_4,
     5: _migrate_5,
+    6: _migrate_6,
 }
 
 CURRENT_SCHEMA_VERSION: int = max(_MIGRATIONS_BY_VERSION)

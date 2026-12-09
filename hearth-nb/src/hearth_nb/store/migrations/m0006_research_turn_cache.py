@@ -1,8 +1,8 @@
-"""Lazy schema for multi-step research reply cache (HEA-98).
+"""Cache table for multi-step research replies (HEA-98).
 
-Not registered in ``migrate._MIGRATIONS_BY_VERSION``: with the research flag off,
-opening ``hearth.db`` must not bump schema version or create this table. The table
-is ensured on first cache use when ``HEARTH_NB_RESEARCH_ENABLED`` is on.
+``upgrade`` always runs ``CREATE TABLE IF NOT EXISTS``: the table is empty and unused
+until ``HEARTH_NB_RESEARCH_ENABLED`` is on, so flag-off behavior stays a no-op while
+schema version 6 stays ordered after m0005 and tracked in ``hearth_schema_version``.
 """
 
 from __future__ import annotations
@@ -26,3 +26,7 @@ _STATEMENTS: tuple[str, ...] = (
 
 def ensure_research_turn_cache_table(conn: sqlite3.Connection) -> None:
     execute_sql_statements(conn, _STATEMENTS)
+
+
+def upgrade(conn: sqlite3.Connection) -> None:
+    ensure_research_turn_cache_table(conn)

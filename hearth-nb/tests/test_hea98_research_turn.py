@@ -113,6 +113,19 @@ def test_claim_supported_and_dropping() -> None:
     assert not _claim_supported("Beta invented fact about orbit", page)
 
 
+def test_inline_report_strips_numeric_brackets_in_topic_and_titles() -> None:
+    url = "https://hearth-eval-fixture.example/a"
+    body = _format_inline_report(
+        "Compare options in [2025] report",
+        [("Fees are twelve dollars", url)],
+        {url: "Site [1] overview"},
+    )
+    assert "[2025]" not in body.split("Sources:", 1)[0]
+    assert "Site overview" in body
+    assert len(re.findall(r"\[\d+\]", body.split("Sources:", 1)[0])) == 1
+    _assert_each_citation_has_full_url_line(body)
+
+
 def test_inline_report_strips_numeric_brackets_inside_claims() -> None:
     body = _format_inline_report(
         "topic",
@@ -401,7 +414,7 @@ def test_idempotent_cached_reply(
     research_mod._EXTRACT_HOOK.reset(extract_token)
 
 
-def test_migration_flag_off_leaves_schema_without_research_table(tmp_path: Path) -> None:
+def test_migration_flag_off_creates_harmless_cache_table_only(tmp_path: Path) -> None:
     from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
     from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 
@@ -411,15 +424,12 @@ def test_migration_flag_off_leaves_schema_without_research_table(tmp_path: Path)
     versions = {
         int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")
     }
-    assert CURRENT_SCHEMA_VERSION == 5
+    assert CURRENT_SCHEMA_VERSION == 6
     assert versions == set(range(1, CURRENT_SCHEMA_VERSION + 1))
-    assert 6 not in versions
-    assert (
-        conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
-        ).fetchone()
-        is None
-    )
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+    ).fetchone()
+    assert conn.execute("SELECT COUNT(*) FROM research_turn_cache").fetchone()[0] == 0
     conn.close()
 
 
