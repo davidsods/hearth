@@ -185,6 +185,7 @@ async def deliver_inbound_document_turn(
         user_text,
         num_ctx=settings.ollama_num_ctx,
         just_ingested=True,
+        doc_followup_enabled=settings.nb_doc_followup_enabled,
     )
     if doc_view is None:
         if should_attach_stored_document(user_text, just_ingested=True):

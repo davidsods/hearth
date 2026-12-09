@@ -34,8 +34,8 @@ _PHONE = re.compile(
 )
 
 
-def redact_secrets(text: str) -> str:
-    """Return `text` with Telegram tokens, Bearer headers, and similar values redacted."""
+def redact_credentials(text: str) -> str:
+    """Redact credentials while preserving contact details in local drafts."""
     redacted = text
     redacted = _TELEGRAM_BOT_URL.sub(r"\1bot\2:[REDACTED]", redacted)
     redacted = _TELEGRAM_BOT_PATH.sub(r"/bot\1:[REDACTED]", redacted)
@@ -45,6 +45,12 @@ def redact_secrets(text: str) -> str:
     redacted = _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
     redacted = _GENERIC_SECRET.sub(r"\1=<REDACTED>", redacted)
     redacted = _TAVILY_KEY.sub("<REDACTED>", redacted)
+    return redacted
+
+
+def redact_secrets(text: str) -> str:
+    """Redact credentials and contact details from log text."""
+    redacted = redact_credentials(text)
     redacted = _EMAIL.sub("<REDACTED_EMAIL>", redacted)
     redacted = _PHONE.sub("<REDACTED_PHONE>", redacted)
     return redacted

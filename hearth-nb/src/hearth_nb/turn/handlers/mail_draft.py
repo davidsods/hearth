@@ -15,7 +15,7 @@ class MailDraftHandler:
     def match(self, ctx: TurnContext) -> bool:
         if not nb_mail_draft_enabled():
             return False
-        if ctx.model_user_text is not None or ctx.doc_view is not None:
+        if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
         return True
 
@@ -38,4 +38,5 @@ class MailDraftHandler:
             reset_fetch=True,
             reset_briefing=True,
             record_why=False,
+            remember_history_plain=True,
         )

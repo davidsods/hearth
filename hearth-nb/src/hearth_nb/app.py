@@ -40,6 +40,7 @@ from hearth_nb.ollama_defaults import (
     resolve_default_base_ollama_model,
 )
 from hearth_nb.approvals import ApprovalGate
+from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.tracing_hook import TracingHook
@@ -599,6 +600,28 @@ async def chat(
     from hearth_nb.turn.prepare import prepare_turn_context
 
     settings, config = bootstrap_hearth_nb(settings)
+    if (
+        model_user_text is None
+        and inbound_document_view is None
+        and not uploaded_file_context
+    ):
+        from hearth_nb.finalize_reply import finalize_turn_reply
+        from hearth_nb.tools.apple_notes import apple_notes_request
+
+        if notes_request := apple_notes_request(user_text):
+            tool, arguments, command = notes_request
+            with trace_db.turn_trace(
+                settings,
+                source="hearth-nb",
+                channel=trace_channel,
+                chat_id=chat_id,
+                user_message=command,
+            ) as traced:
+                result = await tool.execute(**arguments)
+                traced.tools_invoked = [tool.name]
+                if result.is_error:
+                    traced.status = "error"
+            return finalize_turn_reply(user_text, result, tool_results=())
     ctx, approval_pending_reply, approval_redact_send_history, undo_immediate_reply = (
         await prepare_turn_context(
             user_text,

@@ -47,6 +47,19 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
     ) as traced:
         ctx.traced = traced
 
+        file_read = ctx.handler_notes.get("file_read_turn")
+        if file_read is not None and getattr(file_read, "reply", None) is not None:
+            from hearth_nb.turn.protocol import HandlerResult
+
+            return await complete_handler_path(
+                ctx,
+                HandlerResult(
+                    reply=file_read.reply,
+                    reset_briefing=True,
+                    remember_history_plain=True,
+                ),
+            )
+
         help_handler = by_name["capabilities_help"]
         early = await _run_matched_handler(ctx, help_handler)
         if early is not None:

@@ -10,7 +10,6 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import ApprovalGate
-from hearth_nb.intent_router import resolve_turn_route
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
@@ -97,7 +96,9 @@ async def prepare_turn_context(
             )
             return ctx, pending_reply, send_approval_turn, None
 
-    turn_route = turn_route or await resolve_turn_route(
+    from hearth_nb import app as hearth_app
+
+    turn_route = turn_route or await hearth_app.resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
     from hearth_nb.documents.prompt import (
@@ -108,9 +109,18 @@ async def prepare_turn_context(
     from hearth_nb.document_turn import document_view_for_chat_turn
 
     doc_view: Any | None = None
+    file_read_turn: Any | None = None
+    if model_user_text is None and inbound_document_view is None:
+        from hearth_nb.file_read_turn import try_file_read_turn
+
+        file_read_turn = await try_file_read_turn(
+            user_text, settings=settings, chat_id=chat_id
+        )
+        if file_read_turn is not None and file_read_turn.view is not None:
+            inbound_document_view = file_read_turn.view
     if inbound_document_view is not None:
         doc_view = inbound_document_view
-    elif model_user_text is None:
+    elif model_user_text is None and file_read_turn is None:
         doc_view, turn_route = document_view_for_chat_turn(
             user_text,
             settings=settings,
@@ -272,4 +282,6 @@ async def prepare_turn_context(
         reply_target_text=reply_target_text,
         user_id=user_id,
     )
+    if file_read_turn is not None:
+        ctx.handler_notes["file_read_turn"] = file_read_turn
     return ctx, None, False, None

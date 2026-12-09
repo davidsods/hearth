@@ -123,14 +123,6 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
     else:
         final = reply
 
-    await teardown_browser_then_provider(
-        ctx,
-        close_provider=result.close_provider,
-        reset_pref_memory=result.reset_pref_memory,
-        reset_fetch=result.reset_fetch,
-        reset_briefing=result.reset_briefing,
-    )
-
     hook = ctx.tracing_hook
     send_redact = result.redact_send_history
     if not send_redact and hook is not None:
@@ -165,16 +157,27 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
         )
 
     if result.remember_history and (final or "").strip():
-        _remember_turn(
-            ctx.history,
-            ctx.user_text,
-            final,
-            state=ctx.state,
-            doc_view=ctx.doc_view,
-            file_context=ctx.file_context,
-            carry_untrusted=result.carry_untrusted,
-            redact_send_history=send_redact or result.redact_send_history,
-        )
+        if result.remember_history_plain:
+            _remember_turn(ctx.history, ctx.user_text, final)
+        else:
+            _remember_turn(
+                ctx.history,
+                ctx.user_text,
+                final,
+                state=ctx.state,
+                doc_view=ctx.doc_view,
+                file_context=ctx.file_context,
+                carry_untrusted=result.carry_untrusted,
+                redact_send_history=send_redact or result.redact_send_history,
+            )
+
+    await teardown_browser_then_provider(
+        ctx,
+        close_provider=result.close_provider,
+        reset_pref_memory=result.reset_pref_memory,
+        reset_fetch=result.reset_fetch,
+        reset_briefing=result.reset_briefing,
+    )
     return final
 
 

@@ -18,6 +18,7 @@ class HandlerResult:
     already_finalized: bool = False
     early_reply_for_why: bool = False
     remember_history: bool = True
+    remember_history_plain: bool = False
     carry_untrusted: bool = False
     record_why: bool = False
     finalize_fallback_document_store: bool = False
