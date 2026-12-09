@@ -11,6 +11,7 @@ from openai import AsyncOpenAI
 
 from hearth_nb.app import chat
 from hearth_nb.documents.prompt import DocumentView
+from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 
 FLAG = "HEARTH_NB_HISTORY_ENABLED"
 SYSTEM = "You are Hearth."
@@ -169,10 +170,10 @@ def test_m0004_migration_idempotent_when_storing_turns(model, monkeypatch, tmp_p
 
     expected = sorted(_MIGRATIONS_BY_VERSION)
     rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
-    assert [int(row[0]) for row in rows] == expected
+    assert [int(row[0]) for row in rows] == list(range(1, CURRENT_SCHEMA_VERSION + 1))
     _chat("Again")
     rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
-    assert [int(row[0]) for row in rows] == expected
+    assert [int(row[0]) for row in rows] == list(range(1, CURRENT_SCHEMA_VERSION + 1))
 
 
 @pytest.mark.parametrize("value", [None, "0", "false", "no", "off"])

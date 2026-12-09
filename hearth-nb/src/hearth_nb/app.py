@@ -743,6 +743,20 @@ async def chat(
                 redact_send_history=send_approval_turn,
             )
             return pending_reply
+    from hearth_nb import important_dates
+
+    if (
+        important_dates.enabled()
+        and model_user_text is None
+        and inbound_document_view is None
+        and uploaded_file_context is None
+    ):
+        dates_reply = await important_dates.reply(user_text, settings.data_dir, chat_id)
+        if dates_reply is not None:
+            dates_reply = redact_secrets(dates_reply)
+            _remember_turn(history, user_text, dates_reply)
+            return dates_reply
+
     from hearth_nb.flags import goals_enabled
 
     if goals_enabled() and model_user_text is None and not (inbound_document_view or uploaded_file_context):
