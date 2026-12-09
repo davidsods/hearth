@@ -354,6 +354,11 @@ def is_flag_enabled(name: str) -> bool:
     return flag_env_value(name)
 
 
+def goals_enabled() -> bool:
+    """HEA-54 opt-in while this feature is confined to the hearth-nb tree."""
+    return _evaluate_kind(FlagKind.OPT_IN_STRICT, "HEARTH_NB_GOALS_ENABLED", default=False)
+
+
 def flag_env_value(name: str) -> bool:
     """Evaluate a registered flag from the current process environment."""
     spec = FLAG_REGISTRY.get(name)

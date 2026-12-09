@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
 
+from hearth_nb.flags import goals_enabled
+from hearth_nb.goals import ensure_goal_cron, stop_goal_cron
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from nanobot.cron.service import CronJobSkippedError, CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
@@ -291,6 +293,7 @@ class ReminderService:
 
 async def stop_reminder_cron() -> None:
     global _ACTIVE
+    stop_goal_cron()
     if _ACTIVE is not None:
         await _ACTIVE.stop()
         _ACTIVE = None
@@ -314,7 +317,18 @@ async def ensure_reminder_delivery(
     settings: Any,
     deliver: Callable[[str, str], Awaitable[None]],
 ) -> ReminderService | None:
-    """Attach Telegram (or test) delivery and start cron for pending rows."""
+    """Attach Telegram delivery to enabled reminder and goal schedules."""
+    if goals_enabled():
+        from hearth_nb.channels.telegram import telegram_chat_allowed
+
+        async def deliver_goal(chat_id: str, body: str) -> None:
+            if telegram_chat_allowed(
+                int(chat_id), allowed=settings.telegram_allowed_chat_ids,
+                unrestricted=settings.telegram_allow_unrestricted,
+            ):
+                await deliver(chat_id, body)
+
+        await ensure_goal_cron(settings.data_dir, deliver_goal)
     svc = get_reminder_service(settings)
     if svc is None:
         return None
