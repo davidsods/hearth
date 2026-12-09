@@ -341,7 +341,11 @@ def user_message_requests_stub_capability(text: str) -> bool:
         return False
     from hearth_nb.directions.runtime import nb_directions_enabled, user_message_requests_travel_directions
 
-    if nb_directions_enabled() and user_message_requests_travel_directions(text):
+    if (
+        nb_directions_enabled()
+        and user_message_requests_travel_directions(text)
+        and not re.search(r"\bremind(?:er)?s?\b", text.lower())
+    ):
         return False
 
     from hearth_nb.mail.flags import nb_mail_read_enabled

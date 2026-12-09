@@ -258,17 +258,6 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
-            if self._nb_directions_fixture:
-                from pathlib import Path
-
-                from hearth_nb.document_memory import hearth_db_store
-
-                data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
-                hearth_db_store(data_dir).set_preference(
-                    "home_address",
-                    "123 Home St, San Francisco, CA",
-                    source="eval-fixture",
-                )
             if self._nb_browser_fixture:
                 from hearth_nb_dev.eval.browser_fixture import browser_eval_prompt_base_url
 
