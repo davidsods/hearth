@@ -11,6 +11,7 @@ import pytest
 
 from hearth_nb.app import HearthSettings, chat
 from hearth_nb.channels import telegram as tg_mod
+from hearth_nb.channels import telegram_progress as progress_mod
 from hearth_nb.channels.telegram import deliver_turn
 from hearth_nb.channels.telegram_progress import (
     HEARTH_NB_PROGRESS_ENABLED_ENV,
@@ -38,6 +39,7 @@ class FakeTelegramBot:
         self.messages: list[tuple[int, str]] = []
         self.edits: list[tuple[int, int, str]] = []
         self.deletes: list[tuple[int, int]] = []
+        self.status_attempted = asyncio.Event()
         self._next_id = 1
 
     async def send_chat_action(self, *, chat_id: int, action: str) -> None:
@@ -47,6 +49,7 @@ class FakeTelegramBot:
 
     async def send_message(self, *, chat_id: int, text: str, **kwargs: object) -> _FakeSent:
         del kwargs
+        self.status_attempted.set()
         if self.fail_status:
             raise RuntimeError("status send down")
         mid = self._next_id
@@ -146,6 +149,71 @@ def test_safe_status_never_reflects_args_or_urls() -> None:
     assert safe_tool_status_line("mcp_linear_search") == "Using an integration..."
 
 
+@pytest.mark.parametrize("slow", [False, True], ids=["fast", "slow"])
+def test_hea226_tool_turn_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, slow: bool
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_PROGRESS_ENABLED_ENV, "1")
+    monkeypatch.setattr(progress_mod, "STATUS_DELAY_SECONDS", 0.01, raising=False)
+    settings = HearthSettings(
+        ollama_base_url="",
+        ollama_model="",
+        ollama_num_ctx=4096,
+        ollama_api_key="",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+    )
+    bot = FakeTelegramBot()
+    channel = _FakeChannel(bot=bot)
+    replies: list[str] = []
+    messages_at_tool_start: list[tuple[int, str]] = []
+    messages_before_reply: list[tuple[int, str]] = []
+    deletes_before_reply: list[tuple[int, int]] = []
+    deletes_at_reply: list[tuple[int, int]] = []
+
+    async def fake_chat(*args: object, **kwargs: object) -> str:
+        await notify_telegram_tool_start("read_file")
+        messages_at_tool_start.extend(bot.messages)
+        if slow:
+            await asyncio.wait_for(bot.status_attempted.wait(), timeout=1)
+            messages_before_reply.extend(bot.messages)
+            deletes_before_reply.extend(bot.deletes)
+        return "Done"
+
+    async def send_reply(message: object) -> None:
+        deletes_at_reply.extend(bot.deletes)
+        replies.append(str(getattr(message, "content", "")))
+
+    async def ignore_reminder_delivery(*args: object) -> None:
+        pass
+
+    monkeypatch.setattr(tg_mod, "chat", fake_chat)
+    monkeypatch.setattr(tg_mod, "ensure_reminder_delivery", ignore_reminder_delivery)
+    channel.send = send_reply  # type: ignore[attr-defined, method-assign]
+
+    async def run_turn() -> None:
+        await deliver_turn(
+            channel,  # type: ignore[arg-type]
+            settings,
+            "",
+            InboundMessage(channel="telegram", sender_id="42", chat_id="42", content="Read a file"),
+        )
+        if not slow:
+            # Give an uncancelled timer a chance to fire after the reply.
+            await asyncio.sleep(0.03)
+
+    asyncio.run(run_turn())
+    expected_messages = [(42, "Working...")] if slow else []
+    assert messages_at_tool_start == []
+    assert messages_before_reply == expected_messages
+    assert deletes_before_reply == []
+    assert deletes_at_reply == ([(42, 1)] if slow else [])
+    assert replies == ["Done"]
+    assert bot.messages == expected_messages
+
+
 def test_typing_stops_after_finish() -> None:
     bot = FakeTelegramBot()
     channel = _FakeChannel(bot=bot)
@@ -168,7 +236,8 @@ def test_typing_stops_after_finish() -> None:
     assert count_after_finish >= 1
 
 
-def test_status_line_send_edit_and_cleanup() -> None:
+def test_status_line_send_edit_and_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(progress_mod, "STATUS_DELAY_SECONDS", 0)
     bot = FakeTelegramBot()
     channel = _FakeChannel(bot=bot)
     progress = TelegramTurnProgress(channel, "7")
@@ -176,6 +245,7 @@ def test_status_line_send_edit_and_cleanup() -> None:
     async def _run() -> None:
         await progress.start()
         await progress.on_tool_start("search_web")
+        await asyncio.wait_for(bot.status_attempted.wait(), timeout=1)
         await progress.on_tool_start("list_preferences")
         await progress.finish()
 
@@ -185,7 +255,38 @@ def test_status_line_send_edit_and_cleanup() -> None:
     assert bot.deletes == [(7, 1)]
 
 
-def test_errors_swallowed_and_turn_can_finish() -> None:
+def test_finish_deletes_status_when_send_is_in_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(progress_mod, "STATUS_DELAY_SECONDS", 0)
+
+    async def run_turn() -> None:
+        sending = asyncio.Event()
+        allow_send_to_finish = asyncio.Event()
+
+        class SlowBot(FakeTelegramBot):
+            async def send_message(self, *, chat_id: int, text: str, **kwargs: object) -> _FakeSent:
+                sending.set()
+                await allow_send_to_finish.wait()
+                return await super().send_message(chat_id=chat_id, text=text, **kwargs)
+
+        bot = SlowBot()
+        progress = TelegramTurnProgress(_FakeChannel(bot=bot), "17")
+        await progress.start()
+        await progress.on_tool_start("read_file")
+        await asyncio.wait_for(sending.wait(), timeout=1)
+        finishing = asyncio.create_task(progress.finish())
+        await asyncio.sleep(0)
+        assert not finishing.done()
+
+        allow_send_to_finish.set()
+        await asyncio.wait_for(finishing, timeout=1)
+        assert bot.messages == [(17, "Working...")]
+        assert bot.deletes == [(17, 1)]
+
+    asyncio.run(run_turn())
+
+
+def test_errors_swallowed_and_turn_can_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(progress_mod, "STATUS_DELAY_SECONDS", 0)
     bot = FakeTelegramBot(fail_chat_action=True, fail_status=True)
     channel = _FakeChannel(bot=bot)
     progress = TelegramTurnProgress(channel, "9")
@@ -193,6 +294,7 @@ def test_errors_swallowed_and_turn_can_finish() -> None:
     async def _run() -> None:
         await progress.start()
         await progress.on_tool_start("search_web")
+        await asyncio.wait_for(bot.status_attempted.wait(), timeout=1)
         await progress.finish()
 
     asyncio.run(_run())
@@ -201,7 +303,8 @@ def test_errors_swallowed_and_turn_can_finish() -> None:
     assert bot.deletes == []
 
 
-def test_notify_tool_start_maps_tool_name_only() -> None:
+def test_notify_tool_start_maps_tool_name_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(progress_mod, "STATUS_DELAY_SECONDS", 0)
     bot = FakeTelegramBot()
     channel = _FakeChannel(bot=bot)
     progress = TelegramTurnProgress(channel, "3")
@@ -211,6 +314,7 @@ def test_notify_tool_start_maps_tool_name_only() -> None:
         token = bind_telegram_turn_progress(progress)
         try:
             await notify_telegram_tool_start("search_web")
+            await asyncio.wait_for(bot.status_attempted.wait(), timeout=1)
         finally:
             reset_telegram_turn_progress(token)
         await progress.finish()
