@@ -217,6 +217,7 @@ class HearthSettings:
     document_extract_timeout_sec: float = DOCUMENT_EXTRACT_TIMEOUT_SEC_DEFAULT
     document_qa_enabled: bool = False
     nb_doc_followup_enabled: bool = False
+    nb_research_enabled: bool = False
     sheets_enabled: bool = False
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
@@ -270,6 +271,7 @@ def load_settings() -> HearthSettings:
         document_extract_timeout_sec=_parse_document_extract_timeout_sec(),
         document_qa_enabled=_parse_document_qa_enabled(),
         nb_doc_followup_enabled=_parse_nb_doc_followup_enabled(),
+        nb_research_enabled=_parse_nb_research_enabled(),
         sheets_enabled=sheets_enabled_from_env(),
         nb_reminders_enabled=nb_reminders_enabled(),
         mcp_enabled=mcp_enabled_from_env(),
@@ -330,6 +332,12 @@ def _parse_nb_doc_followup_enabled() -> bool:
     if raw is None or not str(raw).strip():
         return False
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_nb_research_enabled() -> bool:
+    from hearth_nb.research_turn import nb_research_enabled
+
+    return nb_research_enabled()
 
 
 def _parse_allowed_chat_ids() -> tuple[int, ...]:
@@ -1059,6 +1067,34 @@ async def chat(
             finalized = finalize_turn_reply(
                 user_text,
                 weather_early.reply,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
+            return finalized
+
+        from hearth_nb.research_turn import apply_research_turn_early_reply
+
+        research_early = await apply_research_turn_early_reply(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            source_message_id=source_message_id,
+            tracing_hook=tracing_hook,
+        )
+        if research_early is not None:
+            tracing_hook.record_deterministic_tool("research_report", result=research_early.reply)
+            finalized = finalize_turn_reply(
+                user_text,
+                research_early.reply,
                 tool_results=state.tool_results,
                 memory=state.memory,
                 pattern_saved=state.pattern_saved,

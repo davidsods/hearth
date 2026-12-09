@@ -75,6 +75,7 @@ class TurnIntent(str, Enum):
     REWRITE_TRANSLATE = "rewrite_translate"
     WEATHER_TIME = "weather_time"
     SPREADSHEET = "spreadsheet"
+    MULTI_STEP_RESEARCH = "multi_step_research"
 
 
 def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None) -> TurnIntent:
@@ -98,6 +99,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if undo_enabled() and user_message_requests_undo(stripped):
         return TurnIntent.UNDO
+
+    from hearth_nb.research_turn import nb_research_enabled, user_message_starts_research_prefix
+
+    if nb_research_enabled() and user_message_starts_research_prefix(stripped):
+        return TurnIntent.MULTI_STEP_RESEARCH
 
     from hearth_nb.rewrite_turn import user_message_requests_rewrite
 
@@ -380,6 +386,9 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.WEATHER_TIME:
+        return no_tools_history_omit
+
+    if intent == TurnIntent.MULTI_STEP_RESEARCH:
         return no_tools_history_omit
 
     logger.warning("Unknown turn intent %r for message; falling back to no tools", intent)
