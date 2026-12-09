@@ -178,6 +178,12 @@ class ApprovalGatedTool(Tool):
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
+        if self._inner.name in {"create_event", "update_event"}:
+            from hearth_nb.calendar_write import calendar_gated_preapproval
+
+            blocked = calendar_gated_preapproval(self._inner.name, kwargs)
+            if blocked is not None:
+                return ToolResult(blocked)
         summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
         stored.pop("summary", None)

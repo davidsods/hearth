@@ -24,6 +24,11 @@ from hearth_nb.calendar_read import (
     _prepare_calendar_text,
     _sanitize_calendar_field,
 )
+from hearth_nb.calendar_event_registry import (
+    StoredCalendarEvent,
+    get_stored_calendar_event,
+    store_calendar_event,
+)
 from hearth_nb.calendar_write_idempotency import (
     CalendarWriteIdempotency,
     abandon_calendar_write,
@@ -44,6 +49,9 @@ _MSG_UNAVAILABLE = "I can't change Calendar on this machine."
 _CLARIFY_TIME = "What time should it start?"
 _CLARIFY_DAY = CALENDAR_DAY_UNRESOLVED_MSG
 _CLARIFY_CALENDAR = "Which calendar should I use?"
+_MSG_UNKNOWN_EVENT_ID = (
+    "I can only move calendar events Hearth created. I don't have that event id on file."
+)
 
 
 class CalendarWriteValidationError(Exception):
@@ -163,12 +171,15 @@ def _validate_event_times(
     duration_minutes: int | None,
     tz_name: str | None,
     reference_utc: datetime | None,
+    default_duration: timedelta | None = None,
 ) -> tuple[datetime, datetime]:
     tz = _default_tz(tz_name)
     ref = (reference_utc or datetime.now(timezone.utc)).astimezone(tz)
     start_dt = _parse_iso_local(start, tz=tz)
     if end:
         end_dt = _parse_iso_local(end, tz=tz)
+    elif default_duration is not None:
+        end_dt = start_dt + default_duration
     else:
         minutes = 60 if duration_minutes is None else int(duration_minutes)
         if minutes <= 0:
@@ -229,6 +240,9 @@ def validate_update_request(
     eid = str(event_id or "").strip()
     if not eid:
         raise CalendarWriteValidationError("I need the event id to move or update it.")
+    stored = get_stored_calendar_event(eid)
+    if stored is None:
+        raise CalendarWriteValidationError(_MSG_UNKNOWN_EVENT_ID)
     if not any(v is not None for v in (title, start, end, duration_minutes, calendar, location, notes)):
         raise CalendarWriteValidationError("Tell me what to change about the event.")
     if not start:
@@ -240,12 +254,16 @@ def validate_update_request(
         clean_title = _sanitize_calendar_field(str(title).strip()) or ""
         if not clean_title:
             raise CalendarWriteValidationError("I need a non-empty title when changing the title.")
+    duration_override: timedelta | None = None
+    if not end and duration_minutes is None:
+        duration_override = stored.end - stored.start
     start_dt, end_dt = _validate_event_times(
         start=start,
         end=end or "",
         duration_minutes=duration_minutes,
         tz_name=tz_name,
         reference_utc=reference_utc,
+        default_duration=duration_override,
     )
     cal = _validate_named_calendar(calendar) if calendar is not None else None
     return eid, CalendarWriteRequest(
@@ -258,12 +276,16 @@ def validate_update_request(
     )
 
 
-def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "schedule") -> str:
-    when = (
-        f"{req.start.strftime('%A, %B %-d').replace('  ', ' ')} "
-        f"{req.start.strftime('%I:%M %p').lstrip('0')} – "
-        f"{req.end.strftime('%I:%M %p').lstrip('0')}"
+def _format_when_range(start: datetime, end: datetime) -> str:
+    return (
+        f"{start.strftime('%A, %B %-d').replace('  ', ' ')} "
+        f"{start.strftime('%I:%M %p').lstrip('0')} – "
+        f"{end.strftime('%I:%M %p').lstrip('0')}"
     )
+
+
+def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "schedule") -> str:
+    when = _format_when_range(req.start, req.end)
     if req.title:
         lines = [f"I'll {verb} {req.title!r} on {when}."]
     else:
@@ -275,6 +297,72 @@ def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "sched
     if req.notes:
         lines.append(f"Notes: {req.notes}")
     return "\n".join(lines)
+
+
+def format_update_approval(stored: StoredCalendarEvent, req: CalendarWriteRequest) -> str:
+    title = req.title if req.title is not None else stored.title
+    lines = [
+        f"I'll move {title!r} from {_format_when_range(stored.start, stored.end)} "
+        f"to {_format_when_range(req.start, req.end)}.",
+        f"Event id: {stored.event_id}",
+    ]
+    if req.calendar:
+        lines.append(f"Calendar: {req.calendar}")
+    if req.location:
+        lines.append(f"Location: {req.location}")
+    if req.notes:
+        lines.append(f"Notes: {req.notes}")
+    return "\n".join(lines)
+
+
+def calendar_gated_preapproval(tool_name: str, kwargs: dict) -> str | None:
+    """Validate calendar tools before approval; return user message or None if ok."""
+    from hearth_nb.reminders.runtime import default_user_timezone
+
+    try:
+        if tool_name == "create_event":
+            validate_create_request(
+                title=str(kwargs.get("title") or ""),
+                start=str(kwargs.get("start") or ""),
+                end=str(kwargs.get("end") or ""),
+                duration_minutes=kwargs.get("duration_minutes"),
+                calendar=kwargs.get("calendar"),
+                location=kwargs.get("location"),
+                notes=kwargs.get("notes"),
+                tz_name=default_user_timezone(),
+            )
+        elif tool_name == "update_event":
+            validate_update_request(
+                event_id=str(kwargs.get("event_id") or ""),
+                title=kwargs.get("title"),
+                start=kwargs.get("start"),
+                end=kwargs.get("end"),
+                duration_minutes=kwargs.get("duration_minutes"),
+                calendar=kwargs.get("calendar"),
+                location=kwargs.get("location"),
+                notes=kwargs.get("notes"),
+                tz_name=default_user_timezone(),
+            )
+        else:
+            return None
+    except CalendarWriteClarify as exc:
+        return exc.question
+    except CalendarWriteValidationError as exc:
+        return exc.user_message
+    return None
+
+
+def _merged_request_after_update(
+    stored: StoredCalendarEvent, request: CalendarWriteRequest
+) -> CalendarWriteRequest:
+    return CalendarWriteRequest(
+        title=request.title if request.title is not None else stored.title,
+        start=request.start,
+        end=request.end,
+        calendar=request.calendar if request.calendar is not None else stored.calendar,
+        location=request.location if request.location is not None else stored.location,
+        notes=request.notes if request.notes is not None else stored.notes,
+    )
 
 
 _SCHEDULE_VERBS = re.compile(
@@ -469,12 +557,14 @@ class FakeCalendarWriteBackend:
         *,
         calendar_titles: tuple[str, ...] = ("Work", "Home"),
         fail_writes: bool = False,
+        empty_event_id: bool = False,
     ) -> None:
         self.events: dict[str, CalendarEvent] = {}
         self.event_calendars: dict[str, str] = {}
         self._calendar_titles = calendar_titles
         self.permission: Literal["granted", "denied", "unavailable"] = "granted"
         self.fail_writes = fail_writes
+        self.empty_event_id = empty_event_id
         self._seq = 0
 
     def list_calendar_titles(self) -> tuple[str, ...]:
@@ -500,7 +590,7 @@ class FakeCalendarWriteBackend:
         return CalendarWriteOutcome(
             True,
             f"Created calendar event {title!r} ({eid}).",
-            event_id=eid,
+            event_id="" if self.empty_event_id else eid,
         )
 
     def update_event(self, event_id: str, request: CalendarWriteRequest) -> CalendarWriteOutcome:
@@ -589,17 +679,26 @@ class EventKitCalendarWriteBackend:
                         f"I don't see a calendar named {request.calendar!r}. {_CLARIFY_CALENDAR}",
                     )
                 event.setCalendar_(cal)
+            else:
+                default_cal = store.defaultCalendarForNewEvents()
+                if default_cal is None:
+                    return CalendarWriteOutcome(
+                        False,
+                        "I couldn't find a default calendar to save to.",
+                    )
+                event.setCalendar_(default_cal)
             ok, err = store.saveEvent_span_error_(event, 0, None)
             if not ok:
                 detail = str(err) if err is not None else "unknown error"
                 logger.info("EventKit create failed: %s", detail)
                 return CalendarWriteOutcome(False, "I couldn't save that event to Calendar just now.")
             eid = str(event.eventIdentifier() or "").strip()
-            return CalendarWriteOutcome(
-                True,
-                f"Created calendar event {request.title!r}.",
-                event_id=eid or None,
-            )
+            display_title = request.title or "Event"
+            if eid:
+                msg = f"Created calendar event {display_title!r} ({eid})."
+            else:
+                msg = "Calendar saved the event but I couldn't read its id."
+            return CalendarWriteOutcome(True, msg, event_id=eid or None)
         except Exception:
             logger.exception("EventKit write failed")
             return CalendarWriteOutcome(False, "I couldn't save that event to Calendar just now.")
@@ -646,7 +745,7 @@ class EventKitCalendarWriteBackend:
             display = request.title if request.title is not None else str(event.title() or "Event")
             return CalendarWriteOutcome(
                 True,
-                f"Updated calendar event {display!r}.",
+                f"Updated calendar event {display!r} ({event_id}).",
                 event_id=event_id,
             )
         except Exception:
@@ -691,14 +790,31 @@ def execute_create_event(
         if state == CalendarWriteIdempotency.IN_FLIGHT:
             return "That calendar change is already in progress."
     outcome = _backend().create_event(request)
-    if outcome.ok and aid and outcome.event_id:
-        complete_calendar_write(
-            aid,
-            event_id=outcome.event_id,
-            outcome_message=outcome.message,
-            action="create_event",
+    if outcome.ok:
+        if not outcome.event_id:
+            if aid:
+                abandon_calendar_write(aid)
+            return (
+                "Calendar saved the event but I couldn't read its id, "
+                "so I can't track it for updates."
+            )
+        store_calendar_event(
+            outcome.event_id,
+            title=request.title or "Event",
+            start=request.start,
+            end=request.end,
+            calendar=request.calendar,
+            location=request.location,
+            notes=request.notes,
         )
-    elif not outcome.ok and aid:
+        if aid:
+            complete_calendar_write(
+                aid,
+                event_id=outcome.event_id,
+                outcome_message=outcome.message,
+                action="create_event",
+            )
+    elif aid:
         abandon_calendar_write(aid)
     return outcome.message
 
@@ -711,10 +827,14 @@ def execute_update_event(
 ) -> str:
     if not nb_calendar_write_enabled():
         return "Calendar write is disabled (HEARTH_NB_CALENDAR_WRITE_ENABLED=false)."
+    eid = str(event_id or "").strip()
+    stored = get_stored_calendar_event(eid)
+    if stored is None:
+        return _MSG_UNKNOWN_EVENT_ID
     aid = str(approval_id or "").strip()
     if aid:
         state, _, prior = begin_calendar_write(
-            aid, action="update_event", bound_event_id=event_id
+            aid, action="update_event", bound_event_id=eid
         )
         if state == CalendarWriteIdempotency.DUPLICATE and prior:
             return prior
@@ -722,15 +842,26 @@ def execute_update_event(
             return "That event doesn't match the approved calendar change."
         if state == CalendarWriteIdempotency.IN_FLIGHT:
             return "That calendar change is already in progress."
-    outcome = _backend().update_event(event_id, request)
-    if outcome.ok and aid:
-        complete_calendar_write(
-            aid,
-            event_id=event_id,
-            outcome_message=outcome.message,
-            action="update_event",
+    outcome = _backend().update_event(eid, request)
+    if outcome.ok:
+        merged = _merged_request_after_update(stored, request)
+        store_calendar_event(
+            eid,
+            title=merged.title or "Event",
+            start=merged.start,
+            end=merged.end,
+            calendar=merged.calendar,
+            location=merged.location,
+            notes=merged.notes,
         )
-    elif not outcome.ok and aid:
+        if aid:
+            complete_calendar_write(
+                aid,
+                event_id=eid,
+                outcome_message=outcome.message,
+                action="update_event",
+            )
+    elif aid:
         abandon_calendar_write(aid)
     return outcome.message
 

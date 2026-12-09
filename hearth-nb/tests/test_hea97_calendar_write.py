@@ -22,11 +22,15 @@ from hearth_nb.calendar_write import (
     validate_create_request,
     validate_update_request,
 )
+from hearth_nb.calendar_event_registry import (
+    reset_calendar_event_registry_for_tests,
+    store_calendar_event,
+)
 from hearth_nb.calendar_write_idempotency import (
     CalendarWriteIdempotency,
     begin_calendar_write,
+    reset_calendar_write_idempotency_for_tests,
 )
-from hearth_nb.calendar_write_idempotency import reset_calendar_write_idempotency_for_tests
 from hearth_nb.tools.calendar_write import CreateEventTool, UpdateEventTool
 from hearth_nb.tools.gated import ApprovalGatedTool
 
@@ -39,9 +43,31 @@ REF = datetime(2026, 12, 7, 18, 0, tzinfo=ZoneInfo("UTC"))
 def _reset_backends() -> None:
     reset_calendar_write_backend_for_tests()
     reset_calendar_write_idempotency_for_tests()
+    reset_calendar_event_registry_for_tests()
     yield
     reset_calendar_write_backend_for_tests()
     reset_calendar_write_idempotency_for_tests()
+    reset_calendar_event_registry_for_tests()
+
+
+def _seed_created_event(fake_backend: FakeCalendarWriteBackend, **fields: object) -> str:
+    req = validate_create_request(
+        tz_name=TZ,
+        reference_utc=REF,
+        **fields,  # type: ignore[arg-type]
+    )
+    created = fake_backend.create_event(req)
+    assert created.event_id
+    store_calendar_event(
+        created.event_id,
+        title=req.title or "Event",
+        start=req.start,
+        end=req.end,
+        calendar=req.calendar,
+        location=req.location,
+        notes=req.notes,
+    )
+    return created.event_id
 
 
 @pytest.fixture
@@ -148,17 +174,12 @@ def test_update_without_title_keeps_existing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
-    created = fake_backend.create_event(
-        validate_create_request(
-            title="Dentist",
-            start="2026-12-09T15:00:00",
-            end="2026-12-09T16:00:00",
-            tz_name=TZ,
-            reference_utc=REF,
-        )
+    eid = _seed_created_event(
+        fake_backend,
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
     )
-    eid = created.event_id
-    assert eid
     _, req = validate_update_request(
         event_id=eid,
         start="2026-12-09T16:00:00",
@@ -215,29 +236,163 @@ def test_update_rejects_mismatched_event_id(
 
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
-    created = fake_backend.create_event(
-        validate_create_request(
-            title="A",
-            start="2026-12-09T15:00:00",
-            end="2026-12-09T16:00:00",
-            tz_name=TZ,
-            reference_utc=REF,
-        )
+    eid = _seed_created_event(
+        fake_backend,
+        title="A",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
     )
-    eid = created.event_id
-    assert eid
+    other = _seed_created_event(
+        fake_backend,
+        title="B",
+        start="2026-12-09T10:00:00",
+        end="2026-12-09T11:00:00",
+    )
     _, req = validate_update_request(
-        event_id=eid,
+        event_id=other,
         start="2026-12-09T16:00:00",
         end="2026-12-09T17:00:00",
         tz_name=TZ,
         reference_utc=REF,
     )
     begin_calendar_write("aid-move", action="update_event", bound_event_id=eid)
-    msg = execute_update_event("evt-other", req, approval_id="aid-move")
+    msg = execute_update_event(other, req, approval_id="aid-move")
     assert "doesn't match" in msg
     state, _, _ = begin_calendar_write("aid-move", action="update_event", bound_event_id="evt-other")
     assert state == CalendarWriteIdempotency.EVENT_MISMATCH
+
+
+def test_update_rejects_unknown_event_id_before_approval(gate: ApprovalGate) -> None:
+    async def _run() -> None:
+        tool = ApprovalGatedTool(
+            UpdateEventTool(),
+            gate=gate,
+            chat_id="1",
+            impact=ImpactTag.OUTBOUND,
+        )
+        out = str(
+            await tool.execute(
+                event_id="evt-outside-hearth",
+                start="2026-12-09T16:00:00",
+            )
+        )
+        assert "APPROVAL_REQUIRED" not in out
+        assert "don't have that event" in out.lower()
+
+    asyncio.run(_run())
+
+
+def test_create_clarify_skips_approval(gate: ApprovalGate) -> None:
+    async def _run() -> None:
+        tool = ApprovalGatedTool(
+            CreateEventTool(),
+            gate=gate,
+            chat_id="1",
+            impact=ImpactTag.OUTBOUND,
+        )
+        out = str(
+            await tool.execute(
+                title="Dentist",
+                start="2026-12-09T00:00:00",
+                end="2026-12-09T01:00:00",
+            )
+        )
+        assert "APPROVAL_REQUIRED" not in out
+        assert "time" in out.lower()
+
+    asyncio.run(_run())
+
+
+def test_move_preserves_duration_when_end_omitted(fake_backend: FakeCalendarWriteBackend) -> None:
+    eid = _seed_created_event(
+        fake_backend,
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:30:00",
+    )
+    _, req = validate_update_request(
+        event_id=eid,
+        start="2026-12-09T17:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    assert req.end.hour == 18
+    assert req.end.minute == 30
+
+
+def test_create_message_includes_event_id(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_backend: FakeCalendarWriteBackend,
+) -> None:
+    from hearth_nb.calendar_write import execute_create_event
+
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    req = validate_create_request(
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    msg = execute_create_event(req, approval_id="aid-id-msg")
+    assert "(evt-" in msg
+
+
+def test_empty_event_id_releases_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.calendar_write import execute_create_event
+
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    backend = FakeCalendarWriteBackend(empty_event_id=True)
+    set_calendar_write_backend_for_tests(backend)
+    req = validate_create_request(
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    msg = execute_create_event(req, approval_id="aid-empty-id")
+    assert "couldn't read its id" in msg.lower()
+    state, _, _ = begin_calendar_write("aid-empty-id", action="create_event")
+    assert state != CalendarWriteIdempotency.IN_FLIGHT
+
+
+def test_update_approval_shows_stored_event(
+    gate: ApprovalGate,
+    fake_backend: FakeCalendarWriteBackend,
+) -> None:
+    eid = _seed_created_event(
+        fake_backend,
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+    )
+
+    async def _run() -> str:
+        tool = ApprovalGatedTool(
+            UpdateEventTool(),
+            gate=gate,
+            chat_id="1",
+            impact=ImpactTag.OUTBOUND,
+        )
+        return str(
+            await tool.execute(
+                event_id=eid,
+                start="2026-12-09T16:00:00",
+            )
+        )
+
+    out = asyncio.run(_run())
+    assert "APPROVAL_REQUIRED" in out
+    assert "Dentist" in out
+    assert f"Event id: {eid}" in out
+    assert "from" in out.lower()
 
 
 def test_update_applies_calendar(
@@ -245,17 +400,12 @@ def test_update_applies_calendar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
-    created = fake_backend.create_event(
-        validate_create_request(
-            title="Dentist",
-            start="2026-12-09T15:00:00",
-            end="2026-12-09T16:00:00",
-            tz_name=TZ,
-            reference_utc=REF,
-        )
+    eid = _seed_created_event(
+        fake_backend,
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
     )
-    eid = created.event_id
-    assert eid
     _, req = validate_update_request(
         event_id=eid,
         title="Dentist",
@@ -269,19 +419,25 @@ def test_update_applies_calendar(
     assert fake_backend.event_calendars[eid] == "Work"
 
 
-def test_update_targets_event_id(fake_backend: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_update_targets_event_id(
+    fake_backend: FakeCalendarWriteBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.calendar_write import execute_create_event
+
     monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
-    created = fake_backend.create_event(
-        validate_create_request(
-            title="Dentist",
-            start="2026-12-09T15:00:00",
-            end="2026-12-09T16:00:00",
-            tz_name=TZ,
-            reference_utc=REF,
-        )
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    req = validate_create_request(
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
     )
-    eid = created.event_id
-    assert eid
+    created_msg = execute_create_event(req, approval_id="aid-seed")
+    eid = created_msg.split("(")[-1].rstrip(").")
+    assert eid.startswith("evt-")
     tool = UpdateEventTool()
 
     async def _run() -> str:

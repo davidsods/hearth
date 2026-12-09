@@ -86,10 +86,12 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
         if nb_send_enabled():
             return f"Send outbound message:\n{format_tool_args_for_approval(kwargs)}"
     if tool_name in {"create_event", "update_event"}:
+        from hearth_nb.calendar_event_registry import get_stored_calendar_event
         from hearth_nb.calendar_write import (
             CalendarWriteClarify,
             CalendarWriteValidationError,
             format_event_plain_language,
+            format_update_approval,
             validate_create_request,
             validate_update_request,
         )
@@ -108,7 +110,7 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
                     tz_name=default_user_timezone(),
                 )
                 return format_event_plain_language(req, verb="schedule")
-            req = validate_update_request(
+            eid, req = validate_update_request(
                 event_id=str(kwargs.get("event_id") or ""),
                 title=kwargs.get("title"),
                 start=kwargs.get("start"),
@@ -118,10 +120,18 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
                 location=kwargs.get("location"),
                 notes=kwargs.get("notes"),
                 tz_name=default_user_timezone(),
-            )[1]
-            return format_event_plain_language(req, verb="move")
-        except (CalendarWriteClarify, CalendarWriteValidationError):
-            return f"Calendar change: {format_pending_tool_args(kwargs)}"
+            )
+            stored = get_stored_calendar_event(eid)
+            if stored is None:
+                raise CalendarWriteValidationError(
+                    "I can only move calendar events Hearth created. "
+                    "I don't have that event id on file."
+                )
+            return format_update_approval(stored, req)
+        except CalendarWriteClarify as exc:
+            return exc.question
+        except CalendarWriteValidationError as exc:
+            return exc.user_message
     if tool_name == "run_shortcut":
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))
