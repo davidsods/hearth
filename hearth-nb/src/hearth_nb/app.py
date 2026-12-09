@@ -954,6 +954,23 @@ async def chat(
                 if traced.enabled:
                     traced.final_reply = help_reply
                 return help_reply
+            from hearth_nb.watch.turn import try_watch_turn_reply
+
+            watch_reply = await try_watch_turn_reply(user_text, settings=settings, chat_id=chat_id)
+            if watch_reply is not None:
+                from hearth_nb.watch.privacy import redact_watch_text
+
+                safe_watch_request = redact_watch_text(user_text, omit_query=True)
+                traced.user_message = safe_watch_request
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                if traced.enabled:
+                    traced.final_reply = watch_reply
+                    traced.tools_invoked = ["watch_page"]
+                _remember_turn(history, safe_watch_request, watch_reply)
+                return watch_reply
 
         from hearth_nb.fetch_relevance import bind_fetch_turn_context, reset_fetch_turn_context
 

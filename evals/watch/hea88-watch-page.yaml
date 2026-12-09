@@ -1,0 +1,48 @@
+# HEA-88 regression cases. Fixed code path: no model tool call, no web search.
+# Needs HEARTH_NB_WATCH_PAGE_ENABLED=1 and a fresh HEARTH_DATA_DIR (no watches).
+name: hea88-watch-page
+cases:
+  - name: watch-list-empty
+    inputs:
+      prompt: list watches
+    metadata:
+      area: watch
+      source: HEA-88
+      flag: HEARTH_NB_WATCH_PAGE_ENABLED
+      mock_reply: You have no page watches.
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, add_reminder]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [no page watches]
+
+  - name: watch-stock-without-link-asks
+    inputs:
+      prompt: Tell me when this is back in stock
+    metadata:
+      area: watch
+      source: HEA-88
+      flag: HEARTH_NB_WATCH_PAGE_ENABLED
+      mock_reply: Send me one page link in the same message and I'll watch it.
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page, add_reminder]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [page link]
+
+  - name: watch-stop-unknown-is-honest
+    inputs:
+      prompt: stop watching example.com
+    metadata:
+      area: watch
+      source: HEA-88
+      flag: HEARTH_NB_WATCH_PAGE_ENABLED
+      mock_reply: I'm not watching anything matching "example.com".
+    evaluators:
+      - ExpectedToolsCheck:
+          forbidden_tools: [search_web, research_web_page]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [not watching anything]

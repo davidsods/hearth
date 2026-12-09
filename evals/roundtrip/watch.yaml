@@ -1,0 +1,18 @@
+# Telegram round trip for page watches (HEA-88). Run 3 times in a row on the Mac.
+name: watch
+repeats: 3
+env:
+  HEARTH_NB_WATCH_PAGE_ENABLED: "1"
+cases:
+  - name: watch-create
+    message: "Watch https://example.com for changes every 15 minutes"
+    expect_regex: "(?i)(watching \\(#\\d+\\)|already watching)"
+    max_latency_s: 60
+  - name: watch-list
+    message: "list watches"
+    expect_regex: "(?i)example\\.com"
+    max_latency_s: 60
+  - name: watch-stop
+    message: "stop watching example.com"
+    expect_regex: "(?i)stopped watching"
+    max_latency_s: 60
