@@ -203,7 +203,10 @@ def assert_destination_available(
     root_index: int,
     dst_parts: tuple[str, ...],
 ) -> None:
-    parent_fd, name = _open_parent_fd(pinned, root_index, dst_parts)
+    try:
+        parent_fd, name = _open_parent_fd(pinned, root_index, dst_parts)
+    except FileNotFoundError:
+        return  # parent dir not created yet; the executor creates it
     try:
         flags = os.O_RDONLY | _O_NOFOLLOW
         try:
@@ -216,6 +219,36 @@ def assert_destination_available(
     finally:
         if parent_fd != pinned.dir_fds[root_index]:
             os.close(parent_fd)
+
+
+def _ensure_parent_dirs(pinned: PinnedRoots, root_index: int, parts: tuple[str, ...]) -> None:
+    """Create missing destination parents via pinned dir fds (executor only)."""
+    fd = pinned.dir_fds[root_index]
+    opened: list[int] = []
+    try:
+        for part in parts[:-1]:
+            if _part_denied(part):
+                raise FileOrganizeValidationError("That path is not allowed.")
+            try:
+                os.mkdir(part, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            fd = os.open(part, _O_DIR | _O_NOFOLLOW, dir_fd=fd)
+            opened.append(fd)
+    finally:
+        for o in opened:
+            os.close(o)
+
+
+def _rename_noreplace(src_fd: int, src_name: str, dst_fd: int, dst_name: str) -> None:
+    """Move without ever replacing: link fails atomically with EEXIST."""
+    try:
+        os.link(src_name, dst_name, src_dir_fd=src_fd, dst_dir_fd=dst_fd, follow_symlinks=False)
+    except FileExistsError as exc:
+        raise FileOrganizeValidationError(
+            "Destination already exists. Ask me to preview again."
+        ) from exc
+    os.unlink(src_name, dir_fd=src_fd)
 
 
 def _same_dev(pinned: PinnedRoots, a: int, b: int) -> bool:
@@ -241,6 +274,7 @@ def rename_resolved(
         raise FileOrganizeValidationError(
             "I can't move files across approved roots in this version."
         )
+    _ensure_parent_dirs(pinned, dst_root, dst_parts)
     if os.stat(pinned.paths[src.root_index]).st_dev != os.stat(dst_abs.parent).st_dev:
         raise FileOrganizeValidationError(
             "I can't move files across disks in this version."
@@ -248,7 +282,7 @@ def rename_resolved(
     src_parent, src_name = _open_parent_fd(pinned, src.root_index, src.rel_parts)
     dst_parent, dst_name = _open_parent_fd(pinned, dst_root, dst_parts)
     try:
-        os.rename(src_name, dst_name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
+        _rename_noreplace(src_parent, src_name, dst_parent, dst_name)
     finally:
         for fd in {src_parent, dst_parent} - {pinned.dir_fds[src.root_index]}:
             os.close(fd)
@@ -275,12 +309,7 @@ def move_to_trash_resolved(
     src_parent, src_name = _open_parent_fd(pinned, src.root_index, src.rel_parts)
     dst_parent, dst_name = _open_parent_fd(trash_pin, 0, dst_parts)
     try:
-        os.rename(
-            src_name,
-            dst_name,
-            src_dir_fd=src_parent,
-            dst_dir_fd=dst_parent,
-        )
+        _rename_noreplace(src_parent, src_name, dst_parent, dst_name)
     finally:
         if src_parent != pinned.dir_fds[src.root_index]:
             os.close(src_parent)
@@ -311,12 +340,7 @@ def restore_from_trash_resolved(
     src_parent, src_name = _open_parent_fd(trash_pin, 0, trash_parts)
     dst_parent, dst_name = _open_parent_fd(file_pin, dst.root_index, dst.rel_parts)
     try:
-        os.rename(
-            src_name,
-            dst_name,
-            src_dir_fd=src_parent,
-            dst_dir_fd=dst_parent,
-        )
+        _rename_noreplace(src_parent, src_name, dst_parent, dst_name)
     finally:
         if src_parent != trash_pin.dir_fds[0]:
             os.close(src_parent)

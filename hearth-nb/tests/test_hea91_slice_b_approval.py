@@ -48,6 +48,7 @@ def env(monkeypatch: pytest.MonkeyPatch, roots: Path) -> Path:
     monkeypatch.setenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", "1")
     monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(roots.parent))
     set_organize_roots_for_tests([roots])
+    (roots.parent / "trash").mkdir(exist_ok=True)
     set_trash_dir_for_tests(roots.parent / "trash")
     return roots
 
@@ -172,3 +173,143 @@ def test_undo_without_global_undo_flag(env: Path, monkeypatch: pytest.MonkeyPatc
     out = undo_newest_action(chat_id="chat-u")
     assert "Undid" in out
     assert src.exists()
+
+
+# --- review fixes (PR #335) -------------------------------------------------
+
+
+def test_preview_does_not_create_directories(env: Path) -> None:
+    src = env / "p.txt"
+    src.write_text("p")
+    build_bound_plan_payload([{"op": "move", "from": str(src), "to": str(env / "NewDir")}])
+    assert not (env / "NewDir").exists()
+
+
+def test_execute_requires_matching_bound_hash(env: Path) -> None:
+    src = env / "h.txt"
+    src.write_text("h")
+    bound, ph = build_bound_plan_payload([{"op": "trash", "from": str(src)}])
+    no_plan = execute_file_organize_plan(
+        [{"op": "trash", "from": str(src)}], approval_id="h-1", chat_id="c"
+    )
+    assert "missing" in no_plan
+    bad = execute_file_organize_plan(
+        approval_id="h-2", chat_id="c", bound_plan=bound, bound_plan_hash_value="0" * 64
+    )
+    assert "does not match" in bad
+    assert src.exists()
+
+
+def test_move_never_overwrites_late_destination(env: Path) -> None:
+    from hearth_nb.file_organize_errors import FileOrganizeValidationError
+    from hearth_nb.file_organize_paths import (
+        pin_organize_roots,
+        close_pinned_roots,
+        rename_resolved,
+        resolve_existing_file,
+    )
+
+    src = env / "s.txt"
+    src.write_text("src")
+    pinned = pin_organize_roots([env])
+    try:
+        r = resolve_existing_file(pinned, src)
+        (env / "d.txt").write_text("precious")
+        with pytest.raises(FileOrganizeValidationError):
+            rename_resolved(pinned, r, ("d.txt",), expected=r.identity)
+    finally:
+        close_pinned_roots(pinned)
+    assert (env / "d.txt").read_text() == "precious"
+    assert src.exists()
+
+
+def test_prepared_but_unapplied_step_is_redone_on_retry(env: Path) -> None:
+    from hearth_nb.file_organize_journal import begin_claim, journal_inverse_before_mutation
+
+    src = env / "r.txt"
+    src.write_text("r")
+    bound, ph = build_bound_plan_payload([{"op": "move", "from": str(src), "to": str(env / "R")}])
+    begin_claim("retry-1", plan_hash=ph)
+    journal_inverse_before_mutation(
+        "retry-1",
+        inverse_step={"op": "move", "root_index": 0, "src_parts": ["R", "r.txt"],
+                      "dst_parts": ["r.txt"], "src_identity": bound[0]["src_identity"]},
+        partial_label="step 1/1",
+    )  # crash before rename
+    out = execute_file_organize_plan(
+        approval_id="retry-1", chat_id="c", bound_plan=bound, bound_plan_hash_value=ph
+    )
+    assert "Done" in out
+    assert not src.exists() and (env / "R" / "r.txt").exists()
+
+
+def test_undo_rows_keyed_by_approval(env: Path) -> None:
+    for i, name in enumerate(("a.txt", "b.txt")):
+        f = env / name
+        f.write_text(name)
+        bound, ph = build_bound_plan_payload([{"op": "trash", "from": str(f)}])
+        execute_file_organize_plan(
+            approval_id=f"ap-{i}", chat_id="chat-k", bound_plan=bound, bound_plan_hash_value=ph
+        )
+    assert "Undid" in undo_newest_action(chat_id="chat-k")
+    assert (env / "b.txt").exists() and not (env / "a.txt").exists()
+    assert "Undid" in undo_newest_action(chat_id="chat-k")
+    assert (env / "a.txt").exists()
+
+
+def test_chat_undo_works_without_global_flag(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.undo_turn import try_undo_turn_reply
+
+    monkeypatch.delenv("HEARTH_NB_UNDO_ENABLED", raising=False)
+    f = env / "c.txt"
+    f.write_text("c")
+    bound, ph = build_bound_plan_payload([{"op": "trash", "from": str(f)}])
+    execute_file_organize_plan(
+        approval_id="cu-1", chat_id="chat-cu", bound_plan=bound, bound_plan_hash_value=ph
+    )
+    out = try_undo_turn_reply("undo", chat_id="chat-cu")
+    assert out and "Undid" in out and f.exists()
+
+
+def test_flag_off_organize_inverse_not_applied(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = env / "o.txt"
+    f.write_text("o")
+    bound, ph = build_bound_plan_payload([{"op": "trash", "from": str(f)}])
+    res = execute_file_organize_plan(
+        approval_id="off-1", chat_id="chat-off", bound_plan=bound, bound_plan_hash_value=ph
+    )
+    assert "Done" in res, res
+    assert not f.exists()
+    monkeypatch.setenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", "0")
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    out = undo_newest_action(chat_id="chat-off")
+    assert "Undid" not in out and not f.exists()
+
+
+def test_tool_offered_to_model_when_flag_on(env: Path) -> None:
+    from hearth_nb.tools.catalog import tool_name_offered_to_model
+
+    assert tool_name_offered_to_model("apply_file_organize_plan")
+
+
+def test_legacy_execute_rejects_replaced_pending(env: Path, gate: ApprovalGate) -> None:
+    src = env / "rp.txt"
+    src.write_text("x")
+    ran: list[str] = []
+    gate.register_executor("apply_file_organize_plan", lambda p: ran.append("x") or "ran")
+
+    async def _preview() -> None:
+        tool = ApprovalGatedTool(
+            ApplyFileOrganizePlanTool(), gate=gate, chat_id="chat-r",
+            impact=ImpactTag.DESTRUCTIVE,
+        )
+        await tool.execute(actions=[{"op": "trash", "from": str(src)}])
+
+    asyncio.run(_preview())
+    gate.register_executor("apply_file_organize_plan", lambda p: ran.append("x") or "ran")
+    out = gate.execute_approved("chat-r", expect_action_id="not-the-id")
+    assert out != "ran" and not ran and src.exists()

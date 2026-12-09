@@ -154,6 +154,22 @@ class ActionJournalStore:
             ).fetchone()
         return self._row(raw)
 
+    def find_file_organize(self, chat_id: str, approval_id: str) -> str | None:
+        """Journal row id of the open organize entry created by this approval."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, forward_json FROM action_journal "
+                "WHERE chat_id=? AND action_type='file_organize' AND undone_at IS NULL",
+                (str(chat_id),),
+            ).fetchall()
+        for rid, fwd in rows:
+            try:
+                if json.loads(fwd or "{}").get("approval_id") == approval_id:
+                    return str(rid)
+            except ValueError:
+                continue
+        return None
+
     def mark_undone(self, action_id: str) -> bool:
         ts = _utc_now()
         with self._lock:
@@ -390,6 +406,7 @@ def record_reminder_cancel(
 
 def upsert_file_organize_undo(
     *,
+    approval_id: str = "",
     chat_id: str,
     inverse_steps: list[dict[str, Any]],
     source_message_id: str | None = None,
@@ -400,18 +417,15 @@ def upsert_file_organize_undo(
     if not file_organize_undo_enabled() or not inverse_steps:
         return
     store = journal_store()
-    existing = store.newest_open(chat_id, undoable_only=True)
-    if existing is not None and existing.action_type == "file_organize":
-        store.update_inverse(
-            existing.id,
-            forward={"summary": forward_summary[:500]},
-            inverse={"steps": inverse_steps},
-        )
+    existing = store.find_file_organize(chat_id, approval_id) if approval_id else None
+    fwd = {"summary": forward_summary[:500], "approval_id": approval_id}
+    if existing is not None:
+        store.update_inverse(existing, forward=fwd, inverse={"steps": inverse_steps})
         return
     store.record(
         chat_id=chat_id,
         action_type="file_organize",
-        forward={"summary": forward_summary[:500]},
+        forward=fwd,
         inverse={"steps": inverse_steps},
         source_message_id=source_message_id,
     )
@@ -586,6 +600,8 @@ def undo_newest_action(
 
     if not undo_enabled() and not file_organize_undo_enabled():
         raise RuntimeError("undo disabled")
+    organize_ok = file_organize_undo_enabled()
+    generic_ok = undo_enabled()
     store = journal_store(data_dir)
     if source_message_id:
         cached = store.undo_turn_reply(source_message_id)
@@ -600,6 +616,9 @@ def undo_newest_action(
         reply = _MSG_UNSEND
     else:
         row = store.newest_open(chat_id, undoable_only=True)
+        is_org = row is not None and row.action_type == "file_organize"
+        if row is not None and (organize_ok if is_org else generic_ok) is False:
+            row = None
         if row is None:
             reply = _MSG_NOTHING
         else:

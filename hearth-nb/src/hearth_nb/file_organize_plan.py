@@ -140,7 +140,6 @@ def build_bound_plan(raw_actions: Any) -> tuple[PinnedRoots, list[dict[str, Any]
                 raise FileOrganizeValidationError(f"{op} needs a to path.")
             dst_parts = _resolve_dst_parts(pinned, src, op, to_raw)
             dst_abs = pinned.paths[src.root_index].joinpath(*dst_parts)
-            dst_abs.parent.mkdir(parents=True, exist_ok=True)
             assert_destination_available(
                 pinned, root_index=src.root_index, dst_parts=dst_parts
             )

@@ -32,7 +32,11 @@ def try_undo_turn_reply(
     chat_id: str,
     source_message_id: str | None = None,
 ) -> str | None:
-    if not undo_enabled() or not user_message_requests_undo(user_text):
+    from hearth_nb.file_organize_config import file_organize_undo_enabled
+
+    if not (undo_enabled() or file_organize_undo_enabled()):
+        return None
+    if not user_message_requests_undo(user_text):
         return None
     ctx = get_reminder_turn_context()
     cid = chat_id or (ctx.chat_id if ctx else "hearth-nb")

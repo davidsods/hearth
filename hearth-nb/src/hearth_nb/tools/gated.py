@@ -149,9 +149,11 @@ class ApprovalGatedTool(Tool):
                     inner_kw.pop(key)
         return inner_kw
 
-    async def _run_inner(self, **kwargs: Any) -> str:
+    async def _run_inner(self, _claimed_chat_id: str | None = None, **kwargs: Any) -> str:
         kwargs = dict(kwargs)
         self._inject_server_hearth_kwargs(kwargs)
+        if _claimed_chat_id and self._inner.name == _ORGANIZE_TOOL_NAME:
+            kwargs["_hearth_chat_id"] = _claimed_chat_id  # the approved row's chat
         out = self._inner.execute(**self._kwargs_for_inner(kwargs))
         if inspect.isawaitable(out):
             out = await out
@@ -165,6 +167,9 @@ class ApprovalGatedTool(Tool):
         else:
             skip = {"impact", "summary", "_hearth_chat_id"}
         args = {k: v for k, v in payload.items() if k not in skip}
+        if self._inner.name == _ORGANIZE_TOOL_NAME:
+            args["_claimed_chat_id"] = str(payload.get("_hearth_chat_id") or "")
+            args.pop("_hearth_chat_id", None)
         if self._inner.name == "run_shortcut" and self._run_token:
             args["_hearth_shortcut_approved"] = self._run_token
         if self._inner.name == "send_outbound_message":

@@ -104,11 +104,31 @@ def journal_inverse_before_mutation(
             (aid,),
         ).fetchone()
         steps = json.loads(str(row[0] or "[]")) if row else []
-        steps.append(inverse_step)
+        steps.append({**inverse_step, "applied": False})
         inv = json.dumps(steps, ensure_ascii=False)
         c.execute(
             "UPDATE file_organize_by_approval SET inverse_json=?, outcome_message=?, written_at=? WHERE approval_id=?",
             (inv, f"{_PARTIAL}{partial_label}", stamp, aid),
+        )
+        c.commit()
+    return steps
+
+
+def mark_last_step_applied(approval_id: str) -> list[dict[str, Any]]:
+    """Flag the newest journaled inverse as applied once the mutation succeeded."""
+    aid = str(approval_id or "").strip()
+    with _LOCK:
+        c = _conn()
+        row = c.execute(
+            "SELECT inverse_json FROM file_organize_by_approval WHERE approval_id=?",
+            (aid,),
+        ).fetchone()
+        steps = json.loads(str(row[0] or "[]")) if row else []
+        if steps:
+            steps[-1] = {**steps[-1], "applied": True}
+        c.execute(
+            "UPDATE file_organize_by_approval SET inverse_json=? WHERE approval_id=?",
+            (json.dumps(steps, ensure_ascii=False), aid),
         )
         c.commit()
     return steps

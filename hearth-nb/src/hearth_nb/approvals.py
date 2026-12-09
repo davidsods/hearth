@@ -671,11 +671,19 @@ class ApprovalGate:
             raise RuntimeError("execute_approved_row called without a claimable row")
         return self._run_executor(claimed)
 
-    def execute_approved(self, chat_id: str, *, user_id: str | None = None) -> str:
+    def execute_approved(
+        self,
+        chat_id: str,
+        *,
+        user_id: str | None = None,
+        expect_action_id: str | None = None,
+    ) -> str:
         if not self._persisted:
             pending = self.get_pending(chat_id)
             if pending is None:
                 raise RuntimeError("No pending approval to execute")
+            if expect_action_id is not None and pending.action_id != expect_action_id:
+                return _stale_approval_reply(pending)
             ex = self._executors.get(pending.action_type)
             if ex is None:
                 self.clear(chat_id)
@@ -766,6 +774,13 @@ class ApprovalGate:
             return self._legacy_deny_pending(chat_id, pending)
         if pending.action_type == "run_shortcut" and not pending.confirm_shown:
             return _shortcut_confirm_reply(pending)
+        if _organize_binding(pending.action_type):
+            owner = pending_approval_owner_user_id(pending)
+            if owner and owner != uid:
+                return _stale_approval_reply(pending)
+            return self.execute_approved(
+                chat_id, user_id=uid, expect_action_id=pending.action_id
+            )
         return self.execute_approved(chat_id)
 
     def _legacy_handle_plain_reply(

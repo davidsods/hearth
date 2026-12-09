@@ -177,6 +177,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "Run Apple Shortcuts (approval-gated) when HEARTH_NB_SHORTCUTS_ENABLED.",
     ),
     ToolCatalogEntry(
+        "apply_file_organize_plan",
+        "disabled",
+        "Approval-gated file organize when HEARTH_NB_FILE_ORGANIZE_ENABLED.",
+    ),
+    ToolCatalogEntry(
         "configure_daily_briefing",
         "disabled",
         "Daily briefing when HEARTH_NB_BRIEFING_ENABLED.",
@@ -295,6 +300,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.skills.loader import skills_enabled_from_env
 
         return skills_enabled_from_env()
+    if entry.name == "apply_file_organize_plan":
+        from hearth_nb.file_organize_config import nb_file_organize_enabled
+
+        return nb_file_organize_enabled()
     if entry.name in _SHORTCUT_TOOLS:
         from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 

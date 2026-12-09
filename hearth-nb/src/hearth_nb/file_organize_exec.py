@@ -16,6 +16,7 @@ from hearth_nb.file_organize_journal import (
     finish_claim,
     journal_inverse_before_mutation,
     load_inverse,
+    mark_last_step_applied,
     rollback_last_journal_step,
 )
 from hearth_nb.file_organize_paths import (
@@ -80,6 +81,7 @@ def _trash_pin() -> PinnedRoots:
 
 def _record_chat_undo(
     *,
+    approval_id: str,
     chat_id: str,
     inverse_steps: list[dict[str, Any]],
     source_message_id: str | None,
@@ -88,6 +90,7 @@ def _record_chat_undo(
     from hearth_nb.action_journal import upsert_file_organize_undo
 
     upsert_file_organize_undo(
+        approval_id=approval_id,
         chat_id=chat_id,
         inverse_steps=inverse_steps,
         source_message_id=source_message_id,
@@ -123,6 +126,9 @@ def execute_bound_plan(
     own_pin = pinned is None
     pinned = pinned or pin_organize_roots(default_organize_root_paths())
     inverse = list(resumed or load_inverse(aid))
+    if inverse and not inverse[-1].get("applied", True):
+        # Prepared but never applied (crash before the rename): redo that step.
+        inverse = rollback_last_journal_step(aid)
     trash_pin: PinnedRoots | None = None
     try:
         start = len(inverse)
@@ -158,6 +164,7 @@ def execute_bound_plan(
                     partial_label=f"step {idx + 1}/{len(steps)}",
                 )
                 _record_chat_undo(
+                    approval_id=aid,
                     chat_id=chat_id or "hearth-nb",
                     inverse_steps=inverse,
                     source_message_id=source_message_id,
@@ -169,6 +176,14 @@ def execute_bound_plan(
                     src,
                     expected=src.identity,
                     trash_name=str(raw["trash_name"]),
+                )
+                inverse = mark_last_step_applied(aid)
+                _record_chat_undo(
+                    approval_id=aid,
+                    chat_id=chat_id or "hearth-nb",
+                    inverse_steps=inverse,
+                    source_message_id=source_message_id,
+                    summary=format_bound_plan_summary(steps[: idx + 1], pinned=pinned),
                 )
             else:
                 dst_parts = tuple(str(p) for p in raw["dst_parts"])
@@ -185,12 +200,21 @@ def execute_bound_plan(
                     partial_label=f"step {idx + 1}/{len(steps)}",
                 )
                 _record_chat_undo(
+                    approval_id=aid,
                     chat_id=chat_id or "hearth-nb",
                     inverse_steps=inverse,
                     source_message_id=source_message_id,
                     summary=format_bound_plan_summary(steps[: idx + 1], pinned=pinned),
                 )
                 rename_resolved(pinned, src, dst_parts, expected=src.identity)
+                inverse = mark_last_step_applied(aid)
+                _record_chat_undo(
+                    approval_id=aid,
+                    chat_id=chat_id or "hearth-nb",
+                    inverse_steps=inverse,
+                    source_message_id=source_message_id,
+                    summary=format_bound_plan_summary(steps[: idx + 1], pinned=pinned),
+                )
         msg = f"Done. Applied {len(steps)} file change(s)."
         finish_claim(aid, plan_hash=plan_hash, outcome=msg, inverse_steps=inverse)
         return msg
@@ -235,6 +259,8 @@ def apply_organize_undo_steps(steps: list[dict[str, Any]]) -> None:
     trash_pin: PinnedRoots | None = None
     try:
         for raw in reversed(steps):
+            if not raw.get("applied", True):
+                continue  # prepared only; the filesystem was never changed
             op = str(raw.get("op") or "")
             ident = _identity_from_dict(raw["src_identity"])
             if op == "restore":

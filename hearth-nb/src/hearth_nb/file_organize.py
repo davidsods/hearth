@@ -71,16 +71,13 @@ def execute_file_organize_plan(
     bound_plan_hash_value: str = "",
     **_: Any,
 ) -> str:
-    steps = bound_plan
-    if not steps:
-        try:
-            steps, plan_hash = build_bound_plan_payload(raw_actions)
-        except FileOrganizeValidationError as exc:
-            return exc.user_message
-    else:
-        from hearth_nb.file_organize_journal import bound_plan_hash
+    from hearth_nb.file_organize_journal import bound_plan_hash
 
-        plan_hash = str(bound_plan_hash_value or "").strip() or bound_plan_hash(steps)
+    steps = bound_plan
+    if not steps or not str(bound_plan_hash_value or "").strip():
+        return "That organize plan is missing its approved preview. Ask me to organize again."
+    if bound_plan_hash(steps) != str(bound_plan_hash_value).strip():
+        return "That confirmation does not match the pending organize plan."
     return execute_bound_plan(
         steps,
         approval_id=approval_id,
