@@ -47,6 +47,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_UNDO_ENABLED` | off | HEA-104 |  |
 | `HEARTH_NB_URL_PREFETCH_ENABLED` | on | HEA-174 | HEA-203 |
 | `HEARTH_NB_VOICE_ENABLED` | off | HEA-57 |  |
+| `HEARTH_NB_WATCH_PAGE_ENABLED` | off | HEA-88 |  |
 | `HEARTH_NB_WEATHER_ENABLED` | off | HEA-145 |  |
 | `HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED` | on | HEA-175 | HEA-203 |
 | `HEARTH_NB_WHY_ENABLED` | off | HEA-177 |  |

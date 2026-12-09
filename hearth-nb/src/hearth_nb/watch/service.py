@@ -1,0 +1,291 @@
+"""Watch store (``hearth.db``), checks and the nanobot cron tick (HEA-88).
+
+An alert is delivered first and the new state saved after, so a failed send is
+retried at the next check and a saved change never alerts again after restart.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Literal
+from urllib.parse import urlsplit
+
+from nanobot.cron.service import CronService
+from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.store.db import get_hearth_db
+from hearth_nb.watch.extract import diff_excerpt, has_phrase, looks_in_stock, main_text, read_number
+from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
+from hearth_nb.web_search_runtime import fetch_https_page_result
+
+logger = logging.getLogger(__name__)
+
+MIN_INTERVAL_MIN = 15
+_FAILURES_BEFORE_ALERT = 3
+_TICK_MS = 60_000
+_MAX_HTML_CHARS = 2_000_000
+_SAME = "chat_id=? AND url=? AND kind=? AND value=? AND price=?"
+_ACTIVE: WatchService | None = None
+
+Fetch = Callable[[str], Awaitable["str | None"]]
+Deliver = Callable[[str, str], Awaitable[None]]
+
+
+def watch_page_enabled() -> bool:
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_NB_WATCH_PAGE_ENABLED")
+
+
+class WatchArgs(BaseModel):
+    """Validated ``watch_page`` arguments."""
+
+    model_config = ConfigDict(extra="forbid")
+    url: str = Field(max_length=2000)
+    kind: Literal["change", "appears", "disappears", "in_stock", "below", "above"] = "change"
+    value: str = Field(default="", max_length=200)
+    number_is_price: bool = False
+    interval_minutes: int = Field(default=60, ge=MIN_INTERVAL_MIN, le=10_080)
+
+    @field_validator("url")
+    @classmethod
+    def _web_url(cls, url: str) -> str:
+        if not host_from_https_url(url) or urlsplit(url).username or urlsplit(url).password:
+            raise ValueError("need an http(s) link without a username or password")
+        return url
+
+    @model_validator(mode="after")
+    def _value_fits_kind(self) -> WatchArgs:
+        if self.kind in ("appears", "disappears") and not self.value.strip():
+            raise ValueError("need the text to look for")
+        if self.kind in ("below", "above"):
+            float(self.value)
+        return self
+
+
+def describe(kind: str, value: str, price: bool) -> str:
+    noun = "price" if price else "first number on the page"
+    return {
+        "change": "any change to the main content",
+        "appears": f'"{value}" appearing',
+        "disappears": f'"{value}" disappearing',
+        "in_stock": "it coming back in stock",
+        "below": f"the {noun} dropping below {value}",
+        "above": f"the {noun} going above {value}",
+    }[kind]
+
+
+def condition_met(kind: str, value: str, price: bool, text: str) -> bool | None:
+    """None means the page cannot be judged (no price or number found)."""
+    if kind in ("below", "above"):
+        number = read_number(text, price=price)
+        if number is None:
+            return None
+        return number < float(value) if kind == "below" else number > float(value)
+    if kind == "in_stock":
+        return looks_in_stock(text)
+    if kind == "appears":
+        return has_phrase(text, value)
+    if kind == "disappears":
+        return not has_phrase(text, value)
+    return False
+
+
+async def fetch_page_html(url: str) -> str | None:
+    """The research_web_page fetch under the same egress span; None on failure."""
+    host = host_from_https_url(url)
+    if not host:
+        return None
+    with user_egress_tool("research_web_page", declared_hosts=(host,)):
+        result = await fetch_https_page_result(url, max_bytes=_MAX_HTML_CHARS)
+    return result.text if result.ok and result.text != "(empty page)" else None
+
+
+class WatchService:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        fetch: Fetch | None = None,
+        deliver: Deliver | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._db = get_hearth_db(data_dir)
+        self._fetch = fetch
+        self.deliver = deliver
+        self._clock = clock
+        self._cron_path = Path(data_dir).expanduser() / "nb" / "cron" / "watch_jobs.json"
+        self._cron: CronService | None = None
+        # Created on first use (not a numbered migration): flag off leaves hearth.db untouched.
+        self._write(
+            "CREATE TABLE IF NOT EXISTS page_watches (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " chat_id TEXT NOT NULL, url TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL,"
+            " price INTEGER NOT NULL, interval_min INTEGER NOT NULL, content TEXT NOT NULL,"
+            " met INTEGER NOT NULL, failures INTEGER NOT NULL DEFAULT 0, next_check REAL NOT NULL,"
+            " UNIQUE (chat_id, url, kind, value, price))"
+        )
+
+    def _write(self, sql: str, args: tuple = ()) -> None:
+        with self._db.lock:
+            self._db.conn.execute(sql, args)
+            self._db.conn.commit()
+
+    def _rows(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._db.lock:
+            return self._db.conn.execute(sql, args).fetchall()
+
+    def list_for_chat(self, chat_id: str) -> list[sqlite3.Row]:
+        return self._rows("SELECT * FROM page_watches WHERE chat_id=? ORDER BY id", (str(chat_id),))
+
+    def remove(self, watch_id: int) -> None:
+        self._write("DELETE FROM page_watches WHERE id=?", (watch_id,))
+
+    async def _read(self, url: str) -> str | None:
+        try:
+            html = await (self._fetch or fetch_page_html)(url)
+            return (main_text(html) or None) if html else None
+        except Exception as exc:  # noqa: BLE001 — a failed check, never a crash
+            logger.warning("page watch fetch failed: %s", type(exc).__name__)
+            return None
+
+    async def create(self, chat_id: str, args: WatchArgs) -> str:
+        key = (str(chat_id), args.url, args.kind, args.value, int(args.number_is_price))
+        what = describe(args.kind, args.value, args.number_is_price)
+        every = f"every {args.interval_minutes} minutes"
+        if found := self._rows(f"SELECT id FROM page_watches WHERE {_SAME}", key):
+            self._write(
+                "UPDATE page_watches SET interval_min=? WHERE id=?",
+                (args.interval_minutes, found[0]["id"]),
+            )
+            return f"Already watching that (#{found[0]['id']}): {what}, checked {every}.\n{args.url}"
+        text = await self._read(args.url)
+        if text is None:
+            return f"I couldn't load readable text from that page, so I did not create a watch.\n{args.url}"
+        met = condition_met(args.kind, args.value, args.number_is_price, text)
+        if met is None:
+            noun = "price" if args.number_is_price else "number"
+            return f"I couldn't find a {noun} on that page, so I did not create a watch.\n{args.url}"
+        self._write(
+            "INSERT OR IGNORE INTO page_watches (chat_id, url, kind, value, price, interval_min,"
+            " content, met, next_check) VALUES (?,?,?,?,?,?,?,?,?)",
+            (*key, args.interval_minutes, text, int(met), self._clock() + args.interval_minutes * 60),
+        )
+        watch_id = self._rows(f"SELECT id FROM page_watches WHERE {_SAME}", key)[0]["id"]
+        reply = f"Watching (#{watch_id}) for {what}, checked {every}."
+        if args.kind in ("below", "above"):
+            reply += f" I read the current value as {read_number(text, price=args.number_is_price):g}."
+        if met:
+            reply += " That already looks true now; I'll alert you if it becomes true again."
+        return f"{reply}\n{args.url}"
+
+    async def check_due(self) -> None:
+        from hearth_nb.prompts.loader import web_research_enabled_from_env
+
+        if self.deliver is None or not web_research_enabled_from_env():
+            return
+        for row in self._rows("SELECT * FROM page_watches WHERE next_check<=?", (self._clock(),)):
+            try:
+                await self._check(row)
+            except Exception as exc:  # noqa: BLE001 — state unsaved, so retried next interval
+                logger.warning("page watch check failed: %s", type(exc).__name__)
+                self._write(
+                    "UPDATE page_watches SET next_check=? WHERE id=?",
+                    (self._clock() + row["interval_min"] * 60, row["id"]),
+                )
+
+    async def _check(self, row: sqlite3.Row) -> None:
+        kind, value, price = row["kind"], row["value"], bool(row["price"])
+        text = await self._read(row["url"])
+        met = None if text is None else condition_met(kind, value, price, text)
+        if not self._rows("SELECT 1 FROM page_watches WHERE id=?", (row["id"],)):
+            return  # stopped while fetching
+        alert = ""
+        content, was_met, failures = row["content"], row["met"], row["failures"]
+        if met is None:
+            failures += 1
+            if failures == _FAILURES_BEFORE_ALERT:
+                alert = (
+                    f"I couldn't check this page {failures} times in a row (it did not load, or "
+                    "what I watch for is unreadable). I'll keep trying without repeating this."
+                )
+        else:
+            if kind == "change":
+                if text != content:
+                    alert = "The page changed."
+            elif met and not was_met:
+                alert = f"Alert for {describe(kind, value, price)}."
+                if kind in ("below", "above"):
+                    alert += f" Current value: {read_number(text, price=price):g}."
+            if alert:
+                # Page text is untrusted: same sanitizer as fetched pages, then secret redaction.
+                excerpt = redact_secrets(page_plaintext_from_tool_payload(diff_excerpt(content, text)))
+                alert = f"{alert}\n{excerpt}".rstrip()
+            content, was_met, failures = text, int(met), 0
+        if alert:
+            await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{row['url']}")
+        self._write(
+            "UPDATE page_watches SET content=?, met=?, failures=?, next_check=? WHERE id=?",
+            (content, was_met, failures, self._clock() + row["interval_min"] * 60, row["id"]),
+        )
+
+    async def start(self) -> None:
+        """Same nanobot cron as reminders: one tick; due times live in ``hearth.db``."""
+        if self._cron is not None:
+            return
+        self._cron_path.parent.mkdir(parents=True, exist_ok=True)
+        cron = CronService(self._cron_path, on_job=self._on_job)
+        await cron.start()
+        now = int(time.time() * 1000)
+        cron.register_system_job(
+            CronJob(
+                id="hearth-nb-page-watch",
+                name="hearth-nb-page-watch",
+                schedule=CronSchedule(kind="every", every_ms=_TICK_MS),
+                payload=CronPayload(kind="system_event", message="nb-page-watch"),
+                state=CronJobState(next_run_at_ms=now + _TICK_MS),
+                created_at_ms=now,
+                updated_at_ms=now,
+            )
+        )
+        self._cron = cron
+
+    async def stop(self) -> None:
+        if self._cron is not None:
+            self._cron.stop()
+            self._cron = None
+
+    async def _on_job(self, job: CronJob) -> None:
+        await self.check_due()
+
+
+def get_watch_service(settings: Any) -> WatchService:
+    global _ACTIVE
+    if _ACTIVE is None:
+        _ACTIVE = WatchService(settings.data_dir)
+    return _ACTIVE
+
+
+async def ensure_watch_delivery(settings: Any, deliver: Deliver) -> None:
+    """Attach Telegram delivery and start the tick. No-op when the flag is off."""
+    if not watch_page_enabled():
+        return
+    try:
+        service = get_watch_service(settings)
+        service.deliver = deliver
+        await service.start()
+    except Exception as exc:  # noqa: BLE001 — never break reminders or the turn
+        logger.warning("page watch scheduler did not start: %s", type(exc).__name__)
+
+
+async def stop_watch_cron() -> None:
+    global _ACTIVE
+    if _ACTIVE is not None:
+        await _ACTIVE.stop()
+        _ACTIVE = None

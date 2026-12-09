@@ -291,6 +291,9 @@ class ReminderService:
 
 async def stop_reminder_cron() -> None:
     global _ACTIVE
+    from hearth_nb.watch.service import stop_watch_cron
+
+    await stop_watch_cron()
     if _ACTIVE is not None:
         await _ACTIVE.stop()
         _ACTIVE = None
@@ -315,6 +318,9 @@ async def ensure_reminder_delivery(
     deliver: Callable[[str, str], Awaitable[None]],
 ) -> ReminderService | None:
     """Attach Telegram (or test) delivery and start cron for pending rows."""
+    from hearth_nb.watch.service import ensure_watch_delivery
+
+    await ensure_watch_delivery(settings, deliver)  # HEA-88; no-op when its flag is off
     svc = get_reminder_service(settings)
     if svc is None:
         return None

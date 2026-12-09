@@ -248,7 +248,7 @@ def fetch_https_page_sync(url: str, *, max_bytes: int = 32_000) -> str:
     return result.text
 
 
-async def fetch_https_page_result(url: str) -> HttpsFetchResult:
+async def fetch_https_page_result(url: str, *, max_bytes: int | None = None) -> HttpsFetchResult:
     hook = _EVAL_FETCH.get()
     if hook is not None:
         overridden = await hook(url)
@@ -256,7 +256,8 @@ async def fetch_https_page_result(url: str) -> HttpsFetchResult:
             if isinstance(overridden, HttpsFetchResult):
                 return overridden
             return HttpsFetchResult(ok=True, text=overridden)
-    return await to_thread_with_context(fetch_https_page_sync_result, url)
+    limit = {} if max_bytes is None else {"max_bytes": max_bytes}
+    return await to_thread_with_context(fetch_https_page_sync_result, url, **limit)
 
 
 async def fetch_https_page(url: str) -> str:
