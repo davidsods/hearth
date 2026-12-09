@@ -119,18 +119,44 @@ def _chat_refs(chat_id: int) -> list[str]:
     return [tracing.chat_ref(f"telegram:{chat_id}"), tracing.chat_ref(f"chat:{chat_id}")]
 
 
+WHY_TURN_LABEL = "why"
+
+
+def _explainable(turn: dict[str, Any]) -> bool:
+    return bool((turn.get("final_reply") or "").strip()) and turn.get("label") != WHY_TURN_LABEL
+
+
 def _latest_reply_turn(store: Any, chat_id: int) -> dict[str, Any] | None:
     turn = store.latest_for_chat(_chat_refs(chat_id))
     if turn is None:
         return None
-    if (turn.get("final_reply") or "").strip():
+    if _explainable(turn):
         return turn
     for older in reversed(
         store.turns_before(str(turn.get("chat_ref") or ""), float(turn.get("started_at") or 0), 12)
     ):
-        if (older.get("final_reply") or "").strip():
+        if _explainable(older):
             return older
     return None
+
+
+def _record_why_turn(settings: Any, chat_id: int, reply: str) -> None:
+    """Trace the /why turn itself (labelled so a later /why skips it)."""
+    from hearth_nb import tracing
+
+    try:
+        with tracing.turn_trace(
+            settings,
+            source="hearth-nb",
+            channel="telegram",
+            chat_id=f"telegram:{chat_id}",
+            user_message="/why",
+            label=WHY_TURN_LABEL,
+        ) as traced:
+            traced.intent = "why"
+            traced.final_reply = reply
+    except Exception:
+        pass
 
 
 def _event_pairs(events: Sequence[dict[str, Any]], name: str, keys: tuple[str, str]) -> list[tuple[str, str]]:
@@ -209,6 +235,13 @@ def format_why_reply(trace: dict[str, Any]) -> str:
 
 
 def telegram_why_reply(settings: Any, chat_id: int) -> str:
+    reply = _why_reply(settings, chat_id)
+    if reply:
+        _record_why_turn(settings, int(chat_id), reply)
+    return reply
+
+
+def _why_reply(settings: Any, chat_id: int) -> str:
     from hearth_nb import tracing
 
     if not why_enabled():

@@ -145,6 +145,25 @@ def test_telegram_why_per_chat_and_empty(
     assert "two" not in telegram_why_reply(settings, 111)
 
 
+def test_why_turn_is_traced_and_not_self_explained(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv(HEARTH_NB_WHY_ENABLED_ENV, "1")
+    settings = _settings(tmp_path)
+    rt = trace_db.get_tracing(settings)
+    assert rt is not None
+    _seed(rt.store, chat_id=111, trace_id="e" * 32, reply="prior reply", started_at=time.time() - 5)
+    first = telegram_why_reply(settings, 111)
+    latest = rt.store.latest_for_chat(
+        [trace_db.chat_ref("telegram:111")]
+    )
+    assert latest is not None and latest["label"] == "why"
+    assert latest["trace_id"] != "e" * 32
+    assert latest["final_reply"] == first
+    # A second /why explains the original reply, not the first /why turn.
+    assert telegram_why_reply(settings, 111) == first
+
+
 def test_redaction_and_path_labels(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv(HEARTH_NB_WHY_ENABLED_ENV, "1")
     store = trace_db.TraceStore(tmp_path / "t.db")
