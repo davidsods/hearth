@@ -71,6 +71,7 @@ def test_handler_order_pinned() -> None:
         "greeting",
         "watch_early",
         "meal_early",
+        "list_add_early",
         "mail_draft_early",
         "package_tracking_early",
         "notebook_early",
