@@ -2,12 +2,17 @@
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from nanobot.cron import service as cron
+from telegram.error import BadRequest, NetworkError, TimedOut
 
 from hearth_nb import app
-from hearth_nb.goals import GoalScheduler, goal_reply
+from hearth_nb.goals import GoalDeliveryUnconfirmed, GoalScheduler, goal_reply
+from hearth_nb.reminders import runtime
 from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 
 
@@ -25,7 +30,49 @@ def test_goal_turn_routes_only_when_enabled(tmp_path, monkeypatch):
         asyncio.run(app.chat(prompt, settings=settings, source_message_id="1"))
     assert not (tmp_path / "nb" / "hearth.db").exists()
     monkeypatch.setenv("HEARTH_NB_GOALS_ENABLED", "1")
+    for ordinary in ("I want to sort this list by date", "I would like to pay by card"):
+        with pytest.raises(RuntimeError, match=ordinary):
+            asyncio.run(app.chat(ordinary, settings=settings, source_message_id="1"))
+    assert not (tmp_path / "nb" / "hearth.db").exists()
     assert "No check-in scheduled" in asyncio.run(app.chat(prompt, settings=settings, source_message_id="1"))
+
+
+@pytest.mark.parametrize("deadline", [
+    "April", "Friday", "tomorrow", "next week", "2035-01-01", "1/1/2035",
+    "end of day", "the end of this month", "April 15, 2035",
+])
+def test_goal_accepts_date_like_deadline(tmp_path, deadline):
+    reply = goal_reply(tmp_path, "9", f"I want to draft a proposal by {deadline}.", "1",
+                       can_schedule=False)
+    assert f"draft a proposal by {deadline}" in reply
+
+
+@pytest.mark.parametrize("command", ["Stop checking in", "Stop check-ins!", "stop", "stop it", "no more"])
+def test_stop_uses_quoted_goal_or_all_goals_in_chat(tmp_path, command):
+    def turn(text, sid, chat="9", quote=None):
+        return goal_reply(tmp_path, chat, text, sid, quote, can_schedule=True, now=lambda: 0)
+
+    for chat, goal_id in [("9", 1), ("9", 2), ("10", 3)]:
+        turn(f"Create a goal: project {goal_id}", f"create-{goal_id}", chat)
+        turn(f"Schedule goal {goal_id}: 2035-01-01 12:00Z weekly", f"schedule-{goal_id}", chat)
+    quote = "Goal 2 check-in (2035-01-01 12:00 UTC)\nproject 2"
+    assert turn(command, "stop-one", quote=quote) == "Stopped check-ins for goal 2."
+    listing = turn("list goals", None)
+    assert listing.count("Next check-in") == 1
+    assert "No check-in scheduled" in listing.split("Goal 2")[1]
+    assert "Next step — Choose one milestone" in listing.split("Goal 2")[1]
+    assert "all goals" in turn(command, "stop-all")
+    assert turn("list goals", None).count("No check-in scheduled") == 2
+    assert "Next check-in" in turn("list goals", None, "10")
+
+
+def test_goal_list_fits_telegram(tmp_path):
+    for n in range(10):
+        goal_reply(tmp_path, "9", f"Create a goal: {n} " + "🌱" * 238, str(n), can_schedule=True)
+        goal_reply(tmp_path, "9", f"Update goal {n + 1}: " + "🌱" * 240, f"step-{n}", can_schedule=True)
+    reply = goal_reply(tmp_path, "9", "list goals", None, can_schedule=True)
+    assert len(reply.encode("utf-16-le")) // 2 <= 4096
+    assert reply.endswith("More goals are saved.")
 
 
 def test_goal_delivery_after_restart(tmp_path, monkeypatch):
@@ -68,12 +115,118 @@ async def _delivery_after_restart(tmp_path, monkeypatch):
         assert "couldn't find" in turn("remove goal 1", "4", chat="10")
         now += 7 * 86400 + 61
         await scheduler.cron.run_job("hearth-goal-check-ins")
-        assert len(sent) == 1
+        assert len(sent) == 2
+        assert "2035-01-08 12:00 UTC" in sent[-1][1]
         assert "Stopped check-ins" in turn("stop my goal", "5")
         now = due + 14 * 86400
         await scheduler.cron.run_job("hearth-goal-check-ins")
-        assert len(sent) == 1
+        assert len(sent) == 2
         assert "Removed goal" in turn("remove my goal", "6")
         assert turn("What are my goals?") == "You have no saved goals."
     finally:
         scheduler.cron.stop()
+
+
+@pytest.mark.parametrize("outcome", ["delivered", "retry", "missed", "unconfirmed"])
+def test_one_time_goal_catch_up_and_status(tmp_path, outcome):
+    async def run():
+        due = datetime(2035, 1, 1, 12, tzinfo=timezone.utc).timestamp()
+        now = due - 60
+        attempts = 0
+
+        async def deliver(_chat, _body):
+            nonlocal attempts
+            attempts += 1
+            await asyncio.sleep(0)
+            if outcome == "retry" and attempts == 1:
+                raise OSError("send rejected")
+            if outcome == "unconfirmed":
+                raise GoalDeliveryUnconfirmed
+
+        def turn(text, sid=None):
+            return goal_reply(tmp_path, "9", text, sid, can_schedule=True, now=lambda: now)
+
+        turn("Create a goal: draft a proposal", "1")
+        turn("Schedule goal 1: 2035-01-01 12:00Z", "2")
+        now = due + (86401 if outcome == "missed" else 3600)
+        scheduler = GoalScheduler(tmp_path, deliver, now=lambda: now)
+        other_scheduler = GoalScheduler(tmp_path, deliver, now=lambda: now)
+        await asyncio.gather(scheduler.run_due(None), other_scheduler.run_due(None))
+        if outcome == "retry":
+            status = turn("list goals")
+            assert "Check-in failed. Retry pending" in status
+            assert "Next check-in 2035-01-01 12:00 UTC" in status
+        if outcome == "unconfirmed":
+            assert "Check-in delivery is unconfirmed" in turn("list goals")
+        reset_hearth_db_cache_for_tests()
+        scheduler = GoalScheduler(tmp_path, deliver, now=lambda: now)
+        await scheduler.run_due(None)
+        assert attempts == {"delivered": 1, "retry": 2, "missed": 0, "unconfirmed": 1}[outcome]
+        if outcome == "unconfirmed":
+            now = due + 86401
+            await scheduler.run_due(None)
+            assert attempts == 1
+            assert "could not be confirmed" in turn("list goals")
+        status = turn("list goals")
+        assert "No check-in scheduled" in status
+        assert ("Check-in was missed" in status) == (outcome == "missed")
+        assert "Retry pending" not in status
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("error, cause, expected", [
+    (BadRequest("rejected"), None, BadRequest),
+    (NetworkError("offline"), httpx.ConnectError("offline"), NetworkError),
+    (TimedOut(), httpx.ReadTimeout("waiting for response"), GoalDeliveryUnconfirmed),
+])
+def test_telegram_goal_send_attempts_once(error, cause, expected):
+    from hearth_nb.channels.telegram import HearthTelegramChannel
+
+    error.__cause__ = cause
+    send_message = AsyncMock(side_effect=error)
+    channel = SimpleNamespace(_wait_for_app=AsyncMock(
+        return_value=SimpleNamespace(bot=SimpleNamespace(send_message=send_message)),
+    ))
+    with pytest.raises(expected):
+        asyncio.run(HearthTelegramChannel.send_goal_checkin(channel, "9", "check-in"))
+    send_message.assert_awaited_once_with(chat_id=9, text="check-in")
+
+
+@pytest.mark.parametrize("reminders_enabled", [True, False])
+def test_goal_startup_is_independent_of_reminders(tmp_path, monkeypatch, caplog, reminders_enabled):
+    monkeypatch.setenv("HEARTH_NB_GOALS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1" if reminders_enabled else "0")
+    monkeypatch.setattr(runtime, "_ACTIVE", None)
+    calls = []
+    settings = SimpleNamespace(
+        data_dir=tmp_path, telegram_allowed_chat_ids=(9,), telegram_allow_unrestricted=False,
+    )
+
+    async def deliver(chat, body):
+        calls.append((chat, body))
+
+    async def start_goals(data_dir, send):
+        assert data_dir == tmp_path
+        if reminders_enabled:
+            raise RuntimeError("private goal text")
+        with pytest.raises(PermissionError):
+            await send("10", "check-in")
+        await send("9", "check-in")
+
+    monkeypatch.setattr(runtime, "ensure_goal_cron", start_goals)
+
+    async def run():
+        svc = await runtime.ensure_reminder_delivery(settings, deliver)
+        try:
+            if reminders_enabled:
+                assert svc is not None and svc._started
+                assert "Could not start goal check-ins" in caplog.text
+                assert "private goal text" not in caplog.text
+            else:
+                assert svc is None
+                assert calls == [("9", "check-in")]
+        finally:
+            await runtime.stop_reminder_cron()
+
+    asyncio.run(run())

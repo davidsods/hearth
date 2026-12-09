@@ -159,6 +159,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-224",
     ),
+    FlagSpec("HEARTH_NB_GOALS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-54"),
     FlagSpec(
         "HEARTH_NB_HISTORY_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
@@ -355,8 +356,8 @@ def is_flag_enabled(name: str) -> bool:
 
 
 def goals_enabled() -> bool:
-    """HEA-54 opt-in while this feature is confined to the hearth-nb tree."""
-    return _evaluate_kind(FlagKind.OPT_IN_STRICT, "HEARTH_NB_GOALS_ENABLED", default=False)
+    """Whether HEA-54 goal turns and check-ins are enabled."""
+    return flag_env_value("HEARTH_NB_GOALS_ENABLED")
 
 
 def flag_env_value(name: str) -> bool:

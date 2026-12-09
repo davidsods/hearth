@@ -19,8 +19,19 @@ from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.store.db import HearthDbHandle, get_hearth_db
 
 _CREATE = re.compile(
-    r"(?:create (?:a )?goal: *(.+)|i (?:want|would like) to (.+?) by (.+?)"
-    r"|help me (.+?), *check[ -]in on me)[.!]?", re.I
+    r"(?:create (?:a )?goal: *(?P<explicit>.+)|i (?:want|would like) to (?P<target>.+)"
+    r"|help me (?P<followup>.+?), *check[ -]in on me)[.!]?", re.I
+)
+_MONTH = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+          r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
+_WEEKDAY = r"mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?"
+_DEADLINE = re.compile(
+    rf"(?:today|tomorrow|(?:this |next )?(?:{_WEEKDAY})|(?:this|next) (?:week|month|year)"
+    rf"|(?:the )?end of (?:the |this |next )?(?:day|week|month|quarter|year|{_MONTH})"
+    rf"|(?:{_MONTH})\.?(?: \d{{1,2}}(?:st|nd|rd|th)?(?:,? \d{{4}})?| \d{{4}})?"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)? (?:{_MONTH})\.?(?: \d{{4}})?"
+    r"|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/.]\d{1,2}(?:[-/.]\d{2,4})?)",
+    re.I,
 )
 _LIST = re.compile(r"(?:what are my goals|list (?:my )?goals)[?.!]?", re.I)
 _EDIT = re.compile(
@@ -28,13 +39,24 @@ _EDIT = re.compile(
     re.I,
 )
 _QUOTED = re.compile(r"Goal ([1-9][0-9]{0,8}) check-in \(([^\n]+)\)")
+_STOP = {
+    "stop checking in", "stop checking in on me", "stop check-ins", "stop checkins",
+    "stop my goal", "stop", "stop it", "no more", "no more check-ins",
+}
 _DATE = re.compile(
     r"(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))( weekly)?",
     re.I,
 )
-_WEEK = 7 * 24 * 60 * 60
+_CATCH_UP = 24 * 60 * 60
+_WEEK = 7 * _CATCH_UP
+_LIST_LIMIT = 7
+_FAILED = "Check-in failed. Retry pending"
 _TIME_FORMAT = "YYYY-MM-DD HH:MM with a UTC offset (or Z), optionally followed by 'weekly'"
 _LOG = logging.getLogger(__name__)
+
+
+class GoalDeliveryUnconfirmed(Exception):
+    """The provider might have accepted a check-in without acknowledging it."""
 
 
 def _utc_label(seconds: int) -> str:
@@ -56,8 +78,14 @@ def _open(data_dir: Path) -> HearthDbHandle:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL,
                 title TEXT NOT NULL, step TEXT NOT NULL, due INTEGER,
                 weekly INTEGER NOT NULL DEFAULT 0, last_due INTEGER,
+                checkin_issue TEXT, sending INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(chat_id, title)
             )""")
+        columns = {column["name"] for column in conn.execute("PRAGMA table_info(goals)")}
+        if "checkin_issue" not in columns:
+            conn.execute("ALTER TABLE goals ADD COLUMN checkin_issue TEXT")
+        if "sending" not in columns:
+            conn.execute("ALTER TABLE goals ADD COLUMN sending INTEGER NOT NULL DEFAULT 0")
         conn.execute("""CREATE TABLE IF NOT EXISTS goal_turns (
                 chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
                 PRIMARY KEY(chat_id, message_id)
@@ -70,6 +98,10 @@ def _goal_line(row: sqlite3.Row) -> str:
     schedule = f"Next check-in {_utc_label(due)}" if due is not None else "No check-in scheduled"
     if row["weekly"] and due is not None:
         schedule += " (weekly)"
+    if row["sending"]:
+        schedule += ". Check-in delivery is unconfirmed"
+    elif row["checkin_issue"]:
+        schedule += f'. {row["checkin_issue"]}'
     return f'Goal {row["id"]} • {row["title"]}\nNext step — {row["step"]}\n{schedule}.'
 
 
@@ -78,13 +110,20 @@ def goal_reply(
     reply_target: str | None = None, *, can_schedule: bool, now: Callable[[], float] = time.time,
 ) -> str | None:
     text = text.strip()
-    if text.lower().rstrip(".!") in {"stop checking in", "stop check-ins"}:
-        text = "stop my goal"
-    create = _CREATE.fullmatch(text)
-    listing = _LIST.fullmatch(text)
-    edit = _EDIT.fullmatch(text) or _EDIT.fullmatch(text.rstrip(".?!"))
+    command = text.rstrip(".?!").casefold()
     quoted = _QUOTED.fullmatch(reply_target.split("\n", 1)[0]) if reply_target else None
-    if not (create or listing or edit or quoted):
+    edit = _EDIT.fullmatch(text) or _EDIT.fullmatch(text.rstrip(".?!"))
+    stop = command in _STOP
+    title = None
+    if create := _CREATE.fullmatch(text):
+        title = create["explicit"] or create["followup"]
+        if title is None:
+            target = create["target"].rstrip(".!?")
+            task, _, deadline = target.lower().rpartition(" by ")
+            if task.strip() and _DEADLINE.fullmatch(deadline.strip()):
+                title = target
+    listing = _LIST.fullmatch(text)
+    if not (title or listing or edit or quoted or stop):
         return None
     if not listing and not message_id:
         return "I couldn't identify that goal request. Please send it again from Telegram."
@@ -93,15 +132,35 @@ def goal_reply(
         with _transaction(_open(data_dir)) as conn:
             if listing:
                 rows = conn.execute(
-                    "SELECT * FROM goals WHERE chat_id=? ORDER BY id", (chat_id,)
-                )
-                return "\n\n".join(map(_goal_line, rows)) or "You have no saved goals."
+                    "SELECT * FROM goals WHERE chat_id=? ORDER BY id LIMIT ?",
+                    (chat_id, _LIST_LIMIT + 1),
+                ).fetchall()
+                if not rows:
+                    return "You have no saved goals."
+                lines = []
+                units = 0
+                for row in rows:
+                    line = _goal_line(row)
+                    units += len(line.encode("utf-16-le")) // 2 + 2
+                    if len(lines) == _LIST_LIMIT or units > 4000:
+                        lines.append("More goals are saved.")
+                        break
+                    lines.append(line)
+                return "\n\n".join(lines)
             if not conn.execute(
                 "INSERT OR IGNORE INTO goal_turns VALUES (?, ?)", (chat_id, message_id)
             ).rowcount:
                 return "I already processed that goal request."
-            if create:
-                title = (create[1] or create[4] or f"{create[2]} by {create[3]}").strip().rstrip(".!")
+            if stop:
+                if quoted:
+                    return _edit_goal(conn, chat_id, "stop", quoted[1], None, now())
+                conn.execute(
+                    "UPDATE goals SET due=NULL, weekly=0, last_due=NULL, sending=0, "
+                    "checkin_issue=NULL WHERE chat_id=?", (chat_id,),
+                )
+                return "Stopped check-ins for all goals in this chat."
+            if title:
+                title = title.strip().rstrip(".!")
                 if not 1 <= len(title) <= 240 or not title.isprintable():
                     return "Please give the goal in 1 to 240 characters."
                 step = "Choose one milestone for this week and block out time for the first task."
@@ -147,7 +206,10 @@ def _edit_goal(conn: sqlite3.Connection, chat_id: str, action: str, goal_id: str
         conn.execute("DELETE FROM goals WHERE id=?", (goal_id,))
         return f"Removed goal {goal_id} and its check-ins."
     if action == "stop":
-        conn.execute("UPDATE goals SET due=NULL, weekly=0, last_due=NULL WHERE id=?", (goal_id,))
+        conn.execute(
+            "UPDATE goals SET due=NULL, weekly=0, last_due=NULL, sending=0, checkin_issue=NULL WHERE id=?",
+            (goal_id,),
+        )
         return f"Stopped check-ins for goal {goal_id}."
 
     value = (value or "").strip()
@@ -162,7 +224,10 @@ def _edit_goal(conn: sqlite3.Connection, chat_id: str, action: str, goal_id: str
         if not match or due <= now:
             return f"Please give a future check-in time as {_TIME_FORMAT}."
         weekly = bool(match[2])
-        conn.execute("UPDATE goals SET due=?, weekly=?, last_due=NULL WHERE id=?", (due, weekly, goal_id))
+        conn.execute(
+            "UPDATE goals SET due=?, weekly=?, last_due=NULL, sending=0, checkin_issue=NULL WHERE id=?",
+            (due, weekly, goal_id),
+        )
         cadence = " (weekly at this UTC time)" if weekly else ""
         return f"Check-in for goal {goal_id} scheduled for {_utc_label(due)}{cadence}."
     if not 1 <= len(value) <= 240 or not value.isprintable():
@@ -207,27 +272,55 @@ class GoalScheduler:
                 if row is None:
                     continue
                 due = row["due"]
-                if row["weekly"]:
-                    due += ((now - due) // _WEEK) * _WEEK
-                in_window = now < due + 60
-                # Commit before sending so a restart cannot repeat a delivery.
+                weekly = bool(row["weekly"])
+                if now >= due + _CATCH_UP:
+                    issue = "A previous check-in was missed" if weekly else "Check-in was missed"
+                    if row["sending"]:
+                        issue = "A check-in could not be confirmed"
+                    elif row["checkin_issue"] == _FAILED:
+                        issue = "A check-in could not be delivered"
+                    latest = due + ((now - due) // _WEEK) * _WEEK if weekly else due
+                    catch_up = weekly and now < latest + _CATCH_UP
+                    next_due = latest + _WEEK if weekly else None
+                    conn.execute(
+                        "UPDATE goals SET due=?, sending=0, checkin_issue=? WHERE id=?",
+                        (latest if catch_up else next_due, issue, goal_id),
+                    )
+                    if not catch_up:
+                        continue
+                    due = latest
+                elif row["sending"]:
+                    continue
+                # Persist the attempt before I/O. After an interrupted send, its
+                # outcome is unknown, so this slot cannot be safely sent again.
                 conn.execute(
-                    "UPDATE goals SET due=?, last_due=? WHERE id=?",
-                    (due + _WEEK if row["weekly"] else None,
-                     due if in_window else row["last_due"], goal_id),
+                    "UPDATE goals SET sending=1 WHERE id=?", (goal_id,),
                 )
-            remaining = due + 60 - self.now()
-            if in_window and remaining > 0:
-                body = (
-                    f"Goal {goal_id} check-in ({_utc_label(due)})\n"
-                    f'{row["title"]}\nNext step — {row["step"]}\n'
-                    "How is it going? Reply with your next step to update the plan."
-                )
-                try:
-                    async with asyncio.timeout(remaining):
-                        await self.deliver(row["chat_id"], sanitize_assistant_reply(body))
-                except Exception:
-                    _LOG.warning("Could not deliver a goal check-in")
+            body = (
+                f"Goal {goal_id} check-in ({_utc_label(due)})\n"
+                f'{row["title"]}\nNext step — {row["step"]}\n'
+                "How is it going? Reply with your next step to update the plan."
+            )
+            try:
+                async with asyncio.timeout(30):
+                    await self.deliver(row["chat_id"], sanitize_assistant_reply(body))
+            except (TimeoutError, GoalDeliveryUnconfirmed):
+                _LOG.warning("Could not confirm goal check-in delivery")
+            except Exception:
+                _LOG.warning("Could not deliver a goal check-in")
+                with _transaction(self.db) as conn:
+                    conn.execute(
+                        "UPDATE goals SET sending=0, checkin_issue=? WHERE id=? AND due=? AND sending=1",
+                        (_FAILED, goal_id, due),
+                    )
+            else:
+                with _transaction(self.db) as conn:
+                    conn.execute(
+                        "UPDATE goals SET due=?, last_due=?, sending=0, "
+                        "checkin_issue=CASE WHEN checkin_issue=? THEN NULL ELSE checkin_issue END "
+                        "WHERE id=? AND due=? AND sending=1",
+                        (due + _WEEK if weekly else None, due, _FAILED, goal_id, due),
+                    )
 
 
 _scheduler: GoalScheduler | None = None

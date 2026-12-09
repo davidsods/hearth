@@ -32,10 +32,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import httpx
 from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, NetworkError
 from telegram.ext import CommandHandler, ContextTypes
 
 from hearth_nb.app import (
@@ -193,6 +195,22 @@ class HearthTelegramChannel(TelegramChannel):
             await super().send(msg)
         finally:
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
+
+    async def send_goal_checkin(self, chat_id: str, body: str) -> None:
+        from hearth_nb.goals import GoalDeliveryUnconfirmed
+
+        app = await self._wait_for_app()
+        if app is None:
+            raise RuntimeError("Telegram is unavailable for goal check-ins")
+        try:
+            await app.bot.send_message(chat_id=int(chat_id), text=body)
+        except BadRequest:
+            raise
+        except NetworkError as exc:
+            if isinstance(exc.__cause__, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                raise
+            # Telegram may have accepted the message before the connection failed.
+            raise GoalDeliveryUnconfirmed from None
 
     async def _send_text(
         self,
@@ -929,7 +947,10 @@ async def _deliver_turn_body(
                 OutboundMessage(channel="telegram", chat_id=str(target_chat), content=body)
             )
 
-        await ensure_reminder_delivery(settings, _proactive_deliver)
+        await ensure_reminder_delivery(
+            settings, _proactive_deliver,
+            goal_delivery=lambda target, body: channel.send_goal_checkin(target, body),
+        )
         reply = await chat(
             message.content,
             settings=settings,
@@ -1037,7 +1058,10 @@ async def run_telegram_bot() -> None:
             OutboundMessage(channel="telegram", chat_id=str(chat_id), content=body)
         )
 
-    reminders = await ensure_reminder_delivery(settings, _telegram_deliver)
+    reminders = await ensure_reminder_delivery(
+        settings, _telegram_deliver,
+        goal_delivery=lambda target, body: channel.send_goal_checkin(target, body),
+    )
     backup_cron_started = False
     from hearth_nb.local_backup import backup_enabled
 
