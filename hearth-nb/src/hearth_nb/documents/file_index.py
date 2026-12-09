@@ -73,7 +73,7 @@ class Ollama:
                 )},
                 {"role": "user", "content": json.dumps({
                     "question": query,
-                    "passages": [{"source": i, "file": safe_display_name(p.path), "text": p.text}
+                    "passages": [{"source": i, "file": _model_name(p.path), "text": p.text}
                                  for i, p in enumerate(passages, 1)],
                 })},
             ],
@@ -83,6 +83,10 @@ class Passage(NamedTuple):
     path: str
     page: int | None
     text: str
+
+def _model_name(path: str) -> str:
+    """Filename for model prompts: attacker-controlled, so sanitized. Raw name stays in code-built text."""
+    return sanitize_document_text(safe_display_name(path)) or "document"
 
 def _vector(values: Sequence[float]) -> bytes:
     length = math.hypot(*values)
@@ -323,7 +327,7 @@ def _answer(ollama: Ollama, query: str, passages: Sequence[Passage], model: str)
     passage = passages[source - 1]
     if not isinstance(quote, str) or not quote.strip() or quote not in passage.text:
         return NO_ANSWER
-    filename = sanitize_document_text(safe_display_name(passage.path)) or "document"
+    filename = safe_display_name(passage.path)  # Code-built user text, never sent to the model.
     page = f", page {passage.page}" if passage.page is not None else ""
     return sanitize_assistant_reply(f'“{quote.strip()}”\n\nSource: {filename}{page}')
 

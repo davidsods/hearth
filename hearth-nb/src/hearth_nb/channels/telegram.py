@@ -59,6 +59,7 @@ from hearth_nb.channels.telegram_commands import (
     build_telegram_start_reply,
 )
 from hearth_nb.documents.classify import classify_document, fallback_filename, safe_display_name
+from hearth_nb.documents.draft import document_creation_enabled
 from hearth_nb.documents.files import make_download_dir, safe_file_key
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediate_document_reply
 from hearth_nb.documents.types import InboundDocument
@@ -500,6 +501,8 @@ class HearthTelegramChannel(TelegramChannel):
             "message_id": getattr(message, "message_id", None),
             "user_id": getattr(user, "id", None),
         }
+        if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
+            meta["message_thread_id"] = topic
         if reply_target_text:
             meta["reply_target_text"] = reply_target_text
         await self._handle_message(
@@ -934,6 +937,15 @@ async def _deliver_turn_body(
         if integrity_out is not None:
             integrity_out.clear()
             integrity_out.append(integrity_state)
+        # A reply to a pending approval is never a drafting request.
+        if document_creation_enabled() and not gate.has_pending(chat_id):
+            from hearth_nb.documents.draft_turn import deliver_draft
+
+            draft_reply = await deliver_draft(settings, channel, message, approval_user_id, integrity_state)
+            if draft_reply is not None:
+                if draft_reply:
+                    await channel.send(OutboundMessage(channel="telegram", chat_id=chat_id, content=draft_reply))
+                return
         raw_msg_id = meta.get("message_id")
         source_message_id = (
             str(raw_msg_id) if raw_msg_id is not None and str(raw_msg_id).strip() else None
@@ -1060,9 +1072,9 @@ async def run_telegram_bot() -> None:
 
     reminders = await ensure_reminder_delivery(settings, _telegram_deliver)
     backup_cron_started = False
-    from hearth_nb.local_backup import backup_enabled
+    from hearth_nb.store.backup import nb_backup_enabled
 
-    if backup_enabled():
+    if nb_backup_enabled():
         from hearth_nb.backup_schedule import start_backup_cron
 
         await start_backup_cron(settings)

@@ -24,11 +24,11 @@ def main() -> None:
 
     require_os_egress_sandbox_when_enforced()
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
-        from hearth_nb.local_backup import backup_enabled
+        from hearth_nb.store.backup import nb_backup_enabled
 
         parts = ["telegram", "status", "doctor", "--version"]
-        if backup_enabled():
-            parts.append("backup")
+        if nb_backup_enabled():
+            parts.extend(["backup", "restore"])
         parts.append("cutover …")
         print(f"usage: python -m hearth_nb [{'|'.join(parts)}]")
         raise SystemExit(0)
@@ -70,9 +70,9 @@ def main() -> None:
         maybe_install_egress_hooks()
         raise SystemExit(run_status())
     if command == "backup":
-        from hearth_nb.local_backup import backup_enabled
+        from hearth_nb.store.backup import nb_backup_enabled
 
-        if not backup_enabled():
+        if not nb_backup_enabled():
             raise SystemExit(f"unknown command: {command}")
         from hearth_nb.backup_cli import run_backup_cli
 
@@ -96,6 +96,14 @@ def main() -> None:
                 reply = ERROR
             print(reply)
             raise SystemExit(int(reply == ERROR))
+    if command == "restore":
+        from hearth_nb.store.backup import nb_backup_enabled
+
+        if not nb_backup_enabled():
+            raise SystemExit(f"unknown command: {command}")
+        from hearth_nb.backup_cli import run_restore_cli
+
+        raise SystemExit(run_restore_cli(sys.argv[2:]))
     if command == "telegram":
         import asyncio
 

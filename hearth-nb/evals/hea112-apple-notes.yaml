@@ -1,0 +1,52 @@
+# Mac fixture: an unlocked note titled "HEA-112 trail inventory" containing
+# "Pack peridotbinoculars for the ridge." Keep the search term out of the title.
+name: hea112-apple-notes
+cases:
+  - name: find-my-note-by-body
+    inputs:
+      prompt: Find my note about peridotbinoculars
+    metadata:
+      flag: HEARTH_NB_APPLE_NOTES_ENABLED
+      source: HEA-112
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-112 trail inventory, Pack peridotbinoculars, Read Apple note]
+  - name: search-apple-notes-by-body
+    inputs:
+      prompt: Search Apple Notes for peridotbinoculars
+    metadata:
+      flag: HEARTH_NB_APPLE_NOTES_ENABLED
+      source: HEA-112
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-112 trail inventory, Pack peridotbinoculars]
+  - name: find-my-named-note
+    inputs:
+      prompt: Find my HEA-112 trail inventory note
+    metadata:
+      flag: HEARTH_NB_APPLE_NOTES_ENABLED
+      source: HEA-112
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_apple_notes]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [HEA-112 trail inventory, Pack peridotbinoculars]
+  - name: read-missing-note-id
+    inputs:
+      prompt: Read Apple note hea112-nonexistent-note
+    metadata:
+      flag: HEARTH_NB_APPLE_NOTES_ENABLED
+      source: HEA-112
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [read_apple_note]
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "I couldn't find an Apple note with that ID."

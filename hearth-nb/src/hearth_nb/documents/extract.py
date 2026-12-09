@@ -289,7 +289,11 @@ def _read_pdf(
     if not joined.strip():
         return [], total, "empty", ""
     if page_numbers is not None:
-        page_numbers.extend(i + 1 for i in pick[:len(cleaned)])
+        # Pair each kept segment with the page that actually produced it; blank or
+        # unextractable pages are dropped from both so citations stay aligned.
+        kept = [(i + 1, part) for i, part in zip(pick, cleaned) if part.strip()]
+        page_numbers.extend(number for number, _ in kept)
+        segments_list = [part for _, part in kept]
     segments = tuple(segments_list)
     return list(segments), total, "ok", ""
 
