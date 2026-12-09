@@ -74,6 +74,7 @@ def test_handler_order_pinned() -> None:
         "list_add_early",
         "mail_draft_early",
         "package_tracking_early",
+        "directions_early",
         "notebook_early",
         "weather_early",
         "research_early",
@@ -109,6 +110,13 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
         monkeypatch.setattr("hearth_nb.package_tracking.handle_package_turn", _package_reply)
         ctx.user_text = "where's my package? 1Z999AA10123456784"
+    if handler_name == "directions_early":
+        monkeypatch.setenv("HEARTH_NB_DIRECTIONS_ENABLED", "1")
+        monkeypatch.setattr(
+            "hearth_nb.directions.turn.handle_directions_turn",
+            lambda *_a, **_k: ("About 28 minutes to SFO. Open in Maps: https://maps.apple.com/", "travel_time"),
+        )
+        ctx.user_text = "how long to drive to SFO?"
     if handler_name == "mail_draft_early":
         monkeypatch.setenv("HEARTH_NB_MAIL_DRAFT_ENABLED", "1")
         monkeypatch.setattr(
@@ -189,6 +197,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     elif handler_name in {
         "mail_draft_early",
         "package_tracking_early",
+        "directions_early",
         "notebook_early",
         "weather_early",
         "everyday_early",

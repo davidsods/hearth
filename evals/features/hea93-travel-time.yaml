@@ -1,0 +1,114 @@
+# HEA-93 travel time and directions. Hermetic MapKit fake via directions_eval_fixture in nb eval.
+# Twin tests: hearth-nb/tests/test_hea93_travel_time.py
+name: hea93-travel-time
+cases:
+  - name: drive-sfo-home-address
+    inputs: {prompt: "how long to drive to SFO?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+      mock_reply: placeholder
+    evaluators: &drive_checks
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [About 28 minutes, "14.2 mi", "Open in Maps:"]
+  - name: drive-sfo-right-now
+    inputs: {prompt: "how long to drive to SFO right now?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators: *drive_checks
+  - name: unknown-place-clarify
+    inputs: {prompt: "how long to drive to Xyzzy Unknown Plaza?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [not sure which place]
+          forbid_substrings: [About 28 minutes]
+  - name: no-home-asks-origin
+    inputs: {prompt: "how long to drive to SFO?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      directions_eval_no_home: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [saved home address]
+          forbid_substrings: [About 28 minutes, "Open in Maps:"]
+  - name: provider-error-honest
+    inputs: {prompt: "how long to drive to SFO?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      directions_eval_provider_fail: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [don't have a travel time]
+          forbid_substrings: [About 28 minutes]
+  - name: walk-to-golden-gate
+    inputs: {prompt: "How long does it take to walk to the Golden Gate Bridge?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [About 22 minutes, "Open in Maps:"]
+  - name: transit-to-stanford
+    inputs: {prompt: "how long to take transit to Stanford University?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [About 35 minutes, "Open in Maps:"]
+  - name: nearby-pharmacy
+    inputs: {prompt: "pharmacy near me"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [search_nearby]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_nearby]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Nearest pharmacy, "Open in Maps:"]
+  - name: calendar-keyword-not-stub
+    inputs: {prompt: "How long to drive to Golden Gate Bridge for my calendar photoshoot?"}
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      mock_call_tools: [travel_time]
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [travel_time]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [About 22 minutes]
+          forbid_substrings: [can't read your calendar, can't set reminders]
