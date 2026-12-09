@@ -102,6 +102,43 @@ def store_calendar_event(
         conn.commit()
 
 
+def delete_calendar_event(event_id: str) -> None:
+    eid = str(event_id or "").strip()
+    if not eid:
+        return
+    with _LOCK:
+        conn = _connection()
+        conn.execute("DELETE FROM hearth_calendar_events WHERE event_id=?", (eid,))
+        conn.commit()
+
+
+def rekey_calendar_event(
+    old_event_id: str,
+    new_event_id: str,
+    *,
+    title: str,
+    start: datetime,
+    end: datetime,
+    calendar: str | None = None,
+    location: str | None = None,
+    notes: str | None = None,
+) -> None:
+    """Store under new EventKit id and drop the old registry row."""
+    old = str(old_event_id or "").strip()
+    new = str(new_event_id or "").strip()
+    store_calendar_event(
+        new or old,
+        title=title,
+        start=start,
+        end=end,
+        calendar=calendar,
+        location=location,
+        notes=notes,
+    )
+    if old and new and old != new:
+        delete_calendar_event(old)
+
+
 def get_stored_calendar_event(event_id: str) -> StoredCalendarEvent | None:
     eid = str(event_id or "").strip()
     if not eid:

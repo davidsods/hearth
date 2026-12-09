@@ -11,21 +11,25 @@ import pytest
 
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.approvals_store import ApprovalsStore
+from hearth_nb.calendar_event_registry import get_stored_calendar_event
 from hearth_nb.calendar_write import (
     CalendarWriteClarify,
     FakeCalendarWriteBackend,
     format_event_plain_language,
+    format_update_approval,
     nb_calendar_write_enabled,
     parse_schedule_phrase,
     reset_calendar_write_backend_for_tests,
     set_calendar_write_backend_for_tests,
     validate_create_request,
     validate_update_request,
+    _format_when_range,
 )
 from hearth_nb.calendar_event_registry import (
     reset_calendar_event_registry_for_tests,
     store_calendar_event,
 )
+from hearth_nb.calendar_write_idempotency import reserve_calendar_write_approval
 from hearth_nb.calendar_write_idempotency import (
     CalendarWriteIdempotency,
     begin_calendar_write,
@@ -466,6 +470,96 @@ def test_reserved_update_event_id_enforced_at_execute(
     assert "doesn't match" in msg
 
 
+def test_format_when_range_spans_multiple_days() -> None:
+    start = datetime(2026, 12, 9, 15, 0, tzinfo=ZoneInfo(TZ))
+    end = datetime(2026, 12, 16, 16, 0, tzinfo=ZoneInfo(TZ))
+    body = _format_when_range(start, end)
+    assert "December 9, 2026" in body
+    assert "December 16, 2026" in body
+
+
+def test_update_approval_uses_stored_title_and_rename_line(
+    fake_backend: FakeCalendarWriteBackend,
+) -> None:
+    eid = _seed_created_event(
+        fake_backend,
+        title="Team standup",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+    )
+    stored = get_stored_calendar_event(eid)
+    assert stored is not None
+    _, req = validate_update_request(
+        event_id=eid,
+        title="dentist",
+        start="2026-12-09T16:00:00",
+        end="2026-12-09T17:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    body = format_update_approval(stored, req)
+    assert "Team standup" in body
+    assert "Rename to: 'dentist'" in body
+    assert "dentist' from" not in body
+
+
+def test_calendar_change_rekeys_stored_event_id(
+    fake_backend: FakeCalendarWriteBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.calendar_write import execute_update_event
+
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    eid = _seed_created_event(
+        fake_backend,
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+    )
+    fake_backend.event_calendars[eid] = "Home"
+    _, req = validate_update_request(
+        event_id=eid,
+        title="Dentist",
+        start="2026-12-09T16:00:00",
+        end="2026-12-09T17:00:00",
+        calendar="Work",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    msg = execute_update_event(eid, req, approval_id="aid-rekey")
+    assert "(evt-" in msg
+    new_id = msg.split("(")[-1].rstrip(").")
+    assert new_id != eid
+    assert get_stored_calendar_event(eid) is None
+    assert get_stored_calendar_event(new_id) is not None
+
+
+def test_reserved_begin_claims_twice(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    reserve_calendar_write_approval(
+        "aid-claim-twice",
+        action="update_event",
+        bound_event_id="evt-1",
+    )
+    state1, _, _ = begin_calendar_write(
+        "aid-claim-twice",
+        action="update_event",
+        bound_event_id="evt-1",
+    )
+    state2, _, _ = begin_calendar_write(
+        "aid-claim-twice",
+        action="update_event",
+        bound_event_id="evt-1",
+    )
+    assert state1 == CalendarWriteIdempotency.OK
+    assert state2 == CalendarWriteIdempotency.IN_FLIGHT
+
+
 def test_update_approval_shows_stored_event(
     gate: ApprovalGate,
     fake_backend: FakeCalendarWriteBackend,
@@ -509,6 +603,7 @@ def test_update_applies_calendar(
         start="2026-12-09T15:00:00",
         end="2026-12-09T16:00:00",
     )
+    fake_backend.event_calendars[eid] = "Home"
     _, req = validate_update_request(
         event_id=eid,
         title="Dentist",
@@ -518,8 +613,9 @@ def test_update_applies_calendar(
         tz_name=TZ,
         reference_utc=REF,
     )
-    fake_backend.update_event(eid, req)
-    assert fake_backend.event_calendars[eid] == "Work"
+    out = fake_backend.update_event(eid, req)
+    assert out.event_id
+    assert fake_backend.event_calendars[out.event_id] == "Work"
 
 
 def test_update_targets_event_id(

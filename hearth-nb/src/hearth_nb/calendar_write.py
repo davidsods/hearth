@@ -27,6 +27,7 @@ from hearth_nb.calendar_read import (
 from hearth_nb.calendar_event_registry import (
     StoredCalendarEvent,
     get_stored_calendar_event,
+    rekey_calendar_event,
     store_calendar_event,
 )
 from hearth_nb.calendar_write_idempotency import (
@@ -298,11 +299,16 @@ def validate_update_request(
 
 
 def _format_when_range(start: datetime, end: datetime) -> str:
-    return (
-        f"{start.strftime('%A, %B %-d').replace('  ', ' ')} "
-        f"{start.strftime('%I:%M %p').lstrip('0')} – "
-        f"{end.strftime('%I:%M %p').lstrip('0')}"
+    start_time = start.strftime("%I:%M %p").lstrip("0")
+    end_time = end.strftime("%I:%M %p").lstrip("0")
+    if start.date() == end.date():
+        date_part = start.strftime("%A, %B %-d, %Y").replace("  ", " ")
+        return f"{date_part} {start_time} – {end_time}"
+    start_part = (
+        f"{start.strftime('%A, %B %-d, %Y').replace('  ', ' ')} {start_time}"
     )
+    end_part = f"{end.strftime('%A, %B %-d, %Y').replace('  ', ' ')} {end_time}"
+    return f"{start_part} – {end_part}"
 
 
 def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "schedule") -> str:
@@ -321,12 +327,13 @@ def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "sched
 
 
 def format_update_approval(stored: StoredCalendarEvent, req: CalendarWriteRequest) -> str:
-    title = req.title if req.title is not None else stored.title
     lines = [
-        f"I'll move {title!r} from {_format_when_range(stored.start, stored.end)} "
+        f"I'll move {stored.title!r} from {_format_when_range(stored.start, stored.end)} "
         f"to {_format_when_range(req.start, req.end)}.",
         f"Event id: {stored.event_id}",
     ]
+    if req.title is not None and req.title != stored.title:
+        lines.append(f"Rename to: {req.title!r}")
     if req.calendar:
         lines.append(f"Calendar: {req.calendar}")
     if req.location:
@@ -659,12 +666,19 @@ class FakeCalendarWriteBackend:
             request.location if request.location is not None else old.location,
             request.notes if request.notes is not None else old.notes,
         )
+        out_id = event_id
         if request.calendar:
+            prior = self.event_calendars.get(event_id)
             self.event_calendars[event_id] = request.calendar
+            if prior != request.calendar:
+                self._seq += 1
+                out_id = f"evt-{self._seq}"
+                self.events[out_id] = self.events.pop(event_id)
+                self.event_calendars[out_id] = self.event_calendars.pop(event_id)
         return CalendarWriteOutcome(
             True,
-            f"Updated calendar event {new_title!r} ({event_id}).",
-            event_id=event_id,
+            f"Updated calendar event {new_title!r} ({out_id}).",
+            event_id=out_id,
         )
 
 
@@ -792,11 +806,12 @@ class EventKitCalendarWriteBackend:
                 detail = str(err) if err is not None else "unknown error"
                 logger.info("EventKit update failed: %s", detail)
                 return CalendarWriteOutcome(False, "I couldn't update that calendar event just now.")
+            out_id = str(event.eventIdentifier() or "").strip() or event_id
             display = request.title if request.title is not None else str(event.title() or "Event")
             return CalendarWriteOutcome(
                 True,
-                f"Updated calendar event {display!r} ({event_id}).",
-                event_id=event_id,
+                f"Updated calendar event {display!r} ({out_id}).",
+                event_id=out_id,
             )
         except Exception:
             logger.exception("EventKit update failed")
@@ -904,8 +919,10 @@ def execute_update_event(
     outcome = _backend().update_event(eid, request)
     if outcome.ok:
         merged = _merged_request_after_update(stored, request)
-        store_calendar_event(
+        actual_id = str(outcome.event_id or eid).strip() or eid
+        rekey_calendar_event(
             eid,
+            actual_id,
             title=merged.title or "Event",
             start=merged.start,
             end=merged.end,
