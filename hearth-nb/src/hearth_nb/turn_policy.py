@@ -345,11 +345,17 @@ def user_message_requests_stub_capability(text: str) -> bool:
 
     if user_message_requests_preference_recall(text):
         return False
+    lowered = text.lower()
     from hearth_nb.send.routing import user_message_is_nb_outbound_send_request
 
-    if user_message_is_nb_outbound_send_request(text):
-        return False
-    lowered = text.lower()
+    outbound_send = user_message_is_nb_outbound_send_request(text)
+    email_only_stub_cues = (
+        "email ",
+        "e-mail",
+        "send an email",
+        "send email",
+        "mail ",
+    )
     if re.search(
         r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?tomorrow",
         lowered,
@@ -371,9 +377,20 @@ def user_message_requests_stub_capability(text: str) -> bool:
         "mail ",
     )
     if any(cue in lowered for cue in cues):
+        if outbound_send:
+            if any(cue in lowered for cue in cues if cue not in email_only_stub_cues):
+                return True
+            if re.search(
+                r"what(?:'s|s| is)\s+on\s+(?:my\s+)?(?:calendar\s+)?tomorrow",
+                lowered,
+            ):
+                return True
+            if re.search(r"what(?:'s|s| is)\s+on\s+(?:my\s+)?calendar", lowered):
+                return True
+            return False
         return True
     if lowered.startswith("email "):
-        return True
+        return not outbound_send
     return False
 
 

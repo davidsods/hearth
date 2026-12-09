@@ -43,9 +43,26 @@ def send_privacy_redaction_needed(
     tools_invoked: list[str] | tuple[str, ...],
     send_approval_in_turn: bool = False,
 ) -> bool:
+    from hearth_nb.send.flags import nb_send_enabled
+
+    if not nb_send_enabled():
+        return False
     if "send_outbound_message" in tools_invoked:
         return True
     return send_approval_in_turn
+
+
+def should_redact_send_approval_chat_message(user_text: str) -> bool:
+    """True for yes/no/edit lines on a pending send draft (not ordinary chat)."""
+    from hearth_nb.approvals import parse_confirmation
+    from hearth_nb.send.flags import nb_send_enabled
+    from hearth_nb.send.routing import parse_send_edit_phrase
+
+    if not nb_send_enabled():
+        return False
+    if parse_confirmation(user_text) is not None:
+        return True
+    return parse_send_edit_phrase(user_text) is not None
 
 
 def mark_send_trace_user_message_redacted(turn: Any) -> None:

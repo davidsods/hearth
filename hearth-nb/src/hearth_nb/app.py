@@ -599,6 +599,37 @@ def _remember_turn(
     )
 
 
+def _log_redacted_send_approval_turn(
+    settings: HearthSettings,
+    *,
+    chat_id: str,
+    trace_channel: str,
+    user_text: str,
+    reply: str,
+) -> None:
+    from hearth_nb import tracing as trace_db_mod
+    from hearth_nb.send.privacy import (
+        mark_send_trace_user_message_redacted,
+        redact_send_trace_final_reply,
+        redact_send_trace_user_message,
+        should_redact_send_approval_chat_message,
+    )
+
+    if not should_redact_send_approval_chat_message(user_text):
+        return
+    stored_user = redact_send_trace_user_message(user_text, is_send_turn=True)
+    with trace_db_mod.turn_trace(
+        settings,
+        source="hearth-nb",
+        channel=trace_channel,
+        chat_id=chat_id,
+        user_message=stored_user,
+    ) as traced:
+        if traced.enabled:
+            mark_send_trace_user_message_redacted(traced)
+            traced.final_reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+
+
 def remember_channel_turn(settings: HearthSettings, chat_id: str, user_text: str, reply: str) -> None:
     """Store a completed turn that never entered ``chat`` (approval, help)."""
     if not settings.thread_history_enabled or not (reply or "").strip():
@@ -661,22 +692,46 @@ async def chat(
                 acting_user_id=approval_user,
             )
             if edit_reply is not None:
+                from hearth_nb.send.privacy import should_redact_send_approval_chat_message
+
+                redact_edit = should_redact_send_approval_chat_message(user_text)
+                if redact_edit:
+                    _log_redacted_send_approval_turn(
+                        settings,
+                        chat_id=chat_id,
+                        trace_channel=trace_channel,
+                        user_text=user_text,
+                        reply=edit_reply,
+                    )
                 _remember_turn(
                     history,
                     user_text,
                     edit_reply,
-                    redact_send_history=True,
+                    redact_send_history=redact_edit,
                 )
                 return edit_reply
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
         )
         if pending_reply is not None:
+            from hearth_nb.send.privacy import should_redact_send_approval_chat_message
+
+            redact_pending = (
+                send_approval_turn and should_redact_send_approval_chat_message(user_text)
+            )
+            if redact_pending:
+                _log_redacted_send_approval_turn(
+                    settings,
+                    chat_id=chat_id,
+                    trace_channel=trace_channel,
+                    user_text=user_text,
+                    reply=pending_reply,
+                )
             _remember_turn(
                 history,
                 user_text,
                 pending_reply,
-                redact_send_history=send_approval_turn,
+                redact_send_history=redact_pending,
             )
             return pending_reply
     turn_route = turn_route or await resolve_turn_route(
@@ -1037,11 +1092,15 @@ async def chat(
             reset_preference_turn_memory(mem_token)
             await provider.aclose()
             set_reminder_turn_context(None)
+            send_redact = _send_privacy_redaction_for_turn(state, tracing_hook)
             if traced.enabled:
-                mark_send_trace_user_message_redacted(traced)
-                traced.final_reply = redact_send_trace_final_reply(
-                    finalized, is_send_turn=True
-                )
+                if send_redact:
+                    mark_send_trace_user_message_redacted(traced)
+                    traced.final_reply = redact_send_trace_final_reply(
+                        finalized, is_send_turn=True
+                    )
+                else:
+                    traced.final_reply = finalized
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
             _remember_turn(
                 history,
@@ -1050,7 +1109,7 @@ async def chat(
                 state=state,
                 doc_view=doc_view,
                 file_context=file_context,
-                redact_send_history=True,
+                redact_send_history=send_redact,
             )
             return finalized
 

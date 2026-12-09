@@ -68,6 +68,10 @@ class TracingHook(AgentHook):
         mark_send_trace_user_message_redacted(self._turn)
 
     def mark_send_invoked(self) -> None:
+        from hearth_nb.send.flags import nb_send_enabled
+
+        if not nb_send_enabled():
+            return
         if "send_outbound_message" not in self.tools_invoked:
             self.tools_invoked.append("send_outbound_message")
         self._send_approval_in_turn = True

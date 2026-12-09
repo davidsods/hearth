@@ -152,6 +152,8 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     from hearth_nb.tools.gated_send import gated_send_enabled, user_message_requests_gated_send
 
     if nb_send_enabled() and parse_user_send_phrase(stripped) is not None:
+        if user_message_requests_stub_capability(stripped):
+            return TurnIntent.STUB_CAPABILITY
         return TurnIntent.GATED_SEND
     if user_message_requests_stub_capability(stripped):
         return TurnIntent.STUB_CAPABILITY

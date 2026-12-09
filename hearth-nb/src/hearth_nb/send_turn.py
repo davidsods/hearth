@@ -31,6 +31,11 @@ MSG_SEND_EDIT_DENIED = (
     "I did not update the pending approval."
 )
 
+MSG_SEND_APPROVAL_OWNER_ONLY = (
+    "Only the person who started this send can approve it. "
+    "I did not send anything."
+)
+
 
 async def redraft_pending_send_from_edit(
     user_text: str,
@@ -56,11 +61,11 @@ async def redraft_pending_send_from_edit(
         return None
     if parse_confirmation(user_text) is not None:
         return None
-    if not acting_user_may_change_pending_send(pending, acting_user_id):
-        return MSG_SEND_EDIT_DENIED
     new_text = parse_send_edit_phrase(user_text)
     if new_text is None:
         return None
+    if not acting_user_may_change_pending_send(pending, acting_user_id):
+        return MSG_SEND_EDIT_DENIED
     args = dict(_tool_args_from_payload(pending.payload))
     if not str(args.get("recipient") or "").strip():
         return None

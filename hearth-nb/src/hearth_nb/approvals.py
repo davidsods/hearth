@@ -703,15 +703,18 @@ class ApprovalGate:
         user_id: str | None = None,
     ) -> str | None:
         if not self._persisted:
-            return self._legacy_handle_user_reply(chat_id, text)
+            return self._legacy_handle_user_reply(chat_id, text, user_id=user_id)
         return self._persisted_handle_user_reply(chat_id, text, user_id=user_id)
 
-    def _legacy_handle_user_reply(self, chat_id: str, text: str) -> str | None:
+    def _legacy_handle_user_reply(
+        self, chat_id: str, text: str, *, user_id: str | None = None
+    ) -> str | None:
+        uid = str(user_id or current_approval_user_id(chat_id))
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
         if not _run_shortcut_binding(pending.action_type):
-            return self._legacy_handle_plain_reply(chat_id, pending, text)
+            return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
             return (
@@ -728,11 +731,18 @@ class ApprovalGate:
         return self.execute_approved(chat_id)
 
     def _legacy_handle_plain_reply(
-        self, chat_id: str, pending: PendingAction, text: str
+        self, chat_id: str, pending: PendingAction, text: str, *, user_id: str
     ) -> str:
+        from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
+
         decision = parse_confirmation(text)
         if decision is True:
-            return self.execute_approved(chat_id)
+            if (
+                pending.action_type == "send_outbound_message"
+                and not acting_user_may_change_pending_send(pending, user_id)
+            ):
+                return MSG_SEND_APPROVAL_OWNER_ONLY
+            return self.execute_approved(chat_id, user_id=user_id)
         if decision is False:
             return self._legacy_deny_pending(chat_id, pending)
         return (
@@ -859,8 +869,15 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
+        from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
+
         decision = parse_confirmation(text)
         if decision is True:
+            if (
+                pending.action_type == "send_outbound_message"
+                and not acting_user_may_change_pending_send(pending, user_id)
+            ):
+                return MSG_SEND_APPROVAL_OWNER_ONLY
             kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
                 chat_id=str(chat_id),
                 user_id=user_id,
