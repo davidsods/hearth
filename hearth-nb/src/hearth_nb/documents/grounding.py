@@ -313,7 +313,7 @@ def strip_invented_document_content(
     return "\n".join(lines).strip()
 
 
-def enforce_document_answer_grounding(
+def _enforce_core(
     reply: str,
     *,
     document_excerpt: str,
@@ -344,3 +344,40 @@ def enforce_document_answer_grounding(
     if allow_retry:
         return (stripped or reply or "").strip(), True
     return stripped or _HONEST_MISS, False
+
+_ASKS_FOR_TOKEN = re.compile(
+    r"(?i)\b(?:what|which)\b[^?.]{0,40}\btoken\b|\bonly (?:that|the) token\b"
+)
+
+
+def sole_document_token(document_excerpt: str) -> str | None:
+    """The one unambiguous token in an excerpt: a labeled value, or a lone bare word."""
+    text = (document_excerpt or "").strip()
+    if not text:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{5,}", text):
+        return text
+    found = {m.group(1) for m in _LABELED_BARE.finditer(text)}
+    found |= {m.group(1) for m in _LABELED_QUOTED.finditer(text)}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def enforce_document_answer_grounding(
+    reply: str,
+    *,
+    document_excerpt: str,
+    user_text: str,
+    allow_retry: bool = True,
+) -> tuple[str, bool]:
+    """Strip invented strings; rescue token lookups the model missed."""
+    grounded, needs_retry = _enforce_core(
+        reply,
+        document_excerpt=document_excerpt,
+        user_text=user_text,
+        allow_retry=allow_retry,
+    )
+    if _ASKS_FOR_TOKEN.search(user_text or ""):
+        token = sole_document_token(document_excerpt)
+        if token and token.casefold() not in grounded.casefold():
+            return token, False
+    return grounded, needs_retry

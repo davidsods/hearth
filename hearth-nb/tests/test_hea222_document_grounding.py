@@ -191,3 +191,24 @@ def test_hea222_eval_yaml_case_document_grader() -> None:
     )
     assert ok, reason
     assert path.is_file()
+
+def test_token_lookup_rescued_when_model_misses_sole_token() -> None:
+    from hearth_nb.documents.grounding import enforce_document_answer_grounding
+
+    q = "What token string appears in this PDF? Reply with only that token."
+    for bad in ("I could not find that in the document.", "The token is abc.", ""):
+        out, retry = enforce_document_answer_grounding(
+            bad, document_excerpt="hearth-roundtrip-doc-pdf", user_text=q
+        )
+        assert out == "hearth-roundtrip-doc-pdf" and not retry
+
+
+def test_token_rescue_skips_when_no_token_in_document() -> None:
+    from hearth_nb.documents.grounding import enforce_document_answer_grounding
+
+    out, _ = enforce_document_answer_grounding(
+        "I do not see a token.",
+        document_excerpt="Just some prose without a value.",
+        user_text="What is the token in this file?",
+    )
+    assert out == "I do not see a token."
