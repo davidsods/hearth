@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import stat
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,6 +142,59 @@ def test_invalid_schema_retries_once_then_fails_honestly(tmp_path: Path, flag_on
     assert not (tmp_path / "b" / "files").exists()
 
 
+def test_csv_write_failure_leaves_no_new_files(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "files" / "42"
+    observed = []
+
+    def fail_csv(sheet, path: Path) -> None:
+        observed.append((path.parent.parent, stat.S_IMODE(path.parent.stat().st_mode),
+                         (path.parent / "Budget-v1.xlsx").is_file(), (folder / "Budget-v1.xlsx").exists()))
+        path.write_text("partial csv", encoding="utf-8")
+        raise OSError("CSV write failed")
+
+    monkeypatch.setattr(turn, "write_csv", fail_csv)
+    client, _ = _client(_BUDGET)
+    assert _run(tmp_path, "make me a budget sheet as csv", client=client) == turn.FAILED
+    assert observed == [(folder, 0o700, True, False)]
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize(("method", "failed_file"), [("rename", "Budget-v2.csv"), ("replace", "state.json")])
+def test_publish_failure_rolls_back_new_version_and_preserves_state(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch, method: str, failed_file: str
+) -> None:
+    folder = tmp_path / "files" / "42"
+    request = "make me a budget sheet as csv"
+    client, seen = _client(_BUDGET, _BUDGET, _BUDGET)
+    _run(tmp_path, request, client=client, source_message_id="1")
+    original = {path.name: path.read_bytes() for path in folder.iterdir()}
+    move = getattr(Path, method)
+    xlsx_published = []
+
+    def fail_publish(path: Path, target: Path) -> Path:
+        if target == folder / failed_file:
+            xlsx_published.append((folder / "Budget-v2.xlsx").exists())
+            raise OSError("publish failed")
+        return move(path, target)
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        pytest.fail("Delivery started before the version was committed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, method, fail_publish)
+        patch.setattr(turn, "send_telegram_file", fake_send)
+        assert _run(tmp_path, request, client=client, source_message_id="2", channel="telegram") == turn.FAILED
+    assert xlsx_published == [True]
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == original
+
+    reply = _run(tmp_path, request, client=client, source_message_id="2")
+    assert "Budget-v2.xlsx" in reply
+    assert _run(tmp_path, request, client=client, source_message_id="2") == reply
+    assert len(seen) == 3 and not list(folder.glob("*v3*"))
+
+
 def test_telegram_send_failure_is_honest_and_retried(
     tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -157,6 +211,34 @@ def test_telegram_send_failure_is_honest_and_retried(
     assert "Sent Budget-v1.xlsx" in _run(tmp_path, "make me a budget sheet", **kwargs)
     _run(tmp_path, "make me a budget sheet", **kwargs)
     assert sent == ["Budget-v1.xlsx", "Budget-v1.xlsx"]
+
+
+def test_delivery_state_write_failure_does_not_create_another_version(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "files" / "42"
+    state_path = folder / "state.json"
+    replace = Path.replace
+
+    def fail_replace(path: Path, target: Path) -> Path:
+        if target == state_path:
+            raise OSError("delivery state write failed")
+        return replace(path, target)
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        record = json.loads(state_path.read_text())["turns"]["9"]
+        assert record["files"] == [path.name] == ["Budget-v1.xlsx"]
+        assert path.is_file()
+        monkeypatch.setattr(Path, "replace", fail_replace)
+        return True
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    client, seen = _client(_BUDGET)
+    kwargs = {"client": client, "channel": "telegram", "source_message_id": "9"}
+    for _ in range(2):
+        assert "Sent Budget-v1.xlsx" in _run(tmp_path, "make me a budget sheet", **kwargs)
+    assert len(seen) == 1
+    assert {path.name for path in folder.iterdir()} == {"Budget-v1.xlsx", "state.json"}
 
 
 def test_edit_without_a_sheet_falls_through(tmp_path: Path, flag_on: None) -> None:

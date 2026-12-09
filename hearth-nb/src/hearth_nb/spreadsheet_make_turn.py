@@ -7,6 +7,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -117,20 +118,69 @@ def _load_state(path: Path) -> dict[str, Any]:
         return {}
 
 
-def _save_files(spec: Spec, folder: Path, *, as_csv: bool) -> list[Path]:
-    """Write a new version; an existing file is never overwritten."""
+def _save_version(
+    spec: Spec,
+    folder: Path,
+    *,
+    as_csv: bool,
+    summary: str,
+    marker: str | None,
+    source_message_id: str | None,
+) -> dict[str, Any]:
+    """Stage a new version and its retry record before publishing either."""
+    state_path = folder / "state.json"
+    # Another turn may have saved a version while this turn waited for the model.
+    saved = _load_state(state_path)
+    turns = saved.get("turns", {})
+    if source_message_id and source_message_id in turns:
+        return turns[source_message_id]
+
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     stem = re.sub(r"[^\w-]+", "-", spec.title).strip("-_")[:60] or "spreadsheet"
     version = 1
     while list(folder.glob(f"{stem}-v{version}[.-]*")):
         version += 1
     base = f"{stem}-v{version}"
-    paths = [folder / f"{base}.xlsx"]
-    write_xlsx(spec, paths[0])
-    if as_csv:
-        for i, sheet in enumerate(spec.sheets, 1):
-            paths.append(folder / (f"{base}.csv" if len(spec.sheets) == 1 else f"{base}-{i}.csv"))
-            write_csv(sheet, paths[-1])
-    return paths
+    names = [f"{base}.xlsx"]
+    with TemporaryDirectory(prefix=".spreadsheet-", dir=folder) as staging_dir:
+        staging = Path(staging_dir)  # TemporaryDirectory creates this with mode 0700.
+        write_xlsx(spec, staging / names[0])
+        if as_csv:
+            for i, sheet in enumerate(spec.sheets, 1):
+                name = f"{base}.csv" if len(spec.sheets) == 1 else f"{base}-{i}.csv"
+                write_csv(sheet, staging / name)
+                names.append(name)
+
+        record = {"summary": summary, "files": names}
+        if source_message_id:
+            turns[source_message_id] = record
+        saved.update(spec=spec.model_dump(mode="json"), upload_seen=marker, turns=dict(list(turns.items())[-50:]))
+        staged_state = staging / state_path.name
+        staged_state.write_text(json.dumps(saved), encoding="utf-8")
+
+        published: list[Path] = []
+        try:
+            for name in names:
+                published.append((staging / name).rename(folder / name))
+            staged_state.replace(state_path)
+        except Exception:
+            for path in published:
+                path.unlink(missing_ok=True)
+            raise
+    return record
+
+
+def _mark_delivered(state_path: Path, source_message_id: str) -> None:
+    # Reload after the upload so this update preserves any newer versions.
+    saved = _load_state(state_path)
+    record = saved.get("turns", {}).get(source_message_id)
+    if record is None:
+        return
+    record["sent"] = True
+    with TemporaryDirectory(prefix=".spreadsheet-", dir=state_path.parent) as staging_dir:
+        staged_state = Path(staging_dir) / state_path.name
+        staged_state.write_text(json.dumps(saved), encoding="utf-8")
+        staged_state.replace(state_path)
 
 
 async def _deliver(record: dict[str, Any], folder: Path, chat_id: str, channel: str) -> str:
@@ -166,9 +216,9 @@ async def try_make_spreadsheet_turn(
     if not creating and (not _EDIT.match(text) or _NOT_A_SHEET.search(text)):
         return None
     folder = Path(settings.data_dir) / "files" / safe_file_key(chat_id)
-    saved = _load_state(folder / "state.json")
-    turns: dict[str, Any] = saved.get("turns", {})
-    record = turns.get(source_message_id or "")
+    state_path = folder / "state.json"
+    saved = _load_state(state_path)
+    record = saved.get("turns", {}).get(source_message_id or "")
     if record is None:
         base: Spec | None = None
         from_upload = False
@@ -210,19 +260,24 @@ async def try_make_spreadsheet_turn(
                 summary = "I made a new version and left the original unchanged."
                 if from_upload:
                     summary += " It has the first sheet's values only, not your file's formulas or formatting."
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            paths = _save_files(spec, folder, as_csv=bool(re.search(r"\bcsv\b", text, re.IGNORECASE)))
+            record = _save_version(
+                spec,
+                folder,
+                as_csv=bool(re.search(r"\bcsv\b", text, re.IGNORECASE)),
+                summary=summary,
+                marker=marker,
+                source_message_id=source_message_id,
+            )
         except Exception as exc:
             logger.warning("make_spreadsheet failed error_type=%s", type(exc).__name__)
             return _finish(state, tracing_hook, FAILED, ok=False)
-        record = {"summary": summary, "files": [p.name for p in paths]}
-        saved["spec"] = spec.model_dump(mode="json")
-        saved["upload_seen"] = marker
+    was_sent = record.get("sent")
     reply = await _deliver(record, folder, chat_id, channel)
-    if source_message_id:
-        turns[source_message_id] = record
-    saved["turns"] = dict(list(turns.items())[-50:])
-    (folder / "state.json").write_text(json.dumps(saved), encoding="utf-8")
+    if source_message_id and not was_sent and record.get("sent"):
+        try:
+            _mark_delivered(state_path, source_message_id)
+        except OSError as exc:
+            logger.warning("make_spreadsheet delivery state update failed error_type=%s", type(exc).__name__)
     return _finish(state, tracing_hook, reply, ok=channel != "telegram" or record["sent"])
 
 
