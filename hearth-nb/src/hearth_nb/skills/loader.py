@@ -90,7 +90,8 @@ def register_skill_enable_executor(gate: ApprovalGate, data_dir: Path) -> SkillR
 
 
 def format_enabled_skills_prompt(runtime: SkillRuntime) -> str:
-    enabled = runtime.registry.list_enabled()
+    # Routines run from code (skills/routines.py), never as model playbooks.
+    enabled = [s for s in runtime.registry.list_enabled() if s.proposed_by != "routine"]
     lines = [
         "Enabled skills (user-approved). For a task that uses one of these, "
         "call invoke_skill(skill_id=...) before following its playbook:"

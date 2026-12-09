@@ -545,6 +545,8 @@ def _send_privacy_redaction_for_turn(
 ) -> bool:
     from hearth_nb.send.privacy import send_privacy_redaction_needed
 
+    if tracing_hook.misrouted_outbound_send_redact:
+        return True
     if send_privacy_redaction_needed(
         tools_invoked=tracing_hook.tools_invoked,
         send_approval_in_turn=tracing_hook.send_approval_in_turn,
@@ -567,6 +569,10 @@ def _remember_turn(
     """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
+    from hearth_nb.send.privacy import outbound_send_user_storage_redaction_enabled
+
+    if not redact_send_history and outbound_send_user_storage_redaction_enabled(user_text):
+        redact_send_history = True
     if redact_send_history:
         from hearth_nb.send.privacy import (
             redact_send_trace_final_reply,
@@ -603,6 +609,34 @@ def _remember_turn(
     )
 
 
+def _log_redacted_send_approval_turn(
+    settings: HearthSettings,
+    *,
+    chat_id: str,
+    trace_channel: str,
+    user_text: str,
+    reply: str,
+) -> None:
+    from hearth_nb import tracing as trace_db_mod
+    from hearth_nb.send.privacy import (
+        mark_send_trace_user_message_redacted,
+        redact_send_trace_final_reply,
+        redact_send_trace_user_message,
+    )
+
+    stored_user = redact_send_trace_user_message(user_text, is_send_turn=True)
+    with trace_db_mod.turn_trace(
+        settings,
+        source="hearth-nb",
+        channel=trace_channel,
+        chat_id=chat_id,
+        user_message=stored_user,
+    ) as traced:
+        if traced.enabled:
+            mark_send_trace_user_message_redacted(traced)
+            traced.final_reply = redact_send_trace_final_reply(reply, is_send_turn=True)
+
+
 def remember_channel_turn(settings: HearthSettings, chat_id: str, user_text: str, reply: str) -> None:
     """Store a completed turn that never entered ``chat`` (approval, help)."""
     if not settings.thread_history_enabled or not (reply or "").strip():
@@ -635,7 +669,10 @@ async def chat(
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
+    from hearth_nb.approvals import bind_approval_user_id, current_approval_user_id
     from hearth_nb.skills import loader as skill_loader
+
+    bind_approval_user_id(str(user_id if user_id is not None else chat_id))
 
     if approval_gate is None and skill_loader.skills_enabled_from_env():
         from hearth_nb.channels.telegram_approvals import approval_gate_for
@@ -654,10 +691,44 @@ async def chat(
             and pending_before.action_type == "send_outbound_message"
         )
         approval_user = str(user_id or current_approval_user_id(chat_id))
+        if send_approval_turn:
+            from hearth_nb.send_turn import redraft_pending_send_from_edit
+
+            edit_reply = await redraft_pending_send_from_edit(
+                user_text,
+                pending=pending_before,
+                approval_gate=approval_gate,
+                chat_id=chat_id,
+                acting_user_id=approval_user,
+            )
+            if edit_reply is not None:
+                if send_approval_turn:
+                    _log_redacted_send_approval_turn(
+                        settings,
+                        chat_id=chat_id,
+                        trace_channel=trace_channel,
+                        user_text=user_text,
+                        reply=edit_reply,
+                    )
+                _remember_turn(
+                    history,
+                    user_text,
+                    edit_reply,
+                    redact_send_history=send_approval_turn,
+                )
+                return edit_reply
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
         )
         if pending_reply is not None:
+            if send_approval_turn:
+                _log_redacted_send_approval_turn(
+                    settings,
+                    chat_id=chat_id,
+                    trace_channel=trace_channel,
+                    user_text=user_text,
+                    reply=pending_reply,
+                )
             _remember_turn(
                 history,
                 user_text,
@@ -846,18 +917,23 @@ async def chat(
         state.user_text = user_text
     intent_label = intent.value if intent is not None else ""
     from hearth_nb.send.privacy import (
+        SEND_TRACE_USER_MESSAGE,
         mark_send_trace_user_message_redacted,
         redact_send_trace_final_reply,
         send_privacy_redaction_needed,
+        trace_user_message_for_privacy,
     )
 
+    trace_user_line = trace_user_message_for_privacy(user_text)
     with trace_db.turn_trace(
         settings,
         source="hearth-nb",
         channel=trace_channel,
         chat_id=chat_id,
-        user_message=user_text,
+        user_message=trace_user_line,
     ) as traced:
+        if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
+            mark_send_trace_user_message_redacted(traced)
         if file_turn is not None and file_turn.reply is not None:  # HEA-52: no model
             await provider.aclose()
             set_reminder_turn_context(None)
@@ -895,6 +971,8 @@ async def chat(
             tool_profile=turn_route.tool_profile,
             intent=intent_label,
         )
+        if trace_user_line == SEND_TRACE_USER_MESSAGE:
+            tracing_hook.note_misrouted_outbound_send_redaction()
         user_message_for_model = model_user_text if model_user_text is not None else user_text
         if meal is not None:
             research_tool = None
@@ -942,6 +1020,24 @@ async def chat(
                     traced.tools_invoked = list(tracing_hook.tools_invoked)
                 _remember_turn(history, user_text, draft_reply)
                 return draft_reply
+        from hearth_nb import package_tracking  # HEA-100: fixed path, no model
+
+        if package_tracking.package_tracking_enabled() and model_user_text is None and doc_view is None:
+            package_reply = await package_tracking.handle_package_turn(
+                user_text, chat_id=chat_id, data_dir=settings.data_dir
+            )
+            if package_reply is not None:
+                tracing_hook.record_deterministic_tool(package_tracking.TOOL_NAME)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+                if traced.enabled:
+                    traced.final_reply = package_reply
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(history, user_text, package_reply)
+                return package_reply
         if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
