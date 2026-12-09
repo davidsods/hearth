@@ -108,9 +108,7 @@ def _bound_confirmation_pattern() -> re.Pattern[str]:
 
 
 def pending_confirm_delivered(pending: "PendingAction") -> bool:
-    if pending.payload.get("confirm_delivered_at"):
-        return True
-    return pending.confirm_shown
+    return bool(pending.payload.get("confirm_delivered_at"))
 
 
 def parse_bound_confirmation(text: str) -> tuple[bool, str | None] | None:
@@ -712,6 +710,8 @@ class ApprovalGate:
             return _EXPIRED_MESSAGE
         if kind == "forged":
             return _FORGED_MESSAGE
+        if kind == "gone":
+            return _FORGED_MESSAGE
         if kind == "in_flight":
             if row and row.outcome_message:
                 return row.outcome_message
@@ -859,8 +859,10 @@ class ApprovalGate:
             chat_id=str(chat_id),
             user_id=user_id,
         )
-        if kind == "gone" and pending is not None:
-            return _stale_approval_reply(pending)
+        if kind == "gone":
+            if pending is not None:
+                return _stale_approval_reply(pending)
+            return _FORGED_MESSAGE
         return self._handle_claim_execute(kind, claimed)
 
     def _handle_bound_reply(
@@ -893,6 +895,8 @@ class ApprovalGate:
                 chat_id=str(chat_id),
                 user_id=user_id,
             )
+            if kind == "gone":
+                return _stale_approval_reply(pending)
             return self._handle_claim_execute(kind, claimed)
 
         if not approved:

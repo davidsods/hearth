@@ -1421,3 +1421,68 @@ def test_request_b_before_a_confirm_delivered_plain_yes_runs_nothing(
     assert reply is not None
     assert "Lights On" in reply
     assert fake.runs == []
+
+
+def test_yes_bound_id_after_no_refuses_without_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals import _FORGED_MESSAGE
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.shortcuts import register_shortcut_gate_executor
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "deny.db"))
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+    register_shortcut_gate_executor(gate)
+    gate.request(
+        "deny",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+    )
+    pending = gate.get_pending("deny")
+    assert pending is not None
+    approval_id = pending.action_id
+    gate.mark_confirm_shown("deny")
+    deny = gate.handle_user_reply("deny", f"no:{approval_id}")
+    assert deny is not None and "Cancelled" in deny
+    assert gate.get_pending("deny") is None
+    yes_again = gate.handle_user_reply("deny", f"yes:{approval_id}")
+    assert yes_again == _FORGED_MESSAGE
+    assert fake.runs == []
+
+
+def test_yes_old_id_after_replacement_refuses_without_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.shortcuts import register_shortcut_gate_executor
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "replace.db"))
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+    register_shortcut_gate_executor(gate)
+    gate.request(
+        "repl",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+    )
+    first = gate.get_pending("repl")
+    assert first is not None
+    old_id = first.action_id
+    gate.request(
+        "repl",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Lights On'? yes/no",
+        payload={"name": "Lights On", "shortcut_uuid": _LIGHTS_ON_ID},
+    )
+    gate.mark_confirm_shown("repl")
+    reply = gate.handle_user_reply("repl", f"yes:{old_id}")
+    assert reply is not None and "no longer valid" in reply
+    assert fake.runs == []

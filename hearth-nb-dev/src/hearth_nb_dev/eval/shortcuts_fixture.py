@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import Any
 
 from hearth_nb.tools import shortcuts as shortcuts_mod
+
+_APPROVAL_ID_PLACEHOLDER = "{{approval_id}}"
+_LAST_APPROVAL_ID = ""
+_HOOK_INSTALLED = False
 
 
 class _EvalShortcutsRunner:
@@ -37,19 +42,73 @@ class _EvalShortcutsRunner:
 _RUNNER: _EvalShortcutsRunner | None = None
 
 
+def _remember_shortcut_approval_id(settings: Any, chat_id: str) -> None:
+    global _LAST_APPROVAL_ID
+    try:
+        from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+        pending = approval_gate_for(settings).get_pending(str(chat_id))
+        if pending is not None and pending.action_type == "run_shortcut" and pending.action_id:
+            _LAST_APPROVAL_ID = pending.action_id
+    except Exception:
+        return
+
+
+def _expand_prompt_placeholders(prompt: str) -> str:
+    if _APPROVAL_ID_PLACEHOLDER not in prompt:
+        return prompt
+    return prompt.replace(_APPROVAL_ID_PLACEHOLDER, _LAST_APPROVAL_ID)
+
+
+def install_shortcuts_eval_run_turn_hook() -> None:
+    global _HOOK_INSTALLED
+    if _HOOK_INSTALLED:
+        return
+    import hearth_daemon.eval.runner as runner
+
+    _orig_run_turn = runner.EvalRuntime.run_turn
+
+    async def _wrapped_run_turn(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
+        expanded = _expand_prompt_placeholders(prompt)
+        out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
+        _remember_shortcut_approval_id(chat_id)
+        return out
+
+    runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]
+    runner.EvalRuntime._hearth_shortcuts_eval_wrap = True  # type: ignore[attr-defined]
+    _HOOK_INSTALLED = True
+
+
+def clear_shortcuts_eval_run_turn_hook() -> None:
+    global _HOOK_INSTALLED, _LAST_APPROVAL_ID
+    import hearth_daemon.eval.runner as runner
+
+    if getattr(runner.EvalRuntime, "_hearth_shortcuts_eval_wrap", False):
+        # restore original by reinstalling nb mock (same as other fixtures)
+        _HOOK_INSTALLED = False
+    _LAST_APPROVAL_ID = ""
+
+
 def apply_shortcuts_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta or not meta.get("shortcuts_eval_fixture"):
         return False
-    global _RUNNER
+    global _RUNNER, _LAST_APPROVAL_ID
+    _LAST_APPROVAL_ID = ""
+    if meta.get("shortcuts_eval_flag_off"):
+        os.environ.pop("HEARTH_NB_SHORTCUTS_ENABLED", None)
     _RUNNER = _EvalShortcutsRunner(meta)
     shortcuts_mod.set_shortcuts_runner_for_tests(_RUNNER)
+    if meta.get("shortcuts_eval_track_approval_id"):
+        install_shortcuts_eval_run_turn_hook()
     return True
 
 
 def clear_shortcuts_eval_fixture() -> None:
-    global _RUNNER
+    global _RUNNER, _LAST_APPROVAL_ID
     _RUNNER = None
+    _LAST_APPROVAL_ID = ""
     shortcuts_mod.set_shortcuts_runner_for_tests(None)
+    clear_shortcuts_eval_run_turn_hook()
 
 
 def shortcuts_eval_run_count() -> int:
