@@ -211,7 +211,10 @@ def _index_file(
     if not stat.S_ISREG(info.st_mode) or path.resolve() != path:
         return
     key = str(path)
-    stamp = repr((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    # Rebuild passages and embeddings written before index-time sanitization.
+    stamp = repr((
+        "sanitized-v1", info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    ))
     if known.get(key) == stamp:
         del known[key]
         return
@@ -224,9 +227,10 @@ def _index_file(
         max_stored_chars=DOCUMENT_MAX_STORED_CHARS_DEFAULT,
         pdf_page_numbers=pages,
     )
+    segments = map(sanitize_document_text, result.segments)
     chunks = [
         (pages[i] if pages else None, segment[start:start + 1000].strip())
-        for i, segment in enumerate(result.segments)
+        for i, segment in enumerate(segments)
         for start in range(0, len(segment), 850)
         if segment[start:start + 1000].strip()
     ]
@@ -310,6 +314,8 @@ class SearchMyFiles:
 def _answer(ollama: Ollama, query: str, passages: Sequence[Passage], model: str) -> str:
     if not passages:
         return NO_ANSWER
+    # Validate the model's quote against the same sanitized text it received.
+    passages = [Passage(p.path, p.page, sanitize_document_text(p.text)) for p in passages]
     result = ollama.quote(query, passages, model)
     source, quote = result["source"], result["quote"]
     if type(source) is not int or not 1 <= source <= len(passages):
