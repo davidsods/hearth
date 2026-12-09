@@ -11,6 +11,23 @@ import re
 from collections import Counter
 
 _TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{2,}")
+_SECTION_LABEL = r"section[ \t]+#?[ \t]*([0-9]+(?:\.[0-9]+)*|[ivxlc]+)(?!\w|\.[0-9])"
+_SECTION_REFERENCE = re.compile(r"\b" + _SECTION_LABEL, re.IGNORECASE)
+_SECTION_HEADING = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]+)?" + _SECTION_LABEL, re.IGNORECASE | re.MULTILINE
+)
+
+
+def section_heading_offset(query: str, document: str) -> int | None:
+    """Find the heading for a single explicit section reference."""
+    requested = {match.group(1).casefold() for match in _SECTION_REFERENCE.finditer(query)}
+    if len(requested) != 1:
+        return None
+    (number,) = requested
+    for heading in _SECTION_HEADING.finditer(document):
+        if heading.group(1).casefold() == number:
+            return heading.start()
+    return None
 
 
 def tokenize(text: str) -> list[str]:

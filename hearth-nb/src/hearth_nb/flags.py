@@ -100,6 +100,7 @@ def _evaluate_kind(kind: FlagKind, name: str, *, default: bool) -> bool:
 
 
 _FLAG_SPECS: tuple[FlagSpec, ...] = (
+    FlagSpec("HEARTH_NB_APPLE_NOTES_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-112"),
     FlagSpec("HEARTH_NB_BACKUP_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-105"),
     FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
     FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
@@ -148,6 +149,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-178",
     ),
+    FlagSpec("HEARTH_NB_FILE_READ", FlagKind.OPT_IN_STRICT, False, "HEA-52"),
     FlagSpec(
         "HEARTH_NB_FILE_SEARCH_ENABLED",
         FlagKind.FILE_SEARCH,
@@ -210,6 +212,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-176",
     ),
+    FlagSpec("HEARTH_NB_PACKAGE_TRACKING_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-100"),
     FlagSpec(
         "HEARTH_NB_PERSISTED_APPROVALS_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
@@ -253,6 +256,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-171",
     ),
+    FlagSpec("HEARTH_NB_ROUTINES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-56"),
     FlagSpec(
         "HEARTH_NB_SEND_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,

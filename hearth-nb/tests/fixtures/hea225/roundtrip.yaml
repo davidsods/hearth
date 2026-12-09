@@ -1,0 +1,20 @@
+name: hea225-numbered-document-sections
+metadata:
+  source: HEA-225
+cases:
+  - name: hea225_upload_long_document
+    document: hearth-nb/tests/fixtures/hea225/long-sections.txt
+    caption: "What is the marker word in section 1?"
+    expect_regex: '\bORCHID-4011\b'
+    max_latency_s: 90
+    expect_no_tools: true
+  - name: hea225_find_section_2
+    message: "What is the marker word in section 2?"
+    expect_regex: '\bVERMILION-6072\b'
+    max_latency_s: 90
+    expect_no_tools: true
+  - name: hea225_find_section_3
+    message: "Which marker word is in section 3?"
+    expect_regex: '\bCOBALT-2082\b'
+    max_latency_s: 90
+    expect_no_tools: true
