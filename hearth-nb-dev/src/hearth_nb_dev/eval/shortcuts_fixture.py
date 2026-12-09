@@ -64,14 +64,26 @@ def ensure_shortcuts_eval_multiturn_allowed() -> None:
     _MULTITURN_PATCHED = True
 
 
+def _clear_approval_gate_cache() -> None:
+    from hearth_nb.channels import telegram_approvals
+
+    telegram_approvals._GATES.clear()
+
+
 def _remember_shortcut_approval_id(settings: Any, chat_id: str) -> None:
     global _LAST_APPROVAL_ID
     try:
         from hearth_nb.channels.telegram_approvals import approval_gate_for
 
-        pending = approval_gate_for(settings).get_pending(str(chat_id))
+        gate = approval_gate_for(settings)
+        pending = gate.get_pending(str(chat_id))
         if pending is not None and pending.action_type == "run_shortcut" and pending.action_id:
             _LAST_APPROVAL_ID = pending.action_id
+            return
+        if gate._persisted:
+            aid = gate.store.latest_run_shortcut_id(str(chat_id))
+            if aid:
+                _LAST_APPROVAL_ID = aid
     except Exception:
         return
 
@@ -116,6 +128,7 @@ def apply_shortcuts_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         return False
     global _RUNNER, _LAST_APPROVAL_ID
     _LAST_APPROVAL_ID = ""
+    _clear_approval_gate_cache()
     if meta.get("shortcuts_eval_flag_off"):
         os.environ.pop("HEARTH_NB_SHORTCUTS_ENABLED", None)
     _RUNNER = _EvalShortcutsRunner(meta)
@@ -131,6 +144,7 @@ def clear_shortcuts_eval_fixture() -> None:
     _RUNNER = None
     _LAST_APPROVAL_ID = ""
     shortcuts_mod.set_shortcuts_runner_for_tests(None)
+    _clear_approval_gate_cache()
     clear_shortcuts_eval_run_turn_hook()
 
 

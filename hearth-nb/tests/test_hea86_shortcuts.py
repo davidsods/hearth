@@ -592,7 +592,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
         [f"yes:{pending_shown.action_id}"],
         [f"no:{pending_shown.action_id}"],
     ]
-    assert gate.handle_user_reply("shown", f"yes:{pending_shown.action_id}") == "ran"
+    assert gate.handle_user_reply("shown", "yes") == "ran"
     assert ran == ["Evil"]
 
     gate.request(

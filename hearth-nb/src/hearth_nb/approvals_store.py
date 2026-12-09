@@ -392,6 +392,16 @@ class ApprovalsStore:
     def has_pending(self, chat_id: str) -> bool:
         return self.get_pending_for_chat(chat_id) is not None
 
+    def latest_run_shortcut_id(self, chat_id: str) -> str | None:
+        """Most recent ``run_shortcut`` row for a chat (any status), for eval id tracking."""
+        with self._lock:
+            raw = self._conn.execute(
+                "SELECT id FROM approvals WHERE chat_id=? AND tool=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (str(chat_id), "run_shortcut"),
+            ).fetchone()
+        return str(raw[0]) if raw else None
+
     def update_extra(self, approval_id: str, extra: dict[str, Any]) -> None:
         with self._lock:
             self._conn.execute(
