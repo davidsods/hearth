@@ -48,6 +48,10 @@ SHORTCUT_EGRESS_NOTE = (
     "messages, open URLs, or call other apps. An empty host list does not mean "
     "the run stayed on-device."
 )
+MAPKIT_DIRECTIONS_EGRESS_NOTE = (
+    "travel_time and search_nearby invoke the mapkit-directions helper, which may "
+    "reach Apple Maps. An empty host list does not mean the run stayed on-device."
+)
 LOCAL_ONLY_EGRESS_TOOLS = frozenset({
     "list_shortcuts",
     "run_shortcut",
@@ -360,7 +364,7 @@ def local_only_egress_tool(tool: str) -> Iterator[None]:
     """
     if tool not in LOCAL_ONLY_EGRESS_TOOLS:
         raise ValueError(
-            f"{tool!r} is not a subprocess CLI span "
+            f"{tool!r} is not a subprocess CLI tool span "
             f"({SHORTCUT_EGRESS_NOTE} {MAPKIT_DIRECTIONS_EGRESS_NOTE})"
         )
     call_id = secrets.token_hex(8)

@@ -28,7 +28,12 @@ from hearth_nb.directions.runtime import (
 )
 from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
-from hearth_nb.egress_policy import LOCAL_ONLY_EGRESS_TOOLS, summarize
+from hearth_nb.egress_policy import (
+    LOCAL_ONLY_EGRESS_TOOLS,
+    MAPKIT_DIRECTIONS_EGRESS_NOTE,
+    local_only_egress_tool,
+    summarize,
+)
 from hearth_nb.tools.directions import TravelTimeTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 
@@ -173,6 +178,13 @@ def test_nearby_pharmacy_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path) -> N
     body = run_search_nearby(category="pharmacy")
     assert "CVS Pharmacy" in body
     assert "maps.apple.com" in body
+
+
+def test_local_only_egress_unknown_tool_includes_mapkit_note() -> None:
+    with pytest.raises(ValueError, match="mapkit-directions") as exc:
+        with local_only_egress_tool("search_web"):
+            pass
+    assert MAPKIT_DIRECTIONS_EGRESS_NOTE in str(exc.value)
 
 
 def test_travel_time_tool_records_local_only_egress_span(
