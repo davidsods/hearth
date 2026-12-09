@@ -286,6 +286,7 @@ def user_message_requests_non_document_action(text: str) -> bool:
         TurnIntent.SKILL,
         TurnIntent.GATED_SEND,
         TurnIntent.WEB_RESEARCH,
+        TurnIntent.TRAVEL_DIRECTIONS,
         TurnIntent.PREFERENCE_SAVE,
         TurnIntent.PREFERENCE_INCOMPLETE,
         TurnIntent.PREFERENCE_LIST,
