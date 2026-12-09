@@ -40,7 +40,7 @@ from hearth_nb.ollama_defaults import (
     resolve_default_base_ollama_model,
 )
 from hearth_nb.approvals import ApprovalGate
-from hearth_nb.intent_router import resolve_turn_route
+from hearth_nb import intent_router as _intent_router_mod
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.tracing_hook import TracingHook
@@ -57,6 +57,11 @@ from hearth_nb.thread_history import ThreadHistory, thread_history_enabled
 from hearth_nb.turn_trace import current_turn
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
+async def resolve_turn_route(*args, **kwargs):
+    """Indirection so callers and tests use ``app.resolve_turn_route``."""
+    return await _intent_router_mod.resolve_turn_route(*args, **kwargs)
+
+
 TOOL_TURN_TEMPERATURE = 0.2
 # Nanobot context governance only: old engine never sent max_tokens (PR #126 / hearth_daemon).
 HEARTH_NB_CONTEXT_MAX_OUTPUT_RESERVE = 0
