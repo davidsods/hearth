@@ -34,6 +34,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_NOTES_ENABLED` | off | HEA-149 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |
+| `HEARTH_NB_PACKAGE_TRACKING_ENABLED` | off | HEA-100 |  |
 | `HEARTH_NB_PERSISTED_APPROVALS_ENABLED` | off | HEA-239 |  |
 | `HEARTH_NB_PHOTOS_ENABLED` | off | HEA-87 |  |
 | `HEARTH_NB_PHOTO_OCR_PERSIST` | off | HEA-243 |  |
@@ -41,6 +42,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_PROGRESS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_REMINDERS_ENABLED` | off | HEA-60 |  |
 | `HEARTH_NB_REWRITE_ENABLED` | off | HEA-171 |  |
+| `HEARTH_NB_ROUTINES_ENABLED` | off | HEA-56 |  |
 | `HEARTH_NB_SEND_ENABLED` | off | HEA-53 |  |
 | `HEARTH_NB_SHEETS_ENABLED` | off | HEA-89 |  |
 | `HEARTH_NB_SHORTCUTS_ENABLED` | off | HEA-86 |  |

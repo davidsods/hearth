@@ -216,7 +216,7 @@ class SkillRegistry:
             shutil.rmtree(self.skills_root, ignore_errors=True)
             self.skills_root.mkdir(parents=True, exist_ok=True)
 
-    def create_draft(self, *, name: str, description: str, instructions_md: str, skill_id: str | None = None) -> SkillRecord:
+    def create_draft(self, *, name: str, description: str, instructions_md: str, skill_id: str | None = None, proposed_by: str = "agent") -> SkillRecord:
         sid = validate_skill_id(skill_id) if skill_id else slugify_skill_id(name)
         assert_custom_skill_may_be_proposed(sid)
         if self.get(sid):
@@ -227,7 +227,7 @@ class SkillRegistry:
             self._conn.execute(
                 "INSERT INTO skills VALUES (?,?,?,?,?,?,?,?,?)",
                 (sid, pkg.name, pkg.description, "draft", pkg.instructions_md,
-                 json.dumps({"id": sid}), "agent", created, None),
+                 json.dumps({"id": sid}), proposed_by, created, None),
             )
             self._conn.commit()
             row = self._conn.execute("SELECT * FROM skills WHERE id=?", (sid,)).fetchone()

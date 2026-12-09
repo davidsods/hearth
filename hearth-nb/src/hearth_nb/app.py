@@ -907,6 +907,24 @@ async def chat(
                     traced.tools_invoked = list(tracing_hook.tools_invoked)
                 _remember_turn(history, user_text, draft_reply)
                 return draft_reply
+        from hearth_nb import package_tracking  # HEA-100: fixed path, no model
+
+        if package_tracking.package_tracking_enabled() and model_user_text is None and doc_view is None:
+            package_reply = await package_tracking.handle_package_turn(
+                user_text, chat_id=chat_id, data_dir=settings.data_dir
+            )
+            if package_reply is not None:
+                tracing_hook.record_deterministic_tool(package_tracking.TOOL_NAME)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+                if traced.enabled:
+                    traced.final_reply = package_reply
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(history, user_text, package_reply)
+                return package_reply
         if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
