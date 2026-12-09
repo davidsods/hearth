@@ -63,6 +63,40 @@ def parse_user_send_phrase(text: str) -> SendRequest | None:
     return None
 
 
+def parse_send_edit_phrase(text: str) -> str | None:
+    """Extract a new outbound body after the user edits a send draft (no model)."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    patterns = (
+        re.compile(r"^\s*change\s+it\s+to\s*:\s*(.+)\s*$", re.IGNORECASE | re.DOTALL),
+        re.compile(r"^\s*make\s+it\s+say\s*:\s*(.+)\s*$", re.IGNORECASE | re.DOTALL),
+        re.compile(r"^\s*make\s+it\s+say\s+(.+)\s*$", re.IGNORECASE | re.DOTALL),
+        re.compile(r"^\s*edit\s*:\s*(.+)\s*$", re.IGNORECASE | re.DOTALL),
+    )
+    for pattern in patterns:
+        m = pattern.match(stripped)
+        if m:
+            body = m.group(1).strip()
+            return body if body else None
+    return None
+
+
+def user_message_is_nb_outbound_send_request(text: str) -> bool:
+    """True when HEA-53 send should handle this text instead of Mail stubs."""
+    from hearth_nb.send.flags import nb_send_enabled
+    from hearth_nb.tools.catalog import tool_name_offered_to_model
+
+    if not nb_send_enabled() or not tool_name_offered_to_model("send_outbound_message"):
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if parse_user_send_phrase(stripped) is not None:
+        return True
+    return user_message_requests_nb_send(stripped)
+
+
 def user_message_requests_nb_send(text: str) -> bool:
     stripped = text.strip()
     if not stripped:

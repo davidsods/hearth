@@ -205,6 +205,14 @@ async def search_web(query: str, *, max_results: int = 5) -> str:
     return await to_thread_with_context(search_web_sync, query, max_results=max_results)
 
 
+def _research_page_request_headers() -> dict[str, str]:
+    return {"User-Agent": HEARTH_HTTP_USER_AGENT}
+
+
+_REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_HTTPS_PROXY_REDIRECT_HOPS = 8
+
+
 def _record_research_redirects(response: httpx.Response) -> None:
     for prior in response.history:
         location = prior.headers.get("location")
@@ -216,24 +224,71 @@ def _record_research_redirects(response: httpx.Response) -> None:
             log_tool_redirect("research_web_page", from_host, to_host)
 
 
-def _research_page_request_headers() -> dict[str, str]:
-    return {"User-Agent": HEARTH_HTTP_USER_AGENT}
+def _egress_proxy_fetch_enabled() -> bool:
+    from hearth_nb.http_egress import egress_http_proxy_url
+
+    return egress_http_proxy_url() is not None
+
+
+def _fetch_https_page_legacy(url: str, *, max_bytes: int) -> HttpsFetchResult:
+    response = httpx.get(
+        url,
+        follow_redirects=True,
+        timeout=8.0,
+        headers=_research_page_request_headers(),
+    )
+    _record_research_redirects(response)
+    response.raise_for_status()
+    text = response.text
+    if len(text) > max_bytes:
+        text = text[:max_bytes]
+    return HttpsFetchResult(ok=True, text=text or "(empty page)")
+
+
+def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
+    from hearth_nb.egress_enforce import active_proxy_span_id
+    from hearth_nb.egress_proxy_client import permit_ipc_configured
+    from hearth_nb.egress_proxy_client import request_redirect_host
+    from hearth_nb.http_egress import httpx_client_extra_kwargs
+
+    current = url
+    with httpx.Client(
+        follow_redirects=False,
+        timeout=8.0,
+        headers=_research_page_request_headers(),
+        **httpx_client_extra_kwargs(),
+    ) as client:
+        for _hop in range(_MAX_HTTPS_PROXY_REDIRECT_HOPS):
+            response = client.get(current)
+            if response.status_code in _REDIRECT_STATUS_CODES:
+                location = response.headers.get("location")
+                if not location:
+                    return HttpsFetchResult(ok=False, status_code=response.status_code)
+                from_host = host_from_https_url(current)
+                next_url = urljoin(current, location)
+                to_host = host_from_https_url(next_url)
+                if not to_host:
+                    return HttpsFetchResult(ok=False, status_code=response.status_code)
+                if from_host:
+                    log_tool_redirect("research_web_page", from_host, to_host)
+                elif permit_ipc_configured():
+                    if not request_redirect_host(active_proxy_span_id(), to_host):
+                        return HttpsFetchResult(ok=False)
+                current = next_url
+                continue
+            response.raise_for_status()
+            text = response.text
+            if len(text) > max_bytes:
+                text = text[:max_bytes]
+            return HttpsFetchResult(ok=True, text=text or "(empty page)")
+    return HttpsFetchResult(ok=False)
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
     try:
-        response = httpx.get(
-            url,
-            follow_redirects=True,
-            timeout=8.0,
-            headers=_research_page_request_headers(),
-        )
-        _record_research_redirects(response)
-        response.raise_for_status()
-        text = response.text
-        if len(text) > max_bytes:
-            text = text[:max_bytes]
-        return HttpsFetchResult(ok=True, text=text or "(empty page)")
+        if _egress_proxy_fetch_enabled():
+            return _fetch_https_page_proxy_hops(url, max_bytes=max_bytes)
+        return _fetch_https_page_legacy(url, max_bytes=max_bytes)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code if exc.response is not None else None
         return HttpsFetchResult(ok=False, status_code=code)
@@ -248,7 +303,7 @@ def fetch_https_page_sync(url: str, *, max_bytes: int = 32_000) -> str:
     return result.text
 
 
-async def fetch_https_page_result(url: str) -> HttpsFetchResult:
+async def fetch_https_page_result(url: str, *, max_bytes: int | None = None) -> HttpsFetchResult:
     hook = _EVAL_FETCH.get()
     if hook is not None:
         overridden = await hook(url)
@@ -256,7 +311,8 @@ async def fetch_https_page_result(url: str) -> HttpsFetchResult:
             if isinstance(overridden, HttpsFetchResult):
                 return overridden
             return HttpsFetchResult(ok=True, text=overridden)
-    return await to_thread_with_context(fetch_https_page_sync_result, url)
+    limit = {} if max_bytes is None else {"max_bytes": max_bytes}
+    return await to_thread_with_context(fetch_https_page_sync_result, url, **limit)
 
 
 async def fetch_https_page(url: str) -> str:

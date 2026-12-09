@@ -139,6 +139,15 @@ def page_plaintext_from_tool_payload(text: str) -> str:
     return _scrub_text(inner)
 
 
+def untrusted_line_allowed_in_model_context(text: str) -> bool:
+    """Whether text is unchanged after the injection scrubber (safe to cite or quote)."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    scrubbed = _scrub_text(stripped)
+    return scrubbed == stripped and not _line_has_injection(stripped)
+
+
 def _wrap_untrusted_page(url: str, plain: str, *, nonce: str | None = None) -> str:
     token = nonce or secrets.token_hex(8)
     return (

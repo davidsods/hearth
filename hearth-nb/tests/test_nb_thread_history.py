@@ -165,11 +165,14 @@ def test_m0004_migration_idempotent_when_storing_turns(model, monkeypatch, tmp_p
     _chat("Hi")
     db = tmp_path / "data" / "nb" / "hearth.db"
     assert db.is_file()
+    from hearth_nb.store.migrate import _MIGRATIONS_BY_VERSION
+
+    expected = sorted(_MIGRATIONS_BY_VERSION)
     rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
-    assert [int(row[0]) for row in rows] == [1, 2, 3, 4, 5]
+    assert [int(row[0]) for row in rows] == expected
     _chat("Again")
     rows = sqlite3.connect(db).execute("SELECT version FROM hearth_schema_version ORDER BY 1").fetchall()
-    assert [int(row[0]) for row in rows] == [1, 2, 3, 4, 5]
+    assert [int(row[0]) for row in rows] == expected
 
 
 @pytest.mark.parametrize("value", [None, "0", "false", "no", "off"])

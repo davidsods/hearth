@@ -75,6 +75,7 @@ class TurnIntent(str, Enum):
     REWRITE_TRANSLATE = "rewrite_translate"
     WEATHER_TIME = "weather_time"
     SPREADSHEET = "spreadsheet"
+    MULTI_STEP_RESEARCH = "multi_step_research"
 
 
 def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None) -> TurnIntent:
@@ -98,6 +99,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if undo_enabled() and user_message_requests_undo(stripped):
         return TurnIntent.UNDO
+
+    from hearth_nb.research_turn import nb_research_enabled, user_message_starts_research_prefix
+
+    if nb_research_enabled() and user_message_starts_research_prefix(stripped):
+        return TurnIntent.MULTI_STEP_RESEARCH
 
     from hearth_nb.rewrite_turn import user_message_requests_rewrite
 
@@ -147,12 +153,16 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if nb_lists_enabled() and user_message_requests_list_action(stripped.replace("’", "'")):
         return TurnIntent.NAMED_LIST
-    if user_message_requests_stub_capability(stripped):
-        return TurnIntent.STUB_CAPABILITY
     from hearth_nb.send.flags import nb_send_enabled
-    from hearth_nb.send.routing import user_message_requests_nb_send
+    from hearth_nb.send.routing import parse_user_send_phrase, user_message_requests_nb_send
     from hearth_nb.tools.gated_send import gated_send_enabled, user_message_requests_gated_send
 
+    if nb_send_enabled() and parse_user_send_phrase(stripped) is not None:
+        if user_message_requests_stub_capability(stripped):
+            return TurnIntent.STUB_CAPABILITY
+        return TurnIntent.GATED_SEND
+    if user_message_requests_stub_capability(stripped):
+        return TurnIntent.STUB_CAPABILITY
     if nb_send_enabled() and user_message_requests_nb_send(stripped):
         return TurnIntent.GATED_SEND
     if gated_send_enabled() and user_message_requests_gated_send(stripped):
@@ -376,6 +386,9 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.WEATHER_TIME:
+        return no_tools_history_omit
+
+    if intent == TurnIntent.MULTI_STEP_RESEARCH:
         return no_tools_history_omit
 
     logger.warning("Unknown turn intent %r for message; falling back to no tools", intent)

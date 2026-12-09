@@ -296,6 +296,9 @@ class ReminderService:
 async def stop_reminder_cron() -> None:
     global _ACTIVE
     stop_goal_cron()
+    from hearth_nb.watch.service import stop_watch_cron
+
+    await stop_watch_cron()
     from hearth_nb.package_tracking import stop_package_watch
 
     stop_package_watch()
@@ -324,7 +327,7 @@ async def ensure_reminder_delivery(
     *,
     goal_delivery: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> ReminderService | None:
-    """Attach Telegram delivery to enabled reminder and goal schedules."""
+    """Attach Telegram (or test) delivery and start cron for pending rows."""
     if goals_enabled():
         from hearth_nb.channels.telegram import telegram_chat_allowed
 
@@ -340,6 +343,9 @@ async def ensure_reminder_delivery(
             await ensure_goal_cron(settings.data_dir, deliver_goal)
         except Exception:
             _LOG.warning("Could not start goal check-ins")
+    from hearth_nb.watch.service import ensure_watch_delivery
+
+    await ensure_watch_delivery(settings, deliver)  # HEA-88; no-op when its flag is off
     from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
 
     start_package_watch(settings, deliver)
