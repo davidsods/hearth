@@ -9,7 +9,8 @@ from __future__ import annotations
 TOOL_IMPACT_BY_NAME: dict[str, str] = {
     "send_outbound_message": "outbound",
     "send_email": "outbound",
-    "create_calendar_event": "outbound",
+    "create_event": "outbound",
+    "update_event": "outbound",
     "run_shortcut": "outbound",
     "propose_skill": "behavior",
     "cancel_reminder": "destructive",

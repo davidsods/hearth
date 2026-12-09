@@ -16,6 +16,7 @@ _REMINDER_TOOLS = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
 _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
+_CALENDAR_WRITE_TOOLS = frozenset({"create_event", "update_event"})
 _CONTACTS_TOOLS = frozenset({"find_contact"})
 _MAIL_READ_TOOLS = frozenset({"mail_list_recent", "mail_read", "mail_search"})
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
@@ -120,9 +121,14 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "Read macOS Contacts when HEARTH_NB_CONTACTS_ENABLED (CNContactStore via PyObjC, MIT).",
     ),
     ToolCatalogEntry(
-        "create_calendar_event",
+        "create_event",
         "disabled",
-        "Use an allow-listed MCP server when HEARTH_MCP_ENABLED is on.",
+        "Create macOS Calendar events when HEARTH_NB_CALENDAR_WRITE_ENABLED (EventKit, approval-gated).",
+    ),
+    ToolCatalogEntry(
+        "update_event",
+        "disabled",
+        "Move or update calendar events when HEARTH_NB_CALENDAR_WRITE_ENABLED (approval-gated).",
     ),
     ToolCatalogEntry(
         "list_reminders",
@@ -247,6 +253,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.calendar_read import nb_calendar_read_enabled
 
         return nb_calendar_read_enabled()
+    if entry.name in _CALENDAR_WRITE_TOOLS:
+        from hearth_nb.calendar_write import nb_calendar_write_enabled
+
+        return nb_calendar_write_enabled()
     if entry.name in _CONTACTS_TOOLS:
         from hearth_nb.contacts.runtime import nb_contacts_enabled
 
