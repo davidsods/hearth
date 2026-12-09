@@ -26,6 +26,7 @@ from hearth_nb.calendar_read import (
 )
 from hearth_nb.calendar_write_idempotency import (
     CalendarWriteIdempotency,
+    abandon_calendar_write,
     begin_calendar_write,
     complete_calendar_write,
 )
@@ -42,6 +43,7 @@ _MSG_DENIED = (
 _MSG_UNAVAILABLE = "I can't change Calendar on this machine."
 _CLARIFY_TIME = "What time should it start?"
 _CLARIFY_DAY = CALENDAR_DAY_UNRESOLVED_MSG
+_CLARIFY_CALENDAR = "Which calendar should I use?"
 
 
 class CalendarWriteValidationError(Exception):
@@ -58,9 +60,9 @@ class CalendarWriteClarify(Exception):
 
 @dataclass(frozen=True)
 class CalendarWriteRequest:
-    title: str
     start: datetime
     end: datetime
+    title: str | None = None
     calendar: str | None = None
     location: str | None = None
     notes: str | None = None
@@ -82,6 +84,8 @@ class ParsedSchedulePhrase:
 
 
 class CalendarWriteBackend(Protocol):
+    def list_calendar_titles(self) -> tuple[str, ...]: ...
+
     def create_event(self, request: CalendarWriteRequest) -> CalendarWriteOutcome: ...
 
     def update_event(
@@ -135,23 +139,33 @@ def _friday_midnight_edge(reference: datetime, start: datetime) -> bool:
     return 1 <= days <= 8
 
 
-def validate_create_request(
+def _validate_named_calendar(name: str | None) -> str | None:
+    if not name or not str(name).strip():
+        return None
+    cleaned = _sanitize_calendar_field(str(name).strip())
+    if not cleaned:
+        raise CalendarWriteValidationError("I need a valid calendar name.")
+    titles = _backend().list_calendar_titles()
+    if not titles:
+        raise CalendarWriteClarify(_CLARIFY_CALENDAR)
+    matches = [t for t in titles if t.lower() == cleaned.lower()]
+    if not matches:
+        raise CalendarWriteClarify(
+            f"I don't see a calendar named {cleaned!r}. {_CLARIFY_CALENDAR}"
+        )
+    return matches[0]
+
+
+def _validate_event_times(
     *,
-    title: str = "",
-    start: str = "",
-    end: str = "",
-    duration_minutes: int | None = None,
-    calendar: str | None = None,
-    location: str | None = None,
-    notes: str | None = None,
-    tz_name: str | None = None,
-    reference_utc: datetime | None = None,
-) -> CalendarWriteRequest:
+    start: str,
+    end: str,
+    duration_minutes: int | None,
+    tz_name: str | None,
+    reference_utc: datetime | None,
+) -> tuple[datetime, datetime]:
     tz = _default_tz(tz_name)
     ref = (reference_utc or datetime.now(timezone.utc)).astimezone(tz)
-    clean_title = _sanitize_calendar_field(str(title or "").strip()) or ""
-    if not clean_title:
-        raise CalendarWriteValidationError("I need a title for the event.")
     start_dt = _parse_iso_local(start, tz=tz)
     if end:
         end_dt = _parse_iso_local(end, tz=tz)
@@ -164,11 +178,36 @@ def validate_create_request(
         raise CalendarWriteValidationError("The end time must be after the start time.")
     if _needs_time_clarify(start_dt) or _friday_midnight_edge(ref, start_dt):
         raise CalendarWriteClarify(_CLARIFY_TIME)
+    return start_dt, end_dt
+
+
+def validate_create_request(
+    *,
+    title: str = "",
+    start: str = "",
+    end: str = "",
+    duration_minutes: int | None = None,
+    calendar: str | None = None,
+    location: str | None = None,
+    notes: str | None = None,
+    tz_name: str | None = None,
+    reference_utc: datetime | None = None,
+) -> CalendarWriteRequest:
+    clean_title = _sanitize_calendar_field(str(title or "").strip()) or ""
+    if not clean_title:
+        raise CalendarWriteValidationError("I need a title for the event.")
+    start_dt, end_dt = _validate_event_times(
+        start=start,
+        end=end,
+        duration_minutes=duration_minutes,
+        tz_name=tz_name,
+        reference_utc=reference_utc,
+    )
     return CalendarWriteRequest(
         title=clean_title,
         start=start_dt,
         end=end_dt,
-        calendar=_sanitize_calendar_field(str(calendar).strip()) if calendar else None,
+        calendar=_validate_named_calendar(calendar),
         location=_sanitize_calendar_field(str(location).strip()) if location else None,
         notes=_sanitize_calendar_field(str(notes).strip()) if notes else None,
     )
@@ -194,18 +233,29 @@ def validate_update_request(
         raise CalendarWriteValidationError("Tell me what to change about the event.")
     if not start:
         raise CalendarWriteValidationError("I need the new start time to move the event.")
-    base = validate_create_request(
-        title=title or "Updated event",
+    clean_title: str | None
+    if title is None:
+        clean_title = None
+    else:
+        clean_title = _sanitize_calendar_field(str(title).strip()) or ""
+        if not clean_title:
+            raise CalendarWriteValidationError("I need a non-empty title when changing the title.")
+    start_dt, end_dt = _validate_event_times(
         start=start,
         end=end or "",
         duration_minutes=duration_minutes,
-        calendar=calendar,
-        location=location,
-        notes=notes,
         tz_name=tz_name,
         reference_utc=reference_utc,
     )
-    return eid, base
+    cal = _validate_named_calendar(calendar) if calendar is not None else None
+    return eid, CalendarWriteRequest(
+        title=clean_title,
+        start=start_dt,
+        end=end_dt,
+        calendar=cal,
+        location=_sanitize_calendar_field(str(location).strip()) if location is not None else None,
+        notes=_sanitize_calendar_field(str(notes).strip()) if notes is not None else None,
+    )
 
 
 def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "schedule") -> str:
@@ -214,7 +264,10 @@ def format_event_plain_language(req: CalendarWriteRequest, *, verb: str = "sched
         f"{req.start.strftime('%I:%M %p').lstrip('0')} – "
         f"{req.end.strftime('%I:%M %p').lstrip('0')}"
     )
-    lines = [f"I'll {verb} {req.title!r} on {when}."]
+    if req.title:
+        lines = [f"I'll {verb} {req.title!r} on {when}."]
+    else:
+        lines = [f"I'll {verb} the event on {when}."]
     if req.calendar:
         lines.append(f"Calendar: {req.calendar}")
     if req.location:
@@ -386,58 +439,125 @@ def parse_schedule_phrase(
     end = start + timedelta(minutes=default_duration_minutes)
     title = _extract_title(prepared)
     title = _sanitize_calendar_field(title) or "Event"
-    loc_match = re.search(r"\bat\s+([^,;]+?)(?:\s+on\s+|\s+at\s+\d|$)", prepared, re.I)
-    location = None
-    if loc_match:
-        location = _sanitize_calendar_field(loc_match.group(1).strip())
+    location = _extract_location_from_phrase(prepared)
     return ParsedSchedulePhrase(title=title, start=start, end=end, location=location)
 
 
+def _looks_like_time_after_at(text: str) -> bool:
+    chunk = text.strip()
+    if not chunk:
+        return True
+    if re.search(r"\bnoon\b|\bmidnight\b", chunk, re.I):
+        return True
+    return _parse_clock(chunk) is not None or _parse_clock(f"at {chunk}") is not None
+
+
+def _extract_location_from_phrase(prepared: str) -> str | None:
+    for match in re.finditer(r"\bat\s+([^,;]+)", prepared, re.I):
+        candidate = match.group(1).strip()
+        if _looks_like_time_after_at(candidate):
+            continue
+        cleaned = _sanitize_calendar_field(candidate)
+        if cleaned:
+            return cleaned
+    return None
+
+
 class FakeCalendarWriteBackend:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        calendar_titles: tuple[str, ...] = ("Work", "Home"),
+        fail_writes: bool = False,
+    ) -> None:
         self.events: dict[str, CalendarEvent] = {}
+        self.event_calendars: dict[str, str] = {}
+        self._calendar_titles = calendar_titles
         self.permission: Literal["granted", "denied", "unavailable"] = "granted"
+        self.fail_writes = fail_writes
         self._seq = 0
 
+    def list_calendar_titles(self) -> tuple[str, ...]:
+        return self._calendar_titles
+
     def create_event(self, request: CalendarWriteRequest) -> CalendarWriteOutcome:
+        if self.fail_writes:
+            return CalendarWriteOutcome(False, "I couldn't save that event to Calendar just now.")
         if self.permission != "granted":
             return CalendarWriteOutcome(False, _MSG_DENIED if self.permission == "denied" else _MSG_UNAVAILABLE)
         self._seq += 1
         eid = f"evt-{self._seq}"
+        title = request.title or "Event"
         self.events[eid] = CalendarEvent(
-            request.title,
+            title,
             request.start,
             request.end,
             request.location,
             request.notes,
         )
+        if request.calendar:
+            self.event_calendars[eid] = request.calendar
         return CalendarWriteOutcome(
             True,
-            f"Created calendar event {request.title!r} ({eid}).",
+            f"Created calendar event {title!r} ({eid}).",
             event_id=eid,
         )
 
     def update_event(self, event_id: str, request: CalendarWriteRequest) -> CalendarWriteOutcome:
+        if self.fail_writes:
+            return CalendarWriteOutcome(False, "I couldn't update that calendar event just now.")
         if self.permission != "granted":
             return CalendarWriteOutcome(False, _MSG_DENIED if self.permission == "denied" else _MSG_UNAVAILABLE)
         if event_id not in self.events:
             return CalendarWriteOutcome(False, "I couldn't find that calendar event.")
         old = self.events[event_id]
+        new_title = old.title if request.title is None else request.title
         self.events[event_id] = CalendarEvent(
-            request.title or old.title,
+            new_title,
             request.start,
             request.end,
             request.location if request.location is not None else old.location,
             request.notes if request.notes is not None else old.notes,
         )
+        if request.calendar:
+            self.event_calendars[event_id] = request.calendar
         return CalendarWriteOutcome(
             True,
-            f"Updated calendar event {self.events[event_id].title!r} ({event_id}).",
+            f"Updated calendar event {new_title!r} ({event_id}).",
             event_id=event_id,
         )
 
 
 class EventKitCalendarWriteBackend:
+    def list_calendar_titles(self) -> tuple[str, ...]:
+        if sys.platform != "darwin":
+            return ()
+        try:
+            import EventKit  # type: ignore[import-not-found]
+        except ImportError:
+            return ()
+        try:
+            store = EventKit.EKEventStore.alloc().init()
+            titles = [
+                str(item.title() or "").strip()
+                for item in store.calendarsForEntityType_(0) or []
+                if str(item.title() or "").strip()
+            ]
+            return tuple(sorted(set(titles)))
+        except Exception:
+            logger.exception("EventKit calendar list failed")
+            return ()
+
+    def _resolve_ek_calendar(self, store: object, name: str | None) -> object | None:
+        if not name:
+            return None
+        import EventKit  # type: ignore[import-not-found]
+
+        for item in store.calendarsForEntityType_(0) or []:  # type: ignore[attr-defined]
+            if str(item.title() or "").strip().lower() == name.lower():
+                return item
+        return None
+
     def create_event(self, request: CalendarWriteRequest) -> CalendarWriteOutcome:
         if sys.platform != "darwin":
             return CalendarWriteOutcome(False, _MSG_UNAVAILABLE)
@@ -452,7 +572,7 @@ class EventKitCalendarWriteBackend:
             if status not in {3, 4}:
                 return CalendarWriteOutcome(False, _MSG_DENIED)
             event = EventKit.EKEvent.eventWithEventStore_(store)
-            event.setTitle_(request.title)
+            event.setTitle_(request.title or "Event")
             event.setStartDate_(
                 NSDate.dateWithTimeIntervalSince1970_(request.start.timestamp())
             )
@@ -461,13 +581,13 @@ class EventKitCalendarWriteBackend:
                 event.setLocation_(request.location)
             if request.notes:
                 event.setNotes_(request.notes)
-            cal = None
             if request.calendar:
-                for item in store.calendarsForEntityType_(0) or []:
-                    if str(item.title() or "").strip().lower() == request.calendar.lower():
-                        cal = item
-                        break
-            if cal is not None:
+                cal = self._resolve_ek_calendar(store, request.calendar)
+                if cal is None:
+                    return CalendarWriteOutcome(
+                        False,
+                        f"I don't see a calendar named {request.calendar!r}. {_CLARIFY_CALENDAR}",
+                    )
                 event.setCalendar_(cal)
             ok, err = store.saveEvent_span_error_(event, 0, None)
             if not ok:
@@ -500,7 +620,8 @@ class EventKitCalendarWriteBackend:
             event = store.eventWithIdentifier_(event_id)
             if event is None:
                 return CalendarWriteOutcome(False, "I couldn't find that calendar event.")
-            event.setTitle_(request.title)
+            if request.title is not None:
+                event.setTitle_(request.title)
             event.setStartDate_(
                 NSDate.dateWithTimeIntervalSince1970_(request.start.timestamp())
             )
@@ -509,14 +630,23 @@ class EventKitCalendarWriteBackend:
                 event.setLocation_(request.location or "")
             if request.notes is not None:
                 event.setNotes_(request.notes or "")
+            if request.calendar:
+                cal = self._resolve_ek_calendar(store, request.calendar)
+                if cal is None:
+                    return CalendarWriteOutcome(
+                        False,
+                        f"I don't see a calendar named {request.calendar!r}. {_CLARIFY_CALENDAR}",
+                    )
+                event.setCalendar_(cal)
             ok, err = store.saveEvent_span_error_(event, 0, None)
             if not ok:
                 detail = str(err) if err is not None else "unknown error"
                 logger.info("EventKit update failed: %s", detail)
                 return CalendarWriteOutcome(False, "I couldn't update that calendar event just now.")
+            display = request.title if request.title is not None else str(event.title() or "Event")
             return CalendarWriteOutcome(
                 True,
-                f"Updated calendar event {request.title!r}.",
+                f"Updated calendar event {display!r}.",
                 event_id=event_id,
             )
         except Exception:
@@ -568,6 +698,8 @@ def execute_create_event(
             outcome_message=outcome.message,
             action="create_event",
         )
+    elif not outcome.ok and aid:
+        abandon_calendar_write(aid)
     return outcome.message
 
 
@@ -581,9 +713,13 @@ def execute_update_event(
         return "Calendar write is disabled (HEARTH_NB_CALENDAR_WRITE_ENABLED=false)."
     aid = str(approval_id or "").strip()
     if aid:
-        state, _, prior = begin_calendar_write(aid, action="update_event")
+        state, _, prior = begin_calendar_write(
+            aid, action="update_event", bound_event_id=event_id
+        )
         if state == CalendarWriteIdempotency.DUPLICATE and prior:
             return prior
+        if state == CalendarWriteIdempotency.EVENT_MISMATCH:
+            return "That event doesn't match the approved calendar change."
         if state == CalendarWriteIdempotency.IN_FLIGHT:
             return "That calendar change is already in progress."
     outcome = _backend().update_event(event_id, request)
@@ -594,6 +730,8 @@ def execute_update_event(
             outcome_message=outcome.message,
             action="update_event",
         )
+    elif not outcome.ok and aid:
+        abandon_calendar_write(aid)
     return outcome.message
 
 

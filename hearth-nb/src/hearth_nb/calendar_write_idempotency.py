@@ -27,6 +27,7 @@ class CalendarWriteIdempotency(str, Enum):
     OK = "ok"
     DUPLICATE = "duplicate"
     IN_FLIGHT = "in_flight"
+    EVENT_MISMATCH = "event_mismatch"
 
 
 def _db_path() -> Path:
@@ -58,10 +59,42 @@ def reset_calendar_write_idempotency_for_tests() -> None:
         _HANDLES.clear()
 
 
+def get_bound_event_id(approval_id: str) -> str | None:
+    """Event id fixed at reservation time (updates). None when absent."""
+    aid = str(approval_id or "").strip()
+    if not aid:
+        return None
+    with _LOCK:
+        conn = _connection()
+        row = conn.execute(
+            "SELECT event_id FROM calendar_write_by_approval WHERE approval_id=?",
+            (aid,),
+        ).fetchone()
+    if row is None:
+        return None
+    eid = str(row[0] or "").strip()
+    return eid or None
+
+
+def abandon_calendar_write(approval_id: str) -> None:
+    """Drop an in-flight reservation (failed write) so a retry can proceed."""
+    aid = str(approval_id or "").strip()
+    if not aid:
+        return
+    with _LOCK:
+        conn = _connection()
+        conn.execute(
+            "DELETE FROM calendar_write_by_approval WHERE approval_id=? AND outcome_message=''",
+            (aid,),
+        )
+        conn.commit()
+
+
 def begin_calendar_write(
     approval_id: str,
     *,
     action: str,
+    bound_event_id: str = "",
 ) -> tuple[CalendarWriteIdempotency, str | None, str | None]:
     """Reserve an approval id before EventKit write. Returns prior event_id/outcome on DUPLICATE."""
     aid = str(approval_id or "").strip()
@@ -81,15 +114,18 @@ def begin_calendar_write(
                     "INSERT INTO calendar_write_by_approval "
                     "(approval_id, event_id, action, outcome_message, written_at) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (aid, "", action, "", stamp),
+                    (aid, str(bound_event_id or "").strip(), action, "", stamp),
                 )
                 conn.commit()
                 return CalendarWriteIdempotency.OK, None, None
-            event_id = str(row[0] or "")
+            stored_event_id = str(row[0] or "")
             outcome = str(row[1] or "")
             conn.commit()
-            if event_id and outcome:
-                return CalendarWriteIdempotency.DUPLICATE, event_id, outcome
+            if stored_event_id and outcome:
+                return CalendarWriteIdempotency.DUPLICATE, stored_event_id, outcome
+            want = str(bound_event_id or "").strip()
+            if want and stored_event_id and want != stored_event_id:
+                return CalendarWriteIdempotency.EVENT_MISMATCH, stored_event_id, None
             return CalendarWriteIdempotency.IN_FLIGHT, None, None
         except Exception:
             conn.rollback()
