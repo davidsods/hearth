@@ -65,17 +65,28 @@ def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
 
 
 def test_tagged_pause_count(gate: ApprovalGate) -> None:
-    async def _run() -> tuple[int, int]:
-        runs = paused = 0
-        for name, args in GATED:
-            t = _Stub(name)
-            await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
-            runs += t.ran
-            paused += int(gate.has_pending(name))
-        return runs, paused
+    from hearth_nb.calendar_write import (
+        FakeCalendarWriteBackend,
+        reset_calendar_write_backend_for_tests,
+        set_calendar_write_backend_for_tests,
+    )
 
-    runs, paused = asyncio.run(_run())
-    assert runs == 0 and paused == len(GATED)
+    set_calendar_write_backend_for_tests(FakeCalendarWriteBackend())
+    try:
+
+        async def _run() -> tuple[int, int]:
+            runs = paused = 0
+            for name, args in GATED:
+                t = _Stub(name)
+                await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
+                runs += t.ran
+                paused += int(gate.has_pending(name))
+            return runs, paused
+
+        runs, paused = asyncio.run(_run())
+        assert runs == 0 and paused == len(GATED)
+    finally:
+        reset_calendar_write_backend_for_tests()
 
 
 def test_runs_after_yes(gate: ApprovalGate) -> None:
