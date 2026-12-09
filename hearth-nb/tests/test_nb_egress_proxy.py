@@ -180,12 +180,15 @@ def test_dup_permit_socket_to_fd_does_not_close_target(
     proxy_ipc_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _start_permit_ipc(monkeypatch)
-    dup_permit_socket_to_fd(_PERMIT_INHERITED_FD)
+    permit_server = _start_permit_ipc(monkeypatch)
     try:
-        socket.socket(fileno=_PERMIT_INHERITED_FD).close()
+        dup_permit_socket_to_fd(_PERMIT_INHERITED_FD)
+        probe = os.dup(_PERMIT_INHERITED_FD)
+        os.close(probe)
     except OSError:
         pytest.fail("inherited permit fd was closed by dup_permit_socket_to_fd")
+    finally:
+        permit_server.close()
 
 
 def test_permit_ipc_multiplexes_open_redirect_close(
