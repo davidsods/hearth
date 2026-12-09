@@ -170,29 +170,44 @@ def _save_version(
     return record
 
 
-def _mark_delivered(state_path: Path, source_message_id: str) -> None:
+def _mark_delivered(state_path: Path, source_message_id: str, name: str) -> None:
     # Reload after the upload so this update preserves any newer versions.
     saved = _load_state(state_path)
     record = saved.get("turns", {}).get(source_message_id)
     if record is None:
         return
-    record["sent"] = True
+    delivered = record.setdefault("delivered_files", [])
+    if name in delivered:
+        return
+    delivered.append(name)
     with TemporaryDirectory(prefix=".spreadsheet-", dir=state_path.parent) as staging_dir:
         staged_state = Path(staging_dir) / state_path.name
         staged_state.write_text(json.dumps(saved), encoding="utf-8")
         staged_state.replace(state_path)
 
 
-async def _deliver(record: dict[str, Any], folder: Path, chat_id: str, channel: str) -> str:
-    names = ", ".join(record["files"])
+async def _deliver(
+    record: dict[str, Any], folder: Path, chat_id: str, channel: str, source_message_id: str | None
+) -> tuple[str, bool]:
+    files = record["files"]
+    names = ", ".join(files)
     if channel != "telegram":
-        return f"{record['summary']} Saved {names} in {folder}."
-    if not record.get("sent"):
-        results = [await send_telegram_file(chat_id, folder / n) for n in record["files"]]
-        record["sent"] = all(results)
-    if record["sent"]:
-        return f"{record['summary']} Sent {names}."
-    return f"I saved {names} in {folder}, but sending it in Telegram failed."
+        return f"{record['summary']} Saved {names} in {folder}.", True
+    if record.get("sent"):  # Older records store completion for the entire batch.
+        return f"{record['summary']} Sent {names}.", True
+    delivered = set(record.get("delivered_files", []))
+    for name in files:
+        if name in delivered or not await send_telegram_file(chat_id, folder / name):
+            continue
+        delivered.add(name)
+        if source_message_id:
+            try:
+                _mark_delivered(folder / "state.json", source_message_id, name)
+            except OSError as exc:
+                logger.warning("make_spreadsheet delivery state update failed error_type=%s", type(exc).__name__)
+    if delivered.issuperset(files):
+        return f"{record['summary']} Sent {names}.", True
+    return f"I saved {names} in {folder}, but sending it in Telegram failed.", False
 
 
 async def try_make_spreadsheet_turn(
@@ -271,14 +286,8 @@ async def try_make_spreadsheet_turn(
         except Exception as exc:
             logger.warning("make_spreadsheet failed error_type=%s", type(exc).__name__)
             return _finish(state, tracing_hook, FAILED, ok=False)
-    was_sent = record.get("sent")
-    reply = await _deliver(record, folder, chat_id, channel)
-    if source_message_id and not was_sent and record.get("sent"):
-        try:
-            _mark_delivered(state_path, source_message_id)
-        except OSError as exc:
-            logger.warning("make_spreadsheet delivery state update failed error_type=%s", type(exc).__name__)
-    return _finish(state, tracing_hook, reply, ok=channel != "telegram" or record["sent"])
+    reply, ok = await _deliver(record, folder, chat_id, channel, source_message_id)
+    return _finish(state, tracing_hook, reply, ok=ok)
 
 
 def _finish(state: Any, tracing_hook: Any, reply: str, *, ok: bool) -> str:

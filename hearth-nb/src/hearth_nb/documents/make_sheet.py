@@ -24,6 +24,7 @@ Cell = bool | int | float | str | date | None
 _NUMERIC = ("number", "currency")
 _PLAIN_NUMBER = re.compile(r"-?\$?(0|[1-9]\d{0,2}(,\d{3})+|[1-9]\d*)(\.\d+)?")
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}( 00:00:00)?")
+_FORMULA_TEXT = re.compile(r"[\s\x00-\x1f\x7f-\x9f]*[=+@-]")
 
 
 class _Strict(BaseModel):
@@ -187,8 +188,15 @@ def _computed_rows(sheet: Sheet) -> list[list[object]]:
     return out
 
 
+def _safe_text(value: object, *, for_csv: bool = False) -> object:
+    # Spreadsheet apps can trim leading whitespace and controls before reading a formula.
+    if isinstance(value, str) and (_FORMULA_TEXT.match(value) or (for_csv and value.startswith(("\t", "\r")))):
+        return "'" + value
+    return value
+
+
 def _put(ws, row: int, column: int, value: object) -> None:
-    cell = ws.cell(row=row, column=column, value=value)
+    cell = ws.cell(row=row, column=column, value=_safe_text(value))
     if isinstance(value, str):
         cell.data_type = "s"  # text such as "=HYPERLINK(...)" is never a formula
 
@@ -226,11 +234,7 @@ def write_xlsx(spec: Spec, path: Path) -> None:
 
 
 def write_csv(sheet: Sheet, path: Path) -> None:
-    def safe(value: object) -> object:
-        # CSV injection: spreadsheet apps run text that starts like a formula.
-        return f"'{value}" if isinstance(value, str) and value[:1] in "=+-@\t\r" and value else value
-
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow([safe(c.name) for c in sheet.columns])
-        writer.writerows([[safe(v) for v in row] for row in _computed_rows(sheet)])
+        writer.writerow([_safe_text(c.name, for_csv=True) for c in sheet.columns])
+        writer.writerows([[_safe_text(v, for_csv=True) for v in row] for row in _computed_rows(sheet)])

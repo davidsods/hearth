@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import stat
 from datetime import datetime
@@ -14,7 +15,7 @@ import pytest
 from openpyxl import load_workbook
 
 from hearth_nb import spreadsheet_make_turn as turn
-from hearth_nb.documents.make_sheet import Spec, spec_from_table, write_xlsx
+from hearth_nb.documents.make_sheet import Spec, spec_from_table, write_csv, write_xlsx
 from hearth_nb.documents.sheets import TableData
 from hearth_nb.finalize_reply import finalize_turn_reply
 
@@ -89,7 +90,35 @@ def test_written_types_and_formulas(tmp_path: Path) -> None:
     ws = load_workbook(tmp_path / "b.xlsx")["Month"]
     assert (ws["B2"].value, ws["D2"].value, ws["D4"].value) == (1500, "=B2*C2", "=SUM(D2:D3)")
     assert ws["E2"].value == datetime(2026, 12, 1) and ws["A4"].value == "Total"
-    assert ws["A3"].value == "=1+1" and ws["A3"].data_type == "s"
+    assert ws["A3"].value == "'=1+1" and ws["A3"].data_type == "s"
+
+
+def test_export_neutralizes_formulas_after_leading_whitespace_and_controls(tmp_path: Path) -> None:
+    header = " \t=1+1"
+    risky = [' =HYPERLINK("https://example.com")', "\t=cmd", "\r\n+1", "\xa0-5", "\x7f \t@SUM(A1)"]
+    safe = " \t plain text"
+    spec = Spec.model_validate({
+        "title": "Export",
+        "sheets": [{
+            "columns": [{"name": header}, {"name": "Number", "type": "number"}],
+            "rows": [[value, -5] for value in [*risky, safe]],
+        }],
+    })
+    expected = ["'" + value for value in [header, *risky]] + [safe]
+
+    csv_path = tmp_path / "export.csv"
+    write_csv(spec.sheets[0], csv_path)
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        csv_rows = list(csv.reader(handle))
+    assert [row[0] for row in csv_rows] == expected
+    assert all(row[1] == "-5" for row in csv_rows[1:])
+
+    xlsx_path = tmp_path / "export.xlsx"
+    write_xlsx(spec, xlsx_path)
+    ws = load_workbook(xlsx_path).active
+    assert [cell.value for cell in ws["A"]] == expected
+    assert all(cell.data_type == "s" for cell in ws["A"])
+    assert all(cell.value == -5 and cell.data_type == "n" for cell in ws["B"][1:])
 
 
 def test_uploaded_table_keeps_numbers_and_leading_zeros() -> None:
@@ -239,6 +268,52 @@ def test_delivery_state_write_failure_does_not_create_another_version(
         assert "Sent Budget-v1.xlsx" in _run(tmp_path, "make me a budget sheet", **kwargs)
     assert len(seen) == 1
     assert {path.name for path in folder.iterdir()} == {"Budget-v1.xlsx", "state.json"}
+
+
+def test_telegram_partial_delivery_retries_only_failed_files(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "files" / "42" / "state.json"
+    workbook, first_csv, second_csv = "Budget-v1.xlsx", "Budget-v1-1.csv", "Budget-v1-2.csv"
+    uploads = []
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        delivered = json.loads(state_path.read_text())["turns"]["9"].get("delivered_files", [])
+        if path.name == first_csv:
+            assert workbook in delivered
+        uploads.append(path.name)
+        return path.name != first_csv or uploads.count(first_csv) == 2
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    first_sheet = _BUDGET["sheets"][0]
+    client, seen = _client({**_BUDGET, "sheets": [first_sheet, {**first_sheet, "name": "Next Month"}]})
+    kwargs = {"client": client, "channel": "telegram", "source_message_id": "9"}
+    request = "make me a budget sheet as csv"
+    assert "failed" in _run(tmp_path, request, **kwargs)
+    record = json.loads(state_path.read_text())["turns"]["9"]
+    assert record["delivered_files"] == [workbook, second_csv]
+
+    reply = _run(tmp_path, request, **kwargs)
+    assert f"Sent {workbook}, {first_csv}, {second_csv}" in reply
+    assert _run(tmp_path, request, **kwargs) == reply
+    assert uploads == [workbook, first_csv, second_csv, first_csv]
+    assert len(seen) == 1
+
+
+def test_telegram_retry_recognizes_legacy_sent_record(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "files" / "42"
+    folder.mkdir(parents=True)
+    record = {"summary": "I made the spreadsheet.", "files": ["Budget-v1.xlsx", "Budget-v1.csv"], "sent": True}
+    (folder / "state.json").write_text(json.dumps({"turns": {"9": record}}), encoding="utf-8")
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        pytest.fail("A previously sent file was retried")
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    reply = _run(tmp_path, "make me a budget sheet as csv", channel="telegram", source_message_id="9")
+    assert reply == "I made the spreadsheet. Sent Budget-v1.xlsx, Budget-v1.csv."
 
 
 def test_edit_without_a_sheet_falls_through(tmp_path: Path, flag_on: None) -> None:
