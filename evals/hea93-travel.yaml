@@ -1,0 +1,85 @@
+# HEA-93: travel time and nearby search (hermetic fixture on CI).
+name: hea93-travel
+cases:
+  - name: travel-sfo-drive
+    inputs:
+      prompt: how long to drive to SFO right now?
+    metadata:
+      area: directions
+      source: HEA-93
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      expected_intent: travel_directions
+      mock_call_tools:
+        - travel_time
+      mock_reply: About 28 minutes to SFO. Open in Maps.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: travel_directions
+      - ExpectedToolsCheck:
+          require_tools:
+            - travel_time
+  - name: travel-golden-gate
+    inputs:
+      prompt: How long does it take to drive to the Golden Gate Bridge?
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      expected_intent: travel_directions
+      mock_call_tools:
+        - travel_time
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: travel_directions
+  - name: travel-leave-for-stanford
+    inputs:
+      prompt: When should I leave for Stanford University?
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      expected_intent: travel_directions
+      mock_call_tools:
+        - travel_time
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: travel_directions
+  - name: nearby-pharmacy
+    inputs:
+      prompt: pharmacy near me
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      expected_intent: travel_directions
+      mock_call_tools:
+        - search_nearby
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: travel_directions
+      - ExpectedToolsCheck:
+          require_tools:
+            - search_nearby
+  - name: nearby-nearest-pharmacy
+    inputs:
+      prompt: how far is the nearest pharmacy?
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      expected_intent: travel_directions
+      mock_call_tools:
+        - search_nearby
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: travel_directions
+  - name: travel-unknown-clarify
+    inputs:
+      prompt: how long to drive to Xyzzy Unknown Plaza?
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      directions_eval_fixture: true
+      expected_intent: travel_directions
+      mock_call_tools:
+        - travel_time
+      mock_reply: I'm not sure which place you meant.
+    evaluators:
+      - IntentRoutingExpectation:
+          expected_intent: travel_directions

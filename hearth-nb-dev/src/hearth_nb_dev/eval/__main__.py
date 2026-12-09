@@ -219,6 +219,10 @@ def install_stub_flag_lifecycle() -> None:
         apply_contacts_eval_fixture,
         clear_contacts_eval_fixture,
     )
+    from hearth_nb_dev.eval.directions_fixture import (
+        apply_directions_eval_fixture,
+        clear_directions_eval_fixture,
+    )
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
     from hearth_nb_dev.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb_dev.test_quality.case_flags import (
@@ -242,6 +246,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_contacts_fixture: bool = False
         _nb_mail_fixture: bool = False
         _nb_browser_fixture: bool = False
+        _nb_directions_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
@@ -252,6 +257,18 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
+            self._nb_directions_fixture = apply_directions_eval_fixture(meta)
+            if self._nb_directions_fixture:
+                from pathlib import Path
+
+                from hearth_nb.document_memory import hearth_db_store
+
+                data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+                hearth_db_store(data_dir).set_preference(
+                    "home_address",
+                    "123 Home St, San Francisco, CA",
+                    source="eval-fixture",
+                )
             if self._nb_browser_fixture:
                 from hearth_nb_dev.eval.browser_fixture import browser_eval_prompt_base_url
 
@@ -276,6 +293,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_mail_fixture:
                 clear_mail_eval_fixture()
                 self._nb_mail_fixture = False
+            if self._nb_directions_fixture:
+                clear_directions_eval_fixture()
+                self._nb_directions_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)
@@ -306,6 +326,9 @@ def main() -> None:
     install_mail_eval_skip()
     install_photo_ocrmac_eval_skip()
     install_stub_flag_lifecycle()
+    from hearth_nb_dev.eval.nb_intent_routing import install_nb_intent_routing_evaluator
+
+    install_nb_intent_routing_evaluator()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
     _maybe_enable_research_eval(raw)
