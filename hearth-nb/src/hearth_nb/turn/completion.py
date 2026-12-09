@@ -57,7 +57,7 @@ async def reset_turn_context_vars(
 
 
 async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
-    """Agent-loop teardown: provider first, then browser; errors must not skip fetch/briefing."""
+    """Agent-loop teardown: browser before provider; errors must not skip fetch/briefing."""
     reset_preference_turn_memory(ctx.mem_token)
     if ctx.loop_token is not None:
         from hearth_nb.tools.gated import _AGENT_LOOP
@@ -66,13 +66,13 @@ async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
         ctx.loop_token = None
     set_reminder_turn_context(None)
     try:
-        await ctx.provider.aclose()
+        if _browser_turn_enabled():
+            from hearth_nb.browser.runtime import close_browser_turn_session
+
+            await close_browser_turn_session()
     finally:
         try:
-            if _browser_turn_enabled():
-                from hearth_nb.browser.runtime import close_browser_turn_session
-
-                await close_browser_turn_session()
+            await ctx.provider.aclose()
         finally:
             if ctx.fetch_ctx is not None:
                 reset_fetch_turn_context(ctx.fetch_ctx)
@@ -101,15 +101,16 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
     else:
         final = reply
 
-    if result.close_provider:
-        await ctx.provider.aclose()
-
-    await reset_turn_context_vars(
-        ctx,
-        reset_pref_memory=result.reset_pref_memory,
-        reset_fetch=result.reset_fetch,
-        reset_briefing=result.reset_briefing,
-    )
+    try:
+        if result.close_provider and ctx.provider is not None:
+            await ctx.provider.aclose()
+    finally:
+        await reset_turn_context_vars(
+            ctx,
+            reset_pref_memory=result.reset_pref_memory,
+            reset_fetch=result.reset_fetch,
+            reset_briefing=result.reset_briefing,
+        )
 
     hook = ctx.tracing_hook
     send_redact = result.redact_send_history

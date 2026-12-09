@@ -40,6 +40,7 @@ class AgentLoopHandler:
         from hearth_nb.skills import loader as skill_loader
         from hearth_nb.tools.gated import bind_agent_event_loop
 
+        assert ctx.provider is not None
         assert ctx.tracing_hook is not None
         integrity = ctx.handler_notes["integrity_hook"]
         tracing_hook = ctx.tracing_hook

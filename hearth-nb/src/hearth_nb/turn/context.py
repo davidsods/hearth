@@ -32,7 +32,7 @@ class TurnContext:
     trace_channel: str
     history: ThreadHistory | None
     turn_route: TurnRoute
-    provider: OpenAICompatProvider
+    provider: OpenAICompatProvider | None
     registry: ToolRegistry
     approval_gate: ApprovalGate | None
     state: TurnIntegrityState

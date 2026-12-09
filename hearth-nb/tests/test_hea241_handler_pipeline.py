@@ -391,28 +391,28 @@ def test_agent_loop_cleanup_closes_provider_when_browser_raises(
     assert nb_briefing_enabled()
 
     async def _exercise() -> None:
-        provider_closed = False
+        order: list[str] = []
+
+        async def _browser_close():
+            order.append("browser")
+            raise RuntimeError("browser shutdown failed")
 
         async def _aclose():
-            nonlocal provider_closed
-            provider_closed = True
+            order.append("provider")
 
         ctx = _minimal_ctx(tracing_settings)
         ctx.provider.aclose = _aclose
         ctx.fetch_ctx = bind_fetch_turn_context(user_query="q", num_ctx=4096)
         set_briefing_turn_context(BriefingTurnContext(chat_id="c", user_turn_text="q"))
 
-        async def _boom():
-            raise RuntimeError("browser shutdown failed")
-
         monkeypatch.setattr(
-            "hearth_nb.browser.runtime.close_browser_turn_session", _boom
+            "hearth_nb.browser.runtime.close_browser_turn_session", _browser_close
         )
 
         with pytest.raises(RuntimeError, match="browser shutdown failed"):
             await cleanup_agent_loop_turn(ctx)
 
-        assert provider_closed is True
+        assert order.index("browser") < order.index("provider")
         assert ctx.fetch_ctx is None
         assert get_briefing_turn_context() is None
 

@@ -46,7 +46,7 @@ async def prepare_turn_context(
     source_message_id: str | None,
     reply_target_text: str | None,
     user_id: str | None,
-    provider: Any,
+    provider: Any | None = None,
 ) -> tuple[TurnContext, str | None, bool, str | None]:
     """Return context and an optional approval-pending reply (handled outside main trace)."""
     from hearth_nb.skills import loader as skill_loader
