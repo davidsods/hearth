@@ -1,0 +1,51 @@
+"""Ordered handler registry for one chat turn."""
+
+from __future__ import annotations
+
+from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
+from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
+from hearth_nb.turn.handlers.everyday import EverydayHandler
+from hearth_nb.turn.handlers.greeting import GreetingHandler
+from hearth_nb.turn.handlers.help import HelpHandler
+from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
+from hearth_nb.turn.handlers.meal import MealHandler
+from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
+from hearth_nb.turn.handlers.notebook import NotebookHandler
+from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
+from hearth_nb.turn.handlers.research import ResearchHandler
+from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
+from hearth_nb.turn.handlers.skill import SkillEarlyHandler
+from hearth_nb.turn.handlers.send import SendHandler
+from hearth_nb.turn.handlers.spreadsheet import SpreadsheetHandler
+from hearth_nb.turn.handlers.spreadsheet_make import SpreadsheetMakeHandler
+from hearth_nb.turn.handlers.watch import WatchHandler
+from hearth_nb.turn.handlers.weather import WeatherHandler
+from hearth_nb.turn.protocol import Handler
+
+_HANDLERS: tuple[Handler, ...] = (
+    BriefingSetupHandler(),
+    HelpHandler(),
+    GreetingHandler(),
+    WatchHandler(),
+    MealHandler(),
+    MailDraftHandler(),
+    PackageTrackingHandler(),
+    NotebookHandler(),
+    WeatherHandler(),
+    ResearchHandler(),
+    PreferenceSetupHandler(),
+    EverydayHandler(),
+    SpreadsheetMakeHandler(),
+    SpreadsheetHandler(),
+    SendHandler(),
+    PreferenceEarlyHandler(),
+    RewriteSetupHandler(),
+    SkillEarlyHandler(),
+    AgentLoopHandler(),
+)
+
+HANDLER_ORDER: tuple[str, ...] = tuple(h.name for h in _HANDLERS)
+
+
+def registered_handlers() -> tuple[Handler, ...]:
+    return _HANDLERS

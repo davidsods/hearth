@@ -128,22 +128,22 @@ def harness(monkeypatch, tmp_path):
     json.JSONDecodeError("bad", "", 0), ValueError("A local model is required"),
 ])
 def test_failure_before_classification_continues_chat(harness, caplog, failure):
-    assert harness.send("hi there private words", failure) is None
+    assert harness.send("draft a report about private words", failure) is None
     assert type(failure).__name__ in caplog.text and "private words" not in caplog.text
 
 
 def test_unusable_state_directory_continues_chat(harness, tmp_path):
     (tmp_path / "Hearth").write_text("not a directory")
-    assert harness.send("hi") is None
+    assert harness.send("write a memo to the team") is None
 
 
 def test_invalid_schema_and_cloud_model_continue_chat(harness, monkeypatch):
     with pytest.raises(ValueError) as invalid:
         DraftDecision.model_validate_json('{"action": "create"}')
-    assert harness.send("hi", invalid.value) is None
+    assert harness.send("compose a report for review", invalid.value) is None
     monkeypatch.setattr(draft_turn, "draft_document", draft.draft_document)
     harness.settings.ollama_model = "some-cloud-model"
-    assert harness.send("hi") is None
+    assert harness.send("compose a report for review") is None
 
 
 def test_none_with_a_document_continues_chat(harness):
@@ -333,3 +333,52 @@ def test_draft_turn_is_traced(harness):
     store = tracing.open_store_readonly(tracing.traces_db_path(harness.settings))
     [turn] = store.recent_turns(10)
     assert turn["user_message"] == "write a plan" and "(v1, md)" in turn["final_reply"]
+
+
+ORDINARY_PROMPTS = [
+    "What is 17 * 23?",
+    "Please send a message to Bob saying hello from me",
+    "add milk and eggs to my groceries list",
+    "weather in SF tomorrow",
+    "translate to Spanish: Good morning",
+    "yes",
+    "no",
+]
+
+
+@pytest.mark.parametrize("prompt", ORDINARY_PROMPTS)
+def test_ordinary_prompts_skip_classifier_without_model_call(harness, prompt):
+    assert harness.send(prompt) is None
+    assert not harness.requests
+    harness.upload.assert_not_awaited()
+
+
+@pytest.mark.parametrize("prompt,fmt,needle", CASES)
+def test_hea90_eval_prompts_reach_classifier(harness, prompt, fmt, needle):
+    harness.requests.clear()
+    assert harness.send(prompt, decide("create", f"# {needle}\n\nBody.")) == ""
+    assert harness.requests
+    harness.upload.assert_awaited_once()
+
+
+def test_gated_send_reaches_normal_chat_with_document_flag_on(harness, monkeypatch):
+    from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+
+    monkeypatch.setenv("HEARTH_NB_GATED_SEND_ENABLED", "1")
+    classify = AsyncMock()
+    monkeypatch.setattr(draft_turn, "draft_document", classify)
+    line = "Please send a message to Bob saying hello from me"
+    assert classify_turn_intent(line) == TurnIntent.GATED_SEND
+    normal_chat = AsyncMock(return_value="Queued for approval.")
+    monkeypatch.setattr(telegram, "chat", normal_chat)
+    monkeypatch.setattr(telegram, "ensure_reminder_delivery", AsyncMock())
+    gate = NS(has_pending=lambda _: False, get_pending=lambda _: None)
+    message = InboundMessage(channel="telegram", sender_id="42", chat_id="42", content=line,
+                             metadata={"message_id": 99})
+    asyncio.run(telegram._deliver_turn_body(
+        harness.channel, harness.settings, "", message, gate=gate, chat_id="42",
+        meta=message.metadata, approval_user_id="42", integrity_out=[], prior_messages=None,
+    ))
+    classify.assert_not_awaited()
+    normal_chat.assert_awaited_once()
+    assert normal_chat.await_args.args[0] == line

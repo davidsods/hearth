@@ -48,7 +48,16 @@ SHORTCUT_EGRESS_NOTE = (
     "messages, open URLs, or call other apps. An empty host list does not mean "
     "the run stayed on-device."
 )
-LOCAL_ONLY_EGRESS_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
+MAPKIT_DIRECTIONS_EGRESS_NOTE = (
+    "travel_time and search_nearby invoke the mapkit-directions helper, which may "
+    "reach Apple Maps. An empty host list does not mean the run stayed on-device."
+)
+LOCAL_ONLY_EGRESS_TOOLS = frozenset({
+    "list_shortcuts",
+    "run_shortcut",
+    "travel_time",
+    "search_nearby",
+})
 TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
@@ -346,14 +355,18 @@ def user_egress_tool(
 
 @contextmanager
 def local_only_egress_tool(tool: str) -> Iterator[None]:
-    """Record a shortcut CLI span with no declared egress hosts.
+    """Record a subprocess CLI tool span with no declared egress hosts.
 
     ``list_shortcuts`` only reads names on this Mac. ``run_shortcut`` can reach the network
     because the shortcut itself may send messages, open URLs, or call other apps.
+    ``travel_time`` / ``search_nearby`` may reach Apple Maps via the MapKit helper.
     An empty host list does not mean the run stayed on-device.
     """
     if tool not in LOCAL_ONLY_EGRESS_TOOLS:
-        raise ValueError(f"{tool!r} is not a shortcut CLI span ({SHORTCUT_EGRESS_NOTE})")
+        raise ValueError(
+            f"{tool!r} is not a subprocess CLI tool span "
+            f"({SHORTCUT_EGRESS_NOTE} {MAPKIT_DIRECTIONS_EGRESS_NOTE})"
+        )
     call_id = secrets.token_hex(8)
     log_tool_phase("start", tool, call_id=call_id, egress_hosts=())
     token = _TOOL_CALL_ID.set(call_id)
@@ -1021,34 +1034,106 @@ def _classify(
     return False, "unattributed"
 
 
-def summarize(log_path: Path | str) -> int:
+@dataclass(frozen=True)
+class _SummarizeState:
+    spans: dict[str, _ToolCallSpan]
+    channel_spans: dict[str, _ChannelSpan]
+    attributed: list[_AttributedConnect]
+    sampler_sockets: dict[int, str]
+    sampler_first_sight: dict[tuple[int, str, str | None, str, int], datetime]
+    ip_cache: dict[str, frozenset[str]]
+    old_engine_pids: frozenset[int]
+
+
+def _read_egress_jsonl_rows(log_path: Path | str) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     path = Path(log_path)
-    if path.is_file():
-        for raw in path.read_text(encoding="utf-8").splitlines():
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                item = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(item, dict):
-                rows.append(item)
+    if not path.is_file():
+        return rows
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+    return rows
 
-    spans = _load_tool_spans(rows)
-    channel_spans = _load_channel_spans(rows)
-    attributed = _build_attributed_connect_index(rows)
+
+def _summarize_state(rows: list[dict[str, object]]) -> _SummarizeState:
     ip_cache: dict[str, frozenset[str]] = {}
-    sampler_sockets = _build_sampler_socket_index(rows, spans, ip_cache)
-    sampler_first_sight = _build_sampler_first_sight_index(rows)
-    old_engine_pids = _load_old_engine_pids(rows)
-    blocked_rows = [row for row in rows if row.get("kind") == "egress_blocked"]
-    connect_rows = [
+    spans = _load_tool_spans(rows)
+    return _SummarizeState(
+        spans=spans,
+        channel_spans=_load_channel_spans(rows),
+        attributed=_build_attributed_connect_index(rows),
+        sampler_sockets=_build_sampler_socket_index(rows, spans, ip_cache),
+        sampler_first_sight=_build_sampler_first_sight_index(rows),
+        ip_cache=ip_cache,
+        old_engine_pids=_load_old_engine_pids(rows),
+    )
+
+
+def _summarize_connect_rows(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    return [
         row
         for row in rows
         if row.get("kind") not in {"tool", "channel", "egress_scope", "egress_blocked"}
     ]
+
+
+def _classify_connect_verdict(row: dict[str, object], state: _SummarizeState) -> tuple[str, str]:
+    """Return (``pass``|``fail``|``out_of_scope``, reason) matching ``summarize``."""
+    if (
+        not _row_is_model_provider_connect(row)
+        and _connect_row_is_old_engine(row, state.old_engine_pids)
+    ):
+        return "out_of_scope", ""
+    ok, why = _classify(
+        row,
+        state.spans,
+        state.channel_spans,
+        state.attributed,
+        state.sampler_sockets,
+        state.sampler_first_sight,
+        state.ip_cache,
+    )
+    return ("pass" if ok else "fail"), why
+
+
+def count_failures_in_window(
+    log_path: Path | str,
+    *,
+    since_ts: float,
+    until_ts: float,
+) -> int:
+    """Count summarize FAIL rows whose ``ts`` falls in ``[since_ts, until_ts]``."""
+    rows = _read_egress_jsonl_rows(log_path)
+    if not rows:
+        return 0
+    state = _summarize_state(rows)
+    failures = 0
+    for row in _summarize_connect_rows(rows):
+        ts = _parse_ts(str(row.get("ts") or ""))
+        if ts is None:
+            continue
+        epoch = ts.timestamp()
+        if epoch < since_ts or epoch > until_ts:
+            continue
+        verdict, _why = _classify_connect_verdict(row, state)
+        if verdict == "fail":
+            failures += 1
+    return failures
+
+
+def summarize(log_path: Path | str) -> int:
+    rows = _read_egress_jsonl_rows(log_path)
+    state = _summarize_state(rows)
+    blocked_rows = [row for row in rows if row.get("kind") == "egress_blocked"]
+    connect_rows = _summarize_connect_rows(rows)
     failures = 0
     out_of_scope = 0
     for row in blocked_rows:
@@ -1064,22 +1149,12 @@ def summarize(log_path: Path | str) -> int:
     for row in connect_rows:
         host, port = str(row.get("host", "")), int(row.get("port", 0) or 0)
         src = row.get("source") or "audit-hook"
-        if (
-            not _row_is_model_provider_connect(row)
-            and _connect_row_is_old_engine(row, old_engine_pids)
-        ):
+        verdict, why = _classify_connect_verdict(row, state)
+        if verdict == "out_of_scope":
             print(f"{row.get('ts', '')}  [{src}]  {host}:{port}  OUT_OF_SCOPE (old engine)")
             out_of_scope += 1
             continue
-        ok, why = _classify(
-            row,
-            spans,
-            channel_spans,
-            attributed,
-            sampler_sockets,
-            sampler_first_sight,
-            ip_cache,
-        )
+        ok = verdict == "pass"
         if ok:
             tag = f"PASS ({why})" if why.startswith("tool-sampler-pinned") else "PASS"
         else:

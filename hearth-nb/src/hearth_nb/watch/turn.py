@@ -128,6 +128,17 @@ def _stop(settings: Any, chat_id: str, target: str) -> str:
     return "Stopped watching:\n" + "\n".join(watch_url_label(r["url"]) for r in found)
 
 
+def user_message_might_be_watch_turn(user_text: str) -> bool:
+    if not watch_page_enabled():
+        return False
+    text = user_text.strip()
+    if _LIST.fullmatch(text):
+        return True
+    if _STOP.match(text):
+        return True
+    return parse_watch_request(text) is not None
+
+
 async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -> str | None:
     """Deterministic reply for a watch turn; None leaves the turn to the normal path."""
     if not watch_page_enabled():

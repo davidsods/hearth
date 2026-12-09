@@ -441,11 +441,11 @@ def test_weather_time_early_reply_is_stored(model, monkeypatch):
     replies.append("Understood.")
     first = _chat("what time is it")
     assert first.startswith("It is ")
-    _chat("Thanks")
+    _chat("What about tomorrow?")
     assert requests[-1]["messages"] == _messages(
         ("user", "what time is it"),
         ("assistant", first),
-        ("user", "Thanks"),
+        ("user", "What about tomorrow?"),
     )
 
 

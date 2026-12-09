@@ -1,0 +1,67 @@
+"""Bind per-turn hooks and prefetch inside an open trace."""
+
+from __future__ import annotations
+
+from hearth_nb.fetch_relevance import bind_fetch_turn_context
+from hearth_nb.integrity_hook import HearthIntegrityHook
+from hearth_nb.tracing_hook import TracingHook
+from hearth_nb.turn.context import TurnContext
+
+
+async def bind_trace_hooks(ctx: TurnContext) -> None:
+    """Bind fetch context and tracing hook before prefetch or mail-draft shortcuts."""
+    ctx.fetch_ctx = bind_fetch_turn_context(
+        user_query=ctx.user_text,
+        num_ctx=ctx.settings.ollama_num_ctx,
+    )
+    integrity = HearthIntegrityHook(
+        ctx.registry, ctx.state, channel_deliveries=ctx.channel_deliveries
+    )
+    ctx.handler_notes["integrity_hook"] = integrity
+    intent = ctx.turn_route.turn_intent
+    intent_label = intent.value if intent is not None else ""
+    assert ctx.traced is not None
+    ctx.tracing_hook = TracingHook(
+        ctx.traced,
+        model_name=ctx.settings.ollama_model,
+        num_ctx=ctx.settings.ollama_num_ctx,
+        registry=ctx.registry,
+        tool_profile=ctx.turn_route.tool_profile,
+        intent=intent_label,
+    )
+    from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE, trace_user_message_for_privacy
+
+    if trace_user_message_for_privacy(ctx.user_text) == SEND_TRACE_USER_MESSAGE:
+        ctx.tracing_hook.note_misrouted_outbound_send_redaction()
+    ctx.user_message_for_model = (
+        ctx.model_user_text if ctx.model_user_text is not None else ctx.user_text
+    )
+
+
+async def prefetch_urls_for_turn(ctx: TurnContext) -> None:
+    if ctx.model_user_text is None and ctx.doc_view is None:
+        from hearth_nb.prompts.loader import web_research_enabled_from_env
+        from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
+
+        if url_prefetch_enabled():
+            research_tool = (
+                ctx.registry.get("research_web_page")
+                if ctx.registry is not None and "research_web_page" in ctx.registry.tool_names
+                else None
+            )
+            prefetch = await url_prefetch_user_message(
+                ctx.user_text,
+                tool_profile=ctx.turn_route.tool_profile,
+                web_research_enabled=web_research_enabled_from_env(),
+                tracing_hook=ctx.tracing_hook,
+                integrity_state=ctx.state,
+                research_tool=research_tool,
+                num_ctx=ctx.settings.ollama_num_ctx,
+            )
+            if prefetch is not None:
+                ctx.user_message_for_model = prefetch.model_user_text
+
+
+async def open_trace_scope(ctx: TurnContext) -> None:
+    await bind_trace_hooks(ctx)
+    await prefetch_urls_for_turn(ctx)

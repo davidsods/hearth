@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+_log = logging.getLogger(__name__)
+
+from nanobot.agent.hook import CompositeHook
+from nanobot.agent.runner import AgentRunSpec, AgentRunner
+from nanobot.utils.llm_runtime import LLMRuntime
+
+from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
+from hearth_nb.prompts.loader import (
+    compose_hearth_system_prompt,
+    estimate_turn_prompt_tokens,
+    log_turn_system_prompt,
+)
+from hearth_nb.tools.registry import offered_tool_names
+from hearth_nb.turn.completion import cleanup_agent_loop_turn
+from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.protocol import HandlerResult
+from hearth_nb.turn_trace import update_turn
+from hearth_nb.why_command import record_why_for_completed_turn
+
+
+async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> str | None:
+    del messages, summary
+    return None
+
+
+class AgentLoopHandler:
+    name = "agent_loop"
+
+    def match(self, ctx: TurnContext) -> bool:
+        return True
+
+    async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        from hearth_nb.app import _remember_turn
+        from hearth_nb.skills import loader as skill_loader
+        from hearth_nb.tools.gated import bind_agent_event_loop
+
+        assert ctx.provider is not None
+        assert ctx.tracing_hook is not None
+        integrity = ctx.handler_notes["integrity_hook"]
+        tracing_hook = ctx.tracing_hook
+        registry = ctx.registry
+        state = ctx.state
+        user_message_for_model = ctx.user_message_for_model or ctx.user_text
+
+        loop_token = bind_agent_event_loop(asyncio.get_running_loop())
+        ctx.loop_token = loop_token
+        hook = CompositeHook([integrity, tracing_hook])
+        runtime = LLMRuntime.capture(
+            ctx.provider,
+            ctx.config.agents.defaults.model,
+            context_window_tokens=ctx.config.agents.defaults.context_window_tokens,
+        )
+        messages: list[dict[str, Any]] = []
+        if ctx.system_prompt is not None and ctx.system_prompt.strip():
+            composed = ctx.system_prompt.strip()
+        else:
+            wire_tools = offered_tool_names(registry) if registry.tool_names else []
+            skills_section = None
+            if skill_loader.skills_enabled_from_env():
+                skills_section = skill_loader.format_enabled_skills_prompt(
+                    skill_loader.skill_runtime_for_data_dir(ctx.settings.data_dir)
+                )
+            pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
+            composed = compose_hearth_system_prompt(
+                ctx.settings,
+                offered_tool_names=wire_tools,
+                skills_section=skills_section,
+                hearth_db=pref_store,
+            )
+        integrity._system_prompt = composed
+        log_turn_system_prompt(composed)
+        messages.append({"role": "system", "content": composed})
+        if ctx.doc_view is not None:
+            from hearth_nb.documents.prompt import user_messages_for_document_view
+
+            for content in user_messages_for_document_view(ctx.doc_view):
+                messages.append({"role": "user", "content": content})
+        elif ctx.file_context:
+            from hearth_nb.documents.prompt import web_plus_document_task_suffix
+
+            messages.append({"role": "user", "content": ctx.file_context})
+            web_suffix = web_plus_document_task_suffix(ctx.user_text)
+            model_line = user_message_for_model
+            if web_suffix:
+                model_line = f"{model_line}\n\n{web_suffix}"
+            messages.append({"role": "user", "content": model_line})
+        else:
+            messages.append({"role": "user", "content": user_message_for_model})
+        # Context budget uses estimate_turn_prompt_tokens (hearth_nb.prompts.loader). The
+        # HEA-241 refactor briefly dropped that import from app.py while HearthOllamaProvider
+        # still called it → NameError in nanobot → byte heuristic (~4459) vs ~1100 real tokens
+        # and ContextWindowExceededError at 3072. Restored import in app.py; no budget change.
+        spec = AgentRunSpec(
+            initial_messages=messages,
+            tools=registry,
+            runtime=runtime,
+            max_iterations=6,
+            max_tool_result_chars=4000,
+            hook=hook,
+            consolidate_history=_keep_history,
+            workspace=ctx.config.workspace_path,
+            session_key="hearth-nb",
+        )
+        saw_untrusted_history = False
+        result = None
+        try:
+            from hearth_nb.intent_router import TurnIntent
+
+            replay: list[dict[str, Any]] = []
+            if ctx.turn_route.turn_intent != TurnIntent.REWRITE_TRANSLATE:
+                history = ctx.history
+                if history is not None and history.messages(10**12, system_prompt=composed):
+                    used = estimate_turn_prompt_tokens(messages, registry.get_definitions())
+                    room = effective_turn_budget_tokens(ctx.settings.ollama_num_ctx) - used
+                    budget_chars = max(0, estimated_tokens_to_chars(room))
+                    replay = history.messages(budget_chars, system_prompt=composed)
+                    saw_untrusted_history = history.replay_contains_untrusted(budget_chars)
+                elif not ctx.turn_route.omit_model_history:
+                    from hearth_nb.thread_history import replay_text_messages
+
+                    replay = replay_text_messages(ctx.prior_messages or (), system_prompt=composed)
+            if replay:
+                messages[1:1] = replay
+            result = await AgentRunner().run(spec)
+            if ctx.doc_view is not None and result.final_content:
+                from hearth_nb.documents.grounding import (
+                    document_grounding_strict_retry_message,
+                    enforce_document_answer_grounding,
+                )
+
+                grounded, needs_retry = enforce_document_answer_grounding(
+                    result.final_content,
+                    document_excerpt=ctx.doc_view.excerpt,
+                    user_text=ctx.user_text,
+                )
+                if needs_retry:
+                    retry_messages = list(messages)
+                    retry_messages.append({"role": "assistant", "content": grounded})
+                    retry_messages.append(
+                        {
+                            "role": "user",
+                            "content": document_grounding_strict_retry_message(ctx.user_text),
+                        }
+                    )
+                    retry_spec = AgentRunSpec(
+                        initial_messages=retry_messages,
+                        tools=registry,
+                        runtime=runtime,
+                        max_iterations=1,
+                        max_tool_result_chars=spec.max_tool_result_chars,
+                        hook=hook,
+                        consolidate_history=_keep_history,
+                        workspace=ctx.config.workspace_path,
+                        session_key="hearth-nb",
+                    )
+                    result = await AgentRunner().run(retry_spec)
+                    if result.final_content:
+                        grounded, _ = enforce_document_answer_grounding(
+                            result.final_content,
+                            document_excerpt=ctx.doc_view.excerpt,
+                            user_text=ctx.user_text,
+                            allow_retry=False,
+                        )
+                result.final_content = grounded
+        finally:
+            await cleanup_agent_loop_turn(ctx)
+
+        assert result is not None
+        update_turn(tools_invoked=list(tracing_hook.tools_invoked))
+        if ctx.doc_view is not None and result.final_content is not None:
+            from hearth_nb.documents.prompt import compose_document_reply
+
+            result.final_content = compose_document_reply(
+                filename=ctx.doc_view.filename,
+                part_label_text=ctx.doc_view.part_label,
+                model_reply=result.final_content,
+                kept=False,
+                at_end=ctx.doc_view.at_end,
+            )
+        final = result.final_content or ""
+        from hearth_nb.app import _send_privacy_redaction_for_turn
+        from hearth_nb.send.privacy import (
+            mark_send_trace_user_message_redacted,
+            redact_send_trace_final_reply,
+        )
+
+        send_history_redact = _send_privacy_redaction_for_turn(state, tracing_hook)
+        if ctx.traced is not None and ctx.traced.enabled and result.final_content is not None:
+            if send_history_redact:
+                mark_send_trace_user_message_redacted(ctx.traced)
+                ctx.traced.final_reply = redact_send_trace_final_reply(
+                    result.final_content, is_send_turn=True
+                )
+            else:
+                ctx.traced.final_reply = result.final_content
+            ctx.traced.tools_invoked = list(tracing_hook.tools_invoked)
+        if not send_history_redact:
+            pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
+            record_why_for_completed_turn(
+                user_text=ctx.user_text,
+                tool_results=state.tool_results,
+                pref_store=pref_store,
+                early_reply=False,
+                doc_filename=ctx.doc_view.filename if ctx.doc_view is not None else None,
+            )
+        if result.final_content:
+            if not result.error:
+                _remember_turn(
+                    ctx.history,
+                    ctx.user_text,
+                    result.final_content,
+                    state=state,
+                    doc_view=ctx.doc_view,
+                    file_context=ctx.file_context,
+                    carry_untrusted=saw_untrusted_history,
+                    redact_send_history=send_history_redact,
+                )
+            if result.error:
+                _log.warning("Agent turn completed with error after reply: %s", result.error)
+            wrapped = HandlerResult(
+                reply=final,
+                remember_history=False,
+                record_why=False,
+                close_provider=False,
+                skip_turn_completion=True,
+            )
+            return wrapped
+        if result.error:
+            raise RuntimeError(result.error)
+        return HandlerResult(
+            reply="",
+            remember_history=False,
+            record_why=False,
+            close_provider=False,
+            skip_turn_completion=True,
+        )

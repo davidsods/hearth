@@ -18,6 +18,7 @@ _REMINDER_TOOLS = frozenset(
 _CALENDAR_READ_TOOLS = frozenset({"list_calendar_events"})
 _CALENDAR_WRITE_TOOLS = frozenset({"create_event", "update_event"})
 _CONTACTS_TOOLS = frozenset({"find_contact"})
+_DIRECTIONS_TOOLS = frozenset({"travel_time", "search_nearby"})
 _MAIL_READ_TOOLS = frozenset({"mail_list_recent", "mail_read", "mail_search"})
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
@@ -119,6 +120,16 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "find_contact",
         "disabled",
         "Read macOS Contacts when HEARTH_NB_CONTACTS_ENABLED (CNContactStore via PyObjC, MIT).",
+    ),
+    ToolCatalogEntry(
+        "travel_time",
+        "disabled",
+        "ETA and Apple Maps link when HEARTH_NB_DIRECTIONS_ENABLED (MapKit helper subprocess).",
+    ),
+    ToolCatalogEntry(
+        "search_nearby",
+        "disabled",
+        "Nearby category search when HEARTH_NB_DIRECTIONS_ENABLED (MapKit helper subprocess).",
     ),
     ToolCatalogEntry(
         "create_event",
@@ -261,6 +272,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.contacts.runtime import nb_contacts_enabled
 
         return nb_contacts_enabled()
+    if entry.name in _DIRECTIONS_TOOLS:
+        from hearth_nb.directions.runtime import nb_directions_enabled
+
+        return nb_directions_enabled()
     if entry.name in _MAIL_READ_TOOLS:
         from hearth_nb.mail.flags import nb_mail_read_enabled
 
