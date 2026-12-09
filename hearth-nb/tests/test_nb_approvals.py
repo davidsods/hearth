@@ -18,7 +18,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 
 GATED = [
     ("send_email", {"to_address": "a@b.com", "subject": "s", "body": "b"}),
-    ("create_calendar_event", {"title": "T", "start_iso": "2026-06-01T10:00:00", "end_iso": "2026-06-01T11:00:00", "attendees": ["x@y.com"]}),
+    ("create_event", {"title": "T", "start": "2026-06-01T10:00:00", "end": "2026-06-01T11:00:00"}),
     ("propose_skill", {"name": "n", "description": "d", "instructions": "i"}),
     ("send_outbound_message", {"recipient": "Sam", "body": "hi"}),
     ("run_shortcut", {"name": "Hearth Test"}),
@@ -65,17 +65,28 @@ def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
 
 
 def test_tagged_pause_count(gate: ApprovalGate) -> None:
-    async def _run() -> tuple[int, int]:
-        runs = paused = 0
-        for name, args in GATED:
-            t = _Stub(name)
-            await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
-            runs += t.ran
-            paused += int(gate.has_pending(name))
-        return runs, paused
+    from hearth_nb.calendar_write import (
+        FakeCalendarWriteBackend,
+        reset_calendar_write_backend_for_tests,
+        set_calendar_write_backend_for_tests,
+    )
 
-    runs, paused = asyncio.run(_run())
-    assert runs == 0 and paused == len(GATED)
+    set_calendar_write_backend_for_tests(FakeCalendarWriteBackend())
+    try:
+
+        async def _run() -> tuple[int, int]:
+            runs = paused = 0
+            for name, args in GATED:
+                t = _Stub(name)
+                await wrap_tool(t, gate=gate, chat_id=name).execute(**args)
+                runs += t.ran
+                paused += int(gate.has_pending(name))
+            return runs, paused
+
+        runs, paused = asyncio.run(_run())
+        assert runs == 0 and paused == len(GATED)
+    finally:
+        reset_calendar_write_backend_for_tests()
 
 
 def test_runs_after_yes(gate: ApprovalGate) -> None:

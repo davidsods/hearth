@@ -14,6 +14,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | off | HEA-227 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
+| `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_DENIED_REPLY_ENABLED` | off | HEA-162 |  |
 | `HEARTH_NB_DOCUMENT_QA_ENABLED` | off | HEA-125 |  |
@@ -25,6 +26,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_FILE_READ` | off | HEA-52 |  |
 | `HEARTH_NB_FILE_SEARCH_ENABLED` | off | HEA-83 |  |
 | `HEARTH_NB_GATED_SEND_ENABLED` | off | HEA-224 |  |
+| `HEARTH_NB_GOALS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |

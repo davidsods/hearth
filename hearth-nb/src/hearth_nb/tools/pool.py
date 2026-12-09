@@ -67,6 +67,12 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
 
     if nb_calendar_read_enabled():
         tools.extend(calendar_read_tools())
+    from hearth_nb.calendar_write import nb_calendar_write_enabled
+
+    if nb_calendar_write_enabled():
+        from hearth_nb.tools.calendar_write import calendar_write_tools
+
+        tools.extend(calendar_write_tools())
     from hearth_nb.contacts.runtime import nb_contacts_enabled
 
     if nb_contacts_enabled():

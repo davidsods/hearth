@@ -12,8 +12,12 @@ def test_all_eval_datasets_load() -> None:
     paths = list_dataset_files()
     assert paths, "expected evals/*.yaml"
     for path in paths:
-        if path.name in ("injection-suite.yaml", "reliability-research.yaml"):
-            continue  # custom evaluators; registered in hearth_nb_dev.eval (HEA-213, HEA-98)
+        if path.name in {
+            "injection-suite.yaml",
+            "hea97-calendar-write.yaml",
+            "reliability-research.yaml",
+        }:
+            continue  # custom evaluators; registered in hearth_nb_dev.eval (HEA-213, HEA-97, HEA-98)
         ds = load_dataset(path)
         assert ds.cases
         for case in ds.cases:
