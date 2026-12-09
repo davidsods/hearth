@@ -133,8 +133,10 @@ def uses_bound_approval_id(action_type: str) -> bool:
             return True
         from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
-        return action_type == "run_shortcut" and nb_shortcuts_enabled()
-    return _run_shortcut_binding(action_type)
+        if action_type == "run_shortcut" and nb_shortcuts_enabled():
+            return True
+        return _organize_binding(action_type)
+    return _legacy_bound_reply(action_type)
 
 
 def _run_shortcut_binding(action_type: str) -> bool:
@@ -143,6 +145,18 @@ def _run_shortcut_binding(action_type: str) -> bool:
     from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
     return nb_shortcuts_enabled()
+
+
+def _organize_binding(action_type: str) -> bool:
+    if action_type != "apply_file_organize_plan":
+        return False
+    from hearth_nb.file_organize_config import nb_file_organize_enabled
+
+    return nb_file_organize_enabled()
+
+
+def _legacy_bound_reply(action_type: str) -> bool:
+    return _run_shortcut_binding(action_type) or _organize_binding(action_type)
 
 
 def _approval_prompt_text(
@@ -493,7 +507,7 @@ class ApprovalGate:
                 impact, summary, replaced_summary=replaced_send
             )
         else:
-            if action_type == "update_event":
+            if action_type in {"update_event", "apply_file_organize_plan"}:
                 body["action_id"] = secrets.token_hex(8)
             else:
                 for key in (
@@ -731,7 +745,7 @@ class ApprovalGate:
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
-        if not _run_shortcut_binding(pending.action_type):
+        if not _legacy_bound_reply(pending.action_type):
             return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
@@ -742,9 +756,15 @@ class ApprovalGate:
         approved, bound_id = parsed
         if bound_id is not None and bound_id != pending.action_id:
             return _stale_approval_reply(pending)
+        if bound_id is None and _organize_binding(pending.action_type):
+            return (
+                f"I still need an explicit yes or no with this plan id before I "
+                f"({pending.impact.value}): {pending.summary}\n\n"
+                f"Reply **yes:{pending.action_id}** to proceed, or **no** to cancel."
+            )
         if not approved:
             return self._legacy_deny_pending(chat_id, pending)
-        if not pending.confirm_shown:
+        if pending.action_type == "run_shortcut" and not pending.confirm_shown:
             return _shortcut_confirm_reply(pending)
         return self.execute_approved(chat_id)
 
@@ -874,6 +894,12 @@ class ApprovalGate:
 
         if not approved:
             return self._deny_pending(chat_id, pending, user_id=user_id)
+        if bound_id is None and _organize_binding(pending.action_type):
+            return (
+                f"I still need an explicit yes or no with this plan id before I "
+                f"({pending.impact.value}): {pending.summary}\n\n"
+                f"Reply **yes:{pending.action_id}** to proceed, or **no** to cancel."
+            )
         if pending.action_type == "run_shortcut" and not pending.confirm_shown:
             return _shortcut_confirm_reply(pending)
         kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]

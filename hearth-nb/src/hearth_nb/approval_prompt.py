@@ -132,6 +132,14 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
             return exc.question
         except CalendarWriteValidationError as exc:
             return exc.user_message
+    if tool_name == "apply_file_organize_plan":
+        from hearth_nb.file_organize import format_organize_approval_summary
+        from hearth_nb.file_organize_errors import FileOrganizeValidationError
+
+        try:
+            return format_organize_approval_summary(kwargs)
+        except FileOrganizeValidationError as exc:
+            return exc.user_message
     if tool_name == "run_shortcut":
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))
