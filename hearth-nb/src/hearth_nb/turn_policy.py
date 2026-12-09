@@ -334,6 +334,10 @@ def user_message_requests_stub_capability(text: str) -> bool:
         return False
     if nb_contacts_enabled() and user_message_requests_contact_lookup(text):
         return False
+    from hearth_nb.directions.runtime import nb_directions_enabled, user_message_requests_travel_directions
+
+    if nb_directions_enabled() and user_message_requests_travel_directions(text):
+        return False
 
     from hearth_nb.mail.flags import nb_mail_read_enabled
 
