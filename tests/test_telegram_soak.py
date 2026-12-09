@@ -29,6 +29,7 @@ from hearth_nb_dev.telegram_soak import (
     SoakPaths,
     SoakUsage,
     TURN_ROTATION,
+    assert_soak_daemon_label,
     assert_soak_target,
     awake_seconds_from_heartbeats,
     build_turn,
@@ -103,6 +104,10 @@ def test_guard_and_rotation() -> None:
     assert assert_soak_target(target="nb", bot="@hearth_test_davidsods_bot").startswith("@")
     with pytest.raises(SoakUsage):
         assert_soak_target(target="old", bot="@hearth_test_davidsods_bot")
+    with pytest.raises(SoakUsage):
+        assert_soak_daemon_label("com.hearth.nb")
+    with pytest.raises(SoakUsage):
+        soak_daemon_targets(nb_test_label="com.hearth.daemon")
     kind, case, _msg = build_turn("tok", "web_question")
     assert kind == "web_question" and case.required_tool == "search_web"
     assert [build_turn("t", k)[0] for k in TURN_ROTATION] == list(TURN_ROTATION)
@@ -417,6 +422,50 @@ async def test_rtpool_concurrency_contract(tmp_path: Path, monkeypatch: pytest.M
     rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
     assert any(row.get("type") == "heartbeat" for row in rows)
     assert any(row.get("type") == "skipped" for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_error_still_releases_session_lock(tmp_path: Path) -> None:
+    class DisconnectFailClient(FakeClient):
+        async def disconnect(self) -> None:
+            raise RuntimeError("disconnect blew up")
+
+    lock_path = tmp_path / "session.lock"
+    lock = TelethonSessionLock(lock_path)
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+
+    def _detect(_targets: SoakDaemonTargets) -> tuple[str, DaemonSample, Path, Path]:
+        return "com.hearth.nb-test", DaemonSample(time.time(), 1, 1, 100), paths.traces_path, paths.egress_log
+
+    await soak_loop(
+        client=DisconnectFailClient(),
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=0.01,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=lambda _s: asyncio.sleep(0),
+        detect_daemon=_detect,
+        session_lock=lock,
+        lock_wait_s=1.0,
+        per_turn_connect=True,
+    )
+    waiter = TelethonSessionLock(lock_path)
+    assert waiter.try_acquire()
+    waiter.release()
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    assert any(row.get("type") == "telethon_disconnect_error" for row in rows)
+
+
+def test_session_lock_file_mode(tmp_path: Path) -> None:
+    lock_path = tmp_path / "nested" / "telethon-session.lock"
+    lock = TelethonSessionLock(lock_path)
+    assert lock.try_acquire()
+    assert oct(lock_path.stat().st_mode & 0o777) == oct(0o600)
+    assert oct(lock_path.parent.stat().st_mode & 0o777) == oct(0o700)
+    lock.release()
 
 
 def _write_log(

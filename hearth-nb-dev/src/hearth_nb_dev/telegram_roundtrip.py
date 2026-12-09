@@ -1259,6 +1259,21 @@ class TelethonRoundTripClient:
         return str(body or "")
 
     @staticmethod
+    def _incoming_from_peer(msg: Any, entity: Any) -> bool:
+        if getattr(msg, "out", False):
+            return False
+        peer_id = getattr(entity, "id", None)
+        if peer_id is None:
+            return True
+        sender_id = getattr(msg, "sender_id", None)
+        if sender_id is not None:
+            return int(sender_id) == int(peer_id)
+        from_id = getattr(msg, "from_id", None)
+        if from_id is not None:
+            return int(getattr(from_id, "user_id", from_id) or 0) == int(peer_id)
+        return True
+
+    @staticmethod
     def _reply_to_msg_id(msg: Any) -> int | None:
         direct = getattr(msg, "reply_to_msg_id", None)
         if direct is not None:
@@ -1286,7 +1301,7 @@ class TelethonRoundTripClient:
             incoming: list[tuple[int, str]] = []
             correlated: list[tuple[int, str]] = []
             for msg in msgs:
-                if getattr(msg, "out", False):
+                if not self._incoming_from_peer(msg, entity):
                     continue
                 mid = int(getattr(msg, "id", 0) or 0)
                 if mid <= baseline:

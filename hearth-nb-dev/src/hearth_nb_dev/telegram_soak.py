@@ -55,6 +55,8 @@ MAX_SKIPPED_FRACTION = 0.10
 MAX_RESTARTS_PER_24H = 2
 RSS_GROWTH_MAX = 0.10
 DEFAULT_LANE_LABEL = "com.hearth.nb-test-lane0"
+SOAK_DAEMON_LABEL_PREFIX = "com.hearth.nb-test"
+FORBIDDEN_SOAK_DAEMON_LABELS = frozenset({"com.hearth.nb", "com.hearth.daemon"})
 ENV_LANE_LABEL = "HEARTH_SOAK_LANE_LABEL"
 ENV_NB_TEST_LABEL = "HEARTH_SOAK_NB_TEST_LABEL"
 ENV_LANE_DATA_DIR = "HEARTH_SOAK_LANE_DATA_DIR"
@@ -119,6 +121,16 @@ def assert_soak_target(*, target: str, bot: str) -> str:
     return assert_allowed_roundtrip_bot(bot or f"@{ALLOWED_TEST_BOT_USERNAME}")
 
 
+def assert_soak_daemon_label(label: str) -> str:
+    text = (label or "").strip()
+    if text in FORBIDDEN_SOAK_DAEMON_LABELS or not text.startswith(SOAK_DAEMON_LABEL_PREFIX):
+        raise SoakUsage(
+            f"Refusing daemon LaunchAgent label {label!r}; "
+            f"soak labels must start with {SOAK_DAEMON_LABEL_PREFIX!r}."
+        )
+    return text
+
+
 def soak_daemon_targets(
     *,
     lane_label: str = "",
@@ -126,8 +138,8 @@ def soak_daemon_targets(
     lane_data_dir: str = "",
     nb_test_data_dir: str = "",
 ) -> SoakDaemonTargets:
-    lane = (lane_label or os.environ.get(ENV_LANE_LABEL) or DEFAULT_LANE_LABEL).strip()
-    nb = (nb_test_label or os.environ.get(ENV_NB_TEST_LABEL) or LABEL_NB_TEST).strip()
+    lane = assert_soak_daemon_label(lane_label or os.environ.get(ENV_LANE_LABEL) or DEFAULT_LANE_LABEL)
+    nb = assert_soak_daemon_label(nb_test_label or os.environ.get(ENV_NB_TEST_LABEL) or LABEL_NB_TEST)
     lane_base = (
         Path(lane_data_dir).expanduser()
         if lane_data_dir
@@ -496,6 +508,18 @@ def _process_rss(pid: int | None) -> int | None:
     return int(raw) if raw.isdigit() else None
 
 
+async def _disconnect_turn_client(client: Any) -> Exception | None:
+    target = getattr(client, "_raw", client)
+    disconnect = getattr(target, "disconnect", None)
+    if disconnect is None:
+        return None
+    try:
+        await disconnect()
+    except Exception as exc:
+        return exc
+    return None
+
+
 async def run_one_turn(*, client: Any, bot: str, turn: tuple[str, RoundtripCase, str], trace_source: Any, traces_path: Path, trace_wait_s: float, sleep: Callable[..., Any], secrets: Sequence[str] = ()) -> dict[str, Any]:
     kind, case, trace_msg = turn
     try:
@@ -618,6 +642,7 @@ async def soak_loop(
             await pause(max(0.0, interval_min * 60.0))
             continue
         connected_here = False
+        outcome: dict[str, Any] | None = None
         try:
             if per_turn_connect:
                 await client.connect()
@@ -633,10 +658,30 @@ async def soak_loop(
                 secrets=secrets,
             )
         finally:
-            if connected_here:
-                await client.disconnect()
-            if session_lock is not None and session_lock.held():
-                session_lock.release()
+            try:
+                if connected_here:
+                    disconnect_error = await _disconnect_turn_client(client)
+                    if disconnect_error is not None:
+                        append_jsonl(
+                            paths.log_path,
+                            {
+                                "type": "telethon_disconnect_error",
+                                "ts": _iso(wall),
+                                "wall_ts": wall,
+                                "kind": kind,
+                                "error": public_text(str(disconnect_error), secrets),
+                            },
+                        )
+            finally:
+                if session_lock is not None and session_lock.held():
+                    session_lock.release()
+        if outcome is None:
+            outcome = {
+                "ok": False,
+                "latency_s": None,
+                "failures": ["turn did not complete"],
+                "false_action": False,
+            }
         append_jsonl(
             paths.log_path,
             {
