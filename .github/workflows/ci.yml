@@ -142,11 +142,21 @@ jobs:
         run: bash scripts/ci-verify-notice-packaging.sh
       - name: Eval regression gate (fixtures, no Ollama)
         run: |
-          python -m pytest tests/test_eval_regression_gate.py tests/test_eval_reliability_metrics.py tests/test_regression_eval_policy.py tests/test_eval_mock_per_case.py -q
+          python -m pytest tests/test_eval_regression_gate.py tests/test_eval_reliability_metrics.py tests/test_regression_eval_policy.py tests/test_eval_mock_per_case.py tests/test_ci_feature_ticket_case.py -q
       - name: Bug-fix regression eval hint (HEA-69)
         env:
           GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha || 'origin/main' }}
         run: python3 scripts/ci-check-bugfix-regression-eval.py
+      - name: Feature ticket case file + hermetic eval (PR)
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_EVENT_NAME: pull_request
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: python3 scripts/ci-check-feature-ticket-case.py
       - name: Install hearth-nb venv for cutover upgrade tests
         run: |
           python -m venv .venv-hearth-nb
