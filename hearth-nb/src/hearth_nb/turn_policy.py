@@ -261,6 +261,11 @@ def user_message_is_exact_reply_instruction(text: str) -> bool:
     return bool(_EXACT_REPLY.match(text.strip()))
 
 
+def user_message_is_greeting_only(text: str) -> bool:
+    """True for standalone hi/hello/hey/thanks turns (no task payload)."""
+    return bool(_GREETING_ONLY.match(text.strip()))
+
+
 def user_message_requests_web_research(text: str) -> bool:
     """True when the user asked to fetch or search the web, explicitly or implicitly.
 

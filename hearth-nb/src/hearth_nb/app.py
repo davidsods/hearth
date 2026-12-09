@@ -84,6 +84,7 @@ from hearth_nb.thread_history import ThreadHistory, replay_text_messages, thread
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 from hearth_nb.why_command import record_why_for_completed_turn
 from hearth_nb.capabilities_help import capabilities_help_turn_reply
+from hearth_nb.greeting_turn import greeting_turn_reply
 from hearth_nb.egress_policy import to_thread_with_context
 from hearth_nb.mail.flags import nb_mail_draft_enabled
 from hearth_nb.secret_redaction import redact_secrets
@@ -982,6 +983,16 @@ async def chat(
                 if traced.enabled:
                     traced.final_reply = help_reply
                 return help_reply
+            greeting_reply = greeting_turn_reply(user_text)
+            if greeting_reply is not None:
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                if traced.enabled:
+                    traced.final_reply = greeting_reply
+                _remember_turn(history, user_text, greeting_reply)
+                return greeting_reply
             from hearth_nb.watch.turn import try_watch_turn_reply
 
             watch_reply = await try_watch_turn_reply(user_text, settings=settings, chat_id=chat_id)
