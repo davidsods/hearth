@@ -12,7 +12,8 @@ NB_TEST_DIR="${HEARTH_NB_TEST_DIR:-${HOME}/.hearth/nb-test}"
 EGRESS_LOG="${NB_TEST_DIR}/logs/egress.jsonl"
 LABEL="com.hearth.nb-test"
 DOMAIN="gui/$(id -u)"
-PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18443}"
+# Default away from the test-bot proxy (18443) so verify can run while nb-test is up.
+PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18444}"
 PROXY_PID=""
 
 resolve_nb_python() {

@@ -352,6 +352,19 @@ def test_vetted_upstream_refuses_ip_literal() -> None:
     assert vetted_upstream_peer("93.184.216.34", 443) is None
 
 
+def test_vetted_upstream_refuses_cgnat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import socket as socket_mod
+
+    def _fake_getaddrinfo(host: str, port: int, *args: object, **kwargs: object) -> list:
+        del host, args, kwargs
+        return [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "", ("100.64.0.5", port))]
+
+    monkeypatch.setattr(socket_mod, "getaddrinfo", _fake_getaddrinfo)
+    assert vetted_upstream_peer("carrier.example", 443) is None
+
+
 def test_connect_relays_bytes(
     proxy_ipc_env: Path,
     monkeypatch: pytest.MonkeyPatch,

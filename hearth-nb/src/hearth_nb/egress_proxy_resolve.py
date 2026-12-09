@@ -8,6 +8,7 @@ import socket
 from hearth_nb.egress_hosts import normalize_egress_host
 
 _METADATA_IPV4 = ipaddress.ip_address("169.254.169.254")
+_CGNAT_V4 = ipaddress.ip_network("100.64.0.0/10")
 
 
 def host_is_ip_literal(label: str) -> bool:
@@ -25,6 +26,8 @@ def ip_literal_forbidden(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) ->
     if addr.is_reserved:
         return True
     if isinstance(addr, ipaddress.IPv4Address) and addr == _METADATA_IPV4:
+        return True
+    if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_V4:
         return True
     return False
 

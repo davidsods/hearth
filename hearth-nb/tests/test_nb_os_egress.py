@@ -46,7 +46,6 @@ def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
     import re
 
     from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
-    from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
     from hearth_nb.os_egress import profile_disallows_broad_loopback
     from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
     from hearth_nb.os_egress import profile_remote_ip_rules_include_port
@@ -66,8 +65,6 @@ def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
     assert profile_includes_egress_proxy_loopback(text, 18443)
     assert sbpl_loopback_port_allow_rule(11434) in text
     assert sbpl_loopback_port_allow_rule(18443) in text
-    assert sbpl_wildcard_port_allow_rule(443) not in text
-    assert sbpl_wildcard_port_allow_rule(80) not in text
     assert profile_omits_per_ip_remote_rules(text)
     assert profile_excludes_wildcard_remote_ports(text)
     assert profile_remote_ip_rules_include_port(text)
@@ -77,29 +74,17 @@ def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
 
 
 def test_render_sandbox_profile_local_only_omits_remote_ports() -> None:
-    from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
+    from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
     from hearth_nb.os_egress import render_sandbox_profile
 
     text = render_sandbox_profile(allow_remote_hosts=False, ollama_port=11434)
-    assert sbpl_wildcard_port_allow_rule(443) not in text
-    assert sbpl_wildcard_port_allow_rule(80) not in text
+    assert profile_excludes_wildcard_remote_ports(text)
     assert "mDNSResponder" not in text
 
 
-def test_sbpl_remote_egress_port_rules_plain_http_optional() -> None:
-    from hearth_nb.egress_policy import sbpl_remote_egress_port_rules
-    from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
-
-    https_only = "\n".join(
-        sbpl_remote_egress_port_rules(allow_https=True, allow_plain_http=False)
-    )
-    assert sbpl_wildcard_port_allow_rule(443) in https_only
-    assert sbpl_wildcard_port_allow_rule(80) not in https_only
-
-    with_http = "\n".join(
-        sbpl_remote_egress_port_rules(allow_https=True, allow_plain_http=True)
-    )
-    assert sbpl_wildcard_port_allow_rule(80) in with_http
+def test_verify_script_default_proxy_port_differs_from_test_bot() -> None:
+    verify = (_REPO_ROOT / "scripts" / "verify-os-egress.sh").read_text(encoding="utf-8")
+    assert 'PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18444}"' in verify
 
 
 def test_wrap_script_bash_n_syntax_check() -> None:

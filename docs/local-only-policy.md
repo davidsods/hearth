@@ -55,7 +55,7 @@ Tool traffic must match **declared hosts** (and DNS-pinned IPs at span open). Re
 - **In-process** guard (`HEARTH_NB_EGRESS_ENFORCE_ENABLED` / tool spans) remains authoritative for Python socket hooks and audit attribution.
 - Profile write still **resolves** baseline hosts (Telegram API, search backends, Open-Meteo) for validation: **fails** if `api.telegram.org` does not resolve; other empty hosts log a warning. Resolution does **not** emit per-IP SBPL rows.
 - **Process marker:** the wrapper sets `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1`. `python -m hearth_nb` refuses to start on macOS when OS enforce is on without this marker.
-- Novel `research_web_page` hosts rely on in-process enforcement unless their IPs are added via a refreshed profile (follow-up: dynamic proxy).
+- Novel `research_web_page` / `browser_*` hosts are authorized at the CONNECT proxy during the tool span (declared hosts primed at span open; further hops via redirect IPC and in-process `note_tool_redirect`).
 
 ## Blocked attempts in the egress log
 

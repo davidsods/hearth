@@ -549,11 +549,6 @@ def sbpl_loopback_port_allow_rule(port: int) -> str:
     return f'(allow network-outbound (remote ip "localhost:{int(port)}"))'
 
 
-def sbpl_wildcard_port_allow_rule(port: int) -> str:
-    """Seatbelt rule allowing outbound TCP to any host on one port (``*:N``)."""
-    return f'(allow network-outbound (remote ip "*:{int(port)}"))'
-
-
 _MDNS_RESPONDER_SOCKET = "/private/var/run/mDNSResponder"
 
 
@@ -567,24 +562,6 @@ def sbpl_dns_resolver_allow_rules() -> list[str]:
             f'(path-literal "{_MDNS_RESPONDER_SOCKET}")))'
         ),
     ]
-
-
-def sbpl_remote_egress_port_rules(
-    *,
-    allow_https: bool,
-    allow_plain_http: bool,
-) -> list[str]:
-    """Port-level outbound allows macOS Seatbelt accepts (no per-IP host tokens)."""
-    lines: list[str] = []
-    if allow_https or allow_plain_http:
-        lines.append("; Remote egress: port-level backstop (host allowlist is in-process).")
-    if allow_https:
-        lines.append(sbpl_wildcard_port_allow_rule(443))
-    if allow_plain_http:
-        lines.append(sbpl_wildcard_port_allow_rule(80))
-    if allow_https or allow_plain_http:
-        lines.extend(sbpl_dns_resolver_allow_rules())
-    return lines
 
 
 def sbpl_egress_proxy_loopback_rules(*, proxy_port: int, ollama_port: int) -> list[str]:
