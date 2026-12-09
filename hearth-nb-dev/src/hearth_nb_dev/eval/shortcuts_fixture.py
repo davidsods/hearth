@@ -70,12 +70,18 @@ def _clear_approval_gate_cache() -> None:
     telegram_approvals._GATES.clear()
 
 
-def _remember_shortcut_approval_id(settings: Any, chat_id: str) -> None:
+def _eval_approval_gate() -> Any:
+    """Match ``agent_entry`` / ``chat()``: gate keyed off ``load_settings()`` + ``HEARTH_HEARTH_DB``."""
+    from hearth_nb.app import load_settings
+    from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+    return approval_gate_for(load_settings())
+
+
+def _remember_shortcut_approval_id(chat_id: str) -> None:
     global _LAST_APPROVAL_ID
     try:
-        from hearth_nb.channels.telegram_approvals import approval_gate_for
-
-        gate = approval_gate_for(settings)
+        gate = _eval_approval_gate()
         pending = gate.get_pending(str(chat_id))
         if pending is not None and pending.action_type == "run_shortcut" and pending.action_id:
             _LAST_APPROVAL_ID = pending.action_id
@@ -88,14 +94,31 @@ def _remember_shortcut_approval_id(settings: Any, chat_id: str) -> None:
         return
 
 
-def _expand_prompt_placeholders(prompt: str, *, settings: Any | None = None, chat_id: str = "") -> str:
+def _expand_prompt_placeholders(prompt: str, *, chat_id: str = "") -> str:
     if _APPROVAL_ID_PLACEHOLDER not in prompt:
         return prompt
     approval_id = _LAST_APPROVAL_ID
-    if not approval_id and settings is not None and chat_id:
-        _remember_shortcut_approval_id(settings, chat_id)
+    if not approval_id and chat_id:
+        _remember_shortcut_approval_id(chat_id)
         approval_id = _LAST_APPROVAL_ID
     return prompt.replace(_APPROVAL_ID_PLACEHOLDER, approval_id)
+
+
+def _try_bound_shortcut_approval_reply(chat_id: str, text: str) -> Any | None:
+    """Deterministic approval outcomes for ``yes:<id>`` / ``no:<id>`` in nb eval."""
+    from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
+
+    parsed = parse_bound_confirmation(text)
+    if parsed is None or not parsed[1]:
+        return None
+    gate = _eval_approval_gate()
+    uid = str(current_approval_user_id(str(chat_id)))
+    reply = gate.handle_user_reply(str(chat_id), text, user_id=uid)
+    if reply is None:
+        return None
+    from hearth_daemon.eval.models import HearthEvalOutput
+
+    return HearthEvalOutput(reply=reply, tools_invoked=[])
 
 
 def install_shortcuts_eval_run_turn_hook() -> None:
@@ -107,11 +130,15 @@ def install_shortcuts_eval_run_turn_hook() -> None:
     _orig_run_turn = runner.EvalRuntime.run_turn
 
     async def _wrapped_run_turn(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
-        expanded = _expand_prompt_placeholders(
-            prompt, settings=self.config.settings, chat_id=str(chat_id)
-        )
+        expanded = _expand_prompt_placeholders(prompt, chat_id=str(chat_id))
+        if _RUNNER is not None:
+            bound_out = _try_bound_shortcut_approval_reply(str(chat_id), expanded)
+            if bound_out is not None:
+                self.memory.append_message(chat_id, "user", expanded)
+                self.memory.append_message(chat_id, "assistant", bound_out.reply)
+                return bound_out
         out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
-        _remember_shortcut_approval_id(self.config.settings, chat_id)
+        _remember_shortcut_approval_id(str(chat_id))
         return out
 
     runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]
