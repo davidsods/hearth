@@ -21,7 +21,7 @@ from hearth_nb.app import HearthSettings, chat
 from hearth_nb.lists.runtime import lists_db_path, nb_lists_enabled, reset_lists_store_for_tests
 
 _FALSE_CLAIM = "Milk and eggs added to your groceries list."
-_USER = "add milk and eggs to my groceries list"
+_USER = "add milk and eggs to my groceries list, then confirm"
 
 
 def _sse_from_chunks(chunks: list[dict[str, Any]]) -> bytes:
