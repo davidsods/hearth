@@ -69,6 +69,7 @@ def test_handler_order_pinned() -> None:
         "briefing_setup",
         "capabilities_help",
         "watch_early",
+        "meal_early",
         "mail_draft_early",
         "package_tracking_early",
         "notebook_early",
