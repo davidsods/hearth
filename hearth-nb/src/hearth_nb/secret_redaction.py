@@ -18,6 +18,7 @@ _TELEGRAM_BOT_PATH = re.compile(
 _BOTFATHER_TOKEN = re.compile(r"\b(\d{8,}):[A-Za-z0-9_-]{20,}\b")
 _BEARER = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _ACCESS_TOKEN_QUERY = re.compile(r"(?i)(access_token=)[^&\s\"']+")
+_TOKEN_QUERY = re.compile(r"(?i)([?&]token=)[^&\s\"']+")
 _ENV_ASSIGNMENT = re.compile(r"(?i)\b(HEARTH_[A-Z0-9_]+)\s*=\s*[^\s#]+")
 # Labeled credentials only when the value matches a known secret shape (not ordinary doc text).
 _LABELED_CREDENTIAL = re.compile(
@@ -61,6 +62,7 @@ def redact_credentials(text: str) -> str:
     redacted = _BOTFATHER_TOKEN.sub(r"\1:[REDACTED]", redacted)
     redacted = _BEARER.sub("Bearer <REDACTED>", redacted)
     redacted = _ACCESS_TOKEN_QUERY.sub(r"\1<REDACTED>", redacted)
+    redacted = _TOKEN_QUERY.sub(r"\1<REDACTED>", redacted)
     redacted = _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
     redacted = _PRIVATE_KEY_BLOCK.sub("<REDACTED_PRIVATE_KEY>", redacted)
     redacted = _STANDALONE_JWT.sub("<REDACTED>", redacted)

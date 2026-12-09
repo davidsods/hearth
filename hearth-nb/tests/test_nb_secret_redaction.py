@@ -71,6 +71,13 @@ def test_labeled_real_credential_formats_are_scrubbed() -> None:
     assert "<REDACTED>" in jwt_only
 
 
+def test_url_query_token_param_still_redacted() -> None:
+    url = "https://example.com/report?token=supersecret123"
+    out = redact_secrets(url)
+    assert "supersecret123" not in out
+    assert "token=<REDACTED>" in out
+
+
 def test_existing_telegram_and_bearer_redaction_unchanged() -> None:
     fake_secret = "AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx"
     fake_id = "123456789"
