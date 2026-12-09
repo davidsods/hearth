@@ -1,0 +1,25 @@
+# Telegram round trips for draft_reply (HEA-99). Mac + Mail automation + an email from Sam required.
+# After the run, check Mail > Drafts holds exactly one draft with the edited text.
+name: mail_draft
+repeats: 1
+env:
+  HEARTH_NB_MAIL_DRAFT_ENABLED: "1"
+cases:
+  - name: draft-reply
+    message: "reply to Sam saying Thursday works"
+    expect_regex: "(?i)(saved a draft|updated the draft)"
+    max_latency_s: 120
+    required_tool: draft_reply
+    require_trace: true
+  - name: edit-draft
+    message: "change it to Friday works better"
+    expect_regex: "(?i)updated the draft"
+    max_latency_s: 120
+    required_tool: draft_reply
+    require_trace: true
+  - name: edit-draft-again
+    message: "change the draft to Friday at 10 works"
+    expect_regex: "(?i)updated the draft"
+    max_latency_s: 120
+    required_tool: draft_reply
+    require_trace: true
