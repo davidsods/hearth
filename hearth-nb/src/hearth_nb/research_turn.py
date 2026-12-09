@@ -88,24 +88,6 @@ def strip_research_prefix(text: str) -> str:
     return _RESEARCH_PREFIX.sub("", (text or "").strip(), count=1).strip()
 
 
-def user_message_implies_multi_part_research(text: str) -> bool:
-    stripped = (text or "").strip()
-    if not stripped:
-        return False
-    if stripped.count("?") >= 2:
-        return True
-    lowered = stripped.lower()
-    if "pros and cons" in lowered:
-        return True
-    if re.search(r"\bcompare\b", lowered) and re.search(r"\band\b", lowered):
-        return True
-    if re.search(r"\b(?:three|four|five|six|several|multiple)\b", lowered):
-        return True
-    if re.search(r"(?i)\bbest\b.+\b(?:options|sites|choices|tools|plans)\b", lowered):
-        return True
-    return False
-
-
 def user_message_requests_research_turn(text: str) -> bool:
     if not nb_research_enabled():
         return False
@@ -286,9 +268,9 @@ def _fenced_fetched_page_for_extract(url: str, plain: str) -> str | None:
 def _filter_safe_claims(facts: list[tuple[str, str]]) -> list[tuple[str, str]]:
     safe: list[tuple[str, str]] = []
     for claim, url in facts:
-        if not untrusted_line_allowed_in_model_context(claim):
+        if not _claim_body_allowed_in_report(claim):
             continue
-        safe.append((claim, url))
+        safe.append((_strip_numeric_bracket_groups(claim), url))
     return safe
 
 
@@ -345,7 +327,8 @@ async def _extract_facts(
 
 
 def _claim_supported(claim: str, plain: str) -> bool:
-    words = [w for w in re.findall(r"[A-Za-z0-9]{4,}", claim)]
+    normalized = _strip_numeric_bracket_groups(claim)
+    words = [w for w in re.findall(r"[A-Za-z0-9]{4,}", normalized)]
     if not words:
         return False
     corpus = (plain or "").casefold()
@@ -367,19 +350,18 @@ def _format_inline_report(
         if url not in index_by_url:
             index_by_url[url] = len(unique_urls) + 1
             unique_urls.append(url)
-    safe_topic = _claim_text_for_report(topic) or (topic or "").strip() or "topic"
-    safe_titles = {
-        url: (_claim_text_for_report(title) or (title or "").strip() or host_title(url))
-        for url, title in (titles or {}).items()
-    }
+    safe_topic = _strip_numeric_bracket_groups(topic) or "topic"
+    safe_titles: dict[str, str] = {}
+    for url, title in (titles or {}).items():
+        safe_titles[url] = _strip_numeric_bracket_groups(title) or host_title(url)
     for url in unique_urls:
         if url not in safe_titles:
             safe_titles[url] = host_title(url)
     lines = [f"Research: {safe_topic}", ""]
     for claim, url in claims:
         n = index_by_url[url]
-        body = _claim_text_for_report(claim)
-        if not body:
+        body = _strip_numeric_bracket_groups(claim)
+        if not body or not _claim_body_allowed_in_report(claim):
             continue
         lines.append(f"- {body} [{n}]")
     block = format_sources_block(unique_urls, safe_titles)
@@ -390,12 +372,37 @@ def _format_inline_report(
 
 _CITE_INDEX_RE = re.compile(r"\[(\d+)\]")
 _BRACKET_NUMERIC_IN_CLAIM = re.compile(r"\[\d+\]")
+_URL_IN_CLAIM = re.compile(r"https?://", re.IGNORECASE)
+_SOURCES_MARKER_IN_CLAIM = re.compile(r"sources\s*:", re.IGNORECASE)
+
+
+def _strip_numeric_bracket_groups(text: str) -> str:
+    """Remove numeric [n] groups repeatedly and collapse whitespace (no newlines)."""
+    cleaned = text or ""
+    while True:
+        nxt = _BRACKET_NUMERIC_IN_CLAIM.sub("", cleaned)
+        if nxt == cleaned:
+            break
+        cleaned = nxt
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _claim_text_for_report(claim: str) -> str:
-    """Remove numeric bracket groups from claim text so only trailing [n] cite markers remain."""
-    cleaned = _BRACKET_NUMERIC_IN_CLAIM.sub("", claim or "")
-    return re.sub(r"  +", " ", cleaned).strip()
+    return _strip_numeric_bracket_groups(claim)
+
+
+def _claim_body_allowed_in_report(claim: str) -> bool:
+    raw = claim or ""
+    if "\n" in raw or "\r" in raw:
+        return False
+    collapsed = _strip_numeric_bracket_groups(raw)
+    if not collapsed:
+        return False
+    if _URL_IN_CLAIM.search(collapsed):
+        return False
+    if _SOURCES_MARKER_IN_CLAIM.search(collapsed):
+        return False
+    return untrusted_line_allowed_in_model_context(collapsed)
 
 
 _SOURCE_LINE_RE = re.compile(r"^- (.+) \((https://\S+)\)\s*$")
@@ -696,13 +703,14 @@ async def run_research_turn(
                 adopt_research_page_for_tool(source.url, source.plain)
             )
             for claim, claim_url in await _extract_facts(question, source, settings, budget):
-                if claim_url != source.url:
+                if claim_url != source.url or claim_url not in fetched_by_url:
                     continue
-                if not untrusted_line_allowed_in_model_context(claim):
+                if not _claim_body_allowed_in_report(claim):
                     continue
-                if not _claim_supported(claim, sanitized_plain or source.plain):
+                normalized_claim = _strip_numeric_bracket_groups(claim)
+                if not _claim_supported(normalized_claim, sanitized_plain or source.plain):
                     continue
-                verified_claims.append((claim, claim_url))
+                verified_claims.append((normalized_claim, claim_url))
 
     titles = {src.url: src.title for src in fetched_by_url.values()}
     unique_source_urls = list(fetched_by_url.keys())
