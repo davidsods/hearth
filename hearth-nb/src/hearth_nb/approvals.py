@@ -56,6 +56,7 @@ _PAYLOAD_META_KEYS = frozenset({
     "_hearth_shortcut_approved",
     "_hearth_send_delivery_token",
     "_send_payload_hash",
+    "_hearth_approval_user_id",
 })
 
 _BOUND_CONFIRMATION_LEGACY = re.compile(
@@ -236,6 +237,21 @@ class PendingAction:
     action_id: str = ""
     supersedes_action_id: str = ""
     confirm_shown: bool = False
+    user_id: str = ""
+
+
+def pending_approval_owner_user_id(pending: PendingAction) -> str:
+    owner = str(pending.user_id or "").strip()
+    if owner:
+        return owner
+    return str(pending.payload.get("_hearth_approval_user_id") or "").strip()
+
+
+def acting_user_may_change_pending_send(pending: PendingAction, acting_user_id: str) -> bool:
+    owner = pending_approval_owner_user_id(pending)
+    if not owner:
+        return True
+    return owner == str(acting_user_id or "").strip()
 
 
 ActionExecutor = Callable[[dict[str, Any]], str]
@@ -372,6 +388,7 @@ class ApprovalGate:
             action_id=str(payload.get("action_id") or ""),
             supersedes_action_id=str(payload.get("supersedes_action_id") or ""),
             confirm_shown=bool(payload.get("confirm_shown")),
+            user_id=str(payload.get("_hearth_approval_user_id") or ""),
         )
 
     def mark_confirm_shown(self, chat_id: str) -> None:
@@ -413,6 +430,7 @@ class ApprovalGate:
                 impact=impact,
                 summary=summary,
                 payload=payload,
+                user_id=user_id,
             )
         return self._persisted_request(
             chat_id,
@@ -431,10 +449,12 @@ class ApprovalGate:
         impact: ImpactTag,
         summary: str,
         payload: dict[str, Any] | None,
+        user_id: str | None = None,
     ) -> str:
         assert self._memory is not None
         body = dict(payload or {})
         body.pop("_hearth_shortcut_approved", None)
+        body["_hearth_approval_user_id"] = str(user_id or current_approval_user_id(chat_id))
         body["impact"] = impact.value
         body["summary"] = summary
         replaced: str | None = None
@@ -454,13 +474,23 @@ class ApprovalGate:
             from hearth_nb.send.schema import SendValidationError
 
             body["action_id"] = secrets.token_hex(8)
+            replaced_send: str | None = None
+            existing_send = self.get_pending(chat_id)
+            if (
+                existing_send is not None
+                and existing_send.action_type == "send_outbound_message"
+            ):
+                body["supersedes_action_id"] = existing_send.action_id or "previous"
+                replaced_send = existing_send.summary
             try:
                 body["_send_payload_hash"] = payload_hash_for_tool_args(
                     _tool_args_from_payload(body)
                 )
             except SendValidationError:
                 body.pop("_send_payload_hash", None)
-            prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
+            prompt = _approval_prompt_text(
+                impact, summary, replaced_summary=replaced_send
+            )
         else:
             for key in (
                 "action_id",
@@ -489,7 +519,10 @@ class ApprovalGate:
         tool_args = _tool_args_from_payload(body)
         description = approval_summary_for_gated_tool(action_type, tool_args) or summary
         replaced: str | None = None
-        extra: dict[str, Any] = {"confirm_shown": False}
+        extra: dict[str, Any] = {
+            "confirm_shown": False,
+            "_hearth_approval_user_id": uid,
+        }
         existing = self.get_pending(chat_id)
         if uses_bound_approval_id(action_type) and existing is not None:
             if action_type == "run_shortcut" and existing.action_type == "run_shortcut":
@@ -546,6 +579,7 @@ class ApprovalGate:
             action_id=row.id,
             supersedes_action_id=str(row.extra.get("supersedes_action_id") or ""),
             confirm_shown=bool(row.extra.get("confirm_shown")),
+            user_id=row.user_id,
         )
 
     def _executor_for(self, tool: str) -> ActionExecutor | None:

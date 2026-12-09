@@ -649,6 +649,7 @@ async def chat(
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
         )
+        approval_user = str(user_id or current_approval_user_id(chat_id))
         if send_approval_turn:
             from hearth_nb.send_turn import redraft_pending_send_from_edit
 
@@ -657,6 +658,7 @@ async def chat(
                 pending=pending_before,
                 approval_gate=approval_gate,
                 chat_id=chat_id,
+                acting_user_id=approval_user,
             )
             if edit_reply is not None:
                 _remember_turn(
@@ -666,7 +668,6 @@ async def chat(
                     redact_send_history=True,
                 )
                 return edit_reply
-        approval_user = str(user_id or current_approval_user_id(chat_id))
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
         )
@@ -1036,15 +1037,11 @@ async def chat(
             reset_preference_turn_memory(mem_token)
             await provider.aclose()
             set_reminder_turn_context(None)
-            send_redact = _send_privacy_redaction_for_turn(state, tracing_hook)
             if traced.enabled:
-                if send_redact:
-                    mark_send_trace_user_message_redacted(traced)
-                    traced.final_reply = redact_send_trace_final_reply(
-                        finalized, is_send_turn=True
-                    )
-                else:
-                    traced.final_reply = finalized
+                mark_send_trace_user_message_redacted(traced)
+                traced.final_reply = redact_send_trace_final_reply(
+                    finalized, is_send_turn=True
+                )
                 traced.tools_invoked = list(tracing_hook.tools_invoked)
             _remember_turn(
                 history,
@@ -1053,7 +1050,7 @@ async def chat(
                 state=state,
                 doc_view=doc_view,
                 file_context=file_context,
-                redact_send_history=send_redact,
+                redact_send_history=True,
             )
             return finalized
 

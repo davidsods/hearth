@@ -26,15 +26,27 @@ def _approval_reply_from_tool_content(content: str) -> str:
     return content.strip()
 
 
+MSG_SEND_EDIT_DENIED = (
+    "Only the person who started this send can change the draft. "
+    "I did not update the pending approval."
+)
+
+
 async def redraft_pending_send_from_edit(
     user_text: str,
     *,
     pending: Any,
     approval_gate: Any,
     chat_id: str,
+    acting_user_id: str,
 ) -> str | None:
     """Re-run send_outbound_message with new body when the user edits a draft."""
-    from hearth_nb.approvals import ImpactTag, _tool_args_from_payload, parse_confirmation
+    from hearth_nb.approvals import (
+        ImpactTag,
+        _tool_args_from_payload,
+        acting_user_may_change_pending_send,
+        parse_confirmation,
+    )
     from hearth_nb.send.flags import nb_send_enabled
     from hearth_nb.send.routing import parse_send_edit_phrase
     from hearth_nb.tools.outbound_send import SendOutboundMessageTool
@@ -44,6 +56,8 @@ async def redraft_pending_send_from_edit(
         return None
     if parse_confirmation(user_text) is not None:
         return None
+    if not acting_user_may_change_pending_send(pending, acting_user_id):
+        return MSG_SEND_EDIT_DENIED
     new_text = parse_send_edit_phrase(user_text)
     if new_text is None:
         return None

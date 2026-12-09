@@ -295,7 +295,7 @@ async def test_send_email_edit_phrase_redrafts_via_chat(
     tmp_path: Path,
 ) -> None:
     from hearth_nb.app import chat
-    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, bind_approval_user_id
     from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
     server = FakeOllamaServer(model_name="llama3.2")
@@ -311,23 +311,164 @@ async def test_send_email_edit_phrase_redrafts_via_chat(
         monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
         monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
         gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-edit.db"))
+        owner_token = bind_approval_user_id("owner-user")
 
         await chat(
             "Email friend@example.com that first draft body",
             chat_id="hea53-edit-chat",
             approval_gate=gate,
+            user_id="owner-user",
         )
         await chat(
             "change it to: second draft body",
             chat_id="hea53-edit-chat",
             approval_gate=gate,
+            user_id="owner-user",
         )
         pending = gate.get_pending("hea53-edit-chat")
         assert pending is not None
         assert pending.payload.get("text") == "second draft body"
         assert len(recording_backend().sent_by_key) == 0
+        from hearth_nb.approvals import _APPROVAL_USER_ID
+
+        _APPROVAL_USER_ID.reset(owner_token)
     finally:
         server.stop()
+
+
+@pytest.mark.asyncio
+async def test_send_edit_denied_for_non_owner_chat_participant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.approvals import (
+        ApprovalGate,
+        PendingApprovalStore,
+        bind_approval_user_id,
+    )
+    from hearth_nb.send_turn import MSG_SEND_EDIT_DENIED
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+        gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-owner.db"))
+        bind_approval_user_id("owner-user")
+
+        await chat(
+            "Email friend@example.com that keep this body",
+            chat_id="hea53-owner-chat",
+            approval_gate=gate,
+            user_id="owner-user",
+        )
+        bind_approval_user_id("intruder-user")
+        reply = await chat(
+            "change it to: hijacked body",
+            chat_id="hea53-owner-chat",
+            approval_gate=gate,
+            user_id="intruder-user",
+        )
+        assert reply == MSG_SEND_EDIT_DENIED
+        pending = gate.get_pending("hea53-owner-chat")
+        assert pending is not None
+        assert pending.payload.get("text") == "keep this body"
+        assert len(recording_backend().sent_by_key) == 0
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_deterministic_send_history_user_line_is_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.send.privacy import SEND_TRACE_REPLY, SEND_TRACE_USER_MESSAGE
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "history-redact@example.com"
+    secret_body = "history redact body"
+    user_line = f"Send an email to {secret_addr}: {secret_body}"
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-hist-user-redact")
+        history_blob = _history_blob(tmp_path, "hea53-hist-user-redact")
+        assert secret_addr not in history_blob
+        assert secret_body not in history_blob
+        assert SEND_TRACE_USER_MESSAGE in history_blob
+        assert SEND_TRACE_REPLY in history_blob
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_tracing_hook_redacts_send_final_content_in_model_span(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from nanobot.agent.hook import AgentHookContext
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.providers.base import LLMResponse
+
+    from hearth_nb import tracing as nb_tracing
+    from hearth_nb.send.privacy import SEND_TRACE_REPLY
+    from hearth_nb.tracing_hook import TracingHook
+
+    secret_addr = "span-final@example.com"
+    secret_body = "span final content leak"
+    leaky = f"Draft to {secret_addr}: {secret_body}"
+    db_path = tmp_path / "data" / nb_tracing.TRACES_DB_NAME
+    runtime = nb_tracing.TracingRuntime(db_path)
+    with runtime.turn(
+        source="test",
+        channel="telegram",
+        chat_id="hea53-span-final",
+        user_message="send please",
+    ) as traced:
+        hook = TracingHook(
+            traced,
+            model_name="test",
+            num_ctx=4096,
+            registry=ToolRegistry(),
+        )
+        hook.mark_send_invoked()
+        context = AgentHookContext(
+            iteration=1,
+            messages=[{"role": "user", "content": "send please"}],
+            response=LLMResponse(content=None, finish_reason="stop"),
+            final_content=leaky,
+        )
+        await hook.after_iteration(context)
+    runtime.store.close()
+    with sqlite3.connect(db_path) as conn:
+        span_blobs = [str(row[0]) for row in conn.execute("SELECT attrs FROM spans").fetchall()]
+    joined = " ".join(span_blobs)
+    assert secret_addr not in joined
+    assert secret_body not in joined
+    assert SEND_TRACE_REPLY in joined
 
 
 @pytest.mark.asyncio

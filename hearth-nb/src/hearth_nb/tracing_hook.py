@@ -68,6 +68,9 @@ class TracingHook(AgentHook):
         mark_send_trace_user_message_redacted(self._turn)
 
     def mark_send_invoked(self) -> None:
+        if "send_outbound_message" not in self.tools_invoked:
+            self.tools_invoked.append("send_outbound_message")
+        self._send_approval_in_turn = True
         mark_send_trace_user_message_redacted(self._turn)
 
     def _send_trace_redaction(self) -> bool:
@@ -149,8 +152,13 @@ class TracingHook(AgentHook):
         if usage is not None:
             attrs["input_tokens"] = usage.input_tokens
             attrs["output_tokens"] = usage.output_tokens
+        out_source: str | None = None
         if context.response.content:
-            out_text = context.response.content
+            out_source = context.response.content
+        elif context.final_content:
+            out_source = context.final_content
+        if out_source:
+            out_text = out_source
             if self._send_trace_redaction():
                 out_text = redact_send_trace_final_reply(out_text, is_send_turn=True)
             attrs["output_messages"] = red.text(out_text, tracing.MAX_MESSAGE_CHARS)
@@ -193,8 +201,12 @@ class TracingHook(AgentHook):
             duration_ms=duration_ms,
             attrs={
                 "tool": traced,
-                "arguments": red.text(arguments, tracing.MAX_MESSAGE_CHARS),
-                "result": red.text(result, tracing.MAX_MESSAGE_CHARS),
+                "arguments": redact_send_tool_trace_text(
+                    traced, red.text(arguments, tracing.MAX_MESSAGE_CHARS)
+                ),
+                "result": redact_send_tool_trace_text(
+                    traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
+                ),
                 "source": "code",
             },
         )
@@ -307,7 +319,9 @@ class TracingHook(AgentHook):
         if text_len is not None:
             attrs["text_len"] = int(text_len)
         if result:
-            attrs["result"] = red.text(result, tracing.MAX_MESSAGE_CHARS)
+            attrs["result"] = redact_send_tool_trace_text(
+                traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
+            )
         self._insert_span(
             name="running tool",
             kind="tool",
