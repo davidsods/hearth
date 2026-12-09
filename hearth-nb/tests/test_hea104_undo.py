@@ -251,3 +251,35 @@ def test_forward_action_idempotent_by_source_message(
         source_message_id="dup-write",
     )
     assert a is not None and b == a
+
+def test_undo_shortcut_uses_settings_data_dir_without_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Live daemons may not export HEARTH_DATA_DIR; undo must target the settings dir."""
+    from types import SimpleNamespace
+
+    from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(data / "hearth.db"))
+    monkeypatch.delenv("HEARTH_DATA_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    mem = HearthDbStore(data / "hearth.db")
+    set_reminder_turn_context(
+        ReminderTurnContext(chat_id="c1", user_turn_text="x", source_message_id="m1")
+    )
+    save_preference_tool_result(
+        mem, key="favorite_color", value="teal", source="agent", user_turn_text="favorite color teal"
+    )
+    set_reminder_turn_context(None)
+    out = complete_undo_immediate_reply(
+        "undo that",
+        settings=SimpleNamespace(data_dir=data),
+        history=None,
+        chat_id="c1",
+        source_message_id="m2",
+    )
+    assert out is not None and "removed saved preference" in out.lower()
+    assert mem.get_preference("favorite_color") is None

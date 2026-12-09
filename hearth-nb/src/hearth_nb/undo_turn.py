@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from hearth_nb.action_journal import undo_enabled, undo_newest_action
 from hearth_nb.reminders.runtime import get_reminder_turn_context
@@ -31,10 +32,11 @@ def try_undo_turn_reply(
     *,
     chat_id: str,
     source_message_id: str | None = None,
+    data_dir: Path | None = None,
 ) -> str | None:
     if not undo_enabled() or not user_message_requests_undo(user_text):
         return None
     ctx = get_reminder_turn_context()
     cid = chat_id or (ctx.chat_id if ctx else "hearth-nb")
     sid = source_message_id or (ctx.source_message_id if ctx else None)
-    return undo_newest_action(chat_id=cid, source_message_id=sid)
+    return undo_newest_action(chat_id=cid, source_message_id=sid, data_dir=data_dir)
