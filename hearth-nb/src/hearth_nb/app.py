@@ -622,16 +622,25 @@ async def chat(
             user_id=user_id,
         )
     )
+    from hearth_nb.turn.completion import (
+        complete_approval_pending_path,
+        reset_prepare_turn_installations,
+    )
+
     if undo_immediate_reply is not None:
+        await reset_prepare_turn_installations(ctx)
         return undo_immediate_reply
     if approval_pending_reply is not None:
-        from hearth_nb.turn.completion import complete_approval_pending_path
-
+        await reset_prepare_turn_installations(ctx)
         return await complete_approval_pending_path(
             ctx,
             approval_pending_reply,
             redact_send_history=approval_redact_send_history,
         )
-    provider = _provider(config, settings)
+    try:
+        provider = _provider(config, settings)
+    except Exception:
+        await reset_prepare_turn_installations(ctx)
+        raise
     ctx.provider = provider
     return await run_chat_handler_pipeline(ctx)

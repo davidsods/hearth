@@ -41,6 +41,56 @@ def test_chat_undo_shortcut_never_constructs_provider(
     assert provider_calls == 0
 
 
+def test_chat_provider_construction_failure_clears_prepare_state(
+    chat_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb import app
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    browser_closed = False
+
+    async def _close_browser():
+        nonlocal browser_closed
+        browser_closed = True
+
+    monkeypatch.setattr(
+        "hearth_nb.turn.completion._close_browser_turn_session_if_enabled",
+        _close_browser,
+    )
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("provider init failed")
+
+    monkeypatch.setattr("hearth_nb.app._provider", _boom)
+
+    with pytest.raises(RuntimeError, match="provider init failed"):
+        asyncio.run(app.chat("hello world", chat_id="prov-fail"))
+    assert browser_closed is True
+
+
+def test_chat_undo_shortcut_closes_browser_turn(
+    chat_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb import app
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    browser_closed = False
+
+    async def _close_browser():
+        nonlocal browser_closed
+        browser_closed = True
+
+    monkeypatch.setattr(
+        "hearth_nb.turn.completion._close_browser_turn_session_if_enabled",
+        _close_browser,
+    )
+    monkeypatch.setattr("hearth_nb.undo_turn.try_undo_turn_reply", lambda *a, **k: "undone")
+
+    asyncio.run(app.chat("undo", chat_id="undo-browser"))
+    assert browser_closed is True
+
+
 def test_chat_approval_shortcut_never_constructs_provider(
     chat_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
