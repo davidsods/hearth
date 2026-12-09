@@ -19,8 +19,27 @@ _BOTFATHER_TOKEN = re.compile(r"\b(\d{8,}):[A-Za-z0-9_-]{20,}\b")
 _BEARER = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _ACCESS_TOKEN_QUERY = re.compile(r"(?i)(access_token=)[^&\s\"']+")
 _ENV_ASSIGNMENT = re.compile(r"(?i)\b(HEARTH_[A-Z0-9_]+)\s*=\s*[^\s#]+")
-_GENERIC_SECRET = re.compile(
-    r"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*\S+"
+# Labeled credentials only when the value matches a known secret shape (not ordinary doc text).
+_LABELED_CREDENTIAL = re.compile(
+    r"(?i)(token|secret|password|api[_-]?key)\s*[:=]\s*"
+    r"(?:"
+    r"sk-[A-Za-z0-9_-]+"
+    r"|ghp_[A-Za-z0-9]+"
+    r"|github_pat_[A-Za-z0-9_]+"
+    r"|xox[A-Za-z0-9-]+"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|ASIA[0-9A-Z]{16}"
+    r"|\d+:[A-Za-z0-9_-]{35}"
+    r"|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|\S{20,}(?=[^\s]*(?-i:[a-z]))(?=[^\s]*(?:(?-i:\d)|(?-i:[A-Z])))"
+    r")"
+)
+_PRIVATE_KEY_BLOCK = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+    re.DOTALL,
+)
+_STANDALONE_JWT = re.compile(
+    r"\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 # E.164 or classic US formatting — avoid ISO timestamps and numeric chat ids.
@@ -43,7 +62,9 @@ def redact_credentials(text: str) -> str:
     redacted = _BEARER.sub("Bearer <REDACTED>", redacted)
     redacted = _ACCESS_TOKEN_QUERY.sub(r"\1<REDACTED>", redacted)
     redacted = _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
-    redacted = _GENERIC_SECRET.sub(r"\1=<REDACTED>", redacted)
+    redacted = _PRIVATE_KEY_BLOCK.sub("<REDACTED_PRIVATE_KEY>", redacted)
+    redacted = _STANDALONE_JWT.sub("<REDACTED>", redacted)
+    redacted = _LABELED_CREDENTIAL.sub(r"\1=<REDACTED>", redacted)
     redacted = _TAVILY_KEY.sub("<REDACTED>", redacted)
     return redacted
 
