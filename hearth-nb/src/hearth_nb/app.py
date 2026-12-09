@@ -957,6 +957,41 @@ async def chat(
             )
             return finalized
 
+        from hearth_nb.spreadsheet_make_turn import try_make_spreadsheet_turn
+
+        made_sheet = await try_make_spreadsheet_turn(
+            user_text,
+            settings=settings,
+            chat_id=chat_id,
+            state=state,
+            tracing_hook=tracing_hook,
+            source_message_id=source_message_id,
+            channel=trace_channel,
+            just_sent=inbound_document_view is not None,
+            reply_target_text=reply_target_text,
+        )
+        if made_sheet is not None:
+            finalized = finalize_turn_reply(
+                user_text,
+                made_sheet,
+                tool_results=state.tool_results,
+                memory=state.memory,
+                pattern_saved=state.pattern_saved,
+            )
+            reset_preference_turn_memory(mem_token)
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = finalized
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            reset_fetch_turn_context(fetch_ctx)
+            _remember_turn(
+                history, user_text, finalized, state=state, doc_view=doc_view, file_context=file_context
+            )
+            return finalized
+
         from hearth_nb.spreadsheet_turn import apply_spreadsheet_turn_before_agent
 
         sheet_setup = apply_spreadsheet_turn_before_agent(
