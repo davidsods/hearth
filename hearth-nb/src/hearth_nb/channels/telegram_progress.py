@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 HEARTH_NB_PROGRESS_ENABLED_ENV = "HEARTH_NB_PROGRESS_ENABLED"
 TYPING_REFRESH_SECONDS = 4.0
+STATUS_DELAY_SECONDS = 3.0
 
 _STATUS_BY_TOOL: dict[str, str] = {
     "search_web": "Searching the web...",
@@ -68,6 +69,10 @@ class TelegramTurnProgress:
         self._chat_id = str(chat_id)
         self._typing_refresh_seconds = typing_refresh_seconds
         self._typing_task: asyncio.Task[None] | None = None
+        self._status_task: asyncio.Task[None] | None = None
+        self._status_delay_elapsed = False
+        self._pending_tool_name: str | None = None
+        self._status_lock = asyncio.Lock()
         self._status_message_id: int | None = None
         self._closed = False
 
@@ -81,13 +86,25 @@ class TelegramTurnProgress:
         if self._closed:
             return
         self._start_typing()
+        if self._status_task is None:
+            deadline = asyncio.get_running_loop().time() + STATUS_DELAY_SECONDS
+            self._status_task = asyncio.create_task(self._show_status_after_delay(deadline))
 
     async def finish(self) -> None:
         if self._closed:
             return
         self._closed = True
         self._stop_typing()
-        await self._clear_status_message()
+        if self._status_task is not None:
+            if self._status_delay_elapsed:
+                # Let an in-flight send return its message ID so we can delete it.
+                await self._status_task
+            else:
+                self._status_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._status_task
+        async with self._status_lock:
+            await self._clear_status_message()
 
     def _start_typing(self) -> None:
         self._stop_typing()
@@ -159,6 +176,23 @@ class TelegramTurnProgress:
     async def on_tool_start(self, tool_name: str) -> None:
         if self._closed:
             return
+        if not self._status_delay_elapsed:
+            self._pending_tool_name = tool_name
+            return
+        await self._update_status(tool_name)
+
+    async def _show_status_after_delay(self, deadline: float) -> None:
+        await asyncio.sleep(max(0.0, deadline - asyncio.get_running_loop().time()))
+        self._status_delay_elapsed = True
+        if self._pending_tool_name is not None:
+            await self._update_status(self._pending_tool_name)
+
+    async def _update_status(self, tool_name: str) -> None:
+        async with self._status_lock:
+            if not self._closed:
+                await self._send_status(tool_name)
+
+    async def _send_status(self, tool_name: str) -> None:
         text = safe_tool_status_line(tool_name)
         bot = self._bot()
         if bot is None:
