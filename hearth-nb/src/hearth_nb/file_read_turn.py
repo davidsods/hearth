@@ -7,17 +7,20 @@ model sees the usual untrusted excerpt with no tools. Spotlight: macOS ``mdfind`
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import hashlib
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.extract import safe_display_name
-from hearth_nb.documents.files import make_download_dir
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.limits import COULD_NOT_READ, SUPPORTED_EXTENSIONS, oversize_reply
 from hearth_nb.documents.prompt import DocumentView, asks_for_next_part, prepare_document_view
@@ -108,8 +111,8 @@ def _find(name: str, roots: list[Path]) -> list[Path]:
     return sorted(exact or found)
 
 
-def _locate(name: str, explicit: bool) -> Path | str | None:
-    """The one matching file, an honest reply, or None to leave the turn alone."""
+def _locate(name: str, explicit: bool) -> tuple[Path, list[Path]] | str | None:
+    """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
     if not get_settings().file_search_roots.strip():
         return NO_FOLDERS if explicit else None
     roots = file_search.expand_search_roots()
@@ -121,34 +124,68 @@ def _locate(name: str, explicit: bool) -> Path | str | None:
     else:
         matches = _find(name, roots)
     if len(matches) == 1:
-        return matches[0]
+        return matches[0], roots
     if matches:
         listed = "\n".join(f"- {path}" for path in matches[:5])
         return f"I found more than one match. Say \"open\" and the full path of one:\n{listed}"
     return f"I couldn't find a file called {name} in the folders you allowed." if explicit else None
 
 
-async def _load(path: Path, settings, chat_id: str) -> str | None:
+def _opened_path(fd: int) -> Path:
+    if sys.platform == "darwin":
+        # F_GETPATH writes a NUL-terminated path into a MAXPATHLEN-sized buffer.
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+    return Path(os.readlink(f"/proc/self/fd/{fd}"))
+
+
+def _copy_local_file(path: Path, copy: Path, roots: list[Path], max_bytes: int) -> str | None:
+    def open_source(name: str, flags: int) -> int:
+        # Nonblocking open lets fstat reject a FIFO without waiting for a writer.
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_source) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return COULD_NOT_READ
+        # A parent directory can also be swapped. Authorize the descriptor's path.
+        opened = _opened_path(source.fileno())
+        if file_search.path_allowed_for_read(opened, roots) != opened:
+            return OUTSIDE
+        if not os.path.samestat(info, opened.stat(follow_symlinks=False)):
+            return COULD_NOT_READ
+        if info.st_size > max_bytes:
+            return oversize_reply(max_bytes)
+        with copy.open("xb") as target:
+            shutil.copyfileobj(source, target)
+    return None
+
+
+async def _load(path: Path, roots: list[Path], settings, chat_id: str) -> str | None:
     """Store a copy of ``path`` as the thread document. Returns a failure reply or None."""
-    copy = None
     try:
-        if path.stat().st_size > settings.document_max_bytes:
-            return oversize_reply(settings.document_max_bytes)
-        # Ingest deletes the file it is given, so it only ever gets a temp copy.
-        copy = make_download_dir(settings.data_dir) / path.name
-        await asyncio.to_thread(shutil.copyfile, path, copy)
+        downloads = settings.data_dir / "inbound-tmp"
+        downloads.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # This request owns the directory and its cleanup, including partial copies.
+        with tempfile.TemporaryDirectory(
+            prefix="hearth-file-read-", dir=downloads, ignore_cleanup_errors=True,
+        ) as temp_dir:
+            copy = Path(temp_dir) / path.name
+            failure = await asyncio.to_thread(
+                _copy_local_file, path, copy, roots, settings.document_max_bytes,
+            )
+            if failure is not None:
+                return failure
+            key = _KEY_PREFIX + hashlib.sha256(str(path).encode()).hexdigest()[:24]
+            outcome = await ingest_inbound_document(
+                settings,
+                document_memory_store(settings.data_dir),
+                chat_id,
+                "",
+                InboundDocument(filename=path.name, file_key=key, path=copy, mime_type=None),
+            )
     except OSError:
-        if copy is not None:
-            shutil.rmtree(copy.parent, ignore_errors=True)
         return COULD_NOT_READ
-    key = _KEY_PREFIX + hashlib.sha256(str(path).encode()).hexdigest()[:24]
-    outcome = await ingest_inbound_document(
-        settings,
-        document_memory_store(settings.data_dir),
-        chat_id,
-        "",
-        InboundDocument(filename=path.name, file_key=key, path=copy, mime_type=None),
-    )
     return None if outcome.ok else outcome.user_message
 
 
@@ -189,16 +226,17 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
         if stored and stored.filename == name and not stored.file_key.startswith(_KEY_PREFIX):
             return None  # an uploaded attachment of that name keeps its usual path
         located = await asyncio.to_thread(_locate, name, explicit)
-        if not isinstance(located, Path):
+        if not isinstance(located, tuple):
             return None if located is None else FileReadTurn(reply=located)
-        failure = await _load(located, settings, chat_id)
+        path, roots = located
+        failure = await _load(path, roots, settings, chat_id)
         if failure is not None:
             return FileReadTurn(reply=failure)
         verb = (match.groupdict().get("verb") or "").lower()
         if verb in ("find", "open"):
-            shown = safe_display_name(located.name)
+            shown = safe_display_name(path.name)
             return FileReadTurn(
-                reply=f"I found {shown} in {located.parent} and opened it. Ask me what it says."
+                reply=f"I found {shown} in {path.parent} and opened it. Ask me what it says."
             )
         return _view(text, settings, chat_id, summary=verb.startswith(("read", "summari")))
     return None

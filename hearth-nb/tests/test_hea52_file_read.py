@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,62 @@ def test_refusals_and_unclaimed_turns(
     assert _turn("summarize trip.txt").reply == file_read_turn.NO_FOLDERS
     monkeypatch.delenv("HEARTH_NB_FILE_READ")
     assert _turn("summarize trip.txt") is None
+
+
+@pytest.mark.parametrize("swap", ["file symlink", "directory symlink", "fifo"])
+def test_refuses_file_swapped_after_lookup(
+    swap: str, folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    allowed, outside = folders
+    subdir = allowed / "subdir"
+    subdir.mkdir()
+    source = subdir / "trip.txt"
+    source.write_text("Flight leaves Friday at noon.")
+    (outside / source.name).write_text("TOPSECRET")
+    locate = file_read_turn._locate
+
+    def locate_and_swap(name: str, explicit: bool):
+        result = locate(name, explicit)
+        source.unlink()
+        if swap == "directory symlink":
+            subdir.rmdir()
+            subdir.symlink_to(outside, target_is_directory=True)
+        elif swap == "file symlink":
+            source.symlink_to(outside / source.name)
+        else:
+            os.mkfifo(source)
+        return result
+
+    monkeypatch.setattr(file_read_turn, "_locate", locate_and_swap)
+    turn = _turn(f"read {source}")
+    expected = (
+        file_read_turn.OUTSIDE if swap == "directory symlink" else file_read_turn.COULD_NOT_READ
+    )
+    assert turn.reply == expected and turn.view is None
+    assert _turn("what does it say?") is None
+
+
+def test_failed_copy_preserves_staged_documents(
+    folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    allowed, _ = folders
+    shared = load_settings().data_dir / "inbound-tmp"
+    shared.mkdir(parents=True)
+    staged = shared / "trip.txt"
+    staged.write_text("Already staged")
+    partial_copies = []
+
+    def fail_mid_copy(source, target):
+        partial_copies.append(Path(target.name))
+        target.write(source.read(4))
+        raise OSError("copy interrupted")
+
+    monkeypatch.setattr(file_read_turn.shutil, "copyfileobj", fail_mid_copy)
+    turn = _turn(f"read {allowed / staged.name}")
+    assert turn.reply == file_read_turn.COULD_NOT_READ and turn.view is None
+    assert len(partial_copies) == 1 and partial_copies[0].parent.parent == shared
+    assert staged.read_text() == "Already staged"
+    assert list(shared.iterdir()) == [staged]
 
 
 def test_find_then_ask_through_chat(
