@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import stat
 import threading
@@ -60,6 +61,7 @@ _TABLES_BY_MIGRATION: tuple[frozenset[str], ...] = (
     _M0005_TABLES,
 )
 _BACKUP_NAME_RE = re.compile(r"^hearth-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
+_MIGRATION_BACKUP_NAME_RE = re.compile(r"^hearth-migration-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
 _DAILY_KEEP = 7
 _WEEKLY_KEEP = 4
 _PRE_RESTORE_SUFFIX = ".pre-restore"
@@ -162,11 +164,21 @@ def _live_db_path(data_dir: Path) -> Path:
     return path
 
 
-def _allocate_backup_dest(root: Path, moment: datetime) -> tuple[Path, str]:
+def _base_backup_stamp(backup_id: str) -> str:
+    match = re.match(r"^(\d{8}T\d{6}Z)", backup_id)
+    return match.group(1) if match else backup_id
+
+
+def _allocate_backup_dest(
+    root: Path, moment: datetime, *, pre_migration: bool = False
+) -> tuple[Path, str]:
     stamp = _utc_now(moment).strftime("%Y%m%dT%H%M%SZ")
+    name_prefix = "hearth-migration-" if pre_migration else "hearth-"
     for suffix in ("",) + tuple(f"-{n:02d}" for n in range(1, 100)):
         backup_id = f"{stamp}{suffix}"
-        dest = backup_root(root) / f"hearth-{backup_id}.db"
+        dest = backup_root(root) / f"{name_prefix}{backup_id}.db"
+        if dest.is_symlink() or os.path.islink(dest):
+            raise ValueError(f"refusing backup destination symlink: {dest}")
         if not dest.exists():
             return dest, backup_id
     raise RuntimeError(f"too many backups in the same second under {backup_root(root)}")
@@ -190,23 +202,21 @@ def online_sqlite_backup(src: Path, dest: Path) -> None:
     """Copy ``src`` to ``dest`` with SQLite's online backup API."""
     _reject_nanobot(src)
     _reject_nanobot(dest)
-    dest = dest.expanduser().resolve()
-    _prepare_backups_directory(dest.parent)
-    if dest.is_symlink() or os.path.islink(dest):
-        raise ValueError(f"refusing backup destination symlink: {dest}")
-    if dest.exists():
-        dest.unlink()
+    dest_path = _reject_symlink_destination(Path(dest).expanduser())
+    _prepare_backups_directory(dest_path.parent)
+    if dest_path.exists() or dest_path.is_symlink() or os.path.islink(dest_path):
+        dest_path.unlink()
     src_uri = f"file:{src.expanduser().resolve()}?mode=ro"
     src_conn: sqlite3.Connection | None = None
     dest_conn: sqlite3.Connection | None = None
     try:
         src_conn = sqlite3.connect(src_uri, uri=True)
-        dest_conn = sqlite3.connect(dest)
+        dest_conn = sqlite3.connect(dest_path)
         src_conn.backup(dest_conn)
         dest_conn.commit()
-        _chmod_secure_file(dest)
+        _chmod_secure_file(dest_path)
     except Exception:
-        dest.unlink(missing_ok=True)
+        dest_path.unlink(missing_ok=True)
         raise
     finally:
         if dest_conn is not None:
@@ -245,8 +255,24 @@ def required_tables_for_schema_version(version: int) -> frozenset[str]:
     return frozenset(required)
 
 
+def _reject_restore_source_path(live: Path, src: Path) -> None:
+    live_resolved = live.expanduser().resolve()
+    src_resolved = src.expanduser().resolve()
+    safety = live_resolved.with_name(live_resolved.name + _PRE_RESTORE_SUFFIX)
+    if src_resolved == live_resolved:
+        raise ValueError("refusing restore: source is the live hearth.db")
+    if src_resolved == safety:
+        raise ValueError(
+            "refusing restore: source is the pre-restore safety copy; copy it to another path first"
+        )
+    if src_resolved.name.endswith(_PRE_RESTORE_SUFFIX):
+        raise ValueError("refusing restore from a .pre-restore safety file")
+
+
 def validate_hearth_backup_file(path: Path) -> None:
     resolved = path.expanduser().resolve()
+    if resolved.name.endswith(_PRE_RESTORE_SUFFIX):
+        raise ValueError("refusing restore from a .pre-restore safety file")
     if not resolved.is_file():
         raise ValueError(f"backup file not found: {path}")
     if not sqlite_integrity_ok(resolved):
@@ -311,6 +337,8 @@ def list_hearth_backups(data_dir: Path) -> list[HearthBackup]:
         if not entry.is_file():
             continue
         match = _BACKUP_NAME_RE.match(entry.name)
+        if match is None:
+            match = _MIGRATION_BACKUP_NAME_RE.match(entry.name)
         if not match:
             continue
         bid = match.group(1)
@@ -334,7 +362,7 @@ def prune_backups(data_dir: Path, *, now: datetime | None = None) -> None:
 
     for day in daily_dates:
         day_prefix = day.strftime("%Y%m%d")
-        candidates = [s for s in sets if s.backup_id.startswith(day_prefix)]
+        candidates = [s for s in sets if _base_backup_stamp(s.backup_id).startswith(day_prefix)]
         if candidates:
             keep.add(max(candidates, key=lambda s: s.backup_id).backup_id)
 
@@ -349,7 +377,9 @@ def prune_backups(data_dir: Path, *, now: datetime | None = None) -> None:
         candidates: list[HearthBackup] = []
         for s in sets:
             try:
-                when = datetime.strptime(s.backup_id, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+                when = datetime.strptime(_base_backup_stamp(s.backup_id), "%Y%m%dT%H%M%SZ").replace(
+                    tzinfo=UTC
+                )
             except ValueError:
                 continue
             iso = when.date().isocalendar()
@@ -359,7 +389,7 @@ def prune_backups(data_dir: Path, *, now: datetime | None = None) -> None:
             keep.add(max(candidates, key=lambda x: x.backup_id).backup_id)
 
     for s in sets:
-        if s.backup_id not in keep:
+        if s.backup_id not in keep and not _MIGRATION_BACKUP_NAME_RE.match(s.path.name):
             s.path.unlink(missing_ok=True)
 
 
@@ -368,6 +398,8 @@ def run_backup_now(
     *,
     now: datetime | None = None,
     require_flag: bool = True,
+    prune: bool = True,
+    pre_migration: bool = False,
 ) -> HearthBackup:
     """Snapshot ``hearth.db`` into ``$HEARTH_DATA_DIR/backups/``."""
     if require_flag and not nb_backup_enabled():
@@ -377,7 +409,7 @@ def run_backup_now(
     _reject_nanobot(root)
     live = _live_db_path(root)
     _prepare_backups_directory(backup_root(root))
-    dest, bid = _allocate_backup_dest(root, moment)
+    dest, bid = _allocate_backup_dest(root, moment, pre_migration=pre_migration)
     try:
         online_sqlite_backup(live, dest)
         if not sqlite_integrity_ok(dest):
@@ -385,7 +417,8 @@ def run_backup_now(
     except Exception:
         dest.unlink(missing_ok=True)
         raise
-    prune_backups(root, now=moment)
+    if prune:
+        prune_backups(root, now=moment)
     created = moment.isoformat()
     backup = HearthBackup(bid, created, dest)
     logger.info("hearth-nb backup completed id=%s path=%s", bid, dest)
@@ -440,13 +473,50 @@ def _remove_sqlite_sidecars(db: Path) -> None:
     shm.unlink(missing_ok=True)
 
 
+def _copy_sqlite_file_and_sidecars(src: Path, dest: Path) -> None:
+    if dest.is_symlink() or os.path.islink(dest):
+        raise ValueError(f"refusing backup destination symlink: {dest}")
+    if dest.exists():
+        dest.unlink()
+    shutil.copy2(src, dest)
+    _chmod_secure_file(dest)
+    for suffix in ("-wal", "-shm"):
+        side = src.with_name(src.name + suffix)
+        if side.is_file():
+            out = dest.with_name(dest.name + suffix)
+            if out.exists() or out.is_symlink() or os.path.islink(out):
+                out.unlink()
+            shutil.copy2(side, out)
+            _chmod_secure_file(out)
+
+
 def _backup_live_to_pre_restore(live: Path) -> Path:
     safety = live.with_name(live.name + _PRE_RESTORE_SUFFIX)
-    online_sqlite_backup(live, safety)
-    if not sqlite_integrity_ok(safety):
-        safety.unlink(missing_ok=True)
-        raise RuntimeError("pre-restore safety copy failed integrity check")
+    if safety.is_symlink() or os.path.islink(safety):
+        raise ValueError(f"refusing backup destination symlink: {safety}")
+    if live.is_file() and sqlite_integrity_ok(live):
+        try:
+            online_sqlite_backup(live, safety)
+            if sqlite_integrity_ok(safety):
+                return safety
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("online pre-restore backup failed; falling back to file copy", exc_info=True)
+    if not live.is_file():
+        raise FileNotFoundError(f"hearth.db not found at {live}")
+    _copy_sqlite_file_and_sidecars(live, safety)
     return safety
+
+
+def _restore_live_from_safety(safety: Path, live: Path) -> None:
+    if safety.is_file() and sqlite_integrity_ok(safety):
+        try:
+            online_sqlite_backup(safety, live)
+            _remove_sqlite_sidecars(live)
+            return
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("online rollback from .pre-restore failed; falling back to file copy", exc_info=True)
+    _copy_sqlite_file_and_sidecars(safety, live)
+    _remove_sqlite_sidecars(live)
 
 
 def restore_hearth_db(
@@ -465,17 +535,22 @@ def restore_hearth_db(
         )
     root = Path(data_dir).expanduser().resolve()
     _reject_nanobot(root)
-    src = Path(backup_file).expanduser().resolve()
-    validate_hearth_backup_file(src)
     live = resolve_hearth_db_path(root).expanduser().resolve()
+    src = Path(backup_file).expanduser().resolve()
+    _reject_restore_source_path(live, src)
+    validate_hearth_backup_file(src)
     live.parent.mkdir(parents=True, exist_ok=True)
 
     safety: Path | None = None
     staged: Path | None = None
+    from hearth_nb.store.db import drop_hearth_db_handle, open_hearth_connection, reset_hearth_db_cache_for_tests
+
     try:
         if live.is_file():
             safety = _backup_live_to_pre_restore(live)
         staged = live.parent / f"{live.name}.restore-tmp"
+        if staged.is_symlink() or os.path.islink(staged):
+            raise ValueError(f"refusing backup destination symlink: {staged}")
         if staged.exists():
             staged.unlink()
         online_sqlite_backup(src, staged)
@@ -486,22 +561,22 @@ def restore_hearth_db(
         os.replace(staged, live)
         staged = None
         _remove_sqlite_sidecars(live)
-        from hearth_nb.store.db import drop_hearth_db_handle
-
         drop_hearth_db_handle(live)
+        open_hearth_connection(live)
     except Exception:
+        reset_hearth_db_cache_for_tests()
         if staged is not None and staged.is_file():
             staged.unlink(missing_ok=True)
-        if safety is not None and safety.is_file() and live.is_file():
+        if safety is not None and safety.is_file():
             try:
-                online_sqlite_backup(safety, live)
-            except sqlite3.Error:
+                if live.is_file():
+                    _restore_live_from_safety(safety, live)
+                else:
+                    _copy_sqlite_file_and_sidecars(safety, live)
+            except OSError:
                 logger.exception("rollback from .pre-restore failed")
         raise
 
-    from hearth_nb.store.db import open_hearth_connection
-
-    open_hearth_connection(live)
     logger.info("hearth-nb restore completed from %s", src)
     return src
 
@@ -534,7 +609,7 @@ def require_backup_before_migration(conn: sqlite3.Connection) -> None:
         )
     with _BACKUP_LOCK:
         try:
-            run_backup_now(data_dir, require_flag=True)
+            run_backup_now(data_dir, require_flag=True, prune=False, pre_migration=True)
         except Exception as exc:
             logger.error("pre-migration hearth.db backup failed: %s", exc)
             raise PreMigrationBackupError(

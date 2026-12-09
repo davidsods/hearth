@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -20,10 +21,13 @@ from hearth_nb.document_memory import HearthDbStore, resolve_hearth_db_path
 from hearth_nb.store.backup import (
     HEARTH_NB_BACKUP_ENABLED_ENV,
     PreMigrationBackupError,
+    _TABLES_BY_MIGRATION,
+    _base_backup_stamp,
     backup_root,
     list_hearth_backups,
     nb_backup_enabled,
     online_sqlite_backup,
+    prune_backups,
     restore_hearth_db,
     run_backup_now,
     run_scheduled_backup,
@@ -493,3 +497,102 @@ def test_failed_online_backup_removes_dest(monkeypatch: pytest.MonkeyPatch, tmp_
         run_backup_now(data)
     assert calls["n"] == 1
     assert list(backup_root(data).glob("hearth-*.db")) == before
+
+
+def test_tables_by_migration_matches_current_schema_version() -> None:
+    assert len(_TABLES_BY_MIGRATION) == CURRENT_SCHEMA_VERSION
+
+
+def test_base_backup_stamp_strips_numeric_collision_suffix() -> None:
+    assert _base_backup_stamp("20251209T120000Z-03") == "20251209T120000Z"
+
+
+def test_restore_rejects_pre_restore_safety_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    HearthDbStore(db)
+    backup = run_backup_now(data)
+    restore_hearth_db(data, backup.path, force=True)
+    safety = db.with_name(db.name + ".pre-restore")
+    assert safety.is_file()
+    with pytest.raises(ValueError, match="pre-restore"):
+        restore_hearth_db(data, safety, force=True)
+
+
+def test_restore_succeeds_when_live_db_corrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("survive", "yes", source="test")
+    backup = run_backup_now(data)
+    store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
+    db.write_bytes(b"not a sqlite database")
+    restore_hearth_db(data, backup.path, force=True)
+    reset_hearth_db_cache_for_tests()
+    again = HearthDbStore(db)
+    assert again.get_preference("survive").value == "yes"
+
+
+def test_restore_rolls_back_when_post_restore_migration_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("rollback", "me", source="test")
+    backup = run_backup_now(data)
+    store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
+    import hearth_nb.store.db as db_mod
+
+    with patch.object(db_mod, "apply_migrations", side_effect=RuntimeError("migrate failed")):
+        with pytest.raises(RuntimeError, match="migrate failed"):
+            restore_hearth_db(data, backup.path, force=True)
+    reset_hearth_db_cache_for_tests()
+    assert HearthDbStore(db).get_preference("rollback").value == "me"
+
+
+def test_pre_migration_backups_exempt_from_daily_prune(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    HearthDbStore(resolve_hearth_db_path(data))
+    frozen = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+    mig = run_backup_now(data, now=frozen, pre_migration=True, prune=False)
+    assert mig.path.name.startswith("hearth-migration-")
+    run_backup_now(data, now=frozen + timedelta(seconds=1))
+    assert mig.path.is_file()
+    assert list_hearth_backups(data)
+
+
+def test_online_sqlite_backup_rejects_destination_symlink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    live = resolve_hearth_db_path(data)
+    HearthDbStore(live)
+    dest = tmp_path / "dangling-dest.db"
+    dest.symlink_to(tmp_path / "missing-target.db")
+    assert dest.is_symlink()
+    with pytest.raises(ValueError, match="symlink"):
+        online_sqlite_backup(live, dest)
+
+
+def test_prune_backups_weekly_retention_handles_collision_suffix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    HearthDbStore(resolve_hearth_db_path(data))
+    root = backup_root(data)
+    week_a = root / "hearth-20250601T100000Z-01.db"
+    week_b = root / "hearth-20250608T100000Z.db"
+    shutil.copy2(resolve_hearth_db_path(data), week_a)
+    shutil.copy2(resolve_hearth_db_path(data), week_b)
+    prune_backups(data, now=datetime(2025, 6, 15, 12, 0, 0, tzinfo=UTC))
+    assert week_a.is_file()
+    assert week_b.is_file()
