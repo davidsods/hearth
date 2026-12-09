@@ -201,21 +201,16 @@ class ApprovalGatedTool(Tool):
             blocked = calendar_gated_preapproval(self._inner.name, kwargs)
             if blocked is not None:
                 return ToolResult(blocked)
-        if self._inner.name == _ORGANIZE_TOOL_NAME:
-            from hearth_nb.file_organize import (
-                attach_bound_plan_to_payload,
-                file_organize_preapproval,
-            )
-
-            blocked = file_organize_preapproval(kwargs)
-            if blocked is not None:
-                return ToolResult(blocked)
-        summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
         if self._inner.name == _ORGANIZE_TOOL_NAME:
             from hearth_nb.file_organize import attach_bound_plan_to_payload
+            from hearth_nb.file_organize_errors import FileOrganizeValidationError
 
-            attach_bound_plan_to_payload(stored)
+            try:
+                attach_bound_plan_to_payload(stored)
+            except FileOrganizeValidationError as exc:
+                return ToolResult(exc.user_message)
+        summary = approval_summary_for_gated_tool(self._inner.name, stored)
         stored.pop("summary", None)
         if self._inner.name == "run_shortcut":
             stored.pop("_hearth_shortcut_approved", None)

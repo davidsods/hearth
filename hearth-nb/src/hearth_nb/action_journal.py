@@ -72,6 +72,7 @@ class ActionJournalStore:
         inverse: dict[str, Any] | None,
         source_message_id: str | None = None,
         undoable: bool = True,
+        action_id: str | None = None,
     ) -> str | None:
         if source_message_id:
             with self._lock:
@@ -81,7 +82,7 @@ class ActionJournalStore:
                 ).fetchone()
             if row:
                 return str(row["id"])
-        aid = str(uuid.uuid4())
+        aid = action_id or str(uuid.uuid4())
         inv = json.dumps(inverse or {}, ensure_ascii=False)
         fwd = json.dumps(forward, ensure_ascii=False)
         created = _utc_now()
@@ -89,7 +90,9 @@ class ActionJournalStore:
             self._conn.execute(
                 "INSERT INTO action_journal "
                 "(id, chat_id, action_type, forward_json, inverse_json, created_at, "
-                "source_message_id, undoable) VALUES (?,?,?,?,?,?,?,?)",
+                "source_message_id, undoable) VALUES (?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET forward_json=excluded.forward_json, "
+                "inverse_json=excluded.inverse_json",
                 (
                     aid,
                     str(chat_id),
@@ -103,22 +106,6 @@ class ActionJournalStore:
             )
             self._conn.commit()
         return aid
-
-    def update_inverse(
-        self,
-        action_id: str,
-        *,
-        forward: dict[str, Any],
-        inverse: dict[str, Any],
-    ) -> None:
-        inv = json.dumps(inverse, ensure_ascii=False)
-        fwd = json.dumps(forward, ensure_ascii=False)
-        with self._lock:
-            self._conn.execute(
-                "UPDATE action_journal SET inverse_json=?, forward_json=? WHERE id=?",
-                (inv, fwd, action_id),
-            )
-            self._conn.commit()
 
     def _row(self, raw: sqlite3.Row | None) -> JournalRow | None:
         if raw is None:
@@ -137,7 +124,8 @@ class ActionJournalStore:
             undoable=bool(raw["undoable"]),
         )
 
-    def newest_open(self, chat_id: str, *, undoable_only: bool = False) -> JournalRow | None:
+    def newest_open(self, chat_id: str, *, undoable_only: bool = False,
+                    include_organize: bool = True, include_other: bool = True) -> JournalRow | None:
         cutoff = (datetime.now(timezone.utc) - _UNDO_WINDOW).replace(microsecond=0)
         extra = "AND undoable=1" if undoable_only else ""
         with self._lock:
@@ -147,10 +135,11 @@ class ActionJournalStore:
                 WHERE chat_id=? AND undone_at IS NULL
                   AND datetime(created_at) >= datetime(?)
                   {extra}
+                  AND CASE WHEN action_type='file_organize' THEN ? ELSE ? END
                 ORDER BY created_at DESC, rowid DESC
                 LIMIT 1
                 """,
-                (str(chat_id), cutoff.isoformat()),
+                (str(chat_id), cutoff.isoformat(), include_organize, include_other),
             ).fetchone()
         return self._row(raw)
 
@@ -390,31 +379,21 @@ def record_reminder_cancel(
 
 def upsert_file_organize_undo(
     *,
+    approval_id: str,
     chat_id: str,
     inverse_steps: list[dict[str, Any]],
-    source_message_id: str | None = None,
     forward_summary: str = "",
 ) -> None:
     from hearth_nb.file_organize_config import file_organize_undo_enabled
 
-    if not file_organize_undo_enabled() or not inverse_steps:
-        return
-    store = journal_store()
-    existing = store.newest_open(chat_id, undoable_only=True)
-    if existing is not None and existing.action_type == "file_organize":
-        store.update_inverse(
-            existing.id,
+    if file_organize_undo_enabled() and inverse_steps:
+        journal_store().record(
+            action_id=f"file-organize:{approval_id}",
+            chat_id=chat_id,
+            action_type="file_organize",
             forward={"summary": forward_summary[:500]},
             inverse={"steps": inverse_steps},
         )
-        return
-    store.record(
-        chat_id=chat_id,
-        action_type="file_organize",
-        forward={"summary": forward_summary[:500]},
-        inverse={"steps": inverse_steps},
-        source_message_id=source_message_id,
-    )
 
 
 def record_non_undoable(
@@ -562,7 +541,11 @@ def apply_inverse(row: JournalRow, *, data_dir: Path | None = None) -> bool:
         dd = data_dir or Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
         return _apply_reminder_inverse(inv, action_type=row.action_type, data_dir=dd)
     if row.action_type == "file_organize":
-        from hearth_nb.file_organize_exec import apply_organize_undo_steps  # HEA-91 slice B
+        from hearth_nb.file_organize_exec import apply_organize_undo_steps
+        from hearth_nb.file_organize_config import file_organize_undo_enabled
+
+        if not file_organize_undo_enabled():
+            return False
 
         steps = inv.get("steps") if isinstance(inv, dict) else None
         if not isinstance(steps, list):
@@ -592,14 +575,15 @@ def undo_newest_action(
         if cached is not None:
             return cached
 
-    head = store.newest_open(chat_id)
+    filters = dict(include_organize=file_organize_undo_enabled(), include_other=undo_enabled())
+    head = store.newest_open(chat_id, **filters)
     if head is None:
         reply = _MSG_NOTHING
     elif not head.undoable:
         store.mark_undone(head.id)
         reply = _MSG_UNSEND
     else:
-        row = store.newest_open(chat_id, undoable_only=True)
+        row = store.newest_open(chat_id, undoable_only=True, **filters)
         if row is None:
             reply = _MSG_NOTHING
         else:

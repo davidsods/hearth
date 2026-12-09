@@ -78,7 +78,7 @@ def _resolve_dst_parts(
         )
     else:
         dst = to_path if to_path.is_absolute() else root / to_path
-    rel = dst.resolve(strict=False).relative_to(root)
+    rel = dst.relative_to(root)
     parts = rel.parts
     if ".." in parts:
         raise FileOrganizeValidationError(
@@ -87,11 +87,13 @@ def _resolve_dst_parts(
     return parts
 
 
-def format_bound_plan_summary(steps: list[dict[str, Any]], *, pinned: PinnedRoots) -> str:
+def format_bound_plan_summary(steps: list[dict[str, Any]]) -> str:
     lines: list[str] = []
     for raw in steps:
         op = str(raw.get("op") or "")
-        root = pinned.paths[int(raw["root_index"])]
+        if "root_path" not in raw:
+            raise FileOrganizeValidationError("Please preview this organize plan again.")
+        root = Path(raw["root_path"])
         src_q = quote_path_literal(root.joinpath(*raw["src_parts"]))
         if op == "trash":
             lines.append(f"• Trash {src_q}")
@@ -139,18 +141,21 @@ def build_bound_plan(raw_actions: Any) -> tuple[PinnedRoots, list[dict[str, Any]
             if not to_raw:
                 raise FileOrganizeValidationError(f"{op} needs a to path.")
             dst_parts = _resolve_dst_parts(pinned, src, op, to_raw)
-            dst_abs = pinned.paths[src.root_index].joinpath(*dst_parts)
-            dst_abs.parent.mkdir(parents=True, exist_ok=True)
             assert_destination_available(
-                pinned, root_index=src.root_index, dst_parts=dst_parts
+                pinned, root_index=src.root_index, dst_parts=dst_parts, allow_missing_parent=True
             )
             out.append(
                 BoundStep(
                     op, src.root_index, src.rel_parts, dst_parts, _identity_dict(src)
                 )
             )
-        serial = [step_to_dict(s) for s in out]
+        serial = [
+            {**step_to_dict(s), "root_path": str(pinned.paths[s.root_index])} for s in out
+        ]
         return pinned, serial, bound_plan_hash(serial)
+    except (OSError, ValueError) as exc:
+        close_pinned_roots(pinned)
+        raise FileOrganizeValidationError("I couldn't validate those file paths.") from exc
     except Exception:
         close_pinned_roots(pinned)
         raise

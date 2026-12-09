@@ -148,11 +148,7 @@ def _run_shortcut_binding(action_type: str) -> bool:
 
 
 def _organize_binding(action_type: str) -> bool:
-    if action_type != "apply_file_organize_plan":
-        return False
-    from hearth_nb.file_organize_config import nb_file_organize_enabled
-
-    return nb_file_organize_enabled()
+    return action_type == "apply_file_organize_plan"
 
 
 def _legacy_bound_reply(action_type: str) -> bool:
@@ -164,6 +160,7 @@ def _approval_prompt_text(
     summary: str,
     *,
     replaced_summary: str | None,
+    approval_id: str | None = None,
 ) -> str:
     lead = ""
     if replaced_summary is not None:
@@ -171,10 +168,11 @@ def _approval_prompt_text(
             "The previous approval is no longer valid "
             f"(it was: {replaced_summary}). I will not run it.\n\n"
         )
+    yes = f"yes:{approval_id}" if approval_id else "yes"
     return (
         f"{lead}"
         f"I need your approval before I do this ({impact.value}):\n{summary}\n\n"
-        "Reply **yes** to proceed, or **no** to cancel."
+        f"Reply **{yes}** to proceed, or **no** to cancel."
     )
 
 
@@ -517,7 +515,10 @@ class ApprovalGate:
                     "confirm_prompt",
                 ):
                     body.pop(key, None)
-            prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
+            prompt = _approval_prompt_text(
+                impact, summary, replaced_summary=None,
+                approval_id=body.get("action_id") if _organize_binding(action_type) else None,
+            )
         self._memory.save_pending_approval(chat_id, action_type, body)
         if action_type == "update_event":
             from hearth_nb.calendar_write import reserve_calendar_update_approval
@@ -587,6 +588,10 @@ class ApprovalGate:
                 approval_id,
                 str(tool_args.get("event_id") or ""),
             )
+        if _organize_binding(action_type):
+            return _approval_prompt_text(
+                impact, description, replaced_summary=replaced, approval_id=approval_id
+            )
         return prompt
 
     def _pending_from_row(self, row: ApprovalRow) -> PendingAction:
@@ -601,6 +606,10 @@ class ApprovalGate:
         payload["action_id"] = row.id
         payload.setdefault("confirm_shown", False)
         payload.setdefault("confirm_prompt", "")
+        if _organize_binding(row.tool):
+            payload["confirm_prompt"] = _approval_prompt_text(
+                impact, row.description, replaced_summary=None, approval_id=row.id
+            )
         if row.extra.get("supersedes_action_id"):
             payload["supersedes_action_id"] = row.extra["supersedes_action_id"]
         return PendingAction(
@@ -756,7 +765,7 @@ class ApprovalGate:
         approved, bound_id = parsed
         if bound_id is not None and bound_id != pending.action_id:
             return _stale_approval_reply(pending)
-        if bound_id is None and _organize_binding(pending.action_type):
+        if approved and bound_id is None and _organize_binding(pending.action_type):
             return (
                 f"I still need an explicit yes or no with this plan id before I "
                 f"({pending.impact.value}): {pending.summary}\n\n"

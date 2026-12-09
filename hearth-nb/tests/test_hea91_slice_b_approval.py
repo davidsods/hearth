@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
 
-from hearth_nb.action_journal import reset_journal_store_for_tests, undo_newest_action
-from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+from hearth_nb.action_journal import reset_journal_store_for_tests
+from hearth_nb import file_organize_exec, file_organize_paths
+from hearth_nb.file_organize_errors import FileOrganizeValidationError
+from hearth_nb.file_organize_journal import load_inverse
+from hearth_nb.undo_turn import try_undo_turn_reply
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, PERSISTED_APPROVALS_FLAG
 from hearth_nb.file_organize import (
     BOUND_HASH_PAYLOAD_KEY,
     BOUND_PLAN_PAYLOAD_KEY,
@@ -52,8 +57,9 @@ def env(monkeypatch: pytest.MonkeyPatch, roots: Path) -> Path:
     return roots
 
 
-@pytest.fixture
-def gate(tmp_path: Path) -> ApprovalGate:
+@pytest.fixture(params=["0", "1"])
+def gate(tmp_path: Path, request, monkeypatch) -> ApprovalGate:
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, request.param)
     return ApprovalGate(PendingApprovalStore(tmp_path / "a.db"))
 
 
@@ -63,9 +69,21 @@ def test_tool_in_pool_when_flag_on(monkeypatch: pytest.MonkeyPatch, env: Path) -
     assert nb_file_organize_enabled()
 
 
-def test_gate_binds_plan_on_preview(env: Path, gate: ApprovalGate) -> None:
+def test_gate_binds_plan_on_preview(env: Path, gate: ApprovalGate, monkeypatch) -> None:
     src = env / "a.pdf"
     src.write_bytes(b"x")
+    from hearth_nb import file_organize
+
+    build = file_organize.build_bound_plan_payload
+
+    def build_then_replace(actions):
+        result = build(actions)
+        replacement = env / "replacement"
+        replacement.write_bytes(b"new file")
+        replacement.replace(src)
+        return result
+
+    monkeypatch.setattr(file_organize, "build_bound_plan_payload", build_then_replace)
 
     async def _run() -> str:
         tool = ApprovalGatedTool(
@@ -82,27 +100,25 @@ def test_gate_binds_plan_on_preview(env: Path, gate: ApprovalGate) -> None:
 
     out = asyncio.run(_run())
     assert "APPROVAL_REQUIRED" in out
-    assert src.exists()
+    assert not (env / "Sorted").exists()
     pending = gate.get_pending("chat-1")
     assert pending is not None
     bound = pending.payload.get(BOUND_PLAN_PAYLOAD_KEY)
     assert isinstance(bound, list) and bound
-    assert pending.payload.get(BOUND_HASH_PAYLOAD_KEY)
+    digest = pending.payload[BOUND_HASH_PAYLOAD_KEY]
+    assert f"yes:{pending.action_id}" in out
+    assert "changed since the preview" in execute_file_organize_plan(
+        approval_id=pending.action_id, bound_plan=bound, bound_plan_hash_value=digest,
+    )
+    assert src.read_bytes() == b"new file"
+    assert not (env / "Sorted").exists()
+    assert "cancelled" in gate.handle_user_reply("chat-1", "no").lower()
+    assert gate.get_pending("chat-1") is None
 
 
 def test_plain_yes_rejected_for_organize(env: Path, gate: ApprovalGate) -> None:
     src = env / "plain.txt"
     src.write_text("x")
-    gate.register_executor(
-        "apply_file_organize_plan",
-        lambda payload: execute_file_organize_plan(
-            approval_id=str(payload.get("action_id") or ""),
-            chat_id=str(payload.get("_hearth_chat_id") or ""),
-            bound_plan=payload.get(BOUND_PLAN_PAYLOAD_KEY),
-            bound_plan_hash_value=str(payload.get(BOUND_HASH_PAYLOAD_KEY) or ""),
-        ),
-    )
-
     async def _preview() -> None:
         tool = ApprovalGatedTool(
             ApplyFileOrganizePlanTool(),
@@ -125,16 +141,6 @@ def test_yes_with_action_id_applies(env: Path, gate: ApprovalGate) -> None:
     dest = env / "Out"
     dest.mkdir()
     src.write_text("ok")
-    gate.register_executor(
-        "apply_file_organize_plan",
-        lambda payload: execute_file_organize_plan(
-            approval_id=str(payload.get("action_id") or ""),
-            chat_id=str(payload.get("_hearth_chat_id") or "chat-yes"),
-            bound_plan=payload.get(BOUND_PLAN_PAYLOAD_KEY),
-            bound_plan_hash_value=str(payload.get(BOUND_HASH_PAYLOAD_KEY) or ""),
-        ),
-    )
-
     async def _preview() -> None:
         tool = ApprovalGatedTool(
             ApplyFileOrganizePlanTool(),
@@ -157,18 +163,103 @@ def test_yes_with_action_id_applies(env: Path, gate: ApprovalGate) -> None:
 
 def test_undo_without_global_undo_flag(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_UNDO_ENABLED", raising=False)
-    src = env / "u.txt"
-    folder = env / "F"
-    folder.mkdir()
-    src.write_text("u")
-    bound, ph = build_bound_plan_payload([{"op": "move", "from": str(src), "to": str(folder)}])
-    execute_file_organize_plan(
-        approval_id="undo-1",
-        chat_id="chat-u",
-        bound_plan=bound,
-        bound_plan_hash_value=ph,
+    for name in ("first.txt", "second.txt"):
+        (env / name).write_text(name)
+        assert "Done" in _execute_move(env, name, approval_id=name)
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", "0")
+    try_undo_turn_reply("undo", chat_id="chat-u")
+    assert (env / "New" / "second.txt").exists()
+
+    monkeypatch.setenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_UNDO_ENABLED")
+    for name in ("second.txt", "first.txt"):
+        assert "Undid" in try_undo_turn_reply("undo", chat_id="chat-u")
+        assert (env / name).exists()
+    assert not (env / "New").exists()
+
+
+def _execute_move(env, name, *, approval_id="id", digest_override=None):
+    steps, digest = build_bound_plan_payload([
+        {"op": "move", "from": str(env / name), "to": str(env / "New")},
+    ])
+    return execute_file_organize_plan(
+        approval_id=approval_id, chat_id="chat-u", bound_plan=steps,
+        bound_plan_hash_value=digest if digest_override is None else digest_override,
     )
-    assert not src.exists()
-    out = undo_newest_action(chat_id="chat-u")
-    assert "Undid" in out
-    assert src.exists()
+
+
+def test_digest_mismatch(env):
+    (env / "a.txt").touch()
+    assert "does not match" in _execute_move(env, "a.txt", digest_override="wrong")
+    assert not (env / "New").exists()
+
+
+@pytest.mark.parametrize("failure", ["before rename", "after rename", "validation"])
+def test_journaled_move_failure(env, monkeypatch, failure):
+    (env / "a.txt").touch()
+
+    steps, digest = build_bound_plan_payload([
+        {"op": "move", "from": str(env / "a.txt"), "to": str(env / "New")},
+    ])
+    rename = file_organize_exec.rename_resolved
+
+    def fail(*args, **kwargs):
+        if failure == "after rename":
+            rename(*args, **kwargs)
+        if failure == "validation":
+            raise FileOrganizeValidationError("Interrupted")
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_organize_exec, "rename_resolved", fail)
+        if failure != "validation":
+            with pytest.raises(KeyboardInterrupt):
+                _execute_move(env, "a.txt")
+            assert load_inverse("id")
+        else:
+            assert "Interrupted" in _execute_move(env, "a.txt")
+            assert load_inverse("id") == []
+            assert not (env / "New").exists()
+            return
+    assert "Done" in execute_file_organize_plan(
+        approval_id="id", chat_id="chat-u", bound_plan=steps, bound_plan_hash_value=digest,
+    )
+    assert (env / "New" / "a.txt").exists()
+
+
+@pytest.mark.parametrize("op", ["move", "trash", "restore"])
+def test_destination_race(env, monkeypatch, op):
+    src = env / "a.txt"
+    src.write_text("original")
+    trash = env.parent / "trash"
+    trash.mkdir()
+    steps, digest = build_bound_plan_payload([{"op": "trash", "from": str(src)}])
+
+    def trash_file():
+        return execute_file_organize_plan(
+            approval_id="trash", chat_id="chat-u", bound_plan=steps, bound_plan_hash_value=digest,
+        )
+
+    if op == "restore":
+        assert "Done" in trash_file()
+    rename = file_organize_paths._rename_noreplace
+
+    def race(src_name, dst_name, **fds):
+        fd = os.open(dst_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fds["dst_dir_fd"])
+        with os.fdopen(fd, "w") as dst:
+            dst.write("racer")
+        return rename(src_name, dst_name, **fds)
+
+    monkeypatch.setattr(file_organize_paths, "_rename_noreplace", race)
+    if op == "move":
+        _execute_move(env, src.name)
+        original, racer = src, env / "New" / src.name
+    elif op == "trash":
+        trash_file()
+        original, racer = src, trash / src.name
+    else:
+        try_undo_turn_reply("undo", chat_id="chat-u")
+        original, racer = trash / src.name, src
+    assert original.read_text() == "original"
+    assert racer.read_text() == "racer"

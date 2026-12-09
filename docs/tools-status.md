@@ -8,6 +8,7 @@ Every agent function tool and whether it is offered to the local model. Source o
 | `list_preferences` | real | Read stored prefs |
 | `send_outbound_message` | disabled | Beta: no stub outbound delivery; not offered to model |
 | `search_local_files` | real | Spotlight on macOS; walk fallback in CI |
+| `apply_file_organize_plan` | disabled by default | Approval-gated local file changes |
 | `search_web` | real | When `HEARTH_WEB_RESEARCH_ENABLED`. Production tries **ddgs** (MIT) first; HTML scrapers are the fallback. No extra tool. |
 | `research_web_page` | real | Fetch public https pages. Article text via **trafilatura** (Apache-2.0); tag stripper only if that returns nothing. Answers cite title and URL. |
 | `search_email` | stub | Placeholder Mail search until bridge |

@@ -162,7 +162,7 @@ def confirm_button_labels_for_tool(tool_name: str, payload: dict[str, Any]) -> t
 
 def format_gate_approval_prompt(pending: "PendingAction") -> str:
     """Full user-visible confirm from the pending gate row (tool args only)."""
-    from hearth_nb.approvals import _approval_prompt_text
+    from hearth_nb.approvals import _approval_prompt_text, _organize_binding
 
     replaced: str | None = None
     if pending.supersedes_action_id:
@@ -172,6 +172,7 @@ def format_gate_approval_prompt(pending: "PendingAction") -> str:
         pending.impact,
         summary,
         replaced_summary=replaced,
+        approval_id=pending.action_id if _organize_binding(pending.action_type) else None,
     )
 
 
@@ -228,6 +229,8 @@ def merge_model_reply_with_approval_prompt(
         return prompt
     low = body.lower()
     if "need your approval" in low and "reply **yes**" in low:
+        if "Reply **yes:" in prompt:
+            return prompt
         summary_line = _summary_line_from_prompt(prompt)
         if summary_line and summary_line in body:
             marker = "i need your approval before i do this"

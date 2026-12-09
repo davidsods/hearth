@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import os
 from pathlib import Path
 
 import pytest
@@ -19,6 +19,7 @@ from hearth_nb.file_organize_journal import (
 )
 from hearth_nb.file_organize_paths import (
     assert_destination_available,
+    default_organize_root_paths,
     pin_organize_roots,
     resolve_existing_file,
     set_organize_roots_for_tests,
@@ -49,9 +50,10 @@ def test_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_symlink_root_refused(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     link = root.parent / "linked"
     link.symlink_to(root, target_is_directory=True)
-    set_organize_roots_for_tests([link])
+    set_organize_roots_for_tests(None)
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(link))
     with pytest.raises(FileOrganizeValidationError, match="symlink"):
-        pin_organize_roots([link])
+        pin_organize_roots(default_organize_root_paths())
 
 
 def test_destination_must_be_missing(root: Path) -> None:
@@ -96,3 +98,19 @@ def test_plan_hash_mismatch() -> None:
     )
     again, _, _ = begin_claim("aid-2", plan_hash="different")
     assert again == OrganizeClaim.PLAN_MISMATCH
+
+def test_fifo_rejected_without_opening(root: Path, monkeypatch) -> None:
+    from hearth_nb.file_organize_paths import close_pinned_roots
+
+    fifo = root / "pipe"
+    os.mkfifo(fifo)
+    pinned = pin_organize_roots([root])
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("Preview attempted to open the FIFO")
+
+    monkeypatch.setattr(os, "open", unexpected_open)
+    try:
+        with pytest.raises(FileOrganizeValidationError, match="regular files"):
+            resolve_existing_file(pinned, fifo)
+    finally:
+        close_pinned_roots(pinned)

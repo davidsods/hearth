@@ -10,7 +10,6 @@ from hearth_nb.file_organize_errors import FileOrganizeValidationError
 from hearth_nb.file_organize_config import nb_file_organize_enabled
 from hearth_nb.file_organize_journal import (
     OrganizeClaim,
-    abandon_empty_claim,
     begin_claim,
     bound_plan_hash,
     finish_claim,
@@ -23,10 +22,12 @@ from hearth_nb.file_organize_paths import (
     PinnedRoots,
     ResolvedFile,
     close_pinned_roots,
+    create_destination_parents,
     default_organize_root_paths,
     identities_match,
     move_to_trash_resolved,
     pin_organize_roots,
+    remove_created_parents,
     rename_resolved,
     resolve_existing_file,
     restore_from_trash_resolved,
@@ -80,17 +81,17 @@ def _trash_pin() -> PinnedRoots:
 
 def _record_chat_undo(
     *,
+    approval_id: str,
     chat_id: str,
     inverse_steps: list[dict[str, Any]],
-    source_message_id: str | None,
     summary: str,
 ) -> None:
     from hearth_nb.action_journal import upsert_file_organize_undo
 
     upsert_file_organize_undo(
+        approval_id=approval_id,
         chat_id=chat_id,
         inverse_steps=inverse_steps,
-        source_message_id=source_message_id,
         forward_summary=summary,
     )
 
@@ -100,7 +101,6 @@ def execute_bound_plan(
     *,
     approval_id: str,
     chat_id: str = "",
-    source_message_id: str | None = None,
     pinned: PinnedRoots | None = None,
 ) -> str:
     if not nb_file_organize_enabled():
@@ -121,112 +121,95 @@ def execute_bound_plan(
         return "That organize plan is already running."
 
     own_pin = pinned is None
-    pinned = pinned or pin_organize_roots(default_organize_root_paths())
     inverse = list(resumed or load_inverse(aid))
     trash_pin: PinnedRoots | None = None
+    created: list = []
+    journaled = False
+    root_index = 0
     try:
-        start = len(inverse)
-        for idx, raw in enumerate(steps):
-            if idx < start:
-                continue
-            op = str(raw.get("op") or "")
-            root_index = int(raw["root_index"])
-            src = ResolvedFile(
-                root_index,
-                tuple(str(p) for p in raw["src_parts"]),
-                _identity_from_dict(raw["src_identity"]),
-            )
-            src_path = pinned.paths[root_index].joinpath(*src.rel_parts)
-            got = resolve_existing_file(pinned, src_path)
-            if not identities_match(src.identity, got.identity):
-                raise FileOrganizeValidationError(
-                    "A file changed since the preview. Ask me to organize again."
-                )
-            if op == "trash":
-                if trash_pin is None:
+        try:
+            pinned = pinned or pin_organize_roots(default_organize_root_paths())
+            if any(
+                raw.get("root_path") != str(pinned.paths[int(raw["root_index"])])
+                for raw in steps
+            ):
+                raise FileOrganizeValidationError("The approved folders changed. Please preview again.")
+            if inverse:
+                # The last inverse may have been written just before an interruption.
+                last = inverse[-1]
+                if last["op"] == "restore":
                     trash_pin = _trash_pin()
-                inv = {
-                    "op": "restore",
-                    "file_root_index": root_index,
-                    "trash_parts": [raw["trash_name"]],
-                    "dst_parts": list(src.rel_parts),
-                    "src_identity": raw["src_identity"],
-                }
+                    location, index, parts = trash_pin, 0, last["trash_parts"]
+                else:
+                    location, index, parts = pinned, last["root_index"], last["src_parts"]
+                try:
+                    actual = resolve_existing_file(location, location.paths[index].joinpath(*parts))
+                    completed = identities_match(_identity_from_dict(last["src_identity"]), actual.identity)
+                except (FileOrganizeValidationError, FileNotFoundError):
+                    completed = False
+                if not completed:
+                    remove_created_parents(pinned, index, last.get("created", []))
+                    inverse = rollback_last_journal_step(aid)
+
+            for idx in range(len(inverse), len(steps)):
+                raw = steps[idx]
+                root_index = int(raw["root_index"])
+                src = ResolvedFile(
+                    root_index, tuple(raw["src_parts"]), _identity_from_dict(raw["src_identity"])
+                )
+                identity = raw["src_identity"]
+                if raw["op"] == "trash":
+                    trash_pin = trash_pin or _trash_pin()
+                    inv = {
+                        "op": "restore", "file_root_index": root_index,
+                        "trash_parts": [raw["trash_name"]], "dst_parts": list(src.rel_parts),
+                        "src_identity": identity,
+                    }
+                else:
+                    dst_parts = tuple(raw["dst_parts"])
+                    create_destination_parents(pinned, root_index, dst_parts, created)
+                    inv = {
+                        "op": "move", "root_index": root_index,
+                        "src_parts": list(dst_parts), "dst_parts": list(src.rel_parts),
+                        "src_identity": identity, "created": created,
+                    }
+                inv["root_path"] = raw["root_path"]
                 inverse = journal_inverse_before_mutation(
-                    aid,
-                    inverse_step=inv,
-                    partial_label=f"step {idx + 1}/{len(steps)}",
+                    aid, inverse_step=inv, partial_label=f"step {idx + 1}/{len(steps)}"
                 )
-                _record_chat_undo(
-                    chat_id=chat_id or "hearth-nb",
-                    inverse_steps=inverse,
-                    source_message_id=source_message_id,
-                    summary=format_bound_plan_summary(steps[: idx + 1], pinned=pinned),
-                )
-                move_to_trash_resolved(
-                    pinned,
-                    trash_pin,
-                    src,
-                    expected=src.identity,
-                    trash_name=str(raw["trash_name"]),
-                )
-            else:
-                dst_parts = tuple(str(p) for p in raw["dst_parts"])
-                inv = {
-                    "op": "move",
-                    "root_index": root_index,
-                    "src_parts": list(dst_parts),
-                    "dst_parts": list(src.rel_parts),
-                    "src_identity": raw["src_identity"],
-                }
-                inverse = journal_inverse_before_mutation(
-                    aid,
-                    inverse_step=inv,
-                    partial_label=f"step {idx + 1}/{len(steps)}",
-                )
-                _record_chat_undo(
-                    chat_id=chat_id or "hearth-nb",
-                    inverse_steps=inverse,
-                    source_message_id=source_message_id,
-                    summary=format_bound_plan_summary(steps[: idx + 1], pinned=pinned),
-                )
-                rename_resolved(pinned, src, dst_parts, expected=src.identity)
-        msg = f"Done. Applied {len(steps)} file change(s)."
+                journaled = True
+                if raw["op"] == "trash":
+                    move_to_trash_resolved(
+                        pinned, trash_pin, src, expected=src.identity, trash_name=raw["trash_name"]
+                    )
+                else:
+                    rename_resolved(pinned, src, dst_parts, expected=src.identity)
+                journaled = False
+                created = []
+            msg = f"Done. Applied {len(steps)} file change(s)."
+        except (FileOrganizeValidationError, OSError) as exc:
+            if journaled:
+                inverse = rollback_last_journal_step(aid)
+            if created:
+                remove_created_parents(pinned, root_index, created)
+            msg = exc.user_message if isinstance(exc, FileOrganizeValidationError) else (
+                "I couldn't finish organizing those files."
+            )
+            if inverse:
+                msg += f" Stopped after {len(inverse)} step(s); say undo to revert."
+        if inverse:
+            _record_chat_undo(
+                approval_id=aid,
+                chat_id=chat_id or "hearth-nb",
+                inverse_steps=inverse,
+                summary=format_bound_plan_summary(steps[:len(inverse)]),
+            )
         finish_claim(aid, plan_hash=plan_hash, outcome=msg, inverse_steps=inverse)
         return msg
-    except FileOrganizeValidationError as exc:
-        if not inverse:
-            abandon_empty_claim(aid)
-            return exc.user_message
-        partial = f"{exc.user_message} Stopped after {len(inverse)} step(s); say undo to revert."
-        from hearth_nb.file_organize_journal import _PARTIAL
-
-        finish_claim(
-            aid,
-            plan_hash=plan_hash,
-            outcome=f"{_PARTIAL}{len(inverse)}/{len(steps)}",
-            inverse_steps=inverse,
-        )
-        return partial
-    except OSError:
-        if inverse:
-            inverse = rollback_last_journal_step(aid)
-            partial = f"I couldn't finish. Say undo to revert {len(inverse)} step(s)."
-            from hearth_nb.file_organize_journal import _PARTIAL
-
-            finish_claim(
-                aid,
-                plan_hash=plan_hash,
-                outcome=f"{_PARTIAL}{len(inverse)}/{len(steps)}",
-                inverse_steps=inverse,
-            )
-            return partial
-        abandon_empty_claim(aid)
-        return "I couldn't organize those files."
     finally:
         if trash_pin is not None:
             close_pinned_roots(trash_pin)
-        if own_pin:
+        if own_pin and pinned is not None:
             close_pinned_roots(pinned)
 
 
@@ -236,6 +219,9 @@ def apply_organize_undo_steps(steps: list[dict[str, Any]]) -> None:
     try:
         for raw in reversed(steps):
             op = str(raw.get("op") or "")
+            root = raw.get("file_root_index") if op == "restore" else raw["root_index"]
+            if raw.get("root_path", str(pinned.paths[root])) != str(pinned.paths[root]):
+                raise FileOrganizeValidationError("The approved folders changed.")
             ident = _identity_from_dict(raw["src_identity"])
             if op == "restore":
                 if trash_pin is None:
@@ -263,6 +249,7 @@ def apply_organize_undo_steps(steps: list[dict[str, Any]]) -> None:
             )
             dst_parts = tuple(str(p) for p in raw["dst_parts"])
             rename_resolved(pinned, src, dst_parts, expected=ident)
+            remove_created_parents(pinned, root_index, raw.get("created", []))
     finally:
         if trash_pin is not None:
             close_pinned_roots(trash_pin)

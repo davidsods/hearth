@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from hearth_nb.action_journal import undo_enabled, undo_newest_action
+from hearth_nb.file_organize_config import file_organize_undo_enabled
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 
 _UNDO_EXACT = re.compile(r"^\s*undo\s*\.?\s*$", re.IGNORECASE)
@@ -26,13 +27,17 @@ def user_message_requests_undo(text: str) -> bool:
     )
 
 
+def undo_turn_enabled() -> bool:
+    return undo_enabled() or file_organize_undo_enabled()
+
+
 def try_undo_turn_reply(
     user_text: str,
     *,
     chat_id: str,
     source_message_id: str | None = None,
 ) -> str | None:
-    if not undo_enabled() or not user_message_requests_undo(user_text):
+    if not undo_turn_enabled() or not user_message_requests_undo(user_text):
         return None
     ctx = get_reminder_turn_context()
     cid = chat_id or (ctx.chat_id if ctx else "hearth-nb")

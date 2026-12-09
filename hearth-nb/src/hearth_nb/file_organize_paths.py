@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import stat
 import sys
@@ -28,14 +29,14 @@ def set_organize_roots_for_tests(roots: list[Path] | None) -> None:
 
 def default_organize_root_paths() -> list[Path]:
     if _TEST_ROOTS is not None:
-        return [p.resolve() for p in _TEST_ROOTS]
+        return list(_TEST_ROOTS)
     env = os.environ.get("HEARTH_FILE_SEARCH_ROOTS", "")
     parts = [p.strip() for p in env.split(",") if p.strip()]
     if parts:
-        return [Path(p).expanduser().resolve() for p in parts]
+        return [Path(p).expanduser() for p in parts]
     if sys.platform == "darwin":
         home = Path.home().resolve()
-        return [(home / n).resolve() for n in ("Downloads", "Desktop", "Documents")]
+        return [home / n for n in ("Downloads", "Desktop", "Documents")]
     raise FileOrganizeValidationError(
         "I can't organize files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
     )
@@ -81,7 +82,7 @@ def identity_from_stat(st: os.stat_result) -> FileIdentity:
         raise FileOrganizeValidationError("I won't follow symlinks for file changes.")
     if st.st_nlink > 1:
         raise FileOrganizeValidationError("I won't change hard-linked files.")
-    if stat.S_ISDIR(st.st_mode):
+    if not stat.S_ISREG(st.st_mode):
         raise FileOrganizeValidationError("I can only organize regular files.")
     return FileIdentity(
         int(st.st_dev),
@@ -118,15 +119,20 @@ def pin_organize_roots(roots: Sequence[Path]) -> PinnedRoots:
         )
     paths: list[Path] = []
     fds: list[int] = []
-    for raw in roots:
-        expanded = raw.expanduser()
-        if expanded.is_symlink() or os.path.islink(expanded):
-            raise FileOrganizeValidationError("Approved folder must not be a symlink.")
-        resolved = expanded.resolve(strict=False)
-        if _parts_denied(resolved.parts):
-            raise FileOrganizeValidationError("That folder path is not allowed.")
-        paths.append(resolved)
-        fds.append(_open_dir_nofollow(resolved))
+    try:
+        for raw in roots:
+            expanded = raw.expanduser()
+            if expanded.is_symlink() or os.path.islink(expanded):
+                raise FileOrganizeValidationError("Approved folder must not be a symlink.")
+            resolved = expanded.parent.resolve() / expanded.name
+            if _parts_denied(resolved.parts):
+                raise FileOrganizeValidationError("That folder path is not allowed.")
+            paths.append(resolved)
+            fds.append(_open_dir_nofollow(resolved))
+    except BaseException:
+        for fd in fds:
+            os.close(fd)
+        raise
     return PinnedRoots(tuple(paths), tuple(fds))
 
 
@@ -151,7 +157,7 @@ def _pick_root_index(pinned: PinnedRoots, resolved: Path) -> int:
 
 
 def _rel_parts(pinned: PinnedRoots, root_index: int, path: Path) -> tuple[str, ...]:
-    rel = path.resolve(strict=False).relative_to(pinned.paths[root_index])
+    rel = path.relative_to(pinned.paths[root_index])
     parts = rel.parts
     if _parts_denied(parts) or ".." in parts:
         raise FileOrganizeValidationError("I won't change files outside your approved folders.")
@@ -159,26 +165,69 @@ def _rel_parts(pinned: PinnedRoots, root_index: int, path: Path) -> tuple[str, .
 
 
 def _fstat_file(dir_fd: int, name: str) -> FileIdentity:
-    fd = os.open(name, os.O_RDONLY | _O_NOFOLLOW, dir_fd=dir_fd)
+    return identity_from_stat(os.stat(name, dir_fd=dir_fd, follow_symlinks=False))
+
+
+def _open_parent_fd(pinned, root_index, parts, *, created=None):
+    if not parts or any(
+        not p or p in {".", ".."} or "/" in p or _part_denied(p) for p in parts
+    ):
+        raise FileOrganizeValidationError("That path is not allowed.")
+    root_fd = fd = pinned.dir_fds[root_index]
     try:
-        return identity_from_stat(os.fstat(fd))
-    finally:
+        for index, part in enumerate(parts[:-1]):
+            try:
+                child = os.open(part, _O_DIR | _O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                if created is None:
+                    raise
+                os.mkdir(part, dir_fd=fd)
+                child = os.open(part, _O_DIR | _O_NOFOLLOW, dir_fd=fd)
+                st = os.fstat(child)
+                created.append([parts[:index + 1], st.st_dev, st.st_ino])
+            if fd != root_fd:
+                os.close(fd)
+            fd = child
+        return fd, parts[-1]
+    except BaseException:
+        if fd != root_fd:
+            os.close(fd)
+        raise
+
+
+def create_destination_parents(pinned, root_index, parts, created):
+    fd, _ = _open_parent_fd(pinned, root_index, parts, created=created)
+    if fd != pinned.dir_fds[root_index]:
         os.close(fd)
 
 
-def _open_parent_fd(pinned: PinnedRoots, root_index: int, parts: tuple[str, ...]) -> tuple[int, str]:
-    fd = pinned.dir_fds[root_index]
-    opened: list[int] = []
-    for part in parts[:-1]:
-        if _part_denied(part):
-            raise FileOrganizeValidationError("That path is not allowed.")
-        nfd = os.open(part, _O_DIR | _O_NOFOLLOW, dir_fd=fd)
-        opened.append(nfd)
-        fd = nfd
-    name = parts[-1]
-    if _part_denied(name):
-        raise FileOrganizeValidationError("That path is not allowed.")
-    return fd, name
+def remove_created_parents(pinned, root_index, created):
+    for parts, dev, ino in reversed(created):
+        try:
+            fd, name = _open_parent_fd(pinned, root_index, tuple(parts))
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if (st.st_dev, st.st_ino) == (dev, ino):
+                    os.rmdir(name, dir_fd=fd)
+            finally:
+                if fd != pinned.dir_fds[root_index]:
+                    os.close(fd)
+        except OSError:
+            # A missing, replaced, or nonempty directory should be left alone.
+            continue
+
+
+def _rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        rename, exclusive = libc.renameatx_np, 4  # RENAME_EXCL
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        rename, exclusive = libc.renameat2, 1  # RENAME_NOREPLACE
+    else:
+        raise FileOrganizeValidationError("This system cannot safely move files.")
+    if rename(src_dir_fd, os.fsencode(src), dst_dir_fd, os.fsencode(dst), exclusive):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
 
 
 def resolve_existing_file(pinned: PinnedRoots, path: Path) -> ResolvedFile:
@@ -202,12 +251,17 @@ def assert_destination_available(
     *,
     root_index: int,
     dst_parts: tuple[str, ...],
+    allow_missing_parent: bool = False,
 ) -> None:
-    parent_fd, name = _open_parent_fd(pinned, root_index, dst_parts)
     try:
-        flags = os.O_RDONLY | _O_NOFOLLOW
+        parent_fd, name = _open_parent_fd(pinned, root_index, dst_parts)
+    except FileNotFoundError:
+        if allow_missing_parent:
+            return
+        raise
+    try:
         try:
-            os.open(name, flags, dir_fd=parent_fd)
+            os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
             return
         raise FileOrganizeValidationError(
@@ -248,7 +302,7 @@ def rename_resolved(
     src_parent, src_name = _open_parent_fd(pinned, src.root_index, src.rel_parts)
     dst_parent, dst_name = _open_parent_fd(pinned, dst_root, dst_parts)
     try:
-        os.rename(src_name, dst_name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
+        _rename_noreplace(src_name, dst_name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
     finally:
         for fd in {src_parent, dst_parent} - {pinned.dir_fds[src.root_index]}:
             os.close(fd)
@@ -275,7 +329,7 @@ def move_to_trash_resolved(
     src_parent, src_name = _open_parent_fd(pinned, src.root_index, src.rel_parts)
     dst_parent, dst_name = _open_parent_fd(trash_pin, 0, dst_parts)
     try:
-        os.rename(
+        _rename_noreplace(
             src_name,
             dst_name,
             src_dir_fd=src_parent,
@@ -311,7 +365,7 @@ def restore_from_trash_resolved(
     src_parent, src_name = _open_parent_fd(trash_pin, 0, trash_parts)
     dst_parent, dst_name = _open_parent_fd(file_pin, dst.root_index, dst.rel_parts)
     try:
-        os.rename(
+        _rename_noreplace(
             src_name,
             dst_name,
             src_dir_fd=src_parent,
