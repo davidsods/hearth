@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from hearth_nb.secret_redaction import redact_credentials
+
 UNITS_METRIC_SAVE = ({"key": "units", "value": "metric"},)
 
 from hearth_nb_dev.test_quality.documents_roundtrip import (
@@ -30,6 +32,11 @@ def _preference_turn_off_for_legacy_db_checks(monkeypatch: pytest.MonkeyPatch) -
 
 def test_documents_yaml_forbids_caption_echo() -> None:
     validate_documents_yaml()
+
+
+def test_roundtrip_text_marker_survives_credential_redaction() -> None:
+    fixture_text = _TXT.read_text(encoding="utf-8")
+    assert _NEEDLE in redact_credentials(fixture_text)
 
 
 def test_old_caption_echo_passes_legacy_checker() -> None:
