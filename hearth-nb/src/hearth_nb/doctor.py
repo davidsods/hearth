@@ -121,6 +121,31 @@ def _check_os_egress_sandbox() -> CheckResult:
     )
 
 
+def _check_local_backup() -> CheckResult:
+    from hearth_nb.store.backup import backup_status, nb_backup_enabled
+
+    summary = backup_status(_hearth_data_dir())
+    count = int(summary["count"])
+    latest = summary.get("latest_backup_at")
+    if not nb_backup_enabled():
+        return CheckResult(
+            name="local_backup",
+            ok=True,
+            detail="Automatic hearth.db backup is off (HEARTH_NB_BACKUP_ENABLED).",
+        )
+    if count == 0:
+        return CheckResult(
+            name="local_backup",
+            ok=True,
+            detail="Backup enabled; no hearth.db backups on disk yet.",
+        )
+    return CheckResult(
+        name="local_backup",
+        ok=True,
+        detail=f"{count} hearth.db backup(s); latest {latest}.",
+    )
+
+
 def _check_ollama_loopback() -> CheckResult:
     from hearth_nb.app import load_settings
     from hearth_nb.status_cli import _loopback_ollama_root
@@ -156,13 +181,18 @@ def run_doctor(
 ) -> int:
     """Run pre-cutover health checks. Output JSON on stdout; failures go to stderr."""
     ver = tuple(version) if version is not None else tuple(sys.version_info[:3])
-    runners = checks or [
+    from hearth_nb.store.backup import nb_backup_enabled
+
+    default_checks: list[Callable[[], CheckResult]] = [
         lambda: _check_python(ver),
         _check_os_egress_sandbox,
         _check_telegram_token_source,
         _check_data_dir_writable,
-        _check_ollama_loopback,
     ]
+    if nb_backup_enabled():
+        default_checks.append(_check_local_backup)
+    default_checks.append(_check_ollama_loopback)
+    runners = checks or default_checks
     results = [runner() for runner in runners]
     ok = all(item.ok for item in results)
     payload: dict[str, Any] = {

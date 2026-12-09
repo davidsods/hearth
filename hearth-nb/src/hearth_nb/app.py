@@ -664,6 +664,21 @@ async def chat(
                 redact_send_history=send_approval_turn,
             )
             return pending_reply
+    from hearth_nb.tools.apple_notes import apple_notes_request
+
+    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
+        if notes_request := apple_notes_request(user_text):
+            tool, arguments, command = notes_request
+            # Trace the command without retaining note contents, IDs, or queries.
+            with trace_db.turn_trace(
+                settings, source="hearth-nb", channel=trace_channel, chat_id=chat_id,
+                user_message=command,
+            ) as traced:
+                result = await tool.execute(**arguments)
+                traced.tools_invoked = [tool.name]
+                if result.is_error:
+                    traced.status = "error"
+            return finalize_turn_reply(user_text, result, tool_results=())
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
@@ -677,9 +692,16 @@ async def chat(
     from hearth_nb.document_turn import document_view_for_chat_turn
 
     doc_view: DocumentView | None = None
+    file_turn = None
+    if model_user_text is None and inbound_document_view is None:
+        from hearth_nb.file_read_turn import try_file_read_turn
+
+        file_turn = await try_file_read_turn(user_text, settings=settings, chat_id=chat_id)
+        if file_turn is not None:
+            inbound_document_view = file_turn.view
     if inbound_document_view is not None:
         doc_view = inbound_document_view  # type: ignore[assignment]
-    elif model_user_text is None:
+    elif model_user_text is None and file_turn is None:
         doc_view, turn_route = document_view_for_chat_turn(
             user_text,
             settings=settings,
@@ -827,6 +849,16 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        if file_turn is not None and file_turn.reply is not None:  # HEA-52: no model
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = file_turn.reply
+            _remember_turn(history, user_text, file_turn.reply)
+            return file_turn.reply
+
         # HEA-246: answer help turns without the model, so it cannot name itself.
         if model_user_text is None and doc_view is None and not file_context:
             help_reply = capabilities_help_turn_reply(user_text)
@@ -875,6 +907,24 @@ async def chat(
                     traced.tools_invoked = list(tracing_hook.tools_invoked)
                 _remember_turn(history, user_text, draft_reply)
                 return draft_reply
+        from hearth_nb import package_tracking  # HEA-100: fixed path, no model
+
+        if package_tracking.package_tracking_enabled() and model_user_text is None and doc_view is None:
+            package_reply = await package_tracking.handle_package_turn(
+                user_text, chat_id=chat_id, data_dir=settings.data_dir
+            )
+            if package_reply is not None:
+                tracing_hook.record_deterministic_tool(package_tracking.TOOL_NAME)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+                if traced.enabled:
+                    traced.final_reply = package_reply
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(history, user_text, package_reply)
+                return package_reply
         if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message

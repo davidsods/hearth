@@ -44,6 +44,7 @@ class NbSettings(BaseSettings):
         validation_alias="HEARTH_HEARTH_DB",
         description="Optional absolute path override for unified hearth.db.",
     )
+    file_search_roots: str = Field(default="", validation_alias="HEARTH_FILE_SEARCH_ROOTS")
     log_level: str = Field(
         default="INFO",
         validation_alias="HEARTH_LOG_LEVEL",
