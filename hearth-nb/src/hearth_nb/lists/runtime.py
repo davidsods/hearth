@@ -55,11 +55,20 @@ class SQLiteNamedListsStore:
         return str(row["reply"]) if row else None
 
     def add_groceries_for_turn(
-        self, chat_id: str, turn_id: str, items: list[str], preview: str
+        self, chat_id: str, turn_id: str | None, items: list[str], preview: str
     ) -> str:
-        """Commit the list and its retry receipt in the same transaction."""
+        """Commit the list and its retry receipt in the same transaction.
+
+        Without a turn id (no real message id) nothing is deduplicated by receipt.
+        """
         with self._lock, self._c:
             self._c.execute("BEGIN IMMEDIATE")
+            if turn_id is None:
+                added, _ = self._insert_items(chat_id, "groceries", items)
+                summary = f"Added {added} item(s) to your grocery list." if added else (
+                    "These items are already on your grocery list."
+                )
+                return f"{summary}\n\n{preview}"
             self._c.execute(
                 "CREATE TABLE IF NOT EXISTS meal_grocery_turns (chat_id TEXT, turn_id TEXT, "
                 "reply TEXT NOT NULL, PRIMARY KEY (chat_id, turn_id))"

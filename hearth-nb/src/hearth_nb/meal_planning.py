@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 import sqlite3
-from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
 from html.parser import HTMLParser
@@ -171,7 +169,11 @@ def meal_request(text: str) -> MealRequest | None:
         return MealRequest(count, save=bool(match["add"]), photo=bool(match["photo"]), inline=inline)
     if match := _RECIPE.fullmatch(head):
         servings = int(match["servings"]) if match["servings"] else None
-        return MealRequest(servings=servings, save=True, urls=frozenset(urls_from_user_text(head)), inline=inline)
+        urls = set(urls_from_user_text(head))
+        if not urls and re.fullmatch(r"https?://\S+", inline.strip()):
+            # "...list:\nhttps://..." — a remainder that is only a link is the recipe URL, not recipe text.
+            urls, inline = set(urls_from_user_text(inline)), ""
+        return MealRequest(servings=servings, save=True, urls=frozenset(urls), inline=inline)
     return None
 
 
@@ -184,19 +186,35 @@ def _text(value: object, limit: int) -> str:
     return cleaned
 
 
-def _recipe_ingredients(source: str) -> Counter[tuple[Fraction | None, str, str]]:
-    """Read literal ingredient lines, leaving unsupported measurements unverified."""
-    ingredients: Counter[tuple[Fraction | None, str, str]] = Counter()
-    for line in source.splitlines():
-        line = " ".join(line.casefold().split())
+_Key = tuple[Fraction | None, str, str]
+_CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
+_RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
+
+
+def _recipe_ingredients(source: str) -> tuple[list[tuple[tuple[_Key, ...], str, bool, bool]], list[str]]:
+    """Read literal ingredient lines.
+
+    Returns one (acceptable rows, source line, has quantity, is range) entry per line, plus
+    numeric lines whose measurement could not be verified.
+    """
+    groups: list[tuple[tuple[_Key, ...], str, bool, bool]] = []
+    skipped: list[str] = []
+    for original in source.splitlines():
+        line = " ".join(original.casefold().split())
         line = re.sub(r"^(?:[-*] |• *)", "", line)
         if not line or _SERVES.search(line):
             continue
         line = _ATTACHED_UNIT.sub(r"\1 ", line)
         amount, unit, name = None, "", line
+        if ranged := _RANGE.fullmatch(line):
+            # "2-3 cloves garlic" has no single quantity to verify: it may only be kept without one.
+            tail = _SOURCE_UNIT.fullmatch(ranged[1])
+            groups.append((((None, "", tail[2] if tail else ranged[1]), (None, "", line)), line, True, True))
+            continue
         if match := _SOURCE_AMOUNT.fullmatch(line):
             raw, name = match["amount"], match["rest"]
             if re.match(r"(?:[-–—]|to [0-9])", name):
+                skipped.append(line)
                 continue
             try:
                 if raw[-1] in _VULGAR:
@@ -205,16 +223,23 @@ def _recipe_ingredients(source: str) -> Counter[tuple[Fraction | None, str, str]
                 else:
                     amount = sum(map(Fraction, raw.split()), Fraction())
             except ZeroDivisionError:
+                skipped.append(line)
+                continue
+            if can := _CAN.fullmatch(name):
+                size, kind, food = can.groups()
+                keys = ((amount, kind, f"{food} ({size})"), (amount, kind, food), (amount, "", name))
+                groups.append((keys, line, True, False))
                 continue
             if measure := _SOURCE_UNIT.fullmatch(name):
                 unit, name = measure.groups()
         elif line[0].isnumeric():
+            skipped.append(line)
             continue
-        ingredients[amount, unit, name] += 1
-    return ingredients
+        groups.append((((amount, unit, name),), line, amount is not None, False))
+    return groups, skipped
 
 
-def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[str], list[str]]:
+def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[str], list[str], list[str]]:
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw.strip(), re.S | re.I)
     payload = json.loads(fenced[1] if fenced else raw)
     if not isinstance(payload, dict) or payload.keys() != {"dinners", "ingredients"}:
@@ -227,7 +252,9 @@ def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[st
         raise ValueError("duplicate dinner")
     if not isinstance(ingredients, list) or not 0 <= len(ingredients) <= 60 or (not count and not ingredients):
         raise ValueError("invalid ingredients")
-    source_ingredients = _recipe_ingredients(source) if not count else Counter()
+    groups, skipped = _recipe_ingredients(source) if not count else ([], [])
+    used = [False] * len(groups)
+    notes: list[str] = []
     totals: dict[tuple[str, str], Fraction | None] = {}
     for row in ingredients:
         if not isinstance(row, list) or len(row) != 3 or not all(isinstance(field, str) for field in row):
@@ -243,9 +270,12 @@ def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[st
             quantity = Fraction(amount)
         if not count:
             ingredient = (quantity, unit, name)
-            if not source_ingredients[ingredient]:
+            slot = next((i for i, g in enumerate(groups) if not used[i] and ingredient in g[0]), None)
+            if slot is None:
                 raise ValueError("ingredient measurement missing from source")
-            source_ingredients[ingredient] -= 1
+            used[slot] = True
+            if groups[slot][3]:
+                notes.append(f"Quantity left off (the recipe gives a range): {groups[slot][1]}")
             if scale != 1 and _NAME_QUANTITY.search(name):
                 raise ValueError("quantity cannot be scaled")
         if quantity is not None:
@@ -258,7 +288,11 @@ def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[st
         " ".join(part for part in (str(amount) if amount else "", unit, name) if part)
         for (name, unit), amount in totals.items()
     ]
-    return names, items
+    if not count:
+        missed = [g[1] for i, g in enumerate(groups) if not used[i] and g[2]] + skipped
+        if missed:
+            notes.append("Not added (could not verify these lines): " + "; ".join(missed[:10]))
+    return names, items, notes
 
 
 async def run_meal_turn(
@@ -281,9 +315,10 @@ async def run_meal_turn(
         store = None
         if request.save:
             store = SQLiteNamedListsStore(get_hearth_db(settings.data_dir).path)
-            identity = source_message_id or hashlib.sha256(f"{user_text}\n{source}".encode()).hexdigest()
-            turn_id = f"message:{identity}" if source_message_id else f"text:{identity}"
-            if prior := store.grocery_turn_reply(chat_id, turn_id):
+            # Only a real message id identifies a retry; a hash of the request text would also
+            # match the same request sent next week and claim a write that never happened.
+            turn_id = f"message:{source_message_id}" if source_message_id else None
+            if turn_id and (prior := store.grocery_turn_reply(chat_id, turn_id)):
                 return prior
         if request.urls:
             if len(request.urls) != 1 or urls_from_user_text(user_text) != request.urls:
@@ -328,13 +363,15 @@ async def run_meal_turn(
         ]), timeout=60)
         if response.finish_reason != "stop" or response.tool_calls:
             return _FAILURE
-        names, items = _decode(response.content or "", request.dinners or 0, scale, source)
+        names, items, notes = _decode(response.content or "", request.dinners or 0, scale, source)
         lines = [f"{i}. {name}" for i, name in enumerate(names, 1)]
         if items:
             heading = f"Ingredients for {request.servings} servings" if request.servings else "Ingredients"
             lines.extend(["", heading, *(f"- {item}" for item in items)])
         else:
             lines.extend(["", "No additional grocery ingredients were identified."])
+        if notes:
+            lines.extend(["", *notes])
         preview = "\n".join(lines).strip()
         if store is None or not items:
             return preview

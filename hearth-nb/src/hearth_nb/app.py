@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from dataclasses import dataclass
 from ipaddress import ip_address
 from collections.abc import Iterable
@@ -664,14 +665,31 @@ async def chat(
                 redact_send_history=send_approval_turn,
             )
             return pending_reply
+    from hearth_nb.tools.apple_notes import apple_notes_request
+
+    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
+        if notes_request := apple_notes_request(user_text):
+            tool, arguments, command = notes_request
+            # Trace the command without retaining note contents, IDs, or queries.
+            with trace_db.turn_trace(
+                settings, source="hearth-nb", channel=trace_channel, chat_id=chat_id,
+                user_message=command,
+            ) as traced:
+                result = await tool.execute(**arguments)
+                traced.tools_invoked = [tool.name]
+                if result.is_error:
+                    traced.status = "error"
+            return finalize_turn_reply(user_text, result, tool_results=())
     from hearth_nb.meal_planning import meal_request, run_meal_turn
 
     meal = meal_request(user_text)
     if meal is not None and not meal.urls:
         turn_route = TurnRoute(tool_profile="none")
     else:
+        # A recipe link on its own line routes like the same request on one line.
+        route_text = re.sub(r"\s*\n\s*", ": ", user_text.strip(), count=1) if meal is not None else user_text
         turn_route = turn_route or await resolve_turn_route(
-            user_text, settings, reply_target_text=reply_target_text
+            route_text, settings, reply_target_text=reply_target_text
         )
     from hearth_nb.documents.prompt import (
         DocumentView,
@@ -683,9 +701,16 @@ async def chat(
     from hearth_nb.document_turn import document_view_for_chat_turn
 
     doc_view: DocumentView | None = None
+    file_turn = None
+    if model_user_text is None and inbound_document_view is None:
+        from hearth_nb.file_read_turn import try_file_read_turn
+
+        file_turn = await try_file_read_turn(user_text, settings=settings, chat_id=chat_id)
+        if file_turn is not None:
+            inbound_document_view = file_turn.view
     if inbound_document_view is not None:
         doc_view = inbound_document_view  # type: ignore[assignment]
-    elif model_user_text is None:
+    elif model_user_text is None and file_turn is None:
         doc_view, turn_route = document_view_for_chat_turn(
             user_text,
             settings=settings,
@@ -833,6 +858,16 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        if file_turn is not None and file_turn.reply is not None:  # HEA-52: no model
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = file_turn.reply
+            _remember_turn(history, user_text, file_turn.reply)
+            return file_turn.reply
+
         # HEA-246: answer help turns without the model, so it cannot name itself.
         if model_user_text is None and doc_view is None and not file_context:
             help_reply = capabilities_help_turn_reply(user_text)

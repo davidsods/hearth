@@ -90,6 +90,22 @@ Each run prints **PASS/FAIL** lines for expected paths. Output never includes a 
 
 After **`--keep-data`**, run **install** again — Telegram and `hearth.db` should still be there. After **`--remove-everything`**, install is a first-run experience (new BotFather paste if you wiped secrets).
 
+### hearth.db backup and restore (optional)
+
+When `HEARTH_NB_BACKUP_ENABLED=1`, hearth-nb copies `nb/hearth.db` each night (and before schema migrations) into `$HEARTH_DATA_DIR/backups/` (on the Mac app install that is `~/Library/Application Support/Hearth/backups/`) via SQLite’s online backup API. The daemon keeps the last seven daily and four weekly files (mode `0600` / `0700`).
+
+Manual commands (from the nb venv, with the same `HEARTH_DATA_DIR` as the LaunchAgent):
+
+```bash
+export HEARTH_NB_BACKUP_ENABLED=1
+python -m hearth_nb backup          # snapshot now
+python -m hearth_nb restore /path/to/hearth-YYYYMMDDTHHMMSSZ.db
+```
+
+Both commands require `HEARTH_NB_BACKUP_ENABLED=1`.
+
+Stop `com.hearth.nb-test` or `com.hearth.nb` before restore unless you pass `--force`. Restore verifies `PRAGMA integrity_check`, refuses non-Hearth or newer-schema files, and leaves the previous database as `hearth.db.pre-restore`. `python -m hearth_nb doctor` reports backup count and the latest timestamp (no file contents).
+
 ---
 
 ## Telegram (only channel on this path)

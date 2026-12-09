@@ -229,3 +229,51 @@ def test_recipe_rejects_quantities_it_cannot_scale(model, line, row):
     reply = _chat(f"Turn this recipe into a grocery list for 4 servings:\nServes 2\n{line}")
     assert "couldn't read" in reply
     assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == []
+
+
+def test_same_text_request_without_message_id_writes_again_after_clear(model):
+    model.chat.return_value = _output([], [["1", "cup", "rice"]])
+    prompt = "Turn this recipe into a grocery list:\n1 cup rice"
+    assert "Added 1" in _chat(prompt)
+    get_lists_store().clear_list(chat_id="hearth-nb", list_name="groceries")
+    assert "Added 1" in _chat(prompt)
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == ["1 cup rice"]
+
+
+@pytest.mark.parametrize("sep", ["\n", ": ", ":\n"])
+def test_recipe_url_after_separator_is_fetched(model, monkeypatch, sep):
+    url = "https://example.com/recipe"
+    request = meal_request(f"Turn this recipe into a grocery list{sep}{url}")
+    assert request.urls == {url} and request.inline == ""
+    page = "<ul><li>1 cup rice</li></ul>"
+    fetch = AsyncMock(return_value=HttpsFetchResult(ok=True, text=page))
+    monkeypatch.setattr(web, "fetch_https_page_result", fetch)
+    model.chat.return_value = _output([], [["1", "cup", "rice"]])
+    reply = _chat(f"Turn this recipe into a grocery list{sep}{url}", tool_pool=(ResearchWebPageTool(),))
+    assert fetch.await_count == 1, reply
+    fetch.assert_awaited_once_with(url)
+    assert "Added 1" in reply
+
+
+def test_recipe_url_after_separator_still_needs_route(model, monkeypatch):
+    fetch = AsyncMock()
+    monkeypatch.setattr(ResearchWebPageTool, "execute", fetch)
+    monkeypatch.setattr(app, "resolve_turn_route", AsyncMock(return_value=TurnRoute(tool_profile="no_web")))
+    reply = _chat("Turn this recipe into a grocery list\nhttps://example.com/recipe", tool_pool=(ResearchWebPageTool(),))
+    assert "can't open recipe links" in reply
+    fetch.assert_not_awaited()
+
+
+def test_canned_and_range_lines_do_not_fail_the_turn(model):
+    model.chat.return_value = _output([], [["1", "can", "tomatoes (14 oz)"], ["", "", "garlic"]])
+    reply = _chat("Turn this recipe into a grocery list:\n1 (14 oz) can tomatoes\n2-3 cloves garlic")
+    assert "Added 2" in reply and "Quantity left off" in reply and "2-3 cloves garlic" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [
+        "1 can tomatoes (14 oz)", "garlic",
+    ]
+
+
+def test_dropped_ingredients_are_reported(model):
+    model.chat.return_value = _output([], [["2", "", "eggs"]])
+    reply = _chat("Turn this recipe into a grocery list:\n2 eggs\n1 cup rice")
+    assert "Added 1" in reply and "Not added" in reply and "1 cup rice" in reply
