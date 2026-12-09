@@ -1083,7 +1083,7 @@ class MergedCredentialStore:
 
 
 class SqliteTraceSource:
-    """Read-only lookup of HEA-77 turns by user message and send time."""
+    """Look up HEA-77 turns by user message and send time, including redacted sends."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -1092,6 +1092,12 @@ class SqliteTraceSource:
     def find_trace(self, user_message: str, not_before: float) -> dict[str, Any] | None:
         from hearth_daemon.tracing import open_store_readonly
 
+        try:
+            from hearth_nb.send import trace_match
+        except ModuleNotFoundError:
+            # The legacy runner can be installed without the nb runtime.
+            trace_match = None
+
         store = open_store_readonly(self.path)
         if store is None:
             return None
@@ -1099,12 +1105,21 @@ class SqliteTraceSource:
             want = user_message.strip()
             matches = []
             for turn in store.recent_turns(80):
-                if (turn.get("user_message") or "").strip() != want:
-                    continue
                 if float(turn.get("started_at") or 0) < not_before - 2.0:
                     continue
                 trace_id = str(turn.get("trace_id") or "")
                 if not trace_id or trace_id in self._used:
+                    continue
+                stored = (turn.get("user_message") or "").strip()
+                if trace_match is not None and stored == trace_match.SEND_TRACE_USER_MESSAGE:
+                    digest = trace_match.send_trace_match(self.path, trace_id, want)
+                    if digest is None or not any(
+                        event["name"] == trace_match.SEND_TRACE_MATCH_EVENT
+                        and event["attrs"].get("digest") == digest
+                        for event in store.events_for(trace_id)
+                    ):
+                        continue
+                elif stored != want:
                     continue
                 matches.append(turn)
             if not matches:

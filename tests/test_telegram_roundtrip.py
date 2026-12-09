@@ -908,6 +908,44 @@ def test_sqlite_trace_matches_message_and_broken_span(tmp_path: Path) -> None:
     assert source.find_trace(message, started - 1) is None
 
 
+def test_sqlite_trace_matches_only_the_corresponding_redacted_send(tmp_path: Path) -> None:
+    from hearth_daemon.tracing import TraceStore
+    from hearth_nb.send.trace_match import (
+        SEND_TRACE_MATCH_EVENT,
+        SEND_TRACE_USER_MESSAGE,
+        send_trace_match,
+    )
+
+    db = tmp_path / "traces.db"
+    started = time.time()
+    prompt = "Please send a message to Bob saying hello from me"
+    other_prompt = "Please send a message to Bob saying goodbye"
+    store = TraceStore(db)
+    trace_id = "a" * 32
+    other_id = "b" * 32
+    for tid, message, when in [(trace_id, prompt, started), (other_id, other_prompt, started - 1)]:
+        store.upsert_turn({
+            "trace_id": tid,
+            "started_at": when,
+            "channel": "telegram",
+            "user_message": SEND_TRACE_USER_MESSAGE,
+            "tools_invoked": ["send_outbound_message"],
+        })
+        digest = send_trace_match(db, tid, message, create=True)
+        assert digest is not None
+        store.insert_event(tid, SEND_TRACE_MATCH_EVENT, {"digest": digest}, when)
+    store.close()
+
+    source = SqliteTraceSource(db)
+    assert source.find_trace("Please send a message to Bob saying something else", started) is None
+    assert source.find_trace(prompt, started + 3) is None
+    trace = source.find_trace(prompt, started)
+    assert trace is not None
+    assert trace["trace_id"] == trace_id
+    assert tool_problem(trace, "send_outbound_message") is None
+    assert source.find_trace(prompt, started) is None
+
+
 def test_poll_reply_prefers_reply_to_correlation() -> None:
     class Raw:
         def __init__(self) -> None:

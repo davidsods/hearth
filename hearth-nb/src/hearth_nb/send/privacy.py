@@ -5,7 +5,11 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-SEND_TRACE_USER_MESSAGE = "[send request redacted]"
+from hearth_nb.send.trace_match import (
+    SEND_TRACE_MATCH_EVENT,
+    SEND_TRACE_USER_MESSAGE,
+    send_trace_match,
+)
 SEND_TRACE_REPLY = "[send approval prompt redacted]"
 SEND_TOOL_TRACE_ARGS = "[send tool arguments redacted]"
 SEND_TOOL_TRACE_RESULT = "[send tool result redacted]"
@@ -92,11 +96,18 @@ def should_redact_send_approval_chat_message(
     return nb_send_enabled()
 
 
-def mark_send_trace_user_message_redacted(turn: Any) -> None:
+def mark_send_trace_user_message_redacted(
+    turn: Any, *, original_message: str | None = None
+) -> None:
     """Persist redacted user line on the open turn (SQLite turns.user_message)."""
     if turn is None or not getattr(turn, "enabled", False):
         return
+    message = turn.user_message if original_message is None else original_message
     turn.user_message = SEND_TRACE_USER_MESSAGE
     from hearth_nb import tracing
 
     tracing.update_turn(user_message=SEND_TRACE_USER_MESSAGE)
+    if turn.channel == "telegram" and message != SEND_TRACE_USER_MESSAGE:
+        digest = send_trace_match(turn.runtime.db_path, turn.trace_id, message, create=True)
+        if digest is not None:
+            turn.event(SEND_TRACE_MATCH_EVENT, digest=digest)

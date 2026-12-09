@@ -63,7 +63,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
     ) as traced:
         ctx.traced = traced
         if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
-            mark_send_trace_user_message_redacted(traced)
+            mark_send_trace_user_message_redacted(traced, original_message=ctx.user_text)
 
         file_read = ctx.handler_notes.get("file_read_turn")
         if file_read is not None and getattr(file_read, "reply", None) is not None:

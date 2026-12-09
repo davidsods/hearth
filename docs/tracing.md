@@ -59,6 +59,10 @@ in the turn's `tools_invoked` list or on a matching tool / pre-search span, and 
 is not a failure (`status: error`, `ok: false`, or a `TOOL_ERROR` result). A broken tool
 fails that case with one plain sentence. Grading never uploads the trace.
 
+For redacted `hearth-nb` Telegram send requests, the harness verifies the test
+prompt against a per-turn digest. A separate mode-0600 file alongside `traces.db`
+holds the local matching key. The trace stores the digest and the redaction marker.
+
 ## Settings
 
 | Env | Default | Meaning |

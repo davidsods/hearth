@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -147,6 +149,101 @@ def test_safe_status_never_reflects_args_or_urls() -> None:
     assert "query" not in safe_tool_status_line("search_web")
     assert safe_tool_status_line("search_web") == "Searching the web..."
     assert safe_tool_status_line("mcp_linear_search") == "Using an integration..."
+
+
+@pytest.mark.parametrize("send_enabled", [False, True], ids=["legacy", "hea53"])
+def test_hea108_outbound_progress_and_denial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, send_enabled: bool
+) -> None:
+    from nanobot.providers.base import LLMResponse, ToolCallRequest
+
+    from hearth_nb import tracing
+    from hearth_nb.app import HearthOllamaProvider, load_settings
+    from hearth_nb.send.backend import recording_backend
+    from hearth_nb.send.trace_match import (
+        SEND_TRACE_MATCH_EVENT,
+        SEND_TRACE_USER_MESSAGE,
+        send_trace_match,
+    )
+
+    for name, value in {
+        "HOME": str(tmp_path / "home"),
+        "HEARTH_DATA_DIR": str(tmp_path / "data"),
+        "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
+        "HEARTH_OLLAMA_MODEL": "llama3.2",
+        "HEARTH_OLLAMA_NUM_CTX": "16384",
+        "HEARTH_INTENT_ROUTER": "deterministic",
+        "HEARTH_TRACING": "1",
+        HEARTH_NB_PROGRESS_ENABLED_ENV: "1",
+        "HEARTH_NB_GATED_SEND_ENABLED": "1",
+        "HEARTH_NB_SEND_ENABLED": "1" if send_enabled else "0",
+        "HEARTH_NB_SEND_BACKEND": "recording",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    monkeypatch.setattr(progress_mod, "STATUS_DELAY_SECONDS", 0)
+    settings = load_settings()
+    bot = FakeTelegramBot()
+    channel = _FakeChannel(bot=bot)
+    send_reply = AsyncMock()
+    channel.send = send_reply  # type: ignore[attr-defined]
+    backend = recording_backend()
+    backend.reset()
+
+    body = "hello from me"
+    prompt = f"Please send a message to Bob saying {body}"
+    args = {"recipient": "Bob", "body": body}
+    if send_enabled:
+        args = {"recipient": "Bob", "channel": "telegram_contact", "text": body}
+    tool_response = LLMResponse(
+        content=None,
+        finish_reason="tool_calls",
+        tool_calls=[ToolCallRequest(id="draft", name="send_outbound_message", arguments=args)],
+    )
+    responses = iter([tool_response])
+
+    async def model_chat(self: object, **kwargs: object) -> LLMResponse:
+        response = next(responses, None)
+        if response is not None:
+            return response
+        await asyncio.wait_for(bot.status_attempted.wait(), timeout=1)
+        return LLMResponse(content="Please approve the message.", finish_reason="stop")
+
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream_with_retry", model_chat)
+
+    async def run_turns() -> None:
+        for message in (prompt, "no"):
+            await deliver_turn(
+                channel,  # type: ignore[arg-type]
+                settings,
+                "",
+                InboundMessage(channel="telegram", sender_id="42", chat_id="42", content=message),
+            )
+
+    asyncio.run(run_turns())
+    replies = [call.args[0].content for call in send_reply.await_args_list]
+    assert bot.messages == [(42, "Preparing a message...")]
+    assert bot.deletes == [(42, 1)]
+    assert len(replies) == 2
+    assert re.search(r"approv|yes", replies[0], re.I)
+    assert re.search(r"cancelled|did not run|not run", replies[1], re.I)
+    assert not backend.attempts
+
+    runtime = tracing.get_tracing(settings)
+    assert runtime is not None
+    turns = runtime.store.recent_turns()
+    assert len(turns) == 1
+    turn = runtime.store.full_trace(turns[0]["trace_id"])
+    assert turn is not None
+    assert turn["tools_invoked"] == ["send_outbound_message"]
+    assert turn["user_message"] == SEND_TRACE_USER_MESSAGE
+    assert body not in json.dumps(turn)
+    digest = send_trace_match(runtime.db_path, turn["trace_id"], prompt)
+    assert digest is not None
+    matches = [
+        event["attrs"] for event in turn["events"] if event["name"] == SEND_TRACE_MATCH_EVENT
+    ]
+    assert matches == [{"digest": digest}]
 
 
 @pytest.mark.parametrize("slow", [False, True], ids=["fast", "slow"])
