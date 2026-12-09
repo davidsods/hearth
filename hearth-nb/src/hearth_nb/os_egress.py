@@ -1,9 +1,12 @@
 """macOS OS-level egress enforcement for hearth-nb (HEA-242; stdlib only).
 
-Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: narrowly scoped
-loopback (Ollama only) plus baseline infrastructure IPs resolved at profile
-write time. No GPL/AGPL deps and no Apple Network Extension entitlement;
-subprocesses inherit the sandbox.
+Uses ``sandbox-exec`` with a generated Seatbelt (SBPL) profile: deny-by-default
+with loopback Ollama, a localhost CONNECT egress proxy port, and mDNSResponder
+for DNS. No ``*:443`` / ``*:80`` wildcards. Permit IPC uses a pre-sandbox fd;
+the profile **denies** the socket path. Per-host allowlisting is enforced
+in-process and in the proxy; macOS Seatbelt does not
+accept non-loopback IP literals in ``remote ip``. No GPL/AGPL deps; subprocesses
+inherit the sandbox.
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -23,8 +27,9 @@ from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import WEATHER_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import _resolve_host_ips
+from hearth_nb.egress_policy import sbpl_egress_proxy_loopback_rules
 from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
-from hearth_nb.egress_policy import sbpl_remote_ip_allow_rule
+from hearth_nb.egress_policy import sbpl_profile_has_wildcard_remote
 
 _LOG = logging.getLogger(__name__)
 
@@ -37,6 +42,9 @@ _SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 CRITICAL_PROFILE_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
 
 _DEFAULT_OLLAMA_PORT = 11434
+_DEFAULT_PROXY_PORT = 18443
+_PROXY_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_PORT"
+_PERMIT_SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 
 _PROXY_ENV_VARS: frozenset[str] = frozenset({
     "HTTP_PROXY",
@@ -63,6 +71,22 @@ def os_egress_enforce_enabled() -> bool:
 def sandbox_active() -> bool:
     raw = os.environ.get(_SANDBOX_ACTIVE_ENV, "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def egress_permit_socket_from_env() -> str:
+    return os.environ.get(_PERMIT_SOCKET_ENV, "").strip()
+
+
+def egress_proxy_port_from_env() -> int:
+    raw = os.environ.get(_PROXY_PORT_ENV, "").strip()
+    if raw:
+        try:
+            port = int(raw)
+            if 1 <= port <= 65535:
+                return port
+        except ValueError:
+            pass
+    return _DEFAULT_PROXY_PORT
 
 
 def ollama_loopback_port_from_env() -> int:
@@ -126,12 +150,23 @@ def loopback_ollama_allow_rules(ollama_port: int) -> list[str]:
     ]
 
 
+def baseline_policy_allows_plain_http_remote() -> bool:
+    """True when declared infrastructure may use cleartext HTTP on port 80."""
+    return False
+
+
 def render_sandbox_profile(
-    allowed_remote_ips: frozenset[str],
     *,
+    allow_remote_hosts: bool = True,
     ollama_port: int = _DEFAULT_OLLAMA_PORT,
+    proxy_port: int | None = None,
+    permit_socket_path: str | None = None,
 ) -> str:
-    """Return SBPL text: deny unattributed remote egress; narrow loopback + allowlist."""
+    """Return SBPL text: deny default; loopback Ollama + proxy; deny permit IPC path."""
+    if proxy_port is None:
+        proxy_port = egress_proxy_port_from_env()
+    if permit_socket_path is None:
+        permit_socket_path = egress_permit_socket_from_env()
     lines = [
         "(version 1)",
         "(deny default)",
@@ -141,15 +176,29 @@ def render_sandbox_profile(
         "(allow mach-lookup)",
         "(allow iokit-open)",
         "(allow file-read* file-write* file-ioctl file-map-executable)",
-        *loopback_ollama_allow_rules(ollama_port),
     ]
-    for ip in sorted(allowed_remote_ips):
-        rule = sbpl_remote_ip_allow_rule(ip)
-        if rule is not None:
-            lines.append(rule)
+    if allow_remote_hosts:
+        lines.extend(
+            sbpl_egress_proxy_loopback_rules(
+                proxy_port=int(proxy_port),
+                ollama_port=int(ollama_port),
+            )
+        )
+        if permit_socket_path:
+            from hearth_nb.egress_proxy import permit_socket_sbpl_deny_rule
+
+            lines.append("; Sandboxed process cannot open new permit IPC (use inherited fd).")
+            lines.append(permit_socket_sbpl_deny_rule(permit_socket_path))
+    else:
+        lines.extend(loopback_ollama_allow_rules(ollama_port))
     lines.append("(deny network-outbound)")
     lines.append("")
     return "\n".join(lines)
+
+
+def profile_omits_per_ip_remote_rules(text: str) -> bool:
+    """True when the profile does not contain invalid numeric ``remote ip`` hosts."""
+    return re.search(r'\(allow network-outbound \(remote ip "[0-9a-f:.]+"\)\)', text) is None
 
 
 def profile_disallows_broad_loopback(text: str) -> bool:
@@ -165,6 +214,32 @@ def profile_includes_ollama_loopback(text: str, ollama_port: int) -> bool:
         and "127.0.0.1" not in text
         and "[::1]" not in text
     )
+
+
+def profile_includes_egress_proxy_loopback(text: str, proxy_port: int) -> bool:
+    return sbpl_loopback_port_allow_rule(int(proxy_port)) in text
+
+
+def profile_excludes_wildcard_remote_ports(text: str) -> bool:
+    return not sbpl_profile_has_wildcard_remote(text)
+
+
+def profile_remote_ip_rules_include_port(text: str) -> bool:
+    """True when every ``remote ip`` Seatbelt rule includes a port (macOS 26+)."""
+    pattern = re.compile(
+        r'\((?:allow|deny) network-outbound \(remote ip "([^"]+)"\)\)'
+    )
+    for rule in pattern.findall(text):
+        if ":" not in rule:
+            return False
+    return True
+
+
+def profile_denies_permit_socket_path(text: str, path: str) -> bool:
+    from hearth_nb.egress_proxy import permit_socket_sbpl_deny_rule
+
+    deny = permit_socket_sbpl_deny_rule(path)
+    return deny in text and f'(path-literal "{path}")' in text
 
 
 def _host_resolution_report(
@@ -225,10 +300,17 @@ def write_sandbox_profile(
     hosts = baseline_infrastructure_hosts() | frozenset(extra_hosts)
     resolution = _host_resolution_report(hosts)
     validate_profile_host_resolution(resolution)
-    ips: set[str] = set()
-    for host_ips in resolution.values():
-        ips.update(host_ips)
-    text = render_sandbox_profile(frozenset(sorted(ips)), ollama_port=effective_port)
+    allow_remote = bool(hosts)
+    text = render_sandbox_profile(
+        allow_remote_hosts=allow_remote,
+        ollama_port=effective_port,
+        proxy_port=egress_proxy_port_from_env(),
+        permit_socket_path=egress_permit_socket_from_env(),
+    )
+    if not profile_remote_ip_rules_include_port(text):
+        raise SandboxProfileError(
+            "SBPL profile contains remote ip rules without an explicit port"
+        )
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -258,6 +340,31 @@ def log_egress_blocked(
             "port": port,
             "layer": layer,
             "detail": detail,
+            "pid": pid if pid is not None else os.getpid(),
+            "source": "os-egress",
+            "engine": "nb",
+        }
+    )
+
+
+def log_egress_connect(
+    *,
+    host: str,
+    port: int,
+    attribution: str,
+    reason: str,
+    pid: int | None = None,
+) -> None:
+    from hearth_nb.egress_logger import append_egress_record
+
+    append_egress_record(
+        {
+            "kind": "egress_connect",
+            "host": host,
+            "port": port,
+            "layer": "proxy",
+            "attribution": attribution,
+            "detail": reason,
             "pid": pid if pid is not None else os.getpid(),
             "source": "os-egress",
             "engine": "nb",
@@ -309,6 +416,103 @@ def _cli_probe(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def probe_proxy_tunnel_succeeds(host: str, port: int, proxy_port: int) -> bool:
+    """True when a CONNECT tunnel through the localhost proxy completes past identity checks."""
+    from hearth_nb.egress_proxy_tls import build_tls_client_hello
+
+    label = normalize_egress_host(host)
+    if not label:
+        return False
+    port_i = int(port)
+    proxy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        proxy.settimeout(5.0)
+        proxy.connect(("127.0.0.1", int(proxy_port)))
+        authority = f"{host}:{port_i}"
+        proxy.sendall(
+            f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii")
+        )
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 65536:
+            chunk = proxy.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        status = buf.split(b"\r\n", 1)[0] if buf else b""
+        if b" 200 " not in status and not status.endswith(b" 200"):
+            return False
+        if port_i == 443:
+            proxy.sendall(build_tls_client_hello(label))
+        elif port_i == 80:
+            proxy.sendall(
+                f"GET / HTTP/1.1\r\nHost: {label}\r\nConnection: close\r\n\r\n".encode(
+                    "ascii"
+                )
+            )
+        else:
+            return False
+        try:
+            chunk = proxy.recv(1)
+        except OSError:
+            return False
+        return bool(chunk)
+    except OSError:
+        return False
+    finally:
+        proxy.close()
+
+
+def _cli_probe_proxy_tunnel(args: argparse.Namespace) -> int:
+    ok = probe_proxy_tunnel_succeeds(args.host, int(args.port), int(args.proxy_port))
+    return 0 if ok else 1
+
+
+def _cli_launch_sandbox(args: argparse.Namespace) -> int:
+    from hearth_nb.egress_proxy_client import dup_permit_socket_to_fd
+    from hearth_nb.egress_proxy_client import permit_ipc_handoff_on_fd
+    from hearth_nb.egress_proxy_handoff import HANDOFF_TOKEN_ENV
+    from hearth_nb.egress_proxy_handoff import consume_launch_handoff_token_file
+    from hearth_nb.egress_proxy_handoff import read_launch_handoff_token
+
+    profile = Path(args.profile).expanduser()
+    cmd = list(args.cmd)
+    if cmd[:1] == ["--"]:
+        cmd = cmd[1:]
+    if not cmd:
+        print("usage: launch-sandbox --profile PATH -- cmd...", file=sys.stderr)
+        return 2
+    token = read_launch_handoff_token()
+    if not token:
+        print("egress permit handoff token missing", file=sys.stderr)
+        return 1
+    consume_launch_handoff_token_file()
+    dup_permit_socket_to_fd(3)
+    try:
+        permit_ipc_handoff_on_fd(3, token)
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    os.environ["HEARTH_NB_EGRESS_PERMIT_FD"] = "3"
+    argv = sandbox_exec_argv(cmd, profile)
+    child_env = os.environ.copy()
+    child_env.pop(HANDOFF_TOKEN_ENV, None)
+    import signal
+
+    proc = subprocess.Popen(argv, pass_fds=(3,), env=child_env)
+
+    def _forward_signal(signum: int, _frame: object) -> None:
+        if proc.poll() is None:
+            proc.send_signal(signum)
+
+    prev_term = signal.signal(signal.SIGTERM, _forward_signal)
+    prev_int = signal.signal(signal.SIGINT, _forward_signal)
+    try:
+        return int(proc.wait())
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
+
+
 def _cli_run_checked(args: argparse.Namespace) -> int:
     if not args.cmd:
         print("usage: run-checked -- cmd...", file=sys.stderr)
@@ -345,6 +549,23 @@ def main(argv: list[str] | None = None) -> int:
     probe_p.add_argument("port", type=int)
     probe_p.set_defaults(func=_cli_probe)
 
+    tunnel_p = sub.add_parser(
+        "probe-proxy-tunnel",
+        help="CONNECT through localhost egress proxy; exit 0 when tunnel stays open",
+    )
+    tunnel_p.add_argument("host")
+    tunnel_p.add_argument("port", type=int)
+    tunnel_p.add_argument("--proxy-port", type=int, required=True)
+    tunnel_p.set_defaults(func=_cli_probe_proxy_tunnel)
+
+    launch_p = sub.add_parser(
+        "launch-sandbox",
+        help="Dup permit IPC fd in this process and run sandbox-exec",
+    )
+    launch_p.add_argument("--profile", required=True)
+    launch_p.add_argument("cmd", nargs=argparse.REMAINDER)
+    launch_p.set_defaults(func=_cli_launch_sandbox)
+
     run_p = sub.add_parser("run-checked", help="Run a command; log egress_blocked on non-zero exit")
     run_p.add_argument("--expect-host", default="")
     run_p.add_argument("--expect-port", type=int, default=0)
@@ -352,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
     run_p.set_defaults(func=_cli_run_checked)
 
     args = parser.parse_args(argv)
-    if args.command == "run-checked" and args.cmd[:1] == ["--"]:
+    if args.command in {"run-checked", "launch-sandbox"} and args.cmd[:1] == ["--"]:
         args.cmd = args.cmd[1:]
     return int(args.func(args))
 

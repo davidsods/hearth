@@ -76,7 +76,9 @@ async def classify_turn_intent_ollama(
     url = f"{_ollama_native_base(settings)}/api/chat"
     owns_client = client is None
     if client is None:
-        client = httpx.AsyncClient(timeout=30.0)
+        from hearth_nb.http_egress import httpx_client_extra_kwargs
+
+        client = httpx.AsyncClient(timeout=30.0, **httpx_client_extra_kwargs(loopback=True))
     try:
         resp = await client.post(url, json=body)
         resp.raise_for_status()

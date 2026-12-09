@@ -160,13 +160,21 @@ class PlaywrightBrowserBackend(BrowserBackend):
             )
         if self._playwright is None:
             self._profile_dir = new_ephemeral_browser_profile_dir()
+            from hearth_nb.http_egress import egress_http_proxy_url
+
             self._playwright = await async_playwright().start()
+            launch_kwargs: dict[str, object] = {
+                "user_data_dir": str(self._profile_dir),
+                "headless": True,
+                "viewport": {"width": 1280, "height": 720},
+                "accept_downloads": False,
+                "service_workers": "block",
+            }
+            proxy_url = egress_http_proxy_url()
+            if proxy_url is not None:
+                launch_kwargs["proxy"] = {"server": proxy_url}
             self._browser = await self._playwright.chromium.launch_persistent_context(
-                user_data_dir=str(self._profile_dir),
-                headless=True,
-                viewport={"width": 1280, "height": 720},
-                accept_downloads=False,
-                service_workers="block",
+                **launch_kwargs,
             )
             self._context = self._browser
             await self._install_route_policy()

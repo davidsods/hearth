@@ -27,6 +27,22 @@ def _dataset_path_from_argv(argv: list[str]) -> str | None:
     return None
 
 
+def _maybe_enable_research_eval(argv: list[str]) -> None:
+    dataset = _dataset_path_from_argv(argv) or ""
+    if "reliability-research" not in dataset:
+        return
+    os.environ.setdefault("HEARTH_NB_RESEARCH_ENABLED", "1")
+    os.environ.setdefault("HEARTH_WEB_RESEARCH_ENABLED", "1")
+
+
+def register_research_evaluators() -> None:
+    from hearth_daemon.eval import evaluators as ev_mod
+    from hearth_nb_dev.eval.research_evaluators import ResearchReportCheck
+
+    if ResearchReportCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+        ev_mod.CUSTOM_EVALUATOR_TYPES.append(ResearchReportCheck)
+
+
 def _maybe_enable_everyday_eval(argv: list[str]) -> None:
     dataset = _dataset_path_from_argv(argv) or ""
     if any(
@@ -283,6 +299,7 @@ def main() -> None:
 
     register_calendar_write_evaluators()
     register_injection_evaluators()
+    register_research_evaluators()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
     install_contacts_eval_skip()
@@ -291,6 +308,7 @@ def main() -> None:
     install_stub_flag_lifecycle()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
+    _maybe_enable_research_eval(raw)
     if raw and raw[0] == "capture":
         from hearth_nb_dev.eval.capture import run_capture
 

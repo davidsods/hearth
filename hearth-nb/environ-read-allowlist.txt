@@ -17,6 +17,10 @@ hearth-nb/src/hearth_nb/mail/runtime.py
 hearth-nb/src/hearth_nb/mcp/client.py
 hearth-nb/src/hearth_nb/notebook/runtime.py
 hearth-nb/src/hearth_nb/ollama_defaults.py
+hearth-nb/src/hearth_nb/egress_proxy_handoff.py
+hearth-nb/src/hearth_nb/egress_proxy.py
+hearth-nb/src/hearth_nb/egress_proxy_client.py
+hearth-nb/src/hearth_nb/egress_proxy_peer.py
 hearth-nb/src/hearth_nb/os_egress.py
 hearth-nb/src/hearth_nb/photos/limits.py
 hearth-nb/src/hearth_nb/preference_turn.py
