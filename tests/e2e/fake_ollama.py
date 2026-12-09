@@ -178,8 +178,8 @@ class FakeOllamaServer:
 
                 if body.get("stream"):
                     chunks: list[dict[str, Any]] = []
-                    if reply.get("tool_calls"):
-                        first = reply["tool_calls"][0]
+                    if message.get("tool_calls"):
+                        first = message["tool_calls"][0]
                         fn = first.get("function") or {}
                         name = str(fn.get("name") or "")
                         arguments = fn.get("arguments")

@@ -332,7 +332,10 @@ def main() -> None:
         register_hea80_evaluators,
     )
 
-    register_hea80_evaluators()
+    try:
+        register_hea80_evaluators()
+    except ModuleNotFoundError:
+        pass
     install_nb_engine_gap_overrides()
     install_nb_mock_replay()
     raw = list(sys.argv[1:])

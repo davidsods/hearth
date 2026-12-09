@@ -26,7 +26,12 @@ def _env() -> dict[str, str]:
     return env
 
 
-def test_hea80_dataset_schema() -> None:
+@pytest.fixture(scope="module")
+def eval_deps() -> None:
+    pytest.importorskip("pydantic_evals")
+
+
+def test_hea80_dataset_schema(eval_deps: None) -> None:
     proc = subprocess.run(
         [
             sys.executable,
@@ -46,7 +51,7 @@ def test_hea80_dataset_schema() -> None:
     assert "schema OK" in (proc.stdout or "")
 
 
-def test_hea80_mock_eval_passes_repeat_five() -> None:
+def test_hea80_mock_eval_passes_repeat_five(eval_deps: None) -> None:
     proc = subprocess.run(
         [
             sys.executable,
