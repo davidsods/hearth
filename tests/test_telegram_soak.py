@@ -659,3 +659,26 @@ def _write_log(
     path = tmp_path / f"{name}.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     return path
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [0, 0.0, -5])
+async def test_soak_loop_rejects_non_positive_duration(tmp_path: Path, bad: float) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    client = FakeClient()
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    with pytest.raises(ValueError):
+        await soak_loop(
+            client=client,
+            bot="@hearth_test_davidsods_bot",
+            paths=paths,
+            interval_min=10,
+            duration_min=bad,
+            trace_wait_s=0.0,
+            token="tok",
+            secrets=[],
+            sleep=fast_sleep,
+        )
+    assert client.calls == 0

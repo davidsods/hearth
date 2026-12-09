@@ -589,7 +589,9 @@ async def soak_loop(
     pause, now = sleep or asyncio.sleep, clock or time.time
     targets = daemon_targets or soak_daemon_targets()
     resolve_daemon = detect_daemon or (lambda t: detect_serving_daemon(t))
-    started, deadline = now(), (now() + duration_min * 60.0 if duration_min else None)
+    if duration_min is not None and duration_min <= 0:
+        raise ValueError("duration_min must be positive, or None to run until stopped")
+    started, deadline = now(), (now() + duration_min * 60.0 if duration_min is not None else None)
     append_jsonl(
         paths.log_path,
         {
