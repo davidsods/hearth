@@ -664,9 +664,15 @@ async def chat(
                 redact_send_history=send_approval_turn,
             )
             return pending_reply
-    turn_route = turn_route or await resolve_turn_route(
-        user_text, settings, reply_target_text=reply_target_text
-    )
+    from hearth_nb.meal_planning import meal_request, run_meal_turn
+
+    meal = meal_request(user_text)
+    if meal is not None:
+        turn_route = TurnRoute(tool_profile="none")
+    else:
+        turn_route = turn_route or await resolve_turn_route(
+            user_text, settings, reply_target_text=reply_target_text
+        )
     from hearth_nb.documents.prompt import (
         DocumentView,
         prepare_uploaded_file_context_message,
@@ -855,6 +861,24 @@ async def chat(
             intent=intent_label,
         )
         user_message_for_model = model_user_text if model_user_text is not None else user_text
+        if meal is not None:
+            try:
+                reply = await run_meal_turn(
+                    meal, user_text, provider=provider, settings=settings, memory=memory_store,
+                    chat_id=chat_id, source_message_id=source_message_id, file_context=file_context,
+                    document_excerpt=doc_view.excerpt if doc_view else None,
+                    reply_target_text=reply_target_text, state=state, tracing_hook=tracing_hook,
+                )
+            finally:
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+            if traced.enabled:
+                traced.final_reply = reply
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(history, user_text, reply, state=state, doc_view=doc_view, file_context=file_context)
+            return reply
         # HEA-99: fixed path, ahead of URL prefetch so links in a reply are never fetched.
         if nb_mail_draft_enabled() and model_user_text is None and doc_view is None:
             from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, handle_draft_turn

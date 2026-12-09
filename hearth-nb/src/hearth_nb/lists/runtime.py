@@ -42,7 +42,47 @@ class SQLiteNamedListsStore:
         if not self._shared:
             self._c.close()
 
+    def grocery_turn_reply(self, chat_id: str, turn_id: str) -> str | None:
+        with self._lock:
+            if not self._c.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='meal_grocery_turns' AND type='table'"
+            ).fetchone():
+                return None
+            row = self._c.execute(
+                "SELECT reply FROM meal_grocery_turns WHERE chat_id=? AND turn_id=?",
+                (chat_id, turn_id),
+            ).fetchone()
+        return str(row["reply"]) if row else None
+
+    def add_groceries_for_turn(
+        self, chat_id: str, turn_id: str, items: list[str], preview: str
+    ) -> str:
+        """Commit the list and its retry receipt in the same transaction."""
+        with self._lock, self._c:
+            self._c.execute("BEGIN IMMEDIATE")
+            self._c.execute(
+                "CREATE TABLE IF NOT EXISTS meal_grocery_turns (chat_id TEXT, turn_id TEXT, "
+                "reply TEXT NOT NULL, PRIMARY KEY (chat_id, turn_id))"
+            )
+            prior = self.grocery_turn_reply(chat_id, turn_id)
+            if prior is not None:
+                return prior
+            added, _ = self._insert_items(chat_id, "groceries", items)
+            summary = f"Added {added} item(s) to your grocery list." if added else (
+                "These items are already on your grocery list."
+            )
+            reply = f"{summary}\n\n{preview}"
+            self._c.execute(
+                "INSERT INTO meal_grocery_turns VALUES (?,?,?)", (chat_id, turn_id, reply)
+            )
+        return reply
+
     def add_items(self, *, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
+        with self._lock, self._c:
+            self._c.execute("BEGIN IMMEDIATE")
+            return self._insert_items(chat_id, list_name, items)
+
+    def _insert_items(self, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
         key = _list_key(list_name)
         label = list_name.strip() or key
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -65,7 +105,6 @@ class SQLiteNamedListsStore:
                     (str(chat_id), key, label, text, now),
                 )
                 added += 1
-            self._c.commit()
         return added, label
 
     def remove_items(self, *, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
