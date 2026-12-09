@@ -105,6 +105,20 @@ export HTTPS_PROXY="http://127.0.0.1:${PROXY_PORT}"
 export NO_PROXY="127.0.0.1,localhost,[::1]"
 export no_proxy="${NO_PROXY}"
 
-# Permit IPC fd is dup'd in the process that execs sandbox-exec (see launch-sandbox).
+HANDOFF_FILE="${HEARTH_DATA_DIR}/egress-permit-handoff.token"
+for _wait in 1 2 3 4 5 6 7 8 9 10; do
+  if [[ -s "${HANDOFF_FILE}" ]]; then
+    break
+  fi
+  sleep 0.05
+done
+if [[ ! -s "${HANDOFF_FILE}" ]]; then
+  echo "egress permit handoff token missing; refusing to start." >&2
+  exit 1
+fi
+export HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN="$(<"${HANDOFF_FILE}")"
+rm -f "${HANDOFF_FILE}"
+
+# Permit IPC fd is dup'd and handoff-authenticated before sandbox-exec (launch-sandbox).
 "${PY}" -m hearth_nb.os_egress launch-sandbox --profile "${PROFILE}" -- "$@"
 exit $?

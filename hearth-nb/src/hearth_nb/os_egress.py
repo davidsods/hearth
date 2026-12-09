@@ -44,7 +44,6 @@ CRITICAL_PROFILE_HOSTS: frozenset[str] = frozenset({"api.telegram.org"})
 _DEFAULT_OLLAMA_PORT = 11434
 _DEFAULT_PROXY_PORT = 18443
 _PROXY_PORT_ENV = "HEARTH_NB_EGRESS_PROXY_PORT"
-_PEER_PID_FILE_NAME = "os-egress-permit-peer.pid"
 _PERMIT_SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 
 _PROXY_ENV_VARS: frozenset[str] = frozenset({
@@ -90,13 +89,6 @@ def egress_proxy_port_from_env() -> int:
     return _DEFAULT_PROXY_PORT
 
 
-def egress_permit_peer_pid_path() -> Path | None:
-    data = os.environ.get("HEARTH_DATA_DIR", "").strip()
-    if not data:
-        return None
-    return Path(data).expanduser() / _PEER_PID_FILE_NAME
-
-
 def ollama_loopback_port_from_env() -> int:
     """Infer Ollama TCP port from ``HEARTH_OLLAMA_BASE_URL`` (default 11434)."""
     raw = os.environ.get("HEARTH_OLLAMA_BASE_URL", "").strip()
@@ -106,19 +98,6 @@ def ollama_loopback_port_from_env() -> int:
     if parsed.port is not None:
         return int(parsed.port)
     return _DEFAULT_OLLAMA_PORT
-
-
-def record_egress_permit_peer_pid() -> None:
-    """Record the sandboxed daemon PID for egress permit IPC peer checks."""
-    if not sandbox_active():
-        return
-    if not os.environ.get("HEARTH_NB_EGRESS_PERMIT_FD", "").strip():
-        return
-    path = egress_permit_peer_pid_path()
-    if path is None:
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(str(os.getpid()), encoding="utf-8")
 
 
 def require_os_egress_sandbox_when_enforced() -> None:
@@ -132,7 +111,6 @@ def require_os_egress_sandbox_when_enforced() -> None:
         )
         raise SystemExit(2)
     if sandbox_active():
-        record_egress_permit_peer_pid()
         return
     print(
         f"{_ENFORCE_ENV} is enabled but {_SANDBOX_ACTIVE_ENV} is not set; "
@@ -246,6 +224,17 @@ def profile_excludes_wildcard_remote_ports(text: str) -> bool:
     return not sbpl_profile_has_wildcard_remote(text)
 
 
+def profile_remote_ip_rules_include_port(text: str) -> bool:
+    """True when every ``remote ip`` Seatbelt rule includes a port (macOS 26+)."""
+    pattern = re.compile(
+        r'\((?:allow|deny) network-outbound \(remote ip "([^"]+)"\)\)'
+    )
+    for rule in pattern.findall(text):
+        if ":" not in rule:
+            return False
+    return True
+
+
 def profile_denies_permit_socket_path(text: str, path: str) -> bool:
     from hearth_nb.egress_proxy import permit_socket_sbpl_deny_rule
 
@@ -318,6 +307,10 @@ def write_sandbox_profile(
         proxy_port=egress_proxy_port_from_env(),
         permit_socket_path=egress_permit_socket_from_env(),
     )
+    if not profile_remote_ip_rules_include_port(text):
+        raise SandboxProfileError(
+            "SBPL profile contains remote ip rules without an explicit port"
+        )
     path = path.expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -476,6 +469,10 @@ def _cli_probe_proxy_tunnel(args: argparse.Namespace) -> int:
 
 def _cli_launch_sandbox(args: argparse.Namespace) -> int:
     from hearth_nb.egress_proxy_client import dup_permit_socket_to_fd
+    from hearth_nb.egress_proxy_client import permit_ipc_handoff_on_fd
+    from hearth_nb.egress_proxy_handoff import HANDOFF_TOKEN_ENV
+    from hearth_nb.egress_proxy_handoff import consume_launch_handoff_token_file
+    from hearth_nb.egress_proxy_handoff import read_launch_handoff_token
 
     profile = Path(args.profile).expanduser()
     cmd = list(args.cmd)
@@ -484,20 +481,22 @@ def _cli_launch_sandbox(args: argparse.Namespace) -> int:
     if not cmd:
         print("usage: launch-sandbox --profile PATH -- cmd...", file=sys.stderr)
         return 2
+    token = read_launch_handoff_token()
+    if not token:
+        print("egress permit handoff token missing", file=sys.stderr)
+        return 1
+    consume_launch_handoff_token_file()
     dup_permit_socket_to_fd(3)
+    try:
+        permit_ipc_handoff_on_fd(3, token)
+    except OSError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     os.environ["HEARTH_NB_EGRESS_PERMIT_FD"] = "3"
-    peer = egress_permit_peer_pid_path()
-    if peer is not None:
-        try:
-            peer.unlink()
-        except FileNotFoundError:
-            pass
     argv = sandbox_exec_argv(cmd, profile)
-    pass_fds: tuple[int, ...] = ()
-    raw_fd = os.environ.get("HEARTH_NB_EGRESS_PERMIT_FD", "").strip()
-    if raw_fd.isdigit():
-        pass_fds = (int(raw_fd),)
-    proc = subprocess.run(argv, check=False, pass_fds=pass_fds)
+    child_env = os.environ.copy()
+    child_env.pop(HANDOFF_TOKEN_ENV, None)
+    proc = subprocess.run(argv, check=False, pass_fds=(3,), env=child_env)
     return int(proc.returncode)
 
 

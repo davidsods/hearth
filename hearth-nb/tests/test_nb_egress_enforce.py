@@ -23,10 +23,16 @@ import hearth_nb.egress_enforce as egress_enforce_mod
 
 @pytest.fixture(autouse=True)
 def _guard_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.egress_proxy_client import reset_permit_ipc_client_for_tests
+
     monkeypatch.delenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", raising=False)
     monkeypatch.delenv("HEARTH_EGRESS_EVAL_MODE", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_FD", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN", raising=False)
+    reset_permit_ipc_client_for_tests()
     uninstall_egress_enforce_for_tests()
     yield
+    reset_permit_ipc_client_for_tests()
     uninstall_egress_enforce_for_tests()
 
 

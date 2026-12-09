@@ -5,10 +5,17 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
 from collections.abc import Iterable
+
+from hearth_nb.egress_proxy_handoff import HANDOFF_TOKEN_ENV as _HANDOFF_ENV
 
 _SOCKET_ENV = "HEARTH_NB_EGRESS_PERMIT_SOCKET"
 _FD_ENV = "HEARTH_NB_EGRESS_PERMIT_FD"
+
+_send_lock = threading.Lock()
+_path_stream: socket.socket | None = None
+_inherited_stream_authenticated = False
 
 
 def permit_ipc_configured() -> bool:
@@ -32,50 +39,141 @@ def dup_permit_socket_to_fd(target_fd: int) -> None:
     path = os.environ.get(_SOCKET_ENV, "").strip()
     if not path:
         raise OSError("HEARTH_NB_EGRESS_PERMIT_SOCKET is not set")
+    target = int(target_fd)
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(path)
+    if sock.fileno() == target:
+        return
+    os.dup2(sock.fileno(), target)
+    sock.close()
+
+
+def send_permit_ipc_line(sock: socket.socket, payload: dict[str, object]) -> dict[str, object]:
+    line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+    sock.sendall(line)
+    data = b""
+    while b"\n" not in data and len(data) < 65_536:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        data += chunk
+    if not data:
+        return {"ok": False}
     try:
-        sock.connect(path)
-        os.dup2(sock.fileno(), int(target_fd))
+        response = json.loads(data.split(b"\n", 1)[0].decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {"ok": False}
+    if not isinstance(response, dict):
+        return {"ok": False}
+    return response
+
+
+def perform_permit_ipc_handoff(sock: socket.socket, token: str) -> bool:
+    response = send_permit_ipc_line(sock, {"op": "handoff", "token": token})
+    return bool(response.get("ok"))
+
+
+def permit_ipc_handoff_on_fd(fd: int, token: str) -> None:
+    """Authenticate an already-connected permit socket on ``fd`` (launcher only)."""
+    dup = os.dup(int(fd))
+    sock = socket.socket(fileno=dup)
+    try:
+        if not perform_permit_ipc_handoff(sock, token):
+            raise OSError("egress permit IPC handoff rejected")
     finally:
         sock.close()
 
 
-def _open_permit_socket() -> socket.socket | None:
-    fd = _permit_fd()
-    if fd is not None:
-        return socket.socket(fileno=os.dup(fd))
+def _inherited_fd_preauthenticated() -> bool:
+    global _inherited_stream_authenticated
+    if _inherited_stream_authenticated:
+        return True
+    if _permit_fd() is not None and not os.environ.get(_HANDOFF_ENV, "").strip():
+        _inherited_stream_authenticated = True
+        return True
+    return False
+
+
+def _handshake_path_stream(stream: socket.socket) -> bool:
+    if _inherited_fd_preauthenticated():
+        return True
+    token = os.environ.get(_HANDOFF_ENV, "").strip()
+    if not token:
+        return False
+    return perform_permit_ipc_handoff(stream, token)
+
+
+def _open_path_stream() -> socket.socket | None:
+    global _path_stream
     path = os.environ.get(_SOCKET_ENV, "").strip()
     if not path:
         return None
+    if _path_stream is not None:
+        return _path_stream
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         sock.connect(path)
     except OSError:
         sock.close()
         return None
-    return sock
+    if not _handshake_path_stream(sock):
+        sock.close()
+        return None
+    _path_stream = sock
+    return _path_stream
+
+
+def _borrow_ipc_socket() -> socket.socket | None:
+    fd = _permit_fd()
+    if fd is not None:
+        if not _inherited_fd_preauthenticated():
+            token = os.environ.get(_HANDOFF_ENV, "").strip()
+            if not token:
+                return None
+            stream = socket.socket(fileno=fd)
+            try:
+                if not perform_permit_ipc_handoff(stream, token):
+                    return None
+            finally:
+                stream.detach()
+            global _inherited_stream_authenticated
+            _inherited_stream_authenticated = True
+        return socket.socket(fileno=os.dup(fd))
+    stream = _open_path_stream()
+    if stream is None:
+        return None
+    return socket.socket(fileno=os.dup(stream.fileno()))
+
+
+def mark_inherited_permit_ipc_authenticated_for_tests() -> None:
+    global _inherited_stream_authenticated
+    _inherited_stream_authenticated = True
+
+
+def reset_permit_ipc_client_for_tests() -> None:
+    global _path_stream, _inherited_stream_authenticated
+    if _path_stream is not None:
+        try:
+            _path_stream.close()
+        except OSError:
+            pass
+    _path_stream = None
+    _inherited_stream_authenticated = False
 
 
 def _send(payload: dict[str, object]) -> bool:
-    line = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
-    sock = _open_permit_socket()
-    if sock is None:
-        return False
-    try:
-        sock.settimeout(2.0)
-        sock.sendall(line)
-        raw = sock.recv(4096)
-    except OSError:
-        return False
-    finally:
-        sock.close()
-    if not raw:
-        return False
-    try:
-        response = json.loads(raw.decode("utf-8").splitlines()[0])
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return False
-    return bool(response.get("ok"))
+    with _send_lock:
+        sock = _borrow_ipc_socket()
+        if sock is None:
+            return False
+        try:
+            sock.settimeout(2.0)
+            response = send_permit_ipc_line(sock, payload)
+        except OSError:
+            return False
+        finally:
+            sock.close()
+        return bool(response.get("ok"))
 
 
 def span_open_tool(span_id: str, tool: str, hosts: Iterable[str]) -> bool:

@@ -23,9 +23,14 @@ from hearth_nb.egress_proxy import evaluate_connect_for_proxy
 from hearth_nb.egress_proxy import proxy_destination_allowed
 from hearth_nb.egress_proxy import serve_proxy
 from hearth_nb.egress_proxy import _get_registry
+from hearth_nb.egress_proxy_client import dup_permit_socket_to_fd
+from hearth_nb.egress_proxy_client import mark_inherited_permit_ipc_authenticated_for_tests
+from hearth_nb.egress_proxy_client import permit_ipc_handoff_on_fd
+from hearth_nb.egress_proxy_client import reset_permit_ipc_client_for_tests
 from hearth_nb.egress_proxy_client import span_close
 from hearth_nb.egress_proxy_client import span_open_tool
 from hearth_nb.egress_proxy_client import span_redirect
+from hearth_nb.egress_proxy_handoff import handoff_secret
 from hearth_nb.egress_proxy_policy import static_connect_allowlist_hosts
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
 from hearth_nb.egress_proxy_tls import build_tls_client_hello
@@ -47,14 +52,30 @@ def _restore_stock_socket(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def proxy_ipc_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    reset_permit_ipc_client_for_tests()
     sock_path = tmp_path / "permit.sock"
     monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", str(sock_path))
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_PEER_PID", str(os.getpid()))
-    return sock_path
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_FD", raising=False)
+    yield sock_path
+    reset_permit_ipc_client_for_tests()
+
+
+# launch-sandbox passes permit IPC on fd 3; in this CI VM fd 3 is reserved, so use a
+# high fd for in-process multiplex tests (subprocess launch tests still use fd 3).
+_PERMIT_INHERITED_FD = 20
+
+
+def _start_permit_ipc(monkeypatch: pytest.MonkeyPatch) -> object:
+    reset_permit_ipc_client_for_tests()
+    server = _start_permit_server()
+    token = handoff_secret()
+    assert token
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN", token)
+    return server
 
 
 def test_parse_connect_target_default_port() -> None:
@@ -69,8 +90,11 @@ def test_proxy_allows_baseline_host() -> None:
     assert proxy_destination_allowed("api.telegram.org", 443) is True
 
 
-def test_span_ipc_does_not_authorize_arbitrary_host(proxy_ipc_env: Path) -> None:
-    permit_server = _start_permit_server()
+def test_span_ipc_does_not_authorize_arbitrary_host(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    permit_server = _start_permit_ipc(monkeypatch)
     try:
         assert span_open_tool("span-a", "research_web_page", ["evil.example"]) is True
         assert evaluate_connect_for_proxy("evil.example", 443).allowed is False
@@ -83,7 +107,7 @@ def test_research_dynamic_requires_flag_and_active_span(
     proxy_ipc_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    permit_server = _start_permit_server()
+    permit_server = _start_permit_ipc(monkeypatch)
     try:
         monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "0")
         assert span_open_tool("span-b", "research_web_page", ["research.example"]) is True
@@ -140,6 +164,52 @@ def test_static_allowlist_excludes_tavily_when_disabled(monkeypatch: pytest.Monk
     assert "duckduckgo.com" in hosts
 
 
+def test_render_sandbox_profile_remote_ip_rules_include_port() -> None:
+    from hearth_nb.os_egress import profile_remote_ip_rules_include_port
+
+    text = render_sandbox_profile(
+        allow_remote_hosts=True,
+        ollama_port=11434,
+        proxy_port=18443,
+        permit_socket_path="/tmp/hearth-nb-permit.sock",
+    )
+    assert profile_remote_ip_rules_include_port(text)
+
+
+def test_dup_permit_socket_to_fd_does_not_close_target(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _start_permit_ipc(monkeypatch)
+    dup_permit_socket_to_fd(_PERMIT_INHERITED_FD)
+    try:
+        socket.socket(fileno=_PERMIT_INHERITED_FD).close()
+    except OSError:
+        pytest.fail("inherited permit fd was closed by dup_permit_socket_to_fd")
+
+
+def test_permit_ipc_multiplexes_open_redirect_close(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    permit_server = _start_permit_ipc(monkeypatch)
+    try:
+        dup_permit_socket_to_fd(_PERMIT_INHERITED_FD)
+        token = handoff_secret()
+        assert token
+        permit_ipc_handoff_on_fd(_PERMIT_INHERITED_FD, token)
+        monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_FD", str(_PERMIT_INHERITED_FD))
+        monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN", raising=False)
+        reset_permit_ipc_client_for_tests()
+        mark_inherited_permit_ipc_authenticated_for_tests()
+        assert span_open_tool("mx-span", "research_web_page", ["mx.example"]) is True
+        assert span_redirect("mx-span", "mx.example") is True
+        assert span_close("mx-span") is True
+        assert evaluate_connect_for_proxy("mx.example", 443).allowed is False
+    finally:
+        permit_server.close()
+
+
 def test_render_sandbox_profile_has_no_wildcard_remote_by_default() -> None:
     permit_path = "/tmp/hearth-nb-permit.sock"
     text = render_sandbox_profile(
@@ -153,17 +223,24 @@ def test_render_sandbox_profile_has_no_wildcard_remote_by_default() -> None:
     assert profile_denies_permit_socket_path(text, permit_path)
 
 
-def test_permit_ipc_rejects_foreign_peer(proxy_ipc_env: Path) -> None:
-    permit_server = _start_permit_server()
+def test_permit_ipc_rejects_foreign_peer(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    permit_server = _start_permit_ipc(monkeypatch)
     script = """
 import os, sys
-from hearth_nb.egress_proxy_client import span_redirect
-ok = span_redirect("foreign-span", "evil.example")
+from hearth_nb.egress_proxy_client import perform_permit_ipc_handoff, reset_permit_ipc_client_for_tests
+import socket
+reset_permit_ipc_client_for_tests()
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.environ["HEARTH_NB_EGRESS_PERMIT_SOCKET"])
+ok = perform_permit_ipc_handoff(sock, "not-the-launch-token")
+sock.close()
 sys.exit(0 if ok else 1)
 """
     env = os.environ.copy()
     env["HEARTH_NB_EGRESS_PERMIT_SOCKET"] = str(proxy_ipc_env)
-    env["HEARTH_NB_EGRESS_PERMIT_PEER_PID"] = str(os.getpid())
     try:
         proc = subprocess.run(
             [sys.executable, "-c", script],
@@ -185,7 +262,7 @@ def test_redirect_expires_after_ttl_when_close_fails(
     monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SPAN_TTL_SEC", "0.05")
     clock = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    permit_server = _start_permit_server()
+    permit_server = _start_permit_ipc(monkeypatch)
     try:
         assert span_open_tool("ttl-span", "research_web_page", ["ttl.example"]) is True
         assert span_redirect("ttl-span", "ttl.example") is True
@@ -218,7 +295,7 @@ def test_connect_rejects_sni_fronting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(proxy_ipc_env.parent / "egress.jsonl"))
-    permit_server = _start_permit_server()
+    permit_server = _start_permit_ipc(monkeypatch)
     server = serve_proxy(port=0)
     host, port = server.server_address
     assert isinstance(port, int)
@@ -291,7 +368,7 @@ def test_connect_relays_bytes(
 
     monkeypatch.setattr("hearth_nb.egress_proxy.vetted_upstream_peer", _fake_vetted)
 
-    permit_server = _start_permit_server()
+    permit_server = _start_permit_ipc(monkeypatch)
     server = serve_proxy(port=0)
     proxy_host, proxy_port = server.server_address
     assert isinstance(proxy_port, int)

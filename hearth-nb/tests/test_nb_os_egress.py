@@ -49,6 +49,7 @@ def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
     from hearth_nb.egress_policy import sbpl_wildcard_port_allow_rule
     from hearth_nb.os_egress import profile_disallows_broad_loopback
     from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
+    from hearth_nb.os_egress import profile_remote_ip_rules_include_port
     from hearth_nb.os_egress import profile_includes_egress_proxy_loopback
     from hearth_nb.os_egress import profile_includes_ollama_loopback
     from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
@@ -69,6 +70,7 @@ def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
     assert sbpl_wildcard_port_allow_rule(80) not in text
     assert profile_omits_per_ip_remote_rules(text)
     assert profile_excludes_wildcard_remote_ports(text)
+    assert profile_remote_ip_rules_include_port(text)
     assert re.search(r'remote ip "[0-9]', text) is None
     assert "/private/var/run/mDNSResponder" in text
     assert "api.openai.com" not in text
@@ -156,6 +158,7 @@ def test_write_profile_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr("hearth_nb.os_egress._resolve_host_ips", _fake_resolve)
     from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
     from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
+    from hearth_nb.os_egress import profile_remote_ip_rules_include_port
     from hearth_nb.os_egress import write_sandbox_profile
 
     path = write_sandbox_profile(tmp_path / "os-egress.sb")
@@ -164,6 +167,7 @@ def test_write_profile_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert path.is_file()
     assert profile_omits_per_ip_remote_rules(text)
     assert profile_excludes_wildcard_remote_ports(text)
+    assert profile_remote_ip_rules_include_port(text)
 
 
 def test_write_profile_fails_when_critical_host_unresolved(

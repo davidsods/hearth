@@ -25,8 +25,8 @@ from hearth_nb.egress_proxy_policy import ConnectVerdict
 from hearth_nb.egress_proxy_policy import evaluate_connect_destination
 from hearth_nb.egress_proxy_policy import ipc_channel_span_valid
 from hearth_nb.egress_proxy_policy import ipc_tool_span_valid
-from hearth_nb.egress_proxy_peer import permit_ipc_peer_authorized
-from hearth_nb.egress_proxy_peer import unix_socket_peer_pid
+from hearth_nb.egress_proxy_handoff import install_handoff_secret
+from hearth_nb.egress_proxy_peer import permit_ipc_handoff_authorized
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
 from hearth_nb.egress_proxy_tls import parse_tls_client_hello_sni
 from hearth_nb.egress_proxy_tls import verify_tunnel_client_identity
@@ -382,8 +382,14 @@ class ThreadingTCPServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
-def _handle_permit_request(payload: dict[str, Any]) -> dict[str, object]:
+def _handle_permit_request(payload: dict[str, Any], *, authenticated: bool) -> dict[str, object]:
     op = str(payload.get("op") or "")
+    if op == "handoff":
+        token = str(payload.get("token") or "")
+        ok = permit_ipc_handoff_authorized(token)
+        return {"ok": ok}
+    if not authenticated:
+        return {"ok": False, "error": "unauthorized"}
     registry = _get_registry()
     span_id = str(payload.get("span_id") or "")
     if op == "open_tool":
@@ -455,39 +461,62 @@ class _PermitUnixServer:
             threading.Thread(target=self._handle_client, args=(conn,), daemon=True).start()
 
     def _handle_client(self, conn: socket.socket) -> None:
-        peer_pid = unix_socket_peer_pid(conn)
-        if not permit_ipc_peer_authorized(peer_pid):
-            log_egress_blocked(
-                host="permit-ipc",
-                port=0,
-                layer="proxy",
-                detail=f"permit IPC rejected unauthorized peer pid={peer_pid!r}",
-            )
-            try:
-                conn.sendall(
-                    b'{"ok":false,"error":"unauthorized peer"}\n'
-                )
-            except OSError:
-                pass
-            conn.close()
-            return
+        authenticated = False
+        buffer = b""
         try:
-            data = b""
-            while b"\n" not in data and len(data) < 65_536:
-                chunk = conn.recv(4096)
-                if not chunk:
+            while True:
+                while b"\n" not in buffer and len(buffer) < 65_536:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buffer += chunk
+                if not buffer:
                     break
-                data += chunk
-            line = data.split(b"\n", 1)[0]
-            payload = json.loads(line.decode("utf-8"))
-            if not isinstance(payload, dict):
-                response = {"ok": False, "error": "bad request"}
-            else:
-                response = _handle_permit_request(payload)
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            response = {"ok": False, "error": "bad request"}
-        try:
-            conn.sendall((json.dumps(response, separators=(",", ":")) + "\n").encode("utf-8"))
+                if b"\n" not in buffer:
+                    break
+                line, _, buffer = buffer.partition(b"\n")
+                try:
+                    payload = json.loads(line.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    conn.sendall(b'{"ok":false,"error":"bad request"}\n')
+                    break
+                if not isinstance(payload, dict):
+                    conn.sendall(b'{"ok":false,"error":"bad request"}\n')
+                    break
+                op = str(payload.get("op") or "")
+                if not authenticated:
+                    if op != "handoff":
+                        log_egress_blocked(
+                            host="permit-ipc",
+                            port=0,
+                            layer="proxy",
+                            detail="permit IPC rejected connection without handoff",
+                        )
+                        conn.sendall(b'{"ok":false,"error":"handoff required"}\n')
+                        break
+                    response = _handle_permit_request(payload, authenticated=False)
+                    if response.get("ok"):
+                        authenticated = True
+                    else:
+                        log_egress_blocked(
+                            host="permit-ipc",
+                            port=0,
+                            layer="proxy",
+                            detail="permit IPC rejected invalid handoff token",
+                        )
+                        conn.sendall(
+                            (json.dumps(response, separators=(",", ":")) + "\n").encode(
+                                "utf-8"
+                            )
+                        )
+                        break
+                else:
+                    response = _handle_permit_request(payload, authenticated=True)
+                conn.sendall(
+                    (json.dumps(response, separators=(",", ":")) + "\n").encode("utf-8")
+                )
+                if not authenticated:
+                    break
         except OSError:
             pass
         finally:
@@ -515,6 +544,7 @@ def _start_permit_server() -> _PermitUnixServer | None:
         return None
     remove_legacy_permits_file()
     _get_registry().clear()
+    install_handoff_secret()
     server = _PermitUnixServer(path)
     server.start()
     return server
