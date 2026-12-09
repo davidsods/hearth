@@ -294,6 +294,9 @@ async def stop_reminder_cron() -> None:
     from hearth_nb.watch.service import stop_watch_cron
 
     await stop_watch_cron()
+    from hearth_nb.package_tracking import stop_package_watch
+
+    stop_package_watch()
     if _ACTIVE is not None:
         await _ACTIVE.stop()
         _ACTIVE = None
@@ -321,6 +324,9 @@ async def ensure_reminder_delivery(
     from hearth_nb.watch.service import ensure_watch_delivery
 
     await ensure_watch_delivery(settings, deliver)  # HEA-88; no-op when its flag is off
+    from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
+
+    start_package_watch(settings, deliver)
     svc = get_reminder_service(settings)
     if svc is None:
         return None
