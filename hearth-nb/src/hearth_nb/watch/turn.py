@@ -25,9 +25,20 @@ _LIST = re.compile(
 _STOP = re.compile(r"(?:please )?(?:stop (?:watching|monitoring)|unwatch)\s+(.+?)[ .!?]*", re.I)
 _LEAD = re.compile(
     r"(?:(?:hey|ok|please|can you|could you),? )*"
-    r"(?:(?P<watch>watch|monitor|keep an eye on)\b|(?:tell|alert|notify|message|ping) me\b|let me know\b)",
+    r"(?:(?P<watch>watch|monitor|keep an eye on)\b"
+    r"|(?:(?P<ask>tell me|let me know)|(?:alert|notify|message|ping) me)\b)",
     re.I,
 )
+# "tell me" / "let me know" also start one-off questions, so they must name a future event.
+_FUTURE = re.compile(
+    r"[\s,:]*(?:(?:URL|the|please)\b[\s,:]*)*(?:(?P<if>if)|when(?:ever)?|as soon as|next time)\b", re.I
+)
+_EVENT = re.compile(
+    r"\b(?:changes|updates|goes|drops|falls|rises|gets|becomes|comes|appears|disappears|shows up"
+    r"|restocks|vanishes|exceeds)\b",
+    re.I,
+)
+_ASKING_NOW = re.compile(r"\b(?:was|were|did|last|there (?:is|are))\b", re.I)
 _EVERY = re.compile(
     r"\b(?:(?:and )?check(?:ing)?(?: it)? )?(?:every\s+(\d+)?\s*(min(?:ute)?|h(?:ou)?r|day)s?\b|(hourly|daily)\b)",
     re.I,
@@ -62,6 +73,10 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
             interval, note = MIN_INTERVAL_MIN, f"The shortest interval is {MIN_INTERVAL_MIN} minutes.\n"
     quoted = re.search(r'"([^"]+)"', rest)
     bare = re.sub(r'"[^"]*"', " ", rest)
+    if lead["ask"]:
+        future = _FUTURE.match(bare)
+        if future is None or _ASKING_NOW.search(bare) or (future["if"] and not _EVENT.search(bare)):
+            return None
     args: dict[str, Any] = {"interval_minutes": interval}
     if quoted:
         if _GONE.search(bare):

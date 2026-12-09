@@ -10,7 +10,7 @@ from typing import Any
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
-from hearth_nb.local_backup import backup_enabled, run_backup_now
+from hearth_nb.store.backup import nb_backup_enabled, run_scheduled_backup
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +52,11 @@ class BackupCron:
     async def _on_job(self, job: CronJob) -> None:
         if job.id != _BACKUP_JOB_ID:
             return
-        try:
-            run_backup_now(self._data_dir)
-        except Exception:
-            logger.exception("scheduled hearth-nb backup failed")
+        run_scheduled_backup(self._data_dir)
 
 
 async def start_backup_cron(settings: Any) -> BackupCron | None:
-    if not backup_enabled():
+    if not nb_backup_enabled():
         return None
     global _ACTIVE
     if _ACTIVE is None:

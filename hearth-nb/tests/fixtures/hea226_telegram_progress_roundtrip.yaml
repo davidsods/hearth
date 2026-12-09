@@ -1,0 +1,25 @@
+# Pip runs these against the nb test bot with HEARTH_NB_PROGRESS_ENABLED=1.
+# Seed hea226-progress-fixture.txt in the test bot's allowed search directory.
+# Send the prompts manually and watch message timing and deletion. The round-trip
+# poller treats the first incoming message as the final reply.
+# Fast: use a warm model and confirm the tool turn replies in under 3 seconds
+# without posting a status. Slow: delay the model continuation in the isolated
+# test setup so the tool runs and the turn remains open past 3 seconds. Confirm
+# the status appears around 3 seconds and is removed as the final reply arrives.
+name: hea226-telegram-progress
+metadata:
+  source: HEA-226
+repeats: 1
+cases:
+  - name: hea226_fast_tool_turn
+    message: "Search my local files for a file named hea226-progress-fixture.txt"
+    expect_regex: 'hea226-progress-fixture\.txt'
+    max_latency_s: 3
+    required_tool: search_local_files
+    require_trace: true
+  - name: hea226_slow_tool_turn
+    message: "Search my local files for a file named hea226-progress-fixture.txt"
+    expect_regex: 'hea226-progress-fixture\.txt'
+    max_latency_s: 120
+    required_tool: search_local_files
+    require_trace: true

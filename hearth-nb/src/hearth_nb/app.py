@@ -84,6 +84,9 @@ from hearth_nb.thread_history import ThreadHistory, replay_text_messages, thread
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 from hearth_nb.why_command import record_why_for_completed_turn
 from hearth_nb.capabilities_help import capabilities_help_turn_reply
+from hearth_nb.egress_policy import to_thread_with_context
+from hearth_nb.mail.flags import nb_mail_draft_enabled
+from hearth_nb.secret_redaction import redact_secrets
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -661,6 +664,21 @@ async def chat(
                 redact_send_history=send_approval_turn,
             )
             return pending_reply
+    from hearth_nb.tools.apple_notes import apple_notes_request
+
+    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
+        if notes_request := apple_notes_request(user_text):
+            tool, arguments, command = notes_request
+            # Trace the command without retaining note contents, IDs, or queries.
+            with trace_db.turn_trace(
+                settings, source="hearth-nb", channel=trace_channel, chat_id=chat_id,
+                user_message=command,
+            ) as traced:
+                result = await tool.execute(**arguments)
+                traced.tools_invoked = [tool.name]
+                if result.is_error:
+                    traced.status = "error"
+            return finalize_turn_reply(user_text, result, tool_results=())
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
@@ -674,9 +692,16 @@ async def chat(
     from hearth_nb.document_turn import document_view_for_chat_turn
 
     doc_view: DocumentView | None = None
+    file_turn = None
+    if model_user_text is None and inbound_document_view is None:
+        from hearth_nb.file_read_turn import try_file_read_turn
+
+        file_turn = await try_file_read_turn(user_text, settings=settings, chat_id=chat_id)
+        if file_turn is not None:
+            inbound_document_view = file_turn.view
     if inbound_document_view is not None:
         doc_view = inbound_document_view  # type: ignore[assignment]
-    elif model_user_text is None:
+    elif model_user_text is None and file_turn is None:
         doc_view, turn_route = document_view_for_chat_turn(
             user_text,
             settings=settings,
@@ -824,6 +849,16 @@ async def chat(
         chat_id=chat_id,
         user_message=user_text,
     ) as traced:
+        if file_turn is not None and file_turn.reply is not None:  # HEA-52: no model
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = file_turn.reply
+            _remember_turn(history, user_text, file_turn.reply)
+            return file_turn.reply
+
         # HEA-246: answer help turns without the model, so it cannot name itself.
         if model_user_text is None and doc_view is None and not file_context:
             help_reply = capabilities_help_turn_reply(user_text)
@@ -869,6 +904,26 @@ async def chat(
             intent=intent_label,
         )
         user_message_for_model = model_user_text if model_user_text is not None else user_text
+        # HEA-99: fixed path, ahead of URL prefetch so links in a reply are never fetched.
+        if nb_mail_draft_enabled() and model_user_text is None and doc_view is None:
+            from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, handle_draft_turn
+
+            draft_reply = await to_thread_with_context(
+                handle_draft_turn, user_text, chat_id=chat_id, data_dir=settings.data_dir
+            )
+            if draft_reply is not None:
+                draft_reply = redact_secrets(draft_reply)
+                tracing_hook.record_deterministic_tool(DRAFT_TOOL_NAME)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+                if traced.enabled:
+                    traced.final_reply = draft_reply
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(history, user_text, draft_reply)
+                return draft_reply
         if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message

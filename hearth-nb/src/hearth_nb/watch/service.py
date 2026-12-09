@@ -158,7 +158,7 @@ class WatchService:
             if url_has_credentials(urlsplit(url)):
                 return None  # A watch saved before URL validation must not replay credentials.
             html = await (self._fetch or fetch_page_html)(url.partition("#")[0])
-            return (redact_watch_text(main_text(html)) or None) if html else None
+            return (main_text(html) or None) if html else None
         except Exception as exc:  # noqa: BLE001 — a failed check, never a crash
             logger.warning("page watch fetch failed: %s", type(exc).__name__)
             return None

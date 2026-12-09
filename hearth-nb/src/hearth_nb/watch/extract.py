@@ -11,6 +11,9 @@ import difflib
 import re
 from html.parser import HTMLParser
 
+from hearth_nb.watch.privacy import redact_watch_text
+
+_MAX_CHARS = 100_000
 _DROP = frozenset({"script", "style", "noscript", "template", "svg", "head", "s", "del", "strike"})
 _CHROME = frozenset({"nav", "header", "footer", "aside"})  # kept inside <main>/<article>
 _VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
@@ -52,8 +55,16 @@ class _Text(HTMLParser):
         self._emit(re.sub(r"\s+", " ", data))
 
 
+def _clip(text: str, limit: int) -> str:
+    """Cut at whitespace, so a token (or a redaction placeholder) is never split."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit + 1]
+    return head[: max(head.rfind(" "), head.rfind("\n"), 0)]
+
+
 def main_text(html: str) -> str:
-    """Readable lines of the page: ``<main>``, else ``<article>``, else the body."""
+    """Redacted readable lines of the page: ``<main>``, else ``<article>``, else the body."""
     if "<" in html:
         parser = _Text()
         parser.feed(html)
@@ -63,7 +74,9 @@ def main_text(html: str) -> str:
             if html.strip():
                 break
     lines = (" ".join(line.split()) for line in html.splitlines())
-    return "\n".join(line for line in lines if line)[:100_000]
+    text = "\n".join(line for line in lines if line)
+    # Redact before the final cut. The wider first cut only bounds regex time on huge pages.
+    return _clip(redact_watch_text(_clip(text, 2 * _MAX_CHARS)), _MAX_CHARS)
 
 
 def read_number(text: str, *, price: bool) -> float | None:

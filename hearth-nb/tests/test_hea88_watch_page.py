@@ -11,6 +11,7 @@ import pytest
 from hearth_nb.store.db import get_hearth_db, reset_hearth_db_cache_for_tests
 from hearth_nb.watch import service as watch
 from hearth_nb.watch.extract import looks_in_stock, main_text, read_number
+from hearth_nb.watch.privacy import redact_watch_text
 from hearth_nb.watch.turn import parse_watch_request, try_watch_turn_reply
 
 URL = "https://shop.example/item"
@@ -253,10 +254,36 @@ def test_honest_failures_create_nothing(web: Web) -> None:
         "let me know when you are done",
         "alert me if the temperature drops below 40",
         f"don't watch {URL}",
+        "tell me about the latest updates at https://example.com",
+        f"Tell me what changed in {URL}",
+        f"let me know what's changed on {URL}",
+        f"tell me about {URL} when you can, especially updates",
+        f"tell me when {URL} was last updated",
+        f"tell me if {URL} has changed",
+        f"let me know if there are any updates at {URL}",
+        f"tell me if {URL} is in stock",
     ],
 )
 def test_other_messages_are_not_watch_requests(text: str) -> None:
     assert parse_watch_request(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"tell me when {URL} changes",
+        f"Tell me when {URL} changes.",
+        f"can you let me know if {URL} changes?",
+        f"let me know whenever {URL} updates",
+        f"tell me as soon as {URL} is updated",
+        f"let me know the next time {URL} changes",
+        f"tell me every day if {URL} changes",
+        f"tell me, when {URL} changes",
+    ],
+)
+def test_future_event_wording_creates_a_change_watch(web: Web, text: str) -> None:
+    assert web.say(text).startswith("Watching (#1) for any change")
+    assert [(row["kind"], row["url"]) for row in web.service.list_for_chat("1")] == [("change", URL)]
 
 
 def test_flag_off_is_inert(web: Web, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -332,6 +359,18 @@ def test_chat_handles_watch_urls_without_model(web: Web, monkeypatch: pytest.Mon
     history = ThreadHistory(settings.data_dir / "nb", "1", settings.ollama_num_ctx).messages(10_000)
     assert history[-2] == {"role": "user", "content": f"watch {URL}"}
     assert all("sk-test-0000" not in message["content"] for message in history)
+
+
+@pytest.mark.parametrize("secret", ["api_key=sk-test-0000", "Bearer sk-test-0000", "555-010-0199"])
+@pytest.mark.parametrize("limit", [100_000, 200_000])
+def test_truncation_never_keeps_part_of_a_secret(secret: str, limit: int) -> None:
+    for kept in range(1, len(secret)):
+        # The secret straddles the limit, with `kept` of its characters before it.
+        filler = ("word " * (limit // 5))[: limit - kept - 1] + " "
+        text = main_text(filler + secret + " tail")
+        assert len(text) <= 100_000
+        assert "sk-" not in text and "555" not in text
+        assert redact_watch_text(text) == text  # stored content is redacted again on each check
 
 
 def test_extraction() -> None:

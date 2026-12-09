@@ -1,0 +1,247 @@
+"""HEA-52: open, read and summarize a local file by name (``HEARTH_NB_FILE_READ``, default off).
+
+Fixed phrasings only. A temp copy goes through the HEA-73 ingest pipeline, so the
+model sees the usual untrusted excerpt with no tools. Spotlight: macOS ``mdfind``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import hashlib
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from hearth_nb.document_memory import document_memory_store
+from hearth_nb.documents.extract import safe_display_name
+from hearth_nb.documents.ingest import ingest_inbound_document
+from hearth_nb.documents.limits import COULD_NOT_READ, SUPPORTED_EXTENSIONS, oversize_reply
+from hearth_nb.documents.prompt import DocumentView, asks_for_next_part, prepare_document_view
+from hearth_nb.documents.types import InboundDocument
+from hearth_nb.flags import flag_env_value
+from hearth_nb.settings import get_settings
+from hearth_nb.tools import file_search
+from hearth_nb.tools.file_search_sanitize import sanitize_search_term
+
+NO_FOLDERS = "I can't read files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
+OUTSIDE = "I can't read that: it's outside the folders you allowed."
+_KEY_PREFIX = "localfile-"
+
+_LEAD = r"^\s*(?:(?:please|can you|could you)\s+)?"
+_VERB = r"(?P<verb>find|open|read|summari[sz]e)\s+"
+_END = r"(?:\s+for me)?\s*[?.!]*\s*$"
+_EXT = "(?:" + "|".join(ext[1:] for ext in (*SUPPORTED_EXTENSIONS, ".csv")) + ")"
+# (pattern, explicit): explicit requests always get an answer, loose ones only on a match.
+_PATTERNS = tuple(
+    (re.compile(_LEAD + body, re.IGNORECASE), explicit)
+    for body, explicit in (
+        (_VERB + r"(?:(?:the|my|a)\s+)?(?:file|document)\s+(?:called|named)\s+(?P<name>.+?)" + _END, True),
+        (_VERB + r"(?:(?:the|my)\s+)?(?P<name>(?:~?/.+?)|(?:[\w.-]+\." + _EXT + r"))" + _END, True),
+        (r"what does\s+(?P<name>[\w.-]+\." + _EXT + r")\s+say(?:\s+about\s+.+?)?" + _END, True),
+        (r"(?P<verb>find|open)\s+(?:my|the)\s+(?P<name>[\w -]+?)" + _END, False),
+        (r"(?P<verb>read|summari[sz]e)\s+my\s+(?P<name>[\w -]+?)" + _END, False),
+        (r"what does\s+my\s+(?P<name>[\w -]+?)\s+say(?:\s+about\s+.+?)?" + _END, False),
+    )
+)
+_FOLLOWUP = re.compile(
+    _LEAD + r"(?:(?:what does it say|does it (?:say|mention))\b.*|summari[sz]e it" + _END + ")",
+    re.IGNORECASE,
+)
+# Loose names that belong to other Hearth features or to an already open file.
+_NOT_FILES = frozenset(
+    "calendar list lists reminder reminders email emails mail inbox note notes contacts messages "
+    "preferences schedule file document pdf attachment".split()
+)
+
+
+@dataclass(frozen=True)
+class FileReadTurn:
+    """Either a fixed ``reply`` (no model) or a document ``view`` for the model."""
+
+    reply: str | None = None
+    view: DocumentView | None = None
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def _spotlight(term: str, root: Path) -> list[Path]:
+    if sys.platform != "darwin":
+        return []
+    try:
+        done = subprocess.run(
+            ["/usr/bin/mdfind", "-onlyin", str(root), "-name", term],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [Path(line) for line in done.stdout.splitlines() if line]
+
+
+def _find(name: str, roots: list[Path]) -> list[Path]:
+    """Files under ``roots`` named like ``name``; an exact file name beats word matches."""
+    wanted = _words(name)
+    term = sanitize_search_term(max(wanted, key=len, default="")).lstrip("-")
+    if not term:
+        return []
+    candidates = [path for root in roots for path in _spotlight(term, root)]
+    # Spotlight may not index a folder, so the bounded walk always runs too.
+    candidates += [
+        hit.path
+        for hit in file_search.search_files_walk(term, roots=roots, limit=file_search.MAX_LIMIT)
+        if hit.match == "name"
+    ]
+    found: dict[Path, None] = {}
+    for candidate in candidates:
+        path = file_search.path_allowed_for_read(candidate, roots)
+        if path is None or not path.is_file() or not wanted <= _words(path.name):
+            continue
+        root = next(r for r in roots if path.is_relative_to(r))
+        if not any(p.startswith(".") or p == "Library" for p in path.relative_to(root).parts):
+            found[path] = None
+    exact = [p for p in found if name.casefold() in (p.name.casefold(), p.stem.casefold())]
+    return sorted(exact or found)
+
+
+def _locate(name: str, explicit: bool) -> tuple[Path, list[Path]] | str | None:
+    """The matching file with its allowed roots, a reply, or None to leave the turn alone."""
+    if not get_settings().file_search_roots.strip():
+        return NO_FOLDERS if explicit else None
+    roots = file_search.expand_search_roots()
+    if name.startswith(("/", "~")) or "/" in name:
+        path = file_search.path_allowed_for_read(Path(name), roots)
+        if path is None:
+            return OUTSIDE
+        matches = [path] if path.is_file() else []
+    else:
+        matches = _find(name, roots)
+    if len(matches) == 1:
+        return matches[0], roots
+    if matches:
+        listed = "\n".join(f"- {path}" for path in matches[:5])
+        return f"I found more than one match. Say \"open\" and the full path of one:\n{listed}"
+    return f"I couldn't find a file called {name} in the folders you allowed." if explicit else None
+
+
+def _opened_path(fd: int) -> Path:
+    if sys.platform == "darwin":
+        # F_GETPATH writes a NUL-terminated path into a MAXPATHLEN-sized buffer.
+        raw = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024))
+        return Path(os.fsdecode(raw.split(b"\0", 1)[0]))
+    return Path(os.readlink(f"/proc/self/fd/{fd}"))
+
+
+def _copy_local_file(path: Path, copy: Path, roots: list[Path], max_bytes: int) -> str | None:
+    def open_source(name: str, flags: int) -> int:
+        # Nonblocking open lets fstat reject a FIFO without waiting for a writer.
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_source) as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return COULD_NOT_READ
+        # A parent directory can also be swapped. Authorize the descriptor's path.
+        opened = _opened_path(source.fileno())
+        if file_search.path_allowed_for_read(opened, roots) != opened:
+            return OUTSIDE
+        if not os.path.samestat(info, opened.stat(follow_symlinks=False)):
+            return COULD_NOT_READ
+        if info.st_size > max_bytes:
+            return oversize_reply(max_bytes)
+        with copy.open("xb") as target:
+            remaining = max_bytes
+            # Read one byte past the budget to distinguish EOF from an oversized file.
+            while chunk := source.read(min(64 * 1024, remaining + 1)):
+                if len(chunk) > remaining:
+                    return oversize_reply(max_bytes)
+                target.write(chunk)
+                remaining -= len(chunk)
+    return None
+
+
+async def _load(path: Path, roots: list[Path], settings, chat_id: str) -> str | None:
+    """Store a copy of ``path`` as the thread document. Returns a failure reply or None."""
+    try:
+        downloads = settings.data_dir / "inbound-tmp"
+        downloads.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # This request owns the directory and its cleanup, including partial copies.
+        with tempfile.TemporaryDirectory(
+            prefix="hearth-file-read-", dir=downloads, ignore_cleanup_errors=True,
+        ) as temp_dir:
+            copy = Path(temp_dir) / path.name
+            failure = await asyncio.to_thread(
+                _copy_local_file, path, copy, roots, settings.document_max_bytes,
+            )
+            if failure is not None:
+                return failure
+            key = _KEY_PREFIX + hashlib.sha256(str(path).encode()).hexdigest()[:24]
+            outcome = await ingest_inbound_document(
+                settings,
+                document_memory_store(settings.data_dir),
+                chat_id,
+                "",
+                InboundDocument(filename=path.name, file_key=key, path=copy, mime_type=None),
+            )
+    except OSError:
+        return COULD_NOT_READ
+    return None if outcome.ok else outcome.user_message
+
+
+def _view(user_text: str, settings, chat_id: str, *, summary: bool) -> FileReadTurn:
+    view = prepare_document_view(
+        document_memory_store(settings.data_dir),
+        chat_id,
+        "Summarize this document" if summary else user_text,
+        num_ctx=settings.ollama_num_ctx,
+        just_ingested=True,
+        attach_already_verified=True,
+    )
+    if view is None:
+        return FileReadTurn(reply=COULD_NOT_READ)
+    return FileReadTurn(view=replace(view, user_text=user_text, summary_request=summary))
+
+
+async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileReadTurn | None:
+    """None means this is not a file-read turn (always so with the flag off)."""
+    if not flag_env_value("HEARTH_NB_FILE_READ") or not settings.document_qa_enabled:
+        return None
+    text = user_text or ""
+    if _FOLLOWUP.match(text) or asks_for_next_part(text):
+        stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
+        if stored is None or not stored.file_key.startswith(_KEY_PREFIX):
+            return None
+        return _view(text, settings, chat_id, summary="summari" in text.lower())
+    for pattern, explicit in _PATTERNS:
+        match = pattern.match(text)
+        if match is None:
+            continue
+        name = match["name"].strip().strip("\"'“”")
+        if not explicit:
+            name = re.sub(r"\s+(?:file|document|pdf)$", "", name, flags=re.IGNORECASE)
+            if len(name.split()) > 4 or _words(name) & _NOT_FILES:
+                return None
+        stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
+        if stored and stored.filename == name and not stored.file_key.startswith(_KEY_PREFIX):
+            return None  # an uploaded attachment of that name keeps its usual path
+        located = await asyncio.to_thread(_locate, name, explicit)
+        if not isinstance(located, tuple):
+            return None if located is None else FileReadTurn(reply=located)
+        path, roots = located
+        failure = await _load(path, roots, settings, chat_id)
+        if failure is not None:
+            return FileReadTurn(reply=failure)
+        verb = (match.groupdict().get("verb") or "").lower()
+        if verb in ("find", "open"):
+            shown = safe_display_name(path.name)
+            return FileReadTurn(
+                reply=f"I found {shown} in {path.parent} and opened it. Ask me what it says."
+            )
+        return _view(text, settings, chat_id, summary=verb.startswith(("read", "summari")))
+    return None
