@@ -566,6 +566,10 @@ def _remember_turn(
     """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
+    from hearth_nb.send.privacy import user_message_contains_outbound_send_phrase
+
+    if not redact_send_history and user_message_contains_outbound_send_phrase(user_text):
+        redact_send_history = True
     if redact_send_history:
         from hearth_nb.send.privacy import (
             redact_send_trace_final_reply,
@@ -618,7 +622,7 @@ def _log_redacted_send_approval_turn(
         should_redact_send_approval_chat_message,
     )
 
-    if not should_redact_send_approval_chat_message(user_text):
+    if not should_redact_send_approval_chat_message(user_text, pending_send=True):
         return
     stored_user = redact_send_trace_user_message(user_text, is_send_turn=True)
     with trace_db_mod.turn_trace(
@@ -665,7 +669,10 @@ async def chat(
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     settings, config = bootstrap_hearth_nb(settings)
+    from hearth_nb.approvals import bind_approval_user_id, current_approval_user_id
     from hearth_nb.skills import loader as skill_loader
+
+    bind_approval_user_id(str(user_id or current_approval_user_id(chat_id)))
 
     if approval_gate is None and skill_loader.skills_enabled_from_env():
         from hearth_nb.channels.telegram_approvals import approval_gate_for
@@ -697,7 +704,9 @@ async def chat(
             if edit_reply is not None:
                 from hearth_nb.send.privacy import should_redact_send_approval_chat_message
 
-                redact_edit = should_redact_send_approval_chat_message(user_text)
+                redact_edit = should_redact_send_approval_chat_message(
+                    user_text, pending_send=True
+                )
                 if redact_edit:
                     _log_redacted_send_approval_turn(
                         settings,
@@ -719,8 +728,8 @@ async def chat(
         if pending_reply is not None:
             from hearth_nb.send.privacy import should_redact_send_approval_chat_message
 
-            redact_pending = (
-                send_approval_turn and should_redact_send_approval_chat_message(user_text)
+            redact_pending = send_approval_turn and should_redact_send_approval_chat_message(
+                user_text, pending_send=True
             )
             if redact_pending:
                 _log_redacted_send_approval_turn(
@@ -888,18 +897,23 @@ async def chat(
         state.user_text = user_text
     intent_label = intent.value if intent is not None else ""
     from hearth_nb.send.privacy import (
+        SEND_TRACE_USER_MESSAGE,
         mark_send_trace_user_message_redacted,
         redact_send_trace_final_reply,
         send_privacy_redaction_needed,
+        trace_user_message_for_privacy,
     )
 
+    trace_user_line = trace_user_message_for_privacy(user_text)
     with trace_db.turn_trace(
         settings,
         source="hearth-nb",
         channel=trace_channel,
         chat_id=chat_id,
-        user_message=user_text,
+        user_message=trace_user_line,
     ) as traced:
+        if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
+            mark_send_trace_user_message_redacted(traced)
         # HEA-246: answer help turns without the model, so it cannot name itself.
         if model_user_text is None and doc_view is None and not file_context:
             help_reply = capabilities_help_turn_reply(user_text)

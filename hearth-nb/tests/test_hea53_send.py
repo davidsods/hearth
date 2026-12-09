@@ -512,6 +512,7 @@ async def test_ordinary_chat_keeps_raw_history_when_send_flag_varies(
         monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
         monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, send_flag)
         monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_TRACING", "1")
         monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
 
         await chat(user_line, chat_id=f"hea53-ordinary-{send_flag}")
@@ -522,6 +523,9 @@ async def test_ordinary_chat_keeps_raw_history_when_send_flag_varies(
         from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE
 
         assert SEND_TRACE_USER_MESSAGE not in history_blob
+        assert visible in _trace_user_message(tmp_path)
+        assert user_line in _trace_user_message(tmp_path)
+        assert SEND_TRACE_USER_MESSAGE not in _trace_user_message(tmp_path)
     finally:
         server.stop()
 
@@ -546,6 +550,134 @@ def test_compound_email_and_reminder_still_requests_stub_capability(
     line = "Email friend@example.com that lunch and remind me at 5"
     assert user_message_requests_stub_capability(line)
     assert classify_turn_intent(line) == TurnIntent.STUB_CAPABILITY
+
+
+@pytest.mark.asyncio
+async def test_compound_email_reminder_stub_chat_redacts_send_phrase_in_history_and_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "compound-stub-victim@example.com"
+    secret_body = "lunch body must not persist on stub compound turn"
+    user_line = f"Email {secret_addr} that {secret_body} and remind me at 5"
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "stub path reply"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_TRACING", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-compound-stub")
+
+        history_blob = _history_blob(tmp_path, "hea53-compound-stub")
+        trace_blob = _trace_db_blob(tmp_path)
+        joined = f"{history_blob} {trace_blob}"
+        assert secret_addr not in joined
+        assert secret_body not in joined
+        assert SEND_TRACE_USER_MESSAGE in joined
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_pending_send_yes_redacts_history_when_send_flag_turned_off(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "flag-off-victim@example.com"
+    secret_body = "body while flag still on"
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_TRACING", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+        gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-flag-off.db"))
+
+        await chat(
+            f"Email {secret_addr} that {secret_body}",
+            chat_id="hea53-flag-off-yes",
+            approval_gate=gate,
+            user_id="owner-only",
+        )
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "0")
+        await chat(
+            "yes",
+            chat_id="hea53-flag-off-yes",
+            approval_gate=gate,
+            user_id="owner-only",
+        )
+
+        history_blob = _history_blob(tmp_path, "hea53-flag-off-yes")
+        trace_blob = _trace_db_blob(tmp_path)
+        joined = f"{history_blob} {trace_blob}"
+        assert secret_addr not in joined
+        assert secret_body not in joined
+        assert SEND_TRACE_USER_MESSAGE in joined
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_chat_binds_send_approval_owner_without_manual_context_bind(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.approvals import (
+        ApprovalGate,
+        PendingApprovalStore,
+        pending_approval_owner_user_id,
+    )
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+        gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-bind-owner.db"))
+
+        await chat(
+            "Send an email to friend@example.com: bind owner test",
+            chat_id="hea53-bind-owner",
+            approval_gate=gate,
+            user_id="telegram-user-77",
+        )
+        pending = gate.get_pending("hea53-bind-owner")
+        assert pending is not None
+        assert pending_approval_owner_user_id(pending) == "telegram-user-77"
+    finally:
+        server.stop()
 
 
 @pytest.mark.asyncio

@@ -249,9 +249,10 @@ def pending_approval_owner_user_id(pending: PendingAction) -> str:
 
 def acting_user_may_change_pending_send(pending: PendingAction, acting_user_id: str) -> bool:
     owner = pending_approval_owner_user_id(pending)
+    actor = str(acting_user_id or "").strip()
     if not owner:
-        return True
-    return owner == str(acting_user_id or "").strip()
+        return bool(actor)
+    return owner == actor
 
 
 ActionExecutor = Callable[[dict[str, Any]], str]

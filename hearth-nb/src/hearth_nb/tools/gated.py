@@ -187,12 +187,15 @@ class ApprovalGatedTool(Tool):
             stored.pop("_hearth_shortcut_approved", None)
         stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
+        from hearth_nb.approvals import current_approval_user_id
+
         prompt = self._gate.request(
             self._chat_id,
             action_type=self._inner.name,
             impact=impact,
             summary=summary,
             payload=stored,
+            user_id=current_approval_user_id(self._chat_id),
         )
         return ToolResult(
             "APPROVAL_REQUIRED — do not claim the action completed. "

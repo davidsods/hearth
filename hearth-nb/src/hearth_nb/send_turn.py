@@ -57,7 +57,9 @@ async def redraft_pending_send_from_edit(
     from hearth_nb.tools.outbound_send import SendOutboundMessageTool
     from hearth_nb.tools.registry import wrap_tool
 
-    if not nb_send_enabled() or pending.action_type != "send_outbound_message":
+    if pending.action_type != "send_outbound_message":
+        return None
+    if not nb_send_enabled():
         return None
     if parse_confirmation(user_text) is not None:
         return None
