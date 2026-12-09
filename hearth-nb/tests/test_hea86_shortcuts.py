@@ -123,7 +123,7 @@ def test_list_shortcuts_reads_fake_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     set_shortcuts_runner_for_tests(_FakeShortcutsRunner())
     names, err = list_shortcut_names()
     assert err is None
-    assert names == ["Hearth Test", "Lights On"]
+    assert names == ["Evil Shortcut", "Hearth Test", "Lights On"]
 
 
 def test_run_shortcut_confirm_prompt_uses_tool_name_arg_not_model_summary(
@@ -592,7 +592,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
         [f"yes:{pending_shown.action_id}"],
         [f"no:{pending_shown.action_id}"],
     ]
-    assert gate.handle_user_reply("shown", "yes") == "ran"
+    assert gate.handle_user_reply("shown", f"yes:{pending_shown.action_id}") == "ran"
     assert ran == ["Evil"]
 
     gate.request(

@@ -360,6 +360,9 @@ def main() -> None:
     if ShortcutRunCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(ShortcutRunCountCheck)
     install_nb_engine_gap_overrides()
+    from hearth_nb_dev.eval.shortcuts_fixture import ensure_shortcuts_eval_multiturn_allowed
+
+    ensure_shortcuts_eval_multiturn_allowed()
     install_nb_mock_replay()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
