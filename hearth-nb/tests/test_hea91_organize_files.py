@@ -127,6 +127,7 @@ def test_move_pdfs_preview_then_yes_undo(sandbox: Path, gate: ApprovalGate, monk
     assert pdfs[0].exists() and pdfs[1].exists()
     pending = gate.get_pending("c1")
     assert pending is not None
+    gate.mark_confirm_shown("c1")
     out = gate.handle_user_reply("c1", f"yes:{pending.action_id}")
     assert out is not None and "moved 2 of 2" in out
     assert all(not p.exists() for p in pdfs)

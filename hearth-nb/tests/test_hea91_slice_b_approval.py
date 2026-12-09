@@ -155,6 +155,7 @@ def test_yes_with_action_id_applies(env: Path, gate: ApprovalGate) -> None:
     asyncio.run(_preview())
     pending = gate.get_pending("chat-yes")
     assert pending is not None
+    gate.mark_confirm_shown("chat-yes")
     out = gate.handle_user_reply("chat-yes", f"yes:{pending.action_id}")
     assert out is not None and "moved" in out
     assert not src.exists()
@@ -304,18 +305,22 @@ def test_destination_race(env, monkeypatch, op):
     assert racer.read_text() == "racer"
 
 
-def test_organize_plain_yes_before_confirm_delivered_not_executed(
+def test_organize_yes_id_lifecycle_requires_confirm_delivery_before_execute(
     env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from hearth_nb.approvals import pending_confirm_delivered
+    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+
     monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "confirm-guard.db"))
-    src = env / "guard.txt"
-    src.write_text("stay")
+    src = env / "lifecycle.txt"
+    dst_dir = env / "Done"
+    src.write_text("move me")
     steps, digest = build_bound_plan_payload(
-        [{"op": "move", "from": str(src), "to": str(env / "Hold")}]
+        [{"op": "move", "from": str(src), "to": str(dst_dir)}]
     )
-    gate.request(
-        "chat-guard",
+    prompt = gate.request(
+        "chat-life",
         action_type="apply_file_organize_plan",
         impact=ImpactTag.DESTRUCTIVE,
         summary=format_bound_plan_summary(steps),
@@ -323,24 +328,41 @@ def test_organize_plain_yes_before_confirm_delivered_not_executed(
             BOUND_PLAN_PAYLOAD_KEY: steps,
             BOUND_HASH_PAYLOAD_KEY: digest,
         },
-        user_id="user-guard",
+        user_id="user-life",
     )
-    row = gate.store.get_pending_for_chat("chat-guard")
-    assert row is not None
-    gate.store.update_extra(
-        row.id,
-        {**row.extra, "confirm_shown": False, "confirm_delivered_at": ""},
-    )
-    runs: list[str] = []
+    pending = gate.get_pending("chat-life")
+    assert pending is not None
+    assert f"yes:{pending.action_id}" in prompt
+    assert not pending_confirm_delivered(pending)
 
     gate.register_executor(
         "apply_file_organize_plan",
-        lambda payload: runs.append("ran") or "moved 1 of 1",
+        lambda payload: execute_file_organize_plan(
+            approval_id=str(payload.get("action_id") or pending.action_id),
+            chat_id="chat-life",
+            bound_plan=payload[BOUND_PLAN_PAYLOAD_KEY],
+            bound_plan_hash_value=payload[BOUND_HASH_PAYLOAD_KEY],
+        ),
     )
-    out = gate.handle_user_reply("chat-guard", "yes", user_id="user-guard")
-    assert out is not None
-    assert runs == []
-    assert src.exists() and src.read_text() == "stay"
+    early = gate.handle_user_reply(
+        "chat-life", f"yes:{pending.action_id}", user_id="user-life"
+    )
+    assert early is not None
+    assert src.exists() and src.read_text() == "move me"
+    assert not (dst_dir / "lifecycle.txt").exists()
+
+    sent = f"{prompt}\n\norganize preview sent"
+    mark_shortcut_confirm_shown_after_send(gate, "chat-life", sent)
+    pending_after = gate.get_pending("chat-life")
+    assert pending_after is not None
+    assert pending_confirm_delivered(pending_after)
+
+    out = gate.handle_user_reply(
+        "chat-life", f"yes:{pending.action_id}", user_id="user-life"
+    )
+    assert out is not None and "moved" in out.lower()
+    assert (dst_dir / "lifecycle.txt").exists()
+    assert not src.exists()
 
 
 def test_legacy_bound_yes_uppercase_hex_id_normalized(
