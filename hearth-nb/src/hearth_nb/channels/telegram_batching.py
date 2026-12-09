@@ -233,7 +233,7 @@ class ChatTurnCoordinator:
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if deliver_task in done:
-                        deferred.extend(await _settle_get(get_task))
+                        deferred.extend(await self._settle_batchable(get_task))
                         lane.integrity = None
                         deliver_task.result()
                         return deferred
@@ -246,9 +246,9 @@ class ChatTurnCoordinator:
                         deliver_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):
                             await deliver_task
-                        deferred.extend(await _settle_get(get_task))
                         lane.integrity = None
                         await self._deliver(item, None)
+                        deferred.extend(await self._settle_batchable(get_task))
                         return deferred
                     if turn_blocks_interrupt(lane.integrity, self._gate, chat_id):
                         deferred.append(item)
@@ -257,7 +257,7 @@ class ChatTurnCoordinator:
                     deliver_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await deliver_task
-                    extras.extend(await _settle_get(get_task))
+                    extras.extend(await self._settle_batchable(get_task))
                     current = merge_inbound_messages([current, *extras])
                     lane.integrity = None
                     break
@@ -278,6 +278,16 @@ class ChatTurnCoordinator:
                     await deliver_task
                     await get_task
                 raise
+
+    async def _settle_batchable(self, task: asyncio.Task[InboundMessage]) -> list[InboundMessage]:
+        """Rescue a completed get(); deliver non-batchable messages directly."""
+        out: list[InboundMessage] = []
+        for item in await _settle_get(task):
+            if is_batchable_inbound(item, self._gate):
+                out.append(item)
+            else:
+                await self._deliver(item, None)
+        return out
 
     async def _drain_batchable(
         self,

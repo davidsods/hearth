@@ -176,3 +176,28 @@ def test_message_arriving_as_turn_finishes_is_not_dropped() -> None:
 
     asyncio.run(run())
     assert out == ["first", "second"]
+
+
+def test_non_batchable_message_rescued_at_turn_end_is_delivered_directly(
+    tmp_path: Path,
+) -> None:
+    """Approval reply landing as the turn finishes must bypass the debounce path."""
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "a.db"))
+    out: list[tuple[str, bool]] = []
+    holder: dict[str, ChatTurnCoordinator] = {}
+
+    async def deliver(m: InboundMessage, ib: list | None) -> None:
+        out.append((m.content, ib is None))
+        if m.content == "first":
+            gate.request("1", action_type="send_email", impact=ImpactTag.OUTBOUND, summary="x", payload={})
+            await holder["c"].submit(_msg("1", "yes"))
+
+    async def run() -> None:
+        c = ChatTurnCoordinator(gate, deliver=deliver, window_ms=5)
+        holder["c"] = c
+        await c.submit(_msg("1", "first"))
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    # "yes" delivered directly (ib None) not via the batched path.
+    assert out == [("first", False), ("yes", True)]
