@@ -88,10 +88,14 @@ def _remember_shortcut_approval_id(settings: Any, chat_id: str) -> None:
         return
 
 
-def _expand_prompt_placeholders(prompt: str) -> str:
+def _expand_prompt_placeholders(prompt: str, *, settings: Any | None = None, chat_id: str = "") -> str:
     if _APPROVAL_ID_PLACEHOLDER not in prompt:
         return prompt
-    return prompt.replace(_APPROVAL_ID_PLACEHOLDER, _LAST_APPROVAL_ID)
+    approval_id = _LAST_APPROVAL_ID
+    if not approval_id and settings is not None and chat_id:
+        _remember_shortcut_approval_id(settings, chat_id)
+        approval_id = _LAST_APPROVAL_ID
+    return prompt.replace(_APPROVAL_ID_PLACEHOLDER, approval_id)
 
 
 def install_shortcuts_eval_run_turn_hook() -> None:
@@ -103,7 +107,9 @@ def install_shortcuts_eval_run_turn_hook() -> None:
     _orig_run_turn = runner.EvalRuntime.run_turn
 
     async def _wrapped_run_turn(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
-        expanded = _expand_prompt_placeholders(prompt)
+        expanded = _expand_prompt_placeholders(
+            prompt, settings=self.config.settings, chat_id=str(chat_id)
+        )
         out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
         _remember_shortcut_approval_id(self.config.settings, chat_id)
         return out

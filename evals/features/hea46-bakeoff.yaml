@@ -1,0 +1,36 @@
+# HEA-46: hearth-nb model bake-off catalog and recorded-model overrides (hermetic).
+# CI: feature-ticket mock via fake Ollama (--engine nb).
+name: hea46-bakeoff
+cases:
+  - name: ram-tier-16gb-llama
+    inputs: {prompt: Reply with exactly tier-ok}
+    metadata:
+      bakeoff_ram_gb: 16
+      expect_install_model: llama3.2
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: tier-ok
+    evaluators:
+      - BakeoffRamTierCheck: {ram_gb: 16, expect_model: llama3.2}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tier-ok]
+  - name: bakeoff-records-gpt-oss-override
+    inputs:
+      prompt: What model am I on?
+      seed_messages: []
+    metadata:
+      bakeoff_ram_gb: 48
+      expect_install_model: gpt-oss:20b
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      ollama_model: gpt-oss:20b
+      reasoning_effort: low
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: Running gpt-oss:20b for bake-off.
+    evaluators:
+      - ActiveOllamaModelCheck: {expect_model: gpt-oss:20b}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [gpt-oss]

@@ -327,7 +327,8 @@ def install_stub_flag_lifecycle() -> None:
     runner.HearthEvalLifecycle = _HearthEvalLifecycle
 
 
-def main() -> None:
+def install_nb_eval_runtime() -> None:
+    """Register nb evaluators, lifecycle hooks, and mock replay (shared with bake-off)."""
     from hearth_nb.egress import maybe_install_egress_hooks
 
     _ensure_nb_eval_egress()
@@ -359,11 +360,22 @@ def main() -> None:
 
     if ShortcutRunCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(ShortcutRunCountCheck)
+    try:
+        from hearth_nb_dev.eval.hea46_evaluators import BakeoffRamTierCheck
+
+        if BakeoffRamTierCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+            ev_mod.CUSTOM_EVALUATOR_TYPES.append(BakeoffRamTierCheck)
+    except ModuleNotFoundError:
+        pass
     install_nb_engine_gap_overrides()
     from hearth_nb_dev.eval.shortcuts_fixture import ensure_shortcuts_eval_multiturn_allowed
 
     ensure_shortcuts_eval_multiturn_allowed()
     install_nb_mock_replay()
+
+
+def main() -> None:
+    install_nb_eval_runtime()
     raw = list(sys.argv[1:])
     _maybe_enable_everyday_eval(raw)
     _maybe_enable_research_eval(raw)
