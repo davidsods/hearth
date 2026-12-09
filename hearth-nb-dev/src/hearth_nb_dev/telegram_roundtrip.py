@@ -172,6 +172,10 @@ class RoundtripCase:
     document_path: Path | None = None
     caption: str | None = None
     timeout_s: float | None = None
+    # Observed mode: watch every bot message for the turn, including ones the bot later deletes
+    # (a progress status line), and reply ``SEEN n=<kept> status=<deleted> :: <texts>``.
+    observe: bool = False
+    settle_s: float = 8.0
     # Approval-deny case: the gated action that ``message`` (a "no") must refuse,
     # after ``setup_message`` has made the bot ask for approval.
     expect_deny: str | None = None
@@ -513,7 +517,16 @@ def _parse_case(
             )
         if caption or not _DENY_WORD.match(message):
             raise RoundtripUsage(f"Case {name} expect_deny needs a message such as 'no'.")
+    observe = bool(raw.get("observe") or False)
+    try:
+        settle_s = float(raw.get("settle_s", 8.0))
+    except (TypeError, ValueError) as exc:
+        raise RoundtripUsage(f"Case {name} settle_s must be numeric.") from exc
+    if settle_s < 0:
+        raise RoundtripUsage(f"Case {name} settle_s must not be negative.")
     return RoundtripCase(
+        observe=observe,
+        settle_s=settle_s,
         name=name,
         message=message,
         expect_regex=pattern,
@@ -1468,8 +1481,70 @@ class TelethonRoundTripClient:
             sent_msg_id=sent_id,
         )
 
+    async def send_observed(self, bot: str, case: RoundtripCase) -> InboundReply:
+        """Collect observed text versions until a reply arrives and the chat settles.
+
+        `n` and `status` count live and deleted messages respectively.
+        Text versions are emitted in message-ID order, then in observation order.
+        """
+        from hearth_nb.channels.telegram_progress import is_progress_status_line
+
+        entity = self._lanes.get(bot) or await self._raw.get_entity(bot)
+        baseline = 0
+        for msg in await self._chat_messages(entity, limit=5):
+            baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
+        sent_at = time.time()
+        started = time.perf_counter()
+        await self._raw.send_message(entity, case.trace_message)
+        seen: dict[int, dict[str, None]] = {}
+        reply_at: dict[int, float] = {}
+        live: dict[int, str] = {}
+        last_change = time.monotonic()
+        deadline = last_change + case.reply_timeout_s
+        while True:
+            current: dict[int, str] = {}
+            for msg in await self._chat_messages(entity, limit=20):
+                if not self._incoming_from_peer(msg, entity):
+                    continue
+                mid = int(getattr(msg, "id", 0) or 0)
+                if mid <= baseline:
+                    continue
+                body = self._message_body(msg)
+                current[mid] = body
+                if body.strip():
+                    seen.setdefault(mid, {})[body] = None
+            now = time.monotonic()
+            if current != live:
+                last_change = now
+                live = current
+            elapsed = time.perf_counter() - started
+            reply_at = {
+                mid: reply_at.get(mid, elapsed)
+                for mid, body in live.items()
+                if body.strip() and not is_progress_status_line(body.strip())
+            }
+            if reply_at and (now - last_change >= case.settle_s or now >= deadline):
+                break
+            if now >= deadline:
+                raise ReplyTimeout(
+                    case.reply_timeout_s,
+                    last_bot_message_id=max(live.keys() | seen.keys(), default=None),
+                )
+            await asyncio.sleep(min(self._poll_s, deadline - now))
+        deleted = sum(mid not in live for mid in seen)
+        text = f"SEEN n={len(seen) - deleted} status={deleted} :: " + " || ".join(
+            body for mid in sorted(seen) for body in seen[mid]
+        )
+        return InboundReply(
+            text=text,
+            latency_s=min(reply_at.values()),
+            sent_at=sent_at,
+        )
+
     async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
         timeout_s = case.reply_timeout_s
+        if case.observe and not case.sends_document:
+            return await self.send_observed(bot, case)
         if case.sends_document and case.document_path is not None:
             return await self.send_file_and_wait(
                 bot,
@@ -1642,9 +1717,10 @@ def load_roundtrip_settings() -> Any:
 
 def _excerpt(text: str, secrets: Sequence[str]) -> str:
     flat = " ".join((text or "").split())
+    flat = public_text(flat, secrets)
     if len(flat) > 180:
         flat = flat[:177] + "..."
-    return public_text(flat, secrets)
+    return flat
 
 
 async def _poll_trace(

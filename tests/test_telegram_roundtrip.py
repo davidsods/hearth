@@ -49,6 +49,7 @@ from hearth_daemon.telegram_roundtrip import (  # noqa: E402
     SqliteTraceSource,
     TelethonMissing,
     TelethonRoundTripClient,
+    _excerpt,
     execute,
     format_pass_rate_table,
     grade_attempt,
@@ -1707,6 +1708,127 @@ def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: P
     )
     assert failures
     assert any("this attempt" in item for item in failures)
+
+
+def test_observe_case_parses_and_defaults(tmp_path: Path) -> None:
+    from hearth_daemon.telegram_roundtrip import load_suite
+
+    path = tmp_path / "s.yaml"
+    path.write_text(
+        "name: s\ncases:\n  - name: a\n    message: hi\n    observe: true\n    settle_s: 6\n    expect_regex: x\n    max_latency_s: 5\n"
+        "  - name: b\n    message: hi\n    expect_regex: x\n    max_latency_s: 5\n",
+        encoding="utf-8",
+    )
+    a, b = load_suite(path).cases
+    assert (a.observe, a.settle_s) == (True, 6.0)
+    assert (b.observe, b.settle_s) == (False, 8.0)
+
+
+def test_excerpt_redacts_credential_straddling_cutoff() -> None:
+    prefix = "x" * 166 + " "
+    credential = "synthetic-test-credential"
+
+    assert _excerpt(prefix + credential, [credential]) == prefix + "<REDACTED>"
+
+
+def test_send_observed_keeps_deleted_status_line() -> None:
+    class Raw:
+        def __init__(self) -> None:
+            self.messages: list[SimpleNamespace] = []
+            self.polls = 0
+
+        async def get_entity(self, bot: str) -> SimpleNamespace:
+            return SimpleNamespace(id=4242, username=bot.lstrip("@"))
+
+        async def get_messages(self, _entity: str, limit: int = 1) -> list[SimpleNamespace]:
+            self.polls += 1
+            if self.polls == 3:  # the status line is deleted after the real reply lands
+                self.messages = [m for m in self.messages if m.id != 11]
+            return list(reversed(self.messages))[:limit]
+
+        async def send_message(self, _entity: str, text: str) -> SimpleNamespace:
+            self.messages.append(SimpleNamespace(id=10, out=True, message=text))
+            self.messages.append(
+                SimpleNamespace(id=11, out=False, message="Preparing a message...", sender_id=4242)
+            )
+            self.messages.append(
+                SimpleNamespace(id=12, out=False, message="Approve? yes", sender_id=4242)
+            )
+            return SimpleNamespace(id=10)
+
+    case = RoundtripCase(
+        name="c", message="go", expect_regex=None, max_latency_s=5, observe=True, settle_s=0.1
+    )
+    client = TelethonRoundTripClient(Raw(), poll_s=0.01)
+    reply = asyncio.run(client.send_case_and_wait("@hearth_test_davidsods_bot", case))
+    assert reply.text == "SEEN n=1 status=1 :: Preparing a message... || Approve? yes"
+
+
+@pytest.fixture
+def observed_turn(monkeypatch: pytest.MonkeyPatch):
+    from hearth_daemon import telegram_roundtrip
+
+    def run(*, edits: bool = False, answer: bool = True, settle_s: float = 2) -> InboundReply:
+        now = 0
+
+        class Raw:
+            async def get_entity(self, bot: str) -> SimpleNamespace:
+                return SimpleNamespace(id=4242, username=bot.lstrip("@"))
+
+            async def get_messages(self, _entity: str, limit: int) -> list[SimpleNamespace]:
+                nonlocal now
+                if limit == 5:
+                    return []
+                now += 1
+                if answer and now >= 6:
+                    return [SimpleNamespace(id=12, message="Approve? yes", sender_id=4242)]
+                status = "Preparing a message..." if edits and now >= 4 else "Working..."
+                return [SimpleNamespace(id=11, message=status, sender_id=4242)]
+
+            async def send_message(self, _entity: str, text: str) -> SimpleNamespace:
+                return SimpleNamespace(id=10)
+
+        monkeypatch.setattr(
+            telegram_roundtrip,
+            "time",
+            SimpleNamespace(time=lambda: 100, monotonic=lambda: now, perf_counter=lambda: now),
+        )
+        case = RoundtripCase(
+            name="slow",
+            message="go",
+            expect_regex=None,
+            max_latency_s=5,
+            timeout_s=10,
+            observe=True,
+            settle_s=settle_s,
+        )
+        reply = asyncio.run(
+            TelethonRoundTripClient(Raw(), poll_s=0).send_case_and_wait(TEST_BOT, case)
+        )
+        return reply
+
+    return run
+
+
+def test_send_observed_waits_past_settle_for_answer(observed_turn) -> None:
+    reply = observed_turn()
+    assert reply.text == "SEEN n=1 status=1 :: Working... || Approve? yes"
+
+
+def test_send_observed_measures_answer_latency(observed_turn) -> None:
+    reply = observed_turn(settle_s=8)
+    assert reply.latency_s == 6
+
+
+def test_send_observed_keeps_status_edits(observed_turn) -> None:
+    reply = observed_turn(edits=True, settle_s=8)
+    assert reply.text == "SEEN n=1 status=1 :: Working... || Preparing a message... || Approve? yes"
+
+
+def test_send_observed_times_out_with_only_progress(observed_turn) -> None:
+    with pytest.raises(ReplyTimeout) as exc:
+        observed_turn(answer=False)
+    assert exc.value.last_bot_message_id == 11
 
 
 # --- redacted gated-send trace fallback (HEA-77) ---------------------------------
