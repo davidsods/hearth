@@ -296,6 +296,9 @@ class ReminderService:
 async def stop_reminder_cron() -> None:
     global _ACTIVE
     stop_goal_cron()
+    from hearth_nb.package_tracking import stop_package_watch
+
+    stop_package_watch()
     if _ACTIVE is not None:
         await _ACTIVE.stop()
         _ACTIVE = None
@@ -337,6 +340,9 @@ async def ensure_reminder_delivery(
             await ensure_goal_cron(settings.data_dir, deliver_goal)
         except Exception:
             _LOG.warning("Could not start goal check-ins")
+    from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
+
+    start_package_watch(settings, deliver)
     svc = get_reminder_service(settings)
     if svc is None:
         return None

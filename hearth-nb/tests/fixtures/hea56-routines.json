@@ -1,0 +1,32 @@
+{
+  "ticket": "HEA-56",
+  "note": "Each case is a fresh chat. expect is a substring of the reply to that turn.",
+  "cases": [
+    {"id": "propose-yes-run", "turns": [
+      {"say": "when I say 'gym', log it", "expect": "turn on the routine 'gym log'"},
+      {"say": "yes", "expect": "Turned on the routine 'gym log'"},
+      {"say": "gym", "expect": "to your gym log list"},
+      {"say": "what did my routines do?", "expect": "Routine 'gym log': added"}
+    ]},
+    {"id": "propose-no", "turns": [
+      {"say": "Every Friday summarize my week's reminders", "expect": "friday reminders summary"},
+      {"say": "no", "expect": "ancel"},
+      {"say": "list my routines", "expect": "no routines or skills"}
+    ]},
+    {"id": "list-disable-delete", "turns": [
+      {"say": "every Monday at 9, do summarize my reminders", "expect": "Every monday at 09:00"},
+      {"say": "yes", "expect": "Turned on"},
+      {"say": "list my routines", "expect": "monday reminders summary (on)"},
+      {"say": "disable my monday reminders summary routine", "expect": "Turned off"},
+      {"say": "show my routines", "expect": "monday reminders summary (off)"},
+      {"say": "delete my monday reminders summary routine", "expect": "is now gone"},
+      {"say": "list my routines", "expect": "no routines or skills"}
+    ]},
+    {"id": "disallowed-tool", "turns": [
+      {"say": "when I say 'ping', send a message to Sam", "expect": "I can't"},
+      {"say": "every day at 8am email my boss", "expect": "I can't"},
+      {"say": "when I say 'tidy', clear my shopping list", "expect": "I can't"},
+      {"say": "list my routines", "expect": "no routines or skills"}
+    ]}
+  ]
+}

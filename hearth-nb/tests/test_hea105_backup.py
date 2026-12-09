@@ -48,6 +48,13 @@ def _reset_backup_service() -> None:
     reset_backup_cron_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _mock_daemon_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_nb.store.backup as backup_mod
+
+    monkeypatch.setattr(backup_mod, "_daemon_appears_running", lambda: False)
+
+
 def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, enabled: bool) -> Path:
     data = tmp_path / "data"
     data.mkdir()
@@ -333,7 +340,7 @@ def test_restore_cli_top_level(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     env["HEARTH_NB_BACKUP_ENABLED"] = "1"
     env["HEARTH_OLLAMA_BASE_URL"] = "http://127.0.0.1:11434/v1"
     proc = subprocess.run(
-        [sys.executable, "-m", "hearth_nb", "restore", str(backup.path)],
+        [sys.executable, "-m", "hearth_nb", "restore", "--force", str(backup.path)],
         capture_output=True,
         text=True,
         env=env,

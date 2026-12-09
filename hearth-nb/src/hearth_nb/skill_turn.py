@@ -85,14 +85,15 @@ def _derive_skill_name(instructions: str) -> str:
 
 def match_skill_for_turn(user_text: str, registry: SkillRegistry) -> SkillRecord | None:
     """Match an enabled skill the user is asking to run (approved or stale on disk)."""
-    matched = match_enabled_skill(user_text, registry.list_enabled())
+    playbooks = [r for r in registry.list_enabled() if r.proposed_by != "routine"]
+    matched = match_enabled_skill(user_text, playbooks)
     if matched is not None:
         return matched
     lowered = (user_text or "").strip().lower()
     if not lowered:
         return None
     for rec in registry.list_all():
-        if rec.status != SkillStatus.ENABLED:
+        if rec.status != SkillStatus.ENABLED or rec.proposed_by == "routine":
             continue
         sid = rec.skill_id.lower()
         if any(
@@ -272,6 +273,21 @@ async def apply_skill_turn_before_agent(
     approval_gate: ApprovalGate | None = None,
     chat_id: str = "hearth-nb",
 ) -> SkillTurnSetup:
+    from hearth_nb.skills.routines import Routines, routines_enabled
+
+    if routines_enabled():
+        from hearth_nb.reminders.runtime import get_reminder_turn_context
+
+        ctx = get_reminder_turn_context()
+        reply = Routines(settings.data_dir).reply(
+            user_text,
+            chat_id=chat_id,
+            gate=approval_gate,
+            message_id=ctx.source_message_id if ctx else None,
+        )
+        if reply is not None:
+            tracing_hook.record_deterministic_tool("routine", result=reply)
+            return SkillTurnSetup(early_reply=reply)
     if not skill_turn_flags_active():
         return SkillTurnSetup()
 
