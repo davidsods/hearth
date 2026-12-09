@@ -156,7 +156,9 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: python3 scripts/ci-check-feature-ticket-case.py
+        run: |
+          git fetch --no-tags origin "${GITHUB_BASE_SHA}" "${GITHUB_HEAD_SHA}" --depth=256
+          python3 scripts/ci-check-feature-ticket-case.py
       - name: Install hearth-nb venv for cutover upgrade tests
         run: |
           python -m venv .venv-hearth-nb

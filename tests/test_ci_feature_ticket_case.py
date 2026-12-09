@@ -76,6 +76,30 @@ def test_evaluate_fails_without_case_file() -> None:
     assert any("FAIL" in m and "case file" in m for m in msgs)
 
 
+def test_resolve_pr_diff_fails_closed_when_three_dot_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "ensure_refs_fetched", lambda _b, _h: None)
+    monkeypatch.setattr(gate, "git_diff_paths", lambda _b, _h: [])
+    monkeypatch.setattr(
+        gate,
+        "git_diff_paths_two_dot",
+        lambda _b, _h: ["scripts/ci-check-feature-ticket-case.py"],
+    )
+    paths, err = gate.resolve_pr_diff_paths("base", "head", pull_request=True)
+    assert paths == []
+    assert err is not None
+    assert "FAIL" in err
+    assert "two-dot" in err
+
+
+def test_resolve_pr_diff_ok_when_truly_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "ensure_refs_fetched", lambda _b, _h: None)
+    monkeypatch.setattr(gate, "git_diff_paths", lambda _b, _h: [])
+    monkeypatch.setattr(gate, "git_diff_paths_two_dot", lambda _b, _h: [])
+    paths, err = gate.resolve_pr_diff_paths("base", "head", pull_request=True)
+    assert paths == []
+    assert err is None
+
+
 def test_evaluate_ok_with_mock_run_disabled() -> None:
     rc, msgs = gate.evaluate(
         title="feat(HEA-235): meal",

@@ -61,17 +61,58 @@ def exempt_reason(title: str, labels: set[str]) -> str | None:
     return None
 
 
-def git_diff_paths(base: str, head: str) -> list[str]:
-    proc = subprocess.run(
-        ["git", "diff", "--name-only", "--diff-filter=AM", f"{base}...{head}"],
+def _git_run(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
         cwd=REPO,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def git_ref_exists(ref: str) -> bool:
+    return _git_run("cat-file", "-e", f"{ref}^{{commit}}").returncode == 0
+
+
+def ensure_refs_fetched(base: str, head: str) -> None:
+    """Make base/head available for three-dot diffs (shallow Actions checkout)."""
+    missing = [ref for ref in (base, head) if ref and not git_ref_exists(ref)]
+    if missing:
+        _git_run("fetch", "--no-tags", "origin", *missing, "--depth=256")
+    for ref in (base, head):
+        if ref and not git_ref_exists(ref):
+            _git_run("fetch", "--no-tags", "--deepen=256", "origin")
+
+
+def git_diff_paths(base: str, head: str) -> list[str]:
+    proc = _git_run("diff", "--name-only", "--diff-filter=AM", f"{base}...{head}")
     if proc.returncode != 0:
         return []
     return [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+
+
+def git_diff_paths_two_dot(base: str, head: str) -> list[str]:
+    proc = _git_run("diff", "--name-only", "--diff-filter=AM", base, head)
+    if proc.returncode != 0:
+        return []
+    return [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+
+
+def resolve_pr_diff_paths(base: str, head: str, *, pull_request: bool) -> tuple[list[str], str | None]:
+    """Return PR diff paths; fail closed when three-dot is empty but the branch has changes."""
+    ensure_refs_fetched(base, head)
+    paths = git_diff_paths(base, head)
+    if paths or not pull_request:
+        return paths, None
+    two_dot = git_diff_paths_two_dot(base, head)
+    if not two_dot:
+        return [], None
+    return [], (
+        f"{LOG_PREFIX}: FAIL empty three-dot diff against {base} but PR has "
+        f"{len(two_dot)} added/changed path(s) on two-dot diff "
+        "(shallow checkout or missing merge-base); fetch the base commit in CI"
+    )
 
 
 def is_allowed_case_path(rel: str) -> bool:
@@ -142,6 +183,7 @@ def eval_run_failed(combined: str, returncode: int) -> bool:
 
 def _pythonpath_env(env: dict[str, str]) -> dict[str, str]:
     roots = (
+        str(REPO),
         str(REPO / "hearth-nb" / "src"),
         str(REPO / "src"),
         str(REPO / "hearth-nb-dev" / "src"),
@@ -179,7 +221,9 @@ def run_mock_eval(dataset: Path) -> tuple[int, str]:
 
 
 def run_nb_fake_ollama_eval(dataset: Path) -> tuple[int, str]:
-    sys.path.insert(0, str(REPO / "tests"))
+    repo_str = str(REPO)
+    if repo_str not in sys.path:
+        sys.path.insert(0, repo_str)
     from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
     fake = FakeOllamaServer(model_name="llama3.2")
@@ -338,11 +382,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{LOG_PREFIX}: skip (not a pull_request event)")
             return 0
 
-    diff_paths = git_diff_paths(args.base, args.head)
+    pull_request = os.environ.get("GITHUB_EVENT_NAME", "pull_request") == "pull_request"
+    diff_paths, diff_err = resolve_pr_diff_paths(
+        args.base,
+        args.head,
+        pull_request=pull_request,
+    )
+    labels = _label_set(args.labels)
+    ticket = parse_ticket(args.title, args.branch)
+    if diff_err and ticket and not exempt_reason(args.title, labels):
+        print(diff_err, file=sys.stderr)
+        return 1
     rc, messages = evaluate(
         title=args.title,
         branch=args.branch,
-        labels=_label_set(args.labels),
+        labels=labels,
         diff_paths=diff_paths,
         run_evals=not args.no_run_eval,
     )
