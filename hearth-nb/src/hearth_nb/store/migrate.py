@@ -58,6 +58,7 @@ def _installed_versions(conn: sqlite3.Connection) -> set[int]:
 
 def apply_migrations(conn: sqlite3.Connection) -> None:
     """Apply pending migrations atomically; safe to call on every open."""
+    pre_migration_backup_done = False
     while True:
         installed = _installed_versions(conn)
         if installed and max(installed) > CURRENT_SCHEMA_VERSION:
@@ -76,6 +77,11 @@ def apply_migrations(conn: sqlite3.Connection) -> None:
             return
 
         target = pending[0]
+        if not pre_migration_backup_done:
+            from hearth_nb.store.backup import require_backup_before_migration
+
+            require_backup_before_migration(conn)
+            pre_migration_backup_done = True
         conn.execute("BEGIN IMMEDIATE")
         try:
             if conn.execute(
