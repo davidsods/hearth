@@ -52,11 +52,13 @@ _PAYLOAD_META_KEYS = frozenset({
     "action_id",
     "supersedes_action_id",
     "confirm_shown",
+    "confirm_delivered_at",
     "confirm_prompt",
     "_hearth_shortcut_approved",
     "_hearth_send_delivery_token",
     "_send_payload_hash",
     "_hearth_approval_user_id",
+    "shortcut_uuid",
 })
 
 _BOUND_CONFIRMATION_LEGACY = re.compile(
@@ -95,13 +97,23 @@ def parse_confirmation(text: str) -> bool | None:
     return None
 
 
+def _bound_confirmation_pattern() -> re.Pattern[str]:
+    if persisted_approvals_enabled():
+        return _BOUND_CONFIRMATION_PERSISTED
+    from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
+
+    if nb_shortcuts_enabled():
+        return _BOUND_CONFIRMATION_PERSISTED
+    return _BOUND_CONFIRMATION_LEGACY
+
+
+def pending_confirm_delivered(pending: "PendingAction") -> bool:
+    return bool(pending.payload.get("confirm_delivered_at"))
+
+
 def parse_bound_confirmation(text: str) -> tuple[bool, str | None] | None:
     """Return ``(approved, approval_id or None)``. None when ``text`` is not a confirmation."""
-    pattern = (
-        _BOUND_CONFIRMATION_PERSISTED
-        if persisted_approvals_enabled()
-        else _BOUND_CONFIRMATION_LEGACY
-    )
+    pattern = _bound_confirmation_pattern()
     match = pattern.match(text.strip())
     if match:
         word = match.group(1).lower()
@@ -393,6 +405,7 @@ class ApprovalGate:
         )
 
     def mark_confirm_shown(self, chat_id: str) -> None:
+        delivered_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         if not self._persisted:
             assert self._memory is not None
             raw = self._memory.get_pending_approval(chat_id)
@@ -403,6 +416,7 @@ class ApprovalGate:
                 return
             updated = dict(payload)
             updated["confirm_shown"] = True
+            updated["confirm_delivered_at"] = delivered_at
             self._memory.save_pending_approval(chat_id, action_type, updated)
             return
         row = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
@@ -412,6 +426,7 @@ class ApprovalGate:
         if extra.get("confirm_shown") is True:
             return
         extra["confirm_shown"] = True
+        extra["confirm_delivered_at"] = delivered_at
         self._store.update_extra(row.id, extra)  # type: ignore[union-attr]
 
     def request(
@@ -557,6 +572,11 @@ class ApprovalGate:
             except SendValidationError:
                 extra.pop("_send_payload_hash", None)
 
+        ttl_seconds: int | None = None
+        if action_type == "run_shortcut":
+            from hearth_nb.tools.shortcuts import _SHORTCUT_APPROVAL_TTL_SECONDS
+
+            ttl_seconds = _SHORTCUT_APPROVAL_TTL_SECONDS
         approval_id = self._store.insert_pending(  # type: ignore[union-attr]
             tool=action_type,
             args=tool_args,
@@ -565,6 +585,7 @@ class ApprovalGate:
             chat_id=str(chat_id),
             user_id=uid,
             extra=extra,
+            ttl_seconds=ttl_seconds,
         )
         if action_type == "update_event":
             from hearth_nb.calendar_write import reserve_calendar_update_approval
@@ -586,6 +607,7 @@ class ApprovalGate:
         payload["summary"] = row.description
         payload["action_id"] = row.id
         payload.setdefault("confirm_shown", False)
+        payload.setdefault("confirm_delivered_at", "")
         payload.setdefault("confirm_prompt", "")
         if row.extra.get("supersedes_action_id"):
             payload["supersedes_action_id"] = row.extra["supersedes_action_id"]
@@ -689,6 +711,8 @@ class ApprovalGate:
             return _EXPIRED_MESSAGE
         if kind == "forged":
             return _FORGED_MESSAGE
+        if kind == "gone":
+            return _FORGED_MESSAGE
         if kind == "in_flight":
             if row and row.outcome_message:
                 return row.outcome_message
@@ -744,7 +768,7 @@ class ApprovalGate:
             return _stale_approval_reply(pending)
         if not approved:
             return self._legacy_deny_pending(chat_id, pending)
-        if not pending.confirm_shown:
+        if not pending_confirm_delivered(pending):
             return _shortcut_confirm_reply(pending)
         return self.execute_approved(chat_id)
 
@@ -825,19 +849,15 @@ class ApprovalGate:
             if pending is not None and approval_id == pending.action_id:
                 return self._deny_row(row, user_id=user_id)
             return _stale_approval_reply(pending) if pending else _FORGED_MESSAGE
-        if (
-            pending is not None
-            and pending.action_type == "run_shortcut"
-            and not pending.confirm_shown
-        ):
-            return _shortcut_confirm_reply(pending)
         kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
             approval_id,
             chat_id=str(chat_id),
             user_id=user_id,
         )
-        if kind == "gone" and pending is not None:
-            return _stale_approval_reply(pending)
+        if kind == "gone":
+            if pending is not None:
+                return _stale_approval_reply(pending)
+            return _FORGED_MESSAGE
         return self._handle_claim_execute(kind, claimed)
 
     def _handle_bound_reply(
@@ -863,18 +883,18 @@ class ApprovalGate:
                 return _FORGED_MESSAGE
             if not approved:
                 return self._deny_row(row, user_id=user_id)
-            if pending.action_type == "run_shortcut" and not pending.confirm_shown:
-                return _shortcut_confirm_reply(pending)
             kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
                 bound_id,
                 chat_id=str(chat_id),
                 user_id=user_id,
             )
+            if kind == "gone":
+                return _stale_approval_reply(pending)
             return self._handle_claim_execute(kind, claimed)
 
         if not approved:
             return self._deny_pending(chat_id, pending, user_id=user_id)
-        if pending.action_type == "run_shortcut" and not pending.confirm_shown:
+        if pending.action_type == "run_shortcut" and not pending_confirm_delivered(pending):
             return _shortcut_confirm_reply(pending)
         kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
             chat_id=str(chat_id),

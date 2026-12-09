@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
 from hearth_nb.turn.handlers.directions import DirectionsHandler
+from hearth_nb.turn.handlers.shortcuts import ShortcutsRunHandler
 from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from hearth_nb.turn.handlers.everyday import EverydayHandler
 from hearth_nb.turn.handlers.greeting import GreetingHandler
@@ -34,6 +35,7 @@ _HANDLERS: tuple[Handler, ...] = (
     MailDraftHandler(),
     PackageTrackingHandler(),
     DirectionsHandler(),
+    ShortcutsRunHandler(),
     NotebookHandler(),
     WeatherHandler(),
     ResearchHandler(),

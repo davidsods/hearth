@@ -123,6 +123,8 @@ def install_nb_engine_gap_overrides() -> None:
     def _nb_multiturn_setup_allowed(meta: dict, parsed: HearthEvalInputs, label: str) -> bool:
         if label == "seed_messages" and meta.get("nb_history_seed") and parsed.seed_messages:
             return True
+        if label == "pre_turns" and meta.get("shortcuts_eval_fixture") and parsed.pre_turns:
+            return True
         return _orig_allowed(meta, parsed, label)
 
     def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -> str | None:
@@ -149,6 +151,12 @@ def install_nb_engine_gap_overrides() -> None:
         if meta.get("nb_history_seed") and "seed_messages" in reason:
             return None
         if meta.get("nb_recorded_reply") and meta.get("mock_reply") and "TestModel" in reason:
+            return None
+        if (
+            meta.get("shortcuts_eval_fixture")
+            and meta.get("mock_reply") is not None
+            and "pre_turns" in reason
+        ):
             return None
         return reason
 

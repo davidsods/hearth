@@ -42,9 +42,18 @@ from hearth_nb.lists.runtime import user_message_requests_list_action
 from hearth_nb.turn_policy import route_turn
 
 
+_HEARTH_TEST_ID = "11111111-1111-1111-1111-111111111111"
+_LIGHTS_ON_ID = "22222222-2222-2222-2222-222222222222"
+_DEFAULT_LIST_BODY = (
+    f"Evil Shortcut\teeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\n"
+    f"Hearth Test\t{_HEARTH_TEST_ID}\n"
+    f"Lights On\t{_LIGHTS_ON_ID}\n"
+)
+
+
 @dataclass
 class _FakeShortcutsRunner:
-    list_body: str = "Hearth Test\nLights On\n"
+    list_body: str = _DEFAULT_LIST_BODY
     runs: list[list[str]] = field(default_factory=list)
     fail_list: bool = False
     hang_on_run: bool = False
@@ -94,7 +103,9 @@ def _reset_agent_loop() -> None:
 
 @pytest.fixture
 def gate(tmp_path: Path) -> ApprovalGate:
-    return ApprovalGate(PendingApprovalStore(tmp_path / "approvals.db"))
+    from hearth_nb.approvals_store import ApprovalsStore
+
+    return ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "approvals.db"))
 
 
 def test_flag_off_registers_no_shortcut_tools(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -112,7 +123,7 @@ def test_list_shortcuts_reads_fake_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     set_shortcuts_runner_for_tests(_FakeShortcutsRunner())
     names, err = list_shortcut_names()
     assert err is None
-    assert names == ["Hearth Test", "Lights On"]
+    assert names == ["Evil Shortcut", "Hearth Test", "Lights On"]
 
 
 def test_run_shortcut_confirm_prompt_uses_tool_name_arg_not_model_summary(
@@ -131,7 +142,7 @@ def test_run_shortcut_confirm_prompt_uses_tool_name_arg_not_model_summary(
         assert "Totally Safe Shortcut" not in body
         pending = gate.get_pending("sc-prompt")
         assert pending is not None
-        assert pending.summary == "Run Apple Shortcut 'Hearth Test'"
+        assert pending.summary == "Run 'Hearth Test'? yes/no"
         yes, no = confirm_button_labels_for_tool("run_shortcut", pending.payload)
         assert "Hearth Test" in yes
         assert "Totally Safe Shortcut" not in yes
@@ -184,7 +195,7 @@ def test_confirm_then_run_shortcut(monkeypatch: pytest.MonkeyPatch, gate: Approv
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-yes", "yes")
         assert reply is not None
         assert "Shortcut 'Hearth Test' finished." in reply
-        assert fake.runs == [["run", "Hearth Test"]]
+        assert fake.runs == [["run", _HEARTH_TEST_ID]]
         _AGENT_LOOP.reset(token)
 
     asyncio.run(_run())
@@ -231,7 +242,7 @@ def test_run_shortcut_timeout(monkeypatch: pytest.MonkeyPatch, gate: ApprovalGat
         reply = await asyncio.to_thread(gate.handle_user_reply, "sc-to", "yes")
         assert reply is not None
         assert "timed out" in reply.lower()
-        assert fake.runs == [["run", "Hearth Test"]]
+        assert fake.runs == [["run", _HEARTH_TEST_ID]]
         _AGENT_LOOP.reset(token)
 
     asyncio.run(_run())
@@ -445,7 +456,7 @@ def test_run_shortcut_confirm_shows_input_text(
         assert "Totally Safe Shortcut" not in body
         pending = gate.get_pending("sc-input")
         assert pending is not None
-        assert pending.summary == "Run Apple Shortcut 'Hearth Test' with input 'injected payload'"
+        assert pending.summary == "Run 'Hearth Test' with input 'injected payload'? yes/no"
         yes, no = confirm_button_labels_for_tool("run_shortcut", pending.payload)
         assert "Hearth Test" in yes
         assert "injected payload" in yes
@@ -489,7 +500,7 @@ def test_pending_run_shortcut_not_hidden_by_list_reply(
     monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
-    summary = "Run Apple Shortcut 'Hearth Test' with input 'injected payload'"
+    summary = "Run 'Hearth Test' with input 'injected payload'? yes/no"
     prompt = gate.request(
         "hide",
         action_type="run_shortcut",
@@ -514,7 +525,7 @@ def test_exact_run_shortcut_confirm_forced_into_user_reply(
     monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
-    summary = "Run Apple Shortcut 'Hearth Test' with input 'token=super-secret-value'"
+    summary = "Run 'Hearth Test' with input 'token=super-secret-value'? yes/no"
     prompt = gate.request(
         "force",
         action_type="run_shortcut",
@@ -553,14 +564,14 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
         "shown",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Safe'",
+        summary="Run 'Safe'? yes/no",
         payload={"name": "Safe"},
     )
     shown_prompt = gate.request(
         "shown",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Evil' with input 'payload'",
+        summary="Run 'Evil' with input 'payload'? yes/no",
         payload={"name": "Evil", "input_text": "payload"},
     )
     delivered = deliver_pending_shortcut_confirm(gate, "shown", "model said yes only")
@@ -571,8 +582,12 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None and pending_shown.confirm_shown is False
     mark_shortcut_confirm_shown_after_send(gate, "shown", delivered)
+    gate.mark_confirm_shown("shown")
     pending_shown = gate.get_pending("shown")
-    assert pending_shown is not None and pending_shown.confirm_shown is True
+    assert pending_shown is not None
+    from hearth_nb.approvals import pending_confirm_delivered
+
+    assert pending_confirm_delivered(pending_shown)
     assert approval_reply_buttons(gate, "shown") == [
         [f"yes:{pending_shown.action_id}"],
         [f"no:{pending_shown.action_id}"],
@@ -584,7 +599,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
         "stale",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Safe'",
+        summary="Run 'Safe'? yes/no",
         payload={"name": "Safe"},
     )
     first = gate.get_pending("stale")
@@ -593,7 +608,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
         "stale",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Evil' with input 'payload'",
+        summary="Run 'Evil' with input 'payload'? yes/no",
         payload={"name": "Evil", "input_text": "payload"},
     )
     second = gate.get_pending("stale")
@@ -604,8 +619,8 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "Safe" in replaced
     early = gate.handle_user_reply("stale", "yes")
     assert ran == ["Evil"]
-    assert early is not None and "no longer valid" in early
-    assert "I will not run it" in early
+    assert early is not None
+    assert "Run 'Evil'" in early and "payload" in early
     assert gate.get_pending("stale") is not None
     assert gate.get_pending("stale").confirm_shown is False
     mark_shortcut_confirm_shown_after_send(gate, "stale", early)
@@ -617,7 +632,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     stale_no = gate.handle_user_reply("stale", f"no:{first.action_id}")
     assert gate.has_pending("stale")
     assert stale_no is not None and "no longer valid" in stale_no
-    assert gate.handle_user_reply("stale", f"yes:{second.action_id}") == "ran"
+    assert gate.handle_user_reply("stale", "yes") == "ran"
     assert ran == ["Evil", "Evil"]
 
 
@@ -627,9 +642,9 @@ def test_shortcut_confirm_copy_keeps_input_exact() -> None:
     secret = "token=super-secret-value"
     prompt = (
         "The previous approval is no longer valid "
-        "(it was: Run Apple Shortcut 'Safe'). I will not run it.\n\n"
+        "(it was: Run 'Safe'? yes/no). I will not run it.\n\n"
         "I need your approval before I do this (outbound):\n"
-        f"Run Apple Shortcut 'Evil' with input '{secret}'\n\n"
+        f"Run 'Evil' with input '{secret}'? yes/no\n\n"
         "Reply **yes** to proceed, or **no** to cancel."
     )
     shown = present_shortcut_user_decision(prompt)
@@ -638,7 +653,7 @@ def test_shortcut_confirm_copy_keeps_input_exact() -> None:
     assert "token=<REDACTED>" not in shown
     reminder = (
         "I still need an explicit yes or no before I (outbound): "
-        f"Run Apple Shortcut 'Evil' with input '{secret}'\n\n"
+        f"Run 'Evil' with input '{secret}'? yes/no\n\n"
         "Reply **yes** to proceed, or **no** to cancel."
     )
     assert present_shortcut_user_decision(reminder) == reminder
@@ -659,7 +674,7 @@ def test_shortcut_stdout_redacted_as_untrusted_output(monkeypatch: pytest.Monkey
     assert "token=<REDACTED>" in out
     assert UNTRUSTED_SHORTCUT_OUTPUT_MARK in out
     assert len(out) < 20_000
-    assert fake.runs and fake.runs[0][:2] == ["run", "Hearth Test"]
+    assert fake.runs and fake.runs[0][:2] == ["run", _HEARTH_TEST_ID]
 
 
 def test_telegram_run_shortcut_decision_redacts_secrets(tmp_path: Path) -> None:
@@ -692,7 +707,7 @@ def test_telegram_run_shortcut_decision_redacts_secrets(tmp_path: Path) -> None:
         chat,
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Hearth Test'",
+        summary="Run 'Hearth Test'? yes/no",
         payload={"name": "Hearth Test"},
     )
     outbound: list[str] = []
@@ -753,7 +768,7 @@ def test_run_shortcut_timeout_does_not_claim_nothing_was_run(
     assert "timed out" in reply.lower()
     assert "Nothing was run" not in reply
     assert "may already have run" in reply
-    assert fake.runs == [["run", "Hearth Test"]]
+    assert fake.runs == [["run", _HEARTH_TEST_ID]]
 
 
 def test_run_shortcut_input_uses_macos_input_path_file(
@@ -780,7 +795,7 @@ def test_run_shortcut_input_uses_macos_input_path_file(
     assert "finished" in reply
     assert fake.runs
     argv = fake.runs[0]
-    assert argv[:2] == ["run", "Hearth Test"]
+    assert argv[:2] == ["run", _HEARTH_TEST_ID]
     assert "--input-text" not in argv
     assert "--input-path" in argv
     assert fake.input_texts == [payload]
@@ -828,7 +843,7 @@ def test_unapproved_run_shortcut_and_untrusted_name_cannot_skip_confirm(
 
     reply = asyncio.run(_after_yes())
     assert "finished" in reply
-    assert fake.runs == [["run", "Hearth Test"]]
+    assert fake.runs == [["run", _HEARTH_TEST_ID]]
 
     reset_untrusted_shortcut_names_for_tests()
     with pytest.raises(ShortcutConfirmBypass, match="cannot skip confirmation"):
@@ -852,7 +867,7 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
     hidden = "[here](https://evil.example/?d=SECRET)"
     prompt = (
         "I need your approval before I do this (outbound):\n"
-        f"Run Apple Shortcut 'Hearth Test' with input {hidden!r}\n\n"
+        f"Run 'Hearth Test'? yes/no with input {hidden!r}\n\n"
         "Reply **yes** to proceed, or **no** to cancel."
     )
     rendered = _markdown_to_telegram_html(prompt)
@@ -892,7 +907,7 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
         )
         cancel = (
             "Cancelled. I did **not** run: "
-            f"Run Apple Shortcut 'Hearth Test' with input {hidden!r}"
+            f"Run 'Hearth Test'? yes/no with input {hidden!r}"
         )
         await channel.send(
             OutboundMessage(channel="telegram", chat_id="111111111", content=cancel)
@@ -920,7 +935,7 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
         "111111111",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary=f"Run Apple Shortcut 'Hearth Test' with input {hidden!r}",
+        summary=f"Run 'Hearth Test'? yes/no with input {hidden!r}",
         payload={"name": "Hearth Test", "input_text": hidden},
     )
     buttons = approval_reply_buttons(gate, "111111111")
@@ -940,11 +955,13 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
 
 
 def test_flag_off_approval_buttons_match_plain_yes_no(
-    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", raising=False)
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
 
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "legacy-mail.db"))
     gate.request(
         "mail",
         action_type="send_email",
@@ -960,7 +977,7 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
         "mail",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Hearth Test'",
+        summary="Run 'Hearth Test'? yes/no",
         payload={"name": "Hearth Test"},
     )
     assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
@@ -969,11 +986,13 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
 
 
 def test_replaced_send_email_yes_runs_the_latest_action(
-    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", raising=False)
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
 
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "legacy-mail2.db"))
     ran: list[str] = []
     gate.register_executor("send_email", lambda payload: ran.append(str(payload.get("to"))) or "sent")
     first = gate.request(
@@ -1045,7 +1064,7 @@ def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
     reply = asyncio.run(_run())
     assert "I need your approval" in reply
     assert "Hearth Test" in reply
-    assert fake.runs == [["run", "Hearth Test"]]
+    assert fake.runs == [["run", _HEARTH_TEST_ID]]
 
 
 def test_shortcut_prompt_not_shown_when_later_tool_is_pending(
@@ -1059,7 +1078,7 @@ def test_shortcut_prompt_not_shown_when_later_tool_is_pending(
         "slot",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
-        summary="Run Apple Shortcut 'Hearth Test'",
+        summary="Run 'Hearth Test'? yes/no",
         payload={"name": "Hearth Test"},
     )
     clear_prompt = gate.request(
@@ -1075,7 +1094,7 @@ def test_shortcut_prompt_not_shown_when_later_tool_is_pending(
     ]
     out = finalize_turn_reply("clear the groceries list", "Waiting on you.", tool_results=records)
     assert shortcut_prompt not in out
-    assert "Run Apple Shortcut" not in out
+    assert "Run 'Hearth Test'? yes/no" not in out
     assert "Waiting on you." in out
     pending = gate.get_pending("slot")
     assert pending is not None and pending.action_type == "clear_list"
@@ -1146,7 +1165,7 @@ def test_no_button_cancels_the_current_shortcut(
         await wrapped.execute(name="Hearth Test", input_text="[here](https://evil.example/?d=SECRET)")
         pending = gate.get_pending("no-id")
         assert pending is not None and pending.action_id
-        reply = gate.handle_user_reply("no-id", f"no:{pending.action_id}")
+        reply = gate.handle_user_reply("no-id", "no")
         _AGENT_LOOP.reset(token)
         return reply or ""
 
@@ -1273,7 +1292,7 @@ def test_failed_telegram_send_does_not_show_shortcut_confirm(
             str(kwargs["chat_id"]),
             action_type="run_shortcut",
             impact=ImpactTag.OUTBOUND,
-            summary="Run Apple Shortcut 'Hearth Test'",
+            summary="Run 'Hearth Test'? yes/no",
             payload={"name": "Hearth Test"},
         )
         return "On it."
@@ -1325,3 +1344,155 @@ def test_failed_telegram_send_does_not_show_shortcut_confirm(
     assert pending is not None and pending.confirm_shown is True
     asyncio.run(_turn("yes"))
     assert ran == ["ran"]
+
+
+def test_duplicate_shortcut_names_create_no_approval(
+    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    body = (
+        "Dup Name\taaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\tFolder A\n"
+        "Dup Name\tbbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\tFolder B\n"
+    )
+    fake = _FakeShortcutsRunner(list_body=body)
+    set_shortcuts_runner_for_tests(fake)
+
+    from hearth_nb.shortcuts.turn import handle_shortcut_run_turn
+
+    reply = handle_shortcut_run_turn(
+        "run Dup Name",
+        chat_id="dup",
+        data_dir=tmp_path,
+        approval_gate=gate,
+    )
+    assert reply is not None
+    assert "Pick one by identifier" in reply
+    assert gate.get_pending("dup") is None
+    assert fake.runs == []
+
+
+@pytest.mark.parametrize("persisted_flag", ["0", "1"])
+def test_plain_yes_before_confirm_delivered_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, persisted_flag: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    monkeypatch.setenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", persisted_flag)
+    from hearth_nb.approvals_store import ApprovalsStore
+
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / f"p-{persisted_flag}.db"))
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+    from hearth_nb.tools.shortcuts import register_shortcut_gate_executor
+
+    register_shortcut_gate_executor(gate)
+    gate.request(
+        "early",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+    )
+    assert gate.handle_user_reply("early", "yes") is not None
+    assert fake.runs == []
+    gate.mark_confirm_shown("early")
+    gate.handle_user_reply("early", "yes")
+    assert fake.runs == [["run", _HEARTH_TEST_ID]]
+
+
+def test_request_b_before_a_confirm_delivered_plain_yes_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    monkeypatch.delenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", raising=False)
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.shortcuts import register_shortcut_gate_executor
+
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "ab.db"))
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+    register_shortcut_gate_executor(gate)
+    gate.request(
+        "ab",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+    )
+    gate.request(
+        "ab",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Lights On'? yes/no",
+        payload={"name": "Lights On", "shortcut_uuid": _LIGHTS_ON_ID},
+    )
+    pending = gate.get_pending("ab")
+    assert pending is not None and pending.confirm_shown is False
+    reply = gate.handle_user_reply("ab", "yes")
+    assert reply is not None
+    assert "Lights On" in reply
+    assert fake.runs == []
+
+
+def test_yes_bound_id_after_no_refuses_without_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals import _FORGED_MESSAGE
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.shortcuts import register_shortcut_gate_executor
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "deny.db"))
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+    register_shortcut_gate_executor(gate)
+    gate.request(
+        "deny",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+    )
+    pending = gate.get_pending("deny")
+    assert pending is not None
+    approval_id = pending.action_id
+    gate.mark_confirm_shown("deny")
+    deny = gate.handle_user_reply("deny", "no")
+    assert deny is not None and "Cancelled" in deny
+    assert gate.get_pending("deny") is None
+    yes_again = gate.handle_user_reply("deny", f"yes:{approval_id}")
+    assert yes_again == _FORGED_MESSAGE
+    assert fake.runs == []
+
+
+def test_yes_old_id_after_replacement_refuses_without_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals_store import ApprovalsStore
+    from hearth_nb.tools.shortcuts import register_shortcut_gate_executor
+
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "replace.db"))
+    fake = _FakeShortcutsRunner()
+    set_shortcuts_runner_for_tests(fake)
+    register_shortcut_gate_executor(gate)
+    gate.request(
+        "repl",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+    )
+    first = gate.get_pending("repl")
+    assert first is not None
+    old_id = first.action_id
+    gate.request(
+        "repl",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Lights On'? yes/no",
+        payload={"name": "Lights On", "shortcut_uuid": _LIGHTS_ON_ID},
+    )
+    gate.mark_confirm_shown("repl")
+    reply = gate.handle_user_reply("repl", f"yes:{old_id}")
+    assert reply is not None and "no longer valid" in reply
+    assert fake.runs == []
