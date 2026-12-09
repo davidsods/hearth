@@ -18,7 +18,7 @@ from hearth_nb.action_journal import (
     undo_enabled,
     undo_newest_action,
 )
-from hearth_nb.document_memory import HearthDbStore
+from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.lists.runtime import reset_lists_store_for_tests
 from hearth_nb.preference_turn import forget_preference_tool_result, save_preference_tool_result
@@ -251,3 +251,42 @@ def test_forward_action_idempotent_by_source_message(
         source_message_id="dup-write",
     )
     assert a is not None and b == a
+
+
+def test_undo_shortcut_uses_settings_data_dir_without_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Live daemons may not export HEARTH_DATA_DIR; undo must target the settings dir."""
+    from types import SimpleNamespace
+
+    from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
+
+    data = tmp_path / "configured"  # deliberately not cwd/data
+    data.mkdir()
+    cwd = tmp_path / "cwd"
+    (cwd / "data").mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    # Write phase: env points the journal/memory at the configured dir.
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(data))
+    mem = hearth_db_store(data)
+    set_reminder_turn_context(
+        ReminderTurnContext(chat_id="c1", user_turn_text="x", source_message_id="m1")
+    )
+    save_preference_tool_result(
+        mem, key="favorite_color", value="teal", source="agent", user_turn_text="favorite color teal"
+    )
+    set_reminder_turn_context(None)
+    # Undo phase: no env; only settings.data_dir identifies the right store.
+    monkeypatch.delenv("HEARTH_DATA_DIR", raising=False)
+    out = complete_undo_immediate_reply(
+        "undo that",
+        settings=SimpleNamespace(data_dir=data),
+        history=None,
+        chat_id="c1",
+        source_message_id="m2",
+    )
+    assert out is not None and "removed saved preference" in out.lower()
+    assert mem.get_preference("favorite_color") is None

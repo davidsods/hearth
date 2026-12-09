@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -143,6 +146,54 @@ def test_telegram_why_per_chat_and_empty(
     _seed(store, chat_id=222, trace_id="c" * 32, reply="two", started_at=time.time() + 1)
     assert "Why that reply" in telegram_why_reply(settings, 111)
     assert "two" not in telegram_why_reply(settings, 111)
+
+
+def test_hea111_number_only_turn_then_telegram_why(monkeypatch, tmp_path) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.channels.telegram import HearthTelegramChannel
+    from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
+
+    monkeypatch.setenv(HEARTH_NB_WHY_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_EVERYDAY_ENABLED", "1")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    settings = _settings(tmp_path)
+    model = AsyncMock(side_effect=AssertionError("the model must not run"))
+    monkeypatch.setattr(AgentLoopHandler, "handle", model)
+    channel = object.__new__(HearthTelegramChannel)
+    channel._settings = settings
+    channel._allowed = (111,)
+    channel._unrestricted = False
+    message = SimpleNamespace(text="/why", reply_text=AsyncMock())
+    update = SimpleNamespace(effective_message=message, effective_chat=SimpleNamespace(id=111))
+    plain_question = "What is 17 * 23?"
+    question = "What is 9 plus 10? Reply with just the number."
+
+    async def exercise() -> None:
+        assert await chat(
+            plain_question, settings=settings, chat_id="111", trace_channel="telegram"
+        ) == "17 * 23 = 391"
+        assert await chat(question, settings=settings, chat_id="111", trace_channel="telegram") == "19"
+        await channel._hearth_on_why(update, None)
+        await channel._hearth_on_why(update, None)
+
+    asyncio.run(exercise())
+    model.assert_not_awaited()
+    first, second = (call.args[0] for call in message.reply_text.await_args_list)
+    assert first.startswith("Why that reply\n\nIntent: everyday\n")
+    assert "Tools:\n- (none)" in first
+    assert second == first
+    rt = trace_db.get_tracing(settings)
+    assert rt is not None
+    *turns, plain_turn = rt.store.recent_turns(4)
+    assert plain_turn["user_message"] == plain_question
+    assert plain_turn["tools_invoked"] == ["everyday"]
+    assert [turn["user_message"] for turn in turns] == ["/why", "/why", question]
+    assert [turn["final_reply"] for turn in turns] == [second, first, "19"]
+    for turn in turns:
+        trace = rt.store.full_trace(turn["trace_id"])
+        assert trace is not None
+        assert trace["tools_invoked"] == []
+        assert not any(span["kind"] == "tool" for span in trace["spans"])
 
 
 def test_redaction_and_path_labels(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

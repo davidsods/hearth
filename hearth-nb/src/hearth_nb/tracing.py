@@ -341,15 +341,28 @@ class TraceStore:
         tid = turn["trace_id"]
         return {**turn, "spans": self.spans_for(tid), "events": self.events_for(tid)}
 
-    def latest_for_chat(self, chat_refs: Sequence[str]) -> dict[str, Any] | None:
+    def latest_for_chat(
+        self,
+        chat_refs: Sequence[str],
+        *,
+        require_reply: bool = False,
+        exclude_label: str | None = None,
+    ) -> dict[str, Any] | None:
         """Newest turn whose chat_ref is one of ``chat_refs``."""
         refs = [r for r in chat_refs if r]
         if not refs:
             return None
         marks = ",".join("?" for _ in refs)
+        conditions = [f"chat_ref IN ({marks})"]
+        if require_reply:
+            conditions.append("TRIM(final_reply, char(9, 10, 11, 12, 13, 32)) <> ''")
+        if exclude_label is not None:
+            conditions.append("COALESCE(label, '') <> ?")
+            refs.append(exclude_label)
+        where = " AND ".join(conditions)
         with self._lock:
             row = self._conn.execute(
-                f"SELECT * FROM turns WHERE chat_ref IN ({marks}) "
+                f"SELECT * FROM turns WHERE {where} "
                 "ORDER BY started_at DESC LIMIT 1",
                 refs,
             ).fetchone()

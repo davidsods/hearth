@@ -70,7 +70,7 @@ from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
-from hearth_nb.why_command import telegram_why_reply, why_enabled
+from hearth_nb.why_command import WHY_TURN_LABEL, telegram_why_reply, why_enabled
 from hearth_nb.channels.telegram_progress import (
     TelegramTurnProgress,
     bind_telegram_turn_progress,
@@ -411,6 +411,16 @@ class HearthTelegramChannel(TelegramChannel):
             reply = "Could not explain the last reply (see daemon log)."
         if not reply:
             return
+        with trace_db.turn_trace(
+            self._settings,
+            source="hearth-nb",
+            channel="telegram",
+            chat_id=str(chat.id),
+            user_message=message.text or "/why",
+            label=WHY_TURN_LABEL,
+        ) as traced:
+            traced.intent = "why"
+            traced.final_reply = reply
         await message.reply_text(reply)
 
     async def _process_forward_command(self, update: object) -> None:

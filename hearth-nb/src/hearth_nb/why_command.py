@@ -13,6 +13,7 @@ from hearth_nb.web_citations import host_title
 from hearth_nb.web_turn_context import web_turn_context_from_tool_results
 
 HEARTH_NB_WHY_ENABLED_ENV = "HEARTH_NB_WHY_ENABLED"
+WHY_TURN_LABEL = "why"
 WHY_TOOL_EVENT, WHY_SOURCE_EVENT, WHY_MEMORY_EVENT = "why_tool", "why_source", "why_memory"
 _TELEGRAM_MAX = 3900
 _HEARTH_HOME = re.compile(r"(?:~|/Users/[^/\s]+)/\.hearth(?:/[^\s]*)?", re.IGNORECASE)
@@ -119,20 +120,6 @@ def _chat_refs(chat_id: int) -> list[str]:
     return [tracing.chat_ref(f"telegram:{chat_id}"), tracing.chat_ref(f"chat:{chat_id}")]
 
 
-def _latest_reply_turn(store: Any, chat_id: int) -> dict[str, Any] | None:
-    turn = store.latest_for_chat(_chat_refs(chat_id))
-    if turn is None:
-        return None
-    if (turn.get("final_reply") or "").strip():
-        return turn
-    for older in reversed(
-        store.turns_before(str(turn.get("chat_ref") or ""), float(turn.get("started_at") or 0), 12)
-    ):
-        if (older.get("final_reply") or "").strip():
-            return older
-    return None
-
-
 def _event_pairs(events: Sequence[dict[str, Any]], name: str, keys: tuple[str, str]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
@@ -222,7 +209,9 @@ def telegram_why_reply(settings: Any, chat_id: int) -> str:
     if store is None:
         return "No prior reply in this chat yet."
     try:
-        turn = _latest_reply_turn(store, int(chat_id))
+        turn = store.latest_for_chat(
+            _chat_refs(int(chat_id)), require_reply=True, exclude_label=WHY_TURN_LABEL
+        )
         if turn is None:
             return "No prior reply in this chat yet."
         trace = store.full_trace(str(turn["trace_id"]))

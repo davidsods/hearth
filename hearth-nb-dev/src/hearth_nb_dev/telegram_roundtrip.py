@@ -1088,7 +1088,9 @@ class MergedCredentialStore:
 # --------------------------------------------------------------------------- traces
 
 
+# HEA-53 stores this placeholder instead of the user line for outbound send turns.
 _SEND_PLACEHOLDER = "[send request redacted]"  # mirrors hearth_nb.send.privacy
+_SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
 
 
 def _is_send_placeholder(turn: dict[str, Any]) -> bool:
@@ -1142,26 +1144,48 @@ class SqliteTraceSource:
             return None
         try:
             want = user_message.strip()
-            matches = []
+            if want == _SEND_PLACEHOLDER:
+                return None
+            # Word-based placeholder match (HEA-53) applies only without lane chat_ref;
+            # lanes with chat_ref require explicit expect_send for redacted correlation.
+            allow_redacted_loop = (
+                self.chat_ref is None
+                and not expect_send
+                and bool(_SEND_REQUEST_WORD.search(want))
+            )
             turns = store.recent_turns(80)
+            matches: list[tuple[bool, float, str]] = []
             for turn in turns:
-                if _is_send_placeholder(turn):
+                stored = (turn.get("user_message") or "").strip()
+                exact = stored == want
+                if exact:
+                    pass
+                elif _is_send_placeholder(turn):
+                    if self.chat_ref is not None or not allow_redacted_loop:
+                        continue
+                else:
                     continue
-                if (turn.get("user_message") or "").strip() != want:
-                    continue
-                if float(turn.get("started_at") or 0) < not_before - 2.0:
+                started = float(turn.get("started_at") or 0)
+                earliest = not_before - 2.0 if exact else not_before
+                if started < earliest:
                     continue
                 trace_id = str(turn.get("trace_id") or "")
                 if not trace_id or trace_id in self._used:
                     continue
-                matches.append(turn)
+                matches.append((not exact, started, trace_id))
             if not matches and expect_send:
                 fallback = self._redacted_fallback(turns, not_before)
-                matches = [fallback] if fallback is not None else []
+                if fallback is not None:
+                    matches.append(
+                        (
+                            True,
+                            float(fallback.get("started_at") or 0),
+                            str(fallback["trace_id"]),
+                        )
+                    )
             if not matches:
                 return None
-            matches.sort(key=lambda turn: float(turn.get("started_at") or 0))
-            chosen = str(matches[0]["trace_id"])
+            _, _, chosen = min(matches, key=lambda match: match[:2])
             self._used.add(chosen)
             return store.full_trace(chosen)
         finally:
