@@ -78,12 +78,18 @@ _SHORTCUTS_AS_FEATURE = re.compile(
 def user_message_requests_shortcut_run(text: str) -> bool:
     """True when the user asked to run (not merely list) an Apple Shortcut."""
     lowered = text.strip().lower()
-    if not lowered or _SHORTCUT_WORD.search(lowered) is None:
+    if not lowered:
         return False
     if _KEYBOARD_OR_UI_SHORTCUT.search(lowered):
         return False
+    if user_message_requests_shortcut_list(text):
+        return False
     if "apple shortcut" in lowered and re.search(r"\brun\b", lowered):
         return True
+    if re.match(r"^\s*run\s+\S", lowered):
+        return True
+    if _SHORTCUT_WORD.search(lowered) is None:
+        return False
     return _SHORTCUT_RUN.search(lowered) is not None
 
 

@@ -24,7 +24,7 @@ def handle_shortcut_run_turn(
     *,
     chat_id: str,
     data_dir: Path,
-    approval_gate: "ApprovalGate | None",
+    approval_gate: "ApprovalGate | None" = None,
     user_id: str | None = None,
 ) -> str | None:
     """Return a confirm prompt when the user asked to run a shortcut by name."""

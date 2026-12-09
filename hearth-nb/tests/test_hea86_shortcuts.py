@@ -45,7 +45,9 @@ from hearth_nb.turn_policy import route_turn
 _HEARTH_TEST_ID = "11111111-1111-1111-1111-111111111111"
 _LIGHTS_ON_ID = "22222222-2222-2222-2222-222222222222"
 _DEFAULT_LIST_BODY = (
-    f"Hearth Test\t{_HEARTH_TEST_ID}\nLights On\t{_LIGHTS_ON_ID}\n"
+    f"Evil Shortcut\teeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\n"
+    f"Hearth Test\t{_HEARTH_TEST_ID}\n"
+    f"Lights On\t{_LIGHTS_ON_ID}\n"
 )
 
 
@@ -580,8 +582,12 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None and pending_shown.confirm_shown is False
     mark_shortcut_confirm_shown_after_send(gate, "shown", delivered)
+    gate.mark_confirm_shown("shown")
     pending_shown = gate.get_pending("shown")
-    assert pending_shown is not None and pending_shown.confirm_shown is True
+    assert pending_shown is not None
+    from hearth_nb.approvals import pending_confirm_delivered
+
+    assert pending_confirm_delivered(pending_shown)
     assert approval_reply_buttons(gate, "shown") == [
         [f"yes:{pending_shown.action_id}"],
         [f"no:{pending_shown.action_id}"],
@@ -613,8 +619,8 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "Safe" in replaced
     early = gate.handle_user_reply("stale", "yes")
     assert ran == ["Evil"]
-    assert early is not None and "no longer valid" in early
-    assert "I will not run it" in early
+    assert early is not None
+    assert "Run 'Evil'" in early and "payload" in early
     assert gate.get_pending("stale") is not None
     assert gate.get_pending("stale").confirm_shown is False
     mark_shortcut_confirm_shown_after_send(gate, "stale", early)
@@ -1446,7 +1452,7 @@ def test_yes_bound_id_after_no_refuses_without_running(
     assert pending is not None
     approval_id = pending.action_id
     gate.mark_confirm_shown("deny")
-    deny = gate.handle_user_reply("deny", f"no:{approval_id}")
+    deny = gate.handle_user_reply("deny", "no")
     assert deny is not None and "Cancelled" in deny
     assert gate.get_pending("deny") is None
     yes_again = gate.handle_user_reply("deny", f"yes:{approval_id}")

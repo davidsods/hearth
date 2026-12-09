@@ -71,7 +71,7 @@ def install_shortcuts_eval_run_turn_hook() -> None:
     async def _wrapped_run_turn(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
         expanded = _expand_prompt_placeholders(prompt)
         out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
-        _remember_shortcut_approval_id(chat_id)
+        _remember_shortcut_approval_id(self.config.settings, chat_id)
         return out
 
     runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]
