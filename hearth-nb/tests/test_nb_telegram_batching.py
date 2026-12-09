@@ -156,3 +156,23 @@ def test_per_chat_isolation() -> None:
 
     asyncio.run(run())
     assert ("a", "a1\na2") in out and ("b", "b1\nb2") in out and len(out) == 2
+
+def test_message_arriving_as_turn_finishes_is_not_dropped() -> None:
+    """Next message lands in the same loop tick the turn completes (HEA-55 live RT)."""
+    out: list[str] = []
+    holder: dict[str, ChatTurnCoordinator] = {}
+
+    async def deliver(m: InboundMessage, ib: list | None) -> None:
+        del ib
+        out.append(m.content)
+        if m.content == "first":
+            await holder["c"].submit(_msg("1", "second"))
+
+    async def run() -> None:
+        c = ChatTurnCoordinator(ApprovalGate(PendingApprovalStore()), deliver=deliver, window_ms=5)
+        holder["c"] = c
+        await c.submit(_msg("1", "first"))
+        await asyncio.sleep(0.2)
+
+    asyncio.run(run())
+    assert out == ["first", "second"]

@@ -111,6 +111,20 @@ def turn_blocks_interrupt(
     return False
 
 
+async def _settle_get(task: asyncio.Task[InboundMessage]) -> list[InboundMessage]:
+    """Cancel a pending queue.get(); return the message if it already completed.
+
+    A bare ``task.cancel()`` on a finished get() silently drops the message
+    (e.g. the next test-bot case sent right as the previous turn finishes).
+    """
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
+    if task.done() and not task.cancelled() and task.exception() is None:
+        return [task.result()]
+    return []
+
+
 @dataclass
 class _ChatLane:
     lock: asyncio.Lock
@@ -219,9 +233,7 @@ class ChatTurnCoordinator:
                         return_when=asyncio.FIRST_COMPLETED,
                     )
                     if deliver_task in done:
-                        get_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await get_task
+                        deferred.extend(await _settle_get(get_task))
                         lane.integrity = None
                         deliver_task.result()
                         return deferred
@@ -234,9 +246,7 @@ class ChatTurnCoordinator:
                         deliver_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):
                             await deliver_task
-                        get_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await get_task
+                        deferred.extend(await _settle_get(get_task))
                         lane.integrity = None
                         await self._deliver(item, None)
                         return deferred
@@ -247,9 +257,7 @@ class ChatTurnCoordinator:
                     deliver_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await deliver_task
-                    get_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await get_task
+                    extras.extend(await _settle_get(get_task))
                     current = merge_inbound_messages([current, *extras])
                     lane.integrity = None
                     break
