@@ -1082,6 +1082,18 @@ class MergedCredentialStore:
 # --------------------------------------------------------------------------- traces
 
 
+# HEA-53 stores this placeholder instead of the user line for outbound send turns.
+_SEND_TRACE_PLACEHOLDER = "[send request redacted]"
+_SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
+
+
+def _trace_message_matches(want: str, stored: str) -> bool:
+    """True when a stored trace line is this case's message (or its send redaction)."""
+    if stored == want:
+        return True
+    return stored == _SEND_TRACE_PLACEHOLDER and bool(_SEND_REQUEST_WORD.search(want))
+
+
 class SqliteTraceSource:
     """Read-only lookup of HEA-77 turns by user message and send time."""
 
@@ -1099,7 +1111,7 @@ class SqliteTraceSource:
             want = user_message.strip()
             matches = []
             for turn in store.recent_turns(80):
-                if (turn.get("user_message") or "").strip() != want:
+                if not _trace_message_matches(want, (turn.get("user_message") or "").strip()):
                     continue
                 if float(turn.get("started_at") or 0) < not_before - 2.0:
                     continue
