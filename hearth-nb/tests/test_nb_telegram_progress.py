@@ -132,7 +132,7 @@ def test_deliver_turn_with_flag_off_never_starts_progress(
                     channel="telegram",
                     sender_id="1",
                     chat_id="1",
-                    content="hi",
+                    content="What is the capital of France?",
                 ),
             )
         )
