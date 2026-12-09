@@ -607,6 +607,7 @@ class ApprovalGate:
         payload["summary"] = row.description
         payload["action_id"] = row.id
         payload.setdefault("confirm_shown", False)
+        payload.setdefault("confirm_delivered_at", "")
         payload.setdefault("confirm_prompt", "")
         if row.extra.get("supersedes_action_id"):
             payload["supersedes_action_id"] = row.extra["supersedes_action_id"]

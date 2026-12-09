@@ -955,11 +955,13 @@ def test_telegram_shortcut_confirm_shows_markdown_input_literally(
 
 
 def test_flag_off_approval_buttons_match_plain_yes_no(
-    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", raising=False)
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
 
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "legacy-mail.db"))
     gate.request(
         "mail",
         action_type="send_email",
@@ -984,11 +986,13 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
 
 
 def test_replaced_send_email_yes_runs_the_latest_action(
-    monkeypatch: pytest.MonkeyPatch, gate: ApprovalGate
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", raising=False)
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
 
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "legacy-mail2.db"))
     ran: list[str] = []
     gate.register_executor("send_email", lambda payload: ran.append(str(payload.get("to"))) or "sent")
     first = gate.request(
@@ -1161,7 +1165,7 @@ def test_no_button_cancels_the_current_shortcut(
         await wrapped.execute(name="Hearth Test", input_text="[here](https://evil.example/?d=SECRET)")
         pending = gate.get_pending("no-id")
         assert pending is not None and pending.action_id
-        reply = gate.handle_user_reply("no-id", f"no:{pending.action_id}")
+        reply = gate.handle_user_reply("no-id", "no")
         _AGENT_LOOP.reset(token)
         return reply or ""
 

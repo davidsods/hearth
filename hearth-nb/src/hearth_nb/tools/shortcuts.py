@@ -82,7 +82,7 @@ def user_message_requests_shortcut_run(text: str) -> bool:
         return False
     if _KEYBOARD_OR_UI_SHORTCUT.search(lowered):
         return False
-    if user_message_requests_shortcut_list(text):
+    if _SHORTCUT_LIST.search(lowered):
         return False
     if "apple shortcut" in lowered and re.search(r"\brun\b", lowered):
         return True
