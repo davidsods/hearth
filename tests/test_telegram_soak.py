@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import sys
@@ -19,15 +20,19 @@ for extra in (REPO / "hearth-nb" / "src", REPO / "hearth-nb-dev" / "src"):
 
 from hearth_nb.egress_policy import count_failures_in_window, summarize
 from hearth_nb_dev.telegram_roundtrip import InboundReply, RoundtripCase, Credentials
+from hearth_nb_dev.telethon_session_lock import TelethonSessionLock
 from hearth_nb_dev.telegram_soak import (
     AWAKE_HOURS_MIN,
+    DEFAULT_LANE_LABEL,
     DaemonSample,
+    SoakDaemonTargets,
     SoakPaths,
     SoakUsage,
     TURN_ROTATION,
     assert_soak_target,
     awake_seconds_from_heartbeats,
     build_turn,
+    detect_serving_daemon,
     detect_sleep_gaps,
     egress_failures_in_window,
     execute,
@@ -36,8 +41,10 @@ from hearth_nb_dev.telegram_soak import (
     max_restarts_in_rolling_day,
     record_restart_events,
     rss_growth_fraction,
+    soak_daemon_targets,
     soak_loop,
 )
+from hearth_nb_dev import telegram_soak as soak_mod
 
 _TELEGRAM_IP = "149.154.166.110"
 _TS0 = "2026-12-05T12:00:00Z"
@@ -226,6 +233,9 @@ async def test_soak_loop_redacts_turn_failures_in_jsonl_and_report(tmp_path: Pat
     async def fast_sleep(_s: float) -> None:
         return None
 
+    def _detect(_targets: SoakDaemonTargets) -> tuple[str, DaemonSample, Path, Path]:
+        return "com.hearth.nb-test", DaemonSample(time.time(), 9, 1, 50_000), paths.traces_path, paths.egress_log
+
     await soak_loop(
         client=client,
         bot="@hearth_test_davidsods_bot",
@@ -236,7 +246,7 @@ async def test_soak_loop_redacts_turn_failures_in_jsonl_and_report(tmp_path: Pat
         token="tok",
         secrets=[secret],
         sleep=fast_sleep,
-        daemon_probe=lambda: DaemonSample(time.time(), 9, 1, 50_000),
+        detect_daemon=_detect,
     )
     log_text = paths.log_path.read_text(encoding="utf-8")
     assert secret not in log_text
@@ -277,28 +287,25 @@ def test_false_action_integrated_grading(tmp_path: Path) -> None:
     assert grade.false_action_claims == 1
 
 
-def test_cmd_run_redacts_secrets_in_errors() -> None:
+def test_cmd_run_redacts_secrets_in_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     secret = "super-secret-api-hash-value"
-    client = FakeClient(connect_error=RuntimeError(f"boom token={secret}"))
+    log_path = tmp_path / "soak.jsonl"
 
-    async def _run() -> int:
-        from hearth_nb_dev import telegram_soak as soak_mod
+    class FailingClient(FakeClient):
+        async def connect(self) -> None:
+            raise RuntimeError(f"boom token={secret}")
 
-        return await soak_mod._cmd_run(
-            soak_mod._parser().parse_args(["run", "--duration-min", "0.01"]),
-            client=client,
-            store=_CredsWithSecret(),  # type: ignore[arg-type]
-        )
-
-    import asyncio
-
-    from hearth_nb_dev.telegram_soak import EXIT_TRANSPORT
+    monkeypatch.setattr(soak_mod, "build_raw_telethon", lambda _creds: object())
+    monkeypatch.setattr(soak_mod, "TelethonRoundTripClient", lambda *_a, **_k: FailingClient())
 
     buf = io.StringIO()
     with redirect_stderr(buf):
-        code = asyncio.run(_run())
+        code = soak_mod.execute(
+            ["run", "--duration-min", "0.01", "--log", str(log_path)],
+            credential_store=_CredsWithSecret(),  # type: ignore[arg-type]
+        )
     err = buf.getvalue()
-    assert code == EXIT_TRANSPORT
+    assert code == soak_mod.EXIT_TRANSPORT
     assert secret not in err
     assert "<REDACTED>" in err
 
@@ -311,6 +318,9 @@ async def test_soak_loop_writes_turns(tmp_path: Path) -> None:
     async def fast_sleep(_s: float) -> None:
         return None
 
+    def _detect(_targets: SoakDaemonTargets) -> tuple[str, DaemonSample, Path, Path]:
+        return "com.hearth.nb-test", DaemonSample(clock.now(), 9, 1, 50_000), paths.traces_path, paths.egress_log
+
     await soak_loop(
         client=FakeClient(),
         bot="@hearth_test_davidsods_bot",
@@ -320,7 +330,7 @@ async def test_soak_loop_writes_turns(tmp_path: Path) -> None:
         trace_wait_s=0.0,
         token="tok",
         sleep=fast_sleep,
-        daemon_probe=lambda: DaemonSample(clock.now(), 9, 1, 50_000),
+        detect_daemon=_detect,
         clock=clock.now,
     )
     rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
@@ -330,6 +340,83 @@ async def test_soak_loop_writes_turns(tmp_path: Path) -> None:
 def test_report_command_negative_control(tmp_path: Path) -> None:
     log = _write_log(tmp_path, "report-fail", success=0.89, awake_h=80)
     assert execute(["report", "--log", str(log)]) == 1
+
+
+@pytest.mark.asyncio
+async def test_rtpool_concurrency_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hearth_daemon.roundtrip_daemon as rt
+
+    def _no_prepare(_target: str) -> None:
+        raise AssertionError("prepare_roundtrip_target must not run during soak")
+
+    monkeypatch.setattr(rt, "prepare_roundtrip_target", _no_prepare)
+    async def _noop(**_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(soak_mod, "soak_loop", _noop)
+    assert (
+        await soak_mod._cmd_run(
+            soak_mod._parser().parse_args(["run", "--duration-min", "0.01"]),
+            client=FakeClient(),
+            store=_CredsWithSecret(),  # type: ignore[arg-type]
+        )
+        == soak_mod.EXIT_OK
+    )
+    lock_path = tmp_path / "session.lock"
+    first, second = TelethonSessionLock(lock_path), TelethonSessionLock(lock_path)
+    assert first.try_acquire() and not second.try_acquire()
+    first.release()
+    assert second.try_acquire()
+    second.release()
+    targets = soak_daemon_targets()
+    label, _sample, traces, _egress = detect_serving_daemon(
+        targets,
+        is_serving=lambda lbl: lbl == DEFAULT_LANE_LABEL or lbl == targets.nb_test_label,
+        probe=lambda _lbl: DaemonSample(1.0, 1, 1, 1),
+    )
+    assert label == DEFAULT_LANE_LABEL and "hearth-workers" in str(traces)
+    switch_log = _write_log(
+        tmp_path,
+        "label-switch",
+        success=1.0,
+        awake_h=80,
+        daemon_rows=[("com.hearth.nb-test", 1, 11, 100_000), (DEFAULT_LANE_LABEL, 2, 21, 101_000), (DEFAULT_LANE_LABEL, 3, 21, 102_000)],
+    )
+    assert grade_soak_log(switch_log).max_restarts_in_24h == 0
+    skip_log = _write_log(tmp_path, "many-skips", success=1.0, awake_h=AWAKE_HOURS_MIN, skipped=15, turns=85)
+    skip_grade = grade_soak_log(skip_log)
+    assert not skip_grade.passed and skip_grade.skipped_turns == 15
+    holder = TelethonSessionLock(lock_path)
+    assert holder.try_acquire()
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+    clock = FakeClock()
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    def _detect(_targets: SoakDaemonTargets) -> tuple[str, DaemonSample, Path, Path]:
+        return "com.hearth.nb-test", DaemonSample(clock.now(), 1, 1, 100), paths.traces_path, paths.egress_log
+
+    await soak_loop(
+        client=FakeClient(),
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=0.01,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=fast_sleep,
+        detect_daemon=_detect,
+        clock=clock.now,
+        session_lock=TelethonSessionLock(lock_path),
+        lock_wait_s=0.05,
+        per_turn_connect=False,
+    )
+    holder.release()
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    assert any(row.get("type") == "heartbeat" for row in rows)
+    assert any(row.get("type") == "skipped" for row in rows)
 
 
 def _write_log(
@@ -344,11 +431,15 @@ def _write_log(
     include_daemon: bool = True,
     false_actions: int = 0,
     egress_log: Path | None = None,
+    skipped: int = 0,
+    turns: int | None = None,
+    daemon_rows: list[tuple[str, float, int, int]] | None = None,
 ) -> Path:
     base = 1.7e9
     interval = 600.0
     heartbeats = beats or [base + interval * i for i in range(int(awake_h * 6) + 2)]
-    turns_n, ok_n = 100, int(round(100 * success))
+    turns_n = turns if turns is not None else 100
+    ok_n = int(round(turns_n * success))
     rows: list[dict[str, object]] = [{"type": "meta"}]
     rows += [{"type": "heartbeat", "wall_ts": ts} for ts in heartbeats]
     for index in range(turns_n):
@@ -360,15 +451,33 @@ def _write_log(
                 "false_action": index < false_actions,
             }
         )
-    if include_daemon:
+    for index in range(skipped):
+        rows.append({"type": "skipped", "wall_ts": base + turns_n + index, "kind": "plain_chat"})
+    if daemon_rows is not None:
+        for label, wall_ts, pid, rss_kb in daemon_rows:
+            rows.append(
+                {
+                    "type": "daemon",
+                    "wall_ts": wall_ts,
+                    "label": label,
+                    "pid": pid,
+                    "runs": 1,
+                    "rss_kb": rss_kb,
+                }
+            )
+    elif include_daemon:
         runs = 1
-        rows.append({"type": "daemon", "wall_ts": base, "pid": 11, "runs": runs, "rss_kb": 100_000})
+        label = "com.hearth.nb-test"
+        rows.append(
+            {"type": "daemon", "wall_ts": base, "label": label, "pid": 11, "runs": runs, "rss_kb": 100_000}
+        )
         for i in range(restart_events):
             runs += 1
             rows.append(
                 {
                     "type": "daemon",
                     "wall_ts": base + 3600 * (i + 1),
+                    "label": label,
                     "pid": 12 + i,
                     "runs": runs,
                     "rss_kb": rss_end,
@@ -376,7 +485,14 @@ def _write_log(
             )
         if restart_events == 0:
             rows.append(
-                {"type": "daemon", "wall_ts": base + 1000, "pid": 11, "runs": 1, "rss_kb": rss_end}
+                {
+                    "type": "daemon",
+                    "wall_ts": base + 1000,
+                    "label": label,
+                    "pid": 11,
+                    "runs": 1,
+                    "rss_kb": rss_end,
+                }
             )
     path = tmp_path / f"{name}.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")

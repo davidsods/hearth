@@ -1258,6 +1258,17 @@ class TelethonRoundTripClient:
             body = getattr(msg, "text", None)
         return str(body or "")
 
+    @staticmethod
+    def _reply_to_msg_id(msg: Any) -> int | None:
+        direct = getattr(msg, "reply_to_msg_id", None)
+        if direct is not None:
+            return int(direct) if int(direct) > 0 else None
+        nested = getattr(msg, "reply_to", None)
+        nested_id = getattr(nested, "reply_to_msg_id", None) if nested is not None else None
+        if nested_id is not None and int(nested_id) > 0:
+            return int(nested_id)
+        return None
+
     async def _poll_reply(
         self,
         entity: Any,
@@ -1266,12 +1277,14 @@ class TelethonRoundTripClient:
         started: float,
         sent_at: float,
         timeout_s: float,
+        sent_msg_id: int | None = None,
     ) -> InboundReply:
         deadline = time.monotonic() + max(0.0, timeout_s)
         last_incoming_id = 0
         while True:
             msgs = await self._chat_messages(entity, limit=15)
             incoming: list[tuple[int, str]] = []
+            correlated: list[tuple[int, str]] = []
             for msg in msgs:
                 if getattr(msg, "out", False):
                     continue
@@ -1283,6 +1296,15 @@ class TelethonRoundTripClient:
                     last_incoming_id = max(last_incoming_id, mid)
                     continue
                 incoming.append((mid, body))
+                if sent_msg_id is not None and self._reply_to_msg_id(msg) == sent_msg_id:
+                    correlated.append((mid, body))
+            if correlated:
+                correlated.sort()
+                return InboundReply(
+                    text=correlated[0][1],
+                    latency_s=time.perf_counter() - started,
+                    sent_at=sent_at,
+                )
             if incoming:
                 incoming.sort()
                 return InboundReply(
@@ -1305,13 +1327,15 @@ class TelethonRoundTripClient:
             baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
         sent_at = time.time()
         started = time.perf_counter()
-        await self._raw.send_message(entity, text)
+        sent = await self._raw.send_message(entity, text)
+        sent_id = int(getattr(sent, "id", 0) or 0) or None
         return await self._poll_reply(
             entity,
             baseline=baseline,
             started=started,
             sent_at=sent_at,
             timeout_s=timeout_s,
+            sent_msg_id=sent_id,
         )
 
     async def send_file_and_wait(
@@ -1332,13 +1356,15 @@ class TelethonRoundTripClient:
         send_file = getattr(self._raw, "send_file", None)
         if send_file is None:
             raise RoundtripUsage("Telethon client does not support send_file.")
-        await send_file(entity, str(path), caption=caption or "")
+        sent = await send_file(entity, str(path), caption=caption or "")
+        sent_id = int(getattr(sent, "id", 0) or 0) or None
         return await self._poll_reply(
             entity,
             baseline=baseline,
             started=started,
             sent_at=sent_at,
             timeout_s=timeout_s,
+            sent_msg_id=sent_id,
         )
 
     async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:

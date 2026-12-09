@@ -908,6 +908,32 @@ def test_sqlite_trace_matches_message_and_broken_span(tmp_path: Path) -> None:
     assert source.find_trace(message, started - 1) is None
 
 
+def test_poll_reply_prefers_reply_to_correlation() -> None:
+    class Raw:
+        def __init__(self) -> None:
+            self.messages: list[SimpleNamespace] = [
+                SimpleNamespace(id=1, out=False, message="old reply"),
+            ]
+
+        async def get_entity(self, bot: str) -> str:
+            return bot
+
+        async def get_messages(self, _entity: str, limit: int = 1) -> list[SimpleNamespace]:
+            return list(reversed(self.messages))[:limit]
+
+        async def send_message(self, _entity: str, text: str) -> SimpleNamespace:
+            self.messages.append(SimpleNamespace(id=10, out=True, message=text))
+            self.messages.append(SimpleNamespace(id=11, out=False, message="pool reply"))
+            self.messages.append(
+                SimpleNamespace(id=12, out=False, message="soak reply", reply_to_msg_id=10)
+            )
+            return SimpleNamespace(id=10)
+
+    client = TelethonRoundTripClient(Raw(), poll_s=0.01)
+    reply = asyncio.run(client.send_and_wait("@hearth_test_davidsods_bot", "ping", timeout_s=1))
+    assert reply.text == "soak reply"
+
+
 def test_fake_telethon_ignores_our_outgoing_message() -> None:
     class Raw:
         def __init__(self) -> None:
