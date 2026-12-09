@@ -36,7 +36,7 @@ from nanobot.bus.events import InboundMessage, OutboundMessage
 from nanobot.bus.queue import MessageBus
 from nanobot.channels.telegram.runtime import TelegramChannel, TelegramConfig
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import CommandHandler, ContextTypes
+from telegram.ext import CommandHandler, ContextTypes, MessageHandler, filters
 
 from hearth_nb.app import (
     HearthSettings,
@@ -265,6 +265,13 @@ class HearthTelegramChannel(TelegramChannel):
         if why_enabled():
             self._app.add_handler(CommandHandler("why", self._hearth_on_why), group=0)
 
+        from hearth_nb.flags import is_flag_enabled
+
+        if is_flag_enabled("HEARTH_NB_SEARCH_MY_FILES"):
+            self._app.add_handler(MessageHandler(
+                filters.Regex(r"^/(?:search-my-files|forget-folder)(?:\s|$)"), self._on_message
+            ))
+
     async def _on_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         del context
         message = update.message
@@ -466,6 +473,20 @@ class HearthTelegramChannel(TelegramChannel):
                 await self._process_inbound_voice(message, int(chat_id), voice)
             return
         text = str(getattr(message, "text", None) or "").strip()
+        command, *args = text.split(maxsplit=1) or [""]
+        if command in {"/search-my-files", "/forget-folder"}:
+            from hearth_nb.flags import is_flag_enabled
+
+            if is_flag_enabled("HEARTH_NB_SEARCH_MY_FILES"):
+                from hearth_nb.documents.file_index import run_command
+                from hearth_nb.traces_cli import telegram_owner_chat_id
+
+                if getattr(chat, "type", None) == "private" and int(chat_id) == telegram_owner_chat_id(self._settings):
+                    reply = await asyncio.to_thread(
+                        run_command, self._settings.data_dir, self._settings.ollama_model, command, args[0] if args else ""
+                    )
+                    await self.send(OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply))
+                return
         if not text or text.startswith("/"):
             return
         reply_target_text: str | None = None
