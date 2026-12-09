@@ -1708,3 +1708,96 @@ def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: P
     assert failures
     assert any("this attempt" in item for item in failures)
 
+
+# --- redacted gated-send trace fallback (HEA-77) ---------------------------------
+
+_REDACTED = "[send request redacted]"
+
+
+def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
+    from hearth_daemon.tracing import TraceStore
+
+    db = tmp_path / "traces.db"
+    store = TraceStore(db)
+    for trace_id, started, chat, message in rows:
+        store.upsert_turn(
+            {
+                "trace_id": trace_id,
+                "started_at": started,
+                "ended_at": started + 1,
+                "duration_ms": 10,
+                "source": "daemon",
+                "channel": "telegram",
+                "chat_ref": chat,
+                "user_message": message,
+                "intent": "send",
+                "tool_profile": "all",
+                "tools_offered": [],
+                "tools_invoked": [],
+                "model": "m",
+                "num_ctx": 1,
+                "final_reply": "[send approval prompt redacted]",
+                "status": "ok",
+                "error": "",
+                "retries": 0,
+                "label": "",
+            }
+        )
+    store.close()
+    return db
+
+
+def test_trace_exact_match_still_wins_over_redacted(tmp_path: Path) -> None:
+    t = time.time()
+    text = "send a note to Sam"
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", text)],
+    )
+    found = SqliteTraceSource(db, chat_ref="telegram:c1").find_trace(text, t)
+    assert found is not None and found["trace_id"] == "b" * 32
+
+
+def test_trace_redacted_send_found_by_chat_and_window(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:c1", _REDACTED)])
+    found = SqliteTraceSource(db, chat_ref="telegram:c1").find_trace("email Sam hello", t)
+    assert found is not None and found["trace_id"] == "a" * 32
+
+
+def test_trace_redacted_other_chat_or_outside_window_not_matched(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [
+            ("a" * 32, t + 3, "telegram:other", _REDACTED),
+            ("b" * 32, t + 500, "telegram:c1", _REDACTED),
+            ("c" * 32, t - 100, "telegram:c1", _REDACTED),
+        ],
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=60)
+    assert source.find_trace("send hello to Sam", t) is None
+
+
+def test_trace_ordinary_turn_never_relaxed(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", "hi there")],
+    )
+    assert SqliteTraceSource(db, chat_ref="telegram:c1").find_trace("what is the weather", t) is None
+
+
+def test_trace_two_redacted_rows_map_to_two_cases_in_order(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", _REDACTED)],
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    first = source.find_trace("send one", t)
+    second = source.find_trace("send two", t)
+    assert first is not None and first["trace_id"] == "a" * 32
+    assert second is not None and second["trace_id"] == "b" * 32
+    assert source.find_trace("send three", t) is None
+

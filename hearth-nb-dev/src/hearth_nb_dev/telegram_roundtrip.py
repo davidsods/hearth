@@ -1082,12 +1082,64 @@ class MergedCredentialStore:
 # --------------------------------------------------------------------------- traces
 
 
+_SEND_PLACEHOLDER = "[send request redacted]"  # mirrors hearth_nb.send.privacy
+_SEND_TEXT_RE = re.compile(r"\b(send|text|email|e-mail|message|dm|approve)\b", re.I)
+
+
+def _is_send_placeholder(turn: dict[str, Any]) -> bool:
+    return (turn.get("user_message") or "").strip() == _SEND_PLACEHOLDER
+
+
+def _looks_like_send_turn(text: str) -> bool:
+    return bool(_SEND_TEXT_RE.search(text or ""))
+
+
 class SqliteTraceSource:
     """Read-only lookup of HEA-77 turns by user message and send time."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(
+        self,
+        path: Path,
+        *,
+        chat_ref: str | None = None,
+        window_s: float = 120.0,
+    ) -> None:
         self.path = path
+        self.chat_ref = chat_ref
+        self.window_s = window_s
         self._used: set[str] = set()
+
+    def _redacted_fallback(
+        self, turns: list[dict[str, Any]], want: str, not_before: float
+    ) -> dict[str, Any] | None:
+        """Earliest unclaimed redacted-send row for this chat in the turn's window.
+
+        Send turns are traced with a placeholder (#281), so exact text never matches.
+        Ordinary turns are never relaxed: the sent text must look like a send/approval
+        turn, or the newest row in the window must itself be a placeholder.
+        """
+        lo, hi = not_before - 2.0, not_before + self.window_s
+        window = [
+            t
+            for t in turns
+            if lo <= float(t.get("started_at") or 0) <= hi
+            and (self.chat_ref is None or t.get("chat_ref") == self.chat_ref)
+        ]
+        if not window:
+            return None
+        newest = max(window, key=lambda t: float(t.get("started_at") or 0))
+        if not (_looks_like_send_turn(want) or _is_send_placeholder(newest)):
+            return None
+        rows = [
+            t
+            for t in window
+            if _is_send_placeholder(t)
+            and str(t.get("trace_id") or "")
+            and str(t["trace_id"]) not in self._used
+        ]
+        if not rows:
+            return None
+        return min(rows, key=lambda t: float(t.get("started_at") or 0))
 
     def find_trace(self, user_message: str, not_before: float) -> dict[str, Any] | None:
         from hearth_daemon.tracing import open_store_readonly
@@ -1098,7 +1150,8 @@ class SqliteTraceSource:
         try:
             want = user_message.strip()
             matches = []
-            for turn in store.recent_turns(80):
+            turns = store.recent_turns(80)
+            for turn in turns:
                 if (turn.get("user_message") or "").strip() != want:
                     continue
                 if float(turn.get("started_at") or 0) < not_before - 2.0:
@@ -1108,7 +1161,10 @@ class SqliteTraceSource:
                     continue
                 matches.append(turn)
             if not matches:
-                return None
+                fallback = self._redacted_fallback(turns, want, not_before)
+                if fallback is None:
+                    return None
+                matches = [fallback]
             matches.sort(key=lambda turn: float(turn.get("started_at") or 0))
             chosen = str(matches[0]["trace_id"])
             self._used.add(chosen)
