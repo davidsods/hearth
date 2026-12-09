@@ -14,13 +14,14 @@ import pytest
 from hearth_nb.app import HearthSettings, chat
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.lists.runtime import reset_lists_store_for_tests
-from hearth_nb.reminders.runtime import default_user_timezone
+from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore, default_user_timezone
 from hearth_nb.skill_turn import SkillTurnSetup, apply_skill_turn_before_agent
 from hearth_nb.skills import loader as skills_loader
 from hearth_nb.skills import routines
 from hearth_nb.skills.enable import make_skill_enable_executor
 from hearth_nb.skills.registry import SkillStatus
 from hearth_nb.skills.routines import Routines, RoutineSpec, routines_enabled
+from hearth_nb.store.db import resolve_hearth_db_path
 
 _CASES = json.loads((Path(__file__).parent / "fixtures" / "hea56-routines.json").read_text())["cases"]
 
@@ -171,6 +172,62 @@ def test_schedule_fires_once_on_the_day(scheduled_routine: tuple[Routines, list[
     asyncio.run(routines.run_due(deliver))
     asyncio.run(routines.run_due(deliver))
     assert len(sent) == 1 and "0 reminder(s) due" in sent[0][1]
+
+
+def test_scheduled_summary_includes_only_reminders_due_now_through_seven_days(
+    scheduled_routine: tuple[Routines, list[datetime]], tmp_path: Path,
+) -> None:
+    routines, clock = scheduled_routine
+    now = clock[0].astimezone(timezone.utc)
+    store = SQLiteReminderStore(resolve_hearth_db_path(tmp_path / "data"))
+    for text, offset in (
+        ("Overdue", timedelta(seconds=-1)),
+        ("Due now", timedelta()),
+        ("Due tomorrow", timedelta(days=1)),
+        ("Due in seven days", timedelta(days=7)),
+        ("Outside the window", timedelta(days=7, seconds=1)),
+    ):
+        store.upsert(Reminder(
+            id=store.new_id(), source_message_id=text, chat_id="c", text=text,
+            due_at_utc=(now + offset).isoformat(), tz="UTC", status="pending",
+            created_at=(now - timedelta(days=1)).isoformat(),
+        ))
+    sent: list[tuple[str, str]] = []
+
+    async def deliver(chat_id: str, body: str) -> None:
+        sent.append((chat_id, body))
+
+    asyncio.run(routines.run_due(deliver))
+    assert sent == [(
+        "c", "Routine 'daily reminders summary': 3 reminder(s) due in the next 7 days.\n"
+        "- Due now\n- Due tomorrow\n- Due in seven days",
+    )]
+
+
+def test_recreated_schedule_runs_again_on_the_same_day(
+    scheduled_routine: tuple[Routines, list[datetime]], tmp_path: Path,
+) -> None:
+    routines, clock = scheduled_routine
+    gate = _gate(tmp_path, routines)
+    sent: list[tuple[str, str]] = []
+
+    async def deliver(chat_id: str, body: str) -> None:
+        sent.append((chat_id, body))
+
+    asyncio.run(routines.run_due(deliver))
+    assert len(sent) == 1
+    assert _say(routines, gate, "delete my daily reminders summary routine") == (
+        "daily reminders summary is now gone from your routines."
+    )
+    history_after_delete = _say(routines, gate, "routine history")
+    _say(routines, gate, "every day at 13 summarize my reminders")
+    _say(routines, gate, "yes")
+    clock[0] += timedelta(hours=1)
+    asyncio.run(routines.run_due(deliver))
+    asyncio.run(routines.run_due(deliver))
+
+    assert sent == [sent[0], sent[0]]
+    assert history_after_delete == "No routine has run yet."
 
 
 def test_hea56_delivery_retries_after_restart_and_stops_after_success(

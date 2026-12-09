@@ -142,8 +142,11 @@ class Routines:
         )
 
     def remove(self, sid: str) -> None:
-        self._sql("DELETE FROM skills WHERE id=?", (sid,))
-        self._sql("DELETE FROM skill_allowlist WHERE id=?", (sid,))
+        with self.skills._lock, self.skills._conn:  # noqa: SLF001
+            conn = self.skills._conn  # noqa: SLF001
+            conn.execute("DELETE FROM skills WHERE id=?", (sid,))
+            conn.execute("DELETE FROM skill_allowlist WHERE id=?", (sid,))
+            conn.execute("DELETE FROM routine_runs WHERE skill_id=?", (sid,))
         shutil.rmtree(self.skills.skills_root / sid, ignore_errors=True)
 
     def run(self, rec: SkillRecord, spec: RoutineSpec, run_key: str, *, scheduled: bool = False) -> str:
@@ -154,16 +157,17 @@ class Routines:
         if done:
             return str(done[0][0])
         ok = 0
-        local = self._now().astimezone(ZoneInfo(default_user_timezone()))
+        now = self._now().astimezone(timezone.utc)
+        local = now.astimezone(ZoneInfo(default_user_timezone()))
         try:
             if spec.tool not in _TOOLS or not _TOOLS[spec.tool]():
                 text = f"blocked. The tool {spec.tool} isn't allowed or is switched off, so nothing was done."
             elif spec.tool == "list_reminders":
-                end = self._now() + timedelta(days=7)
+                end = now + timedelta(days=7)
                 due = [
                     f"- {sanitize_document_text(r.text) or '[item]'}"
                     for r in SQLiteReminderStore(self._db_path).list_for_chat(spec.chat_id)
-                    if datetime.fromisoformat(r.due_at_utc) <= end
+                    if now <= datetime.fromisoformat(r.due_at_utc) <= end
                 ]
                 ok, text = 1, "\n".join([f"{len(due)} reminder(s) due in the next 7 days.", *due])
             else:
