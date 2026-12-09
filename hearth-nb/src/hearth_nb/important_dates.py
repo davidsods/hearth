@@ -175,22 +175,31 @@ async def deliver_due(
         rows = db.conn.execute(
             "SELECT * FROM important_dates WHERE due_ms <= ? ORDER BY due_ms", (now_ms,),
         ).fetchall()
+    failed = 0
     for row in rows:
         tz = ZoneInfo(row["tz"])
         today = datetime.fromtimestamp(now_ms / 1000, tz).date()
         event = datetime.fromtimestamp(row["due_ms"] / 1000, tz).date() + timedelta(days=row["lead"])
         next_event = _occurrence(row["day"], max(today, event + timedelta(days=1)))
+        # Deliver first; advance the schedule only after success. A failed
+        # delivery leaves due_ms untouched so the next tick retries, bounded by
+        # the catch-up window (event >= today). Once the event date has passed
+        # the missed reminder is skipped and the schedule advances.
+        if event >= today:
+            body = f"Reminder: {row['name']}’s {row['kind']} is {event:%B %d}."
+            try:
+                await deliver(row["chat_id"], body)
+            except Exception:
+                failed += 1
+                continue
         with db.lock, db.conn:
-            claimed = db.conn.execute(
+            # Compare-and-set on due_ms: a concurrent edit or run is not clobbered.
+            db.conn.execute(
                 """UPDATE important_dates SET due_ms = ?
                    WHERE chat_id = ? AND name_key = ? AND kind = ? AND due_ms = ?
                      AND day = ? AND lead = ? AND tz = ?""",
                 (_due_ms(next_event, row["lead"], tz), row["chat_id"], row["name_key"],
                  row["kind"], row["due_ms"], row["day"], row["lead"], row["tz"]),
-            ).rowcount
-        if claimed and event >= today:
-            body = f"Reminder: {row['name']}’s {row['kind']} is {event:%B %d}."
-            try:
-                await deliver(row["chat_id"], body)
-            except Exception:
-                raise RuntimeError("Important date reminder delivery failed") from None
+            )
+    if failed:
+        raise RuntimeError("Important date reminder delivery failed")

@@ -45,6 +45,37 @@ def test_user_turn_and_untrusted_text(settings, monkeypatch):
     asyncio.run(run())
 
 
+def _due(settings):
+    db = get_hearth_db(settings.data_dir)
+    return db.conn.execute("SELECT due_ms FROM important_dates").fetchone()[0]
+
+
+def test_failed_delivery_retries_then_advances_once(settings):
+    async def run():
+        now = datetime(2027, 2, 24, 17, tzinfo=timezone.utc)
+        now_ms = int(now.timestamp() * 1000)
+        await dates.reply("Pat's birthday is March 3, remind me a week before",
+                          settings.data_dir, "42", now=now)
+        db = get_hearth_db(settings.data_dir)
+        original = _due(settings)
+
+        failing = AsyncMock(side_effect=ConnectionError("down"))
+        with pytest.raises(RuntimeError, match="delivery failed"):
+            await dates.deliver_due(db, now_ms, failing)
+        assert _due(settings) == original  # schedule not advanced on failure
+
+        ok = AsyncMock()
+        await dates.deliver_due(db, now_ms + 60_000, ok)
+        ok.assert_awaited_once_with("42", "Reminder: Pat’s birthday is March 03.")
+        advanced = _due(settings)
+        assert advanced > original  # advanced only after success
+
+        await dates.deliver_due(db, now_ms + 120_000, ok)
+        assert ok.await_count == 1  # delivered once only
+
+    asyncio.run(run())
+
+
 def test_import_list_and_annual_delivery(settings, monkeypatch):
     async def run():
         monkeypatch.setenv("HEARTH_NB_CONTACTS_ENABLED", "1")
