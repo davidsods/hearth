@@ -1,0 +1,140 @@
+// mapkit-directions: JSON stdin/stdout helper for hearth-nb travel tools (HEA-93).
+import CoreLocation
+import Foundation
+import MapKit
+
+@main
+struct MapDirectionsCLI {
+    private static let finished = DispatchSemaphore(value: 0)
+
+    static func main() {
+        let input = FileHandle.standardInput.readDataToEndOfFile()
+        guard let req = try? JSONDecoder().decode(MapDirectionsRequest.self, from: input) else {
+            emit(MapDirectionsResponse(status: "error", message: "invalid request JSON"))
+            return
+        }
+        switch req.op {
+        case .travel:
+            runTravel(req)
+        case .nearby:
+            runNearby(req)
+        }
+        finished.wait()
+    }
+
+    static func runTravel(_ req: MapDirectionsRequest) {
+        let dest = (req.destination ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dest.isEmpty else {
+            emit(MapDirectionsResponse(status: "error", message: "destination required"))
+            return
+        }
+        let mode = (req.mode ?? "driving").lowercased()
+        geocode(dest) { destItem in
+            guard let destItem else {
+                emit(MapDirectionsResponse(status: "unknown_place"))
+                return
+            }
+            let destPlacemark = MKPlacemark(placemark: destItem.placemark)
+            finishTravel(origin: req.origin, destPlacemark: destPlacemark, destLabel: dest, mode: mode)
+        }
+    }
+
+    static func finishTravel(origin: String?, destPlacemark: MKPlacemark, destLabel: String, mode: String) {
+        let request = MKDirections.Request()
+        request.destination = MKMapItem(placemark: destPlacemark)
+        request.transportType = transport(mode: mode)
+        if let origin, !origin.isEmpty {
+            geocode(origin) { originItem in
+                if let originItem {
+                    request.source = MKMapItem(placemark: MKPlacemark(placemark: originItem.placemark))
+                }
+                calculate(request: request, destLabel: destLabel)
+            }
+        } else {
+            calculate(request: request, destLabel: destLabel)
+        }
+    }
+
+    static func calculate(request: MKDirections.Request, destLabel: String) {
+        MKDirections(request: request).calculate { response, error in
+            guard let route = response?.routes.first, error == nil else {
+                emit(MapDirectionsResponse(status: "error", message: "directions unavailable"))
+                return
+            }
+            let miles = route.distance / 1609.34
+            let minutes = Int(ceil(route.expectedTravelTime / 60.0))
+            let summary = route.name.isEmpty ? "via Apple Maps" : route.name
+            emit(
+                MapDirectionsResponse(
+                    status: "ok",
+                    etaMinutes: minutes,
+                    distanceMiles: miles,
+                    routeSummary: summary,
+                    placeLabel: destLabel
+                )
+            )
+        }
+    }
+
+    static func runNearby(_ req: MapDirectionsRequest) {
+        let category = (req.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin = (req.origin ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !category.isEmpty, !origin.isEmpty else {
+            emit(MapDirectionsResponse(status: "error", message: "category and origin required"))
+            return
+        }
+        geocode(origin) { originItem in
+            guard let originItem else {
+                emit(MapDirectionsResponse(status: "unknown_place"))
+                return
+            }
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = category
+            request.region = MKCoordinateRegion(
+                center: originItem.placemark.coordinate,
+                latitudinalMeters: 8000,
+                longitudinalMeters: 8000
+            )
+            MKLocalSearch(request: request).start { response, error in
+                guard let item = response?.mapItems.first, error == nil else {
+                    emit(MapDirectionsResponse(status: "unknown_place"))
+                    return
+                }
+                let name = item.name ?? category
+                let originLoc = originItem.location ?? CLLocation()
+                let meters = item.placemark.location?.distance(from: originLoc) ?? 0
+                let miles = meters / 1609.34
+                emit(
+                    MapDirectionsResponse(
+                        status: "ok",
+                        name: name,
+                        distanceMiles: miles,
+                        summary: String(format: "%.1f mi away", miles)
+                    )
+                )
+            }
+        }
+    }
+
+    static func geocode(_ query: String, completion: @escaping (CLPlacemark?) -> Void) {
+        CLGeocoder().geocodeAddressString(query) { placemarks, _ in
+            completion(placemarks?.first)
+        }
+    }
+
+    static func transport(mode: String) -> MKDirectionsTransportType {
+        switch mode {
+        case "walking", "walk": return .walking
+        case "transit": return .transit
+        default: return .automobile
+        }
+    }
+
+    static func emit(_ payload: MapDirectionsResponse) {
+        let data = (try? JSONEncoder().encode(payload)) ?? Data()
+        FileHandle.standardOutput.write(data)
+        fflush(stdout)
+        finished.signal()
+        exit(0)
+    }
+}
