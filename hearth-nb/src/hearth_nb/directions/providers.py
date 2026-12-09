@@ -71,7 +71,10 @@ def set_directions_backend_for_tests(backend: DirectionsProvider | None) -> None
 
 
 def _normalize_place_key(text: str) -> str:
-    return " ".join(text.strip().lower().split())
+    key = " ".join(text.strip().lower().split())
+    if key.startswith("the "):
+        key = key[4:]
+    return key
 
 
 def _sanitize_field(text: str | None) -> str | None:

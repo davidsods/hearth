@@ -131,13 +131,24 @@ def validate_search_nearby_args(*, category: str) -> str:
     return cat
 
 
+def _trim_travel_destination(dest: str) -> str:
+    cleaned = dest.strip(" ?.,!")
+    lowered = cleaned.lower()
+    for marker in (" for my ", " for the ", " for a ", " for "):
+        idx = lowered.find(marker)
+        if idx > 0:
+            cleaned = cleaned[:idx].strip(" ?.,!")
+            break
+    return cleaned
+
+
 def parse_travel_time_request(text: str) -> tuple[str, str] | None:
     stripped = text.strip()
     for pattern in (_TRAVEL_DRIVE_NOW, _TRAVEL_DRIVE, _LEAVE_FOR):
         match = pattern.search(stripped)
         if not match:
             continue
-        dest = match.group("dest").strip(" ?.,!")
+        dest = _trim_travel_destination(match.group("dest"))
         if dest and len(dest) <= 200:
             mode = "driving"
             lowered = stripped.lower()

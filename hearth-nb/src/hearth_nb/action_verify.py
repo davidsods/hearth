@@ -255,6 +255,10 @@ def stub_capability_template(
     if user_message_requests_preference_recall(text):
         return None
     invoked = {rec.name for rec in (tool_results or ())}
+    from hearth_nb.directions.runtime import DIRECTIONS_TOOL_NAMES
+
+    if invoked & DIRECTIONS_TOOL_NAMES:
+        return None
     if user_message_requests_list_action(text):
         from hearth_nb.tools.shortcuts import SHORTCUT_TOOL_NAMES
 

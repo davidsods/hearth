@@ -72,3 +72,27 @@ def test_explicit_document_question_is_not_non_document_action(
     text = "How long does it take to drive to Yosemite according to the attached document?"
     assert not user_message_requests_non_document_action(text)
     assert user_message_requests_non_document_action("How long to drive to Yosemite?")
+
+
+def test_reminder_substring_destination_does_not_force_stub_when_travel_time_ran(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.action_verify import ToolResultRecord
+    from hearth_nb.stub_capability_reply import finalize_stub_capability_turn_reply
+
+    monkeypatch.setenv("HEARTH_NB_DIRECTIONS_ENABLED", "1")
+    user_text = "how long to drive to Reminders Row?"
+    travel_reply = "About 12 minutes to Reminders Row (local). Open in Maps: https://maps.apple.com/"
+    records = [ToolResultRecord("travel_time", travel_reply, "success")]
+    assert not user_message_requests_stub_capability(user_text)
+    assert (
+        finalize_stub_capability_turn_reply(user_text, travel_reply, tool_results=records)
+        == travel_reply
+    )
+
+
+def test_pure_reminder_request_stays_stub_with_directions_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_DIRECTIONS_ENABLED", "1")
+    assert user_message_requests_stub_capability("Remind me to buy milk at 5pm")
