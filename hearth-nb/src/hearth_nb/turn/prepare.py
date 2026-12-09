@@ -180,26 +180,16 @@ async def prepare_turn_context(
         from hearth_nb.browser.runtime import begin_browser_turn
 
         begin_browser_turn(user_text)
-    from hearth_nb.undo_turn import try_undo_turn_reply
+    from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
-    undo_reply = try_undo_turn_reply(
-        user_text, chat_id=chat_id, source_message_id=source_message_id
+    undo_immediate = complete_undo_immediate_reply(
+        user_text,
+        settings=settings,
+        history=history,
+        chat_id=chat_id,
+        source_message_id=source_message_id,
     )
-    if undo_reply is not None:
-        from hearth_nb.document_memory import hearth_db_store
-        from hearth_nb.finalize_reply import finalize_turn_reply as finalize_undo_reply
-
-        finalized = finalize_undo_reply(
-            user_text,
-            undo_reply,
-            tool_results=[],
-            memory=hearth_db_store(settings.data_dir),
-        )
-        set_reminder_turn_context(None)
-        if history is not None:
-            from hearth_nb.app import _remember_turn
-
-            _remember_turn(history, user_text, finalized)
+    if undo_immediate is not None:
         state = integrity_state or TurnIntegrityState(user_text=user_text)
         ctx = TurnContext(
             user_text=user_text,
@@ -223,7 +213,7 @@ async def prepare_turn_context(
             reply_target_text=reply_target_text,
             user_id=user_id,
         )
-        return ctx, None, False, finalized
+        return ctx, None, False, undo_immediate
 
     from hearth_nb import app as hearth_app
 

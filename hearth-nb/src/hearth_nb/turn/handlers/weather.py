@@ -20,5 +20,4 @@ class WeatherHandler:
         return HandlerResult(
             reply=weather_early.reply,
             run_finalize_reply=True,
-            record_why=True,
         )

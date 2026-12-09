@@ -89,7 +89,7 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
         final = reply
     elif result.run_finalize_reply:
         memory = ctx.state.memory
-        if memory is None:
+        if memory is None and result.finalize_fallback_document_store:
             memory = document_memory_store(ctx.settings.data_dir)
         final = finalize_turn_reply(
             ctx.user_text,

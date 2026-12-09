@@ -9,7 +9,7 @@ from hearth_nb.turn.registry import registered_handlers
 from hearth_nb.turn.trace_scope import open_trace_scope
 from hearth_nb.turn_trace import start_turn, update_turn
 
-_PRE_TRACE_HANDLER_NAMES = frozenset({"undo", "briefing_setup"})
+_PRE_TRACE_HANDLER_NAMES = frozenset({"briefing_setup"})
 _BEFORE_FETCH_HANDLER_NAMES = frozenset({"capabilities_help"})
 
 

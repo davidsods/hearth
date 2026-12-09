@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
+
+_log = logging.getLogger(__name__)
 
 from nanobot.agent.hook import CompositeHook
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
@@ -205,24 +208,34 @@ class AgentLoopHandler:
                 early_reply=False,
                 doc_filename=ctx.doc_view.filename if ctx.doc_view is not None else None,
             )
-        if result.final_content and not result.error:
-            _remember_turn(
-                ctx.history,
-                ctx.user_text,
-                result.final_content,
-                state=state,
-                doc_view=ctx.doc_view,
-                file_context=ctx.file_context,
-                carry_untrusted=saw_untrusted_history,
-                redact_send_history=send_history_redact,
+        if result.final_content:
+            if not result.error:
+                _remember_turn(
+                    ctx.history,
+                    ctx.user_text,
+                    result.final_content,
+                    state=state,
+                    doc_view=ctx.doc_view,
+                    file_context=ctx.file_context,
+                    carry_untrusted=saw_untrusted_history,
+                    redact_send_history=send_history_redact,
+                )
+            if result.error:
+                _log.warning("Agent turn completed with error after reply: %s", result.error)
+            wrapped = HandlerResult(
+                reply=final,
+                remember_history=False,
+                record_why=False,
+                close_provider=False,
+                skip_turn_completion=True,
             )
+            return wrapped
         if result.error:
             raise RuntimeError(result.error)
-        wrapped = HandlerResult(
-            reply=final,
+        return HandlerResult(
+            reply="",
             remember_history=False,
             record_why=False,
             close_provider=False,
             skip_turn_completion=True,
         )
-        return wrapped

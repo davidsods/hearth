@@ -12,12 +12,10 @@ from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
 from hearth_nb.turn.handlers.skill import SkillEarlyHandler
 from hearth_nb.turn.handlers.send import SendHandler
 from hearth_nb.turn.handlers.spreadsheet import SpreadsheetHandler
-from hearth_nb.turn.handlers.undo import UndoHandler
 from hearth_nb.turn.handlers.weather import WeatherHandler
 from hearth_nb.turn.protocol import Handler
 
 _HANDLERS: tuple[Handler, ...] = (
-    UndoHandler(),
     BriefingSetupHandler(),
     HelpHandler(),
     NotebookHandler(),

@@ -29,7 +29,6 @@ class SkillEarlyHandler:
                 reply=skill_setup.early_reply,
                 run_finalize_reply=True,
                 reset_pref_memory=True,
-                record_why=True,
             )
         if skill_setup.model_user_text is not None:
             ctx.user_message_for_model = skill_setup.model_user_text

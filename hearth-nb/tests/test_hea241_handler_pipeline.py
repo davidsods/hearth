@@ -66,7 +66,6 @@ def _minimal_ctx(settings) -> TurnContext:
 
 def test_handler_order_pinned() -> None:
     assert HANDLER_ORDER == (
-        "undo",
         "briefing_setup",
         "capabilities_help",
         "notebook_early",
@@ -89,10 +88,6 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     rt = trace_db.get_tracing(tracing_settings)
     assert rt is not None
 
-    if handler_name == "undo":
-        monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "0")
-        assert handler.match(ctx) is False
-        return
     if handler_name == "capabilities_help":
         ctx.user_text = "help"
     if handler_name == "send_early":
@@ -163,6 +158,16 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     assert full is not None
     events = rt.store.events_for(turn["trace_id"])
     assert events is not None
+    if handler_name == "preference_early":
+        assert any(ev.get("name") == "why_tool" for ev in (events or []))
+    elif handler_name in {
+        "notebook_early",
+        "weather_early",
+        "everyday_early",
+        "spreadsheet_early",
+        "skill_early",
+    }:
+        assert not any(str(ev.get("name", "")).startswith("why_") for ev in (events or []))
 
 
 @pytest.mark.parametrize("handler_name", [n for n in HANDLER_ORDER if n != "agent_loop"])
@@ -219,7 +224,6 @@ def test_briefing_context_not_leaked_when_undo_shortcut_wins(
 ) -> None:
     """Briefing is set only after undo on main; undo must not inherit prepare-time briefing."""
     from hearth_nb.briefing import runtime as briefing_runtime
-    from hearth_nb.turn.pipeline import run_handler_pipeline
 
     briefing_sets = 0
     real_set = briefing_runtime.set_briefing_turn_context
@@ -232,14 +236,6 @@ def test_briefing_context_not_leaked_when_undo_shortcut_wins(
     monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
     monkeypatch.setattr(briefing_runtime, "set_briefing_turn_context", _track_set)
-    monkeypatch.setattr(
-        "hearth_nb.turn.handlers.undo.try_undo_turn_reply",
-        lambda *a, **k: "Restored preference.",
-    )
-    monkeypatch.setattr(
-        "hearth_nb.turn.handlers.undo.user_message_requests_undo", lambda _: True
-    )
-
     from hearth_nb.turn import prepare as prepare_mod
 
     monkeypatch.setattr(
@@ -254,29 +250,31 @@ def test_briefing_context_not_leaked_when_undo_shortcut_wins(
     assert briefing_runtime.get_briefing_turn_context() is None
 
 
-def test_undo_match_handle_calls_try_undo_once(
-    tracing_settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_undo_shortcut_calls_try_undo_once_and_finalizes(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls = 0
 
     def _spy_undo(*args, **kwargs):
         nonlocal calls
         calls += 1
-        return "undone"
+        return "Undone."
 
     monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
-    monkeypatch.setattr("hearth_nb.turn.handlers.undo.try_undo_turn_reply", _spy_undo)
-    monkeypatch.setattr(
-        "hearth_nb.turn.handlers.undo.user_message_requests_undo", lambda _: True
-    )
-    from hearth_nb.turn.handlers.undo import UndoHandler
+    monkeypatch.setattr("hearth_nb.action_journal.undo_enabled", lambda: True)
+    monkeypatch.setattr("hearth_nb.undo_turn.try_undo_turn_reply", _spy_undo)
+    from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
-    ctx = _minimal_ctx(tracing_settings)
-    ctx.user_text = "undo"
-    handler = UndoHandler()
-    assert handler.match(ctx) is True
-    asyncio.run(handler.handle(ctx))
+    out = complete_undo_immediate_reply(
+        "undo",
+        settings=tracing_settings,
+        history=None,
+        chat_id="undo-once",
+        source_message_id=None,
+    )
     assert calls == 1
+    assert out is not None
+    assert "undone" in out.lower()
 
 
 def test_notebook_match_handle_calls_hook_once(

@@ -39,5 +39,4 @@ class SpreadsheetHandler:
             reset_pref_memory=True,
             reset_fetch=True,
             reset_briefing=True,
-            record_why=True,
         )

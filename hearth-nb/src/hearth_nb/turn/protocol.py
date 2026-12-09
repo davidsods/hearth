@@ -19,7 +19,8 @@ class HandlerResult:
     early_reply_for_why: bool = False
     remember_history: bool = True
     carry_untrusted: bool = False
-    record_why: bool = True
+    record_why: bool = False
+    finalize_fallback_document_store: bool = False
     close_provider: bool = True
     skip_turn_completion: bool = False
     tools_invoked: list[str] | None = None

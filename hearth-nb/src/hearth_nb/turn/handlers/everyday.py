@@ -24,5 +24,4 @@ class EverydayHandler:
             reply=everyday_setup.early_reply,
             run_finalize_reply=True,
             reset_pref_memory=True,
-            record_why=True,
         )

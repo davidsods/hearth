@@ -31,5 +31,5 @@ class NotebookHandler:
         return HandlerResult(
             reply=notebook_reply,
             run_finalize_reply=True,
-            record_why=True,
+            finalize_fallback_document_store=True,
         )
