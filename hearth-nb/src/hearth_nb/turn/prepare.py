@@ -130,6 +130,54 @@ async def prepare_turn_context(
             )
             return ctx, pending_reply, send_approval_turn, None
 
+    from hearth_nb.flags import goals_enabled
+
+    if (
+        goals_enabled()
+        and model_user_text is None
+        and inbound_document_view is None
+        and not uploaded_file_context
+    ):
+        from hearth_nb.goals import goal_reply
+        from hearth_nb.reply_sanitize import sanitize_assistant_reply
+
+        goal = goal_reply(
+            settings.data_dir,
+            chat_id,
+            user_text,
+            source_message_id,
+            reply_target_text,
+            can_schedule=trace_channel == "telegram",
+        )
+        if goal is not None:
+            from hearth_nb.app import _remember_turn
+
+            sanitized = sanitize_assistant_reply(goal)
+            _remember_turn(history, user_text, sanitized)
+            ctx = TurnContext(
+                user_text=user_text,
+                settings=settings,
+                config=config,
+                chat_id=chat_id,
+                trace_channel=trace_channel,
+                history=history,
+                turn_route=turn_route or TurnRoute(),
+                provider=provider,
+                registry=registry or ToolRegistry(),
+                approval_gate=approval_gate,
+                state=integrity_state or TurnIntegrityState(user_text=user_text),
+                prior_messages=prior_messages,
+                channel_deliveries=channel_deliveries,
+                system_prompt=system_prompt,
+                model_user_text=model_user_text,
+                doc_view=None,
+                file_context=None,
+                source_message_id=source_message_id,
+                reply_target_text=reply_target_text,
+                user_id=user_id,
+            )
+            return ctx, None, False, sanitized
+
     from hearth_nb import app as hearth_app
 
     turn_route = turn_route or await hearth_app.resolve_turn_route(
