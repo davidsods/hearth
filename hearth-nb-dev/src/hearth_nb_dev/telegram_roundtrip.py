@@ -1396,54 +1396,62 @@ class TelethonRoundTripClient:
         )
 
     async def send_observed(self, bot: str, case: RoundtripCase) -> InboundReply:
-        """Send ``case.message`` and watch every bot message for the turn.
+        """Collect observed text versions until a reply arrives and the chat settles.
 
-        Keeps messages that are deleted later. Returns once something was seen and nothing
-        new arrived for ``settle_s``. Text: ``SEEN n=<kept> status=<deleted> :: a || b``,
-        in message-id order; ``status`` counts messages that vanished from the chat.
+        `n` and `status` count live and deleted messages respectively.
+        Text versions are emitted in message-ID order, then in observation order.
         """
+        from hearth_nb.channels.telegram_progress import is_progress_status_line
+
         entity = self._lanes.get(bot) or await self._raw.get_entity(bot)
         baseline = 0
         for msg in await self._chat_messages(entity, limit=5):
             baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
         sent_at = time.time()
         started = time.perf_counter()
-        await self._raw.send_message(entity, case.message)
-        seen: dict[int, str] = {}
-        live: set[int] = set()
-        first_at: float | None = None
-        last_new = time.monotonic()
-        deadline = last_new + case.reply_timeout_s
+        await self._raw.send_message(entity, case.trace_message)
+        seen: dict[int, dict[str, None]] = {}
+        reply_at: dict[int, float] = {}
+        live: dict[int, str] = {}
+        last_change = time.monotonic()
+        deadline = last_change + case.reply_timeout_s
         while True:
-            live = set()
+            current: dict[int, str] = {}
             for msg in await self._chat_messages(entity, limit=20):
                 if not self._incoming_from_peer(msg, entity):
                     continue
                 mid = int(getattr(msg, "id", 0) or 0)
                 if mid <= baseline:
                     continue
-                live.add(mid)
                 body = self._message_body(msg)
-                if mid not in seen or (body.strip() and not seen[mid].strip()):
-                    last_new = time.monotonic()
-                    seen[mid] = body
-                    if first_at is None and body.strip():
-                        first_at = time.perf_counter() - started
-            if seen and time.monotonic() - last_new >= case.settle_s:
+                current[mid] = body
+                if body.strip():
+                    seen.setdefault(mid, {})[body] = None
+            now = time.monotonic()
+            if current != live:
+                last_change = now
+                live = current
+            elapsed = time.perf_counter() - started
+            reply_at = {
+                mid: reply_at.get(mid, elapsed)
+                for mid, body in live.items()
+                if body.strip() and not is_progress_status_line(body.strip())
+            }
+            if reply_at and (now - last_change >= case.settle_s or now >= deadline):
                 break
-            if time.monotonic() >= deadline:
-                if not seen:
-                    raise ReplyTimeout(case.reply_timeout_s, last_bot_message_id=None)
-                break
-            await asyncio.sleep(self._poll_s)
-        texts = [(k, v) for k, v in sorted(seen.items()) if v.strip()]
-        deleted = sum(1 for k, _ in texts if k not in live)
-        text = f"SEEN n={len(texts) - deleted} status={deleted} :: " + " || ".join(
-            v for _, v in texts
+            if now >= deadline:
+                raise ReplyTimeout(
+                    case.reply_timeout_s,
+                    last_bot_message_id=max(live.keys() | seen.keys(), default=None),
+                )
+            await asyncio.sleep(min(self._poll_s, deadline - now))
+        deleted = sum(mid not in live for mid in seen)
+        text = f"SEEN n={len(seen) - deleted} status={deleted} :: " + " || ".join(
+            body for mid in sorted(seen) for body in seen[mid]
         )
         return InboundReply(
             text=text,
-            latency_s=first_at if first_at is not None else time.perf_counter() - started,
+            latency_s=min(reply_at.values()),
             sent_at=sent_at,
         )
 

@@ -13,6 +13,7 @@ import contextlib
 import contextvars
 import logging
 import os
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -53,6 +54,15 @@ def safe_tool_status_line(tool_name: str) -> str:
     if name.startswith("mcp_"):
         return "Using an integration..."
     return _STATUS_BY_TOOL.get(name, "Working...")
+
+
+def is_progress_status_line(text: str) -> bool:
+    """Recognize the standalone status copy sent by this channel."""
+    return (
+        text in _STATUS_BY_TOOL.values()
+        or text in {safe_tool_status_line(""), safe_tool_status_line("mcp_"), "Researching..."}
+        or re.fullmatch(r"Searching [0-9]+ of [0-9]+", text) is not None
+    )
 
 
 class TelegramTurnProgress:
