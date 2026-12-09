@@ -19,7 +19,7 @@ from hearth_nb.directions.runtime import (
     validate_travel_time_args,
     wrap_directions_tool_body,
 )
-from hearth_nb.egress_policy import to_thread_with_context, tool_call_id_context
+from hearth_nb.egress_policy import local_only_egress_tool, to_thread_with_context
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 
 _MODE_ENUM = ["driving", "walking", "transit", "drive", "walk"]
@@ -81,7 +81,7 @@ class TravelTimeTool(Tool):
             )
         except ValueError as exc:
             return ToolResult(f"TOOL_ERROR: {exc}")
-        with tool_call_id_context():
+        with local_only_egress_tool(self.name):
             body = await to_thread_with_context(
                 run_travel_time,
                 destination=dest,
@@ -126,7 +126,7 @@ class SearchNearbyTool(Tool):
             cat = validate_search_nearby_args(category=cat)
         except ValueError as exc:
             return ToolResult(f"TOOL_ERROR: {exc}")
-        with tool_call_id_context():
+        with local_only_egress_tool(self.name):
             body = await to_thread_with_context(run_search_nearby, category=cat)
         return ToolResult(wrap_directions_tool_body(body))
 

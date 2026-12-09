@@ -48,7 +48,12 @@ SHORTCUT_EGRESS_NOTE = (
     "messages, open URLs, or call other apps. An empty host list does not mean "
     "the run stayed on-device."
 )
-LOCAL_ONLY_EGRESS_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
+LOCAL_ONLY_EGRESS_TOOLS = frozenset({
+    "list_shortcuts",
+    "run_shortcut",
+    "travel_time",
+    "search_nearby",
+})
 TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
 CHANNEL_EGRESS = frozenset({"telegram"})
 _SAMPLER_CALLER_WINDOW = timedelta(seconds=5)
@@ -346,14 +351,18 @@ def user_egress_tool(
 
 @contextmanager
 def local_only_egress_tool(tool: str) -> Iterator[None]:
-    """Record a shortcut CLI span with no declared egress hosts.
+    """Record a subprocess CLI tool span with no declared egress hosts.
 
     ``list_shortcuts`` only reads names on this Mac. ``run_shortcut`` can reach the network
     because the shortcut itself may send messages, open URLs, or call other apps.
+    ``travel_time`` / ``search_nearby`` may reach Apple Maps via the MapKit helper.
     An empty host list does not mean the run stayed on-device.
     """
     if tool not in LOCAL_ONLY_EGRESS_TOOLS:
-        raise ValueError(f"{tool!r} is not a shortcut CLI span ({SHORTCUT_EGRESS_NOTE})")
+        raise ValueError(
+            f"{tool!r} is not a subprocess CLI span "
+            f"({SHORTCUT_EGRESS_NOTE} {MAPKIT_DIRECTIONS_EGRESS_NOTE})"
+        )
     call_id = secrets.token_hex(8)
     log_tool_phase("start", tool, call_id=call_id, egress_hosts=())
     token = _TOOL_CALL_ID.set(call_id)
