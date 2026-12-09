@@ -107,34 +107,46 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Production fetch path: redirect recording + post-hoc summarize (audit-only policy)."""
+    """OS-egress proxy fetch path: per-hop redirect IPC + audit logging."""
     import hearth_nb.web_search_runtime as runtime
 
     log = tmp_path / "redirect-chain.jsonl"
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", "18443")
     assert maybe_install_egress_logger() is True
 
-    def _mock_get(
-        url: str,
-        *,
-        follow_redirects: bool = True,
-        timeout: float = 8.0,
-        headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
-        from hearth_nb.web_search_runtime import HEARTH_HTTP_USER_AGENT
+    from hearth_nb.web_search_runtime import HEARTH_HTTP_USER_AGENT
 
-        assert headers == {"User-Agent": HEARTH_HTTP_USER_AGENT}
-        del follow_redirects, timeout
-        first = httpx.Request("GET", "https://example.com/start")
-        second = httpx.Request("GET", "https://cdn.example.com/final")
-        hop = httpx.Response(
-            302,
-            request=first,
-            headers={"location": "https://cdn.example.com/final"},
+    def _response_for_url(url: str) -> httpx.Response:
+        if url == "https://example.com/start":
+            return httpx.Response(
+                302,
+                request=httpx.Request("GET", url),
+                headers={"location": "https://cdn.example.com/final"},
+            )
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            text="<p>ok</p>",
         )
-        return httpx.Response(200, request=second, text="<p>ok</p>", history=[hop])
 
-    monkeypatch.setattr(runtime.httpx, "get", _mock_get)
+    class _MockClient:
+        def __init__(self, *, follow_redirects: bool, headers: dict[str, str], **kwargs: object) -> None:
+            assert follow_redirects is False
+            assert headers == {"User-Agent": HEARTH_HTTP_USER_AGENT}
+            del kwargs
+
+        def __enter__(self) -> _MockClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get(self, url: str, **kwargs: object) -> httpx.Response:
+            del kwargs
+            return _response_for_url(url)
+
+    monkeypatch.setattr(runtime.httpx, "Client", _MockClient)
     result = asyncio.run(ResearchWebPageTool().execute("https://example.com/start"))
     assert "ok" in str(result)
 

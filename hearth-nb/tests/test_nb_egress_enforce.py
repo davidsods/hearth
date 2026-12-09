@@ -23,10 +23,16 @@ import hearth_nb.egress_enforce as egress_enforce_mod
 
 @pytest.fixture(autouse=True)
 def _guard_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.egress_proxy_client import reset_permit_ipc_client_for_tests
+
     monkeypatch.delenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", raising=False)
     monkeypatch.delenv("HEARTH_EGRESS_EVAL_MODE", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_FD", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_HANDOFF_TOKEN", raising=False)
+    reset_permit_ipc_client_for_tests()
     uninstall_egress_enforce_for_tests()
     yield
+    reset_permit_ipc_client_for_tests()
     uninstall_egress_enforce_for_tests()
 
 
@@ -51,6 +57,18 @@ def _stop_after_guard(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...
     maybe_install_egress_enforce()
     monkeypatch.setattr(egress_enforce_mod, "_orig_create_connection", _fake)
     return seen
+
+
+def test_tool_context_resets_when_proxy_registration_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", "/nonexistent/hearth-egress-permit.sock")
+    from hearth_nb.egress_enforce import active_proxy_span_id
+
+    with pytest.raises(RuntimeError, match="egress proxy refused"):
+        with user_egress_tool("research_web_page", declared_hosts=("example.com",)):
+            pass
+    assert egress_enforce_mod._ACTIVE_TOOL.get() is None
+    assert active_proxy_span_id() is None
 
 
 def test_enforce_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:

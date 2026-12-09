@@ -42,33 +42,49 @@ def test_os_egress_flag_explicit_on(monkeypatch: pytest.MonkeyPatch, value: str)
     assert os_egress_enforce_enabled() is True
 
 
-def test_render_sandbox_profile_denies_unknown_remote() -> None:
+def test_render_sandbox_profile_proxy_loopback_no_per_ip() -> None:
+    import re
+
     from hearth_nb.egress_policy import sbpl_loopback_port_allow_rule
-    from hearth_nb.os_egress import profile_includes_ollama_loopback
     from hearth_nb.os_egress import profile_disallows_broad_loopback
+    from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
+    from hearth_nb.os_egress import profile_remote_ip_rules_include_port
+    from hearth_nb.os_egress import profile_includes_egress_proxy_loopback
+    from hearth_nb.os_egress import profile_includes_ollama_loopback
+    from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
     from hearth_nb.os_egress import render_sandbox_profile
 
-    text = render_sandbox_profile(frozenset({"203.0.113.10"}), ollama_port=11434)
+    text = render_sandbox_profile(
+        allow_remote_hosts=True,
+        ollama_port=11434,
+        proxy_port=18443,
+    )
     assert "(deny network-outbound)" in text
     assert profile_disallows_broad_loopback(text)
     assert profile_includes_ollama_loopback(text, 11434)
+    assert profile_includes_egress_proxy_loopback(text, 18443)
     assert sbpl_loopback_port_allow_rule(11434) in text
-    assert '(allow network-outbound (remote ip "203.0.113.10"))' in text
-    assert "127.0.0.1" not in text
+    assert sbpl_loopback_port_allow_rule(18443) in text
+    assert profile_omits_per_ip_remote_rules(text)
+    assert profile_excludes_wildcard_remote_ports(text)
+    assert profile_remote_ip_rules_include_port(text)
+    assert re.search(r'remote ip "[0-9]', text) is None
+    assert "/private/var/run/mDNSResponder" in text
     assert "api.openai.com" not in text
 
 
-def test_sbpl_skips_loopback_infrastructure_ips() -> None:
-    from hearth_nb.egress_policy import sbpl_remote_ip_allow_rule, sbpl_remote_ip_host_token
-
-    assert sbpl_remote_ip_host_token("127.0.0.1") == "localhost"
-    assert sbpl_remote_ip_host_token("::1") == "localhost"
-    assert sbpl_remote_ip_allow_rule("127.0.0.1") is None
+def test_render_sandbox_profile_local_only_omits_remote_ports() -> None:
+    from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
     from hearth_nb.os_egress import render_sandbox_profile
 
-    text = render_sandbox_profile(frozenset({"127.0.0.1", "203.0.113.10"}), ollama_port=11434)
-    assert '(allow network-outbound (remote ip "203.0.113.10"))' in text
-    assert "127.0.0.1" not in text
+    text = render_sandbox_profile(allow_remote_hosts=False, ollama_port=11434)
+    assert profile_excludes_wildcard_remote_ports(text)
+    assert "mDNSResponder" not in text
+
+
+def test_verify_script_default_proxy_port_differs_from_test_bot() -> None:
+    verify = (_REPO_ROOT / "scripts" / "verify-os-egress.sh").read_text(encoding="utf-8")
+    assert 'PROXY_PORT="${HEARTH_NB_EGRESS_PROXY_PORT:-18444}"' in verify
 
 
 def test_wrap_script_bash_n_syntax_check() -> None:
@@ -125,12 +141,18 @@ def test_baseline_hosts_include_telegram_and_search() -> None:
 def test_write_profile_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("hearth_nb.os_egress._resolve_host_ips", _fake_resolve)
+    from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
+    from hearth_nb.os_egress import profile_omits_per_ip_remote_rules
+    from hearth_nb.os_egress import profile_remote_ip_rules_include_port
     from hearth_nb.os_egress import write_sandbox_profile
 
     path = write_sandbox_profile(tmp_path / "os-egress.sb")
     text = path.read_text(encoding="utf-8")
     assert "(version 1)" in text
     assert path.is_file()
+    assert profile_omits_per_ip_remote_rules(text)
+    assert profile_excludes_wildcard_remote_ports(text)
+    assert profile_remote_ip_rules_include_port(text)
 
 
 def test_write_profile_fails_when_critical_host_unresolved(
@@ -212,20 +234,18 @@ def test_nb_test_plist_enables_os_egress_wrap() -> None:
     assert "HEARTH_EGRESS_LOG" in plist
 
 
-def test_wrap_script_unsets_proxy_env_vars() -> None:
+def test_wrap_script_configures_localhost_egress_proxy() -> None:
     text = _WRAP.read_text(encoding="utf-8")
-    for var in (
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-        "no_proxy",
-    ):
-        assert var in text
-    assert "_strip_proxy_env" in text
+    assert "hearth_nb.egress_proxy serve" in text
+    assert "HEARTH_NB_EGRESS_PROXY_PORT" in text
+    assert "HEARTH_NB_EGRESS_PERMIT_SOCKET" in text
+    assert "unset HEARTH_NB_EGRESS_PROXY_TOKEN" in text
+    assert "HTTP_PROXY=" in text
+    assert 'NO_PROXY="127.0.0.1,localhost,::1"' in text
+    assert "[::1]" not in text.split("NO_PROXY=")[1].split("\n")[0]
+    assert "_strip_foreign_proxy_env" in text
+    assert "trap _stop_proxy EXIT" in text
+    assert "trap _stop_proxy EXIT INT TERM" not in text
 
 
 def test_wrap_removes_profile_when_os_egress_disabled(tmp_path: Path) -> None:
@@ -267,19 +287,21 @@ def test_main_refuses_without_sandbox_marker_when_os_enforce_on(
         assert "macOS" in proc.stderr
 
 
-def test_local_only_policy_documents_residual_ip_snapshot_risks() -> None:
+def test_local_only_policy_documents_egress_proxy() -> None:
     text = _POLICY_DOC.read_text(encoding="utf-8")
     assert "Residual risks" in text
     assert "DNS rebinding" in text
-    assert "profile refresh" in text.lower()
+    assert "egress proxy" in text.lower() or "CONNECT proxy" in text
+    assert "HEARTH_NB_OS_EGRESS_SBPL_WILDCARD_PORTS" not in text
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS-only")
-def test_wrap_strips_http_proxy_before_child_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_wrap_sets_hearth_proxy_for_sandboxed_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("hearth_nb.os_egress._resolve_host_ips", _fake_resolve)
     env = os.environ.copy()
     env["HEARTH_DATA_DIR"] = str(tmp_path)
     env["HEARTH_NB_OS_EGRESS_ENFORCE"] = "1"
+    env["HEARTH_NB_EGRESS_PROXY_PORT"] = "18443"
     env["HTTP_PROXY"] = "http://127.0.0.1:9999/"
     env["PYTHONPATH"] = f"{_NB_SRC}{os.pathsep}{env.get('PYTHONPATH', '')}"
     proc = subprocess.run(
@@ -295,7 +317,7 @@ def test_wrap_strips_http_proxy_before_child_runs(tmp_path: Path, monkeypatch: p
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == "<unset>"
+    assert proc.stdout.strip() == "http://127.0.0.1:18443"
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS-only")
@@ -418,3 +440,63 @@ def test_verify_os_egress_script_exists() -> None:
 
 def test_sandbox_active_marker_constant_documented_in_wrap() -> None:
     assert "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE" in _WRAP.read_text(encoding="utf-8")
+
+
+def test_launch_sandbox_forwards_signals_to_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    from hearth_nb.os_egress import _cli_launch_sandbox
+
+    sent: list[int] = []
+
+    class _FakeProc:
+        def poll(self) -> None:
+            return None
+
+        def wait(self) -> int:
+            return 0
+
+        def send_signal(self, sig: int) -> None:
+            sent.append(sig)
+
+    registered: list[tuple[int, object]] = []
+
+    def _record_signal(sig: int, handler: object) -> object:
+        registered.append((sig, handler))
+        return signal.SIG_DFL
+
+    monkeypatch.setattr(signal, "signal", _record_signal)
+    monkeypatch.setattr(
+        "hearth_nb.os_egress.subprocess.Popen",
+        lambda *args, **kwargs: _FakeProc(),
+    )
+    monkeypatch.setattr(
+        "hearth_nb.os_egress.sandbox_exec_argv",
+        lambda cmd, profile: ["true"],
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_client.dup_permit_socket_to_fd",
+        lambda fd: None,
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_client.permit_ipc_handoff_on_fd",
+        lambda fd, token: None,
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_handoff.read_launch_handoff_token",
+        lambda: "tok",
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_handoff.consume_launch_handoff_token_file",
+        lambda: None,
+    )
+
+    class _Args:
+        profile = "/tmp/fake.sb"
+        cmd = ["--", "true"]
+
+    assert _cli_launch_sandbox(_Args()) == 0
+    term_handlers = [handler for sig, handler in registered if sig == signal.SIGTERM]
+    assert term_handlers
+    term_handlers[0](signal.SIGTERM, None)
+    assert signal.SIGTERM in sent
