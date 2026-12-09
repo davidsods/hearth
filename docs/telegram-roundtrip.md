@@ -15,6 +15,8 @@ about two minutes on an M-series Mac), waits for each reply, and checks:
 `make roundtrip CASES=smoke REPEATS=3`.
 
 Nightly coverage: [`evals/roundtrip/full.yaml`](../evals/roundtrip/full.yaml) (`CASES=full`).
+
+Long soak (HEA-181, nb-test only): [`evals/roundtrip/SOAK.md`](../evals/roundtrip/SOAK.md).
 Document sends (Telethon `send_file` + optional caption):
 [`evals/roundtrip/documents.yaml`](../evals/roundtrip/documents.yaml).
 Pass tokens must appear only in the file body (HEA-184), not in the caption; CI

@@ -241,9 +241,17 @@ def _parse_nearby_json(data: dict[str, Any]) -> NearbyPlaceResult:
     )
 
 
+def _directions_use_fake_env_enabled() -> bool:
+    if os.environ.get("HEARTH_NB_DIRECTIONS_USE_FAKE") != "1":
+        return False
+    if "pytest" in sys.modules:
+        return True
+    return os.environ.get("HEARTH_EGRESS_EVAL_MODE") == "1"
+
+
 def active_directions_backend() -> DirectionsProvider:
     if _backend_override is not None:
         return _backend_override
-    if os.environ.get("HEARTH_NB_DIRECTIONS_USE_FAKE") == "1":
+    if _directions_use_fake_env_enabled():
         return FakeDirectionsProvider()
     return MapKitSubprocessProvider()
