@@ -20,6 +20,12 @@ _SEND_TO = re.compile(
     r"^\s*send\s+(?:an?\s+)?(?:email|message)\s+to\s+(.+?)[:\s]+(.+)\s*$",
     re.IGNORECASE | re.DOTALL,
 )
+_SEND_SAYING = re.compile(
+    r"^\s*(?:(?:please|pls|can you|could you|would you)\s+)*"
+    r"send\s+(?:an?\s+)?(?:email|message)\s+to\s+(.+?)\s+"
+    r"(?:saying|that\s+says|telling\s+(?:them|him|her)|with\s+the\s+message)[:\s]+(.+?)\s*[?.!]*\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 def parse_user_send_phrase(text: str) -> SendRequest | None:
@@ -50,7 +56,7 @@ def parse_user_send_phrase(text: str) -> SendRequest | None:
             )
         except SendValidationError:
             return None
-    m = _SEND_TO.match(stripped)
+    m = _SEND_SAYING.match(stripped) or _SEND_TO.match(stripped)
     if m:
         target = m.group(1).strip()
         body = m.group(2).strip()
@@ -106,7 +112,7 @@ def user_message_requests_nb_send(text: str) -> bool:
         return True
     if _EMAIL_THAT.match(stripped):
         return True
-    if _SEND_TO.match(stripped):
+    if _SEND_TO.match(stripped) or _SEND_SAYING.match(stripped):
         return True
     if "send a message" in low or "send message" in low:
         return True
