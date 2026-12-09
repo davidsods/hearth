@@ -68,7 +68,25 @@ _STRICT_RETRY = (
 
 _HONEST_MISS = "I could not find that in the document."
 
+_EXACT_TOKEN_REQUEST = re.compile(
+    r"what (?:token(?: string)? appears|is the token(?: string)?) "
+    r"in (?:this|the) (?:file|document|pdf|attachment)\?\s*"
+    r"(?:reply|answer|respond) with only (?:that|the) token[.!]?",
+    re.IGNORECASE,
+)
+_STANDALONE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
+
 _EMPTY_CLAIMS_FLAG = "HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED"
+
+
+def literal_document_token(
+    user_text: str, *, document_excerpt: str, read_was_partial: bool
+) -> str | None:
+    """Return the single literal from a full document for an exact token request."""
+    if read_was_partial or not _EXACT_TOKEN_REQUEST.fullmatch(user_text.strip()):
+        return None
+    candidate = document_excerpt.strip()
+    return candidate if _STANDALONE_TOKEN.fullmatch(candidate) else None
 
 
 def _empty_claim_remediation_enabled() -> bool:
