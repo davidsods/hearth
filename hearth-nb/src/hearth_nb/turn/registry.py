@@ -9,6 +9,7 @@ from hearth_nb.turn.handlers.greeting import GreetingHandler
 from hearth_nb.turn.handlers.help import HelpHandler
 from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
 from hearth_nb.turn.handlers.meal import MealHandler
+from hearth_nb.turn.handlers.named_list import NamedListReadHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
@@ -41,6 +42,7 @@ _HANDLERS: tuple[Handler, ...] = (
     PreferenceEarlyHandler(),
     RewriteSetupHandler(),
     SkillEarlyHandler(),
+    NamedListReadHandler(),
     AgentLoopHandler(),
 )
 

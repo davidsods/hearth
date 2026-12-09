@@ -84,6 +84,7 @@ def test_handler_order_pinned() -> None:
         "preference_early",
         "rewrite_setup",
         "skill_early",
+        "named_list_read",
         "agent_loop",
     )
 

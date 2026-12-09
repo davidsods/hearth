@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from nanobot.providers.base import LLMResponse, ToolCallRequest
 
+from hearth_nb import tracing
+from hearth_nb.app import HearthOllamaProvider, chat, load_settings
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 from hearth_nb.lists.runtime import (
@@ -73,3 +77,55 @@ def test_approval_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert "APPROVAL_REQUIRED" not in str(asyncio.run(add.execute(list_name="todo", items=["a"])))
     assert "APPROVAL_REQUIRED" in str(asyncio.run(clear.execute(list_name="todo", summary="clear")))
+
+
+def test_show_groceries_reads_current_list_and_traces_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    settings = load_settings()
+    model = AsyncMock(
+        side_effect=[
+            LLMResponse(
+                content=None,
+                tool_calls=[
+                    ToolCallRequest(
+                        id="add-1",
+                        name="add_to_list",
+                        arguments={"list_name": "groceries", "items": ["milk", "eggs"]},
+                    )
+                ],
+                finish_reason="tool_calls",
+            ),
+            LLMResponse(content="Milk and eggs added."),
+            # The failing turn can answer from history and skip read_list.
+            LLMResponse(content="Your list has milk and eggs."),
+            LLMResponse(content="Your list has milk and eggs."),
+        ]
+    )
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream_with_retry", model)
+
+    async def round_trip() -> tuple[str, str]:
+        await chat("add milk and eggs to my groceries list", settings=settings, chat_id="list-owner")
+        reply = await chat("what's on my groceries list", settings=settings, chat_id="list-owner")
+        empty = await chat("What’s on my groceries list?", settings=settings, chat_id="other-chat")
+        return reply, empty
+
+    reply, empty = asyncio.run(round_trip())
+    assert "milk" in reply and "eggs" in reply
+    runtime = tracing.get_tracing(settings)
+    assert runtime is not None
+    added, recalled, other_chat = reversed(runtime.store.recent_turns(3))
+    assert added["tools_invoked"] == ["add_to_list"]
+    assert recalled["tools_invoked"] == ["read_list"]
+    assert other_chat["tools_invoked"] == ["read_list"]
+    assert empty == "groceries is empty."
+    assert model.await_count == 2
