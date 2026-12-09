@@ -7,11 +7,14 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from fractions import Fraction
+from html.parser import HTMLParser
+from unicodedata import normalize
 
 from hearth_nb.documents.sanitize import sanitize_document_text
-from hearth_nb.fetch_relevance import select_relevant_fetch_excerpt
+from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE
 from hearth_nb.flags import flag_env_value
 from hearth_nb.lists.runtime import SQLiteNamedListsStore, nb_lists_enabled
 from hearth_nb.photos.prompt import excerpt_from_latest_current_image_text
@@ -19,7 +22,6 @@ from hearth_nb.prompts.loader import web_research_enabled_from_env
 from hearth_nb.research_url_policy import urls_from_user_text
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
-from hearth_nb.tools.web import ResearchWebPageTool
 from hearth_nb.url_prefetch import url_prefetch_user_message
 from hearth_nb.web_turn_context import live_fetched_plaintext
 
@@ -46,6 +48,30 @@ _RECIPE = re.compile(
 _SERVES = re.compile(r"\b(?:serves|servings|yield)[: ]+([0-9]{1,3})\b|\b([0-9]{1,3}) servings?\b", re.I)
 _WORDS = ("one", "two", "three", "four", "five", "six", "seven")
 _FAILURE = "I couldn't read a usable meal plan or ingredient list. Please try again."
+_AMOUNT = r"[0-9]{1,5}(?:[./][0-9]{1,5})?"
+_VULGAR = "¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+_SOURCE_AMOUNT = re.compile(
+    rf"(?P<amount>[0-9]{{1,5}} [0-9]{{1,5}}/[0-9]{{1,5}}|"
+    rf"(?:[0-9]{{1,5}} ?)?[{_VULGAR}]|{_AMOUNT}) (?P<rest>.+)"
+)
+_SOURCE_UNIT = re.compile(
+    r"(fluid ounces?|fl oz\.?|cups?|tablespoons?|tbsp\.?|teaspoons?|tsp\.?|"
+    r"ounces?|oz\.?|pounds?|lbs?\.?|grams?|g|kilograms?|kg|milligrams?|mg|"
+    r"millilit(?:er|re)s?|ml|lit(?:er|re)s?|l|quarts?|qt\.?|pints?|pt\.?|"
+    r"gallons?|gal\.?|cloves?|cans?|pinch(?:es)?|bunch(?:es)?|"
+    r"sticks?|slices?|sprigs?|packages?|packets?|pieces?) (.+)"
+)
+_ATTACHED_UNIT = re.compile(r"^([0-9]{1,5}(?:\.[0-9]{1,5})?)(?=(?:kg|mg|g|ml|l|oz|lbs?) )")
+# A quantity left inside an ingredient name cannot be scaled in code ("2%" is not one).
+_NAME_QUANTITY = re.compile(
+    rf"[{_VULGAR}]|\d(?![\d%])|^(?:one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"eleven|twelve|half|dozen)\b"
+)
+_HTML = re.compile(r"</?(?:html|body|div|p|li|ul|ol|br|h[1-6]|table|tr|span)\b[^<>]*>", re.I)
+_BLOCK_TAGS = frozenset(
+    "article body br dd div dl dt footer h1 h2 h3 h4 h5 h6 head header hr html li main nav "
+    "ol p section table tbody td th thead title tr ul".split()
+)
 _RULES = """You are a local meal planner. Return only a JSON object with exactly these keys:
 {"dinners": ["Meal name"], "ingredients": [["2", "cups", "rice"]]}
 Each ingredient is [quantity, unit, name]. All three are strings. Express quantities as
@@ -66,6 +92,71 @@ class MealRequest:
     photo: bool = False
     urls: frozenset[str] = frozenset()
     inline: str = ""
+
+
+class _VisibleLines(HTMLParser):
+    """Visible page text with one line per block element."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+        self._hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in ("script", "style"):
+            self._hidden += 1
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style"):
+            self._hidden = max(0, self._hidden - 1)
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden:
+            self.parts.append(re.sub(r"\s+", " ", data))
+
+
+def _page_lines(page: str) -> str:
+    """Whole lines of a fetched page; a line cut by excerpting could change a quantity."""
+    cut = len(page) >= 31_500
+    kept: list[str] = []
+    drop_next = False
+    for line in page.splitlines():
+        marker = line.strip()
+        if marker.startswith("[…") or (marker and marker in FETCH_TRUNCATION_NOTE):
+            if kept and not drop_next:
+                kept.pop()
+            drop_next, cut = True, False
+        elif drop_next:
+            drop_next = False
+        else:
+            kept.append(line)
+    page = "\n".join(kept[:-1] if cut else kept)
+    if not _HTML.search(page):
+        return page
+    html = _VisibleLines()
+    try:
+        html.feed(page)
+        html.close()
+    except AssertionError:
+        return ""  # Unparseable markup is not a trustworthy ingredient source.
+    lines = (" ".join(line.split()) for line in "".join(html.parts).split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
+def _fit_recipe(page: str) -> str:
+    """Bring a long page's ingredient section, and its serving count, within the model budget."""
+    if len(page) <= 6000:
+        return page
+    heading = re.search(r"(?im)^.{0,40}\bingredients\b.{0,20}$", page)
+    if heading is None:
+        return page
+    serves = _SERVES.search(page)
+    prefix = f"Serves {serves[1] or serves[2]}\n" if serves else ""
+    return prefix + page[heading.start():]
 
 
 def meal_request(text: str) -> MealRequest | None:
@@ -93,6 +184,36 @@ def _text(value: object, limit: int) -> str:
     return cleaned
 
 
+def _recipe_ingredients(source: str) -> Counter[tuple[Fraction | None, str, str]]:
+    """Read literal ingredient lines, leaving unsupported measurements unverified."""
+    ingredients: Counter[tuple[Fraction | None, str, str]] = Counter()
+    for line in source.splitlines():
+        line = " ".join(line.casefold().split())
+        line = re.sub(r"^(?:[-*] |• *)", "", line)
+        if not line or _SERVES.search(line):
+            continue
+        line = _ATTACHED_UNIT.sub(r"\1 ", line)
+        amount, unit, name = None, "", line
+        if match := _SOURCE_AMOUNT.fullmatch(line):
+            raw, name = match["amount"], match["rest"]
+            if re.match(r"(?:[-–—]|to [0-9])", name):
+                continue
+            try:
+                if raw[-1] in _VULGAR:
+                    fraction = normalize("NFKC", raw[-1]).replace("⁄", "/")
+                    amount = int(raw[:-1].strip() or "0") + Fraction(fraction)
+                else:
+                    amount = sum(map(Fraction, raw.split()), Fraction())
+            except ZeroDivisionError:
+                continue
+            if measure := _SOURCE_UNIT.fullmatch(name):
+                unit, name = measure.groups()
+        elif line[0].isnumeric():
+            continue
+        ingredients[amount, unit, name] += 1
+    return ingredients
+
+
 def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[str], list[str]]:
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw.strip(), re.S | re.I)
     payload = json.loads(fenced[1] if fenced else raw)
@@ -106,7 +227,7 @@ def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[st
         raise ValueError("duplicate dinner")
     if not isinstance(ingredients, list) or not 0 <= len(ingredients) <= 60 or (not count and not ingredients):
         raise ValueError("invalid ingredients")
-    source = " ".join(source.casefold().split())
+    source_ingredients = _recipe_ingredients(source) if not count else Counter()
     totals: dict[tuple[str, str], Fraction | None] = {}
     for row in ingredients:
         if not isinstance(row, list) or len(row) != 3 or not all(isinstance(field, str) for field in row):
@@ -114,14 +235,21 @@ def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[st
         amount, unit, name = row
         name = _text(name, 70).casefold()
         unit = _text(unit, 24).casefold() if unit else ""
-        if not count and not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", source):
-            raise ValueError("ingredient missing from source")
         key = (name, unit)
         quantity = None
         if amount:
-            if not re.fullmatch(r"\d{1,5}(?:[./]\d{1,5})?", amount):
+            if not re.fullmatch(_AMOUNT, amount):
                 raise ValueError("invalid quantity")
-            quantity = Fraction(amount) * scale
+            quantity = Fraction(amount)
+        if not count:
+            ingredient = (quantity, unit, name)
+            if not source_ingredients[ingredient]:
+                raise ValueError("ingredient measurement missing from source")
+            source_ingredients[ingredient] -= 1
+            if scale != 1 and _NAME_QUANTITY.search(name):
+                raise ValueError("quantity cannot be scaled")
+        if quantity is not None:
+            quantity *= scale
             if not 0 < quantity <= 100_000:
                 raise ValueError("invalid quantity")
             quantity += totals.get(key) or 0
@@ -135,7 +263,7 @@ def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[st
 
 async def run_meal_turn(
     request: MealRequest, user_text: str, *, provider, settings, memory, chat_id, source_message_id,
-    file_context, document_excerpt, reply_target_text, state, tracing_hook,
+    file_context, document_excerpt, reply_target_text, state, tracing_hook, tool_profile, research_tool,
 ) -> str:
     if request.dinners is not None and not 1 <= request.dinners <= 14:
         return "Please ask for 1 to 14 dinners."
@@ -158,20 +286,25 @@ async def run_meal_turn(
             if prior := store.grocery_turn_reply(chat_id, turn_id):
                 return prior
         if request.urls:
-            if len(request.urls) != 1:
+            if len(request.urls) != 1 or urls_from_user_text(user_text) != request.urls:
                 return "Please send one recipe link at a time."
-            url = next(iter(request.urls))
-            await url_prefetch_user_message(
-                url, tool_profile="all",
+            prefetch = await url_prefetch_user_message(
+                user_text, tool_profile=tool_profile,
                 web_research_enabled=web_research_enabled_from_env(),
                 tracing_hook=tracing_hook, integrity_state=state,
-                research_tool=ResearchWebPageTool(), num_ctx=settings.ollama_num_ctx,
+                research_tool=research_tool, num_ctx=settings.ollama_num_ctx,
             )
-            source = live_fetched_plaintext(url, state.tool_results)
+            if prefetch is None:
+                return "I can't open recipe links in this turn. Please paste the ingredient list."
+            source = live_fetched_plaintext(prefetch.target_url, state.tool_results)
             if not source:
                 return "I couldn't read that recipe page. Please paste the ingredient list."
-            source, _ = select_relevant_fetch_excerpt(source, "recipe ingredients serves servings", max_chars=6000)
-        source = redact_secrets(sanitize_document_text(source))[:6000]
+            source = _fit_recipe(_page_lines(source))
+        source = redact_secrets(sanitize_document_text(source))
+        if not request.dinners and len(source) > 6000:
+            source = source[:6001].rpartition("\n")[0]
+        else:
+            source = source[:6000]
         if not request.dinners and (not source or source.startswith("[Latest photo")):
             return "Please paste the recipe or meal plan, attach a readable recipe photo, or send its link."
         scale = Fraction(1)
@@ -183,8 +316,9 @@ async def run_meal_turn(
         task = (
             f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
             if request.dinners else
-            "Extract only ingredients explicitly in the source. Copy ingredient names verbatim "
-            "and use original quantities. Return an empty dinners array."
+            "Extract only ingredients on their own lines. Copy ingredient names and units verbatim "
+            "and use original quantities (convert mixed numbers to improper fractions). "
+            "Return an empty dinners array."
         )
         response = await asyncio.wait_for(provider.chat(messages=[
             {"role": "system", "content": _RULES + task},

@@ -9,10 +9,13 @@ from nanobot.providers.base import LLMResponse
 from hearth_nb import app
 from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.lists.runtime import get_lists_store
-from hearth_nb.meal_planning import FLAG, meal_request
+from hearth_nb.meal_planning import FLAG, _page_lines, meal_request
 from hearth_nb.photos.prompt import render_image_text_message
+from hearth_nb.tools import web
 from hearth_nb.tools.web import ResearchWebPageTool
+from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.web_content_sanitize import adopt_research_page_for_tool
+from hearth_nb.web_search_runtime import HttpsFetchResult
 
 
 @pytest.fixture
@@ -22,6 +25,7 @@ def model(monkeypatch, tmp_path):
         "HEARTH_OLLAMA_BASE_URL": "http://127.0.0.1:11434/v1",
         "HEARTH_HEARTH_DB": tmp_path / "data" / "nb" / "hearth.db",
         "HEARTH_TRACING": "0", "HEARTH_NB_LISTS_ENABLED": "1", FLAG: "1",
+        "HEARTH_WEB_RESEARCH_ENABLED": "1", "HEARTH_NB_URL_PREFETCH_ENABLED": "1",
     }.items():
         monkeypatch.setenv(key, str(value))
     provider = AsyncMock()
@@ -29,8 +33,8 @@ def model(monkeypatch, tmp_path):
     return provider
 
 
-def _chat(prompt, **kwargs):
-    return asyncio.run(app.chat(prompt, tool_pool=(), **kwargs))
+def _chat(prompt, *, tool_pool=(), **kwargs):
+    return asyncio.run(app.chat(prompt, tool_pool=tool_pool, **kwargs))
 
 
 def _output(dinners, ingredients):
@@ -80,9 +84,148 @@ def test_recipe_web_injection_and_invalid_output(model, monkeypatch):
     model.chat.side_effect = [
         _output([], [["1", "cup", "rice"]]), _output([], [["1", "bottle", "detergent"]]),
     ]
-    prompt = f"Turn this recipe into a grocery list {url}"
-    assert "Added 1" in _chat(prompt, source_message_id="1")
+    prompt = f"Turn this recipe at {url} into a grocery list"
+    tools = (ResearchWebPageTool(),)
+    assert "Added 1" in _chat(prompt, source_message_id="1", tool_pool=tools)
     fetch.assert_awaited_once_with(url=url)
     assert "send an email" not in model.chat.call_args.kwargs["messages"][1]["content"]
-    assert "couldn't read" in _chat(prompt, source_message_id="2")
+    assert "tools" not in model.chat.call_args.kwargs
+    assert "couldn't read" in _chat(prompt, source_message_id="2", tool_pool=tools)
+    assert model.chat.await_count == 2
     assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == ["1 cup rice"]
+
+
+@pytest.mark.parametrize("route", [
+    TurnRoute(tool_profile="none"),
+    TurnRoute(tool_profile="no_web"),
+    TurnRoute(tool_profile="all", tool_allowlist=frozenset()),
+])
+def test_recipe_url_respects_turn_route(model, monkeypatch, route):
+    fetch = AsyncMock()
+    monkeypatch.setattr(ResearchWebPageTool, "execute", fetch)
+    resolve_route = AsyncMock(return_value=route)
+    monkeypatch.setattr(app, "resolve_turn_route", resolve_route)
+
+    prompt = "Turn this recipe at https://example.com/recipe into a grocery list"
+    reply = _chat(prompt, tool_pool=(ResearchWebPageTool(),))
+
+    assert "can't open recipe links" in reply and "paste the ingredient list" in reply
+    resolve_route.assert_awaited_once()
+    fetch.assert_not_awaited()
+    model.chat.assert_not_awaited()
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == []
+
+
+@pytest.mark.parametrize("web_enabled, tools_available", [(False, True), (True, False)])
+def test_recipe_url_requires_enabled_and_registered_web_tool(model, monkeypatch, web_enabled, tools_available):
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1" if web_enabled else "0")
+    fetch = AsyncMock()
+    monkeypatch.setattr(ResearchWebPageTool, "execute", fetch)
+    tools = (ResearchWebPageTool(),) if tools_available else ()
+    reply = _chat("Turn this recipe at https://example.com/recipe into a grocery list", tool_pool=tools)
+    assert "can't open recipe links" in reply
+    fetch.assert_not_awaited()
+    model.chat.assert_not_awaited()
+
+
+def test_recipe_url_uses_quantities_from_html_list_items(model, monkeypatch):
+    url = "https://example.com/recipe"
+    page = "<p>Serves 2</p><ul><li><span>1</span> cup <strong>rice</strong></li></ul>"
+    fetch = AsyncMock(return_value=HttpsFetchResult(ok=True, text=page))
+    monkeypatch.setattr(web, "fetch_https_page_result", fetch)
+    model.chat.return_value = _output([], [["1", "cup", "rice"]])
+    reply = _chat(
+        f"Turn this recipe at {url} into a grocery list",
+        tool_pool=(ResearchWebPageTool(),),
+    )
+    fetch.assert_awaited_once_with(url)
+    assert "Added 1" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == ["1 cup rice"]
+
+
+@pytest.mark.parametrize("rows", [
+    [["100000", "cups", "rice"]],
+    [["9999", "cup", "rice"]],
+    [["1", "tablespoon", "rice"]],
+    [["", "", "rice"]],
+    [["1", "", "cup rice"]],
+    [["1", "cup", "rice"], ["1", "cup", "rice"]],
+])
+def test_recipe_requires_source_measurements_before_saving(model, rows):
+    model.chat.return_value = _output([], [["2", "", "eggs"], *rows])
+    reply = _chat("Turn this recipe into a grocery list:\nServes 2\n2 eggs\n1 cup rice")
+    assert "couldn't read" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == []
+
+
+def test_recipe_measures_are_parsed_and_scaled_in_code(model):
+    model.chat.return_value = _output([], [
+        ["3/2", "cups", "rice"], ["0.5", "fluid ounces", "oil"],
+        ["1/4", "tsp", "pepper"], ["2", "", "eggs"], ["", "", "salt"],
+    ])
+    reply = _chat(
+        "Turn this recipe into a grocery list for 4 servings:\nServes 2\n"
+        "- 1 1/2 cups rice\n• 1/2 fluid ounces oil\n* ¼ tsp pepper\n2 eggs\nsalt"
+    )
+    assert "Added 5" in reply and "4 servings" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [
+        "3 cups rice", "1 fluid ounces oil", "1/2 tsp pepper", "4 eggs", "salt",
+    ]
+
+
+def test_recipe_url_is_not_fetched_when_prefetch_is_disabled(model, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "0")
+    fetch = AsyncMock()
+    monkeypatch.setattr(web, "fetch_https_page_result", fetch)
+    reply = _chat(
+        "Turn this recipe at https://example.com/recipe into a grocery list",
+        tool_pool=(ResearchWebPageTool(),),
+    )
+    assert "can't open recipe links" in reply
+    fetch.assert_not_awaited()
+    model.chat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("relevance", ["0", "1"])
+def test_long_recipe_page_reads_whole_ingredient_lines(model, monkeypatch, relevance):
+    monkeypatch.setenv("HEARTH_NB_FETCH_RELEVANCE_ENABLED", relevance)
+    filler = "<p>Our kitchen story continues.</p>\n" * 200
+    page = (
+        f"<html><body>{filler}<p>Serves 2</p><h2>Ingredients</h2><ul>\n"
+        "<li>\n<span>12</span>\n<span>cups</span>\n<span>rice</span>\n</li></ul></body></html>"
+    )
+    monkeypatch.setattr(web, "fetch_https_page_result", AsyncMock(
+        return_value=HttpsFetchResult(ok=True, text=page)
+    ))
+    model.chat.return_value = _output([], [["12", "cups", "rice"]])
+    reply = _chat(
+        "Turn this recipe at https://example.com/recipe into a grocery list",
+        tool_pool=(ResearchWebPageTool(),),
+    )
+    assert "Added 1" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == ["12 cups rice"]
+
+
+def test_excerpt_cut_lines_are_not_ingredient_sources():
+    page = "Serves 2\n2 cups ri\n[… portions of the page omitted …]\n2 cups oil\n3 eggs"
+    assert _page_lines(page) == "Serves 2\n3 eggs"
+
+
+def test_recipe_repeated_lines_and_attached_units(model):
+    model.chat.return_value = _output([], [["200", "g", "flour"], ["1", "tsp", "salt"], ["1", "tsp", "salt"]])
+    assert "Added 2" in _chat("Turn this recipe into a grocery list:\n200g flour\n1 tsp salt\n1 tsp salt")
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [
+        "200 g flour", "2 tsp salt",
+    ]
+
+
+@pytest.mark.parametrize("line, row", [
+    ("1 cup rice (200 g)", ["1", "cup", "rice (200 g)"]),
+    ("1 cup plus 2 tbsp flour", ["1", "cup", "plus 2 tbsp flour"]),
+    ("two eggs", ["", "", "two eggs"]),
+])
+def test_recipe_rejects_quantities_it_cannot_scale(model, line, row):
+    model.chat.return_value = _output([], [row])
+    reply = _chat(f"Turn this recipe into a grocery list for 4 servings:\nServes 2\n{line}")
+    assert "couldn't read" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == []

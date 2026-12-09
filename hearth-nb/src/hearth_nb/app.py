@@ -667,7 +667,7 @@ async def chat(
     from hearth_nb.meal_planning import meal_request, run_meal_turn
 
     meal = meal_request(user_text)
-    if meal is not None:
+    if meal is not None and not meal.urls:
         turn_route = TurnRoute(tool_profile="none")
     else:
         turn_route = turn_route or await resolve_turn_route(
@@ -862,12 +862,20 @@ async def chat(
         )
         user_message_for_model = model_user_text if model_user_text is not None else user_text
         if meal is not None:
+            research_tool = None
+            if (
+                meal.urls and model_user_text is None and doc_view is None
+                and "research_web_page" in registry.tool_names
+                and (turn_route.tool_allowlist is None or "research_web_page" in turn_route.tool_allowlist)
+            ):
+                research_tool = registry.get("research_web_page")
             try:
                 reply = await run_meal_turn(
                     meal, user_text, provider=provider, settings=settings, memory=memory_store,
                     chat_id=chat_id, source_message_id=source_message_id, file_context=file_context,
                     document_excerpt=doc_view.excerpt if doc_view else None,
                     reply_target_text=reply_target_text, state=state, tracing_hook=tracing_hook,
+                    tool_profile=turn_route.tool_profile, research_tool=research_tool,
                 )
             finally:
                 await provider.aclose()
