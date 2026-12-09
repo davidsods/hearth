@@ -65,6 +65,7 @@ _MIGRATION_BACKUP_NAME_RE = re.compile(r"^hearth-migration-(\d{8}T\d{6}Z(?:-\d{2
 _DAILY_KEEP = 7
 _WEEKLY_KEEP = 4
 _PRE_RESTORE_SUFFIX = ".pre-restore"
+_RESTORE_TMP_SUFFIX = ".restore-tmp"
 
 
 class PreMigrationBackupError(RuntimeError):
@@ -156,12 +157,43 @@ def _reject_nanobot(path: Path) -> None:
             raise
 
 
+def _resolved_live_db_path(data_dir: Path) -> Path:
+    """Resolve live ``hearth.db``; reject symlinks and paths outside ``data_dir``."""
+    root = Path(data_dir).expanduser().resolve()
+    live = resolve_hearth_db_path(root).expanduser()
+    if live.is_symlink() or os.path.islink(live):
+        raise ValueError("refusing: live hearth.db path is a symlink")
+    try:
+        resolved = live.resolve()
+    except OSError as exc:
+        raise ValueError(f"refusing: cannot resolve live hearth.db path: {live}") from exc
+    _reject_nanobot(resolved)
+    try:
+        if not resolved.is_relative_to(root):
+            raise ValueError("refusing: live hearth.db resolves outside HEARTH_DATA_DIR")
+    except ValueError as exc:
+        if str(exc).startswith("refusing:"):
+            raise
+        raise ValueError("refusing: live hearth.db resolves outside HEARTH_DATA_DIR") from exc
+    return resolved
+
+
 def _live_db_path(data_dir: Path) -> Path:
-    path = resolve_hearth_db_path(data_dir).expanduser().resolve()
-    _reject_nanobot(path)
+    path = _resolved_live_db_path(data_dir)
     if not path.is_file():
         raise FileNotFoundError(f"hearth.db not found at {path}")
     return path
+
+
+def _dest_parent_is_backups_dir(dest: Path, data_dir: Path | None) -> bool:
+    if data_dir is None:
+        return False
+    root = Path(data_dir).expanduser().resolve()
+    backups = backup_root(root).resolve()
+    try:
+        return dest.expanduser().resolve().parent == backups
+    except OSError:
+        return False
 
 
 def _base_backup_stamp(backup_id: str) -> str:
@@ -198,12 +230,13 @@ def sqlite_integrity_ok(path: Path) -> bool:
     return bool(row) and str(row[0]).lower() == "ok"
 
 
-def online_sqlite_backup(src: Path, dest: Path) -> None:
+def online_sqlite_backup(src: Path, dest: Path, *, data_dir: Path | None = None) -> None:
     """Copy ``src`` to ``dest`` with SQLite's online backup API."""
     _reject_nanobot(src)
     _reject_nanobot(dest)
     dest_path = _reject_symlink_destination(Path(dest).expanduser())
-    _prepare_backups_directory(dest_path.parent)
+    if _dest_parent_is_backups_dir(dest_path, data_dir):
+        _prepare_backups_directory(dest_path.parent)
     if dest_path.exists() or dest_path.is_symlink() or os.path.islink(dest_path):
         dest_path.unlink()
     src_uri = f"file:{src.expanduser().resolve()}?mode=ro"
@@ -259,20 +292,29 @@ def _reject_restore_source_path(live: Path, src: Path) -> None:
     live_resolved = live.expanduser().resolve()
     src_resolved = src.expanduser().resolve()
     safety = live_resolved.with_name(live_resolved.name + _PRE_RESTORE_SUFFIX)
+    staging = live_resolved.with_name(live_resolved.name + _RESTORE_TMP_SUFFIX)
     if src_resolved == live_resolved:
         raise ValueError("refusing restore: source is the live hearth.db")
     if src_resolved == safety:
         raise ValueError(
             "refusing restore: source is the pre-restore safety copy; copy it to another path first"
         )
+    if src_resolved == staging:
+        raise ValueError(
+            "refusing restore: source is the restore staging file; copy it to another path first"
+        )
     if src_resolved.name.endswith(_PRE_RESTORE_SUFFIX):
         raise ValueError("refusing restore from a .pre-restore safety file")
+    if src_resolved.name.endswith(_RESTORE_TMP_SUFFIX):
+        raise ValueError("refusing restore from a .restore-tmp staging file")
 
 
 def validate_hearth_backup_file(path: Path) -> None:
     resolved = path.expanduser().resolve()
     if resolved.name.endswith(_PRE_RESTORE_SUFFIX):
         raise ValueError("refusing restore from a .pre-restore safety file")
+    if resolved.name.endswith(_RESTORE_TMP_SUFFIX):
+        raise ValueError("refusing restore from a .restore-tmp staging file")
     if not resolved.is_file():
         raise ValueError(f"backup file not found: {path}")
     if not sqlite_integrity_ok(resolved):
@@ -316,16 +358,18 @@ class HearthBackup:
     path: Path
 
 
-def backup_status(data_dir: Path) -> dict[str, object]:
+def backup_status(data_dir: Path, *, include_backups_dir: bool = True) -> dict[str, object]:
     """Latest backup timestamp and count for doctor / diagnostics (no file contents)."""
     rows = list_hearth_backups(data_dir)
     latest = rows[0].created_at if rows else None
-    return {
+    out: dict[str, object] = {
         "enabled": nb_backup_enabled(),
         "count": len(rows),
         "latest_backup_at": latest,
-        "backups_dir": str(backup_root(data_dir)),
     }
+    if include_backups_dir:
+        out["backups_dir"] = str(backup_root(data_dir))
+    return out
 
 
 def list_hearth_backups(data_dir: Path) -> list[HearthBackup]:
@@ -411,7 +455,7 @@ def run_backup_now(
     _prepare_backups_directory(backup_root(root))
     dest, bid = _allocate_backup_dest(root, moment, pre_migration=pre_migration)
     try:
-        online_sqlite_backup(live, dest)
+        online_sqlite_backup(live, dest, data_dir=root)
         if not sqlite_integrity_ok(dest):
             raise RuntimeError("backup failed integrity check")
     except Exception:
@@ -535,7 +579,7 @@ def restore_hearth_db(
         )
     root = Path(data_dir).expanduser().resolve()
     _reject_nanobot(root)
-    live = resolve_hearth_db_path(root).expanduser().resolve()
+    live = _resolved_live_db_path(root)
     src = Path(backup_file).expanduser().resolve()
     _reject_restore_source_path(live, src)
     validate_hearth_backup_file(src)
@@ -548,12 +592,12 @@ def restore_hearth_db(
     try:
         if live.is_file():
             safety = _backup_live_to_pre_restore(live)
-        staged = live.parent / f"{live.name}.restore-tmp"
+        staged = live.with_name(live.name + _RESTORE_TMP_SUFFIX)
         if staged.is_symlink() or os.path.islink(staged):
             raise ValueError(f"refusing backup destination symlink: {staged}")
         if staged.exists():
             staged.unlink()
-        online_sqlite_backup(src, staged)
+        online_sqlite_backup(src, staged, data_dir=root)
         if not sqlite_integrity_ok(staged):
             raise ValueError("restored copy failed integrity check")
         _wal_checkpoint_truncate(live)
@@ -600,6 +644,10 @@ _BACKUP_LOCK = threading.Lock()
 def require_backup_before_migration(conn: sqlite3.Connection) -> None:
     """When backup is enabled, snapshot hearth.db before schema migrations or abort."""
     if not nb_backup_enabled():
+        return
+    from hearth_nb.store.migrate import _installed_versions
+
+    if not _installed_versions(conn):
         return
     data_dir = _data_dir_from_conn(conn)
     if data_dir is None:

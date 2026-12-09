@@ -260,28 +260,48 @@ def test_scheduled_backup_failure_does_not_raise(monkeypatch: pytest.MonkeyPatch
 def test_pre_migration_backup_failure_aborts_migration_when_flag_on(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION, apply_migrations
+
     data = _env(monkeypatch, tmp_path, enabled=True)
     db = resolve_hearth_db_path(data)
+    open_hearth_connection(db)
+    reset_hearth_db_cache_for_tests()
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "DELETE FROM hearth_schema_version WHERE version = ?",
+        (CURRENT_SCHEMA_VERSION,),
+    )
+    conn.commit()
     import hearth_nb.store.backup as backup_mod
 
     with patch.object(backup_mod, "run_backup_now", side_effect=RuntimeError("injected")):
-        reset_hearth_db_cache_for_tests()
         with pytest.raises(PreMigrationBackupError, match="migration aborted"):
-            open_hearth_connection(db)
+            apply_migrations(conn)
+    conn.close()
 
 
 def test_pre_migration_backup_failure_ignored_when_flag_off(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION, apply_migrations
+
     data = _env(monkeypatch, tmp_path, enabled=False)
     db = resolve_hearth_db_path(data)
+    open_hearth_connection(db)
+    reset_hearth_db_cache_for_tests()
+    conn = sqlite3.connect(db)
+    conn.execute(
+        "DELETE FROM hearth_schema_version WHERE version = ?",
+        (CURRENT_SCHEMA_VERSION,),
+    )
+    conn.commit()
     import hearth_nb.store.backup as backup_mod
 
     with patch.object(backup_mod, "run_backup_now", side_effect=RuntimeError("injected")):
-        reset_hearth_db_cache_for_tests()
-        conn = open_hearth_connection(db)
+        apply_migrations(conn)
     row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
     assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    conn.close()
 
 
 def test_restore_refuses_while_daemon_running(
@@ -476,6 +496,7 @@ def test_diagnostics_bundle_reports_backup_summary(
         meta = json.loads(zf.read("meta.json"))
     assert meta["backup"]["count"] >= 1
     assert meta["backup"]["latest_backup_at"] is not None
+    assert "backups_dir" not in meta["backup"]
 
 
 def test_failed_online_backup_removes_dest(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -487,7 +508,7 @@ def test_failed_online_backup_removes_dest(monkeypatch: pytest.MonkeyPatch, tmp_
     calls = {"n": 0}
     real = online_sqlite_backup
 
-    def flaky(src: Path, dest: Path) -> None:
+    def flaky(src: Path, dest: Path, **kwargs: object) -> None:
         calls["n"] += 1
         raise RuntimeError("injected backup failure")
 
@@ -583,12 +604,69 @@ def test_online_sqlite_backup_rejects_destination_symlink(
         online_sqlite_backup(live, dest)
 
 
+def test_first_open_skips_pre_migration_backup_snapshot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    assert not db.is_file()
+    reset_hearth_db_cache_for_tests()
+    open_hearth_connection(db)
+    assert list(backup_root(data).glob("hearth-migration-*.db")) == []
+
+
+def test_restore_rejects_symlinked_live_db(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    backup = run_backup_now(data)
+    store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
+    outside = tmp_path / "outside" / "hearth.db"
+    outside.parent.mkdir(parents=True)
+    shutil.copy2(db, outside)
+    db.unlink()
+    db.symlink_to(outside)
+    with pytest.raises(ValueError, match="symlink"):
+        restore_hearth_db(data, backup.path, force=True)
+
+
+def test_restore_rejects_restore_tmp_named_backup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    HearthDbStore(db)
+    backup = run_backup_now(data)
+    alias = backup_root(data) / "hearth.db.restore-tmp"
+    shutil.copy2(backup.path, alias)
+    with pytest.raises(ValueError, match="restore-tmp"):
+        restore_hearth_db(data, alias, force=True)
+
+
+def test_restore_does_not_tighten_nb_directory_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    nb_dir = db.parent
+    nb_dir.mkdir(parents=True, exist_ok=True)
+    HearthDbStore(db)
+    nb_dir.chmod(0o755)
+    backup = run_backup_now(data)
+    restore_hearth_db(data, backup.path, force=True)
+    assert stat.S_IMODE(nb_dir.stat().st_mode) == 0o755
+
+
 def test_prune_backups_weekly_retention_handles_collision_suffix(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     data = _env(monkeypatch, tmp_path, enabled=True)
     HearthDbStore(resolve_hearth_db_path(data))
     root = backup_root(data)
+    root.mkdir(parents=True, exist_ok=True)
     week_a = root / "hearth-20250601T100000Z-01.db"
     week_b = root / "hearth-20250608T100000Z.db"
     shutil.copy2(resolve_hearth_db_path(data), week_a)

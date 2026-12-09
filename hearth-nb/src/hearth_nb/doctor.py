@@ -175,14 +175,18 @@ def run_doctor(
 ) -> int:
     """Run pre-cutover health checks. Output JSON on stdout; failures go to stderr."""
     ver = tuple(version) if version is not None else tuple(sys.version_info[:3])
-    runners = checks or [
+    from hearth_nb.store.backup import nb_backup_enabled
+
+    default_checks: list[Callable[[], CheckResult]] = [
         lambda: _check_python(ver),
         _check_os_egress_sandbox,
         _check_telegram_token_source,
         _check_data_dir_writable,
-        _check_local_backup,
-        _check_ollama_loopback,
     ]
+    if nb_backup_enabled():
+        default_checks.append(_check_local_backup)
+    default_checks.append(_check_ollama_loopback)
+    runners = checks or default_checks
     results = [runner() for runner in runners]
     ok = all(item.ok for item in results)
     payload: dict[str, Any] = {

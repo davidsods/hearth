@@ -15,7 +15,7 @@ from hearth_nb.store.backup import backup_status
 
 
 def backup_summary_payload(data_dir: Path) -> dict[str, Any]:
-    return backup_status(data_dir)
+    return backup_status(data_dir, include_backups_dir=False)
 
 
 def build_diagnostics_bundle(*, out_dir: Path | None = None) -> Path:

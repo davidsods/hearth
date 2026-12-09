@@ -19,6 +19,7 @@ from hearth_nb.doctor import (
 
 def test_doctor_reports_all_check_names(capsys: pytest.CaptureFixture[str], monkeypatch) -> None:
     monkeypatch.setenv("HEARTH_DATA_DIR", "/tmp/hearth-doctor-test-data")
+    monkeypatch.setenv("HEARTH_NB_BACKUP_ENABLED", "1")
     results = [
         CheckResult("python", True, "ok"),
         CheckResult("os_egress_sandbox", True, "ok"),
@@ -51,6 +52,38 @@ def test_doctor_reports_all_check_names(capsys: pytest.CaptureFixture[str], monk
         "local_backup",
         "ollama",
     ]
+
+
+def test_doctor_omits_local_backup_when_flag_off(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from unittest.mock import patch
+
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("HEARTH_NB_BACKUP_ENABLED", raising=False)
+    with (
+        patch(
+            "hearth_nb.doctor._check_telegram_token_source",
+            return_value=CheckResult("telegram_token", True, "ok"),
+        ),
+        patch(
+            "hearth_nb.doctor._check_os_egress_sandbox",
+            return_value=CheckResult("os_egress_sandbox", True, "ok"),
+        ),
+        patch(
+            "hearth_nb.doctor._check_data_dir_writable",
+            return_value=CheckResult("data_dir", True, "ok"),
+        ),
+        patch(
+            "hearth_nb.doctor._check_ollama_loopback",
+            return_value=CheckResult("ollama", True, "ok"),
+        ),
+    ):
+        code = run_doctor(version=(3, 12, 9))
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    names = [item["name"] for item in payload["checks"]]
+    assert "local_backup" not in names
 
 
 def test_doctor_os_egress_fails_when_enforce_on_without_sandbox_marker(
