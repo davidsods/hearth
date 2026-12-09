@@ -494,7 +494,7 @@ def test_migration_flag_off_creates_harmless_cache_table_only(tmp_path: Path) ->
     versions = {
         int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")
     }
-    assert CURRENT_SCHEMA_VERSION == 6
+    assert CURRENT_SCHEMA_VERSION >= 6
     assert versions == set(range(1, CURRENT_SCHEMA_VERSION + 1))
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"

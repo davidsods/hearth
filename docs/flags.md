@@ -28,10 +28,12 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_GATED_SEND_ENABLED` | off | HEA-224 |  |
 | `HEARTH_NB_GOALS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
+| `HEARTH_NB_IMPORTANT_DATES_ENABLED` | off | HEA-234 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
+| `HEARTH_NB_MEAL_PLANNING_ENABLED` | off | HEA-235 |  |
 | `HEARTH_NB_MESSAGE_BATCHING_ENABLED` | on | HEA-55 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_NOTES_ENABLED` | off | HEA-149 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
@@ -46,6 +48,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_RESEARCH_ENABLED` | off | HEA-98 |  |
 | `HEARTH_NB_REWRITE_ENABLED` | off | HEA-171 |  |
 | `HEARTH_NB_ROUTINES_ENABLED` | off | HEA-56 |  |
+| `HEARTH_NB_SEARCH_MY_FILES` | off | HEA-96 |  |
 | `HEARTH_NB_SEND_ENABLED` | off | HEA-53 |  |
 | `HEARTH_NB_SHEETS_ENABLED` | off | HEA-89 |  |
 | `HEARTH_NB_SHORTCUTS_ENABLED` | off | HEA-86 |  |

@@ -107,6 +107,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
     FlagSpec("HEARTH_NB_CALENDAR_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-97"),
     FlagSpec("HEARTH_NB_CONTACTS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-92"),
+    FlagSpec("HEARTH_NB_IMPORTANT_DATES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-234"),
     FlagSpec(
         "HEARTH_NB_DENIED_REPLY_ENABLED",
         FlagKind.OPT_IN_STRICT,
@@ -189,6 +190,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-58",
     ),
     FlagSpec("HEARTH_NB_MAKE_SPREADSHEET_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-113"),
+    FlagSpec("HEARTH_NB_MEAL_PLANNING_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-235"),
     FlagSpec(
         "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
         FlagKind.OPT_OUT_UNSET,
@@ -277,6 +279,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-86",
     ),
+    FlagSpec("HEARTH_NB_SEARCH_MY_FILES", FlagKind.OPT_IN_STRICT, False, "HEA-96"),
     FlagSpec(
         "HEARTH_NB_SHEETS_ENABLED",
         FlagKind.OPT_IN_STRICT,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -130,6 +131,45 @@ async def prepare_turn_context(
             )
             return ctx, pending_reply, send_approval_turn, None
 
+    from hearth_nb import important_dates
+
+    if (
+        important_dates.enabled()
+        and model_user_text is None
+        and inbound_document_view is None
+        and not uploaded_file_context
+    ):
+        dates_reply = await important_dates.reply(user_text, settings.data_dir, chat_id)
+        if dates_reply is not None:
+            from hearth_nb.app import _remember_turn
+            from hearth_nb.secret_redaction import redact_secrets
+
+            sanitized_dates = redact_secrets(dates_reply)
+            _remember_turn(history, user_text, sanitized_dates)
+            ctx = TurnContext(
+                user_text=user_text,
+                settings=settings,
+                config=config,
+                chat_id=chat_id,
+                trace_channel=trace_channel,
+                history=history,
+                turn_route=turn_route or TurnRoute(),
+                provider=provider,
+                registry=registry or ToolRegistry(),
+                approval_gate=approval_gate,
+                state=integrity_state or TurnIntegrityState(user_text=user_text),
+                prior_messages=prior_messages,
+                channel_deliveries=channel_deliveries,
+                system_prompt=system_prompt,
+                model_user_text=model_user_text,
+                doc_view=None,
+                file_context=None,
+                source_message_id=source_message_id,
+                reply_target_text=reply_target_text,
+                user_id=user_id,
+            )
+            return ctx, None, False, sanitized_dates
+
     from hearth_nb.flags import goals_enabled
 
     if (
@@ -179,10 +219,18 @@ async def prepare_turn_context(
             return ctx, None, False, sanitized
 
     from hearth_nb import app as hearth_app
+    from hearth_nb.meal_planning import meal_request
 
-    turn_route = turn_route or await hearth_app.resolve_turn_route(
-        user_text, settings, reply_target_text=reply_target_text
-    )
+    meal = meal_request(user_text)
+    if meal is not None and not meal.urls:
+        turn_route = TurnRoute(tool_profile="none")
+    else:
+        route_text = (
+            re.sub(r"\s*\n\s*", ": ", user_text.strip(), count=1) if meal is not None else user_text
+        )
+        turn_route = turn_route or await hearth_app.resolve_turn_route(
+            route_text, settings, reply_target_text=reply_target_text
+        )
     from hearth_nb.documents.prompt import (
         prepare_uploaded_file_context_message,
         user_message_needs_uploaded_file_context,
@@ -366,4 +414,6 @@ async def prepare_turn_context(
     )
     if file_read_turn is not None:
         ctx.handler_notes["file_read_turn"] = file_read_turn
+    if meal is not None:
+        ctx.handler_notes["meal_request"] = meal
     return ctx, None, False, None

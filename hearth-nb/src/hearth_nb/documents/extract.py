@@ -172,6 +172,7 @@ def extract_local_document(
     max_bytes: int,
     max_pages: int,
     max_stored_chars: int,
+    pdf_page_numbers: list[int] | None = None,
 ) -> ExtractResult:
     """Validate arguments, then extract. Never raises. Does not log file contents."""
     display = safe_display_name(filename)
@@ -194,7 +195,7 @@ def extract_local_document(
         return _fail("oversize", display, max_bytes=max_bytes, kind=kind)
     if kind == "pdf":
         segments, pages_total, reason, error_type = _read_pdf(
-            path, max_pages=max_pages, max_stored_chars=max_stored_chars
+            path, max_pages=max_pages, max_stored_chars=max_stored_chars, page_numbers=pdf_page_numbers
         )
     elif kind == "csv":
         if sheets_enabled_from_env():
@@ -243,7 +244,7 @@ def extract_local_document(
 
 
 def _read_pdf(
-    path: Path, *, max_pages: int, max_stored_chars: int
+    path: Path, *, max_pages: int, max_stored_chars: int, page_numbers: list[int] | None = None
 ) -> tuple[list[str], int, str, str]:
     try:
         from pypdf import PdfReader
@@ -287,6 +288,12 @@ def _read_pdf(
     joined = "\n\n".join(part for part in segments_list if part.strip())
     if not joined.strip():
         return [], total, "empty", ""
+    if page_numbers is not None:
+        # Pair each kept segment with the page that actually produced it; blank or
+        # unextractable pages are dropped from both so citations stay aligned.
+        kept = [(i + 1, part) for i, part in zip(pick, cleaned) if part.strip()]
+        page_numbers.extend(number for number, _ in kept)
+        segments_list = [part for _, part in kept]
     segments = tuple(segments_list)
     return list(segments), total, "ok", ""
 
