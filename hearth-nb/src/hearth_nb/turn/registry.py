@@ -6,6 +6,7 @@ from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
 from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from hearth_nb.turn.handlers.everyday import EverydayHandler
 from hearth_nb.turn.handlers.help import HelpHandler
+from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
@@ -18,6 +19,7 @@ from hearth_nb.turn.protocol import Handler
 _HANDLERS: tuple[Handler, ...] = (
     BriefingSetupHandler(),
     HelpHandler(),
+    MailDraftHandler(),
     NotebookHandler(),
     WeatherHandler(),
     PreferenceSetupHandler(),

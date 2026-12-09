@@ -68,6 +68,7 @@ def test_handler_order_pinned() -> None:
     assert HANDLER_ORDER == (
         "briefing_setup",
         "capabilities_help",
+        "mail_draft_early",
         "notebook_early",
         "weather_early",
         "preference_setup",
@@ -90,6 +91,13 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
     if handler_name == "capabilities_help":
         ctx.user_text = "help"
+    if handler_name == "mail_draft_early":
+        monkeypatch.setenv("HEARTH_NB_MAIL_DRAFT_ENABLED", "1")
+        monkeypatch.setattr(
+            "hearth_nb.mail.drafts.handle_draft_turn",
+            lambda *_a, **_k: "Saved a draft (has not been sent).",
+        )
+        ctx.user_text = "reply to Sam saying hi"
     if handler_name == "send_early":
         monkeypatch.delenv("HEARTH_NB_SEND_ENABLED", raising=False)
         return
@@ -161,6 +169,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     if handler_name == "preference_early":
         assert any(ev.get("name") == "why_tool" for ev in (events or []))
     elif handler_name in {
+        "mail_draft_early",
         "notebook_early",
         "weather_early",
         "everyday_early",

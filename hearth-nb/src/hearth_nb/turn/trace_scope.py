@@ -8,7 +8,8 @@ from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn.context import TurnContext
 
 
-async def open_trace_scope(ctx: TurnContext) -> None:
+async def bind_trace_hooks(ctx: TurnContext) -> None:
+    """Bind fetch context and tracing hook before prefetch or mail-draft shortcuts."""
     ctx.fetch_ctx = bind_fetch_turn_context(
         user_query=ctx.user_text,
         num_ctx=ctx.settings.ollama_num_ctx,
@@ -31,6 +32,9 @@ async def open_trace_scope(ctx: TurnContext) -> None:
     ctx.user_message_for_model = (
         ctx.model_user_text if ctx.model_user_text is not None else ctx.user_text
     )
+
+
+async def prefetch_urls_for_turn(ctx: TurnContext) -> None:
     if ctx.model_user_text is None and ctx.doc_view is None:
         from hearth_nb.prompts.loader import web_research_enabled_from_env
         from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
@@ -52,3 +56,8 @@ async def open_trace_scope(ctx: TurnContext) -> None:
             )
             if prefetch is not None:
                 ctx.user_message_for_model = prefetch.model_user_text
+
+
+async def open_trace_scope(ctx: TurnContext) -> None:
+    await bind_trace_hooks(ctx)
+    await prefetch_urls_for_turn(ctx)
