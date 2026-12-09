@@ -77,6 +77,25 @@ def main() -> None:
         from hearth_nb.backup_cli import run_backup_cli
 
         raise SystemExit(run_backup_cli(sys.argv[2:]))
+    if command in {"index-folder", "search-my-files", "forget-folder"}:
+        from hearth_nb.flags import is_flag_enabled
+
+        if is_flag_enabled("HEARTH_NB_SEARCH_MY_FILES"):
+            from hearth_nb.documents.file_index import ERROR, run_command
+            from hearth_nb.settings import get_settings
+
+            try:
+                model = ""
+                if command == "search-my-files":
+                    from hearth_nb.app import load_settings
+
+                    model = load_settings().ollama_model
+                action = command if command == "index-folder" else "/" + command
+                reply = run_command(get_settings().data_dir, model, action, " ".join(sys.argv[2:]))
+            except (OSError, ValueError):
+                reply = ERROR
+            print(reply)
+            raise SystemExit(int(reply == ERROR))
     if command == "restore":
         from hearth_nb.store.backup import nb_backup_enabled
 

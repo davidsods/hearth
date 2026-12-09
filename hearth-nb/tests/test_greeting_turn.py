@@ -41,3 +41,6 @@ def test_greeting_turn_reply_good_evening() -> None:
 
 def test_greeting_turn_reply_none_for_task() -> None:
     assert greeting_turn_reply("Hello, what is 17 * 23?") is None
+    assert greeting_turn_reply("hi, what's the weather") is None
+    assert greeting_turn_reply("hello can you remind me tomorrow") is None
+    assert not user_message_is_greeting_only("hi, what's the weather")

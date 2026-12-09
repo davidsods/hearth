@@ -1,0 +1,446 @@
+"""HEA-241: handler pipeline order and finalize/trace+/why contract."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from hearth_nb import tracing as trace_db
+from hearth_nb.turn.completion import complete_handler_path
+from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.registry import HANDLER_ORDER, registered_handlers
+from hearth_nb.why_command import HEARTH_NB_WHY_ENABLED_ENV
+
+
+@pytest.fixture
+def tracing_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(data))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    monkeypatch.setenv(HEARTH_NB_WHY_ENABLED_ENV, "1")
+    from hearth_nb.app import load_settings
+
+    return load_settings()
+
+
+def _minimal_ctx(settings) -> TurnContext:
+    provider = MagicMock()
+    provider.aclose = AsyncMock()
+    config = MagicMock()
+    config.workspace_path = settings.data_dir / "nb"
+    config.agents.defaults.model = "llama3.2"
+    config.agents.defaults.context_window_tokens = 8192
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.integrity_hook import TurnIntegrityState
+    from hearth_nb.turn_policy import TurnRoute
+
+    return TurnContext(
+        user_text="hello",
+        settings=settings,
+        config=config,
+        chat_id="hearth-nb",
+        trace_channel="test",
+        history=None,
+        turn_route=TurnRoute(),
+        provider=provider,
+        registry=ToolRegistry(),
+        approval_gate=None,
+        state=TurnIntegrityState(user_text="hello"),
+        prior_messages=None,
+        channel_deliveries=None,
+        system_prompt=None,
+        model_user_text=None,
+        doc_view=None,
+        file_context=None,
+        source_message_id=None,
+        reply_target_text=None,
+        user_id=None,
+    )
+
+
+def test_handler_order_pinned() -> None:
+    assert HANDLER_ORDER == (
+        "briefing_setup",
+        "capabilities_help",
+        "greeting",
+        "watch_early",
+        "meal_early",
+        "mail_draft_early",
+        "package_tracking_early",
+        "notebook_early",
+        "weather_early",
+        "research_early",
+        "preference_setup",
+        "everyday_early",
+        "spreadsheet_make_early",
+        "spreadsheet_early",
+        "send_early",
+        "preference_early",
+        "rewrite_setup",
+        "skill_early",
+        "agent_loop",
+    )
+
+
+async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    setup_only = {"briefing_setup", "preference_setup", "rewrite_setup"}
+    handler = next(h for h in registered_handlers() if h.name == handler_name)
+    ctx = _minimal_ctx(tracing_settings)
+    rt = trace_db.get_tracing(tracing_settings)
+    assert rt is not None
+
+    if handler_name == "capabilities_help":
+        ctx.user_text = "help"
+    if handler_name == "greeting":
+        ctx.user_text = "Hello"
+    if handler_name == "package_tracking_early":
+        monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "true")
+
+        async def _package_reply(*_a, **_k):
+            return "In transit to you."
+
+        monkeypatch.setattr("hearth_nb.package_tracking.handle_package_turn", _package_reply)
+        ctx.user_text = "where's my package? 1Z999AA10123456784"
+    if handler_name == "mail_draft_early":
+        monkeypatch.setenv("HEARTH_NB_MAIL_DRAFT_ENABLED", "1")
+        monkeypatch.setattr(
+            "hearth_nb.mail.drafts.handle_draft_turn",
+            lambda *_a, **_k: "Saved a draft (has not been sent).",
+        )
+        ctx.user_text = "reply to Sam saying hi"
+    if handler_name == "send_early":
+        monkeypatch.delenv("HEARTH_NB_SEND_ENABLED", raising=False)
+        return
+    if handler_name == "skill_early":
+        monkeypatch.delenv("HEARTH_NB_SKILLS_ENABLED", raising=False)
+        if not handler.match(ctx):
+            return
+    if handler_name == "briefing_setup":
+        assert handler.match(ctx) in {True, False}
+        outcome = await handler.handle(ctx)
+        assert outcome is None
+        return
+    if handler_name in setup_only:
+        with trace_db.turn_trace(
+            tracing_settings,
+            source="hearth-nb",
+            channel="test",
+            chat_id=ctx.chat_id,
+            user_message=ctx.user_text,
+        ) as traced:
+            ctx.traced = traced
+            from hearth_nb.integrity_hook import HearthIntegrityHook
+            from hearth_nb.tracing_hook import TracingHook
+
+            ctx.tracing_hook = TracingHook(
+                traced,
+                model_name="llama3.2",
+                num_ctx=4096,
+                registry=ctx.registry,
+            )
+            ctx.handler_notes["integrity_hook"] = HearthIntegrityHook(ctx.registry, ctx.state)
+            outcome = await handler.handle(ctx)
+        assert outcome is None
+        return
+
+    with trace_db.turn_trace(
+        tracing_settings,
+        source="hearth-nb",
+        channel="test",
+        chat_id=ctx.chat_id,
+        user_message=ctx.user_text,
+    ) as traced:
+        ctx.traced = traced
+        from hearth_nb.integrity_hook import HearthIntegrityHook
+        from hearth_nb.tracing_hook import TracingHook
+
+        ctx.tracing_hook = TracingHook(
+            traced,
+            model_name="llama3.2",
+            num_ctx=4096,
+            registry=ctx.registry,
+        )
+        ctx.handler_notes["integrity_hook"] = HearthIntegrityHook(ctx.registry, ctx.state)
+
+        if not handler.match(ctx):
+            return
+        outcome = await handler.handle(ctx)
+        if outcome is None:
+            return
+
+        await complete_handler_path(ctx, outcome)
+
+    turn = rt.store.recent_turns(1)[0]
+    assert (turn.get("final_reply") or "").strip()
+    full = rt.store.full_trace(turn["trace_id"])
+    assert full is not None
+    events = rt.store.events_for(turn["trace_id"])
+    assert events is not None
+    if handler_name == "preference_early":
+        assert any(ev.get("name") == "why_tool" for ev in (events or []))
+    elif handler_name in {
+        "mail_draft_early",
+        "package_tracking_early",
+        "notebook_early",
+        "weather_early",
+        "everyday_early",
+        "spreadsheet_early",
+        "skill_early",
+    }:
+        assert not any(str(ev.get("name", "")).startswith("why_") for ev in (events or []))
+
+
+@pytest.mark.parametrize("handler_name", [n for n in HANDLER_ORDER if n != "agent_loop"])
+def test_handler_finalize_writes_trace_and_why(
+    handler_name: str,
+    tracing_settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asyncio.run(_exercise_handler(handler_name, tracing_settings, monkeypatch))
+
+
+def test_help_message_with_url_does_not_prefetch(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Help shortcut runs before fetch bind/prefetch (HEA-241 / Codex)."""
+    from hearth_nb.turn.pipeline import run_handler_pipeline
+
+    prefetch_calls = 0
+    bind_calls = 0
+
+    async def _no_prefetch(*args, **kwargs):
+        nonlocal prefetch_calls
+        prefetch_calls += 1
+        return None
+
+    def _no_bind(*args, **kwargs):
+        nonlocal bind_calls
+        bind_calls += 1
+        return object()
+
+    monkeypatch.setattr("hearth_nb.url_prefetch.url_prefetch_user_message", _no_prefetch)
+    monkeypatch.setattr("hearth_nb.turn.trace_scope.bind_fetch_turn_context", _no_bind)
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+
+    ctx = _minimal_ctx(tracing_settings)
+    ctx.user_text = "help https://example.com/page"
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.help.user_message_requests_capabilities_help",
+        lambda t: t.strip().lower().startswith("help"),
+    )
+    monkeypatch.setattr(
+        "hearth_nb.turn.handlers.help.capabilities_help_turn_reply",
+        lambda t: "I can remember things." if t.strip().lower().startswith("help") else None,
+    )
+
+    reply = asyncio.run(run_handler_pipeline(ctx))
+    assert "remember" in reply.lower()
+    assert prefetch_calls == 0
+    assert bind_calls == 0
+
+
+def test_briefing_context_not_leaked_when_undo_shortcut_wins(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Briefing is set only after undo on main; undo must not inherit prepare-time briefing."""
+    from hearth_nb.briefing import runtime as briefing_runtime
+
+    briefing_sets = 0
+    real_set = briefing_runtime.set_briefing_turn_context
+
+    def _track_set(ctx):
+        nonlocal briefing_sets
+        briefing_sets += 1
+        return real_set(ctx)
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
+    monkeypatch.setattr(briefing_runtime, "set_briefing_turn_context", _track_set)
+    from hearth_nb.turn import prepare as prepare_mod
+
+    monkeypatch.setattr(
+        "hearth_nb.undo_turn.try_undo_turn_reply",
+        lambda *a, **k: "Restored preference.",
+    )
+    provider = MagicMock()
+    provider.aclose = AsyncMock()
+    kwargs = _minimal_prepare_kwargs(tracing_settings, provider)
+    asyncio.run(prepare_mod.prepare_turn_context("undo", **kwargs))
+    assert briefing_sets == 0
+    assert briefing_runtime.get_briefing_turn_context() is None
+
+
+def test_undo_shortcut_calls_try_undo_once_and_finalizes(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def _spy_undo(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "Undone."
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setattr("hearth_nb.action_journal.undo_enabled", lambda: True)
+    monkeypatch.setattr("hearth_nb.undo_turn.try_undo_turn_reply", _spy_undo)
+    from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
+
+    out = complete_undo_immediate_reply(
+        "undo",
+        settings=tracing_settings,
+        history=None,
+        chat_id="undo-once",
+        source_message_id=None,
+    )
+    assert calls == 1
+    assert out is not None
+    assert "undone" in out.lower()
+
+
+def test_notebook_match_handle_calls_hook_once(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+
+    def _spy(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return "notebook ok"
+
+    monkeypatch.setattr("hearth_nb.turn.handlers.notebook.try_notebook_early_reply", _spy)
+    from hearth_nb.turn.handlers.notebook import NotebookHandler
+
+    ctx = _minimal_ctx(tracing_settings)
+    ctx.user_text = "list notes"
+    handler = NotebookHandler()
+    assert handler.match(ctx) is True
+    asyncio.run(handler.handle(ctx))
+    assert calls == 1
+
+
+def _minimal_prepare_kwargs(settings, provider):
+    from nanobot.agent.tools.registry import ToolRegistry
+    from hearth_nb.integrity_hook import TurnIntegrityState
+
+    config = MagicMock()
+    config.workspace_path = settings.data_dir / "nb"
+    return {
+        "settings": settings,
+        "config": config,
+        "system_prompt": None,
+        "registry": None,
+        "tool_pool": None,
+        "approval_gate": None,
+        "chat_id": "undo-prep",
+        "prior_messages": None,
+        "integrity_state": TurnIntegrityState(user_text="undo"),
+        "channel_deliveries": None,
+        "trace_channel": "test",
+        "model_user_text": None,
+        "inbound_document_view": None,
+        "uploaded_file_context": None,
+        "turn_route": None,
+        "source_message_id": None,
+        "reply_target_text": None,
+        "user_id": None,
+        "provider": provider,
+    }
+
+
+def test_prepare_undo_skips_registry_skill_and_approval_gate(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.turn import prepare as prepare_mod
+
+    pool_calls = 0
+    skill_reg_calls = 0
+    gate_calls = 0
+
+    def _pool(*args, **kwargs):
+        nonlocal pool_calls
+        pool_calls += 1
+        return []
+
+    def _skill_reg(*args, **kwargs):
+        nonlocal skill_reg_calls
+        skill_reg_calls += 1
+
+    def _gate(*args, **kwargs):
+        nonlocal gate_calls
+        gate_calls += 1
+        return MagicMock()
+
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_SKILLS_ENABLED", raising=False)
+    monkeypatch.setattr("hearth_nb.undo_turn.try_undo_turn_reply", lambda *a, **k: "undone")
+    monkeypatch.setattr("hearth_nb.app.build_hearth_tool_pool", _pool)
+    monkeypatch.setattr(
+        "hearth_nb.skills.loader.register_skill_enable_executor", _skill_reg
+    )
+    monkeypatch.setattr(
+        "hearth_nb.channels.telegram_approvals.approval_gate_for", _gate
+    )
+
+    provider = MagicMock()
+    provider.aclose = AsyncMock()
+    kwargs = _minimal_prepare_kwargs(tracing_settings, provider)
+    _, approval, _redact, undo_imm = asyncio.run(
+        prepare_mod.prepare_turn_context("undo", **kwargs)
+    )
+    assert undo_imm is not None
+    assert approval is None
+    assert pool_calls == 0
+    assert skill_reg_calls == 0
+    assert gate_calls == 0
+
+
+def test_agent_loop_cleanup_closes_provider_when_browser_raises(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.briefing.runtime import (
+        BriefingTurnContext,
+        get_briefing_turn_context,
+        nb_briefing_enabled,
+        set_briefing_turn_context,
+    )
+    from hearth_nb.fetch_relevance import bind_fetch_turn_context
+    from hearth_nb.turn.completion import cleanup_agent_loop_turn
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BRIEFING_ENABLED", "1")
+    assert nb_briefing_enabled()
+
+    async def _exercise() -> None:
+        order: list[str] = []
+
+        async def _browser_close():
+            order.append("browser")
+            raise RuntimeError("browser shutdown failed")
+
+        async def _aclose():
+            order.append("provider")
+
+        ctx = _minimal_ctx(tracing_settings)
+        ctx.provider.aclose = _aclose
+        ctx.fetch_ctx = bind_fetch_turn_context(user_query="q", num_ctx=4096)
+        set_briefing_turn_context(BriefingTurnContext(chat_id="c", user_turn_text="q"))
+
+        monkeypatch.setattr(
+            "hearth_nb.browser.runtime.close_browser_turn_session", _browser_close
+        )
+
+        with pytest.raises(RuntimeError, match="browser shutdown failed"):
+            await cleanup_agent_loop_turn(ctx)
+
+        assert order.index("browser") < order.index("provider")
+        assert ctx.fetch_ctx is None
+        assert get_briefing_turn_context() is None
+
+    asyncio.run(_exercise())

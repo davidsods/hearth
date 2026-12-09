@@ -1,0 +1,1 @@
+"""Chat turn handlers (shortcut adapters and agent loop)."""

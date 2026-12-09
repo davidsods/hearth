@@ -1,0 +1,23 @@
+[
+  ["lease.md", "The lease allows one indoor cat with written consent from the landlord.", "What did my lease say about pets?"],
+  ["warranty.txt", "The dishwasher warranty expires on October 18, 2028.", "Until when is my dishwasher covered?"],
+  ["benefits.md", "The annual wellness reimbursement is $350 per employee.", "How much can I claim through the wellness benefit?"],
+  ["travel.txt", "The airport shuttle leaves from Bay 7 outside Terminal B.", "Where should I board the airport shuttle?"],
+  ["volunteer.md", "Volunteers should report to the east gate at 8:15 a.m.", "When do the volunteers need to arrive?"],
+  ["gym.txt", "The gym membership can be paused once per calendar year.", "How often can I put my gym subscription on hold?"],
+  ["taxes.md", "Give the accountant the signed mileage log by March 11.", "When is the mileage log due at the accountant's office?"],
+  ["garden.txt", "The garden plot is assigned number 32.", "Which allotment is mine?"],
+  ["insurance.md", "The bicycle policy deductible is $125 per claim.", "What do I pay out of pocket on a bike insurance claim?"],
+  ["school.txt", "The field trip permission slip goes to Ms. Ibarra.", "Who gets the signed form for the school outing?"],
+  ["clinic.md", "The clinic asks patients to arrive 20 minutes before their appointment.", "How early should I get to the clinic?"],
+  ["renovation.txt", "The tile contractor plans to start work on November 4.", "When does the tile installation start?"],
+  ["club.md", "The book club meets in the Elm Room on the third Tuesday of each month.", "Where does the reading group meet?"],
+  ["shipping.txt", "The return window closes 45 days from the delivery date.", "How long after my order arrives can I send it back?"],
+  ["internet.md", "The broadband plan includes 600 Mbps download speed.", "How fast is my home internet download plan?"],
+  ["conference.txt", "Registration includes admission to both workshops and lunch.", "Does my conference ticket cover lunch?"],
+  ["parking.md", "The parking garage requires overnight vehicles to use level P3.", "What level should I park on if I leave the car overnight?"],
+  ["bank.txt", "A maximum of six outgoing transfers are allowed each month.", "How many withdrawals by transfer can I make monthly?"],
+  ["storage.md", "The storage locker is accessible between 6 a.m. and 9 p.m.", "What time does access to my storage unit end?"],
+  ["invoice.txt", "Pay the electrician's invoice in two equal installments.", "How many payments do I owe the electrician?"],
+  [null, null, "What is the serial number of my piano?"]
+]
