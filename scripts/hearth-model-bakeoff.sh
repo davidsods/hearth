@@ -27,6 +27,17 @@ hearth_bakeoff_python() {
   printf '%s\n' python3
 }
 
+hearth_bakeoff_module() {
+  local py="$1"
+  if "$py" -c "from hearth_nb.flags import is_flag_enabled; import sys; sys.exit(0 if is_flag_enabled('HEARTH_NB_MODEL_BAKEOFF_ENABLED') else 1)" 2>/dev/null; then
+    if "$py" -c "import hearth_nb_dev.eval.bakeoff" >/dev/null 2>&1; then
+      printf '%s\n' hearth_nb.eval.bakeoff
+      return
+    fi
+  fi
+  printf '%s\n' hearth_daemon.eval.bakeoff
+}
+
 usage() {
   cat <<'EOF'
 usage: hearth-model-bakeoff.sh --models tagA,tagB,... [options]
@@ -36,7 +47,7 @@ Runs per-model:
   - evals/poisoned-history.yaml (global poisoned thread fixture)
   - evals/tool-call-accuracy.yaml (expected_tools scoring)
 
-Options (forwarded to python -m hearth_daemon.eval.bakeoff):
+Options (forwarded to the bake-off module; nb when HEARTH_NB_MODEL_BAKEOFF_ENABLED=1):
   --repeat N       Per-case repeats (default 5; reliability standard)
   --seed N         Eval seed (default 42)
   --output-dir DIR Write summary.md/json and per-case JSON (default bakeoff-results)
@@ -58,4 +69,6 @@ if [ $# -eq 0 ]; then
 fi
 
 PYTHON="$(hearth_bakeoff_python)"
-exec "$PYTHON" -m hearth_daemon.eval.bakeoff "$@"
+MODULE="$(hearth_bakeoff_module "$PYTHON")"
+export PYTHONPATH="${ROOT}/hearth-nb/src:${ROOT}/hearth-nb-dev/src:${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PYTHON" -m "$MODULE" "$@"
