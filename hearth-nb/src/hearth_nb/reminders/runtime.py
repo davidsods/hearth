@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
 
+from hearth_nb import important_dates
+
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from nanobot.cron.service import CronJobSkippedError, CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
@@ -212,7 +214,10 @@ class ReminderService:
         *,
         deliver: Callable[[str, str], Awaitable[None]] | None = None,
         now_ms: Callable[[], int] | None = None,
+        schedule_reminders: bool = True,
     ) -> None:
+        self._data_dir = data_dir
+        self._schedule_reminders = schedule_reminders
         nb = data_dir / "nb"
         nb.mkdir(parents=True, exist_ok=True)
         get_hearth_db(data_dir)
@@ -227,10 +232,22 @@ class ReminderService:
             return
         await self._cron.start()
         known = {j.id for j in self._cron.list_jobs(include_disabled=True)}
-        for r in self.store.list_pending():
+        pending = self.store.list_pending() if self._schedule_reminders else []
+        for r in pending:
             jid = f"hearth-rem-{r.id}"
             if jid not in known:
                 self._schedule(r)
+        if important_dates.enabled():
+            self._cron.register_system_job(
+                CronJob(
+                    id=important_dates.JOB_ID,
+                    name="Important dates",
+                    schedule=CronSchedule(kind="every", every_ms=60_000),
+                    payload=CronPayload(kind="system_event", message="Check important dates"),
+                )
+            )
+        elif important_dates.JOB_ID in known:
+            self._cron.remove_system_job(important_dates.JOB_ID)
         self._started = True
 
     async def stop(self) -> None:
@@ -259,7 +276,11 @@ class ReminderService:
         self._cron.enable_job(f"hearth-rem-{rid}", False)
 
     async def _on_job(self, job: CronJob) -> None:
-        if not job.id.startswith("hearth-rem-"):
+        if job.id == important_dates.JOB_ID:
+            if important_dates.enabled() and self._deliver:
+                await important_dates.deliver_due(get_hearth_db(self._data_dir), self._now_ms(), self._deliver)
+            return
+        if not self._schedule_reminders or not job.id.startswith("hearth-rem-"):
             raise CronJobSkippedError("skip")
         rid = job.id.removeprefix("hearth-rem-")
         row = self.store.get(rid)
@@ -296,12 +317,13 @@ async def stop_reminder_cron() -> None:
         _ACTIVE = None
 
 
-def get_reminder_service(settings: Any) -> ReminderService | None:
+def get_reminder_service(settings: Any, *, for_delivery: bool = False) -> ReminderService | None:
     global _ACTIVE
-    if not nb_reminders_enabled():
+    reminders_enabled = nb_reminders_enabled()
+    if not (reminders_enabled or (for_delivery and important_dates.enabled())):
         return None
     if _ACTIVE is None:
-        _ACTIVE = ReminderService(settings.data_dir)
+        _ACTIVE = ReminderService(settings.data_dir, schedule_reminders=reminders_enabled)
     return _ACTIVE
 
 
@@ -315,7 +337,7 @@ async def ensure_reminder_delivery(
     deliver: Callable[[str, str], Awaitable[None]],
 ) -> ReminderService | None:
     """Attach Telegram (or test) delivery and start cron for pending rows."""
-    svc = get_reminder_service(settings)
+    svc = get_reminder_service(settings, for_delivery=True)
     if svc is None:
         return None
     svc._deliver = deliver  # noqa: SLF001

@@ -52,7 +52,7 @@ def test_migrations_from_empty(tmp_path: Path) -> None:
     ).fetchone()
 
 
-def test_migrations_from_version_2_applies_three_through_five(
+def test_migrations_from_version_2_apply_remaining_versions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A database stopped at m0002 still picks up later migrations in order."""
@@ -75,7 +75,7 @@ def test_migrations_from_version_2_applies_three_through_five(
     reset_hearth_db_cache_for_tests()
     conn = open_hearth_connection(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == set(_MIGRATIONS_BY_VERSION)
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'"
     ).fetchone()
@@ -231,7 +231,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     open_hearth_connection(db)
     conn = sqlite3.connect(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 4, 5}
+    assert versions == set(without_three)
     conn.close()
 
     monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
@@ -240,7 +240,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     conn = open_hearth_connection(db)
     apply_migrations(conn)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == set(_MIGRATIONS_BY_VERSION)
     conn.close()
 
 
