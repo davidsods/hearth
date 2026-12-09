@@ -4,6 +4,7 @@ import asyncio
 import http.client
 import json
 import os
+import re
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -16,6 +17,42 @@ DOCUMENT_FLAG = "HEARTH_NB_CREATE_DOCUMENT_ENABLED"
 
 def document_creation_enabled() -> bool:
     return os.environ.get(DOCUMENT_FLAG, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+_DRAFT_VERBS = re.compile(
+    r"\b(write|draft|compose|create|prepare|turn)\b", re.IGNORECASE
+)
+_MAKE_A_DOCUMENT = re.compile(r"\bmake\s+(?:a|an|the)\b", re.IGNORECASE)
+_DOCUMENT_NOUNS = re.compile(
+    r"\b("
+    r"cover\s+letter|termination\s+letter|lease\s+termination|"
+    r"letter|report|memo|memorandum|plan|document|docx|pdf|markdown|"
+    r"meeting\s+agenda|agenda|lease|notes"
+    r")\b",
+    re.IGNORECASE,
+)
+_FOLLOW_UP_EDIT = re.compile(
+    r"\b("
+    r"make\s+it|add\s+a\s+section|rewrite(?:\s+it)?|"
+    r"change\s+the\s+wording|shorter|longer"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def might_be_document_request(text: str, *, has_last_document: bool) -> bool:
+    """Cheap gate before the local classifier; ordinary chat returns False."""
+    body = text.strip()
+    if not body:
+        return False
+    if has_last_document and _FOLLOW_UP_EDIT.search(body):
+        return True
+    if _DOCUMENT_NOUNS.search(body) and (
+        _DRAFT_VERBS.search(body)
+        or (_MAKE_A_DOCUMENT.search(body) and not re.search(r"\bmake\s+it\b", body, re.I))
+    ):
+        return True
+    return False
 
 
 class DocumentArgs(BaseModel):

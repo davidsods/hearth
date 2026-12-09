@@ -14,7 +14,12 @@ from types import SimpleNamespace
 from uuid import uuid4
 from weakref import WeakValueDictionary
 
-from hearth_nb.documents.draft import DocumentArgs, draft_document, prompt_fits_context
+from hearth_nb.documents.draft import (
+    DocumentArgs,
+    draft_document,
+    might_be_document_request,
+    prompt_fits_context,
+)
 from hearth_nb.documents.render import PdfTextEncodingError, create_document
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.send_file import send_file
@@ -150,6 +155,8 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
             "quoted_source": sanitize_document_text(source),
             "last_document": json.loads(latest[0]) if latest else None,
         }
+        if not might_be_document_request(text, has_last_document=bool(latest)):
+            return None
         fits = prompt_fits_context(settings, request)
         # Oversized input is classified from an excerpt; that answer's document is never saved.
         decision = await draft_document(settings, request if fits else _excerpt(settings, request))
