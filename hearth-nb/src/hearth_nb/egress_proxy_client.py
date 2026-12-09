@@ -43,6 +43,8 @@ def dup_permit_socket_to_fd(target_fd: int) -> None:
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
     if sock.fileno() == target:
+        # Keep the connection open after return (launcher uses this fd for sandbox pass_fds).
+        sock.detach()
         return
     os.dup2(sock.fileno(), target)
     sock.close()

@@ -185,6 +185,11 @@ def test_dup_permit_socket_to_fd_does_not_close_target(
         dup_permit_socket_to_fd(_PERMIT_INHERITED_FD)
         probe = os.dup(_PERMIT_INHERITED_FD)
         os.close(probe)
+        import gc
+
+        gc.collect()
+        probe = os.dup(_PERMIT_INHERITED_FD)
+        os.close(probe)
     except OSError:
         pytest.fail("inherited permit fd was closed by dup_permit_socket_to_fd")
     finally:
