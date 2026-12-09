@@ -44,8 +44,8 @@ def test_file_index_lifecycle(tmp_path, monkeypatch):
         with pytest.raises(ValueError):
             index.SearchMyFiles(db, Fake()).execute({"query": 1, "path": str(tmp_path)})
     assert run("index-folder", str(folder)) == "Indexed 199 readable files."
-    for _ in range(2):
-        assert run(index.FORGET, str(folder)) == "That folder is no longer indexed."
+    assert run(index.FORGET, str(folder)) == "That folder is no longer indexed."
+    assert "nothing was removed" in run(index.FORGET, str(folder))
     with index.open_index(tmp_path) as db:
         assert db.execute("SELECT COUNT(*) FROM indexed_passage").fetchone() == (0,)
     assert run(index.SEARCH, "cat?") == index.NO_ANSWER

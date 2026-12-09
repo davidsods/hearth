@@ -12,7 +12,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import closing, contextmanager
 from fcntl import LOCK_EX, flock
 from http.client import HTTPConnection
-from itertools import chain
 from pathlib import Path
 from typing import NamedTuple, Protocol
 
@@ -24,7 +23,7 @@ from hearth_nb.documents.limits import (
 )
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.flags import is_flag_enabled
-from hearth_nb.reply_sanitize import sanitize_assistant_reply
+from hearth_nb.reply_sanitize import fold_typographic_apostrophes, sanitize_assistant_reply
 from hearth_nb.store.db import get_hearth_db
 
 FLAG = "HEARTH_NB_SEARCH_MY_FILES"
@@ -125,60 +124,145 @@ def folder_path(raw: str) -> str:
         raise ValueError("Choose a visible folder")
     return str(path)
 
+class EmbedderUnavailable(Exception):
+    """Local Ollama is unreachable. Not a problem with any one file or folder."""
+
+def _shown(path: str) -> str:
+    return sanitize_document_text(" ".join(path.splitlines())) or "(unprintable folder name)"
+
+def _same_folder(root: str, path: Path) -> bool:
+    """Exact match, or a case-only difference that is not a different folder on disk."""
+    if root == str(path):
+        return True
+    # Apostrophes are folded because reply sanitizing shows curly ones as ASCII.
+    if fold_typographic_apostrophes(root).casefold() != fold_typographic_apostrophes(str(path)).casefold():
+        return False
+    try:
+        return not path.exists() or os.path.samefile(root, path)
+    except OSError:
+        return False
+
 def forget_folder(db: sqlite3.Connection, raw: str) -> str:
+    literal = Path(os.path.abspath(Path(raw).expanduser()))
+    path = literal.parent.resolve() / literal.name
+    roots = [root for (root,) in db.execute("SELECT path FROM indexed_folder ORDER BY path")]
+    matched = [root for root in roots if _same_folder(root, literal) or _same_folder(root, path)]
+    if not matched:  # Follow a final symlink only when the path itself is not registered.
+        target = path.resolve()
+        matched = [root for root in roots if _same_folder(root, target)]
+        path = target if matched else path
     with db:
-        db.execute("DELETE FROM indexed_folder WHERE path = ?", (folder_path(raw),))
-    return "That folder is no longer indexed."
+        removed = sum(db.execute("DELETE FROM indexed_folder WHERE path = ?", (root,)).rowcount
+                      for root in matched)
+    commands = "\n".join(
+        f"{FORGET} {_shown(root)}" for root in roots
+        if root not in matched and any(_same_folder(root, parent) for parent in path.parents)
+    )
+    if commands:
+        status = ("I removed that folder's own entry, but its files are still searchable" if removed
+                  else "That folder isn't indexed on its own, so nothing was removed. It is still covered")
+        return f"{status} because a parent folder is indexed. To remove it, forget the parent:\n{commands}"
+    if removed:
+        return "That folder is no longer indexed."
+    return "No indexed folder matched that path, so nothing was removed."
 
-def _walk_error(error: OSError) -> None:
-    raise error
+def _trouble(root: str) -> str:
+    return ("I had trouble reading some or all of this folder, and skipped what I couldn't read: "
+            f"{_shown(root)}\nTo stop indexing it, send: {FORGET} {_shown(root)}")
 
-def refresh(db: sqlite3.Connection, root: str, embedder: Embedder) -> int:
+def refresh(db: sqlite3.Connection, root: str, embedder: Embedder) -> tuple[int, bool]:
+    """Return (readable file count, whether anything had to be skipped)."""
+    # Anything left in ``known`` at the end (gone or unreadable) is dropped from the index.
     known = dict(db.execute("SELECT path, stamp FROM indexed_file WHERE folder = ?", (root,)))
-    if Path(root).resolve() != Path(root):
-        raise ValueError("The indexed folder now points somewhere else")
-    for directory, dirs, files in os.walk(root, onerror=_walk_error):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not Path(directory, d).is_symlink())
+    if Path(root).resolve() != Path(root) or not stat.S_ISDIR(os.lstat(root).st_mode):
+        raise ValueError("The indexed folder is no longer a folder at that path")
+    failures: list[Exception] = []  # Never logged or shown: messages may quote file contents.
+    for directory, dirs, files in os.walk(root, onerror=failures.append):
+        subdirs = []
+        for name in sorted(dirs):
+            try:
+                if not name.startswith(".") and not Path(directory, name).is_symlink():
+                    subdirs.append(name)
+            except OSError as exc:
+                failures.append(exc)
+        dirs[:] = subdirs
         for name in sorted(files):
             path = Path(directory, name)
             if name.startswith(".") or path.suffix.lower() not in TYPES:
                 continue
-            info = path.lstat()
-            if not stat.S_ISREG(info.st_mode) or path.resolve() != path:
-                continue
-            key = str(path)
-            stamp = repr((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-            if known.pop(key, None) == stamp:
-                continue
-            pages: list[int] = []
-            result = extract_local_document(
-                path, filename=name, mime_type=None, declared_bytes=info.st_size,
-                max_bytes=DOCUMENT_MAX_BYTES_DEFAULT, max_pages=DOCUMENT_MAX_PAGES_DEFAULT,
-                max_stored_chars=DOCUMENT_MAX_STORED_CHARS_DEFAULT,
-                pdf_page_numbers=pages,
-            )
-            chunks = [
-                (pages[i] if pages else None, segment[start:start + 1000].strip())
-                for i, segment in enumerate(result.segments)
-                for start in range(0, len(segment), 850)
-                if segment[start:start + 1000].strip()
-            ]
-            rows = []
-            for start in range(0, len(chunks), 32):
-                batch = chunks[start:start + 32]
-                vectors = embedder.embed([chunk for _, chunk in batch])
-                rows.extend((root, key, page, chunk, _vector(vector))
-                            for (page, chunk), vector in zip(batch, vectors, strict=True))
-            with db:
-                db.execute("DELETE FROM indexed_file WHERE folder = ? AND path = ?", (root, key))
-                db.execute("INSERT INTO indexed_file VALUES (?, ?, ?)", (root, key, stamp))
-                db.executemany("INSERT INTO indexed_passage VALUES (?, ?, ?, ?, ?)", rows)
+            try:
+                _index_file(db, root, path, known, embedder)
+            except (EmbedderUnavailable, sqlite3.Error):
+                raise
+            except Exception as exc:
+                failures.append(exc)
     with db:
         db.executemany("DELETE FROM indexed_file WHERE folder = ? AND path = ?",
                        ((root, key) for key in known))
-    return db.execute(
+    count = db.execute(
         "SELECT COUNT(DISTINCT path) FROM indexed_passage WHERE folder = ?", (root,)
     ).fetchone()[0]
+    return count, bool(failures)
+
+def _index_file(
+    db: sqlite3.Connection, root: str, path: Path, known: dict[str, str], embedder: Embedder
+) -> None:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or path.resolve() != path:
+        return
+    key = str(path)
+    stamp = repr((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+    if known.get(key) == stamp:
+        del known[key]
+        return
+    with path.open("rb"):  # The extractor reports unreadable files as empty; fail instead.
+        pass
+    pages: list[int] = []
+    result = extract_local_document(
+        path, filename=path.name, mime_type=None, declared_bytes=info.st_size,
+        max_bytes=DOCUMENT_MAX_BYTES_DEFAULT, max_pages=DOCUMENT_MAX_PAGES_DEFAULT,
+        max_stored_chars=DOCUMENT_MAX_STORED_CHARS_DEFAULT,
+        pdf_page_numbers=pages,
+    )
+    chunks = [
+        (pages[i] if pages else None, segment[start:start + 1000].strip())
+        for i, segment in enumerate(result.segments)
+        for start in range(0, len(segment), 850)
+        if segment[start:start + 1000].strip()
+    ]
+    rows = []
+    for start in range(0, len(chunks), 32):
+        batch = chunks[start:start + 32]
+        try:
+            vectors = embedder.embed([chunk for _, chunk in batch])
+        except OSError as exc:
+            raise EmbedderUnavailable from exc
+        rows.extend((root, key, page, chunk, _vector(vector))
+                    for (page, chunk), vector in zip(batch, vectors, strict=True))
+    with db:
+        db.execute("DELETE FROM indexed_file WHERE folder = ? AND path = ?", (root, key))
+        db.execute("INSERT INTO indexed_file VALUES (?, ?, ?)", (root, key, stamp))
+        db.executemany("INSERT INTO indexed_passage VALUES (?, ?, ?, ?, ?)", rows)
+    known.pop(key, None)
+
+def index_folder(db: sqlite3.Connection, root: str, embedder: Embedder) -> str:
+    with db:
+        added = db.execute("INSERT OR IGNORE INTO indexed_folder VALUES (?)", (root,)).rowcount
+    succeeded = False
+    try:
+        count, troubled = refresh(db, root, embedder)
+        succeeded = bool(count) or not troubled
+    finally:
+        # A first index that failed and stored no text must not stay registered.
+        if added and not succeeded and not db.execute(
+            "SELECT 1 FROM indexed_passage WHERE folder = ? LIMIT 1", (root,)
+        ).fetchone():
+            with db:
+                db.execute("DELETE FROM indexed_folder WHERE path = ?", (root,))
+    if added and not succeeded:
+        return f"I couldn't index anything in {_shown(root)}, so it was not added."
+    reply = f"Indexed {count} readable files."
+    return f"{reply}\n\n{_trouble(root)}" if troubled else reply
 
 class SearchMyFiles:
     name = "search_my_files"
@@ -190,26 +274,52 @@ class SearchMyFiles:
     def __init__(self, db: sqlite3.Connection, embedder: Embedder):
         self.db = db
         self.embedder = embedder
+        self.troubled: list[str] = []
 
     def execute(self, arguments: dict) -> list[Passage]:
         if Schema.validate_json_schema_value(arguments, self.parameters) or not arguments["query"].strip():
             raise ValueError("Enter a question up to 1,000 characters")
-        for (root,) in self.db.execute("SELECT path FROM indexed_folder").fetchall():
-            if Path(root).exists() or Path(root).is_symlink():
-                refresh(self.db, root, self.embedder)
-            else:
-                with self.db:
-                    self.db.execute("DELETE FROM indexed_file WHERE folder = ?", (root,))
+        self.troubled = []
+        for (root,) in self.db.execute("SELECT path FROM indexed_folder ORDER BY path").fetchall():
+            self._refresh_root(root)
+        if self.db.execute("SELECT 1 FROM indexed_passage LIMIT 1").fetchone() is None:
+            return []
+        # Embed before opening the passage cursor so no read is held across the request.
+        (vector,) = self.embedder.embed([arguments["query"].strip()], query=True)
+        normalized = struct.unpack(f"<{len(vector)}f", _vector(vector))
         rows = self.db.execute(
             "SELECT DISTINCT path, page, text, embedding FROM indexed_passage ORDER BY path, page, text"
         )
-        first = rows.fetchone()
-        if first is None:
-            return []
-        (vector,) = self.embedder.embed([arguments["query"].strip()], query=True)
-        normalized = struct.unpack(f"<{len(vector)}f", _vector(vector))
         return [Passage(path, page, body) for path, page, body, _ in
-                heapq.nlargest(5, chain((first,), rows), key=lambda row: _score(row[3], normalized))]
+                heapq.nlargest(5, rows, key=lambda row: _score(row[3], normalized))]
+
+    def _refresh_root(self, root: str) -> None:
+        try:
+            if Path(root).exists() or Path(root).is_symlink():
+                if refresh(self.db, root, self.embedder)[1]:
+                    self.troubled.append(root)
+                return
+        except (EmbedderUnavailable, sqlite3.Error):
+            raise
+        except Exception:
+            self.troubled.append(root)
+        # Missing or unreadable as a whole: never answer from text we can no longer verify.
+        with self.db:
+            self.db.execute("DELETE FROM indexed_file WHERE folder = ?", (root,))
+
+def _answer(ollama: Ollama, query: str, passages: Sequence[Passage], model: str) -> str:
+    if not passages:
+        return NO_ANSWER
+    result = ollama.quote(query, passages, model)
+    source, quote = result["source"], result["quote"]
+    if type(source) is not int or not 1 <= source <= len(passages):
+        return NO_ANSWER
+    passage = passages[source - 1]
+    if not isinstance(quote, str) or not quote.strip() or quote not in passage.text:
+        return NO_ANSWER
+    filename = sanitize_document_text(safe_display_name(passage.path)) or "document"
+    page = f", page {passage.page}" if passage.page is not None else ""
+    return sanitize_assistant_reply(f'“{quote.strip()}”\n\nSource: {filename}{page}')
 
 def run_command(data_dir: Path, model: str, command: str, value: str) -> str:
     if not is_flag_enabled(FLAG):
@@ -225,21 +335,12 @@ def run_command(data_dir: Path, model: str, command: str, value: str) -> str:
                 root = folder_path(value)
                 if not Path(root).is_dir() or Path(root).is_symlink():
                     return "Choose an existing folder to index."
-                with db:
-                    db.execute("INSERT OR IGNORE INTO indexed_folder VALUES (?)", (root,))
-                return f"Indexed {refresh(db, root, ollama)} readable files."
-            passages = SearchMyFiles(db, ollama).execute({"query": value})
-            if not passages:
-                return NO_ANSWER
-            result = ollama.quote(value, passages, model)
-            source, quote = result["source"], result["quote"]
-            if type(source) is not int or not 1 <= source <= len(passages):
-                return NO_ANSWER
-            passage = passages[source - 1]
-            if not isinstance(quote, str) or not quote.strip() or quote not in passage.text:
-                return NO_ANSWER
-            filename = sanitize_document_text(safe_display_name(passage.path)) or "document"
-            page = f", page {passage.page}" if passage.page is not None else ""
-            return sanitize_assistant_reply(f'“{quote.strip()}”\n\nSource: {filename}{page}')
+                return index_folder(db, root, ollama)
+            search = SearchMyFiles(db, ollama)
+            passages = search.execute({"query": value})
+            reply = _answer(ollama, value, passages, model)
+            if not search.troubled:
+                return reply
+            return sanitize_assistant_reply("\n\n".join([reply, *map(_trouble, search.troubled)]))
     except Exception:
         return ERROR
