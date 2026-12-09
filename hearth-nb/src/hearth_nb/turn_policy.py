@@ -339,6 +339,13 @@ def user_message_requests_stub_capability(text: str) -> bool:
         return False
     if nb_contacts_enabled() and user_message_requests_contact_lookup(text):
         return False
+    from hearth_nb.directions.runtime import nb_directions_enabled, user_message_requests_travel_directions
+
+    # Ignore quoted spans so travel wording inside another request (e.g. an email
+    # search subject) does not bypass the stub-only reply.
+    unquoted = re.sub(r"(?:(?<=\s)|^)(['\"])[^'\"]*\1", " ", text)
+    if nb_directions_enabled() and user_message_requests_travel_directions(unquoted):
+        return False
 
     from hearth_nb.mail.flags import nb_mail_read_enabled
 
