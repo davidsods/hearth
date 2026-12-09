@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -14,7 +15,8 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from hearth_nb.documents.draft import DocumentArgs, draft_document, prompt_fits_context
-from hearth_nb.documents.render import create_document
+from hearth_nb.documents.render import PdfTextEncodingError, create_document
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.documents.send_file import send_file
 from hearth_nb.secret_redaction import redact_credentials
 
@@ -22,6 +24,8 @@ logger = logging.getLogger(__name__)
 _LOCKS: WeakValueDictionary = WeakValueDictionary()
 _FAILED_DELIVERY = "I saved the document locally, but couldn’t confirm delivery in Telegram."
 _FAILED_DRAFT = "I couldn’t prepare the document. Please try again."
+_MISSING_DRAFT = "I couldn’t find the saved document. Please send a new request."
+_PDF_FALLBACK = "The PDF font can’t display some characters in this draft. I saved it as Markdown."
 _TOO_LONG = (
     "That’s too long for my local model to handle without cutting text off, so I didn’t "
     "change anything. Try a shorter request or quote, or ask for a new, shorter document."
@@ -37,10 +41,24 @@ def _save(path: Path, data: bytes) -> None:
         temporary = Path(temp.name)
         try:
             temp.write(data)
+            temp.flush()
+            os.fsync(temp.fileno())
             temp.close()
             temporary.replace(path)
         finally:
             temporary.unlink(missing_ok=True)
+    # Persist the rename and directories from the draft family up through the home directory.
+    for directory in path.parents[:4]:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _draft_path(root: Path, args: DocumentArgs, family: str, version: int) -> Path:
+    slug = re.sub(r"[^\w-]+", "-", args.title).strip("-_")[:48] or "Document"
+    return root / family[:24] / f"{slug}-v{version}.{args.format}"
 
 
 def _same(reply: str) -> tuple[str, str]:
@@ -69,10 +87,7 @@ async def deliver_draft(settings, channel, message, user_id: str, integrity) -> 
                        turn.identified, type(exc).__name__)
         if not turn.identified:
             return None
-        if isinstance(exc, UnicodeEncodeError):
-            outcome = _same("I couldn’t render those characters in PDF. Try Word or Markdown.")
-        else:
-            outcome = _same(_FAILED_DRAFT)
+        outcome = _same(_FAILED_DRAFT)
     if outcome is None:
         return None
     reply, note = outcome
@@ -117,15 +132,22 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
         db.execute("""CREATE TABLE IF NOT EXISTS drafts (
             request_id TEXT PRIMARY KEY, scope TEXT, payload TEXT,
             version INTEGER, family TEXT, sent INTEGER DEFAULT 0)""")
-        previous = db.execute("SELECT sent FROM drafts WHERE request_id = ?", (request_id,)).fetchone()
+        previous = db.execute(
+            "SELECT sent, payload, family, version FROM drafts WHERE request_id = ?", (request_id,)
+        ).fetchone()
         if previous:
-            return ("" if previous[0] else _FAILED_DELIVERY), None
+            sent, payload, family, version = previous
+            if sent:
+                return "", None
+            path = _draft_path(root, DocumentArgs.model_validate_json(payload), family, version)
+            return (_FAILED_DELIVERY if path.is_file() else _MISSING_DRAFT), None
         latest = db.execute(
             "SELECT payload, version, family, request_id FROM drafts "
             "WHERE scope = ? ORDER BY rowid DESC LIMIT 1", (scope,)
         ).fetchone()
         request = {
-            "request": text, "quoted_source": source,
+            "request": sanitize_document_text(text),
+            "quoted_source": sanitize_document_text(source),
             "last_document": json.loads(latest[0]) if latest else None,
         }
         fits = prompt_fits_context(settings, request)
@@ -158,29 +180,35 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
         args = DocumentArgs.model_validate({
             key: redact_credentials(value) for key, value in args.model_dump().items()
         })
-        slug = re.sub(r"[^\w-]+", "-", args.title).strip("-_")[:48] or "Document"
-        folder = root / family[:24]
-        folder.mkdir(mode=0o700, exist_ok=True)
-        path = folder / f"{slug}-v{version}.{args.format}"
-        rendered = create_document(**args.model_dump())
+        caption = f"Document ready (v{version})."
+        try:
+            rendered = create_document(**args.model_dump())
+        except PdfTextEncodingError:
+            args = args.model_copy(update={"format": "md"})
+            rendered = create_document(**args.model_dump())
+            caption = f"{caption} {_PDF_FALLBACK}"
+        path = _draft_path(root, args, family, version)
         with db:
-            # Claim the request before upload. An interrupted upload may already have landed.
-            added = db.execute(
-                "INSERT OR IGNORE INTO drafts (request_id, scope, payload, version, family) "
-                "SELECT ?, ?, ?, ?, ? WHERE ? IS "
-                "(SELECT request_id FROM drafts WHERE scope = ? ORDER BY rowid DESC LIMIT 1)",
-                (request_id, scope, args.model_dump_json(), version, family,
-                 latest[3] if latest else None, scope),
-            )
-            if not added.rowcount:
-                if db.execute("SELECT 1 FROM drafts WHERE request_id = ?", (request_id,)).fetchone():
-                    return "", None
+            # Serialize the version check, file write and claim across processes.
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM drafts WHERE request_id = ?", (request_id,)).fetchone():
+                return "", None
+            current = db.execute(
+                "SELECT request_id FROM drafts WHERE scope = ? ORDER BY rowid DESC LIMIT 1", (scope,)
+            ).fetchone()
+            if (current[0] if current else None) != (latest[3] if latest else None):
                 return _same("The last document changed while I was drafting. Please try again.")
+            path.parent.mkdir(mode=0o700, exist_ok=True)
             _save(path, rendered)
+            # Claim before upload. An interrupted upload may already have landed.
+            db.execute(
+                "INSERT INTO drafts (request_id, scope, payload, version, family) VALUES (?, ?, ?, ?, ?)",
+                (request_id, scope, args.model_dump_json(), version, family),
+            )
         integrity.finalized = True
         try:
             await send_file(channel._require_app().bot, chat, path,
-                            caption=f"Document ready (v{version}).", thread_id=thread_id)
+                            caption=caption, thread_id=thread_id)
         except Exception:
             return _same(_FAILED_DELIVERY)
         with db:
