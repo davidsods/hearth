@@ -1708,3 +1708,182 @@ def test_save_preference_grade_attempt_requires_this_turn_units_save(tmp_path: P
     assert failures
     assert any("this attempt" in item for item in failures)
 
+
+# --- redacted gated-send trace fallback (HEA-77) ---------------------------------
+
+_REDACTED = "[send request redacted]"
+
+
+def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
+    from hearth_daemon.tracing import TraceStore
+
+    db = tmp_path / "traces.db"
+    store = TraceStore(db)
+    for trace_id, started, chat, message in rows:
+        store.upsert_turn(
+            {
+                "trace_id": trace_id,
+                "started_at": started,
+                "ended_at": started + 1,
+                "duration_ms": 10,
+                "source": "daemon",
+                "channel": "telegram",
+                "chat_ref": chat,
+                "user_message": message,
+                "intent": "send",
+                "tool_profile": "all",
+                "tools_offered": [],
+                "tools_invoked": [],
+                "model": "m",
+                "num_ctx": 1,
+                "final_reply": "[send approval prompt redacted]",
+                "status": "ok",
+                "error": "",
+                "retries": 0,
+                "label": "",
+            }
+        )
+    store.close()
+    return db
+
+
+def _find(db: Path, text: str, t: float, chat: str | None = "telegram:c1", **kw):
+    return SqliteTraceSource(db, chat_ref=chat, **kw).find_trace(text, t, expect_send=True)
+
+
+def test_trace_exact_match_still_wins_over_redacted(tmp_path: Path) -> None:
+    t = time.time()
+    text = "send a note to Sam"
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", text)],
+    )
+    found = _find(db, text, t)
+    assert found is not None and found["trace_id"] == "b" * 32
+
+
+def test_trace_redacted_send_found_for_active_chat(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:c1", _REDACTED)])
+    found = _find(db, "email Sam hello", t)
+    assert found is not None and found["trace_id"] == "a" * 32
+
+
+def test_trace_redacted_other_chat_rejected(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:other", _REDACTED)])
+    assert _find(db, "send hello to Sam", t) is None
+
+
+def test_trace_redacted_requires_chat_ref(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t + 3, "telegram:c1", _REDACTED)])
+    assert _find(db, "send hello to Sam", t, chat=None) is None
+
+
+def test_trace_redacted_earlier_same_chat_send_not_used(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t - 1, "telegram:c1", _REDACTED)])
+    assert _find(db, "send hello to Sam", t) is None
+
+
+def test_trace_redacted_ambiguous_rows_fail(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 2, "telegram:c1", _REDACTED)],
+    )
+    assert _find(db, "send one", t) is None
+
+
+def test_trace_ordinary_case_with_missing_trace_still_fails(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t + 1, "telegram:c1", _REDACTED)])
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    assert source.find_trace("Hello", t) is None  # no expect_send: never relaxed
+    assert source.find_trace("send hello to Sam", t) is None  # wording alone is not enough
+    assert source.find_trace(_REDACTED, t) is None  # the placeholder cannot count as exact text
+
+
+def test_trace_redacted_rows_map_to_sequential_cases(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t + 1, "telegram:c1", _REDACTED), ("b" * 32, t + 20, "telegram:c1", _REDACTED)],
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=10)
+    first = source.find_trace("send one", t, expect_send=True)
+    second = source.find_trace("send two", t + 15, expect_send=True)
+    assert first is not None and first["trace_id"] == "a" * 32
+    assert second is not None and second["trace_id"] == "b" * 32
+    assert source.find_trace("send three", t + 15, expect_send=True) is None
+
+
+def test_suite_requires_boolean_send_opt_in(tmp_path: Path) -> None:
+    path = tmp_path / "cases.yaml"
+    path.write_text(
+        "name: send\ncases:\n  - name: send\n    message: send a note\n"
+        "    expect_regex: ok\n    max_latency_s: 2\n    expect_send: 'false'\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RoundtripUsage, match="expect_send must be a boolean"):
+        load_suite(path)
+
+
+@pytest.mark.usefixtures("lane_ids")
+@pytest.mark.parametrize(
+    ("message", "opt_in", "row_chat_id", "offsets", "expected_ids"),
+    [
+        ("send a note", True, 404, (-1, 1, 11), ("b" * 32, "c" * 32)),
+        ("send a note", True, 405, (1, 11), (None, None)),
+        ("Search my email for receipts", False, 404, (1, 11), (None, None)),
+        ("send a note", True, 404, (1, 2), (None, None)),
+    ],
+    ids=["sequential-attempts", "different-chat", "ordinary-case", "ambiguous"],
+)
+def test_lane_correlates_redacted_trace_to_case_and_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    opt_in: bool,
+    row_chat_id: int,
+    offsets: tuple[int, ...],
+    expected_ids: tuple[str | None, ...],
+) -> None:
+    from hearth_nb.tracing import chat_ref
+
+    class IdentifiedUser(LaneRaw):
+        async def get_me(self) -> SimpleNamespace:
+            return SimpleNamespace(id=404)
+
+    path = tmp_path / "cases.yaml"
+    send_option = "    expect_send: true\n" if opt_in else ""
+    path.write_text(
+        f"name: send\ncases:\n  - name: send\n    message: {message}\n"
+        f"    expect_regex: ok\n    max_latency_s: 2\n    require_trace: true\n"
+        f"{send_option}",
+        encoding="utf-8",
+    )
+    sent_at = iter((100.0, 110.0))
+
+    # Make each row visible only after the simulated send that could have produced it.
+    # For the sequential case the first snapshot includes an unclaimed pre-send row.
+    rows = [
+        (letter * 32, 100.0 + offset, chat_ref(f"telegram:{row_chat_id}"), _REDACTED)
+        for letter, offset in zip("abc", offsets, strict=False)
+    ]
+    db = tmp_path / "traces.db"
+
+    async def send_and_record(_bot: str, _case: RoundtripCase) -> InboundReply:
+        started = next(sent_at)
+        _trace_db(tmp_path, [row for row in rows if row[1] <= started + 2])
+        return InboundReply(text="ok", latency_s=0.02, sent_at=started)
+
+    bot = LANE_IDS[111]
+    client = TelethonRoundTripClient(IdentifiedUser([111]), poll_s=0.001)
+    monkeypatch.setattr(client, "send_case_and_wait", send_and_record)
+    lane = RoundtripLane(bot, load_suite(path), db)
+    results = asyncio.run(run_lanes(client, [lane], repeats=2, pause_s=0, trace_wait_s=0))
+    cases, code = results[bot]
+    assert tuple(attempt.trace_id for attempt in cases[0].attempts) == expected_ids
+    assert code == (EXIT_OK if all(expected_ids) else EXIT_FAIL)
