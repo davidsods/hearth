@@ -149,15 +149,42 @@ def test_legacy_credential_url_is_hidden_from_alerts_and_replies(web: Web) -> No
 
 
 def test_unreachable_alerts_once_after_three_failures(web: Web) -> None:
-    web.say(f"watch {URL}")
+    assert "Watching (#1)" in web.say(f"watch {URL}")
+    web.html = None
+    for failures in range(1, 6):
+        web.tick()
+        web.restart()
+        row = web.service.list_for_chat("1")[0]
+        assert row["failures"] == failures
+        assert row["content"] == "Version one"
+        assert len(web.sent) == (0 if failures < 3 else 1)
+    assert web.fetched == [URL] * 6
+    assert "3 times in a row" in web.sent[0]
+
+
+@pytest.mark.parametrize("initial_failures", [2, 4])
+def test_success_resets_unreachable_alert_streak(web: Web, initial_failures: int) -> None:
+    assert "Watching (#1)" in web.say(f"watch {URL}")
+    original_html = web.html
+    web.html = None
+    for _ in range(initial_failures):
+        web.tick()
+    previous_alerts = web.sent.copy()
+    assert len(previous_alerts) == (0 if initial_failures == 2 else 1)
+
+    web.html = original_html
+    web.tick()
+    web.restart()
+    assert web.service.list_for_chat("1")[0]["failures"] == 0
+    assert web.sent == previous_alerts
+
     web.html = None
     for _ in range(2):
         web.tick()
-    assert web.sent == []
-    for _ in range(4):
-        web.restart()
-        web.tick()
-    assert len(web.sent) == 1 and "3 times in a row" in web.sent[0]
+        assert web.sent == previous_alerts
+    web.tick()
+    assert len(web.sent) == len(previous_alerts) + 1
+    assert "3 times in a row" in web.sent[-1]
 
 
 def test_failed_delivery_is_retried(web: Web) -> None:

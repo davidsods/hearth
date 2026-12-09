@@ -212,20 +212,12 @@ class WatchService:
     async def _check(self, row: sqlite3.Row) -> None:
         kind, value, price = row["kind"], row["value"], bool(row["price"])
         text = await self._read(row["url"])
-        met = None if text is None else condition_met(kind, value, price, text)
         if not self._rows("SELECT 1 FROM page_watches WHERE id=?", (row["id"],)):
             return  # stopped while fetching
         alert = ""
         content = redact_watch_text(row["content"])
         was_met, failures = row["met"], row["failures"]
-        if met is None:
-            failures += 1
-            if failures == _FAILURES_BEFORE_ALERT:
-                alert = (
-                    f"I couldn't check this page {failures} times in a row (it did not load, or "
-                    "what I watch for is unreadable). I'll keep trying without repeating this."
-                )
-        else:
+        if text is not None and (met := condition_met(kind, value, price, text)) is not None:
             if kind == "change":
                 if text != content:
                     alert = "The page changed."
@@ -238,6 +230,13 @@ class WatchService:
                 excerpt = redact_secrets(page_plaintext_from_tool_payload(diff_excerpt(content, text)))
                 alert = f"{alert}\n{excerpt}".rstrip()
             content, was_met, failures = text, int(met), 0
+        else:
+            failures += 1
+            if failures == _FAILURES_BEFORE_ALERT:
+                alert = (
+                    f"I couldn't check this page {failures} times in a row (it did not load, or "
+                    "what I watch for is unreadable). I'll keep trying without repeating this."
+                )
         if alert:
             link = watch_url_label(row["url"])
             await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{link}")
