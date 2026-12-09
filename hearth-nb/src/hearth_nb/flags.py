@@ -153,6 +153,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     ),
     FlagSpec("HEARTH_NB_FILE_READ", FlagKind.OPT_IN_STRICT, False, "HEA-52"),
     FlagSpec(
+        "HEARTH_NB_FILE_ORGANIZE_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "HEA-91",
+    ),
+    FlagSpec(
         "HEARTH_NB_FILE_SEARCH_ENABLED",
         FlagKind.FILE_SEARCH,
         False,

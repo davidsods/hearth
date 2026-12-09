@@ -55,6 +55,7 @@ _M0004_TABLES: frozenset[str] = frozenset(
 _M0005_TABLES: frozenset[str] = frozenset({"thread_photos"})
 _M0006_TABLES: frozenset[str] = frozenset({"research_turn_cache"})
 _M0007_TABLES: frozenset[str] = frozenset({"important_dates"})
+_M0008_TABLES: frozenset[str] = frozenset({"file_organize_by_approval"})
 _TABLES_BY_MIGRATION: tuple[frozenset[str], ...] = (
     _M0001_TABLES,
     _M0002_TABLES,
@@ -63,6 +64,7 @@ _TABLES_BY_MIGRATION: tuple[frozenset[str], ...] = (
     _M0005_TABLES,
     _M0006_TABLES,
     _M0007_TABLES,
+    _M0008_TABLES,
 )
 _BACKUP_NAME_RE = re.compile(r"^hearth-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
 _MIGRATION_BACKUP_NAME_RE = re.compile(r"^hearth-migration-(\d{8}T\d{6}Z(?:-\d{2})?)\.db$")
