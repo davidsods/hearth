@@ -129,6 +129,7 @@ class EverydayResult:
     kind: str
     ok: bool
     reason: str
+    number_only: bool = False
 
 
 def _ok(kind: str, reply: str) -> EverydayResult:
@@ -241,6 +242,10 @@ _MATH_PREFIX = re.compile(
     r"^\s*(?:please\s+)?(?:what(?:'s| is|s)|calculate|compute|evaluate|how much is)\s+(.+?)\s*\??\s*$",
     re.IGNORECASE | re.DOTALL,
 )
+_NUMBER_ONLY_SUFFIX = re.compile(
+    r"[?.!]\s+(?:reply|respond|answer)\s+with\s+(?:just|only)\s+the number[.!]?\s*$",
+    re.IGNORECASE,
+)
 _LOOKS_MATH = re.compile(
     r"%|percent|\b(?:plus|minus|times|divided|multiplied|modulo|mod|power)\b|[+\-*/^×÷]",
     re.IGNORECASE,
@@ -294,9 +299,18 @@ def _eval_arithmetic(expr: str) -> Decimal:
     return _guard_decimal(value)
 
 
+def _math_reply(expression: str, value: Decimal, *, number_only: bool) -> EverydayResult:
+    number = format_number(value)
+    reply = number if number_only else f"{_collapse(expression)} = {number}"
+    return EverydayResult(reply=reply, kind="math", ok=True, reason="ok", number_only=number_only)
+
+
 def _try_math(text: str, now: datetime) -> EverydayResult | None:
     _ = now
     stripped = text.strip()
+    format_suffix = _NUMBER_ONLY_SUFFIX.search(stripped)
+    if format_suffix:
+        stripped = stripped[:format_suffix.start()]
     if _looks_like_phone_number(stripped):
         return None
     prefix = _MATH_PREFIX.match(stripped)
@@ -320,8 +334,7 @@ def _try_math(text: str, now: datetime) -> EverydayResult | None:
     percent = _PERCENT_OF.fullmatch(_collapse(body))
     if percent:
         part = Decimal(percent.group(1)) / Decimal(100) * Decimal(percent.group(2))
-        shown = _collapse(body)
-        return _ok("math", f"{shown} = {format_number(_guard_decimal(part))}")
+        return _math_reply(body, _guard_decimal(part), number_only=format_suffix is not None)
 
     attempts = [_unicode_ops(body)]
     rewritten = _word_ops(attempts[0])
@@ -341,8 +354,7 @@ def _try_math(text: str, now: datetime) -> EverydayResult | None:
             break
         except EverydayComputeError as exc:
             return _fail("math", exc.reason, f"I can't compute that. {exc.user_message}")
-        shown = _collapse(attempt)
-        return _ok("math", f"{shown} = {format_number(value)}")
+        return _math_reply(attempt, value, number_only=format_suffix is not None)
     if owns:
         return _fail("math", last_reason, f"I can't compute that. {last_message}")
     return None
