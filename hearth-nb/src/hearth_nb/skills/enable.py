@@ -16,6 +16,8 @@ def make_skill_enable_executor(registry: SkillRegistry):
         if not skill_id:
             raise ValueError("skill_enable payload requires skill_id")
         record = registry.enable(skill_id)
+        if record.proposed_by == "routine":
+            return f"Turned on the routine '{record.name}'. {record.description}"
         return (
             f"Enabled skill **{record.name}** (`{record.skill_id}`). "
             f"You can run it later with the invoke_skill tool."
