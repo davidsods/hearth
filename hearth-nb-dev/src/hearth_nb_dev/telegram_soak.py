@@ -367,10 +367,18 @@ async def soak_loop(*, client: Any, bot: str, paths: SoakPaths, interval_min: fl
     started, deadline = now(), (now() + duration_min * 60.0 if duration_min else None)
     append_jsonl(paths.log_path, {"type": "meta", "schema": 1, "started_at": _iso(started), "bot": bot, "target": TARGET_NB, "label": LABEL_NB_TEST, "interval_min": interval_min, "token": token})
     index = 0
+    last_hb = started
     while deadline is None or now() < deadline:
         kind, case, trace_msg = build_turn(token, TURN_ROTATION[index % len(TURN_ROTATION)])
         wall = now()
+        gap_s = wall - last_hb
+        if index and gap_s > interval_min * 60.0 * 3.0:
+            append_jsonl(
+                paths.log_path,
+                {"type": "sleep_gap", "wall_ts": wall, "ts": _iso(wall), "gap_s": round(gap_s, 3)},
+            )
         append_jsonl(paths.log_path, {"type": "heartbeat", "wall_ts": wall, "ts": _iso(wall)})
+        last_hb = wall
         sample = probe() if callable(probe) else probe
         append_jsonl(paths.log_path, {"type": "daemon", "ts": _iso(sample.wall_ts), "wall_ts": sample.wall_ts, "pid": sample.pid, "runs": sample.runs, "rss_kb": sample.rss_kb})
         outcome = await run_one_turn(client=client, bot=bot, turn=(kind, case, trace_msg), trace_source=trace_source, traces_path=paths.traces_path, trace_wait_s=trace_wait_s, sleep=pause)
