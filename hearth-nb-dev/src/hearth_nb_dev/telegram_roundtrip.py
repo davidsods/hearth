@@ -1087,13 +1087,6 @@ _SEND_TRACE_PLACEHOLDER = "[send request redacted]"
 _SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
 
 
-def _trace_message_matches(want: str, stored: str) -> bool:
-    """True when a stored trace line is this case's message (or its send redaction)."""
-    if stored == want:
-        return True
-    return stored == _SEND_TRACE_PLACEHOLDER and bool(_SEND_REQUEST_WORD.search(want))
-
-
 class SqliteTraceSource:
     """Read-only lookup of HEA-77 turns by user message and send time."""
 
@@ -1109,20 +1102,24 @@ class SqliteTraceSource:
             return None
         try:
             want = user_message.strip()
+            allow_redacted = bool(_SEND_REQUEST_WORD.search(want))
             matches = []
             for turn in store.recent_turns(80):
-                if not _trace_message_matches(want, (turn.get("user_message") or "").strip()):
+                stored = (turn.get("user_message") or "").strip()
+                exact = stored == want
+                if not exact and not (allow_redacted and stored == _SEND_TRACE_PLACEHOLDER):
                     continue
-                if float(turn.get("started_at") or 0) < not_before - 2.0:
+                started = float(turn.get("started_at") or 0)
+                earliest = not_before - 2.0 if exact else not_before
+                if started < earliest:
                     continue
                 trace_id = str(turn.get("trace_id") or "")
                 if not trace_id or trace_id in self._used:
                     continue
-                matches.append(turn)
+                matches.append((not exact, started, trace_id))
             if not matches:
                 return None
-            matches.sort(key=lambda turn: float(turn.get("started_at") or 0))
-            chosen = str(matches[0]["trace_id"])
+            _, _, chosen = min(matches, key=lambda match: match[:2])
             self._used.add(chosen)
             return store.full_trace(chosen)
         finally:

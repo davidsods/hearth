@@ -51,7 +51,7 @@ def _source(tmp_path: Path, message: str) -> tuple[SqliteTraceSource, float]:
 
 def test_finds_redacted_send_turn(tmp_path: Path) -> None:
     source, started = _source(tmp_path, "[send request redacted]")
-    trace = source.find_trace("Please send a message to Bob saying hello from me", started - 1)
+    trace = source.find_trace("Please send a message to Bob saying hello from me", started)
     assert trace is not None
     assert trace["tools_invoked"] == ["send_outbound_message"]
 
@@ -64,4 +64,26 @@ def test_placeholder_does_not_match_non_send_message(tmp_path: Path) -> None:
 def test_exact_message_still_matches(tmp_path: Path) -> None:
     msg = "Please send a message to Bob saying hello from me"
     source, started = _source(tmp_path, msg)
-    assert source.find_trace(msg, started - 1) is not None
+    assert source.find_trace(msg, started + 1) is not None
+
+
+def test_exact_message_takes_priority_over_earlier_redacted_turn(tmp_path: Path) -> None:
+    from hearth_daemon.tracing import TraceStore
+
+    message = "Search my email for receipts"
+    source, started = _source(tmp_path, "[send request redacted]")
+    exact_id = "b" * 32
+    store = TraceStore(source.path)
+    try:
+        store.upsert_turn(_turn(exact_id, started + 1, message))
+    finally:
+        store.close()
+
+    trace = source.find_trace(message, started - 1)
+    assert trace is not None
+    assert trace["trace_id"] == exact_id
+
+
+def test_redacted_turn_before_case_start_is_ignored(tmp_path: Path) -> None:
+    source, started = _source(tmp_path, "[send request redacted]")
+    assert source.find_trace("Please send a message to Bob", started + 1) is None
