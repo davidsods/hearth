@@ -1,7 +1,8 @@
-"""Cache completed multi-step research replies per inbound message (HEA-98).
+"""Lazy schema for multi-step research reply cache (HEA-98).
 
-Schema is applied only when ``HEARTH_NB_RESEARCH_ENABLED`` is on at migration
-time, or lazily on first cache use when the flag is enabled later.
+Not registered in ``migrate._MIGRATIONS_BY_VERSION``: with the research flag off,
+opening ``hearth.db`` must not bump schema version or create this table. The table
+is ensured on first cache use when ``HEARTH_NB_RESEARCH_ENABLED`` is on.
 """
 
 from __future__ import annotations
@@ -25,11 +26,3 @@ _STATEMENTS: tuple[str, ...] = (
 
 def ensure_research_turn_cache_table(conn: sqlite3.Connection) -> None:
     execute_sql_statements(conn, _STATEMENTS)
-
-
-def upgrade(conn: sqlite3.Connection) -> None:
-    from hearth_nb.research_turn import nb_research_enabled
-
-    if not nb_research_enabled():
-        return
-    ensure_research_turn_cache_table(conn)

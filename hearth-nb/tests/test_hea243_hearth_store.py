@@ -81,7 +81,7 @@ def test_migrations_from_version_2_applies_three_through_five(
     reset_hearth_db_cache_for_tests()
     conn = open_hearth_connection(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4, 5, 6}
+    assert versions == {1, 2, 3, 4, 5}
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'"
     ).fetchone()
@@ -100,15 +100,25 @@ def test_migrations_from_version_2_applies_three_through_five(
     conn.close()
 
 
-def test_research_cache_table_created_when_flag_on_at_migrate(
+def test_research_cache_table_lazy_when_flag_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from hearth_nb.research_turn import _ensure_research_cache_schema
     from hearth_nb.store.db import reset_hearth_db_cache_for_tests
 
     monkeypatch.setenv("HEARTH_NB_RESEARCH_ENABLED", "1")
     reset_hearth_db_cache_for_tests()
     db = tmp_path / "flag-on.db"
     conn = open_hearth_connection(db)
+    assert int(conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()[0]) == 5
+    assert (
+        conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+        ).fetchone()
+        is None
+    )
+    _ensure_research_cache_schema(conn)
+    conn.commit()
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
     ).fetchone()
@@ -258,7 +268,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     open_hearth_connection(db)
     conn = sqlite3.connect(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 4, 5, 6}
+    assert versions == {1, 2, 4, 5}
     conn.close()
 
     monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
@@ -267,7 +277,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     conn = open_hearth_connection(db)
     apply_migrations(conn)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4, 5, 6}
+    assert versions == {1, 2, 3, 4, 5}
     conn.close()
 
 

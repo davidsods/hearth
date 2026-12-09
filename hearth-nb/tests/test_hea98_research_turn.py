@@ -112,6 +112,18 @@ def test_claim_supported_and_dropping() -> None:
     assert not _claim_supported("Beta invented fact about orbit", page)
 
 
+def test_inline_report_strips_numeric_brackets_inside_claims() -> None:
+    body = _format_inline_report(
+        "topic",
+        [("The fee table in [2025] shows twelve dollars", "https://hearth-eval-fixture.example/a")],
+        {"https://hearth-eval-fixture.example/a": "Site A"},
+    )
+    assert "[2025]" not in body
+    assert "- The fee table in shows twelve dollars [1]" in body
+    assert len(re.findall(r"\[\d+\]", body.split("Sources:", 1)[0])) == 1
+    _assert_each_citation_has_full_url_line(body)
+
+
 def test_inline_report_numbered_citations() -> None:
     body = _format_inline_report(
         "topic",

@@ -173,6 +173,8 @@ class ResearchRunResult:
 
 
 def _ensure_research_cache_schema(conn: Any) -> None:
+    if not nb_research_enabled():
+        return
     from hearth_nb.store.migrations.m0006_research_turn_cache import (
         ensure_research_turn_cache_table,
     )
@@ -370,7 +372,10 @@ def _format_inline_report(
     lines = [f"Research: {topic}", ""]
     for claim, url in claims:
         n = index_by_url[url]
-        lines.append(f"- {claim} [{n}]")
+        body = _claim_text_for_report(claim)
+        if not body:
+            continue
+        lines.append(f"- {body} [{n}]")
     block = format_sources_block(unique_urls, titles)
     if block:
         lines.extend(("", block))
@@ -378,6 +383,13 @@ def _format_inline_report(
 
 
 _CITE_INDEX_RE = re.compile(r"\[(\d+)\]")
+_BRACKET_NUMERIC_IN_CLAIM = re.compile(r"\[\d+\]")
+
+
+def _claim_text_for_report(claim: str) -> str:
+    """Remove numeric bracket groups from claim text so only trailing [n] cite markers remain."""
+    cleaned = _BRACKET_NUMERIC_IN_CLAIM.sub("", claim or "")
+    return re.sub(r"  +", " ", cleaned).strip()
 
 
 _SOURCE_LINE_RE = re.compile(r"^- (.+) \((https://\S+)\)\s*$")
@@ -521,14 +533,19 @@ def _deliver_report(body: str) -> str:
     )
 
 
-async def _notify_progress(step: int, total: int) -> None:
+async def _notify_progress(step: int, total: int, budget: ResearchBudget) -> None:
     from hearth_nb.channels.telegram_progress import current_telegram_turn_progress
 
     progress = current_telegram_turn_progress()
     if progress is None:
         return
+    if budget.timed_out() or budget.remaining_seconds() <= 0:
+        return
     label = f"Searching {step} of {total}"
-    await progress.on_research_status(label)
+    try:
+        await _await_with_budget(budget, progress.on_research_status(label))
+    except asyncio.TimeoutError:
+        return
 
 
 async def _search_step(
@@ -650,7 +667,7 @@ async def run_research_turn(
     for idx, question in enumerate(sub_questions, start=1):
         if budget.timed_out() or budget.exhausted:
             break
-        await _notify_progress(idx, total)
+        await _notify_progress(idx, total, budget)
         if not budget.can_search():
             break
         search_body = await _search_step(question, budget, tracing_hook)
