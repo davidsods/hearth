@@ -94,6 +94,23 @@ def ram_tier_install_model(ram_gb: int) -> str:
     return default_base_ollama_model_for_ram(ram_gb)
 
 
+def plan_bakeoff_model_tags(models: list[str], baseline_model: str) -> list[str]:
+    """Tags to run: ``--models`` plus ``--baseline-model`` when it is not already listed."""
+    ordered = list(dict.fromkeys(models))
+    base = baseline_model.strip()
+    if base and base not in ordered:
+        ordered.insert(0, base)
+    return ordered
+
+
+def filter_planned_bakeoff_model_tags(
+    models: list[str],
+    baseline_model: str,
+) -> tuple[list[str], list[str]]:
+    """Filter the full planned set (candidates and baseline) through the catalog gate."""
+    return filter_bakeoff_model_tags(plan_bakeoff_model_tags(models, baseline_model))
+
+
 def filter_bakeoff_model_tags(models: list[str]) -> tuple[list[str], list[str]]:
     """Return (allowed, rejected) model tags for a bake-off run."""
     allowed: list[str] = []

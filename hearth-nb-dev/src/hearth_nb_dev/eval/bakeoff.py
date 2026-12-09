@@ -9,8 +9,6 @@ import json
 import os
 import sys
 import time
-from dataclasses import asdict
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,7 +19,6 @@ from hearth_daemon.eval.bakeoff import (
     DEFAULT_SEED,
     ModelBakeoffResult,
     SuiteResult,
-    TOOL_CALL_DATASET,
     _dataset_for_suite,
     _row_to_case_json,
     _suite_with_poisoned,
@@ -37,10 +34,21 @@ from hearth_daemon.eval.reliability import summarize_suite_consistency
 from hearth_daemon.eval.runner import EvalRunConfig, evaluate_dataset
 from hearth_daemon.logging_setup import configure_logging
 from hearth_daemon.ollama_client import check_ollama
-from hearth_nb.model_bakeoff_catalog import filter_bakeoff_model_tags
+from hearth_nb.model_bakeoff_catalog import (
+    filter_planned_bakeoff_model_tags,
+    plan_bakeoff_model_tags,
+)
 from pydantic_ai.models.test import TestModel
 
 SuiteName = Literal["default", "poisoned_history", "tool_call_accuracy"]
+
+
+def _exit_if_rejected(rejected: list[str]) -> None:
+    if not rejected:
+        return
+    for line in rejected:
+        print(f"rejected model: {line}", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def _install_nb_eval_hooks() -> None:
@@ -184,9 +192,7 @@ async def run_bakeoff(
     settings_stub = Settings(data_dir=output_dir / "log-placeholder")
     configure_logging(settings_stub.log_level)
 
-    ordered = list(dict.fromkeys(models))
-    if baseline_model not in ordered:
-        ordered.insert(0, baseline_model)
+    ordered = plan_bakeoff_model_tags(models, baseline_model)
 
     results: list[ModelBakeoffResult] = []
     with _nb_bakeoff_mock_context(mock=mock):
@@ -269,20 +275,18 @@ def main(argv: list[str] | None = None) -> None:
         print("No models given", file=sys.stderr)
         raise SystemExit(2)
 
+    allowed, rejected = filter_planned_bakeoff_model_tags(models, args.baseline_model)
+
     if args.dry_run:
-        allowed, rejected = filter_bakeoff_model_tags(models)
+        _exit_if_rejected(rejected)
         print(
             f"Would run nb bake-off: models={allowed} rejected={rejected} "
             f"repeat={args.repeat} seed={args.seed} baseline={args.baseline_model}"
         )
         print("Suites: evals/default.yaml, evals/poisoned-history.yaml, evals/tool-call-accuracy.yaml")
-        raise SystemExit(0 if not rejected else 2)
+        raise SystemExit(0)
 
-    allowed, rejected = filter_bakeoff_model_tags(models)
-    if rejected:
-        for line in rejected:
-            print(f"rejected model: {line}", file=sys.stderr)
-        raise SystemExit(2)
+    _exit_if_rejected(rejected)
     if not allowed:
         print("No allowed models after catalog filter", file=sys.stderr)
         raise SystemExit(2)
