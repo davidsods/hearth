@@ -39,6 +39,10 @@ SheetOp = Literal["sum", "mean", "min", "max", "count", "group_max"]
 
 _COL_LETTER = re.compile(r"\bcolumn\s+([A-Za-z]{1,3})\b", re.IGNORECASE)
 _QUOTED = re.compile(r'"([^"]+)"|\'([^\']+)\'')
+_NAME_LEAD_WORDS = frozenset(
+    {"the", "of", "total", "sum", "a", "an", "for", "in", "my", "our", "average", "mean",
+     "avg", "min", "max", "is", "what", "whats", "what's", "up"}
+)
 _SUM = re.compile(r"\b(?:total|sum)\b", re.IGNORECASE)
 _MEAN = re.compile(r"\b(?:mean|average|avg)\b", re.IGNORECASE)
 _MIN = re.compile(r"\b(?:min|minimum|lowest|least)\b", re.IGNORECASE)
@@ -486,15 +490,21 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
     index = resolve_column_index(table, col_token)
     if index is not None:
         return SheetQuery(op=op, column_index=index)
-    if letter_match:
-        # Recover named references such as "sales column in this CSV".
-        before_column = text[:letter_match.start()]
-        headers = sorted(enumerate(table.headers), key=lambda pair: len(pair[1]), reverse=True)
-        for index, header in headers:
-            if header and re.search(
-                rf"(?<!\w){re.escape(header)}\s+$", before_column, re.IGNORECASE
-            ):
-                return SheetQuery(op=op, column_index=index)
+    if letter_match and not (len(col_token) == 1 or col_token.isupper()):
+        # Recover named references such as "sales column in this CSV". Explicit
+        # column letters (e.g. "column Q") never fall back to a named column,
+        # and the whole header name must precede "column".
+        before_column = text[: letter_match.start()]
+        words = re.findall(r"[\w&/.-]+", before_column)
+        norm_headers = {
+            " ".join(h.lower().split()): i for i, h in enumerate(table.headers) if h.strip()
+        }
+        for start in range(len(words)):
+            if start and words[start - 1].lower() not in _NAME_LEAD_WORDS:
+                continue
+            phrase = " ".join(words[start:]).lower()
+            if phrase in norm_headers:
+                return SheetQuery(op=op, column_index=norm_headers[phrase])
     return None
 
 

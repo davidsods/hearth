@@ -133,6 +133,15 @@ def test_named_column_fallback_requires_a_header_next_to_column() -> None:
     assert infer_sheet_query("Total of column Z in the Sales report?", table) is None
 
 
+def test_named_column_fallback_needs_complete_header_and_keeps_explicit_letters() -> None:
+    only_sales = TableData(headers=("Sales",), rows=(("100",),))
+    assert infer_sheet_query("Total of the Net Sales column in this file?", only_sales) is None
+    assert infer_sheet_query("Total of the Sales column Q?", only_sales) is None
+    assert infer_sheet_query("Total of the Sales column in this file?", only_sales) == SheetQuery(
+        op="sum", column_index=0
+    )
+
+
 @pytest.mark.parametrize("model", ["gpt-oss:20b", "llama3.2"])
 def test_hea89_csv_upload_totals_named_column_in_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
