@@ -109,6 +109,12 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.extend(shortcut_tools())
     if nb_everyday_enabled():
         tools.extend(everyday_tools())
+    from hearth_nb.file_organize_config import organize_files_enabled
+
+    if organize_files_enabled():
+        from hearth_nb.tools.file_organize import file_organize_tools
+
+        tools.extend(file_organize_tools())
     if sheets_enabled_from_env():
         tools.extend(sheets_tools())
     if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {

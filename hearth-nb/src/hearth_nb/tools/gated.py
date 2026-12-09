@@ -13,7 +13,14 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.approval_prompt import approval_summary_for_gated_tool
 from hearth_nb.approvals import ApprovalGate, ImpactTag
+from hearth_nb.file_organize import (
+    APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME,
+    BOUND_HASH_PAYLOAD_KEY,
+    BOUND_PLAN_PAYLOAD_KEY,
+)
 from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES
+
+_ORGANIZE_TOOL_NAME = APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME
 
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hearth-nb-approval")
 _AGENT_LOOP: contextvars.ContextVar[asyncio.AbstractEventLoop | None] = contextvars.ContextVar(
@@ -116,20 +123,29 @@ class ApprovalGatedTool(Tool):
 
     def _inject_server_hearth_kwargs(self, kwargs: dict[str, Any]) -> None:
         strip_untrusted_hearth_tool_keys(kwargs)
-        if self._inner.name in REMINDER_TOOL_NAMES:
+        if self._inner.name in REMINDER_TOOL_NAMES or self._inner.name == _ORGANIZE_TOOL_NAME:
             kwargs["_hearth_chat_id"] = self._chat_id
-            kwargs.update(self._server_reminder_turn_kwargs())
+            if self._inner.name in REMINDER_TOOL_NAMES:
+                kwargs.update(self._server_reminder_turn_kwargs())
         else:
             kwargs.setdefault("_hearth_chat_id", self._chat_id)
 
     def _kwargs_for_inner(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         inner_kw = dict(kwargs)
         if self._inner.name not in REMINDER_TOOL_NAMES:
+            keep_hearth = {
+                "_hearth_shortcut_approved",
+                "_hearth_send_delivery_token",
+            }
+            if self._inner.name == _ORGANIZE_TOOL_NAME:
+                keep_hearth |= {
+                    "_hearth_chat_id",
+                    "_hearth_source_message_id",
+                    BOUND_PLAN_PAYLOAD_KEY,
+                    BOUND_HASH_PAYLOAD_KEY,
+                }
             for key in list(inner_kw):
-                if key.startswith("_hearth_") and key not in {
-                    "_hearth_shortcut_approved",
-                    "_hearth_send_delivery_token",
-                }:
+                if key.startswith("_hearth_") and key not in keep_hearth:
                     inner_kw.pop(key)
         return inner_kw
 
@@ -142,11 +158,12 @@ class ApprovalGatedTool(Tool):
         return str(out)
 
     def _run_after_yes(self, payload: dict[str, Any]) -> str:
-        skip = (
-            _APPROVAL_PAYLOAD_META | {"_hearth_chat_id"}
-            if self._inner.name == "run_shortcut"
-            else {"impact", "summary", "_hearth_chat_id"}
-        )
+        if self._inner.name == "run_shortcut":
+            skip = _APPROVAL_PAYLOAD_META | {"_hearth_chat_id"}
+        elif self._inner.name == _ORGANIZE_TOOL_NAME:
+            skip = {"impact", "summary"}
+        else:
+            skip = {"impact", "summary", "_hearth_chat_id"}
         args = {k: v for k, v in payload.items() if k not in skip}
         if self._inner.name == "run_shortcut" and self._run_token:
             args["_hearth_shortcut_approved"] = self._run_token
@@ -184,8 +201,16 @@ class ApprovalGatedTool(Tool):
             blocked = calendar_gated_preapproval(self._inner.name, kwargs)
             if blocked is not None:
                 return ToolResult(blocked)
-        summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
+        if self._inner.name == _ORGANIZE_TOOL_NAME:
+            from hearth_nb.file_organize import attach_bound_plan_to_payload
+            from hearth_nb.file_organize_errors import FileOrganizeValidationError
+
+            try:
+                attach_bound_plan_to_payload(stored)
+            except FileOrganizeValidationError as exc:
+                return ToolResult(exc.user_message)
+        summary = approval_summary_for_gated_tool(self._inner.name, stored)
         stored.pop("summary", None)
         if self._inner.name == "run_shortcut":
             stored.pop("_hearth_shortcut_approved", None)

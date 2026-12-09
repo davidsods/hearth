@@ -95,10 +95,9 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
 
-    from hearth_nb.action_journal import undo_enabled
-    from hearth_nb.undo_turn import user_message_requests_undo
+    from hearth_nb.undo_turn import undo_turn_enabled, user_message_requests_undo
 
-    if undo_enabled() and user_message_requests_undo(stripped):
+    if undo_turn_enabled() and user_message_requests_undo(stripped):
         return TurnIntent.UNDO
 
     from hearth_nb.research_turn import nb_research_enabled, user_message_starts_research_prefix
@@ -189,6 +188,13 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
         return TurnIntent.PREFERENCE_SAVE
     if user_message_requests_preference_list(stripped):
         return TurnIntent.PREFERENCE_LIST
+    from hearth_nb.file_organize import (
+        nb_file_organize_enabled,
+        user_message_requests_file_organize,
+    )
+
+    if nb_file_organize_enabled() and user_message_requests_file_organize(stripped):
+        return TurnIntent.FILE_LOCAL
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
 
@@ -282,10 +288,19 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         )
 
     if intent == TurnIntent.FILE_LOCAL:
+        from hearth_nb.file_organize import (
+            APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME,
+            nb_file_organize_enabled,
+            user_message_requests_file_organize,
+        )
+
+        allowlist = FILE_INTENT_TOOLS
+        if nb_file_organize_enabled() and user_message_requests_file_organize(user_text):
+            allowlist = allowlist | {APPLY_FILE_ORGANIZE_PLAN_TOOL_NAME}
         return TurnRoute(
             tool_profile="no_web",
             omit_model_history=False,
-            tool_allowlist=FILE_INTENT_TOOLS,
+            tool_allowlist=allowlist,
             turn_intent=intent,
         )
 

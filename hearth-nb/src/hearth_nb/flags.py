@@ -159,6 +159,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-83",
     ),
     FlagSpec(
+        "HEARTH_NB_ORGANIZE_FILES_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-91",
+    ),
+    FlagSpec(
         "HEARTH_NB_GATED_SEND_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,

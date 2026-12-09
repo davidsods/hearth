@@ -17,6 +17,7 @@ from hearth_nb.store.migrations.m0004_chat_history import upgrade as _migrate_4
 from hearth_nb.store.migrations.m0005_thread_photos import upgrade as _migrate_5
 from hearth_nb.store.migrations.m0006_research_turn_cache import upgrade as _migrate_6
 from hearth_nb.store.migrations.m0007_important_dates import upgrade as _migrate_7
+from hearth_nb.store.migrations.m0008_file_organize import upgrade as _migrate_8
 
 MigrationFn = Callable[[sqlite3.Connection], None]
 
@@ -30,6 +31,7 @@ _MIGRATIONS_BY_VERSION: dict[int, MigrationFn] = {
     5: _migrate_5,
     6: _migrate_6,
     7: _migrate_7,
+    8: _migrate_8,
 }
 
 CURRENT_SCHEMA_VERSION: int = max(_MIGRATIONS_BY_VERSION)

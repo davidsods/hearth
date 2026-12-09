@@ -132,6 +132,14 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
             return exc.question
         except CalendarWriteValidationError as exc:
             return exc.user_message
+    if tool_name == "apply_file_organize_plan":
+        from hearth_nb.file_organize import format_organize_approval_summary
+        from hearth_nb.file_organize_errors import FileOrganizeValidationError
+
+        try:
+            return format_organize_approval_summary(kwargs)
+        except FileOrganizeValidationError as exc:
+            return exc.user_message
     if tool_name == "run_shortcut":
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))
@@ -154,7 +162,7 @@ def confirm_button_labels_for_tool(tool_name: str, payload: dict[str, Any]) -> t
 
 def format_gate_approval_prompt(pending: "PendingAction") -> str:
     """Full user-visible confirm from the pending gate row (tool args only)."""
-    from hearth_nb.approvals import _approval_prompt_text
+    from hearth_nb.approvals import _approval_prompt_text, _organize_binding
 
     replaced: str | None = None
     if pending.supersedes_action_id:
@@ -164,6 +172,7 @@ def format_gate_approval_prompt(pending: "PendingAction") -> str:
         pending.impact,
         summary,
         replaced_summary=replaced,
+        approval_id=pending.action_id if _organize_binding(pending.action_type) else None,
     )
 
 
@@ -220,6 +229,8 @@ def merge_model_reply_with_approval_prompt(
         return prompt
     low = body.lower()
     if "need your approval" in low and "reply **yes**" in low:
+        if "Reply **yes:" in prompt:
+            return prompt
         summary_line = _summary_line_from_prompt(prompt)
         if summary_line and summary_line in body:
             marker = "i need your approval before i do this"

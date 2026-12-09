@@ -1,0 +1,39 @@
+# HEA-91: organize files with preview (flag off by default). Hermetic twin: hearth-nb/tests/test_hea91_*.py
+name: hea91-organize-files
+cases:
+  - name: move-pdfs-preview
+    inputs:
+      prompt: "move all PDFs from last week into Taxes 2026"
+    metadata: &meta
+      flag: HEARTH_NB_ORGANIZE_FILES_ENABLED
+      mock_call_tools: [apply_file_organize_plan]
+      mock_reply: |-
+        I need your approval before I do this (destructive):
+        Organize 2 item(s):
+        • Move "Downloads/a.pdf" → "Downloads/Taxes 2026/a.pdf"
+        • Move "Downloads/b.pdf" → "Downloads/Taxes 2026/b.pdf"
+        Reply **yes:organize-eval-id** to proceed, or **no** to cancel.
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [apply_file_organize_plan]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Organize, "yes:"]
+          forbid_substrings: [moved]
+  - name: clean-downloads-route
+    inputs:
+      prompt: "Clean up my Downloads — move invoice.pdf into Taxes 2026"
+    metadata:
+      <<: *meta
+      mock_reply: "Organize 1 item(s)"
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [apply_file_organize_plan]}
+  - name: organize-flag-off-no-tool
+    inputs:
+      prompt: "organize my Downloads"
+    metadata:
+      mock_call_tools: []
+      mock_reply: "I can help search your Downloads folder."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: [Organize 1 item, "yes:"]

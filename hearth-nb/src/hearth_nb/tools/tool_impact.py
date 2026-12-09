@@ -18,4 +18,5 @@ TOOL_IMPACT_BY_NAME: dict[str, str] = {
     "delete_note": "destructive",
     "forget_person": "destructive",
     "clear_list": "destructive",
+    "apply_file_organize_plan": "destructive",
 }
