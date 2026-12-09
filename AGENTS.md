@@ -54,6 +54,7 @@ Proprietary product code; optional extras (e.g. Telethon for round-trip only) st
 
 ## Eval datasets
 
+- **Feature ticket PRs (CI):** add or change a case file that names the ticket under `evals/features/heaNNN-slug.yaml` (preferred), `hearth-nb/evals/`, top-level `evals/heaNNN-*.yaml`, or `evals/roundtrip/` plus a pydantic YAML CI can run. CI runs `--mock` (daemon) or `--engine nb` hermetic eval (`--repeat 5 --seed 42`). Exempt: no `HEA-*` ticket, title `test(`/`ci(`/`docs(`/`chore(`, `[codex] SUITEFIX`, `[claude] SUITEFIX`, `HARNESS-`, or labels `no-case` / `cutover`.
 - Add cases for behavior bugs per `docs/REGRESSION-EVAL-POLICY.md`.
 - **Do not edit eval datasets, baselines, or expectations to make a failing case pass** unless the product behavior intentionally changed — then update docs, baseline `content_hash`, and the PR description together.
 - Regression gate: `./scripts/hearth-eval.sh --dataset <yaml> --repeat 5 --seed 42 --gate` (or `--mock` when hermetic).
