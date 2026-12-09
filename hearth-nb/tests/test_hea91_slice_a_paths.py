@@ -142,6 +142,11 @@ def test_path_controls_are_printable():
     assert escape_path_segment("a\nb") == r"a\u000ab"
 
 
+@pytest.mark.parametrize("codepoint", [0x0085, 0x2066, 0x2067, 0x2068, 0x2069])
+def test_path_bidi_isolates_and_next_line_are_printable(codepoint):
+    assert escape_path_segment(f"a{chr(codepoint)}b") == rf"a\u{codepoint:04x}b"
+
+
 def test_distinct_approvals_keep_independent_inverses(db):
     for aid in ("first", "second"):
         _, owner, _ = journal.begin_claim(aid, plan_hash="hash")
