@@ -342,6 +342,67 @@ async def test_soak_loop_writes_turns(tmp_path: Path) -> None:
     assert [r for r in rows if r.get("type") == "turn"][0]["kind"] == TURN_ROTATION[0]
 
 
+def _soak_detect(paths: SoakPaths, clock: FakeClock):
+    def _detect(_targets: SoakDaemonTargets) -> tuple[str, DaemonSample, Path, Path]:
+        return "com.hearth.nb-test", DaemonSample(clock.now(), 9, 1, 50_000), paths.traces_path, paths.egress_log
+
+    return _detect
+
+
+@pytest.mark.asyncio
+async def test_soak_loop_without_duration_keeps_looping(tmp_path: Path) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+    clock = FakeClock()
+    client = FakeClient()
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    await soak_loop(
+        client=client,
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=None,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=fast_sleep,
+        detect_daemon=_soak_detect(paths, clock),
+        clock=clock.now,
+        max_turns=2,
+    )
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    turns = [row for row in rows if row.get("type") == "turn"]
+    assert len(turns) == 2
+    assert client.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_soak_loop_duration_stops_at_deadline(tmp_path: Path) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+    clock = FakeClock()
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    await soak_loop(
+        client=FakeClient(),
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=0.01,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=fast_sleep,
+        detect_daemon=_soak_detect(paths, clock),
+        clock=clock.now,
+    )
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    assert len([row for row in rows if row.get("type") == "turn"]) == 1
+
+
 def test_report_command_negative_control(tmp_path: Path) -> None:
     log = _write_log(tmp_path, "report-fail", success=0.89, awake_h=80)
     assert execute(["report", "--log", str(log)]) == 1

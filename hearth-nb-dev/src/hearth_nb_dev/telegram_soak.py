@@ -573,6 +573,7 @@ async def soak_loop(
     session_lock: TelethonSessionLock | None = None,
     lock_wait_s: float = DEFAULT_LOCK_WAIT_MIN * 60.0,
     per_turn_connect: bool = False,
+    max_turns: int | None = None,
 ) -> None:
     pause, now = sleep or asyncio.sleep, clock or time.time
     targets = daemon_targets or soak_daemon_targets()
@@ -637,7 +638,9 @@ async def soak_loop(
                 {"type": "skipped", "ts": _iso(wall), "wall_ts": wall, "kind": kind, "reason": "session_lock_timeout"},
             )
             index += 1
-            if deadline is None or now() >= deadline:
+            if max_turns is not None and index >= max_turns:
+                break
+            if deadline is not None and now() >= deadline:
                 break
             await pause(max(0.0, interval_min * 60.0))
             continue
@@ -695,7 +698,9 @@ async def soak_loop(
             },
         )
         index += 1
-        if deadline is None or now() >= deadline:
+        if max_turns is not None and index >= max_turns:
+            break
+        if deadline is not None and now() >= deadline:
             break
         await pause(max(0.0, interval_min * 60.0))
 
