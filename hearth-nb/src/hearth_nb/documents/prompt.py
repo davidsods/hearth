@@ -78,6 +78,18 @@ _DOCUMENT_STRUCTURE_REF = re.compile(
     r"(?:\d+(?:\.\d+)*|[ivxlc]+)\b",
     re.IGNORECASE,
 )
+_QUOTE_LAST_LINE = re.compile(
+    r"(?:please\s+)?quote\s+the\s+(?:last|final)\s+line\s+of\s+"
+    r"(?:this|that|the)\s+(?:document|file)(?:\s+exactly)?[.!]?",
+    re.IGNORECASE,
+)
+_TOKEN_VALUE_ONLY = re.compile(
+    r"what\s+is\s+the\s+token(?:\s+value)?\s+in\s+(?:this|that|the)\s+"
+    r"(?:document|file)\?\s+(?:reply|respond)\s+with\s+only\s+"
+    r"the\s+token(?:\s+(?:string|value))?[.!]?",
+    re.IGNORECASE,
+)
+_TOKEN_FIELD = re.compile(r"^\s*token\s*:\s*(.*)$", re.IGNORECASE)
 _STORED_DOC_REF_WITH_URL = re.compile(
     r"\b(?:uploaded|attached)\s+(?:file|document|pdf|attachment)\b"
     r"|\b(?:i|you|we)\s+sent\b"
@@ -240,6 +252,7 @@ class DocumentView:
     at_end: bool
     read_was_partial: bool = False
     shortened: bool = False
+    verbatim_answer: str | None = None
 
     @property
     def model_text(self) -> str:
@@ -912,6 +925,22 @@ def _select_stored_excerpt(
     return excerpt, label, start, end, at_end, shortened
 
 
+def _verbatim_document_answer(user_text: str, excerpt: str) -> str | None:
+    """Resolve narrowly worded copy requests from a complete plain-text excerpt."""
+    request = user_text.strip()
+    if _QUOTE_LAST_LINE.fullmatch(request):
+        return excerpt.splitlines()[-1]
+    if _TOKEN_VALUE_ONLY.fullmatch(request):
+        values = [
+            match[1].strip()
+            for line in excerpt.splitlines()
+            if (match := _TOKEN_FIELD.match(line))
+        ]
+        if len(values) == 1 and re.fullmatch(r"\S+", values[0]):
+            return values[0]
+    return None
+
+
 def prepare_document_view(
     memory: DocumentMemoryStore,
     chat_id: str,
@@ -921,6 +950,7 @@ def prepare_document_view(
     just_ingested: bool,
     attach_already_verified: bool = False,
     doc_followup_enabled: bool = False,
+    max_stored_chars: int | None = None,
 ) -> DocumentView | None:
     stored = memory.get_thread_document(chat_id)
     if stored is None:
@@ -949,6 +979,17 @@ def prepare_document_view(
         pages_total=stored.pages_total,
         shortened=shortened,
     )
+    verbatim_answer = None
+    if (
+        doc_followup_enabled
+        and stored.kind == "text"
+        and not read_was_partial
+        and max_stored_chars is not None
+        and stored.chars_total < max_stored_chars
+    ):
+        # Plain-text segments are contiguous slices. The rendered excerpt adds
+        # separators, so use the stored text to preserve lines across boundaries.
+        verbatim_answer = _verbatim_document_answer(user_text, "".join(stored.segments))
     return DocumentView(
         filename=stored.filename,
         part_label=label,
@@ -961,6 +1002,7 @@ def prepare_document_view(
         at_end=at_end,
         read_was_partial=read_was_partial,
         shortened=shortened,
+        verbatim_answer=verbatim_answer,
     )
 
 

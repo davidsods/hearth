@@ -186,6 +186,7 @@ async def deliver_inbound_document_turn(
         num_ctx=settings.ollama_num_ctx,
         just_ingested=True,
         doc_followup_enabled=settings.nb_doc_followup_enabled,
+        max_stored_chars=settings.document_max_stored_chars,
     )
     if doc_view is None:
         if should_attach_stored_document(user_text, just_ingested=True):
@@ -243,7 +244,7 @@ async def deliver_inbound_document_turn(
     if gate is None and _tool_pool_needs_approval_gate(settings):
         return _DOCUMENT_TURN_FAILURE
     try:
-        model_reply = await chat(
+        reply = await chat(
             user_text,
             settings=settings,
             inbound_document_view=doc_view,
@@ -260,10 +261,12 @@ async def deliver_inbound_document_turn(
     except Exception:
         logger.exception("document chat failed")
         return _DOCUMENT_TURN_FAILURE
+    if doc_view.verbatim_answer is not None:
+        return reply
     return compose_document_reply(
         filename=doc_view.filename,
         part_label_text=doc_view.part_label,
-        model_reply=model_reply,
+        model_reply=reply,
         kept=ingested.kept,
         at_end=doc_view.at_end,
         read_was_partial=doc_view.read_was_partial,

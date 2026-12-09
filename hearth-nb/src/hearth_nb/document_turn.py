@@ -60,6 +60,7 @@ def _document_view_followup_enabled(
         just_ingested=False,
         attach_already_verified=True,
         doc_followup_enabled=True,
+        max_stored_chars=settings.document_max_stored_chars,
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from hearth_nb import tracing as trace_db
 from hearth_nb.turn.completion import complete_approval_pending_path, complete_handler_path
 from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.protocol import HandlerResult
 from hearth_nb.turn.registry import registered_handlers
 from hearth_nb.turn.trace_scope import bind_trace_hooks, prefetch_urls_for_turn
 from hearth_nb.turn_trace import start_turn, update_turn
@@ -67,14 +68,24 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         file_read = ctx.handler_notes.get("file_read_turn")
         if file_read is not None and getattr(file_read, "reply", None) is not None:
-            from hearth_nb.turn.protocol import HandlerResult
-
             return await complete_handler_path(
                 ctx,
                 HandlerResult(
                     reply=file_read.reply,
                     reset_briefing=True,
                     remember_history_plain=True,
+                ),
+            )
+
+        if ctx.doc_view is not None and ctx.doc_view.verbatim_answer is not None:
+            return await complete_handler_path(
+                ctx,
+                HandlerResult(
+                    reply=ctx.doc_view.verbatim_answer,
+                    run_finalize_reply=True,
+                    record_why=True,
+                    reset_briefing=True,
+                    tools_invoked=[],
                 ),
             )
 

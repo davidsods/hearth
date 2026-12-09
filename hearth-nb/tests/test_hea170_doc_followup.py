@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from hearth_nb.app import chat, load_settings
+from hearth_nb.document_turn import document_view_for_chat_turn
 from hearth_nb.documents import prompt as prompt_mod
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.types import InboundDocument
-from hearth_nb.document_turn import document_view_for_chat_turn
+from hearth_nb.tracing import get_tracing
+from hearth_nb.turn.handlers.agent_loop import AgentRunner
 from hearth_nb.turn_policy import route_turn
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
@@ -270,3 +273,106 @@ def test_prepare_document_view_respects_attach_already_verified(
     )
     assert view is not None
     assert "Sam" in view.excerpt
+
+
+def test_live3_docfollow_exact_answers_with_unhelpful_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:1", doc_followup=True)
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    settings = load_settings()
+    path = tmp_path / "field-notes.txt"
+    path.write_text(
+        "Field notes\nToken: sample-ref-blue\nDo not discard this note.\n",
+        encoding="utf-8",
+    )
+    chat_id = "doc-followup"
+    model_calls = []
+
+    async def unhelpful_model(self, spec):
+        assert not spec.tools.tool_names
+        model_calls.append(spec)
+        return SimpleNamespace(final_content="I could not find it.", error=None)
+
+    monkeypatch.setattr(AgentRunner, "run", unhelpful_model)
+    caption = "What is the Token value in this document? Reply with only the token string."
+    last_line = "Quote the last line of that document exactly."
+
+    async def run() -> tuple[str, str, str]:
+        token = await deliver_inbound_document_turn(
+            settings, chat_id, caption,
+            InboundDocument(filename=path.name, file_key="notes", path=path),
+        )
+        filename = await chat(
+            "Which file did I just send you? Give the file name.",
+            settings=settings, chat_id=chat_id,
+        )
+        quote = await chat(last_line, settings=settings, chat_id=chat_id)
+        return token, filename, quote
+
+    token, filename, quote = asyncio.run(run())
+    assert token == "sample-ref-blue"
+    assert "field-notes.txt" in filename
+    assert quote == "Do not discard this note."
+    assert len(model_calls) == 1
+    assert any("filename: field-notes.txt" in message["content"] for message in model_calls[0].initial_messages)
+
+    tracing = get_tracing(settings)
+    assert tracing is not None
+    turns = tracing.store.recent_turns(limit=3)
+    assert len(turns) == 3
+    assert {turn["user_message"]: turn["final_reply"] for turn in turns} == {
+        caption: token,
+        "Which file did I just send you? Give the file name.": filename,
+        last_line: quote,
+    }
+    assert all(not turn["tools_invoked"] for turn in turns)
+
+
+@pytest.mark.parametrize(
+    ("body", "caption", "max_chars", "expected"),
+    [
+        (
+            "Notes\nPassword: placeholder",
+            "Quote the last line of this file.",
+            None,
+            "Password=<REDACTED>",
+        ),
+        (
+            "Token: first-value\nToken: second-value",
+            "What is the token in this file? Reply with only the token.",
+            None,
+            "Please clarify.",
+        ),
+        (
+            "Notes\nThis line is truncated.",
+            "Quote the last line of this file.",
+            12,
+            "Please clarify.",
+        ),
+    ],
+)
+def test_exact_document_replies_respect_redaction_and_document_limits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    caption: str,
+    max_chars: int | None,
+    expected: str,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:1", doc_followup=True)
+    if max_chars is not None:
+        monkeypatch.setenv("HEARTH_DOCUMENT_MAX_STORED_CHARS", str(max_chars))
+    settings = load_settings()
+    path = tmp_path / "notes.txt"
+    path.write_text(body, encoding="utf-8")
+
+    async def model_fallback(self, spec):
+        return SimpleNamespace(final_content="Please clarify.", error=None)
+
+    monkeypatch.setattr(AgentRunner, "run", model_fallback)
+    reply = asyncio.run(deliver_inbound_document_turn(
+        settings, "doc-followup", caption,
+        InboundDocument(filename=path.name, file_key="notes", path=path),
+    ))
+    assert reply.splitlines()[-1] == expected
