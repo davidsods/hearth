@@ -213,6 +213,16 @@ def test_excerpt_cut_lines_are_not_ingredient_sources():
     assert _page_lines(page) == "Serves 2\n3 eggs"
 
 
+def test_short_page_lines_inside_truncation_note_are_kept():
+    # "to" and "the" occur inside FETCH_TRUNCATION_NOTE but are not truncation markers.
+    page = "Serves 2\n1 cup rice\nto\n2 cups oil\nthe\n3 eggs"
+    assert _page_lines(page) == page
+    note = "[Content shortened to fit the context budget for this turn.]"
+    # The line carrying the note, the line before it and the partial line after it are dropped.
+    page = f"Serves 2\n1 cup rice\n2 cups ri{note}\n2 cups oi\n3 eggs"
+    assert _page_lines(page) == "Serves 2\n3 eggs"
+
+
 def test_recipe_repeated_lines_and_attached_units(model):
     model.chat.return_value = _output([], [["200", "g", "flour"], ["1", "tsp", "salt"], ["1", "tsp", "salt"]])
     assert "Added 2" in _chat("Turn this recipe into a grocery list:\n200g flour\n1 tsp salt\n1 tsp salt")

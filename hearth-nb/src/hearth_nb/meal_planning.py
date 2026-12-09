@@ -122,9 +122,12 @@ def _page_lines(page: str) -> str:
     cut = len(page) >= 31_500
     kept: list[str] = []
     drop_next = False
+    note = FETCH_TRUNCATION_NOTE.strip()
     for line in page.splitlines():
         marker = line.strip()
-        if marker.startswith("[…") or (marker and marker in FETCH_TRUNCATION_NOTE):
+        # A line is a truncation marker only if it contains the whole note; the reverse check
+        # matched any short page line (e.g. "to") that happens to occur inside the note.
+        if marker.startswith("[…") or (note and note in marker):
             if kept and not drop_next:
                 kept.pop()
             drop_next, cut = True, False
