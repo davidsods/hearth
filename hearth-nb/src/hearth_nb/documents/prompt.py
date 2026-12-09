@@ -11,7 +11,7 @@ from hearth_nb.document_memory import DocumentMemoryStore
 from hearth_nb.documents.limits import DOCUMENT_ANSWER_TEMPERATURE
 from hearth_nb.documents.sheets import user_message_requests_sheet_aggregate
 from hearth_nb.documents.sheets_flag import sheets_enabled_from_env
-from hearth_nb.documents.retrieve import bm25_best_segment_index
+from hearth_nb.documents.retrieve import bm25_best_segment_index, section_heading_offset
 from hearth_nb.turn_policy import (
     user_message_is_standalone,
     user_message_requests_preference_save,
@@ -560,15 +560,57 @@ def _next_whole_word(haystack: str, term: str, offset: int) -> int | None:
     return offset + match.start()
 
 
-def _segment_index_for_offset(segments: tuple[str, ...] | list[str], offset: int) -> int:
+def _segment_index_for_offset(
+    segments: tuple[str, ...] | list[str], offset: int, *, separator_length: int = 2
+) -> int:
     if offset <= 0:
         return 0
     pos = 0
     for index, segment in enumerate(segments):
         if offset < pos + len(segment):
             return index
-        pos += len(segment) + (2 if index + 1 < len(segments) else 0)
+        pos += len(segment) + (separator_length if index + 1 < len(segments) else 0)
     return max(0, len(segments) - 1)
+
+
+def _select_section_excerpt(
+    segments: tuple[str, ...] | list[str],
+    user_text: str,
+    *,
+    max_chars: int,
+    kind: str,
+    pages_total: int,
+) -> tuple[str, str, int, int, bool] | None:
+    max_chars = max(max_chars, 32)
+    # PDF segments are pages. Other extractors slice a single sanitized text.
+    separator = "\n\n" if kind == "pdf" else ""
+    document = separator.join(segments)
+    if len(document) <= max_chars:
+        return None
+    offset = section_heading_offset(user_text, document)
+    if offset is None:
+        return None
+    # Start at the heading so a split heading or its first lines survive a chunk boundary.
+    excerpt = document[offset : offset + max_chars].rstrip()
+    start = _segment_index_for_offset(segments, offset, separator_length=len(separator))
+    end = _segment_index_for_offset(
+        segments, offset + len(excerpt) - 1, separator_length=len(separator)
+    ) + 1
+    shown_segment_chars = len(separator.join(segments[start:end]))
+    shortened = len(excerpt) < shown_segment_chars
+    if offset > 0 and len(segments) == 1 and kind != "pdf":
+        return excerpt, "part of the text", start, end, shortened
+    label = part_label(
+        kind=kind,
+        start=start,
+        end=end,
+        segment_count=len(segments),
+        pages_total=pages_total,
+        shortened=shortened,
+        shown_chars=len(excerpt),
+        total_chars=sum(len(part) for part in segments),
+    )
+    return excerpt, label, start, end, shortened
 
 
 def select_relevant_excerpt(
@@ -579,10 +621,17 @@ def select_relevant_excerpt(
     kind: str,
     pages_total: int,
     fallback_start: int = 0,
+    doc_followup_enabled: bool = False,
 ) -> tuple[str, str, int, int, bool]:
     """Pick a window from stored segments, preferring passages that match the user's question."""
     if not segments:
         return "", "the full text", 0, 0, False
+    if doc_followup_enabled:
+        section = _select_section_excerpt(
+            segments, user_text, max_chars=max_chars, kind=kind, pages_total=pages_total
+        )
+        if section is not None:
+            return section
     if user_message_requests_document_summary(user_text):
         return select_window(
             segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total
@@ -787,6 +836,7 @@ def _select_stored_excerpt(
     user_text: str,
     *,
     num_ctx: int,
+    doc_followup_enabled: bool = False,
 ) -> tuple[str, str, int, int, bool, bool] | None:
     from hearth_nb.documents.types import StoredDocument
 
@@ -844,6 +894,7 @@ def _select_stored_excerpt(
             kind=stored.kind,
             pages_total=stored.pages_total,
             fallback_start=fallback,
+            doc_followup_enabled=doc_followup_enabled,
         )
 
     if not excerpt.strip():
@@ -881,7 +932,9 @@ def prepare_document_view(
         doc_followup_enabled=doc_followup_enabled,
     ):
         return None
-    selected = _select_stored_excerpt(stored, user_text, num_ctx=num_ctx)
+    selected = _select_stored_excerpt(
+        stored, user_text, num_ctx=num_ctx, doc_followup_enabled=doc_followup_enabled
+    )
     if selected is None:
         return None
     excerpt, label, start, end, at_end, shortened = selected
