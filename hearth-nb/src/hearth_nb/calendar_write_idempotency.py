@@ -30,6 +30,9 @@ class CalendarWriteIdempotency(str, Enum):
     EVENT_MISMATCH = "event_mismatch"
 
 
+_EXECUTING = "__executing__"
+
+
 def _db_path() -> Path:
     data = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
     return data / "nb" / "calendar-write-idempotency.db"
@@ -76,6 +79,39 @@ def get_bound_event_id(approval_id: str) -> str | None:
     return eid or None
 
 
+def reserve_calendar_write_approval(
+    approval_id: str,
+    *,
+    action: str,
+    bound_event_id: str = "",
+) -> None:
+    """Bind an approval id before the user says yes (outcome empty, not executing)."""
+    aid = str(approval_id or "").strip()
+    if not aid:
+        return
+    stamp = datetime.now(UTC).replace(microsecond=0).isoformat()
+    with _LOCK:
+        conn = _connection()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT event_id FROM calendar_write_by_approval WHERE approval_id=?",
+                (aid,),
+            ).fetchone()
+            want = str(bound_event_id or "").strip()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO calendar_write_by_approval "
+                    "(approval_id, event_id, action, outcome_message, written_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (aid, want, action, "", stamp),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
 def abandon_calendar_write(approval_id: str) -> None:
     """Drop an in-flight reservation (failed write) so a retry can proceed."""
     aid = str(approval_id or "").strip()
@@ -84,8 +120,9 @@ def abandon_calendar_write(approval_id: str) -> None:
     with _LOCK:
         conn = _connection()
         conn.execute(
-            "DELETE FROM calendar_write_by_approval WHERE approval_id=? AND outcome_message=''",
-            (aid,),
+            "DELETE FROM calendar_write_by_approval "
+            "WHERE approval_id=? AND outcome_message IN ('', ?)",
+            (aid, _EXECUTING),
         )
         conn.commit()
 
@@ -114,23 +151,40 @@ def begin_calendar_write(
                     "INSERT INTO calendar_write_by_approval "
                     "(approval_id, event_id, action, outcome_message, written_at) "
                     "VALUES (?, ?, ?, ?, ?)",
-                    (aid, str(bound_event_id or "").strip(), action, "", stamp),
+                    (
+                        aid,
+                        str(bound_event_id or "").strip(),
+                        action,
+                        _EXECUTING,
+                        stamp,
+                    ),
                 )
                 conn.commit()
                 return CalendarWriteIdempotency.OK, None, None
             stored_event_id = str(row[0] or "")
             outcome = str(row[1] or "")
-            conn.commit()
-            if outcome:
+            want = str(bound_event_id or "").strip()
+            if want and stored_event_id and want != stored_event_id:
+                conn.commit()
+                return CalendarWriteIdempotency.EVENT_MISMATCH, stored_event_id, None
+            if outcome and outcome != _EXECUTING:
+                conn.commit()
                 return (
                     CalendarWriteIdempotency.DUPLICATE,
                     stored_event_id or None,
                     outcome,
                 )
-            want = str(bound_event_id or "").strip()
-            if want and stored_event_id and want != stored_event_id:
-                return CalendarWriteIdempotency.EVENT_MISMATCH, stored_event_id, None
-            if want and stored_event_id and want == stored_event_id:
+            if outcome == _EXECUTING:
+                conn.commit()
+                return CalendarWriteIdempotency.IN_FLIGHT, None, None
+            claimed = conn.execute(
+                "UPDATE calendar_write_by_approval "
+                "SET outcome_message=?, written_at=? "
+                "WHERE approval_id=? AND outcome_message=''",
+                (_EXECUTING, stamp, aid),
+            )
+            conn.commit()
+            if claimed.rowcount == 1:
                 return CalendarWriteIdempotency.OK, None, None
             return CalendarWriteIdempotency.IN_FLIGHT, None, None
         except Exception:

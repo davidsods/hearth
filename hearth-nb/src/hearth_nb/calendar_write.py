@@ -613,6 +613,7 @@ class FakeCalendarWriteBackend:
         self.permission: Literal["granted", "denied", "unavailable"] = "granted"
         self.fail_writes = fail_writes
         self.empty_event_id = empty_event_id
+        self.update_call_count = 0
         self._seq = 0
 
     def list_calendar_titles(self) -> tuple[str, ...]:
@@ -642,6 +643,7 @@ class FakeCalendarWriteBackend:
         )
 
     def update_event(self, event_id: str, request: CalendarWriteRequest) -> CalendarWriteOutcome:
+        self.update_call_count += 1
         if self.fail_writes:
             return CalendarWriteOutcome(False, "I couldn't update that calendar event just now.")
         if self.permission != "granted":
@@ -925,11 +927,17 @@ def execute_update_event(
 
 def reserve_calendar_update_approval(approval_id: str, event_id: str) -> None:
     """Bind the approved event id before execution (updates only)."""
+    from hearth_nb.calendar_write_idempotency import reserve_calendar_write_approval
+
     aid = str(approval_id or "").strip()
     eid = str(event_id or "").strip()
     if not aid or not eid:
         return
-    begin_calendar_write(aid, action="update_event", bound_event_id=eid)
+    reserve_calendar_write_approval(
+        aid,
+        action="update_event",
+        bound_event_id=eid,
+    )
 
 
 def abandon_calendar_approval_reservation(action_type: str, approval_id: str) -> None:

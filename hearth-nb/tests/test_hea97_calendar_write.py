@@ -392,6 +392,47 @@ def test_named_calendar_denied_not_clarify(fake_backend: FakeCalendarWriteBacken
         )
 
 
+def test_reserved_update_duplicate_execute_applies_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_backend: FakeCalendarWriteBackend,
+) -> None:
+    from hearth_nb.calendar_write import execute_update_event, reserve_calendar_update_approval
+
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    eid = _seed_created_event(
+        fake_backend,
+        title="A",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+    )
+    reserve_calendar_update_approval("aid-dup-update", eid)
+    _, req = validate_update_request(
+        event_id=eid,
+        start="2026-12-09T16:00:00",
+        end="2026-12-09T17:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    msg1 = execute_update_event(eid, req, approval_id="aid-dup-update")
+    msg2 = execute_update_event(eid, req, approval_id="aid-dup-update")
+    assert "Updated" in msg1
+    assert msg1 == msg2
+    assert fake_backend.update_call_count == 1
+
+
+def test_create_begin_marks_in_flight_for_second_claim(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    state1, _, _ = begin_calendar_write("aid-create-claim", action="create_event")
+    state2, _, _ = begin_calendar_write("aid-create-claim", action="create_event")
+    assert state1 == CalendarWriteIdempotency.OK
+    assert state2 == CalendarWriteIdempotency.IN_FLIGHT
+
+
 def test_reserved_update_event_id_enforced_at_execute(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
