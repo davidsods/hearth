@@ -1083,6 +1083,9 @@ async def run_telegram_bot() -> None:
     if briefing is not None:
         briefing._deliver = _telegram_deliver  # noqa: SLF001
         await briefing.start()
+    from hearth_nb.skills.routines import start_routine_cron, stop_routine_cron
+
+    await start_routine_cron(settings, _telegram_deliver)
     if channel.supports_streaming or channel.config.streaming:
         raise RuntimeError("telegram streaming must stay off until after finalize")
     gate = approval_gate_for(settings)
@@ -1126,6 +1129,7 @@ async def run_telegram_bot() -> None:
             from hearth_nb.backup_schedule import stop_backup_cron
 
             await stop_backup_cron()
+        await stop_routine_cron()
         await stop_briefing_cron()
         await stop_reminder_cron()
 
