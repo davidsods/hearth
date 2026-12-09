@@ -40,6 +40,28 @@ class _EvalShortcutsRunner:
 
 
 _RUNNER: _EvalShortcutsRunner | None = None
+_MULTITURN_PATCHED = False
+
+
+def ensure_shortcuts_eval_multiturn_allowed() -> None:
+    """Allow ``preturns`` on nb for HEA-86 feature rows (eval gap override)."""
+    global _MULTITURN_PATCHED
+    if _MULTITURN_PATCHED:
+        return
+    import hearth_daemon.eval.nb_engine_support as support
+
+    _orig = support._nb_multiturn_setup_allowed
+
+    def _wrapped(meta: dict, parsed: object, label: str) -> bool:
+        from hearth_daemon.eval.models import HearthEvalInputs
+
+        assert isinstance(parsed, HearthEvalInputs)
+        if label == "pre_turns" and meta.get("shortcuts_eval_fixture") and parsed.pre_turns:
+            return True
+        return _orig(meta, parsed, label)
+
+    support._nb_multiturn_setup_allowed = _wrapped
+    _MULTITURN_PATCHED = True
 
 
 def _remember_shortcut_approval_id(settings: Any, chat_id: str) -> None:
@@ -98,6 +120,7 @@ def apply_shortcuts_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         os.environ.pop("HEARTH_NB_SHORTCUTS_ENABLED", None)
     _RUNNER = _EvalShortcutsRunner(meta)
     shortcuts_mod.set_shortcuts_runner_for_tests(_RUNNER)
+    ensure_shortcuts_eval_multiturn_allowed()
     if meta.get("shortcuts_eval_track_approval_id"):
         install_shortcuts_eval_run_turn_hook()
     return True

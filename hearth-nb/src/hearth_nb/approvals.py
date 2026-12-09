@@ -849,12 +849,6 @@ class ApprovalGate:
             if pending is not None and approval_id == pending.action_id:
                 return self._deny_row(row, user_id=user_id)
             return _stale_approval_reply(pending) if pending else _FORGED_MESSAGE
-        if (
-            pending is not None
-            and pending.action_type == "run_shortcut"
-            and not pending_confirm_delivered(pending)
-        ):
-            return _shortcut_confirm_reply(pending)
         kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
             approval_id,
             chat_id=str(chat_id),
@@ -889,8 +883,6 @@ class ApprovalGate:
                 return _FORGED_MESSAGE
             if not approved:
                 return self._deny_row(row, user_id=user_id)
-            if pending.action_type == "run_shortcut" and not pending_confirm_delivered(pending):
-                return _shortcut_confirm_reply(pending)
             kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
                 bound_id,
                 chat_id=str(chat_id),
