@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -402,10 +403,17 @@ def test_idempotent_cached_reply(
 
 def test_migration_flag_off_leaves_schema_without_research_table(tmp_path: Path) -> None:
     from hearth_nb.store.db import open_hearth_connection, reset_hearth_db_cache_for_tests
+    from hearth_nb.store.migrate import CURRENT_SCHEMA_VERSION
 
     reset_hearth_db_cache_for_tests()
     db = tmp_path / "hearth.db"
     conn = open_hearth_connection(db)
+    versions = {
+        int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")
+    }
+    assert CURRENT_SCHEMA_VERSION == 5
+    assert versions == set(range(1, CURRENT_SCHEMA_VERSION + 1))
+    assert 6 not in versions
     assert (
         conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
@@ -413,6 +421,36 @@ def test_migration_flag_off_leaves_schema_without_research_table(tmp_path: Path)
         is None
     )
     conn.close()
+
+
+def test_notify_progress_respects_research_wall_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.channels import telegram_progress
+    from hearth_nb.research_turn import ResearchBudget, _notify_progress
+
+    monkeypatch.setattr(research_mod, "MAX_WALL_SECONDS", 0.15)
+    clock = [0.0]
+    mono_token = research_mod._MONO_TIME.set(lambda: clock[0])
+
+    class SlowProgress:
+        async def on_research_status(self, _label: str) -> None:
+            await asyncio.sleep(1.0)
+
+    monkeypatch.setattr(
+        telegram_progress, "current_telegram_turn_progress", lambda: SlowProgress()
+    )
+    budget = ResearchBudget(deadline=clock[0] + research_mod.MAX_WALL_SECONDS)
+
+    async def run() -> None:
+        await _notify_progress(1, 3, budget)
+
+    before = time.monotonic()
+    asyncio.run(asyncio.wait_for(run(), timeout=0.5))
+    elapsed = time.monotonic() - before
+    assert elapsed < 0.45
+    assert budget.exhausted
+    research_mod._MONO_TIME.reset(mono_token)
 
 
 def test_ollama_json_chat_refuses_non_loopback_host(tmp_path: Path) -> None:
