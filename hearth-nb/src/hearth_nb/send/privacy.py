@@ -43,9 +43,53 @@ def send_privacy_redaction_needed(
     tools_invoked: list[str] | tuple[str, ...],
     send_approval_in_turn: bool = False,
 ) -> bool:
+    from hearth_nb.send.flags import nb_send_enabled
+
+    if not nb_send_enabled():
+        return False
     if "send_outbound_message" in tools_invoked:
         return True
     return send_approval_in_turn
+
+
+def user_message_contains_outbound_send_phrase(text: str) -> bool:
+    """True when user text embeds a parseable HEA-53 outbound send phrase."""
+    from hearth_nb.send.routing import parse_user_send_phrase
+
+    return parse_user_send_phrase(text.strip()) is not None
+
+
+def outbound_send_user_storage_redaction_enabled(user_text: str) -> bool:
+    """Redact stored user lines for misrouted sends only while HEA-53 send is enabled."""
+    from hearth_nb.send.flags import nb_send_enabled
+
+    return nb_send_enabled() and user_message_contains_outbound_send_phrase(user_text)
+
+
+def trace_user_message_for_privacy(user_text: str) -> str:
+    """Stored turns.user_message value: redact outbound send phrases on stub routes when send is on."""
+    if outbound_send_user_storage_redaction_enabled(user_text):
+        return SEND_TRACE_USER_MESSAGE
+    return user_text
+
+
+def should_redact_send_approval_chat_message(
+    user_text: str,
+    *,
+    pending_send: bool = False,
+) -> bool:
+    """True for yes/no/edit lines on a pending send draft (not ordinary chat)."""
+    from hearth_nb.approvals import parse_confirmation
+    from hearth_nb.send.flags import nb_send_enabled
+    from hearth_nb.send.routing import parse_send_edit_phrase
+
+    is_confirm = parse_confirmation(user_text) is not None
+    is_edit = parse_send_edit_phrase(user_text) is not None
+    if not is_confirm and not is_edit:
+        return False
+    if pending_send:
+        return True
+    return nb_send_enabled()
 
 
 def mark_send_trace_user_message_redacted(turn: Any) -> None:
