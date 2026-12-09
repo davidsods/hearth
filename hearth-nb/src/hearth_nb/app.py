@@ -84,6 +84,9 @@ from hearth_nb.thread_history import ThreadHistory, replay_text_messages, thread
 from hearth_nb.turn_trace import TurnTrace, current_turn, start_turn, update_turn
 from hearth_nb.why_command import record_why_for_completed_turn
 from hearth_nb.capabilities_help import capabilities_help_turn_reply
+from hearth_nb.egress_policy import to_thread_with_context
+from hearth_nb.mail.flags import nb_mail_draft_enabled
+from hearth_nb.secret_redaction import redact_secrets
 
 # hearth_daemon.session._TOOL_TURN_TEMPERATURE
 TOOL_TURN_TEMPERATURE = 0.2
@@ -860,6 +863,26 @@ async def chat(
             intent=intent_label,
         )
         user_message_for_model = model_user_text if model_user_text is not None else user_text
+        # HEA-99: fixed path, ahead of URL prefetch so links in a reply are never fetched.
+        if nb_mail_draft_enabled() and model_user_text is None and doc_view is None:
+            from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, handle_draft_turn
+
+            draft_reply = await to_thread_with_context(
+                handle_draft_turn, user_text, chat_id=chat_id, data_dir=settings.data_dir
+            )
+            if draft_reply is not None:
+                draft_reply = redact_secrets(draft_reply)
+                tracing_hook.record_deterministic_tool(DRAFT_TOOL_NAME)
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                if nb_briefing_enabled():
+                    set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+                if traced.enabled:
+                    traced.final_reply = draft_reply
+                    traced.tools_invoked = list(tracing_hook.tools_invoked)
+                _remember_turn(history, user_text, draft_reply)
+                return draft_reply
         if model_user_text is None and doc_view is None:
             from hearth_nb.prompts.loader import web_research_enabled_from_env
             from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
