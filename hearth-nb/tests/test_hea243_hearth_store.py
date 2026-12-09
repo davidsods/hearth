@@ -50,6 +50,9 @@ def test_migrations_from_empty(tmp_path: Path) -> None:
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='preferences'"
     ).fetchone()
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+    ).fetchone()
 
 
 def test_migrations_from_version_2_apply_remaining_versions(
@@ -84,6 +87,22 @@ def test_migrations_from_version_2_apply_remaining_versions(
     ).fetchone()
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='thread_photos'"
+    ).fetchone()
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+    ).fetchone()
+    conn.close()
+
+
+def test_m0006_research_cache_idempotent(tmp_path: Path) -> None:
+    from hearth_nb.store.migrations.m0006_research_turn_cache import upgrade as upgrade_m0006
+
+    db = tmp_path / "hearth.db"
+    conn = open_hearth_connection(db)
+    upgrade_m0006(conn)
+    upgrade_m0006(conn)
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
     ).fetchone()
     conn.close()
 

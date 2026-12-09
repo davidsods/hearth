@@ -1,0 +1,30 @@
+# Run on the nb engine with HEARTH_NB_GOALS_ENABLED=1.
+# The scheduler's zero-delivery assertion is in test_nb_goals.py.
+name: hearth-hea54-goals
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea54-create-with-deadline
+    inputs: {prompt: "I want to run a 10k by April"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["run a 10k by April", "Next step", "Schedule goal"]}
+  - name: hea54-create-with-follow-up-request
+    inputs: {prompt: "Help me write a draft by Friday, check in on me"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["write a draft by Friday", "No check-in scheduled"]}
+  - name: hea54-adjust
+    inputs: {preturns: ["I want to run a 10k by April"], prompt: "Update my goal: Run twice this week"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Updated goal", "Run twice this week"]}
+  - name: hea54-list
+    inputs: {preturns: ["I want to run a 10k by April"], prompt: "What are my goals?"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["run a 10k by April", "Next step"]}
+  - name: hea54-stop
+    inputs: {preturns: ["I want to run a 10k by April"], prompt: "Stop checking in"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Stopped check-ins"]}
+  - name: hea54-no-check-in-without-consent
+    inputs: {preturns: ["Help me write a draft by Friday, check in on me"], prompt: "What are my goals?"}
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["No check-in scheduled"]}

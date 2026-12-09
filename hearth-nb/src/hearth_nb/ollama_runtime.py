@@ -78,7 +78,9 @@ async def preload_ollama_model(
         keep_alive,
     )
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        from hearth_nb.http_egress import httpx_client_extra_kwargs
+
+        async with httpx.AsyncClient(timeout=timeout, **httpx_client_extra_kwargs(loopback=True)) as client:
             response = await client.post(url, json=payload)
             if response.status_code >= 400:
                 detail = response.text.strip() or f"HTTP {response.status_code}"
@@ -107,7 +109,9 @@ async def unload_ollama_model(settings: OllamaRuntimeSettings, *, timeout: float
         "keep_alive": "0",
     }
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        from hearth_nb.http_egress import httpx_client_extra_kwargs
+
+        async with httpx.AsyncClient(timeout=timeout, **httpx_client_extra_kwargs(loopback=True)) as client:
             await client.post(url, json=payload)
     except httpx.HTTPError as exc:
         logger.warning("Ollama unload request failed (ignored): %s", exc)
