@@ -25,6 +25,8 @@ class HandlerResult:
     close_provider: bool = True
     skip_turn_completion: bool = False
     tools_invoked: list[str] | None = None
+    trace_user_message: str | None = None
+    history_user_text: str | None = None
     reset_pref_memory: bool = False
     reset_fetch: bool = False
     reset_briefing: bool = False

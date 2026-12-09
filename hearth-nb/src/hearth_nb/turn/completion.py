@@ -130,6 +130,8 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
 
         send_redact = _send_privacy_redaction_for_turn(ctx.state, hook)
     if ctx.traced is not None and ctx.traced.enabled:
+        if result.trace_user_message is not None:
+            ctx.traced.user_message = result.trace_user_message
         traced_final = final
         if send_redact:
             from hearth_nb.send.privacy import (
@@ -156,13 +158,14 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
             doc_filename=ctx.doc_view.filename if ctx.doc_view is not None else None,
         )
 
+    history_user = result.history_user_text if result.history_user_text is not None else ctx.user_text
     if result.remember_history and (final or "").strip():
         if result.remember_history_plain:
-            _remember_turn(ctx.history, ctx.user_text, final)
+            _remember_turn(ctx.history, history_user, final)
         else:
             _remember_turn(
                 ctx.history,
-                ctx.user_text,
+                history_user,
                 final,
                 state=ctx.state,
                 doc_view=ctx.doc_view,

@@ -1,0 +1,174 @@
+"""Fixed phrasings for watch / list watches / stop watching (HEA-88). No model."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from pydantic import ValidationError
+
+from hearth_nb.watch.privacy import PAGE_URL, redact_watch_text, watch_url_label
+from hearth_nb.watch.service import (
+    CREDENTIAL_URL_MESSAGE,
+    MIN_INTERVAL_MIN,
+    WatchArgs,
+    describe,
+    get_watch_service,
+    watch_page_enabled,
+)
+
+_LIST = re.compile(
+    r"(?:please )?(?:(?:list|show)(?: me)?(?: all)?(?: my| the)?(?: page)? watch(?:es|ed pages)"
+    r"|what (?:pages )?are you watching)[ .?!]*",
+    re.I,
+)
+_STOP = re.compile(r"(?:please )?(?:stop (?:watching|monitoring)|unwatch)\s+(.+?)[ .!?]*", re.I)
+_LEAD = re.compile(
+    r"(?:(?:hey|ok|please|can you|could you),? )*"
+    r"(?:(?P<watch>watch|monitor|keep an eye on)\b"
+    r"|(?:(?P<ask>tell me|let me know)|(?:alert|notify|message|ping) me)\b)",
+    re.I,
+)
+# "tell me" / "let me know" also start one-off questions, so they must name a future event.
+_FUTURE = re.compile(
+    r"[\s,:]*(?:(?:URL|the|please)\b[\s,:]*)*(?:(?P<if>if)|when(?:ever)?|as soon as|next time)\b", re.I
+)
+_EVENT = re.compile(
+    r"\b(?:changes|updates|goes|drops|falls|rises|gets|becomes|comes|appears|disappears|shows up"
+    r"|restocks|vanishes|exceeds)\b",
+    re.I,
+)
+_ASKING_NOW = re.compile(r"\b(?:was|were|did|last|there (?:is|are))\b", re.I)
+_EVERY = re.compile(
+    r"\b(?:(?:and )?check(?:ing)?(?: it)? )?(?:every\s+(\d+)?\s*(min(?:ute)?|h(?:ou)?r|day)s?\b|(hourly|daily)\b)",
+    re.I,
+)
+_LIMIT = re.compile(
+    r"\b(below|under|less than|lower than|above|over|more than|higher than|exceeds?)\s*([$£€])?\s*"
+    r"(\d+(?:,\d{3})*(?:\.\d+)?)",
+    re.I,
+)
+_STOCK = re.compile(r"\b(?:in stock|restock(?:s|ed)?|(?:is|becomes) available)\b", re.I)
+_CHANGE = re.compile(r"\b(?:chang\w*|updat\w*|(?:is|are|gets?) (?:posted|published))\b", re.I)
+_GONE = re.compile(r"\b(?:disappears?|is gone|goes away|removed|no longer|vanishes)\b", re.I)
+_SHOWS = re.compile(r"\b(?:appears?|shows? up|says|mentions|contains|is (?:listed|added|posted))\b", re.I)
+_FILLER = re.compile(r"\b(?:url|this|the|that|page|site|link|for|me|at|on|and|please)\b|\W", re.I)
+
+
+def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
+    """``(args, note)``; args None means ask for a link. None: not a watch request."""
+    text = text.strip().replace("“", '"').replace("”", '"')
+    lead = _LEAD.match(text)
+    if lead is None:
+        return None
+    urls = [u.rstrip(".,);]!?") for u in PAGE_URL.findall(text)]
+    rest = PAGE_URL.sub(" URL ", text[lead.end() :])
+    interval, note = 60, ""
+    if every := _EVERY.search(rest):
+        count, unit, word = every.groups()
+        unit = (unit or {"hourly": "hour", "daily": "day"}[word.lower()]).lower()
+        interval = int(count or 1) * (1 if unit.startswith("min") else 1440 if unit == "day" else 60)
+        rest = rest[: every.start()] + rest[every.end() :]
+        if interval < MIN_INTERVAL_MIN:
+            interval, note = MIN_INTERVAL_MIN, f"The shortest interval is {MIN_INTERVAL_MIN} minutes.\n"
+    quoted = re.search(r'"([^"]+)"', rest)
+    bare = re.sub(r'"[^"]*"', " ", rest)
+    if lead["ask"]:
+        future = _FUTURE.match(bare)
+        if future is None or _ASKING_NOW.search(bare) or (future["if"] and not _EVENT.search(bare)):
+            return None
+    args: dict[str, Any] = {"interval_minutes": interval}
+    if quoted:
+        if _GONE.search(bare):
+            args.update(kind="disappears", value=quoted[1])
+        elif _SHOWS.search(bare):
+            args.update(kind="appears", value=quoted[1])
+        else:
+            return None
+    elif limit := _LIMIT.search(bare):
+        low = limit[1].lower() in ("below", "under", "less than", "lower than")
+        price = bool(limit[2] or re.search(r"\b(?:price|cost)", bare, re.I))
+        args.update(kind="below" if low else "above", value=limit[3].replace(",", ""), number_is_price=price)
+    elif _STOCK.search(bare):
+        args["kind"] = "in_stock"
+    elif _CHANGE.search(bare) or (lead["watch"] and not _FILLER.sub("", bare)):
+        args["kind"] = "change"
+    else:
+        return None
+    if len(urls) == 1:
+        return {**args, "url": urls[0]}, note
+    # Without exactly one link, only answer when it is clearly about a web page.
+    about_a_page = (
+        args["kind"] == "in_stock"
+        or args.get("number_is_price")
+        or re.search(r"\bthis (?:page|site|link)\b", bare, re.I)
+    )
+    return (None, "Send me one page link in the same message and I'll watch it.") if about_a_page else None
+
+
+def _stop(settings: Any, chat_id: str, target: str) -> str:
+    service = get_watch_service(settings)
+    rows = service.list_for_chat(chat_id)
+    want = target.strip().casefold()
+    everything = want in ("all", "everything", "all pages", "all watches")
+    if everything or want in ("it", "that", "this", "that page", "this page"):
+        found = rows
+    elif number := re.fullmatch(r"(?:watch )?#?(\d+)", want):
+        found = [r for r in rows if r["id"] == int(number[1])]
+    else:
+        needle = re.sub(r"^the |(?: page| site)$", "", want).rstrip("/")
+        found = [r for r in rows if needle in r["url"].casefold()]
+    if not found:
+        return f'I\'m not watching anything matching "{redact_watch_text(target)}".'
+    if len(found) > 1 and not everything:
+        ids = "\n".join(f"#{r['id']} {watch_url_label(r['url'])}" for r in found)
+        return f'More than one watch matches. Say "stop watching #number":\n{ids}'
+    for row in found:
+        service.remove(row["id"])
+    return "Stopped watching:\n" + "\n".join(watch_url_label(r["url"]) for r in found)
+
+
+def user_message_might_be_watch_turn(user_text: str) -> bool:
+    if not watch_page_enabled():
+        return False
+    text = user_text.strip()
+    if _LIST.fullmatch(text):
+        return True
+    if _STOP.match(text):
+        return True
+    return parse_watch_request(text) is not None
+
+
+async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -> str | None:
+    """Deterministic reply for a watch turn; None leaves the turn to the normal path."""
+    if not watch_page_enabled():
+        return None
+    text = user_text.strip()
+    if _LIST.fullmatch(text):
+        rows = get_watch_service(settings).list_for_chat(chat_id)
+        if not rows:
+            return "You have no page watches."
+        return "Page watches:\n" + "\n".join(
+            f"#{r['id']} {describe(r['kind'], r['value'], bool(r['price']))}, "
+            f"every {r['interval_min']} minutes: {watch_url_label(r['url'])}"
+            for r in rows
+        )
+    if stop := _STOP.fullmatch(text):
+        return _stop(settings, chat_id, stop[1])
+    parsed = parse_watch_request(text)
+    if parsed is None:
+        return None
+    args, note = parsed
+    if args is None:
+        return note
+    from hearth_nb.prompts.loader import web_research_enabled_from_env
+
+    if not web_research_enabled_from_env():
+        return "Web research is disabled, so I can't watch pages."
+    try:
+        validated = WatchArgs(**args)
+    except ValidationError as exc:
+        if any(error["type"] == "watch_url_credential" for error in exc.errors(include_input=False)):
+            return CREDENTIAL_URL_MESSAGE
+        return "I couldn't set that watch. Check the link, the text or number, and use at most 7 days."
+    return note + await get_watch_service(settings).create(chat_id, validated)

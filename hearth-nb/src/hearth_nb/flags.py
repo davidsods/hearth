@@ -186,6 +186,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-58",
     ),
+    FlagSpec("HEARTH_NB_MAKE_SPREADSHEET_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-113"),
     FlagSpec(
         "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
         FlagKind.OPT_OUT_UNSET,
@@ -248,6 +249,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         FlagKind.OPT_IN_NOT_OFF,
         False,
         "HEA-60",
+    ),
+    FlagSpec(
+        "HEARTH_NB_RESEARCH_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-98",
     ),
     FlagSpec(
         "HEARTH_NB_REWRITE_ENABLED",
@@ -317,6 +324,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-57",
     ),
+    FlagSpec("HEARTH_NB_WATCH_PAGE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-88"),
     FlagSpec(
         "HEARTH_NB_WEATHER_ENABLED",
         FlagKind.OPT_IN_STRICT,

@@ -10,22 +10,28 @@ from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
+from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
 from hearth_nb.turn.handlers.skill import SkillEarlyHandler
 from hearth_nb.turn.handlers.send import SendHandler
 from hearth_nb.turn.handlers.spreadsheet import SpreadsheetHandler
+from hearth_nb.turn.handlers.spreadsheet_make import SpreadsheetMakeHandler
+from hearth_nb.turn.handlers.watch import WatchHandler
 from hearth_nb.turn.handlers.weather import WeatherHandler
 from hearth_nb.turn.protocol import Handler
 
 _HANDLERS: tuple[Handler, ...] = (
     BriefingSetupHandler(),
     HelpHandler(),
+    WatchHandler(),
     MailDraftHandler(),
     PackageTrackingHandler(),
     NotebookHandler(),
     WeatherHandler(),
+    ResearchHandler(),
     PreferenceSetupHandler(),
     EverydayHandler(),
+    SpreadsheetMakeHandler(),
     SpreadsheetHandler(),
     SendHandler(),
     PreferenceEarlyHandler(),

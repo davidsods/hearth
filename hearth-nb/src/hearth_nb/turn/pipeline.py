@@ -11,7 +11,7 @@ from hearth_nb.turn_trace import start_turn, update_turn
 
 _PRE_TRACE_HANDLER_NAMES = frozenset({"briefing_setup"})
 _BEFORE_FETCH_HANDLER_NAMES = frozenset(
-    {"capabilities_help", "mail_draft_early", "package_tracking_early"}
+    {"capabilities_help", "watch_early", "mail_draft_early", "package_tracking_early"}
 )
 
 
@@ -73,6 +73,11 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         help_handler = by_name["capabilities_help"]
         early = await _run_matched_handler(ctx, help_handler)
+        if early is not None:
+            return early
+
+        watch_handler = by_name["watch_early"]
+        early = await _run_matched_handler(ctx, watch_handler)
         if early is not None:
             return early
 
