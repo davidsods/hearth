@@ -41,6 +41,8 @@
 		E10000000000000000000072 /* LaunchctlRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000073 /* LaunchctlRunner.swift */; };
 		E10000000000000000000074 /* HearthSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000075 /* HearthSettingsView.swift */; };
 		E10000000000000000000076 /* HearthEngineStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000077 /* HearthEngineStoreTests.swift */; };
+		E10000000000000000000078 /* MapDirectionsContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10000000000000000000079 /* MapDirectionsContract.swift */; };
+		E1000000000000000000007A /* MapDirectionsContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1000000000000000000007B /* MapDirectionsContractTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -82,6 +84,8 @@
 		E10000000000000000000073 /* LaunchctlRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchctlRunner.swift; sourceTree = "<group>"; };
 		E10000000000000000000075 /* HearthSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthSettingsView.swift; sourceTree = "<group>"; };
 		E10000000000000000000077 /* HearthEngineStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HearthEngineStoreTests.swift; sourceTree = "<group>"; };
+		E10000000000000000000079 /* MapDirectionsContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MapDirectionsContract.swift; path = MapDirections/MapDirectionsContract.swift; sourceTree = "<group>"; };
+		E1000000000000000000007B /* MapDirectionsContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapDirectionsContractTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -159,6 +163,8 @@
 				E1000000000000000000005D /* HearthStatusTests.swift */,
 				E1000000000000000000003C /* StatusMenuModelTests.swift */,
 				E10000000000000000000077 /* HearthEngineStoreTests.swift */,
+				E10000000000000000000079 /* MapDirectionsContract.swift */,
+				E1000000000000000000007B /* MapDirectionsContractTests.swift */,
 			);
 			path = HearthTests;
 			sourceTree = "<group>";
@@ -322,6 +328,8 @@
 				E1000000000000000000005B /* HearthStatusTests.swift in Sources */,
 				E1000000000000000000003D /* StatusMenuModelTests.swift in Sources */,
 				E10000000000000000000076 /* HearthEngineStoreTests.swift in Sources */,
+				E10000000000000000000078 /* MapDirectionsContract.swift in Sources */,
+				E1000000000000000000007A /* MapDirectionsContractTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
