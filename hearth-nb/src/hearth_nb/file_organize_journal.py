@@ -16,6 +16,7 @@ from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, resolve_hear
 _LOCK = threading.RLock()
 _EXECUTING = "__executing__"
 _PARTIAL = "__partial__:"
+_EXECUTING_STALE_SECONDS = 120
 
 
 def bound_plan_hash(steps: list[dict[str, Any]]) -> str:
@@ -57,7 +58,8 @@ def begin_claim(approval_id: str, *, plan_hash: str) -> tuple[OrganizeClaim, str
         c = _conn()
         c.execute("BEGIN IMMEDIATE")
         row = c.execute(
-            "SELECT plan_hash, outcome_message, inverse_json FROM file_organize_by_approval WHERE approval_id=?",
+            "SELECT plan_hash, outcome_message, inverse_json, written_at "
+            "FROM file_organize_by_approval WHERE approval_id=?",
             (aid,),
         ).fetchone()
         if row is None:
@@ -67,7 +69,12 @@ def begin_claim(approval_id: str, *, plan_hash: str) -> tuple[OrganizeClaim, str
             )
             c.commit()
             return OrganizeClaim.OK, None, []
-        stored_hash, outcome, inv_raw = str(row[0]), str(row[1]), str(row[2])
+        stored_hash, outcome, inv_raw, written_at = (
+            str(row[0]),
+            str(row[1]),
+            str(row[2]),
+            str(row[3]) if row[3] is not None else "",
+        )
         inv = json.loads(inv_raw or "[]")
         if want and stored_hash and want != stored_hash:
             c.commit()
@@ -82,6 +89,19 @@ def begin_claim(approval_id: str, *, plan_hash: str) -> tuple[OrganizeClaim, str
             c.commit()
             return OrganizeClaim.OK, None, inv
         if outcome == _EXECUTING:
+            if not inv and written_at:
+                try:
+                    started = datetime.fromisoformat(written_at.replace("Z", "+00:00"))
+                    age = (datetime.now(UTC) - started).total_seconds()
+                except ValueError:
+                    age = 0.0
+                if age >= _EXECUTING_STALE_SECONDS:
+                    c.execute(
+                        "UPDATE file_organize_by_approval SET written_at=? WHERE approval_id=?",
+                        (stamp, aid),
+                    )
+                    c.commit()
+                    return OrganizeClaim.OK, None, []
             c.commit()
             return OrganizeClaim.IN_FLIGHT, None, inv
         c.commit()

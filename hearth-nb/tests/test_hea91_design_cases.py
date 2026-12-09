@@ -158,11 +158,9 @@ def test_root_swapped_after_preview_refused(downloads: Path) -> None:
         bound_plan=steps,
         bound_plan_hash_value=digest,
     )
-    assert (
-        "approved folders changed" in msg.lower()
-        or "preview again" in msg.lower()
-        or "no file" in msg.lower()
-    )
+    assert "approved folders changed" in msg.lower()
+    assert "preview again" in msg.lower()
+    assert "moved" not in msg.lower()
     assert not (downloads / "Sorted" / "swap.txt").exists()
     assert (backup / "swap.txt").read_text() == "original"
 
@@ -364,3 +362,79 @@ def test_repeat_yes_idempotent_claim(downloads: Path) -> None:
     assert second == first
     assert not src.exists()
     assert (downloads / "Done" / "once.txt").read_text() == "once"
+
+
+def test_empty_claim_abandoned_after_exception_before_journal(
+    downloads: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = downloads / "pre.txt"
+    src.write_text("x")
+    steps, digest = build_bound_plan_payload(
+        [{"op": "move", "from": str(src), "to": str(downloads / "T")}]
+    )
+    real_pin = file_organize_paths.pin_organize_roots
+    calls = {"n": 0}
+
+    def flaky_pin(roots: list[Path]) -> object:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("before journal")
+        return real_pin(roots)
+
+    monkeypatch.setattr(file_organize_exec, "pin_organize_roots", flaky_pin)
+    with pytest.raises(RuntimeError, match="before journal"):
+        execute_file_organize_plan(
+            approval_id="pre-journal",
+            chat_id="c-pj",
+            bound_plan=steps,
+            bound_plan_hash_value=digest,
+        )
+    msg = execute_file_organize_plan(
+        approval_id="pre-journal",
+        chat_id="c-pj",
+        bound_plan=steps,
+        bound_plan_hash_value=digest,
+    )
+    assert "moved" in msg
+
+
+def test_mid_plan_runtime_error_settles_claim_and_undo_restores(
+    downloads: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (downloads / "a.txt").write_text("a")
+    (downloads / "b.txt").write_text("b")
+    before = _tree_snapshot(downloads)
+    steps, digest = build_bound_plan_payload(
+        [
+            {"op": "move", "from": str(downloads / "a.txt"), "to": str(downloads / "Bucket")},
+            {"op": "move", "from": str(downloads / "b.txt"), "to": str(downloads / "Bucket")},
+        ]
+    )
+    real_rename = file_organize_paths.rename_resolved
+    calls = {"n": 0}
+
+    def boom_on_second(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise RuntimeError("mid plan")
+        return real_rename(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_organize_exec, "rename_resolved", boom_on_second)
+        with pytest.raises(RuntimeError, match="mid plan"):
+            execute_file_organize_plan(
+                approval_id="mid-exc",
+                chat_id="c-me",
+                bound_plan=steps,
+                bound_plan_hash_value=digest,
+            )
+    undo = try_undo_turn_reply("undo", chat_id="c-me")
+    assert undo is not None and "Undid" in undo
+    assert _tree_snapshot(downloads) == before
+    repeat = execute_file_organize_plan(
+        approval_id="mid-exc",
+        chat_id="c-me",
+        bound_plan=steps,
+        bound_plan_hash_value=digest,
+    )
+    assert "Stopped after" in repeat or "moved" in repeat

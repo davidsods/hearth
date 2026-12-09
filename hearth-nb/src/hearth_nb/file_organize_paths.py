@@ -48,9 +48,16 @@ class FileIdentity:
 
 
 @dataclass(frozen=True, slots=True)
+class RootIdentity:
+    dev: int
+    ino: int
+
+
+@dataclass(frozen=True, slots=True)
 class PinnedRoots:
     paths: tuple[Path, ...]
     dir_fds: tuple[int, ...]
+    root_identities: tuple[RootIdentity, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +78,22 @@ def _part_denied(name: str) -> bool:
 
 def _parts_denied(parts: Iterable[str]) -> bool:
     return any(_part_denied(p) for p in parts)
+
+
+def root_identity_from_stat(st: os.stat_result) -> RootIdentity:
+    if stat.S_ISLNK(st.st_mode):
+        raise FileOrganizeValidationError("Approved folder must not be a symlink.")
+    if not stat.S_ISDIR(st.st_mode):
+        raise FileOrganizeValidationError("Approved folder is not a directory.")
+    return RootIdentity(int(st.st_dev), int(st.st_ino))
+
+
+def assert_root_fd_matches(pinned: PinnedRoots, root_index: int) -> None:
+    want = pinned.root_identities[root_index]
+    st = os.fstat(pinned.dir_fds[root_index])
+    got = root_identity_from_stat(st)
+    if got.dev != want.dev or got.ino != want.ino:
+        raise FileOrganizeValidationError("The approved folders changed. Please preview again.")
 
 
 def identity_from_stat(st: os.stat_result) -> FileIdentity:
@@ -111,10 +134,12 @@ def _open_dir_nofollow(path: Path) -> int:
 def pin_organize_roots(roots: Sequence[Path]) -> PinnedRoots:
     if not roots:
         raise FileOrganizeValidationError(
-            "I can't organize files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
+            "I can't organize files yet: I only use Downloads, Desktop, and Documents "
+            "in your home folder."
         )
     paths: list[Path] = []
     fds: list[int] = []
+    ids: list[RootIdentity] = []
     try:
         for raw in roots:
             expanded = raw.expanduser()
@@ -124,12 +149,14 @@ def pin_organize_roots(roots: Sequence[Path]) -> PinnedRoots:
             if _parts_denied(resolved.parts):
                 raise FileOrganizeValidationError("That folder path is not allowed.")
             paths.append(resolved)
-            fds.append(_open_dir_nofollow(resolved))
+            fd = _open_dir_nofollow(resolved)
+            fds.append(fd)
+            ids.append(root_identity_from_stat(os.fstat(fd)))
     except BaseException:
         for fd in fds:
             os.close(fd)
         raise
-    return PinnedRoots(tuple(paths), tuple(fds))
+    return PinnedRoots(tuple(paths), tuple(fds), tuple(ids))
 
 
 def close_pinned_roots(pinned: PinnedRoots) -> None:
@@ -140,15 +167,30 @@ def close_pinned_roots(pinned: PinnedRoots) -> None:
             pass
 
 
-def _pick_root_index(pinned: PinnedRoots, resolved: Path) -> int:
+def _pick_root_index(pinned: PinnedRoots, resolved: Path, *, must_exist: bool = True) -> int:
     for idx, root in enumerate(pinned.paths):
         try:
-            resolved.relative_to(root)
-            return idx
+            rel = resolved.relative_to(root)
         except ValueError:
             continue
+        if ".." in rel.parts:
+            continue
+        if _parts_denied(rel.parts):
+            continue
+        assert_root_fd_matches(pinned, idx)
+        if not must_exist:
+            return idx
+        parent_fd, name = _open_parent_fd(pinned, idx, rel.parts)
+        try:
+            os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        finally:
+            if parent_fd != pinned.dir_fds[idx]:
+                os.close(parent_fd)
+        return idx
     raise FileOrganizeValidationError(
-        "I only organize files inside Downloads, Desktop, and Documents (or folders you approved)."
+        "I only organize files inside Downloads, Desktop, and Documents."
     )
 
 
@@ -169,6 +211,7 @@ def _open_parent_fd(pinned, root_index, parts, *, created=None):
         not p or p in {".", ".."} or "/" in p or _part_denied(p) for p in parts
     ):
         raise FileOrganizeValidationError("That path is not allowed.")
+    assert_root_fd_matches(pinned, root_index)
     root_fd = fd = pinned.dir_fds[root_index]
     try:
         for index, part in enumerate(parts[:-1]):
@@ -286,7 +329,7 @@ def rename_resolved(
         raise FileOrganizeValidationError(_STALE)
     assert_destination_available(pinned, root_index=src.root_index, dst_parts=dst_parts)
     dst_abs = pinned.paths[src.root_index].joinpath(*dst_parts)
-    dst_root = _pick_root_index(pinned, dst_abs)
+    dst_root = _pick_root_index(pinned, dst_abs, must_exist=False)
     if dst_root != src.root_index:
         raise FileOrganizeValidationError(
             "I can't move files across approved roots in this version."

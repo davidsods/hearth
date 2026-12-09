@@ -196,31 +196,70 @@ def test_digest_mismatch(env):
 
 @pytest.mark.parametrize("failure", ["before rename", "after rename", "validation"])
 def test_journaled_move_failure(env, monkeypatch, failure):
-    (env / "a.txt").touch()
-
-    steps, digest = build_bound_plan_payload([
-        {"op": "move", "from": str(env / "a.txt"), "to": str(env / "New")},
-    ])
     rename = file_organize_exec.rename_resolved
+    if failure == "after rename":
+        (env / "a.txt").touch()
+        (env / "b.txt").touch()
+        steps, digest = build_bound_plan_payload(
+            [
+                {"op": "move", "from": str(env / "a.txt"), "to": str(env / "New")},
+                {"op": "move", "from": str(env / "b.txt"), "to": str(env / "New")},
+            ]
+        )
+        calls = {"n": 0}
 
-    def fail(*args, **kwargs):
-        if failure == "after rename":
-            rename(*args, **kwargs)
-        if failure == "validation":
-            raise FileOrganizeValidationError("Interrupted")
-        raise KeyboardInterrupt
+        def interrupt_before_second(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise KeyboardInterrupt
+            return rename(*args, **kwargs)
+
+        fail_impl = interrupt_before_second
+        run = lambda: execute_file_organize_plan(
+            approval_id="id",
+            chat_id="chat-u",
+            bound_plan=steps,
+            bound_plan_hash_value=digest,
+        )
+    else:
+        (env / "a.txt").touch()
+        steps, digest = build_bound_plan_payload(
+            [{"op": "move", "from": str(env / "a.txt"), "to": str(env / "New")}]
+        )
+
+        def fail_single(*args, **kwargs):
+            if failure == "validation":
+                raise FileOrganizeValidationError("Interrupted")
+            raise KeyboardInterrupt
+
+        fail_impl = fail_single
+        run = lambda: _execute_move(env, "a.txt")
 
     with monkeypatch.context() as patch:
-        patch.setattr(file_organize_exec, "rename_resolved", fail)
+        patch.setattr(file_organize_exec, "rename_resolved", fail_impl)
         if failure != "validation":
             with pytest.raises(KeyboardInterrupt):
-                _execute_move(env, "a.txt")
-            assert load_inverse("id")
+                run()
+            if failure == "before rename":
+                assert load_inverse("id") == []
+            else:
+                assert load_inverse("id")
         else:
-            assert "Interrupted" in _execute_move(env, "a.txt")
+            assert "Interrupted" in run()
             assert load_inverse("id") == []
             assert not (env / "New").exists()
             return
+    if failure == "after rename":
+        assert (env / "New" / "a.txt").exists()
+        assert not (env / "New" / "b.txt").exists()
+        again = execute_file_organize_plan(
+            approval_id="id",
+            chat_id="chat-u",
+            bound_plan=steps,
+            bound_plan_hash_value=digest,
+        )
+        assert "Stopped after 1" in again
+        return
     assert "moved" in execute_file_organize_plan(
         approval_id="id", chat_id="chat-u", bound_plan=steps, bound_plan_hash_value=digest,
     )

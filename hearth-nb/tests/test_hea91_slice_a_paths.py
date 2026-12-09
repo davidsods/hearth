@@ -91,6 +91,27 @@ def test_journal_before_mutation_persists() -> None:
     assert rolled == []
 
 
+def test_stale_empty_executing_claim_resumes() -> None:
+    claim, _, inv = begin_claim("stale-empty", plan_hash="h-stale")
+    assert claim == OrganizeClaim.OK
+    assert inv == []
+    c = __import__("os").environ.get("HEARTH_DATA_DIR", "data")
+    from hearth_nb.store.db import resolve_hearth_db_path
+    from pathlib import Path
+
+    path = resolve_hearth_db_path(Path(c).expanduser())
+    conn = __import__("sqlite3").connect(path)
+    conn.execute(
+        "UPDATE file_organize_by_approval SET written_at=? WHERE approval_id=?",
+        ("2000-01-01T00:00:00+00:00", "stale-empty"),
+    )
+    conn.commit()
+    conn.close()
+    again, _, inv2 = begin_claim("stale-empty", plan_hash="h-stale")
+    assert again == OrganizeClaim.OK
+    assert inv2 == []
+
+
 def test_plan_hash_mismatch() -> None:
     steps = [{"op": "trash", "x": 1}]
     h = bound_plan_hash(steps)

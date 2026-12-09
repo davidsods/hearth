@@ -28,6 +28,8 @@ _PLAN_BUILD_TIMEOUT_SECONDS = 10.0
 class BoundStep:
     op: OrganizeOp
     root_index: int
+    root_dev: int
+    root_ino: int
     src_parts: tuple[str, ...]
     dst_parts: tuple[str, ...] | None
     src_identity: dict[str, int]
@@ -49,6 +51,8 @@ def step_to_dict(step: BoundStep) -> dict[str, Any]:
     d: dict[str, Any] = {
         "op": step.op,
         "root_index": step.root_index,
+        "root_dev": step.root_dev,
+        "root_ino": step.root_ino,
         "src_parts": list(step.src_parts),
         "src_identity": step.src_identity,
     }
@@ -133,11 +137,14 @@ def build_bound_plan(raw_actions: Any) -> tuple[PinnedRoots, list[dict[str, Any]
                     "Unknown action; use move, rename, or trash."
                 )
             src = resolve_existing_file(pinned, Path(str(item.get("from") or "")))
+            root_ident = pinned.root_identities[src.root_index]
             if op == "trash":
                 out.append(
                     BoundStep(
                         "trash",
                         src.root_index,
+                        root_ident.dev,
+                        root_ident.ino,
                         src.rel_parts,
                         None,
                         _identity_dict(src),
@@ -154,7 +161,13 @@ def build_bound_plan(raw_actions: Any) -> tuple[PinnedRoots, list[dict[str, Any]
             )
             out.append(
                 BoundStep(
-                    op, src.root_index, src.rel_parts, dst_parts, _identity_dict(src)
+                    op,
+                    src.root_index,
+                    root_ident.dev,
+                    root_ident.ino,
+                    src.rel_parts,
+                    dst_parts,
+                    _identity_dict(src),
                 )
             )
         serial = [
