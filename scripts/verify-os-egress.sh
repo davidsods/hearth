@@ -99,9 +99,28 @@ proxy_status="$(
   /usr/bin/sandbox-exec -f "${PROFILE}" /usr/bin/curl -sS -o /dev/null -w '%{http_code}' -m 5 \
     --proxy "http://127.0.0.1:${PROXY_PORT}" "https://${EVIL_HOST}/" 2>/dev/null
 )"
+proxy_rc=$?
 set -e
-if [[ "${proxy_status}" == "200" || "${proxy_status}" == "301" || "${proxy_status}" == "302" ]]; then
-  echo "error: proxy allowed non-allowlisted host (http_code=${proxy_status})" >&2
+if [[ "${proxy_rc}" -eq 0 ]]; then
+  case "${proxy_status}" in
+    403 | 407) ;;
+    *)
+      echo "error: curl completed to blocked host via proxy (exit=0 http_code=${proxy_status})" >&2
+      exit 1
+      ;;
+  esac
+fi
+if [[ "${proxy_status}" =~ ^[0-9]+$ && "${proxy_status}" != "000" && "${proxy_status}" != "403" && "${proxy_status}" != "407" ]]; then
+  echo "error: received HTTP response from blocked host via proxy (http_code=${proxy_status})" >&2
+  exit 1
+fi
+set +e
+tls_rc=0
+/usr/bin/sandbox-exec -f "${PROFILE}" "${NB_PYTHON}" -m hearth_nb.os_egress probe-proxy-tunnel \
+  "${EVIL_HOST}" 443 --proxy-port "${PROXY_PORT}" || tls_rc=$?
+set -e
+if [[ "${tls_rc}" -eq 0 ]]; then
+  echo "error: TCP/TLS tunnel to blocked host via proxy unexpectedly succeeded" >&2
   exit 1
 fi
 after_lines="$(wc -l <"${EGRESS_LOG}" | tr -d ' ')"

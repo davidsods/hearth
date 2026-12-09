@@ -108,6 +108,19 @@ def ollama_loopback_port_from_env() -> int:
     return _DEFAULT_OLLAMA_PORT
 
 
+def record_egress_permit_peer_pid() -> None:
+    """Record the sandboxed daemon PID for egress permit IPC peer checks."""
+    if not sandbox_active():
+        return
+    if not os.environ.get("HEARTH_NB_EGRESS_PERMIT_FD", "").strip():
+        return
+    path = egress_permit_peer_pid_path()
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(os.getpid()), encoding="utf-8")
+
+
 def require_os_egress_sandbox_when_enforced() -> None:
     """Refuse to run hearth-nb when OS enforce is on but the sandbox wrapper did not start us."""
     if not os_egress_enforce_enabled():
@@ -119,6 +132,7 @@ def require_os_egress_sandbox_when_enforced() -> None:
         )
         raise SystemExit(2)
     if sandbox_active():
+        record_egress_permit_peer_pid()
         return
     print(
         f"{_ENFORCE_ENV} is enabled but {_SANDBOX_ACTIVE_ENV} is not set; "
@@ -409,6 +423,84 @@ def _cli_probe(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def probe_proxy_tunnel_succeeds(host: str, port: int, proxy_port: int) -> bool:
+    """True when a CONNECT tunnel through the localhost proxy completes past identity checks."""
+    from hearth_nb.egress_proxy_tls import build_tls_client_hello
+
+    label = normalize_egress_host(host)
+    if not label:
+        return False
+    port_i = int(port)
+    proxy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        proxy.settimeout(5.0)
+        proxy.connect(("127.0.0.1", int(proxy_port)))
+        authority = f"{host}:{port_i}"
+        proxy.sendall(
+            f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii")
+        )
+        buf = b""
+        while b"\r\n\r\n" not in buf and len(buf) < 65536:
+            chunk = proxy.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+        status = buf.split(b"\r\n", 1)[0] if buf else b""
+        if b" 200 " not in status and not status.endswith(b" 200"):
+            return False
+        if port_i == 443:
+            proxy.sendall(build_tls_client_hello(label))
+        elif port_i == 80:
+            proxy.sendall(
+                f"GET / HTTP/1.1\r\nHost: {label}\r\nConnection: close\r\n\r\n".encode(
+                    "ascii"
+                )
+            )
+        else:
+            return False
+        try:
+            chunk = proxy.recv(1)
+        except OSError:
+            return False
+        return bool(chunk)
+    except OSError:
+        return False
+    finally:
+        proxy.close()
+
+
+def _cli_probe_proxy_tunnel(args: argparse.Namespace) -> int:
+    ok = probe_proxy_tunnel_succeeds(args.host, int(args.port), int(args.proxy_port))
+    return 0 if ok else 1
+
+
+def _cli_launch_sandbox(args: argparse.Namespace) -> int:
+    from hearth_nb.egress_proxy_client import dup_permit_socket_to_fd
+
+    profile = Path(args.profile).expanduser()
+    cmd = list(args.cmd)
+    if cmd[:1] == ["--"]:
+        cmd = cmd[1:]
+    if not cmd:
+        print("usage: launch-sandbox --profile PATH -- cmd...", file=sys.stderr)
+        return 2
+    dup_permit_socket_to_fd(3)
+    os.environ["HEARTH_NB_EGRESS_PERMIT_FD"] = "3"
+    peer = egress_permit_peer_pid_path()
+    if peer is not None:
+        try:
+            peer.unlink()
+        except FileNotFoundError:
+            pass
+    argv = sandbox_exec_argv(cmd, profile)
+    pass_fds: tuple[int, ...] = ()
+    raw_fd = os.environ.get("HEARTH_NB_EGRESS_PERMIT_FD", "").strip()
+    if raw_fd.isdigit():
+        pass_fds = (int(raw_fd),)
+    proc = subprocess.run(argv, check=False, pass_fds=pass_fds)
+    return int(proc.returncode)
+
+
 def _cli_run_checked(args: argparse.Namespace) -> int:
     if not args.cmd:
         print("usage: run-checked -- cmd...", file=sys.stderr)
@@ -445,6 +537,23 @@ def main(argv: list[str] | None = None) -> int:
     probe_p.add_argument("port", type=int)
     probe_p.set_defaults(func=_cli_probe)
 
+    tunnel_p = sub.add_parser(
+        "probe-proxy-tunnel",
+        help="CONNECT through localhost egress proxy; exit 0 when tunnel stays open",
+    )
+    tunnel_p.add_argument("host")
+    tunnel_p.add_argument("port", type=int)
+    tunnel_p.add_argument("--proxy-port", type=int, required=True)
+    tunnel_p.set_defaults(func=_cli_probe_proxy_tunnel)
+
+    launch_p = sub.add_parser(
+        "launch-sandbox",
+        help="Dup permit IPC fd in this process and run sandbox-exec",
+    )
+    launch_p.add_argument("--profile", required=True)
+    launch_p.add_argument("cmd", nargs=argparse.REMAINDER)
+    launch_p.set_defaults(func=_cli_launch_sandbox)
+
     run_p = sub.add_parser("run-checked", help="Run a command; log egress_blocked on non-zero exit")
     run_p.add_argument("--expect-host", default="")
     run_p.add_argument("--expect-port", type=int, default=0)
@@ -452,7 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     run_p.set_defaults(func=_cli_run_checked)
 
     args = parser.parse_args(argv)
-    if args.command == "run-checked" and args.cmd[:1] == ["--"]:
+    if args.command in {"run-checked", "launch-sandbox"} and args.cmd[:1] == ["--"]:
         args.cmd = args.cmd[1:]
     return int(args.func(args))
 

@@ -28,6 +28,8 @@ from hearth_nb.egress_proxy_policy import ipc_tool_span_valid
 from hearth_nb.egress_proxy_peer import permit_ipc_peer_authorized
 from hearth_nb.egress_proxy_peer import unix_socket_peer_pid
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
+from hearth_nb.egress_proxy_tls import parse_tls_client_hello_sni
+from hearth_nb.egress_proxy_tls import verify_tunnel_client_identity
 from hearth_nb.os_egress import log_egress_blocked
 from hearth_nb.os_egress import log_egress_connect
 
@@ -234,6 +236,37 @@ def _read_http_headers(sock: socket.socket) -> tuple[bytes, bytes]:
     return head, rest
 
 
+def _read_client_tunnel_bytes(
+    client: socket.socket,
+    prefetch: bytes,
+    *,
+    port: int,
+    limit: int = 16_384,
+    timeout: float = 5.0,
+) -> bytes:
+    buf = bytearray(prefetch[:limit])
+    if len(buf) >= limit:
+        return bytes(buf)
+    deadline = time.monotonic() + timeout
+    try:
+        while len(buf) < limit and time.monotonic() < deadline:
+            if int(port) == 443 and parse_tls_client_hello_sni(bytes(buf)):
+                break
+            if int(port) == 80 and b"\r\n\r\n" in buf:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            client.settimeout(remaining)
+            chunk = client.recv(min(4096, limit - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+    except OSError:
+        pass
+    return bytes(buf)
+
+
 def _upstream_connect(hostname: str, port: int) -> socket.socket:
     peer = vetted_upstream_peer(hostname, port)
     if peer is None:
@@ -298,6 +331,25 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 )
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                 return
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            client_bytes = _read_client_tunnel_bytes(client, prefetch, port=int(port))
+            identity_ok, identity_reason = verify_tunnel_client_identity(
+                client_bytes,
+                authorized_host=label,
+                port=int(port),
+            )
+            if not identity_ok:
+                log_egress_blocked(
+                    host=label,
+                    port=port,
+                    layer="proxy",
+                    detail=f"CONNECT tunnel identity denied ({identity_reason}) for {host}:{port}",
+                )
+                try:
+                    client.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
             registry = _get_registry()
             attribution = "unattributed" if verdict.unattributed else (registry.attribution_label() or "attributed")
             log_egress_connect(
@@ -315,10 +367,8 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                     layer="proxy",
                     detail=f"upstream connect failed: {exc}",
                 )
-                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                 return
-            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            _relay_sockets(client, remote, left_prefetch=prefetch)
+            _relay_sockets(client, remote, left_prefetch=client_bytes)
         except Exception as exc:
             _LOG.debug("CONNECT handler error: %s", exc)
             try:

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from time import sleep
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,8 @@ from hearth_nb.egress_proxy_client import span_open_tool
 from hearth_nb.egress_proxy_client import span_redirect
 from hearth_nb.egress_proxy_policy import static_connect_allowlist_hosts
 from hearth_nb.egress_proxy_resolve import vetted_upstream_peer
+from hearth_nb.egress_proxy_tls import build_tls_client_hello
+from hearth_nb.egress_proxy_tls import verify_tunnel_client_identity
 from hearth_nb.os_egress import profile_denies_permit_socket_path
 from hearth_nb.os_egress import profile_excludes_wildcard_remote_ports
 from hearth_nb.os_egress import render_sandbox_profile
@@ -100,7 +103,10 @@ def test_unattributed_baseline_connect_logged(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
+    log_path = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.touch()
     server = serve_proxy(port=0)
     host, port = server.server_address
     assert isinstance(port, int)
@@ -111,10 +117,12 @@ def test_unattributed_baseline_connect_logged(
                 b"CONNECT api.telegram.org:443 HTTP/1.1\r\nHost: api.telegram.org\r\n\r\n"
             )
             data = client.recv(256)
-            assert b"200" in data.split(b"\r\n", 1)[0] or b"502" in data.split(b"\r\n", 1)[0]
+            assert b"200" in data.split(b"\r\n", 1)[0]
+            client.sendall(build_tls_client_hello("api.telegram.org"))
+            sleep(0.3)
         finally:
             client.close()
-        log = tmp_path / "egress.jsonl"
+        log = log_path
         rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         connect_rows = [row for row in rows if row.get("kind") == "egress_connect"]
         assert connect_rows
@@ -188,6 +196,55 @@ def test_redirect_expires_after_ttl_when_close_fails(
         permit_server.close()
 
 
+def test_tls_sni_must_match_connect_host() -> None:
+    hello = build_tls_client_hello("allowed.example")
+    assert verify_tunnel_client_identity(
+        hello,
+        authorized_host="allowed.example",
+        port=443,
+    ) == (True, "tls-sni-ok")
+    bad = build_tls_client_hello("evil.example")
+    ok, reason = verify_tunnel_client_identity(
+        bad,
+        authorized_host="allowed.example",
+        port=443,
+    )
+    assert ok is False
+    assert reason.startswith("sni-mismatch:")
+
+
+def test_connect_rejects_sni_fronting(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(proxy_ipc_env.parent / "egress.jsonl"))
+    permit_server = _start_permit_server()
+    server = serve_proxy(port=0)
+    host, port = server.server_address
+    assert isinstance(port, int)
+    try:
+        assert span_open_tool("sni-span", "research_web_page", ["allowed.example"]) is True
+        assert span_redirect("sni-span", "allowed.example") is True
+        client = _STOCK_CREATE_CONNECTION((host, port), timeout=3.0)
+        try:
+            client.sendall(
+                b"CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example\r\n\r\n"
+            )
+            resp = client.recv(256)
+            assert b"200" in resp.split(b"\r\n", 1)[0]
+            client.sendall(build_tls_client_hello("evil.example"))
+            client.settimeout(1.0)
+            client.settimeout(0.5)
+            assert client.recv(64) == b""
+        finally:
+            client.close()
+        assert evaluate_connect_for_proxy("allowed.example", 443).allowed is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        permit_server.close()
+
+
 def test_vetted_upstream_refuses_ip_literal() -> None:
     assert vetted_upstream_peer("93.184.216.34", 443) is None
 
@@ -206,9 +263,15 @@ def test_connect_relays_bytes(
         sock.listen(1)
         port_holder.append(sock.getsockname()[1])
         conn, _addr = sock.accept()
-        data = conn.recv(len(payload))
-        if data == payload:
-            received.set()
+        buf = b""
+        while len(buf) < 16384:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            if payload in buf:
+                received.set()
+                break
         conn.sendall(b"OK")
         conn.close()
         sock.close()
@@ -240,6 +303,7 @@ def test_connect_relays_bytes(
             client.sendall(b"CONNECT relay.test:443 HTTP/1.1\r\nHost: relay.test\r\n\r\n")
             header = client.recv(256)
             assert b"200" in header.split(b"\r\n", 1)[0]
+            client.sendall(build_tls_client_hello("relay.test"))
             client.sendall(payload)
             client.recv(16)
         finally:

@@ -105,15 +105,6 @@ export HTTPS_PROXY="http://127.0.0.1:${PROXY_PORT}"
 export NO_PROXY="127.0.0.1,localhost,[::1]"
 export no_proxy="${NO_PROXY}"
 
-# Inherited permit IPC fd (SBPL denies the socket path for new connections).
-"${PY}" -c "from hearth_nb.egress_proxy_client import dup_permit_socket_to_fd; dup_permit_socket_to_fd(3)"
-export HEARTH_NB_EGRESS_PERMIT_FD=3
-
-PEER_PID_FILE="${HEARTH_DATA_DIR}/os-egress-permit-peer.pid"
-rm -f "${PEER_PID_FILE}"
-
-/usr/bin/sandbox-exec -f "${PROFILE}" "$@" &
-DAEMON_PID=$!
-printf '%s\n' "${DAEMON_PID}" >"${PEER_PID_FILE}"
-wait "${DAEMON_PID}"
+# Permit IPC fd is dup'd in the process that execs sandbox-exec (see launch-sandbox).
+"${PY}" -m hearth_nb.os_egress launch-sandbox --profile "${PROFILE}" -- "$@"
 exit $?
