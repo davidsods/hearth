@@ -1,0 +1,34 @@
+# HEA-91 file organize (flag off by default). Hermetic twin: test_hea91_slice_b_approval.py.
+name: hea91-file-organize
+cases:
+  - name: clean-downloads-preview
+    inputs: {prompt: "Clean up my Downloads — move invoice.pdf into Taxes 2026"}
+    metadata: &meta
+      flag: HEARTH_NB_FILE_ORGANIZE_ENABLED
+      mock_call_tools:
+        - name: apply_file_organize_plan
+          arguments:
+            actions:
+              - op: move
+                from: /Users/me/Downloads/invoice.pdf
+                to: /Users/me/Downloads/Taxes 2026
+      mock_reply: |-
+        I need your approval before I do this.
+        Organize 1 item(s):
+        • Move …/invoice.pdf → …/Taxes 2026/invoice.pdf
+        Reply **yes** to run it or **no** to cancel.
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [apply_file_organize_plan]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["approval", "Organize"]
+  - name: rename-scans
+    inputs: {prompt: "rename these scans by date in Downloads"}
+    metadata: {<<: *meta, mock_reply: "Organize 2 item(s)"}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [apply_file_organize_plan]}
+  - name: move-pdfs-last-week
+    inputs: {prompt: "move all PDFs from last week into Taxes 2026"}
+    metadata: {<<: *meta, mock_reply: "Organize"}
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [apply_file_organize_plan]}

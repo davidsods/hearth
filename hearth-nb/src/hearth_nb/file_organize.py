@@ -61,6 +61,19 @@ def attach_bound_plan_to_payload(kwargs: dict[str, Any]) -> None:
     kwargs[BOUND_HASH_PAYLOAD_KEY] = plan_hash
 
 
+def user_message_requests_file_organize(text: str) -> bool:
+    lowered = text.lower()
+    clues = (
+        "clean up",
+        "clean up my",
+        "tidy",
+        "organize",
+        "rename these",
+        "move all",
+    )
+    return any(c in lowered for c in clues)
+
+
 def execute_file_organize_plan(
     raw_actions: Any | None = None,
     *,

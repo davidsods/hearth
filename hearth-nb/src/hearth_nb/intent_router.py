@@ -189,6 +189,13 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
         return TurnIntent.PREFERENCE_SAVE
     if user_message_requests_preference_list(stripped):
         return TurnIntent.PREFERENCE_LIST
+    from hearth_nb.file_organize import (
+        nb_file_organize_enabled,
+        user_message_requests_file_organize,
+    )
+
+    if nb_file_organize_enabled() and user_message_requests_file_organize(stripped):
+        return TurnIntent.FILE_LOCAL
     if _LOOKS_LIKE_FILE_REQUEST(stripped):
         return TurnIntent.FILE_LOCAL
 
