@@ -7,7 +7,12 @@ from typing import Any, Callable, Coroutine
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
-from hearth_nb.lists.runtime import format_list_for_model, get_lists_store, nb_lists_enabled
+from hearth_nb.lists.runtime import (
+    format_list_for_model,
+    get_lists_store,
+    nb_lists_enabled,
+    nb_named_list_read_enabled,
+)
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 
 _OFF = "Lists are disabled (HEARTH_NB_LISTS_ENABLED=false)."
@@ -123,7 +128,9 @@ async def _remove(list_name: str, **kw: Any) -> str:
 
 
 async def _read(list_name: str, **_kw: Any) -> str:
-    items, label = get_lists_store().items_for_list(chat_id=_cid(), list_name=list_name)
+    items, label = get_lists_store().items_for_list(
+        chat_id=_cid(), list_name=list_name, resolve_aliases=nb_named_list_read_enabled()
+    )
     return format_list_for_model(items, list_label=label)
 
 

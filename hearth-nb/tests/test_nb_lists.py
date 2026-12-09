@@ -61,6 +61,18 @@ def test_flag_default_on_env_off(monkeypatch: pytest.MonkeyPatch) -> None:
         assert "disabled" in str(asyncio.run(tool.execute(list_name="x", items=["y"]))).lower()
 
 
+def test_list_read_prefers_exact_name_over_alias(tmp_path: Path) -> None:
+    store = SQLiteNamedListsStore(tmp_path / "lists.db")
+    try:
+        store.add_items(chat_id="9", list_name="groceries", items=["milk"])
+        store.add_items(chat_id="9", list_name="grocery", items=["eggs"])
+        assert store.items_for_list(
+            chat_id="9", list_name="grocery", resolve_aliases=True
+        ) == (["eggs"], "grocery")
+    finally:
+        store.close()
+
+
 def test_approval_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
@@ -79,13 +91,18 @@ def test_approval_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "APPROVAL_REQUIRED" in str(asyncio.run(clear.execute(list_name="todo", summary="clear")))
 
 
-def test_show_groceries_reads_current_list_and_traces_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "stored_name,requested_name",
+    [("groceries", "groceries"), ("groceries", "grocery"), ("todo", "to do"), ("to do", "to-do")],
+)
+def test_show_named_list_reads_current_list_and_traces_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored_name: str, requested_name: str
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_NAMED_LIST_READ_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
@@ -100,7 +117,7 @@ def test_show_groceries_reads_current_list_and_traces_tool(
                     ToolCallRequest(
                         id="add-1",
                         name="add_to_list",
-                        arguments={"list_name": "groceries", "items": ["milk", "eggs"]},
+                        arguments={"list_name": stored_name, "items": ["milk", "eggs"]},
                     )
                 ],
                 finish_reason="tool_calls",
@@ -114,9 +131,9 @@ def test_show_groceries_reads_current_list_and_traces_tool(
     monkeypatch.setattr(HearthOllamaProvider, "chat_stream_with_retry", model)
 
     async def round_trip() -> tuple[str, str]:
-        await chat("add milk and eggs to my groceries list", settings=settings, chat_id="list-owner")
-        reply = await chat("what's on my groceries list", settings=settings, chat_id="list-owner")
-        empty = await chat("What’s on my groceries list?", settings=settings, chat_id="other-chat")
+        await chat(f"add milk and eggs to my {stored_name} list", settings=settings, chat_id="list-owner")
+        reply = await chat(f"What's on my {requested_name} list?", settings=settings, chat_id="list-owner")
+        empty = await chat(f"What’s on my {requested_name} list?", settings=settings, chat_id="other-chat")
         return reply, empty
 
     reply, empty = asyncio.run(round_trip())
@@ -127,5 +144,25 @@ def test_show_groceries_reads_current_list_and_traces_tool(
     assert added["tools_invoked"] == ["add_to_list"]
     assert recalled["tools_invoked"] == ["read_list"]
     assert other_chat["tools_invoked"] == ["read_list"]
-    assert empty == "groceries is empty."
+    assert empty == f"{requested_name} is empty."
     assert model.await_count == 2
+
+
+def test_named_list_read_uses_agent_loop_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_NAMED_LIST_READ_ENABLED", raising=False)
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    model = AsyncMock(return_value=LLMResponse(content="Model reply."))
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream_with_retry", model)
+
+    assert classify_turn_intent("What's on my grocery list?") == TurnIntent.NAMED_LIST
+    reply = asyncio.run(chat("What's on my grocery list?", settings=load_settings(), chat_id="list-owner"))
+
+    model.assert_awaited()
+    assert reply == "Model reply."

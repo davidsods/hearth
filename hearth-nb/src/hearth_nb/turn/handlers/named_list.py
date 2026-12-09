@@ -9,7 +9,7 @@ from nanobot.agent.tools.registry import is_tool_error_result
 
 from hearth_nb.action_verify import ToolResultRecord
 from hearth_nb.intent_router import TurnIntent
-from hearth_nb.lists.runtime import nb_lists_enabled
+from hearth_nb.lists.runtime import nb_lists_enabled, nb_named_list_read_enabled
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -30,6 +30,7 @@ class NamedListReadHandler:
             and ctx.turn_route.tool_allowlist == frozenset({_READ_TOOL})
             and ctx.registry.has(_READ_TOOL)
             and nb_lists_enabled()
+            and nb_named_list_read_enabled()
             and ctx.doc_view is None
             and not ctx.file_context
             and ctx.model_user_text is None

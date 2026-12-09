@@ -179,6 +179,13 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         default_on_approval="PR #239 (Product: David Sotir)",
     ),
     FlagSpec(
+        "HEARTH_NB_NAMED_LIST_READ_ENABLED",
+        FlagKind.OPT_IN_STRICT,
+        False,
+        "PR #329",
+        description="Read explicit named-list requests directly and resolve common list aliases.",
+    ),
+    FlagSpec(
         "HEARTH_NB_MAIL_DRAFT_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,

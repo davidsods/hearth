@@ -36,6 +36,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
 | `HEARTH_NB_MEAL_PLANNING_ENABLED` | off | HEA-235 |  |
 | `HEARTH_NB_MESSAGE_BATCHING_ENABLED` | on | HEA-55 | PR #239 (Product: David Sotir) |
+| `HEARTH_NB_NAMED_LIST_READ_ENABLED` | off | PR #329 |  |
 | `HEARTH_NB_NOTES_ENABLED` | off | HEA-149 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |

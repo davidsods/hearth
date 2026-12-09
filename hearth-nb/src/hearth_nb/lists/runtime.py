@@ -13,12 +13,22 @@ from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 
 HEARTH_NB_LISTS_ENABLED_ENV = "HEARTH_NB_LISTS_ENABLED"
+_LIST_NAME_ALIASES = (
+    ("groceries", "grocery"),
+    ("todo", "to-do", "to do"),
+)
 
 
 def nb_lists_enabled() -> bool:
     from hearth_nb.flags import flag_env_value
 
     return flag_env_value(HEARTH_NB_LISTS_ENABLED_ENV)
+
+
+def nb_named_list_read_enabled() -> bool:
+    from hearth_nb.flags import flag_env_value
+
+    return flag_env_value("HEARTH_NB_NAMED_LIST_READ_ENABLED")
 
 
 def _list_key(name: str) -> str:
@@ -133,18 +143,26 @@ class SQLiteNamedListsStore:
             self._c.commit()
         return removed, label
 
-    def items_for_list(self, *, chat_id: str, list_name: str) -> tuple[list[str], str]:
+    def items_for_list(
+        self, *, chat_id: str, list_name: str, resolve_aliases: bool = False
+    ) -> tuple[list[str], str]:
         key = _list_key(list_name)
+        keys = [key]
+        if resolve_aliases:
+            for aliases in _LIST_NAME_ALIASES:
+                if key in aliases:
+                    keys.extend(alias for alias in aliases if alias != key)
+                    break
         with self._lock:
-            rows = self._c.execute(
-                "SELECT item_text, list_label FROM list_items WHERE chat_id=? AND list_key=? "
-                "ORDER BY id",
-                (str(chat_id), key),
-            ).fetchall()
-        if not rows:
-            return [], list_name.strip() or key
-        label = str(rows[0]["list_label"])
-        return [str(r["item_text"]) for r in rows], label
+            for candidate in keys:
+                rows = self._c.execute(
+                    "SELECT item_text, list_label FROM list_items WHERE chat_id=? AND list_key=? "
+                    "ORDER BY id",
+                    (str(chat_id), candidate),
+                ).fetchall()
+                if rows:
+                    return [str(row["item_text"]) for row in rows], str(rows[0]["list_label"])
+        return [], list_name.strip() or key
 
     def clear_list(self, *, chat_id: str, list_name: str) -> tuple[int, str]:
         key = _list_key(list_name)
