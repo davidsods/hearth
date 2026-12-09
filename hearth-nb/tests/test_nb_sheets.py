@@ -122,6 +122,24 @@ def test_csv_sum_mean_group_by() -> None:
     assert group_r.value == "Feb"
 
 
+@pytest.mark.parametrize(
+    ("question", "expected_index"),
+    [
+        ("Total of the net sales column in this CSV?", 1),
+        ("Total of column A in net sales.csv?", 0),
+        ("Total of column Z in net sales.csv?", None),
+    ],
+)
+def test_infer_sheet_query_resolves_named_and_letter_columns(
+    question: str, expected_index: int | None
+) -> None:
+    table = TableData(headers=("Sales", "Net Sales"), rows=())
+    expected = (
+        SheetQuery(op="sum", column_index=expected_index) if expected_index is not None else None
+    )
+    assert infer_sheet_query(question, table) == expected
+
+
 def test_xlsx_read_via_openpyxl(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

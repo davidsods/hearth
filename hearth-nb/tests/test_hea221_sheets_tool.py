@@ -6,9 +6,11 @@ import asyncio
 import csv
 import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
+from hearth_nb import tracing
 from hearth_nb.app import chat, load_settings
 from hearth_nb.document_memory import HearthDbStore, document_memory_store
 from hearth_nb.documents.ingest import ingest_inbound_document
@@ -34,6 +36,7 @@ from hearth_nb.intent_router import (
 from hearth_nb.tool_prepare import SPREADSHEET_INTENT_TOOLS, offered_tools_for_user_turn
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
+from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
@@ -154,6 +157,43 @@ def test_deliver_csv_sum_invokes_query_spreadsheet(
     )
     assert "60" in reply
     assert not fake_ollama.state.chat_requests
+
+
+@pytest.mark.parametrize("model", ["llama3.2", "gpt-oss:20b"])
+def test_hea89_csv_sum_roundtrip_caption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", model)
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    agent_loop = AsyncMock(side_effect=AssertionError("Aggregate must run without the model"))
+    monkeypatch.setattr(AgentLoopHandler, "handle", agent_loop)
+
+    path = tmp_path / "integ-sales.csv"
+    _write_csv(
+        path,
+        [["item", "sales"], ["apples", "10"], ["bananas", "20"], ["cherries", "30"]],
+    )
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-hea89-sum",
+            "What is the total of the sales column in this CSV? Reply with the number.",
+            InboundDocument(
+                filename=path.name, file_key="csv-hea89", path=path, mime_type="text/csv"
+            ),
+        )
+    )
+
+    agent_loop.assert_not_awaited()
+    assert "The sum of sales is 60." in reply
+    runtime = tracing.get_tracing(settings)
+    assert runtime is not None
+    turn = runtime.store.recent_turns(1)[0]
+    assert turn["trace_id"]
+    assert turn["tools_invoked"] == [QUERY_SPREADSHEET_TOOL_NAME]
 
 
 def test_followup_sum_uses_spreadsheet_tool(
