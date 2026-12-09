@@ -95,10 +95,11 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     if handler_name == "package_tracking_early":
         monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
         monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "true")
-        monkeypatch.setattr(
-            "hearth_nb.package_tracking.handle_package_turn",
-            lambda *_a, **_k: "In transit to you.",
-        )
+
+        async def _package_reply(*_a, **_k):
+            return "In transit to you."
+
+        monkeypatch.setattr("hearth_nb.package_tracking.handle_package_turn", _package_reply)
         ctx.user_text = "where's my package? 1Z999AA10123456784"
     if handler_name == "mail_draft_early":
         monkeypatch.setenv("HEARTH_NB_MAIL_DRAFT_ENABLED", "1")
