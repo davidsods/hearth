@@ -236,7 +236,7 @@ def test_rt166rem_chat_pipeline_false_cancel_replaced_reminder_stays_pending(
 
     reply = asyncio.run(
         chat(
-            "Cancel the reminder about the dentist",
+            "Could you cancel the reminder about the dentist?",
             settings=settings,
             approval_gate=gate,
             chat_id=chat_id,

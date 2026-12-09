@@ -189,9 +189,12 @@ class SQLiteReminderStore:
         return self.get(r.id) or r
 
     def mark_fired(self, rid: str) -> bool:
+        return self.transition_pending(rid, "fired")
+
+    def transition_pending(self, rid: str, status: ReminderStatus) -> bool:
         with self._lock:
             cur = self._c.execute(
-                "UPDATE reminders SET status='fired' WHERE id=? AND status='pending'", (rid,)
+                "UPDATE reminders SET status=? WHERE id=? AND status='pending'", (status, rid)
             )
             self._c.commit()
             return cur.rowcount > 0

@@ -12,6 +12,7 @@ from hearth_nb.turn.handlers.meal import MealHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
+from hearth_nb.turn.handlers.reminder import ReminderCancellationHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
 from hearth_nb.turn.handlers.rewrite import RewriteSetupHandler
 from hearth_nb.turn.handlers.skill import SkillEarlyHandler
@@ -38,6 +39,7 @@ _HANDLERS: tuple[Handler, ...] = (
     SpreadsheetMakeHandler(),
     SpreadsheetHandler(),
     SendHandler(),
+    ReminderCancellationHandler(),
     PreferenceEarlyHandler(),
     RewriteSetupHandler(),
     SkillEarlyHandler(),

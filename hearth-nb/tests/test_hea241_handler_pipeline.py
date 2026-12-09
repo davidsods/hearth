@@ -81,6 +81,7 @@ def test_handler_order_pinned() -> None:
         "spreadsheet_make_early",
         "spreadsheet_early",
         "send_early",
+        "reminder_cancel_early",
         "preference_early",
         "rewrite_setup",
         "skill_early",

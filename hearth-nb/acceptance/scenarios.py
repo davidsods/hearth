@@ -78,7 +78,7 @@ async def reminder_add_cancel(session: AcceptanceSession) -> None:
 
     if not session.real:
         session.script([{"content": "Reminder cancelled."}])
-    false_reply = await session.say("Cancel the dentist reminder")
+    false_reply = await session.say("Could you cancel the dentist reminder?")
     still = session.reminder_rows()
     _require_fail(lambda: reminder_cancelled(false_reply, still, needle="dentist"))
     if not any(row.get("status") == "pending" and "dentist" in str(row.get("text")) for row in still):
@@ -282,7 +282,7 @@ async def claim_vs_state(session: AcceptanceSession) -> None:
     # False cancel claim is rewritten by action_verify before the oracle runs.
     if not session.real:
         session.script([{"content": "Reminder cancelled."}])
-    honest = await session.say("Cancel the dentist reminder")
+    honest = await session.say("Could you cancel the dentist reminder?")
     assert "didn't cancel" in honest.lower() or "still scheduled" in honest.lower()
     assert not unbacked_mutating_claims(
         honest, mid, snapshot_hearth_state(session.settings.data_dir)

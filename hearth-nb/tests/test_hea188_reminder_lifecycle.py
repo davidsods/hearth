@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.acceptance.suite import AcceptanceSession
-from hearth_nb.app import chat
+from hearth_nb.app import chat, load_settings
 from hearth_nb.reminders.runtime import (
     ReminderService,
     nb_reminders_enabled,
@@ -91,6 +91,79 @@ def test_no_source_message_id_leak_in_chat_reply(
 
 def test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) -> None:
     asyncio.run(_test_telegram_lifecycle_add_update_complete_cancel(tmp_path))
+
+
+@pytest.mark.parametrize(
+    ("title", "command", "decision", "status"),
+    [
+        ("call mom", "cancel the reminder to call mom", "yes", "canceled"),
+        ("call the dentist", "cancel the dentist reminder", "no", "pending"),
+    ],
+)
+def test_named_cancellation_traces_approval_before_changing_reminder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    title: str,
+    command: str,
+    decision: str,
+    status: str,
+) -> None:
+    from hearth_nb import tracing
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from hearth_nb.reminders.runtime import ParsedDue, get_reminder_service
+    from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
+    from hearth_nb.turn.protocol import HandlerResult
+
+    async def reply_without_tool(*_args: object) -> HandlerResult:
+        return HandlerResult(reply="Please confirm whether to cancel the reminder.")
+
+    monkeypatch.setattr(AgentLoopHandler, "handle", reply_without_tool)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    settings = load_settings()
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    service = get_reminder_service(settings)
+    assert service is not None
+
+    async def exercise() -> None:
+        due = ParsedDue(datetime.now(timezone.utc) + timedelta(days=1), "tomorrow")
+        reminder, _ = await service.create(
+            chat_id="ap", source_message_id="create", text=title, due=due, tz="UTC"
+        )
+        other, _ = await service.create(
+            chat_id="other", source_message_id="other-create", text=title, due=due, tz="UTC"
+        )
+        prompt = await chat(command, settings=settings, approval_gate=gate, chat_id="ap")
+        assert "I need your approval" in prompt
+        assert title in prompt
+        pending = gate.get_pending("ap")
+        assert pending is not None
+        assert pending.payload["reminder_id"] == reminder.id
+        assert service.store.get(reminder.id).status == "pending"
+
+        runtime = tracing.get_tracing(settings)
+        assert runtime is not None
+        trace = runtime.store.recent_turns(1)[0]
+        assert trace["tools_invoked"] == ["cancel_reminder"]
+        assert any(
+            span["kind"] == "tool" and span["attrs"].get("status") == "approval_required"
+            for span in runtime.store.spans_for(trace["trace_id"])
+        )
+
+        reply = await chat(decision, settings=settings, approval_gate=gate, chat_id="ap")
+        if decision == "yes":
+            assert reply == f"Canceled reminder: {title}."
+        else:
+            assert reply.startswith("Cancelled. I did **not** run:")
+        assert service.store.get(reminder.id).status == status
+        assert service.store.get(other.id).status == "pending"
+        assert not gate.has_pending("ap")
+
+    asyncio.run(exercise())
 
 
 async def _test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) -> None:

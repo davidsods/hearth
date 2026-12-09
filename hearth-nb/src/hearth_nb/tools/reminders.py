@@ -10,6 +10,7 @@ from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.reminders.runtime import (
     Reminder,
+    ReminderStatus,
     default_user_timezone,
     format_reminder_list,
     get_reminder_service,
@@ -96,16 +97,16 @@ def _find(svc, cid: str, rid: str | None, match: str | None) -> Reminder | None:
     return svc.store.find_match(cid, match or "") if match else None
 
 
-async def _status(reminder_id: str | None, text_match: str | None, status: str, **kw: Any):
+async def _status(
+    reminder_id: str | None, text_match: str | None, status: ReminderStatus, **kw: Any
+):
     svc = _svc()
     cid, _, _ = _ctx(**kw)
-    row = _find(svc, cid, reminder_id, text_match)
-    if row is None:
+    row = svc.store.get(reminder_id) if reminder_id else _find(svc, cid, None, text_match)
+    if row is None or row.chat_id != cid or not svc.store.transition_pending(row.id, status):
         return "TOOL_ERROR: No matching open reminder."
-    prior_status = row.status
     svc.unschedule(row.id)
-    svc.store.set_status(row.id, status)
-    if status == "canceled" and prior_status == "pending":
+    if status == "canceled":
         from hearth_nb.action_journal import record_reminder_cancel
 
         _, sid, _ = _ctx()
