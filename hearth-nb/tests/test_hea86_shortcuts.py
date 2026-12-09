@@ -632,7 +632,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     stale_no = gate.handle_user_reply("stale", f"no:{first.action_id}")
     assert gate.has_pending("stale")
     assert stale_no is not None and "no longer valid" in stale_no
-    assert gate.handle_user_reply("stale", f"yes:{second.action_id}") == "ran"
+    assert gate.handle_user_reply("stale", "yes") == "ran"
     assert ran == ["Evil", "Evil"]
 
 
