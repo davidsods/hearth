@@ -34,6 +34,7 @@ from hearth_nb.calendar_write_idempotency import (
     abandon_calendar_write,
     begin_calendar_write,
     complete_calendar_write,
+    get_bound_event_id,
 )
 from hearth_nb.flags import flag_env_value
 
@@ -147,6 +148,24 @@ def _friday_midnight_edge(reference: datetime, start: datetime) -> bool:
     return 1 <= days <= 8
 
 
+def _calendar_write_access_denied() -> bool:
+    backend = _backend()
+    if isinstance(backend, FakeCalendarWriteBackend):
+        return backend.permission == "denied"
+    if sys.platform != "darwin":
+        return False
+    try:
+        import EventKit  # type: ignore[import-not-found]
+    except ImportError:
+        return False
+    try:
+        status = int(EventKit.EKEventStore.authorizationStatusForEntityType_(0))
+        return status not in {3, 4}
+    except Exception:
+        logger.exception("EventKit authorization check failed")
+        return False
+
+
 def _validate_named_calendar(name: str | None) -> str | None:
     if not name or not str(name).strip():
         return None
@@ -155,6 +174,8 @@ def _validate_named_calendar(name: str | None) -> str | None:
         raise CalendarWriteValidationError("I need a valid calendar name.")
     titles = _backend().list_calendar_titles()
     if not titles:
+        if _calendar_write_access_denied():
+            raise CalendarWriteValidationError(_MSG_DENIED)
         raise CalendarWriteClarify(_CLARIFY_CALENDAR)
     matches = [t for t in titles if t.lower() == cleaned.lower()]
     if not matches:
@@ -540,9 +561,36 @@ def _looks_like_time_after_at(text: str) -> bool:
     return _parse_clock(chunk) is not None or _parse_clock(f"at {chunk}") is not None
 
 
+def _location_after_leading_time(candidate: str) -> str | None:
+    parts = re.split(r"\s+at\s+", candidate.strip(), maxsplit=1, flags=re.I)
+    if len(parts) != 2:
+        return None
+    head, tail = parts[0].strip(), parts[1].strip()
+    if not head or not tail or not _looks_like_time_after_at(head):
+        return None
+    cleaned = _sanitize_calendar_field(tail)
+    return cleaned or None
+
+
+def _location_before_trailing_time(candidate: str) -> str | None:
+    match = re.match(
+        r"^(.+?)\s+at\s+(?:noon|midnight|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*$",
+        candidate.strip(),
+        flags=re.I,
+    )
+    if not match:
+        return None
+    cleaned = _sanitize_calendar_field(match.group(1).strip())
+    return cleaned or None
+
+
 def _extract_location_from_phrase(prepared: str) -> str | None:
     for match in re.finditer(r"\bat\s+([^,;]+)", prepared, re.I):
         candidate = match.group(1).strip()
+        for extractor in (_location_after_leading_time, _location_before_trailing_time):
+            cleaned = extractor(candidate)
+            if cleaned:
+                return cleaned
         if _looks_like_time_after_at(candidate):
             continue
         cleaned = _sanitize_calendar_field(candidate)
@@ -792,12 +840,18 @@ def execute_create_event(
     outcome = _backend().create_event(request)
     if outcome.ok:
         if not outcome.event_id:
-            if aid:
-                abandon_calendar_write(aid)
-            return (
+            msg = (
                 "Calendar saved the event but I couldn't read its id, "
                 "so I can't track it for updates."
             )
+            if aid:
+                complete_calendar_write(
+                    aid,
+                    event_id="",
+                    outcome_message=msg,
+                    action="create_event",
+                )
+            return msg
         store_calendar_event(
             outcome.event_id,
             title=request.title or "Event",
@@ -833,6 +887,9 @@ def execute_update_event(
         return _MSG_UNKNOWN_EVENT_ID
     aid = str(approval_id or "").strip()
     if aid:
+        bound = get_bound_event_id(aid)
+        if bound is not None and bound != eid:
+            return "That event doesn't match the approved calendar change."
         state, _, prior = begin_calendar_write(
             aid, action="update_event", bound_event_id=eid
         )
@@ -864,6 +921,23 @@ def execute_update_event(
     elif aid:
         abandon_calendar_write(aid)
     return outcome.message
+
+
+def reserve_calendar_update_approval(approval_id: str, event_id: str) -> None:
+    """Bind the approved event id before execution (updates only)."""
+    aid = str(approval_id or "").strip()
+    eid = str(event_id or "").strip()
+    if not aid or not eid:
+        return
+    begin_calendar_write(aid, action="update_event", bound_event_id=eid)
+
+
+def abandon_calendar_approval_reservation(action_type: str, approval_id: str) -> None:
+    if action_type not in {"create_event", "update_event"}:
+        return
+    aid = str(approval_id or "").strip()
+    if aid:
+        abandon_calendar_write(aid)
 
 
 def calendar_write_tools_offered() -> bool:

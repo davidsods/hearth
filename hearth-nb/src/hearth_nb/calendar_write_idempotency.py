@@ -121,11 +121,17 @@ def begin_calendar_write(
             stored_event_id = str(row[0] or "")
             outcome = str(row[1] or "")
             conn.commit()
-            if stored_event_id and outcome:
-                return CalendarWriteIdempotency.DUPLICATE, stored_event_id, outcome
+            if outcome:
+                return (
+                    CalendarWriteIdempotency.DUPLICATE,
+                    stored_event_id or None,
+                    outcome,
+                )
             want = str(bound_event_id or "").strip()
             if want and stored_event_id and want != stored_event_id:
                 return CalendarWriteIdempotency.EVENT_MISMATCH, stored_event_id, None
+            if want and stored_event_id and want == stored_event_id:
+                return CalendarWriteIdempotency.OK, None, None
             return CalendarWriteIdempotency.IN_FLIGHT, None, None
         except Exception:
             conn.rollback()

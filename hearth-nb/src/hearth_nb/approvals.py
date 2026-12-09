@@ -462,15 +462,25 @@ class ApprovalGate:
                 body.pop("_send_payload_hash", None)
             prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
         else:
-            for key in (
-                "action_id",
-                "confirm_shown",
-                "supersedes_action_id",
-                "confirm_prompt",
-            ):
-                body.pop(key, None)
+            if action_type == "update_event":
+                body["action_id"] = secrets.token_hex(8)
+            else:
+                for key in (
+                    "action_id",
+                    "confirm_shown",
+                    "supersedes_action_id",
+                    "confirm_prompt",
+                ):
+                    body.pop(key, None)
             prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
         self._memory.save_pending_approval(chat_id, action_type, body)
+        if action_type == "update_event":
+            from hearth_nb.calendar_write import reserve_calendar_update_approval
+
+            reserve_calendar_update_approval(
+                str(body.get("action_id") or ""),
+                str(body.get("event_id") or ""),
+            )
         return prompt
 
     def _persisted_request(
@@ -513,7 +523,7 @@ class ApprovalGate:
             except SendValidationError:
                 extra.pop("_send_payload_hash", None)
 
-        self._store.insert_pending(  # type: ignore[union-attr]
+        approval_id = self._store.insert_pending(  # type: ignore[union-attr]
             tool=action_type,
             args=tool_args,
             description=description,
@@ -522,6 +532,13 @@ class ApprovalGate:
             user_id=uid,
             extra=extra,
         )
+        if action_type == "update_event":
+            from hearth_nb.calendar_write import reserve_calendar_update_approval
+
+            reserve_calendar_update_approval(
+                approval_id,
+                str(tool_args.get("event_id") or ""),
+            )
         return prompt
 
     def _pending_from_row(self, row: ApprovalRow) -> PendingAction:
@@ -878,6 +895,9 @@ class ApprovalGate:
             approval_denied_reply_for_action,
             denied_reply_enabled,
         )
+        from hearth_nb.calendar_write import abandon_calendar_approval_reservation
+
+        abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)
