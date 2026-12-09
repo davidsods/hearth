@@ -211,6 +211,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-176",
     ),
+    FlagSpec("HEARTH_NB_PACKAGE_TRACKING_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-100"),
     FlagSpec(
         "HEARTH_NB_PERSISTED_APPROVALS_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
