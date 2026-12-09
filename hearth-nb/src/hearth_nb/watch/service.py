@@ -16,18 +16,21 @@ from urllib.parse import urlsplit
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.store.db import get_hearth_db
 from hearth_nb.watch.extract import diff_excerpt, has_phrase, looks_in_stock, main_text, read_number
+from hearth_nb.watch.privacy import redact_watch_text, url_has_credentials, watch_url_label
 from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
 from hearth_nb.web_search_runtime import fetch_https_page_result
 
 logger = logging.getLogger(__name__)
 
 MIN_INTERVAL_MIN = 15
+CREDENTIAL_URL_MESSAGE = "Remove the credential from the URL and send the page link again."
 _FAILURES_BEFORE_ALERT = 3
 _TICK_MS = 60_000
 _MAX_HTML_CHARS = 2_000_000
@@ -47,7 +50,7 @@ def watch_page_enabled() -> bool:
 class WatchArgs(BaseModel):
     """Validated ``watch_page`` arguments."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     url: str = Field(max_length=2000)
     kind: Literal["change", "appears", "disappears", "in_stock", "below", "above"] = "change"
     value: str = Field(default="", max_length=200)
@@ -57,9 +60,12 @@ class WatchArgs(BaseModel):
     @field_validator("url")
     @classmethod
     def _web_url(cls, url: str) -> str:
-        if not host_from_https_url(url) or urlsplit(url).username or urlsplit(url).password:
+        parts = urlsplit(url)
+        if not host_from_https_url(url) or parts.username is not None:
             raise ValueError("need an http(s) link without a username or password")
-        return url
+        if url_has_credentials(parts):
+            raise PydanticCustomError("watch_url_credential", CREDENTIAL_URL_MESSAGE)
+        return url.partition("#")[0]
 
     @model_validator(mode="after")
     def _value_fits_kind(self) -> WatchArgs:
@@ -149,14 +155,17 @@ class WatchService:
 
     async def _read(self, url: str) -> str | None:
         try:
-            html = await (self._fetch or fetch_page_html)(url)
-            return (main_text(html) or None) if html else None
+            if url_has_credentials(urlsplit(url)):
+                return None  # A watch saved before URL validation must not replay credentials.
+            html = await (self._fetch or fetch_page_html)(url.partition("#")[0])
+            return (redact_watch_text(main_text(html)) or None) if html else None
         except Exception as exc:  # noqa: BLE001 — a failed check, never a crash
             logger.warning("page watch fetch failed: %s", type(exc).__name__)
             return None
 
     async def create(self, chat_id: str, args: WatchArgs) -> str:
         key = (str(chat_id), args.url, args.kind, args.value, int(args.number_is_price))
+        link = watch_url_label(args.url)
         what = describe(args.kind, args.value, args.number_is_price)
         every = f"every {args.interval_minutes} minutes"
         if found := self._rows(f"SELECT id FROM page_watches WHERE {_SAME}", key):
@@ -164,14 +173,14 @@ class WatchService:
                 "UPDATE page_watches SET interval_min=? WHERE id=?",
                 (args.interval_minutes, found[0]["id"]),
             )
-            return f"Already watching that (#{found[0]['id']}): {what}, checked {every}.\n{args.url}"
+            return f"Already watching that (#{found[0]['id']}): {what}, checked {every}.\n{link}"
         text = await self._read(args.url)
         if text is None:
-            return f"I couldn't load readable text from that page, so I did not create a watch.\n{args.url}"
+            return f"I couldn't load readable text from that page, so I did not create a watch.\n{link}"
         met = condition_met(args.kind, args.value, args.number_is_price, text)
         if met is None:
             noun = "price" if args.number_is_price else "number"
-            return f"I couldn't find a {noun} on that page, so I did not create a watch.\n{args.url}"
+            return f"I couldn't find a {noun} on that page, so I did not create a watch.\n{link}"
         self._write(
             "INSERT OR IGNORE INTO page_watches (chat_id, url, kind, value, price, interval_min,"
             " content, met, next_check) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -183,7 +192,7 @@ class WatchService:
             reply += f" I read the current value as {read_number(text, price=args.number_is_price):g}."
         if met:
             reply += " That already looks true now; I'll alert you if it becomes true again."
-        return f"{reply}\n{args.url}"
+        return f"{reply}\n{link}"
 
     async def check_due(self) -> None:
         from hearth_nb.prompts.loader import web_research_enabled_from_env
@@ -207,7 +216,8 @@ class WatchService:
         if not self._rows("SELECT 1 FROM page_watches WHERE id=?", (row["id"],)):
             return  # stopped while fetching
         alert = ""
-        content, was_met, failures = row["content"], row["met"], row["failures"]
+        content = redact_watch_text(row["content"])
+        was_met, failures = row["met"], row["failures"]
         if met is None:
             failures += 1
             if failures == _FAILURES_BEFORE_ALERT:
@@ -229,7 +239,8 @@ class WatchService:
                 alert = f"{alert}\n{excerpt}".rstrip()
             content, was_met, failures = text, int(met), 0
         if alert:
-            await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{row['url']}")
+            link = watch_url_label(row["url"])
+            await self.deliver(row["chat_id"], f"Page watch #{row['id']}: {alert}\n{link}")
         self._write(
             "UPDATE page_watches SET content=?, met=?, failures=?, next_check=? WHERE id=?",
             (content, was_met, failures, self._clock() + row["interval_min"] * 60, row["id"]),

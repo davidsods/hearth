@@ -24,11 +24,13 @@ class Web:
     def __init__(self, tmp_path: Path) -> None:
         self.dir = tmp_path
         self.html: str | None = page("<p>Version one</p>")
+        self.fetched: list[str] = []
         self.sent: list[str] = []
         self.now = 1000.0
         self.service = self.restart()
 
     async def fetch(self, url: str) -> str | None:
+        self.fetched.append(url)
         return self.html
 
     async def deliver(self, chat_id: str, body: str) -> None:
@@ -72,6 +74,78 @@ def test_one_alert_per_change_across_restarts(web: Web) -> None:
     web.html = page("<p>Version one</p>")
     web.tick()
     assert len(web.sent) == 2
+
+
+def test_watch_compares_and_stores_redacted_page_content(web: Web) -> None:
+    def page_with_credentials(version: str, credential: str) -> str:
+        return page(
+            f"<p>Version {version}</p><p>api_key: {credential}</p>"
+            f"<p>Download https://example.com/file?signature={credential}</p>"
+        )
+
+    web.html = page_with_credentials("one", "sk-test-0000")
+    assert "Watching (#1)" in web.say(f"watch {URL}")
+    safe_content = "\napi_key=<REDACTED>\nDownload https://example.com/file"
+    assert web.service.list_for_chat("1")[0]["content"] == f"Version one{safe_content}"
+
+    web.restart()
+    web.html = page_with_credentials("one", "sk-test-0001")
+    web.tick()
+    assert web.sent == []
+
+    web.html = page_with_credentials("two", "sk-test-0002")
+    web.tick()
+    assert len(web.sent) == 1
+    assert "Removed: Version one\nAdded: Version two" in web.sent[0]
+    assert "sk-test-" not in web.sent[0]
+    assert web.service.list_for_chat("1")[0]["content"] == f"Version two{safe_content}"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"page=2&{key}=sk-test-0000"
+        for key in (
+            "token", "key", "api_key", "ApiKey", "secret", "password", "auth", "access_token",
+            "sig", "signature", "session", "code", "%61ccess%5FToken", "X-Amz-Signature",
+        )
+    ] + ["page=2;SIG=sk-test-0000", "token=", "q=Bearer%20sk-test-0000"],
+)
+def test_watch_rejects_credential_query_before_fetch(web: Web, query: str) -> None:
+    assert web.say(f"watch {URL}?{query}") == (
+        "Remove the credential from the URL and send the page link again."
+    )
+    assert web.fetched == []
+    assert web.service.list_for_chat("1") == []
+
+
+def test_watch_preserves_public_query_for_page_selection(web: Web) -> None:
+    link = f"{URL}?page=2&sort=recent"
+    assert web.say(f"watch {link}").endswith(link)
+    assert web.fetched == [link]
+    assert web.service.list_for_chat("1")[0]["url"] == link
+    web.html = page("<p>Version two</p>")
+    web.tick()
+    assert web.fetched == [link, link]
+    assert web.sent[0].endswith(link)
+
+
+def test_legacy_credential_url_is_hidden_from_alerts_and_replies(web: Web) -> None:
+    web.say(f"watch {URL}")
+    db = get_hearth_db(web.dir)
+    db.conn.execute(
+        "UPDATE page_watches SET url=?, content=? WHERE id=1",
+        (f"{URL}?page=2&Sig=sk-test-0000", "Version one\napi_key: sk-test-0001"),
+    )
+    db.conn.commit()
+    for _ in range(3):
+        web.tick()
+    assert web.fetched == [URL]
+    assert len(web.sent) == 1 and web.sent[0].endswith(URL)
+    assert "sk-test-" not in web.sent[0]
+    assert "sk-test-" not in web.say("list watches")
+    assert web.service.list_for_chat("1")[0]["content"] == "Version one\napi_key=<REDACTED>"
+    assert web.say("stop watching #1") == f"Stopped watching:\n{URL}"
 
 
 def test_unreachable_alerts_once_after_three_failures(web: Web) -> None:
@@ -194,22 +268,43 @@ def test_default_fetch_goes_through_guarded_path(monkeypatch: pytest.MonkeyPatch
     assert seen == [(URL, 2_000_000)]
 
 
-def test_chat_answers_watch_turn_without_model(web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hearth_nb.app import chat, load_settings
-    from tests.e2e.fake_ollama import FakeOllamaServer
+def test_chat_handles_watch_urls_without_model(web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from openai import AsyncOpenAI
 
-    server = FakeOllamaServer(model_name="llama3.2")
-    server.start()
-    try:
-        monkeypatch.setenv("HOME", str(web.dir))
-        monkeypatch.setenv("HEARTH_DATA_DIR", str(web.dir / "data"))
-        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
-        monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
-        reply = asyncio.run(chat(f"watch {URL}", settings=load_settings(), chat_id="1"))
-        assert reply.startswith("Watching (#1)")
-        assert server.state.chat_requests == []
-    finally:
-        server.stop()
+    from hearth_nb import tracing
+    from hearth_nb.app import chat, load_settings
+    from hearth_nb.thread_history import ThreadHistory
+
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500)
+
+    def client(**kwargs):
+        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
+    monkeypatch.setattr("nanobot.providers.openai_compat_provider.AsyncOpenAI", client)
+    monkeypatch.setenv("HOME", str(web.dir))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(web.dir / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    settings = load_settings()
+    reply = asyncio.run(chat(f"watch {URL}", settings=settings, chat_id="1"))
+    assert reply.startswith("Watching (#1)")
+
+    reply = asyncio.run(chat(f"watch {URL}?sig=sk-test-0000", settings=settings, chat_id="1"))
+    assert reply == "Remove the credential from the URL and send the page link again."
+    assert requests == []
+    assert web.fetched == [URL]
+    trace = tracing.get_tracing(settings).store.recent_turns(limit=1)[0]
+    assert trace["user_message"] == f"watch {URL}"
+    history = ThreadHistory(settings.data_dir / "nb", "1", settings.ollama_num_ctx).messages(10_000)
+    assert history[-2] == {"role": "user", "content": f"watch {URL}"}
+    assert all("sk-test-0000" not in message["content"] for message in history)
 
 
 def test_extraction() -> None:

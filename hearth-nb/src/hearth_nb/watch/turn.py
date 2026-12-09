@@ -5,7 +5,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from pydantic import ValidationError
+
+from hearth_nb.watch.privacy import PAGE_URL, redact_watch_text, watch_url_label
 from hearth_nb.watch.service import (
+    CREDENTIAL_URL_MESSAGE,
     MIN_INTERVAL_MIN,
     WatchArgs,
     describe,
@@ -13,7 +17,6 @@ from hearth_nb.watch.service import (
     watch_page_enabled,
 )
 
-_URL = re.compile(r"https?://[^\s<>\"']+", re.I)
 _LIST = re.compile(
     r"(?:please )?(?:(?:list|show)(?: me)?(?: all)?(?: my| the)?(?: page)? watch(?:es|ed pages)"
     r"|what (?:pages )?are you watching)[ .?!]*",
@@ -47,8 +50,8 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
     lead = _LEAD.match(text)
     if lead is None:
         return None
-    urls = [u.rstrip(".,);]!?") for u in _URL.findall(text)]
-    rest = _URL.sub(" URL ", text[lead.end() :])
+    urls = [u.rstrip(".,);]!?") for u in PAGE_URL.findall(text)]
+    rest = PAGE_URL.sub(" URL ", text[lead.end() :])
     interval, note = 60, ""
     if every := _EVERY.search(rest):
         count, unit, word = every.groups()
@@ -101,13 +104,13 @@ def _stop(settings: Any, chat_id: str, target: str) -> str:
         needle = re.sub(r"^the |(?: page| site)$", "", want).rstrip("/")
         found = [r for r in rows if needle in r["url"].casefold()]
     if not found:
-        return f'I\'m not watching anything matching "{target}".'
+        return f'I\'m not watching anything matching "{redact_watch_text(target)}".'
     if len(found) > 1 and not everything:
-        ids = "\n".join(f"#{r['id']} {r['url']}" for r in found)
+        ids = "\n".join(f"#{r['id']} {watch_url_label(r['url'])}" for r in found)
         return f'More than one watch matches. Say "stop watching #number":\n{ids}'
     for row in found:
         service.remove(row["id"])
-    return "Stopped watching:\n" + "\n".join(r["url"] for r in found)
+    return "Stopped watching:\n" + "\n".join(watch_url_label(r["url"]) for r in found)
 
 
 async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -> str | None:
@@ -121,7 +124,7 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
             return "You have no page watches."
         return "Page watches:\n" + "\n".join(
             f"#{r['id']} {describe(r['kind'], r['value'], bool(r['price']))}, "
-            f"every {r['interval_min']} minutes: {r['url']}"
+            f"every {r['interval_min']} minutes: {watch_url_label(r['url'])}"
             for r in rows
         )
     if stop := _STOP.fullmatch(text):
@@ -138,6 +141,8 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
         return "Web research is disabled, so I can't watch pages."
     try:
         validated = WatchArgs(**args)
-    except ValueError:  # pydantic ValidationError is a ValueError
+    except ValidationError as exc:
+        if any(error["type"] == "watch_url_credential" for error in exc.errors(include_input=False)):
+            return CREDENTIAL_URL_MESSAGE
         return "I couldn't set that watch. Check the link, the text or number, and use at most 7 days."
     return note + await get_watch_service(settings).create(chat_id, validated)
