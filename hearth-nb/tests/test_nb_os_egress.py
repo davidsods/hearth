@@ -256,8 +256,11 @@ def test_wrap_script_configures_localhost_egress_proxy() -> None:
     assert "HEARTH_NB_EGRESS_PERMIT_SOCKET" in text
     assert "unset HEARTH_NB_EGRESS_PROXY_TOKEN" in text
     assert "HTTP_PROXY=" in text
-    assert "NO_PROXY=" in text
+    assert 'NO_PROXY="127.0.0.1,localhost,::1"' in text
+    assert "[::1]" not in text.split("NO_PROXY=")[1].split("\n")[0]
     assert "_strip_foreign_proxy_env" in text
+    assert "trap _stop_proxy EXIT" in text
+    assert "trap _stop_proxy EXIT INT TERM" not in text
 
 
 def test_wrap_removes_profile_when_os_egress_disabled(tmp_path: Path) -> None:
@@ -452,3 +455,63 @@ def test_verify_os_egress_script_exists() -> None:
 
 def test_sandbox_active_marker_constant_documented_in_wrap() -> None:
     assert "HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE" in _WRAP.read_text(encoding="utf-8")
+
+
+def test_launch_sandbox_forwards_signals_to_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal
+
+    from hearth_nb.os_egress import _cli_launch_sandbox
+
+    sent: list[int] = []
+
+    class _FakeProc:
+        def poll(self) -> None:
+            return None
+
+        def wait(self) -> int:
+            return 0
+
+        def send_signal(self, sig: int) -> None:
+            sent.append(sig)
+
+    registered: list[tuple[int, object]] = []
+
+    def _record_signal(sig: int, handler: object) -> object:
+        registered.append((sig, handler))
+        return signal.SIG_DFL
+
+    monkeypatch.setattr(signal, "signal", _record_signal)
+    monkeypatch.setattr(
+        "hearth_nb.os_egress.subprocess.Popen",
+        lambda *args, **kwargs: _FakeProc(),
+    )
+    monkeypatch.setattr(
+        "hearth_nb.os_egress.sandbox_exec_argv",
+        lambda cmd, profile: ["true"],
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_client.dup_permit_socket_to_fd",
+        lambda fd: None,
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_client.permit_ipc_handoff_on_fd",
+        lambda fd, token: None,
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_handoff.read_launch_handoff_token",
+        lambda: "tok",
+    )
+    monkeypatch.setattr(
+        "hearth_nb.egress_proxy_handoff.consume_launch_handoff_token_file",
+        lambda: None,
+    )
+
+    class _Args:
+        profile = "/tmp/fake.sb"
+        cmd = ["--", "true"]
+
+    assert _cli_launch_sandbox(_Args()) == 0
+    term_handlers = [handler for sig, handler in registered if sig == signal.SIGTERM]
+    assert term_handlers
+    term_handlers[0](signal.SIGTERM, None)
+    assert signal.SIGTERM in sent

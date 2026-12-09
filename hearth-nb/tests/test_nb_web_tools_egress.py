@@ -107,11 +107,12 @@ def test_research_web_page_httpx_redirect_chain_logs_redirect_and_summarize_pass
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Production fetch path: redirect recording + post-hoc summarize (audit-only policy)."""
+    """OS-egress proxy fetch path: per-hop redirect IPC + audit logging."""
     import hearth_nb.web_search_runtime as runtime
 
     log = tmp_path / "redirect-chain.jsonl"
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    monkeypatch.setenv("HEARTH_NB_EGRESS_PROXY_PORT", "18443")
     assert maybe_install_egress_logger() is True
 
     def _mock_get(

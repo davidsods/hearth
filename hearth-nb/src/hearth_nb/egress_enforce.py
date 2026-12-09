@@ -101,11 +101,23 @@ def _proxy_ipc_enabled() -> bool:
 def _register_tool_span_proxy(span_id: str, tool: str, declared_hosts: Iterable[str] | None) -> None:
     if not _proxy_ipc_enabled():
         return
+    from hearth_nb.egress_hosts import normalize_egress_host
     from hearth_nb.egress_proxy_client import span_open_tool
+    from hearth_nb.egress_proxy_client import span_redirect
+    from hearth_nb.egress_proxy_policy import browser_redirect_tool_names
+    from hearth_nb.egress_proxy_policy import research_redirect_tool_names
 
     hosts = list(declared_hosts or ())
     if not span_open_tool(span_id, tool, hosts):
         raise RuntimeError("egress proxy refused tool span permit request")
+    if tool not in research_redirect_tool_names() | browser_redirect_tool_names():
+        return
+    for raw in hosts:
+        label = normalize_egress_host(str(raw))
+        if not label:
+            continue
+        if not span_redirect(span_id, label):
+            raise RuntimeError("egress proxy refused redirect host")
 
 
 def _register_channel_span_proxy(

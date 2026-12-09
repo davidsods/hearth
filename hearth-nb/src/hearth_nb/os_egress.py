@@ -496,8 +496,21 @@ def _cli_launch_sandbox(args: argparse.Namespace) -> int:
     argv = sandbox_exec_argv(cmd, profile)
     child_env = os.environ.copy()
     child_env.pop(HANDOFF_TOKEN_ENV, None)
-    proc = subprocess.run(argv, check=False, pass_fds=(3,), env=child_env)
-    return int(proc.returncode)
+    import signal
+
+    proc = subprocess.Popen(argv, pass_fds=(3,), env=child_env)
+
+    def _forward_signal(signum: int, _frame: object) -> None:
+        if proc.poll() is None:
+            proc.send_signal(signum)
+
+    prev_term = signal.signal(signal.SIGTERM, _forward_signal)
+    prev_int = signal.signal(signal.SIGINT, _forward_signal)
+    try:
+        return int(proc.wait())
+    finally:
+        signal.signal(signal.SIGTERM, prev_term)
+        signal.signal(signal.SIGINT, prev_int)
 
 
 def _cli_run_checked(args: argparse.Namespace) -> int:

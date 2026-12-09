@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
+from hearth_nb.egress_enforce import maybe_install_egress_enforce
 from hearth_nb.egress_enforce import uninstall_egress_enforce_for_tests
+from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.egress_policy import sbpl_profile_has_wildcard_remote
 from hearth_nb.egress_proxy import _parse_connect_target
 from hearth_nb.egress_proxy import _start_permit_server
@@ -101,6 +103,22 @@ def test_span_ipc_does_not_authorize_arbitrary_host(
     finally:
         span_close("span-a")
         permit_server.close()
+
+
+def test_tool_span_primes_declared_host_for_proxy_connect(
+    proxy_ipc_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    assert maybe_install_egress_enforce() is True
+    permit_server = _start_permit_ipc(monkeypatch)
+    try:
+        with user_egress_tool("research_web_page", declared_hosts=("first.example",)):
+            assert evaluate_connect_for_proxy("first.example", 443).allowed is True
+    finally:
+        permit_server.close()
+        uninstall_egress_enforce_for_tests()
 
 
 def test_research_dynamic_requires_flag_and_active_span(

@@ -78,7 +78,7 @@ _stop_proxy() {
   fi
 }
 
-trap _stop_proxy EXIT INT TERM
+trap _stop_proxy EXIT
 
 "${PY}" -m hearth_nb.egress_proxy serve --port "${PROXY_PORT}" &
 PROXY_PID=$!
@@ -102,7 +102,7 @@ export HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE=1
 unset HEARTH_NB_EGRESS_PROXY_TOKEN 2>/dev/null || true
 export HTTP_PROXY="http://127.0.0.1:${PROXY_PORT}"
 export HTTPS_PROXY="http://127.0.0.1:${PROXY_PORT}"
-export NO_PROXY="127.0.0.1,localhost,[::1]"
+export NO_PROXY="127.0.0.1,localhost,::1"
 export no_proxy="${NO_PROXY}"
 
 HANDOFF_FILE="${HEARTH_DATA_DIR}/egress-permit-handoff.token"
