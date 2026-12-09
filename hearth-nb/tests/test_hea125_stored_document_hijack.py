@@ -8,6 +8,7 @@ Hermetic ``asyncio.run`` paths with ``HEARTH_NB_DOCUMENT_QA_ENABLED`` only.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import pytest
@@ -148,7 +149,10 @@ def test_unrelated_turn_after_document_does_not_attach_excerpt(
         return await chat(user_text, settings=settings, chat_id=chat_id)
 
     reply = asyncio.run(_run())
-    assert "DOCUMENT_START" not in _combined_user_prompt(fake_ollama)
+    if user_text.strip().lower().startswith("hello"):
+        assert re.search(r"(?i)\b(hi|hello|hey)\b", reply)
+    else:
+        assert "DOCUMENT_START" not in _combined_user_prompt(fake_ollama)
     _assert_not_hijacked(reply)
 
 

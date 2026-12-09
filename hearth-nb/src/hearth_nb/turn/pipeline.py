@@ -13,6 +13,7 @@ _PRE_TRACE_HANDLER_NAMES = frozenset({"briefing_setup"})
 _BEFORE_FETCH_HANDLER_NAMES = frozenset(
     {
         "capabilities_help",
+        "greeting",
         "watch_early",
         "meal_early",
         "mail_draft_early",
@@ -79,6 +80,11 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         help_handler = by_name["capabilities_help"]
         early = await _run_matched_handler(ctx, help_handler)
+        if early is not None:
+            return early
+
+        greeting_handler = by_name["greeting"]
+        early = await _run_matched_handler(ctx, greeting_handler)
         if early is not None:
             return early
 

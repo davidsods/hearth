@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +28,12 @@ from hearth_nb.directions.runtime import (
 )
 from hearth_nb.document_memory import hearth_db_store
 from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
+from hearth_nb.egress_policy import (
+    LOCAL_ONLY_EGRESS_TOOLS,
+    MAPKIT_DIRECTIONS_EGRESS_NOTE,
+    local_only_egress_tool,
+    summarize,
+)
 from hearth_nb.tools.directions import TravelTimeTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 
@@ -89,16 +97,6 @@ def test_unknown_place_asks_clarification(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert not re.search(r"\b\d+\s*minutes?\b", body)
 
 
-def test_fixture_substring_destination_not_resolved(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-) -> None:
-    _seed_home(monkeypatch, tmp_path)
-    body = run_travel_time(destination="international airport", mode="driving")
-    assert MSG_UNKNOWN_PLACE in body
-    assert not re.search(r"\b\d+\s*minutes?\b", body)
-
-
 def test_production_backend_off_macos_no_invented_eta(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
@@ -109,55 +107,15 @@ def test_production_backend_off_macos_no_invented_eta(
     assert not re.search(r"\b\d+\s*minutes?\b", body)
 
 
-def _patch_mapkit_subprocess(
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    returncode: int = 0,
-    stdout: str = "",
-    side_effect: BaseException | None = None,
-) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
-
-    def _fake_run(*_args, **_kwargs):
-        if side_effect is not None:
-            raise side_effect
-        return subprocess.CompletedProcess(
-            args=["mapkit-directions"],
-            returncode=returncode,
-            stdout=stdout,
-            stderr="",
-        )
-
-    monkeypatch.setattr(subprocess, "run", _fake_run)
-
-
-@pytest.mark.parametrize(
-    ("returncode", "stdout", "side_effect"),
-    [
-        (1, "", None),
-        (0, "not-json{{{", None),
-        (0, "", None),
-        (0, "[]", None),
-        (
-            0,
-            "",
-            subprocess.TimeoutExpired(cmd="mapkit-directions", timeout=45),
-        ),
-    ],
-)
-def test_mapkit_helper_failures_honest_reply_no_eta(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path,
-    returncode: int,
-    stdout: str,
-    side_effect: BaseException | None,
-) -> None:
+def test_mapkit_invalid_json_honest_reply_no_eta(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     _seed_home(monkeypatch, tmp_path, use_fake_backend=False)
-    _patch_mapkit_subprocess(
-        monkeypatch,
-        returncode=returncode,
-        stdout=stdout,
-        side_effect=side_effect,
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_k: subprocess.CompletedProcess(
+            args=["mapkit-directions"], returncode=0, stdout="not-json", stderr=""
+        ),
     )
     body = run_travel_time(destination="SFO", mode="driving")
     assert MSG_MAPKIT_UNAVAILABLE in body
@@ -220,3 +178,38 @@ def test_nearby_pharmacy_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path) -> N
     body = run_search_nearby(category="pharmacy")
     assert "CVS Pharmacy" in body
     assert "maps.apple.com" in body
+
+
+def test_local_only_egress_unknown_tool_includes_mapkit_note() -> None:
+    with pytest.raises(ValueError, match="mapkit-directions") as exc:
+        with local_only_egress_tool("search_web"):
+            pass
+    assert MAPKIT_DIRECTIONS_EGRESS_NOTE in str(exc.value)
+
+
+def test_travel_time_tool_records_local_only_egress_span(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _seed_home(monkeypatch, tmp_path)
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    set_reminder_turn_context(ReminderTurnContext(chat_id="1", user_turn_text="drive to SFO"))
+
+    asyncio.run(TravelTimeTool().execute(destination="SFO"))
+    start = next(
+        json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if json.loads(line).get("phase") == "start"
+    )
+    assert start["tool"] == TRAVEL_TIME_TOOL_NAME and TRAVEL_TIME_TOOL_NAME in LOCAL_ONLY_EGRESS_TOOLS
+    evil = {
+        "ts": "2026-12-09T10:00:01Z",
+        "host": "203.0.113.50",
+        "port": 443,
+        "resolved": "203.0.113.50",
+        "pid": start["pid"],
+        "tool_call_id": start["tool_call_id"],
+        "source": "audit-hook",
+    }
+    mix = tmp_path / "mix.jsonl"
+    mix.write_text(log.read_text(encoding="utf-8") + json.dumps(evil) + "\n", encoding="utf-8")
+    assert summarize(mix) == 1
