@@ -108,14 +108,25 @@ def _secure_mkdir_p(directory: Path) -> None:
     _chmod_secure_dir(directory)
 
 
+def _reject_symlink_destination(path: Path) -> Path:
+    """Reject symlinks (including dangling) at a backup path."""
+    expanded = path.expanduser()
+    if expanded.is_symlink() or os.path.islink(expanded):
+        raise ValueError(f"refusing backup destination symlink: {expanded}")
+    return expanded
+
+
 def _prepare_backups_directory(directory: Path) -> None:
     """Ensure ``backups/`` exists with mode 0700 and is owned by the current user."""
-    expanded = directory.expanduser()
-    if expanded.is_symlink():
-        raise ValueError(f"refusing backups directory symlink: {expanded}")
-    resolved = expanded.resolve()
-    if resolved.is_symlink():
-        raise ValueError(f"refusing backups directory symlink: {resolved}")
+    expanded = _reject_symlink_destination(directory)
+    try:
+        resolved = expanded.resolve()
+    except OSError:
+        if expanded.is_symlink() or os.path.islink(expanded):
+            raise ValueError(f"refusing backup destination symlink: {expanded}") from None
+        resolved = expanded
+    if resolved.is_symlink() or os.path.islink(resolved):
+        raise ValueError(f"refusing backup destination symlink: {resolved}")
     uid = os.getuid()
     if resolved.is_dir():
         stat_info = resolved.stat()
@@ -181,6 +192,8 @@ def online_sqlite_backup(src: Path, dest: Path) -> None:
     _reject_nanobot(dest)
     dest = dest.expanduser().resolve()
     _prepare_backups_directory(dest.parent)
+    if dest.is_symlink() or os.path.islink(dest):
+        raise ValueError(f"refusing backup destination symlink: {dest}")
     if dest.exists():
         dest.unlink()
     src_uri = f"file:{src.expanduser().resolve()}?mode=ro"
@@ -486,6 +499,9 @@ def restore_hearth_db(
                 logger.exception("rollback from .pre-restore failed")
         raise
 
+    from hearth_nb.store.db import open_hearth_connection
+
+    open_hearth_connection(live)
     logger.info("hearth-nb restore completed from %s", src)
     return src
 

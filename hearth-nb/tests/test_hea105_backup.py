@@ -114,9 +114,11 @@ def test_restore_v1_backup_migrates_to_current_schema(
     db.unlink()
     restore_hearth_db(data, backup.path)
     reset_hearth_db_cache_for_tests()
-    conn = open_hearth_connection(db)
+    conn = sqlite3.connect(db)
     row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
     assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    conn.close()
+    conn = open_hearth_connection(db)
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='thread_photos'"
     ).fetchone()
@@ -359,6 +361,68 @@ def test_backups_dir_tightens_existing_permissions_to_0700(
     HearthDbStore(resolve_hearth_db_path(data))
     run_backup_now(data)
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
+
+
+def test_restore_runs_migrations_without_separate_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.store import migrate as migrate_mod
+
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    partial = {1: _MIGRATIONS_BY_VERSION[1]}
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", partial)
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", max(partial))
+    reset_hearth_db_cache_for_tests()
+    store = HearthDbStore(db)
+    store.set_preference("migrate", "check", source="test")
+    backup = run_backup_now(data)
+    monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
+    monkeypatch.setattr(migrate_mod, "CURRENT_SCHEMA_VERSION", CURRENT_SCHEMA_VERSION)
+    store._conn.close()  # noqa: SLF001
+    reset_hearth_db_cache_for_tests()
+    db.unlink()
+    restore_hearth_db(data, backup.path)
+    conn = sqlite3.connect(db)
+    try:
+        row = conn.execute("SELECT MAX(version) FROM hearth_schema_version").fetchone()
+        assert int(row[0]) == CURRENT_SCHEMA_VERSION
+    finally:
+        conn.close()
+
+
+def test_restore_refuses_newer_schema_than_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=True)
+    db = resolve_hearth_db_path(data)
+    store = HearthDbStore(db)
+    store.set_preference("k", "v", source="test")
+    backup = run_backup_now(data)
+    conn = sqlite3.connect(backup.path)
+    conn.execute(
+        "INSERT INTO hearth_schema_version (version, applied_at) VALUES (?, ?)",
+        (CURRENT_SCHEMA_VERSION + 1, "2099-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(ValueError, match="newer than this build"):
+        restore_hearth_db(data, backup.path)
+    assert store.get_preference("k") is not None
+
+
+def test_backups_dir_refuses_dangling_symlink(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    data = _env(monkeypatch, tmp_path, enabled=False)
+    db = resolve_hearth_db_path(data)
+    open_hearth_connection(db)
+    reset_hearth_db_cache_for_tests()
+    link = data / "backups"
+    link.symlink_to(tmp_path / "missing-backups-target")
+    assert link.is_symlink()
+    assert not link.exists()
+    monkeypatch.setenv("HEARTH_NB_BACKUP_ENABLED", "1")
+    with pytest.raises(ValueError, match="symlink"):
+        run_backup_now(data)
 
 
 def test_backups_dir_refuses_symlink(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
