@@ -9,6 +9,7 @@ environment variable is unset (see each flag's parsing kind in code).
 |------|---------|-------|-------------------|
 | `HEARTH_EGRESS_EVAL_MODE` | off | HEA-176 |  |
 | `HEARTH_MCP_ENABLED` | off | HEA-140 |  |
+| `HEARTH_NB_APPLE_NOTES_ENABLED` | off | HEA-112 |  |
 | `HEARTH_NB_BACKUP_ENABLED` | off | HEA-105 |  |
 | `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | off | HEA-227 |  |

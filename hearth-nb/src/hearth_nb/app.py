@@ -664,6 +664,21 @@ async def chat(
                 redact_send_history=send_approval_turn,
             )
             return pending_reply
+    from hearth_nb.tools.apple_notes import apple_notes_request
+
+    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
+        if notes_request := apple_notes_request(user_text):
+            tool, arguments, command = notes_request
+            # Trace the command without retaining note contents, IDs, or queries.
+            with trace_db.turn_trace(
+                settings, source="hearth-nb", channel=trace_channel, chat_id=chat_id,
+                user_message=command,
+            ) as traced:
+                result = await tool.execute(**arguments)
+                traced.tools_invoked = [tool.name]
+                if result.is_error:
+                    traced.status = "error"
+            return finalize_turn_reply(user_text, result, tool_results=())
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
