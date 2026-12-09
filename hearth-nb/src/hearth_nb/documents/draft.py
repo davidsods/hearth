@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from hearth_nb.context_budget import effective_turn_budget_tokens
+
 DOCUMENT_FLAG = "HEARTH_NB_CREATE_DOCUMENT_ENABLED"
 
 
@@ -82,6 +84,23 @@ def _draft(settings, request: dict) -> DraftDecision:
         return DraftDecision.model_validate_json(answer)
     finally:
         connection.close()
+
+
+def _estimated_tokens(text: str) -> int:
+    from hearth_nb.prompts.loader import estimate_token_count
+
+    # Non-Latin scripts run near one token per character, far above chars / 4.
+    wide = sum(not char.isascii() for char in text)
+    return estimate_token_count(len(text) - wide) + wide
+
+
+def prompt_fits_context(settings, request: dict) -> bool:
+    """False when Ollama would have to truncate the prompt or a rewrite of the last draft."""
+    last = request["last_document"]
+    needed = _estimated_tokens(_PROMPT + json.dumps(request, ensure_ascii=False))
+    # A revision returns the whole previous document, so it needs room a second time.
+    needed += _estimated_tokens(last["content_markdown"] if last else "")
+    return needed <= effective_turn_budget_tokens(settings.ollama_num_ctx)
 
 
 async def draft_document(settings, request: dict) -> DraftDecision:

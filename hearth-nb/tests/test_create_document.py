@@ -2,18 +2,21 @@ import asyncio
 import io
 import json
 import os
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from docx import Document
 from nanobot.bus.events import InboundMessage
 from pypdf import PdfReader
 
+from hearth_nb import tracing
 from hearth_nb.channels import telegram
-from hearth_nb.documents import draft_turn
+from hearth_nb.documents import draft, draft_turn
 from hearth_nb.documents.draft import DOCUMENT_FLAG, DraftDecision, document_creation_enabled
+from hearth_nb.thread_history import ThreadHistory
 
 CASES = json.loads((Path(__file__).parent / "evals/hea90-documents.json").read_text())
 MODEL = os.environ.get("HEA90_EVAL_MODEL")
@@ -40,10 +43,11 @@ def test_document_roundtrip(monkeypatch, tmp_path, prompt, fmt, needle):
         uploads.append((Path(document.name), document.read(), caption))
 
     channel = NS(_require_app=lambda: NS(bot=NS(send_document=upload)), send=AsyncMock())
-    settings = NS(data_dir=tmp_path, ollama_model=MODEL, ollama_base_url="http://127.0.0.1:11434/v1", ollama_num_ctx=4096)
+    settings = NS(data_dir=tmp_path, ollama_model=MODEL, ollama_base_url="http://127.0.0.1:11434/v1", ollama_num_ctx=4096,
+                  thread_history_enabled=False, tracing_enabled=False)
 
     async def fake_draft(settings, request):
-        old = request["last_document"]
+        old = request["request"].startswith("Add a section") and request["last_document"]
         content = "## Risk review" if old else f"# {needle}\n\nFirst milestone."
         return DraftDecision.model_validate({
             "action": "append" if old else "create",
@@ -65,8 +69,10 @@ def test_document_roundtrip(monkeypatch, tmp_path, prompt, fmt, needle):
 
     asyncio.run(turn(prompt, 1))
     asyncio.run(turn(prompt, 1))
+    assert len(uploads) == 1  # the same Telegram update redelivered
     asyncio.run(turn(prompt, 2))
-    [(path, data, caption)] = uploads
+    assert len(uploads) == 2  # a new message with the same text is a new request
+    path, data, caption = uploads[-1]
     assert path.name.endswith(f"-v1.{fmt}") and "(v1)" in caption
     assert path.read_bytes() == data and needle in read_file(path, data)
     if fmt == "pdf" and needle == "Maple Library":
@@ -76,3 +82,153 @@ def test_document_roundtrip(monkeypatch, tmp_path, prompt, fmt, needle):
         revised = read_file(path2, data2)
         assert revised.startswith(read_file(path, data).strip()) and "Risk review" in revised
         assert path.read_bytes() == data
+
+
+def decide(action, content="Body."):
+    document = content and {"title": "Plan", "format": "md", "content_markdown": content}
+    return DraftDecision.model_validate({"action": action, "document": document})
+
+
+@pytest.fixture
+def harness(monkeypatch, tmp_path):
+    """Drive draft turns with a scripted classifier: each step is a decision or an error."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv(DOCUMENT_FLAG, "1")
+    (tmp_path / "nb").mkdir()
+    upload = AsyncMock()
+    h = NS(steps=[], requests=[], upload=upload, number=0)
+    h.channel = NS(_require_app=lambda: NS(bot=NS(send_document=upload)), send=AsyncMock())
+    h.settings = NS(data_dir=tmp_path, ollama_model="local", ollama_num_ctx=4096,
+                    ollama_base_url="http://127.0.0.1:11434/v1",
+                    thread_history_enabled=False, tracing_enabled=False)
+
+    async def scripted(settings, request):
+        h.requests.append(request)
+        step = h.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    monkeypatch.setattr(draft_turn, "draft_document", scripted)
+
+    def send(text, *steps, source=""):
+        h.steps[:] = steps
+        h.number += 1
+        message = InboundMessage(channel="telegram", sender_id="42", chat_id="42", content=text,
+                                 metadata={"message_id": h.number, "reply_target_text": source})
+        return asyncio.run(draft_turn.deliver_draft(
+            h.settings, h.channel, message, "42", NS(finalized=False)))
+
+    h.send = send
+    return h
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError(), ConnectionRefusedError(), OSError(), sqlite3.OperationalError(),
+    json.JSONDecodeError("bad", "", 0), ValueError("A local model is required"),
+])
+def test_failure_before_classification_continues_chat(harness, caplog, failure):
+    assert harness.send("hi there private words", failure) is None
+    assert type(failure).__name__ in caplog.text and "private words" not in caplog.text
+
+
+def test_unusable_state_directory_continues_chat(harness, tmp_path):
+    (tmp_path / "Hearth").write_text("not a directory")
+    assert harness.send("hi") is None
+
+
+def test_invalid_schema_and_cloud_model_continue_chat(harness, monkeypatch):
+    with pytest.raises(ValueError) as invalid:
+        DraftDecision.model_validate_json('{"action": "create"}')
+    assert harness.send("hi", invalid.value) is None
+    monkeypatch.setattr(draft_turn, "draft_document", draft.draft_document)
+    harness.settings.ollama_model = "some-cloud-model"
+    assert harness.send("hi") is None
+
+
+def test_none_with_a_document_continues_chat(harness):
+    assert harness.send("hi", decide("none")) is None
+    harness.upload.assert_not_awaited()
+
+
+def test_failure_after_positive_classification_is_reported(harness, monkeypatch):
+    assert harness.send("write a plan", decide("create", None)) == draft_turn._FAILED_DRAFT
+    monkeypatch.setattr(draft_turn, "create_document", Mock(side_effect=OSError()))
+    assert harness.send("write a plan", decide("create")) == draft_turn._FAILED_DRAFT
+
+
+def test_failed_delivery_can_be_retried_by_a_new_message(harness):
+    harness.upload.side_effect = [TimeoutError(), None]
+    assert harness.send("write a plan", decide("create")) == draft_turn._FAILED_DELIVERY
+    assert harness.send("write a plan", decide("create")) == ""
+    assert harness.upload.await_count == 2
+
+
+def test_repeated_follow_up_with_the_same_quote_is_not_dropped(harness):
+    assert harness.send("write a plan", decide("create")) == ""
+    for _ in range(2):
+        assert harness.send("make it shorter", decide("revise"), source="Quoted.") == ""
+    assert [call.kwargs["caption"] for call in harness.upload.await_args_list] == [
+        f"Document ready (v{version})." for version in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("action", ["revise", "append"])
+def test_oversized_revision_is_refused_not_truncated(harness, tmp_path, action):
+    assert harness.send("write a plan", decide("create", "word " * 2000)) == ""
+    assert harness.send("make it shorter", decide(action)) == draft_turn._TOO_LONG
+    assert harness.requests[-1]["last_document"]["content_markdown"] == "[omitted]"
+    assert harness.upload.await_count == 1
+    assert not list(tmp_path.glob("Hearth/Documents/*/*-v2.md"))
+
+
+def test_oversized_context_does_not_swallow_chat_or_new_documents(harness):
+    assert harness.send("write a plan", decide("create", "word " * 2000)) == ""
+    assert harness.send("hi", decide("none", None)) is None
+    assert harness.send("write a memo", decide("create"), decide("create")) == ""
+    assert harness.requests[-1]["last_document"] is None
+    assert harness.upload.await_count == 2
+
+
+@pytest.mark.parametrize("text,source", [
+    ("draft a report " + "x" * 20000, ""), ("draft a report", "y" * 20000),
+    ("draft a report", "字" * 4000),
+])
+def test_oversized_input_is_refused(harness, text, source):
+    assert harness.send(text, decide("create"), source=source) == draft_turn._TOO_LONG
+    assert len(harness.requests) == 1 and len(harness.requests[0]["request"]) < 2000
+    harness.upload.assert_not_awaited()
+
+
+@pytest.mark.parametrize("reply", ["yes", "change the wording"])
+def test_pending_approval_reply_is_never_classified(harness, monkeypatch, reply):
+    classify = AsyncMock()
+    monkeypatch.setattr(draft_turn, "draft_document", classify)
+    gate = NS(has_pending=lambda _: True, get_pending=lambda _: None,
+              handle_user_reply=Mock(return_value=None))
+    message = InboundMessage(channel="telegram", sender_id="42", chat_id="42",
+                             content=reply, metadata={"message_id": 1})
+    asyncio.run(telegram._deliver_turn_body(
+        harness.channel, harness.settings, "", message, gate=gate, chat_id="42",
+        meta=message.metadata, approval_user_id="42", integrity_out=[], prior_messages=None,
+    ))
+    classify.assert_not_awaited()
+    gate.handle_user_reply.assert_called_once_with("42", reply, user_id="42")
+
+
+def test_draft_turn_is_recorded_in_thread_history(harness, tmp_path):
+    harness.settings.thread_history_enabled = True
+    assert harness.send("write a plan", decide("create")) == ""
+    harness.number -= 1  # redelivery of the same update is not recorded twice
+    assert harness.send("write a plan") == ""
+    history = ThreadHistory(tmp_path / "nb", "42", 4096).messages(8000)
+    assert [m["content"] for m in history] == [
+        "write a plan", "I sent the document (v1, md) as an attachment."]
+
+
+def test_draft_turn_is_traced(harness):
+    harness.settings.tracing_enabled = True
+    assert harness.send("write a plan", decide("create")) == ""
+    assert harness.send("hi", decide("none", None)) is None  # chat() traces this one
+    store = tracing.open_store_readonly(tracing.traces_db_path(harness.settings))
+    [turn] = store.recent_turns(10)
+    assert turn["user_message"] == "write a plan" and "(v1, md)" in turn["final_reply"]

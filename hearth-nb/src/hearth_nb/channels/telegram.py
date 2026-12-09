@@ -916,7 +916,8 @@ async def _deliver_turn_body(
         if integrity_out is not None:
             integrity_out.clear()
             integrity_out.append(integrity_state)
-        if document_creation_enabled():
+        # A reply to a pending approval is never a drafting request.
+        if document_creation_enabled() and not gate.has_pending(chat_id):
             from hearth_nb.documents.draft_turn import deliver_draft
 
             draft_reply = await deliver_draft(settings, channel, message, approval_user_id, integrity_state)
