@@ -81,8 +81,12 @@ def default_reasoning_effort_for_model(
     explicit_effort: str | None = None,
 ) -> str | None:
     """gpt-oss defaults to ``low`` when effort is unset; other models get none."""
-    if explicit_effort is not None and str(explicit_effort).strip() != "":
-        return str(explicit_effort).strip()
+    if explicit_effort is not None:
+        raw = str(explicit_effort).strip()
+        if raw.lower() in {"off", "none", "false", "0"}:
+            return None
+        if raw:
+            return raw
     if is_gpt_oss_model(model_name):
         return "low"
     return None

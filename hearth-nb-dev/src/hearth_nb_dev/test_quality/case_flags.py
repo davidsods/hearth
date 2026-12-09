@@ -8,16 +8,28 @@ from typing import Any
 
 
 def apply_nb_case_feature_flags(meta: Mapping[str, Any] | None) -> dict[str, str | None]:
-    """Turn on ``metadata.flag`` for one eval case; return env backup for teardown."""
+    """Turn on ``metadata.flag`` and per-case Ollama/history env for one eval row."""
     backup: dict[str, str | None] = {}
     if not meta:
         return backup
     flag = meta.get("flag")
-    if not isinstance(flag, str) or not flag.strip():
-        return backup
-    key = flag.strip()
-    backup[key] = os.environ.get(key)
-    os.environ[key] = "1"
+    if isinstance(flag, str) and flag.strip():
+        key = flag.strip()
+        backup[key] = os.environ.get(key)
+        os.environ[key] = "1"
+    for env_key, meta_key in (
+        ("HEARTH_OLLAMA_MODEL", "ollama_model"),
+        ("HEARTH_OLLAMA_REASONING_EFFORT", "reasoning_effort"),
+    ):
+        raw = meta.get(meta_key)
+        if raw is None or str(raw).strip() == "":
+            continue
+        backup[env_key] = os.environ.get(env_key)
+        os.environ[env_key] = str(raw).strip()
+    if meta.get("nb_history_seed"):
+        for hist_flag in ("HEARTH_NB_HISTORY_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED"):
+            backup[hist_flag] = os.environ.get(hist_flag)
+            os.environ[hist_flag] = "1"
     return backup
 
 
