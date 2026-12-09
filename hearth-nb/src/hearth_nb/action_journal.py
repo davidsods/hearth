@@ -104,22 +104,6 @@ class ActionJournalStore:
             self._conn.commit()
         return aid
 
-    def update_inverse(
-        self,
-        action_id: str,
-        *,
-        forward: dict[str, Any],
-        inverse: dict[str, Any],
-    ) -> None:
-        inv = json.dumps(inverse, ensure_ascii=False)
-        fwd = json.dumps(forward, ensure_ascii=False)
-        with self._lock:
-            self._conn.execute(
-                "UPDATE action_journal SET inverse_json=?, forward_json=? WHERE id=?",
-                (inv, fwd, action_id),
-            )
-            self._conn.commit()
-
     def _row(self, raw: sqlite3.Row | None) -> JournalRow | None:
         if raw is None:
             return None
@@ -388,35 +372,6 @@ def record_reminder_cancel(
     )
 
 
-def upsert_file_organize_undo(
-    *,
-    chat_id: str,
-    inverse_steps: list[dict[str, Any]],
-    source_message_id: str | None = None,
-    forward_summary: str = "",
-) -> None:
-    from hearth_nb.file_organize_config import file_organize_undo_enabled
-
-    if not file_organize_undo_enabled() or not inverse_steps:
-        return
-    store = journal_store()
-    existing = store.newest_open(chat_id, undoable_only=True)
-    if existing is not None and existing.action_type == "file_organize":
-        store.update_inverse(
-            existing.id,
-            forward={"summary": forward_summary[:500]},
-            inverse={"steps": inverse_steps},
-        )
-        return
-    store.record(
-        chat_id=chat_id,
-        action_type="file_organize",
-        forward={"summary": forward_summary[:500]},
-        inverse={"steps": inverse_steps},
-        source_message_id=source_message_id,
-    )
-
-
 def record_non_undoable(
     *,
     chat_id: str,
@@ -535,8 +490,6 @@ def _describe_undo(row: JournalRow, forward: dict[str, Any]) -> str:
     if t == "reminder_cancel":
         inv = json.loads(row.inverse_json or "{}")
         return f"Undid: re-opened reminder “{inv.get('text', '')}”."
-    if t == "file_organize":
-        return "Undid: restored files from the organize plan."
     if t == "send_outbound_message":
         return _MSG_UNSEND
     return _MSG_FAILED
@@ -561,18 +514,6 @@ def apply_inverse(row: JournalRow, *, data_dir: Path | None = None) -> bool:
     if row.action_type.startswith("reminder_"):
         dd = data_dir or Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
         return _apply_reminder_inverse(inv, action_type=row.action_type, data_dir=dd)
-    if row.action_type == "file_organize":
-        from hearth_nb.file_organize_exec import apply_organize_undo_steps  # HEA-91 slice B
-
-        steps = inv.get("steps") if isinstance(inv, dict) else None
-        if not isinstance(steps, list):
-            return False
-        try:
-            apply_organize_undo_steps(steps)
-            return True
-        except Exception:
-            logger.exception("file organize undo failed")
-            return False
     return False
 
 
@@ -582,9 +523,7 @@ def undo_newest_action(
     source_message_id: str | None = None,
     data_dir: Path | None = None,
 ) -> str:
-    from hearth_nb.file_organize_config import file_organize_undo_enabled
-
-    if not undo_enabled() and not file_organize_undo_enabled():
+    if not undo_enabled():
         raise RuntimeError("undo disabled")
     store = journal_store(data_dir)
     if source_message_id:

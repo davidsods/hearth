@@ -1,44 +1,32 @@
-"""Dir-fd path policy and anchored file ops for HEA-91 (stdlib only)."""
+"""Dir-fd path checks for the HEA-91 preview."""
 
 from __future__ import annotations
 
 import os
 import stat
 import sys
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
 
 from hearth_nb.file_organize_display import quote_path_literal
-from hearth_nb.file_organize_errors import FileOrganizeValidationError
 
-_TEST_ROOTS: list[Path] | None = None
-
-_DENIED_DIR_CF = frozenset({".hearth", ".ssh", ".nanobot"})
-_DENIED_BASE_CF = frozenset({".env", "test-bot.env", "telegram-bot-token"})
-_O_DIR = os.O_RDONLY | os.O_DIRECTORY
-_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_STALE = "A file changed since the preview. Ask me to organize again."
+_DENIED = {".hearth", ".ssh", ".nanobot", ".env", "test-bot.env", "telegram-bot-token"}
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-def set_organize_roots_for_tests(roots: list[Path] | None) -> None:
-    global _TEST_ROOTS
-    _TEST_ROOTS = list(roots) if roots is not None else None
+class FileOrganizeValidationError(ValueError):
+    """An unsafe or unavailable path in an organize preview."""
 
 
 def default_organize_root_paths() -> list[Path]:
-    if _TEST_ROOTS is not None:
-        return [p.resolve() for p in _TEST_ROOTS]
-    env = os.environ.get("HEARTH_FILE_SEARCH_ROOTS", "")
-    parts = [p.strip() for p in env.split(",") if p.strip()]
-    if parts:
-        return [Path(p).expanduser().resolve() for p in parts]
+    parts = os.environ.get("HEARTH_FILE_SEARCH_ROOTS", "").split(",")
+    roots = [Path(part.strip()).expanduser() for part in parts if part.strip()]
+    if roots:
+        return roots
     if sys.platform == "darwin":
-        home = Path.home().resolve()
-        return [(home / n).resolve() for n in ("Downloads", "Desktop", "Documents")]
-    raise FileOrganizeValidationError(
-        "I can't organize files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
-    )
+        return [Path.home() / name for name in ("Downloads", "Desktop", "Documents")]
+    raise FileOrganizeValidationError("No approved folders. Set HEARTH_FILE_SEARCH_ROOTS.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,263 +51,91 @@ class ResolvedFile:
     identity: FileIdentity
 
 
-def _cf(part: str) -> str:
-    return part.casefold()
+def _validate_parts(parts: tuple[str, ...]) -> None:
+    for part in parts:
+        lower = part.casefold()
+        if (part in {"", ".", ".."} or "/" in part or "\\" in part or "\0" in part
+                or lower in _DENIED or lower.endswith(".env")):
+            raise FileOrganizeValidationError("That path is not allowed.")
 
 
-def _part_denied(name: str) -> bool:
-    low = _cf(name)
-    return low in _DENIED_DIR_CF or low in _DENIED_BASE_CF or low.endswith(".env")
+def _walk(fd: int, parts: tuple[str, ...], handles: ExitStack) -> int:
+    for part in parts:
+        fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+        handles.callback(os.close, fd)
+    return fd
 
 
-def _parts_denied(parts: Iterable[str]) -> bool:
-    return any(_part_denied(p) for p in parts)
-
-
-def identity_from_stat(st: os.stat_result) -> FileIdentity:
-    if stat.S_ISLNK(st.st_mode):
-        raise FileOrganizeValidationError("I won't follow symlinks for file changes.")
-    if st.st_nlink > 1:
-        raise FileOrganizeValidationError("I won't change hard-linked files.")
-    if stat.S_ISDIR(st.st_mode):
-        raise FileOrganizeValidationError("I can only organize regular files.")
-    return FileIdentity(
-        int(st.st_dev),
-        int(st.st_ino),
-        int(st.st_size),
-        int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))),
-        int(st.st_nlink),
-    )
-
-
-def identities_match(want: FileIdentity, got: FileIdentity) -> bool:
-    return (
-        want.dev == got.dev
-        and want.ino == got.ino
-        and want.size == got.size
-        and want.mtime_ns == got.mtime_ns
-    )
-
-
-def _open_dir_nofollow(path: Path) -> int:
-    if os.path.lexists(path) and os.path.islink(path):
-        raise FileOrganizeValidationError("Approved folder must not be a symlink.")
-    flags = _O_DIR | _O_NOFOLLOW
-    try:
-        return os.open(str(path), flags)
-    except OSError as exc:
-        raise FileOrganizeValidationError("I couldn't open an approved folder.") from exc
-
-
-def pin_organize_roots(roots: Sequence[Path]) -> PinnedRoots:
+def pin_organize_roots(roots: list[Path]) -> PinnedRoots:
     if not roots:
-        raise FileOrganizeValidationError(
-            "I can't organize files yet: no folders are allowed (set HEARTH_FILE_SEARCH_ROOTS)."
-        )
-    paths: list[Path] = []
-    fds: list[int] = []
-    for raw in roots:
-        expanded = raw.expanduser()
-        if expanded.is_symlink() or os.path.islink(expanded):
-            raise FileOrganizeValidationError("Approved folder must not be a symlink.")
-        resolved = expanded.resolve(strict=False)
-        if _parts_denied(resolved.parts):
-            raise FileOrganizeValidationError("That folder path is not allowed.")
-        paths.append(resolved)
-        fds.append(_open_dir_nofollow(resolved))
-    return PinnedRoots(tuple(paths), tuple(fds))
+        raise FileOrganizeValidationError("No approved folders.")
+    paths = tuple(path.expanduser().absolute() for path in roots)
+    for path in paths:
+        _validate_parts(path.parts[1:])
+    with ExitStack() as pinned:
+        fds = []
+        for path in paths:
+            try:
+                with ExitStack() as walk:
+                    anchor = os.open(path.anchor, _DIR_FLAGS)
+                    walk.callback(os.close, anchor)
+                    fd = os.dup(_walk(anchor, path.parts[1:], walk))
+            except OSError as exc:
+                raise FileOrganizeValidationError(
+                    "I couldn't open an approved folder without following symlinks."
+                ) from exc
+            pinned.callback(os.close, fd)
+            fds.append(fd)
+        pinned.pop_all()
+    return PinnedRoots(paths, tuple(fds))
 
 
 def close_pinned_roots(pinned: PinnedRoots) -> None:
     for fd in pinned.dir_fds:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-
-
-def _pick_root_index(pinned: PinnedRoots, resolved: Path) -> int:
-    for idx, root in enumerate(pinned.paths):
-        try:
-            resolved.relative_to(root)
-            return idx
-        except ValueError:
-            continue
-    raise FileOrganizeValidationError(
-        "I only organize files inside Downloads, Desktop, and Documents (or folders you approved)."
-    )
-
-
-def _rel_parts(pinned: PinnedRoots, root_index: int, path: Path) -> tuple[str, ...]:
-    rel = path.resolve(strict=False).relative_to(pinned.paths[root_index])
-    parts = rel.parts
-    if _parts_denied(parts) or ".." in parts:
-        raise FileOrganizeValidationError("I won't change files outside your approved folders.")
-    return parts
-
-
-def _fstat_file(dir_fd: int, name: str) -> FileIdentity:
-    fd = os.open(name, os.O_RDONLY | _O_NOFOLLOW, dir_fd=dir_fd)
-    try:
-        return identity_from_stat(os.fstat(fd))
-    finally:
         os.close(fd)
 
 
-def _open_parent_fd(pinned: PinnedRoots, root_index: int, parts: tuple[str, ...]) -> tuple[int, str]:
-    fd = pinned.dir_fds[root_index]
-    opened: list[int] = []
-    for part in parts[:-1]:
-        if _part_denied(part):
-            raise FileOrganizeValidationError("That path is not allowed.")
-        nfd = os.open(part, _O_DIR | _O_NOFOLLOW, dir_fd=fd)
-        opened.append(nfd)
-        fd = nfd
-    name = parts[-1]
-    if _part_denied(name):
+@contextmanager
+def _parent(pinned: PinnedRoots, index: int, parts: tuple[str, ...]):
+    if not parts or not 0 <= index < len(pinned.dir_fds):
         raise FileOrganizeValidationError("That path is not allowed.")
-    return fd, name
+    _validate_parts(parts)
+    with ExitStack() as handles:
+        try:
+            fd = _walk(pinned.dir_fds[index], parts[:-1], handles)
+        except OSError as exc:
+            raise FileOrganizeValidationError(
+                "I couldn't open the parent folder without following symlinks."
+            ) from exc
+        yield fd, parts[-1]
 
 
 def resolve_existing_file(pinned: PinnedRoots, path: Path) -> ResolvedFile:
-    root_index = _pick_root_index(pinned, path)
-    parts = _rel_parts(pinned, root_index, path)
-    parent_fd, name = _open_parent_fd(pinned, root_index, parts)
-    try:
-        ident = _fstat_file(parent_fd, name)
-    except FileNotFoundError as exc:
-        raise FileOrganizeValidationError(
-            f"No file at {quote_path_literal(path)}."
-        ) from exc
-    finally:
-        if parent_fd != pinned.dir_fds[root_index]:
-            os.close(parent_fd)
-    return ResolvedFile(root_index, parts, ident)
+    for index, root in enumerate(pinned.paths):
+        if path.is_relative_to(root):
+            parts = path.relative_to(root).parts
+            break
+    else:
+        raise FileOrganizeValidationError("I only organize files inside approved folders.")
+    with _parent(pinned, index, parts) as (fd, name):
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError as exc:
+            raise FileOrganizeValidationError(f"No file at {quote_path_literal(path)}.") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise FileOrganizeValidationError("I can only organize regular files without hard links.")
+    identity = FileIdentity(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_nlink)
+    return ResolvedFile(index, parts, identity)
 
 
 def assert_destination_available(
-    pinned: PinnedRoots,
-    *,
-    root_index: int,
-    dst_parts: tuple[str, ...],
+    pinned: PinnedRoots, *, root_index: int, dst_parts: tuple[str, ...]
 ) -> None:
-    parent_fd, name = _open_parent_fd(pinned, root_index, dst_parts)
-    try:
-        flags = os.O_RDONLY | _O_NOFOLLOW
+    with _parent(pinned, root_index, dst_parts) as (fd, name):
         try:
-            os.open(name, flags, dir_fd=parent_fd)
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             return
         raise FileOrganizeValidationError(
             f"Destination already exists: {quote_path_literal(name)}. Ask me to preview again."
         )
-    finally:
-        if parent_fd != pinned.dir_fds[root_index]:
-            os.close(parent_fd)
-
-
-def _same_dev(pinned: PinnedRoots, a: int, b: int) -> bool:
-    return os.stat(pinned.paths[a]).st_dev == os.stat(pinned.paths[b]).st_dev
-
-
-def rename_resolved(
-    pinned: PinnedRoots,
-    src: ResolvedFile,
-    dst_parts: tuple[str, ...],
-    *,
-    expected: FileIdentity,
-) -> ResolvedFile:
-    if dst_parts == src.rel_parts:
-        return src
-    got = resolve_existing_file(pinned, pinned.paths[src.root_index].joinpath(*src.rel_parts))
-    if not identities_match(expected, got.identity):
-        raise FileOrganizeValidationError(_STALE)
-    assert_destination_available(pinned, root_index=src.root_index, dst_parts=dst_parts)
-    dst_abs = pinned.paths[src.root_index].joinpath(*dst_parts)
-    dst_root = _pick_root_index(pinned, dst_abs)
-    if dst_root != src.root_index:
-        raise FileOrganizeValidationError(
-            "I can't move files across approved roots in this version."
-        )
-    if os.stat(pinned.paths[src.root_index]).st_dev != os.stat(dst_abs.parent).st_dev:
-        raise FileOrganizeValidationError(
-            "I can't move files across disks in this version."
-        )
-    src_parent, src_name = _open_parent_fd(pinned, src.root_index, src.rel_parts)
-    dst_parent, dst_name = _open_parent_fd(pinned, dst_root, dst_parts)
-    try:
-        os.rename(src_name, dst_name, src_dir_fd=src_parent, dst_dir_fd=dst_parent)
-    finally:
-        for fd in {src_parent, dst_parent} - {pinned.dir_fds[src.root_index]}:
-            os.close(fd)
-    return ResolvedFile(dst_root, dst_parts, expected)
-
-
-def move_to_trash_resolved(
-    pinned: PinnedRoots,
-    trash_pin: PinnedRoots,
-    src: ResolvedFile,
-    *,
-    expected: FileIdentity,
-    trash_name: str,
-) -> tuple[ResolvedFile, ResolvedFile]:
-    got = resolve_existing_file(pinned, pinned.paths[src.root_index].joinpath(*src.rel_parts))
-    if not identities_match(expected, got.identity):
-        raise FileOrganizeValidationError(_STALE)
-    if os.stat(pinned.paths[src.root_index]).st_dev != os.stat(trash_pin.paths[0]).st_dev:
-        raise FileOrganizeValidationError(
-            "I can't move files to Trash across disks in this version."
-        )
-    dst_parts = (trash_name,)
-    assert_destination_available(trash_pin, root_index=0, dst_parts=dst_parts)
-    src_parent, src_name = _open_parent_fd(pinned, src.root_index, src.rel_parts)
-    dst_parent, dst_name = _open_parent_fd(trash_pin, 0, dst_parts)
-    try:
-        os.rename(
-            src_name,
-            dst_name,
-            src_dir_fd=src_parent,
-            dst_dir_fd=dst_parent,
-        )
-    finally:
-        if src_parent != pinned.dir_fds[src.root_index]:
-            os.close(src_parent)
-        if dst_parent != trash_pin.dir_fds[0]:
-            os.close(dst_parent)
-    trash_file = ResolvedFile(0, dst_parts, expected)
-    return src, trash_file
-
-
-def restore_from_trash_resolved(
-    trash_pin: PinnedRoots,
-    file_pin: PinnedRoots,
-    trash_parts: tuple[str, ...],
-    dst: ResolvedFile,
-    *,
-    expected: FileIdentity,
-) -> ResolvedFile:
-    got = resolve_existing_file(trash_pin, trash_pin.paths[0].joinpath(*trash_parts))
-    if not identities_match(expected, got.identity):
-        raise FileOrganizeValidationError(_STALE)
-    if os.stat(trash_pin.paths[0]).st_dev != os.stat(file_pin.paths[dst.root_index]).st_dev:
-        raise FileOrganizeValidationError(
-            "I can't restore files from Trash across disks in this version."
-        )
-    assert_destination_available(
-        file_pin, root_index=dst.root_index, dst_parts=dst.rel_parts
-    )
-    src_parent, src_name = _open_parent_fd(trash_pin, 0, trash_parts)
-    dst_parent, dst_name = _open_parent_fd(file_pin, dst.root_index, dst.rel_parts)
-    try:
-        os.rename(
-            src_name,
-            dst_name,
-            src_dir_fd=src_parent,
-            dst_dir_fd=dst_parent,
-        )
-    finally:
-        if src_parent != trash_pin.dir_fds[0]:
-            os.close(src_parent)
-        if dst_parent != file_pin.dir_fds[dst.root_index]:
-            os.close(dst_parent)
-    return ResolvedFile(dst.root_index, dst.rel_parts, expected)

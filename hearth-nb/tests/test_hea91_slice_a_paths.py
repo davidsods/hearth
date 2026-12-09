@@ -1,98 +1,153 @@
-"""HEA-91 slice A: dir-fd path policy and durable journal (no executor)."""
-
-from __future__ import annotations
+"""Regression tests for the HEA-91 preview and approval journal."""
 
 import json
-from pathlib import Path
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from threading import Event
 
 import pytest
 
-from hearth_nb.file_organize_config import nb_file_organize_enabled
-from hearth_nb.file_organize_errors import FileOrganizeValidationError
-from hearth_nb.file_organize_journal import (
-    OrganizeClaim,
-    begin_claim,
-    bound_plan_hash,
-    journal_inverse_before_mutation,
-    reset_file_organize_journal_for_tests,
-    rollback_last_journal_step,
-)
+from hearth_nb import action_journal, file_organize_journal as journal
+from hearth_nb.flags import flag_env_value
+from hearth_nb.file_organize_display import escape_path_segment
 from hearth_nb.file_organize_paths import (
+    FileOrganizeValidationError,
     assert_destination_available,
+    close_pinned_roots,
+    default_organize_root_paths,
     pin_organize_roots,
     resolve_existing_file,
-    set_organize_roots_for_tests,
 )
-
-
-@pytest.fixture(autouse=True)
-def _db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
-    reset_file_organize_journal_for_tests()
-    yield
-    reset_file_organize_journal_for_tests()
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    d = tmp_path / "Downloads"
-    d.mkdir()
-    return d
-
-
-def test_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", raising=False)
-    assert not nb_file_organize_enabled()
-
-
-def test_symlink_root_refused(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    link = root.parent / "linked"
-    link.symlink_to(root, target_is_directory=True)
-    set_organize_roots_for_tests([link])
-    with pytest.raises(FileOrganizeValidationError, match="symlink"):
-        pin_organize_roots([link])
-
-
-def test_destination_must_be_missing(root: Path) -> None:
-    pinned = pin_organize_roots([root])
+def pinned(tmp_path):
+    root = tmp_path.resolve()
+    roots = pin_organize_roots([root])
     try:
-        src = root / "a.txt"
-        dst = root / "b.txt"
-        src.write_text("a")
-        dst.write_text("b")
-        resolved = resolve_existing_file(pinned, src)
-        with pytest.raises(FileOrganizeValidationError, match="already exists"):
-            assert_destination_available(
-                pinned,
-                root_index=resolved.root_index,
-                dst_parts=("b.txt",),
-            )
+        yield roots, root
     finally:
-        from hearth_nb.file_organize_paths import close_pinned_roots
-
-        close_pinned_roots(pinned)
+        close_pinned_roots(roots)
 
 
-def test_journal_before_mutation_persists() -> None:
-    claim, _, _ = begin_claim("aid-1", plan_hash="h1")
-    assert claim == OrganizeClaim.OK
-    inv = journal_inverse_before_mutation(
-        "aid-1",
-        inverse_step={"op": "move", "n": 1},
-        partial_label="1/2",
+@pytest.fixture
+def db(monkeypatch, tmp_path):
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
+    return journal._handle()
+
+
+def test_flag_default_off(monkeypatch):
+    monkeypatch.delenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", raising=False)
+    assert not flag_env_value("HEARTH_NB_FILE_ORGANIZE_ENABLED")
+
+
+@pytest.mark.parametrize("parts", [(), ("..", "out"), ("a/b",), ("/tmp",), (".ssh", "out")])
+def test_invalid_destination_components(pinned, parts):
+    roots, _ = pinned
+    with pytest.raises(FileOrganizeValidationError, match="not allowed"):
+        assert_destination_available(roots, root_index=0, dst_parts=parts)
+
+
+def test_configured_symlink_root(pinned, monkeypatch):
+    _, root = pinned
+    (root / "link").symlink_to(root, target_is_directory=True)
+    monkeypatch.setenv("HEARTH_FILE_SEARCH_ROOTS", str(root / "link"))
+    with pytest.raises(FileOrganizeValidationError, match="symlink"):
+        pin_organize_roots(default_organize_root_paths())
+
+
+def test_symlink_source(pinned):
+    roots, root = pinned
+    (root / "file").touch()
+    (root / "link").symlink_to(root / "file")
+    with pytest.raises(FileOrganizeValidationError, match="regular"):
+        resolve_existing_file(roots, root / "link")
+
+
+def test_fifo_metadata_only(pinned, monkeypatch):
+    roots, root = pinned
+    os.mkfifo(root / "fifo")
+    open_path = os.open
+
+    def reject_fifo_open(path, *args, **kwargs):
+        assert path != "fifo", "Opening a FIFO for reading can block"
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", reject_fifo_open)
+    with pytest.raises(FileOrganizeValidationError, match="regular"):
+        resolve_existing_file(roots, root / "fifo")
+    with pytest.raises(FileOrganizeValidationError, match="already exists"):
+        assert_destination_available(roots, root_index=0, dst_parts=("fifo",))
+
+
+def test_journal_persists_and_retains_live_ownership(db):
+    status, owner, _ = journal.begin_claim("aid", plan_hash="hash")
+    assert status == journal.OrganizeClaim.OK
+    step = {"op": "move", "n": 1}
+    journal.journal_inverse_before_mutation("aid", owner=owner, inverse_step=step)
+    with sqlite3.connect(db.path) as reader:
+        raw, = reader.execute("SELECT inverse_json FROM file_organize_by_approval").fetchone()
+    assert json.loads(raw) == [step]
+    assert journal.begin_claim("aid", plan_hash="hash") == (
+        journal.OrganizeClaim.IN_FLIGHT, None, [step],
     )
-    assert len(inv) == 1
-    rolled = rollback_last_journal_step("aid-1")
-    assert rolled == []
+    assert journal.begin_claim("aid", plan_hash="different")[0] == journal.OrganizeClaim.PLAN_MISMATCH
 
 
-def test_plan_hash_mismatch() -> None:
-    steps = [{"op": "trash", "x": 1}]
-    h = bound_plan_hash(steps)
-    begin_claim("aid-2", plan_hash=h)
-    journal_inverse_before_mutation(
-        "aid-2", inverse_step={"op": "x"}, partial_label="1/1"
-    )
-    again, _, _ = begin_claim("aid-2", plan_hash="different")
-    assert again == OrganizeClaim.PLAN_MISMATCH
+def test_inverse_requires_owned_approval(db):
+    for aid, digest in [("", "hash"), ("aid", " ")]:
+        with pytest.raises(ValueError):
+            journal.begin_claim(aid, plan_hash=digest)
+    journal.begin_claim("aid", plan_hash="hash")
+    for aid in ("missing", "aid"):
+        with pytest.raises(ValueError, match="owned"):
+            journal.journal_inverse_before_mutation(aid, owner="wrong", inverse_step={})
+
+
+def test_claim_shares_db_lock_and_rolls_back(db):
+    started = Event()
+
+    def claim():
+        started.set()
+        return journal.begin_claim("aid", plan_hash="hash")
+
+    with ThreadPoolExecutor() as pool:
+        with db.lock:
+            future = pool.submit(claim)
+            assert started.wait(2)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.1)
+        assert future.result(timeout=2)[0] == journal.OrganizeClaim.OK
+    db.conn.execute("UPDATE file_organize_by_approval SET inverse_json='invalid'")
+    db.conn.commit()
+    with pytest.raises(json.JSONDecodeError):
+        claim()
+    assert not db.conn.in_transaction
+
+
+def test_organize_flag_does_not_enable_general_undo(monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_FILE_ORGANIZE_ENABLED", "1")
+    monkeypatch.setattr(action_journal, "undo_enabled", lambda: False)
+    with pytest.raises(RuntimeError, match="undo disabled"):
+        action_journal.undo_newest_action(chat_id="chat")
+
+
+def test_stored_organize_action_has_no_executor_dispatch():
+    row = action_journal.JournalRow("id", "chat", "file_organize", "{}", "{}", "", None, None, True)
+    assert not action_journal.apply_inverse(row)
+
+
+def test_path_controls_are_printable():
+    assert escape_path_segment("a\nb") == r"a\u000ab"
+
+
+def test_distinct_approvals_keep_independent_inverses(db):
+    for aid in ("first", "second"):
+        _, owner, _ = journal.begin_claim(aid, plan_hash="hash")
+        journal.journal_inverse_before_mutation(aid, owner=owner, inverse_step={"file": aid})
+    with sqlite3.connect(db.path) as reader:
+        rows = reader.execute("SELECT approval_id, inverse_json FROM file_organize_by_approval")
+        assert {aid: json.loads(raw) for aid, raw in rows} == {
+            "first": [{"file": "first"}], "second": [{"file": "second"}],
+        }
