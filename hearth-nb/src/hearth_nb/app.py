@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from dataclasses import dataclass
 from ipaddress import ip_address
 from collections.abc import Iterable
@@ -786,9 +787,17 @@ async def chat(
                 if result.is_error:
                     traced.status = "error"
             return finalize_turn_reply(user_text, result, tool_results=())
-    turn_route = turn_route or await resolve_turn_route(
-        user_text, settings, reply_target_text=reply_target_text
-    )
+    from hearth_nb.meal_planning import meal_request, run_meal_turn
+
+    meal = meal_request(user_text)
+    if meal is not None and not meal.urls:
+        turn_route = TurnRoute(tool_profile="none")
+    else:
+        # A recipe link on its own line routes like the same request on one line.
+        route_text = re.sub(r"\s*\n\s*", ": ", user_text.strip(), count=1) if meal is not None else user_text
+        turn_route = turn_route or await resolve_turn_route(
+            route_text, settings, reply_target_text=reply_target_text
+        )
     from hearth_nb.documents.prompt import (
         DocumentView,
         prepare_uploaded_file_context_message,
@@ -1018,6 +1027,32 @@ async def chat(
         if trace_user_line == SEND_TRACE_USER_MESSAGE:
             tracing_hook.note_misrouted_outbound_send_redaction()
         user_message_for_model = model_user_text if model_user_text is not None else user_text
+        if meal is not None:
+            research_tool = None
+            if (
+                meal.urls and model_user_text is None and doc_view is None
+                and "research_web_page" in registry.tool_names
+                and (turn_route.tool_allowlist is None or "research_web_page" in turn_route.tool_allowlist)
+            ):
+                research_tool = registry.get("research_web_page")
+            try:
+                reply = await run_meal_turn(
+                    meal, user_text, provider=provider, settings=settings, memory=memory_store,
+                    chat_id=chat_id, source_message_id=source_message_id, file_context=file_context,
+                    document_excerpt=doc_view.excerpt if doc_view else None,
+                    reply_target_text=reply_target_text, state=state, tracing_hook=tracing_hook,
+                    tool_profile=turn_route.tool_profile, research_tool=research_tool,
+                )
+            finally:
+                await provider.aclose()
+                set_reminder_turn_context(None)
+                set_briefing_turn_context(None)
+                reset_fetch_turn_context(fetch_ctx)
+            if traced.enabled:
+                traced.final_reply = reply
+                traced.tools_invoked = list(tracing_hook.tools_invoked)
+            _remember_turn(history, user_text, reply, state=state, doc_view=doc_view, file_context=file_context)
+            return reply
         # HEA-99: fixed path, ahead of URL prefetch so links in a reply are never fetched.
         if nb_mail_draft_enabled() and model_user_text is None and doc_view is None:
             from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, handle_draft_turn
