@@ -23,7 +23,7 @@ from hearth_daemon.roundtrip_daemon import (
     prepare_roundtrip_target,
     state_dir_for_target,
 )
-from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS, normalize_egress_host
+from hearth_nb.egress_policy import count_failures_in_window
 from hearth_nb_dev.telegram_roundtrip import (
     EXIT_FAIL,
     EXIT_NO_SESSION,
@@ -91,6 +91,7 @@ class SoakGrade:
     turn_success_rate: float
     max_restarts_in_24h: int
     rss_growth: float | None
+    rss_inconclusive: bool
     egress_failures: int
     false_action_claims: int
 
@@ -187,33 +188,8 @@ def rss_growth_fraction(samples: Sequence[DaemonSample]) -> float | None:
     return (rss[-1] - rss[0]) / float(rss[0])
 
 
-def _row_ts(raw: str) -> float | None:
-    try:
-        return datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
-    except ValueError:
-        return None
-
-
 def egress_failures_in_window(log_path: Path, *, since_ts: float, until_ts: float) -> int:
-    failures = 0
-    for row in load_jsonl(log_path):
-        ts = _row_ts(str(row.get("ts") or ""))
-        if ts is None or ts < since_ts or ts > until_ts:
-            continue
-        if row.get("kind") in {"channel", "tool"}:
-            continue
-        if row.get("layer") == "blocked":
-            failures += 1
-            continue
-        if "host" not in row:
-            continue
-        host = normalize_egress_host(str(row.get("host") or row.get("resolved") or ""))
-        if host in TELEGRAM_API_HOSTS or str(row.get("caller") or "").lower() == "telegram":
-            continue
-        if str(row.get("tool") or row.get("caller") or "").strip():
-            continue
-        failures += 1
-    return failures
+    return count_failures_in_window(log_path, since_ts=since_ts, until_ts=until_ts)
 
 
 def false_action_failures(kind: str, reply: str, trace: dict[str, Any] | None) -> list[str]:
@@ -298,9 +274,15 @@ def grade_soak_log(log_path: Path, *, egress_log: Path | None = None, interval_m
     gap = max(60.0, interval_min * 60.0)
     awake_h = awake_seconds_from_heartbeats(heartbeats, max_gap_s=gap * 2.5) / 3600.0
     restarts = max_restarts_in_rolling_day(record_restart_events(daemon_rows))
+    rss_samples = [row for row in daemon_rows if row.rss_kb]
     rss_frac = rss_growth_fraction(daemon_rows)
+    rss_inconclusive = len(rss_samples) < 2
     t0, t1 = (min(heartbeats), max(heartbeats)) if heartbeats else (0.0, time.time())
-    egress_fails = egress_failures_in_window(egress_log, since_ts=t0, until_ts=t1) if egress_log else 0
+    egress_fails = (
+        egress_failures_in_window(egress_log, since_ts=t0, until_ts=t1)
+        if egress_log and egress_log.is_file()
+        else 0
+    )
     false_claims = sum(1 for row in turns if row.get("false_action"))
     reasons: list[str] = []
     if awake_h < AWAKE_HOURS_MIN:
@@ -309,13 +291,25 @@ def grade_soak_log(log_path: Path, *, egress_log: Path | None = None, interval_m
         reasons.append(f"turn success {rate:.1%} < {SUCCESS_RATE_MIN:.0%}")
     if restarts > MAX_RESTARTS_PER_24H:
         reasons.append(f"restarts in 24h {restarts} > {MAX_RESTARTS_PER_24H}")
-    if rss_frac is not None and rss_frac > RSS_GROWTH_MAX:
+    if rss_inconclusive:
+        reasons.append("rss growth inconclusive (missing daemon rss samples)")
+    elif rss_frac is not None and rss_frac > RSS_GROWTH_MAX:
         reasons.append(f"rss growth {rss_frac:.1%} > {RSS_GROWTH_MAX:.0%}")
     if egress_fails:
         reasons.append(f"egress failures in window: {egress_fails}")
     if false_claims:
         reasons.append(f"false action claims: {false_claims}")
-    return SoakGrade(not reasons, reasons, awake_h, rate, restarts, rss_frac, egress_fails, false_claims)
+    return SoakGrade(
+        not reasons,
+        reasons,
+        awake_h,
+        rate,
+        restarts,
+        rss_frac,
+        rss_inconclusive,
+        egress_fails,
+        false_claims,
+    )
 
 
 def sample_daemon(label: str = LABEL_NB_TEST) -> DaemonSample:
@@ -409,33 +403,37 @@ def _parser() -> argparse.ArgumentParser:
 
 
 async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCredentialStore) -> int:
+    secrets: Sequence[str] = ()
     try:
         bot = assert_soak_target(target=TARGET_NB, bot=args.bot)
         paths = soak_paths(log=args.log, egress=args.egress_log, traces=args.traces_db)
         prepare_roundtrip_target(TARGET_NB)
     except (SoakUsage, ValueError) as exc:
-        print(public_text(str(exc)), file=sys.stderr)
+        print(public_text(str(exc), secrets), file=sys.stderr)
         return EXIT_USAGE
     token = (args.token or "").strip() or _iso().replace(":", "").replace("-", "")[:12]
-    creds, own = None, client is None
+    own = client is None
+    creds: Credentials | None = None
+    try:
+        creds = store.load()
+    except RoundtripUsage as exc:
+        print(public_text(str(exc), secrets), file=sys.stderr)
+        return EXIT_NO_SESSION
+    if creds is not None:
+        secrets = creds.secrets()
     if own:
-        try:
-            creds = store.load()
-        except RoundtripUsage as exc:
-            print(public_text(str(exc)), file=sys.stderr)
-            return EXIT_NO_SESSION
         if creds is None or not creds.session:
             return EXIT_NO_SESSION
         try:
             client = TelethonRoundTripClient(build_raw_telethon(creds), poll_s=1.0)
         except TelethonMissing as exc:
-            print(public_text(str(exc)), file=sys.stderr)
+            print(public_text(str(exc), secrets), file=sys.stderr)
             return EXIT_TRANSPORT
     try:
         await client.connect()
         await soak_loop(client=client, bot=bot, paths=paths, interval_min=max(1.0, args.interval_min), duration_min=args.duration_min, trace_wait_s=max(0.0, args.trace_wait), token=token)
     except (SessionNotAuthorized, Exception) as exc:
-        print(public_text(str(exc)), file=sys.stderr)
+        print(public_text(str(exc), secrets), file=sys.stderr)
         return EXIT_NO_SESSION if isinstance(exc, SessionNotAuthorized) else EXIT_TRANSPORT
     finally:
         if own:
@@ -456,7 +454,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
         f"awake_hours={grade.awake_hours:.2f}",
         f"turn_success_rate={grade.turn_success_rate:.3f}",
         f"max_restarts_24h={grade.max_restarts_in_24h}",
-        f"rss_growth={grade.rss_growth if grade.rss_growth is not None else 'n/a'}",
+        f"rss_growth={'inconclusive' if grade.rss_inconclusive else grade.rss_growth if grade.rss_growth is not None else 'n/a'}",
         f"egress_failures={grade.egress_failures}",
         f"false_action_claims={grade.false_action_claims}",
         *(f"reason: {reason}" for reason in grade.reasons),

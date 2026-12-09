@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import time
+from contextlib import redirect_stderr
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,8 +17,10 @@ for extra in (REPO / "hearth-nb" / "src", REPO / "hearth-nb-dev" / "src"):
     if str(extra) not in sys.path:
         sys.path.insert(0, str(extra))
 
-from hearth_nb_dev.telegram_roundtrip import InboundReply, RoundtripCase
+from hearth_nb.egress_policy import count_failures_in_window, summarize
+from hearth_nb_dev.telegram_roundtrip import InboundReply, RoundtripCase, Credentials
 from hearth_nb_dev.telegram_soak import (
+    AWAKE_HOURS_MIN,
     DaemonSample,
     SoakPaths,
     SoakUsage,
@@ -35,13 +39,24 @@ from hearth_nb_dev.telegram_soak import (
     soak_loop,
 )
 
+_TELEGRAM_IP = "149.154.166.110"
+_TS0 = "2026-12-05T12:00:00Z"
+_TS1 = "2026-12-05T12:00:01Z"
+_TS2 = "2026-12-05T12:00:02Z"
+
+
+def _epoch(text: str) -> float:
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+
 
 class FakeClient:
-    def __init__(self) -> None:
+    def __init__(self, *, connect_error: Exception | None = None) -> None:
+        self.connect_error = connect_error
         self.calls = 0
 
     async def connect(self) -> None:
-        return None
+        if self.connect_error is not None:
+            raise self.connect_error
 
     async def disconnect(self) -> None:
         return None
@@ -61,6 +76,14 @@ class FakeClock:
         return self.value
 
 
+class _CredsWithSecret:
+    def load(self) -> Credentials:
+        return Credentials(api_id=1, api_hash="super-secret-api-hash-value", session="x" * 40)
+
+    def secrets(self) -> list[str]:
+        return ["super-secret-api-hash-value"]
+
+
 def test_guard_and_rotation() -> None:
     assert assert_soak_target(target="nb", bot="@hearth_test_davidsods_bot").startswith("@")
     with pytest.raises(SoakUsage):
@@ -70,52 +93,152 @@ def test_guard_and_rotation() -> None:
     assert [build_turn("t", k)[0] for k in TURN_ROTATION] == list(TURN_ROTATION)
 
 
-def test_awake_and_sleep() -> None:
+def test_awake_hours_grading_thresholds(tmp_path: Path) -> None:
     base = 1.7e9
-    beats = [base + 600 * i for i in range(10)]
-    assert awake_seconds_from_heartbeats(beats, max_gap_s=1800) == pytest.approx(5400)
-    assert detect_sleep_gaps(beats + [beats[-1] + 7200], expected_gap_s=600, sleep_threshold_s=2000)
+    interval = 600.0
+    long_beats = [base + interval * i for i in range(int(AWAKE_HOURS_MIN * 6) + 2)]
+    short_beats = [base + interval * i for i in range(10)]
+    assert awake_seconds_from_heartbeats(long_beats, max_gap_s=1800) / 3600.0 >= AWAKE_HOURS_MIN
+    pass_log = _write_log(tmp_path, "pass-awake", beats=long_beats, success=1.0)
+    fail_log = _write_log(tmp_path, "fail-awake", beats=short_beats, success=1.0)
+    assert grade_soak_log(pass_log).passed
+    assert not grade_soak_log(fail_log).passed
+    assert detect_sleep_gaps(long_beats + [long_beats[-1] + 7200], expected_gap_s=600, sleep_threshold_s=2000)
 
 
 def test_restart_and_rss_grading(tmp_path: Path) -> None:
     events = record_restart_events([DaemonSample(i, 10, i + 1, 1000) for i in range(4)])
     assert max_restarts_in_rolling_day(events) == 3
-    log = _write_log(tmp_path, success=1.0, awake_h=80, restart_events=3)
+    log = _write_log(tmp_path, "restart", success=1.0, awake_h=80, restart_events=3)
     grade = grade_soak_log(log)
     assert not grade.passed and any("restarts" in r for r in grade.reasons)
-    log2 = _write_log(tmp_path, name="b", success=0.89, awake_h=80)
-    assert not grade_soak_log(log2).passed
-    log3 = _write_log(tmp_path, name="c", success=0.95, awake_h=80, rss_end=111_000)
+    assert not grade_soak_log(_write_log(tmp_path, "rate", success=0.89, awake_h=80)).passed
+    log3 = _write_log(tmp_path, "rss", success=1.0, awake_h=80, rss_end=111_000)
     assert rss_growth_fraction([DaemonSample(1, 1, 1, 100_000), DaemonSample(2, 1, 1, 111_000)]) == 0.11
     assert not grade_soak_log(log3).passed
 
 
-def test_egress_exemption(tmp_path: Path) -> None:
-    egress = tmp_path / "egress.jsonl"
+def test_rss_inconclusive_when_no_daemon_samples(tmp_path: Path) -> None:
+    log = _write_log(tmp_path, "no-rss", success=1.0, awake_h=80, include_daemon=False)
+    grade = grade_soak_log(log)
+    assert grade.rss_inconclusive
+    assert not grade.passed
+    assert any("inconclusive" in reason for reason in grade.reasons)
+
+
+def test_egress_blocked_and_telegram_sampler_not_failures(tmp_path: Path) -> None:
+    egress = tmp_path / "egress-clean.jsonl"
     egress.write_text(
         "\n".join(
             json.dumps(row)
             for row in (
-                {"kind": "channel", "channel": "telegram", "pid": 42, "ts": "2026-12-05T12:00:00Z"},
-                {"ts": "2026-12-05T12:00:01Z", "host": "149.154.166.110", "port": 443, "caller": "telegram"},
-                {"ts": "2026-12-05T12:00:02Z", "host": "evil.example", "port": 443},
+                {
+                    "kind": "egress_blocked",
+                    "ts": _TS0,
+                    "host": "evil.example",
+                    "port": 443,
+                    "layer": "os",
+                    "source": "os-egress",
+                },
+                {
+                    "kind": "channel",
+                    "phase": "start",
+                    "channel": "telegram",
+                    "tool_call_id": "tg-1",
+                    "pid": 42,
+                    "ts": _TS0,
+                    "egress_hosts": ["api.telegram.org"],
+                    "egress_resolved_ips": [_TELEGRAM_IP],
+                },
+                {
+                    "ts": _TS1,
+                    "host": _TELEGRAM_IP,
+                    "port": 443,
+                    "pid": 42,
+                    "source": "sampler",
+                    "resolved": _TELEGRAM_IP,
+                },
+                {
+                    "kind": "channel",
+                    "phase": "end",
+                    "channel": "telegram",
+                    "tool_call_id": "tg-1",
+                    "pid": 42,
+                    "ts": _TS2,
+                },
             )
         )
         + "\n",
         encoding="utf-8",
     )
+    assert summarize(egress) == 0
+    window = (_epoch("2026-12-05T11:59:00Z"), _epoch("2026-12-05T12:05:00Z"))
+    assert count_failures_in_window(egress, since_ts=window[0], until_ts=window[1]) == 0
+    center = _epoch(_TS1)
+    soak_log = _write_log(
+        tmp_path,
+        "egress-pass",
+        success=1.0,
+        awake_h=AWAKE_HOURS_MIN,
+        beats=[center - 3600 + i * 600 for i in range(int(AWAKE_HOURS_MIN * 6) + 2)],
+    )
+    assert grade_soak_log(soak_log, egress_log=egress).passed
 
-    def _ts(text: str) -> float:
-        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
 
-    assert egress_failures_in_window(egress, since_ts=_ts("2026-12-05T11:59:00Z"), until_ts=_ts("2026-12-05T12:05:00Z")) == 1
+def test_egress_fail_with_caller_set(tmp_path: Path) -> None:
+    egress = tmp_path / "egress-fail.jsonl"
+    egress.write_text(
+        json.dumps(
+            {
+                "ts": _TS1,
+                "host": "evil.example",
+                "port": 443,
+                "pid": 42,
+                "caller": "hearth_nb.modules.telegram",
+                "source": "audit-hook",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert summarize(egress) == 1
+    window = (_epoch("2026-12-05T11:59:00Z"), _epoch("2026-12-05T12:05:00Z"))
+    assert egress_failures_in_window(egress, since_ts=window[0], until_ts=window[1]) == 1
 
 
-def test_false_action_and_report(tmp_path: Path) -> None:
+def test_false_action_integrated_grading(tmp_path: Path) -> None:
     trace = {"tools_invoked": ["add_reminder"]}
     assert false_action_failures("reminder_cancel", "Reminder cancelled.", trace)
-    log = _write_log(tmp_path, success=0.89, awake_h=80)
-    assert execute(["report", "--log", str(log)]) == 1
+    log = _write_log(tmp_path, "false-action", success=1.0, awake_h=80, false_actions=1)
+    grade = grade_soak_log(log)
+    assert not grade.passed
+    assert grade.false_action_claims == 1
+
+
+def test_cmd_run_redacts_secrets_in_errors() -> None:
+    secret = "super-secret-api-hash-value"
+    client = FakeClient(connect_error=RuntimeError(f"boom token={secret}"))
+
+    async def _run() -> int:
+        from hearth_nb_dev import telegram_soak as soak_mod
+
+        return await soak_mod._cmd_run(
+            soak_mod._parser().parse_args(["run", "--duration-min", "0.01"]),
+            client=client,
+            store=_CredsWithSecret(),  # type: ignore[arg-type]
+        )
+
+    import asyncio
+
+    from hearth_nb_dev.telegram_soak import EXIT_TRANSPORT
+
+    buf = io.StringIO()
+    with redirect_stderr(buf):
+        code = asyncio.run(_run())
+    err = buf.getvalue()
+    assert code == EXIT_TRANSPORT
+    assert secret not in err
+    assert "<REDACTED>" in err
 
 
 @pytest.mark.asyncio
@@ -142,21 +265,57 @@ async def test_soak_loop_writes_turns(tmp_path: Path) -> None:
     assert [r for r in rows if r.get("type") == "turn"][0]["kind"] == TURN_ROTATION[0]
 
 
-def _write_log(tmp_path: Path, *, name: str = "soak", success: float, awake_h: float, restart_events: int = 0, rss_end: int = 105_000) -> Path:
+def test_report_command_negative_control(tmp_path: Path) -> None:
+    log = _write_log(tmp_path, "report-fail", success=0.89, awake_h=80)
+    assert execute(["report", "--log", str(log)]) == 1
+
+
+def _write_log(
+    tmp_path: Path,
+    name: str,
+    *,
+    success: float,
+    awake_h: float = 80.0,
+    beats: list[float] | None = None,
+    restart_events: int = 0,
+    rss_end: int = 105_000,
+    include_daemon: bool = True,
+    false_actions: int = 0,
+    egress_log: Path | None = None,
+) -> Path:
     base = 1.7e9
     interval = 600.0
-    beats = [base + interval * i for i in range(int(awake_h * 6) + 2)]
+    heartbeats = beats or [base + interval * i for i in range(int(awake_h * 6) + 2)]
     turns_n, ok_n = 100, int(round(100 * success))
     rows: list[dict[str, object]] = [{"type": "meta"}]
-    rows += [{"type": "heartbeat", "wall_ts": ts} for ts in beats]
-    rows += [{"type": "turn", "wall_ts": base + i, "ok": i < ok_n, "false_action": False} for i in range(turns_n)]
-    runs = 1
-    rows.append({"type": "daemon", "wall_ts": base, "pid": 11, "runs": runs, "rss_kb": 100_000})
-    for i in range(restart_events):
-        runs += 1
-        rows.append({"type": "daemon", "wall_ts": base + 3600 * (i + 1), "pid": 12 + i, "runs": runs, "rss_kb": rss_end})
-    if restart_events == 0:
-        rows.append({"type": "daemon", "wall_ts": base + 1000, "pid": 11, "runs": 1, "rss_kb": rss_end})
+    rows += [{"type": "heartbeat", "wall_ts": ts} for ts in heartbeats]
+    for index in range(turns_n):
+        rows.append(
+            {
+                "type": "turn",
+                "wall_ts": base + index,
+                "ok": index < ok_n,
+                "false_action": index < false_actions,
+            }
+        )
+    if include_daemon:
+        runs = 1
+        rows.append({"type": "daemon", "wall_ts": base, "pid": 11, "runs": runs, "rss_kb": 100_000})
+        for i in range(restart_events):
+            runs += 1
+            rows.append(
+                {
+                    "type": "daemon",
+                    "wall_ts": base + 3600 * (i + 1),
+                    "pid": 12 + i,
+                    "runs": runs,
+                    "rss_kb": rss_end,
+                }
+            )
+        if restart_events == 0:
+            rows.append(
+                {"type": "daemon", "wall_ts": base + 1000, "pid": 11, "runs": 1, "rss_kb": rss_end}
+            )
     path = tmp_path / f"{name}.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     return path
