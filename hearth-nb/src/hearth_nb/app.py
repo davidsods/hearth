@@ -544,6 +544,8 @@ def _send_privacy_redaction_for_turn(
 ) -> bool:
     from hearth_nb.send.privacy import send_privacy_redaction_needed
 
+    if tracing_hook.misrouted_outbound_send_redact:
+        return True
     if send_privacy_redaction_needed(
         tools_invoked=tracing_hook.tools_invoked,
         send_approval_in_turn=tracing_hook.send_approval_in_turn,
@@ -566,9 +568,9 @@ def _remember_turn(
     """Store one completed turn. Document, file, and tainted-replay text are untrusted."""
     if history is None or not (reply or "").strip():
         return
-    from hearth_nb.send.privacy import user_message_contains_outbound_send_phrase
+    from hearth_nb.send.privacy import outbound_send_user_storage_redaction_enabled
 
-    if not redact_send_history and user_message_contains_outbound_send_phrase(user_text):
+    if not redact_send_history and outbound_send_user_storage_redaction_enabled(user_text):
         redact_send_history = True
     if redact_send_history:
         from hearth_nb.send.privacy import (
@@ -619,11 +621,8 @@ def _log_redacted_send_approval_turn(
         mark_send_trace_user_message_redacted,
         redact_send_trace_final_reply,
         redact_send_trace_user_message,
-        should_redact_send_approval_chat_message,
     )
 
-    if not should_redact_send_approval_chat_message(user_text, pending_send=True):
-        return
     stored_user = redact_send_trace_user_message(user_text, is_send_turn=True)
     with trace_db_mod.turn_trace(
         settings,
@@ -672,7 +671,7 @@ async def chat(
     from hearth_nb.approvals import bind_approval_user_id, current_approval_user_id
     from hearth_nb.skills import loader as skill_loader
 
-    bind_approval_user_id(str(user_id or current_approval_user_id(chat_id)))
+    bind_approval_user_id(str(user_id if user_id is not None else chat_id))
 
     if approval_gate is None and skill_loader.skills_enabled_from_env():
         from hearth_nb.channels.telegram_approvals import approval_gate_for
@@ -702,12 +701,7 @@ async def chat(
                 acting_user_id=approval_user,
             )
             if edit_reply is not None:
-                from hearth_nb.send.privacy import should_redact_send_approval_chat_message
-
-                redact_edit = should_redact_send_approval_chat_message(
-                    user_text, pending_send=True
-                )
-                if redact_edit:
+                if send_approval_turn:
                     _log_redacted_send_approval_turn(
                         settings,
                         chat_id=chat_id,
@@ -719,19 +713,14 @@ async def chat(
                     history,
                     user_text,
                     edit_reply,
-                    redact_send_history=redact_edit,
+                    redact_send_history=send_approval_turn,
                 )
                 return edit_reply
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
         )
         if pending_reply is not None:
-            from hearth_nb.send.privacy import should_redact_send_approval_chat_message
-
-            redact_pending = send_approval_turn and should_redact_send_approval_chat_message(
-                user_text, pending_send=True
-            )
-            if redact_pending:
+            if send_approval_turn:
                 _log_redacted_send_approval_turn(
                     settings,
                     chat_id=chat_id,
@@ -743,9 +732,24 @@ async def chat(
                 history,
                 user_text,
                 pending_reply,
-                redact_send_history=redact_pending,
+                redact_send_history=send_approval_turn,
             )
             return pending_reply
+    from hearth_nb.tools.apple_notes import apple_notes_request
+
+    if model_user_text is None and inbound_document_view is None and not uploaded_file_context:
+        if notes_request := apple_notes_request(user_text):
+            tool, arguments, command = notes_request
+            # Trace the command without retaining note contents, IDs, or queries.
+            with trace_db.turn_trace(
+                settings, source="hearth-nb", channel=trace_channel, chat_id=chat_id,
+                user_message=command,
+            ) as traced:
+                result = await tool.execute(**arguments)
+                traced.tools_invoked = [tool.name]
+                if result.is_error:
+                    traced.status = "error"
+            return finalize_turn_reply(user_text, result, tool_results=())
     turn_route = turn_route or await resolve_turn_route(
         user_text, settings, reply_target_text=reply_target_text
     )
@@ -759,9 +763,16 @@ async def chat(
     from hearth_nb.document_turn import document_view_for_chat_turn
 
     doc_view: DocumentView | None = None
+    file_turn = None
+    if model_user_text is None and inbound_document_view is None:
+        from hearth_nb.file_read_turn import try_file_read_turn
+
+        file_turn = await try_file_read_turn(user_text, settings=settings, chat_id=chat_id)
+        if file_turn is not None:
+            inbound_document_view = file_turn.view
     if inbound_document_view is not None:
         doc_view = inbound_document_view  # type: ignore[assignment]
-    elif model_user_text is None:
+    elif model_user_text is None and file_turn is None:
         doc_view, turn_route = document_view_for_chat_turn(
             user_text,
             settings=settings,
@@ -914,6 +925,16 @@ async def chat(
     ) as traced:
         if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
             mark_send_trace_user_message_redacted(traced)
+        if file_turn is not None and file_turn.reply is not None:  # HEA-52: no model
+            await provider.aclose()
+            set_reminder_turn_context(None)
+            if nb_briefing_enabled():
+                set_briefing_turn_context(None)
+            if traced.enabled:
+                traced.final_reply = file_turn.reply
+            _remember_turn(history, user_text, file_turn.reply)
+            return file_turn.reply
+
         # HEA-246: answer help turns without the model, so it cannot name itself.
         if model_user_text is None and doc_view is None and not file_context:
             help_reply = capabilities_help_turn_reply(user_text)
@@ -941,6 +962,8 @@ async def chat(
             tool_profile=turn_route.tool_profile,
             intent=intent_label,
         )
+        if trace_user_line == SEND_TRACE_USER_MESSAGE:
+            tracing_hook.note_misrouted_outbound_send_redaction()
         user_message_for_model = model_user_text if model_user_text is not None else user_text
         # HEA-99: fixed path, ahead of URL prefetch so links in a reply are never fetched.
         if nb_mail_draft_enabled() and model_user_text is None and doc_view is None:

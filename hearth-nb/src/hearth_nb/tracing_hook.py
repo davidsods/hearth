@@ -50,7 +50,16 @@ class TracingHook(AgentHook):
         self._intent = intent
         self.tools_invoked: list[str] = []
         self._send_approval_in_turn = False
+        self._misrouted_outbound_send_redact = False
         self._iter_started: float | None = None
+
+    @property
+    def misrouted_outbound_send_redact(self) -> bool:
+        return self._misrouted_outbound_send_redact
+
+    def note_misrouted_outbound_send_redaction(self) -> None:
+        self._misrouted_outbound_send_redact = True
+        mark_send_trace_user_message_redacted(self._turn)
 
     def has_run_hooks(self) -> bool:
         return True
@@ -78,6 +87,8 @@ class TracingHook(AgentHook):
         mark_send_trace_user_message_redacted(self._turn)
 
     def _send_trace_redaction(self) -> bool:
+        if self._misrouted_outbound_send_redact:
+            return True
         return send_privacy_redaction_needed(
             tools_invoked=self.tools_invoked,
             send_approval_in_turn=self._send_approval_in_turn,

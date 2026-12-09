@@ -563,8 +563,9 @@ async def test_compound_email_reminder_stub_chat_redacts_send_phrase_in_history_
     secret_addr = "compound-stub-victim@example.com"
     secret_body = "lunch body must not persist on stub compound turn"
     user_line = f"Email {secret_addr} that {secret_body} and remind me at 5"
+    echo_reply = f"Sure, I will email {secret_addr} about {secret_body}."
     server = FakeOllamaServer(model_name="llama3.2")
-    server.state.set_chat_script(ChatScript(replies=[{"content": "stub path reply"}]))
+    server.state.set_chat_script(ChatScript(replies=[{"content": echo_reply}]))
     server.start()
     try:
         home = tmp_path / "home"
@@ -585,6 +586,96 @@ async def test_compound_email_reminder_stub_chat_redacts_send_phrase_in_history_
         assert secret_addr not in joined
         assert secret_body not in joined
         assert SEND_TRACE_USER_MESSAGE in joined
+        assert SEND_TRACE_REPLY in joined
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_send_flag_off_keeps_raw_email_phrase_in_history_and_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "flag-off-raw@example.com"
+    secret_body = "raw when send disabled"
+    user_line = f"Email {secret_addr} that {secret_body}"
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "stub path"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "0")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_TRACING", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+
+        await chat(user_line, chat_id="hea53-flag-off-raw")
+
+        history_blob = _history_blob(tmp_path, "hea53-flag-off-raw")
+        trace_blob = _trace_db_blob(tmp_path)
+        assert secret_body in history_blob
+        assert secret_body in trace_blob
+        assert SEND_TRACE_USER_MESSAGE not in history_blob
+        assert SEND_TRACE_REPLY not in history_blob
+        assert SEND_TRACE_USER_MESSAGE not in _trace_user_message(tmp_path)
+        assert SEND_TRACE_REPLY not in trace_blob
+    finally:
+        server.stop()
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_edit_while_send_pending_redacts_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.app import chat
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, bind_approval_user_id
+    from hearth_nb.send.privacy import SEND_TRACE_REPLY, SEND_TRACE_USER_MESSAGE
+    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+
+    secret_addr = "pending-edit@example.com"
+    secret_body = "new body without colon"
+    server = FakeOllamaServer(model_name="llama3.2")
+    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
+    server.start()
+    try:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
+        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+        monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+        monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
+        gate = ApprovalGate(PendingApprovalStore(tmp_path / "data" / "ap-bad-edit.db"))
+        bind_approval_user_id("owner-user")
+
+        await chat(
+            f"Email {secret_addr} that keep summary",
+            chat_id="hea53-bad-edit",
+            approval_gate=gate,
+            user_id="owner-user",
+        )
+        await chat(
+            f"change it to {secret_body}",
+            chat_id="hea53-bad-edit",
+            approval_gate=gate,
+            user_id="owner-user",
+        )
+
+        history_blob = _history_blob(tmp_path, "hea53-bad-edit")
+        assert secret_body not in history_blob
+        assert secret_addr not in history_blob
+        assert SEND_TRACE_USER_MESSAGE in history_blob
+        assert SEND_TRACE_REPLY in history_blob
     finally:
         server.stop()
 
