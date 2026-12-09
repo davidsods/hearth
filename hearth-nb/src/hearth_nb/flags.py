@@ -174,6 +174,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         default_on_approval="PR #239 (Product: David Sotir)",
     ),
     FlagSpec(
+        "HEARTH_NB_MAIL_DRAFT_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-99",
+    ),
+    FlagSpec(
         "HEARTH_NB_MAIL_READ_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,

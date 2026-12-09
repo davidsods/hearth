@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from hearth_nb.documents.sanitize import sanitize_document_text
@@ -233,6 +233,17 @@ def _row_with_snippet(row: MailMessageRow) -> MailMessageRow:
 class FakeMailBackend:
     messages: tuple[MailMessageRow, ...] = ()
     permission: PermissionState = "granted"
+    drafts: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (message_id, body)
+    draft_ledger: dict[str, Any] = field(default_factory=dict)
+
+    def save_draft(self, *, message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
+        if self.permission != "granted":
+            return {"error": self.permission}
+        if draft_id is not None and draft_id not in self.drafts:
+            return {"error": "draft_gone"}
+        new_id = draft_id or f"draft-{len(self.drafts) + 1}"
+        self.drafts[new_id] = (message_id, body)
+        return {"draft_id": new_id}
 
     def _rows(self) -> tuple[MailMessageRow, ...]:
         return tuple(_row_with_snippet(r) for r in self.messages)
