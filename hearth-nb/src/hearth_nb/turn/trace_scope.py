@@ -29,6 +29,10 @@ async def bind_trace_hooks(ctx: TurnContext) -> None:
         tool_profile=ctx.turn_route.tool_profile,
         intent=intent_label,
     )
+    from hearth_nb.send.privacy import SEND_TRACE_USER_MESSAGE, trace_user_message_for_privacy
+
+    if trace_user_message_for_privacy(ctx.user_text) == SEND_TRACE_USER_MESSAGE:
+        ctx.tracing_hook.note_misrouted_outbound_send_redaction()
     ctx.user_message_for_model = (
         ctx.model_user_text if ctx.model_user_text is not None else ctx.user_text
     )

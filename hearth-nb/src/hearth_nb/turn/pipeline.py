@@ -38,14 +38,23 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         tool_profile=ctx.turn_route.tool_profile,
         turn_intent=intent.value if intent is not None else None,
     )
+    from hearth_nb.send.privacy import (
+        SEND_TRACE_USER_MESSAGE,
+        mark_send_trace_user_message_redacted,
+        trace_user_message_for_privacy,
+    )
+
+    trace_user_line = trace_user_message_for_privacy(ctx.user_text)
     with trace_db.turn_trace(
         ctx.settings,
         source="hearth-nb",
         channel=ctx.trace_channel,
         chat_id=ctx.chat_id,
-        user_message=ctx.user_text,
+        user_message=trace_user_line,
     ) as traced:
         ctx.traced = traced
+        if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
+            mark_send_trace_user_message_redacted(traced)
 
         file_read = ctx.handler_notes.get("file_read_turn")
         if file_read is not None and getattr(file_read, "reply", None) is not None:

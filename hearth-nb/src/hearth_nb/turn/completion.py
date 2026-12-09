@@ -188,8 +188,16 @@ async def complete_approval_pending_path(
     redact_send_history: bool = False,
 ) -> str:
     """Approval replies never enter the traced pipeline (history only on main)."""
-    from hearth_nb.app import _remember_turn
+    from hearth_nb.app import _log_redacted_send_approval_turn, _remember_turn
 
+    if redact_send_history:
+        _log_redacted_send_approval_turn(
+            ctx.settings,
+            chat_id=ctx.chat_id,
+            trace_channel=ctx.trace_channel,
+            user_text=ctx.user_text,
+            reply=reply,
+        )
     _remember_turn(
         ctx.history,
         ctx.user_text,
