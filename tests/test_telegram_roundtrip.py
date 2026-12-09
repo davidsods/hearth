@@ -1802,6 +1802,7 @@ def test_trace_ordinary_case_with_missing_trace_still_fails(tmp_path: Path) -> N
     source = SqliteTraceSource(db, chat_ref="telegram:c1")
     assert source.find_trace("Hello", t) is None  # no expect_send: never relaxed
     assert source.find_trace("send hello to Sam", t) is None  # wording alone is not enough
+    assert source.find_trace(_REDACTED, t) is None  # the placeholder cannot count as exact text
 
 
 def test_trace_redacted_rows_map_to_sequential_cases(tmp_path: Path) -> None:
@@ -1816,3 +1817,73 @@ def test_trace_redacted_rows_map_to_sequential_cases(tmp_path: Path) -> None:
     assert first is not None and first["trace_id"] == "a" * 32
     assert second is not None and second["trace_id"] == "b" * 32
     assert source.find_trace("send three", t + 15, expect_send=True) is None
+
+
+def test_suite_requires_boolean_send_opt_in(tmp_path: Path) -> None:
+    path = tmp_path / "cases.yaml"
+    path.write_text(
+        "name: send\ncases:\n  - name: send\n    message: send a note\n"
+        "    expect_regex: ok\n    max_latency_s: 2\n    expect_send: 'false'\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RoundtripUsage, match="expect_send must be a boolean"):
+        load_suite(path)
+
+
+@pytest.mark.usefixtures("lane_ids")
+@pytest.mark.parametrize(
+    ("message", "opt_in", "row_chat_id", "offsets", "expected_ids"),
+    [
+        ("send a note", True, 404, (-1, 1, 11), ("b" * 32, "c" * 32)),
+        ("send a note", True, 405, (1, 11), (None, None)),
+        ("Search my email for receipts", False, 404, (1, 11), (None, None)),
+        ("send a note", True, 404, (1, 2), (None, None)),
+    ],
+    ids=["sequential-attempts", "different-chat", "ordinary-case", "ambiguous"],
+)
+def test_lane_correlates_redacted_trace_to_case_and_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    opt_in: bool,
+    row_chat_id: int,
+    offsets: tuple[int, ...],
+    expected_ids: tuple[str | None, ...],
+) -> None:
+    from hearth_nb.tracing import chat_ref
+
+    class IdentifiedUser(LaneRaw):
+        async def get_me(self) -> SimpleNamespace:
+            return SimpleNamespace(id=404)
+
+    path = tmp_path / "cases.yaml"
+    send_option = "    expect_send: true\n" if opt_in else ""
+    path.write_text(
+        f"name: send\ncases:\n  - name: send\n    message: {message}\n"
+        f"    expect_regex: ok\n    max_latency_s: 2\n    require_trace: true\n"
+        f"{send_option}",
+        encoding="utf-8",
+    )
+    sent_at = iter((100.0, 110.0))
+
+    # Make each row visible only after the simulated send that could have produced it.
+    # For the sequential case the first snapshot includes an unclaimed pre-send row.
+    rows = [
+        (letter * 32, 100.0 + offset, chat_ref(f"telegram:{row_chat_id}"), _REDACTED)
+        for letter, offset in zip("abc", offsets, strict=False)
+    ]
+    db = tmp_path / "traces.db"
+
+    async def send_and_record(_bot: str, _case: RoundtripCase) -> InboundReply:
+        started = next(sent_at)
+        _trace_db(tmp_path, [row for row in rows if row[1] <= started + 2])
+        return InboundReply(text="ok", latency_s=0.02, sent_at=started)
+
+    bot = LANE_IDS[111]
+    client = TelethonRoundTripClient(IdentifiedUser([111]), poll_s=0.001)
+    monkeypatch.setattr(client, "send_case_and_wait", send_and_record)
+    lane = RoundtripLane(bot, load_suite(path), db)
+    results = asyncio.run(run_lanes(client, [lane], repeats=2, pause_s=0, trace_wait_s=0))
+    cases, code = results[bot]
+    assert tuple(attempt.trace_id for attempt in cases[0].attempts) == expected_ids
+    assert code == (EXIT_OK if all(expected_ids) else EXIT_FAIL)

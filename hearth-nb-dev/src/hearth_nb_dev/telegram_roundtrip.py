@@ -499,6 +499,9 @@ def _parse_case(
     if tool and expect_no_tools:
         raise RoundtripUsage(f"Case {name} cannot both require a tool and expect no tools.")
     require_trace = bool(raw.get("require_trace") or False)
+    expect_send = raw.get("expect_send", False)
+    if not isinstance(expect_send, bool):
+        raise RoundtripUsage(f"Case {name} expect_send must be a boolean.")
     expect_deny = str(raw.get("expect_deny") or "").strip() or None
     setup_message = str(raw.get("setup_message") or "").strip() or None
     if expect_deny or setup_message:
@@ -524,7 +527,7 @@ def _parse_case(
         caption=caption,
         timeout_s=timeout_s,
         reply_grader=reply_grader,
-        expect_send=bool(raw.get("expect_send") or False),
+        expect_send=expect_send,
         earlier_document_case=earlier_document_case,
     )
 
@@ -1142,6 +1145,8 @@ class SqliteTraceSource:
             matches = []
             turns = store.recent_turns(80)
             for turn in turns:
+                if _is_send_placeholder(turn):
+                    continue
                 if (turn.get("user_message") or "").strip() != want:
                     continue
                 if float(turn.get("started_at") or 0) < not_before - 2.0:
@@ -1289,7 +1294,7 @@ class TelethonRoundTripClient:
 
     async def active_chat_ref(self) -> str | None:
         """Hashed trace ref of the bot's private chat with this user (chat id = user id)."""
-        from hearth_daemon.tracing import chat_ref
+        from hearth_nb.tracing import chat_ref
 
         try:
             me = await self._raw.get_me()
@@ -2153,11 +2158,10 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
         )
         print(f"Telegram client could not connect: {message}", file=sys.stderr)
         return EXIT_TRANSPORT
-    active_ref_fn = getattr(client, "active_chat_ref", None)
-    if own_source and active_ref_fn is not None:
-        source.chat_ref = await active_ref_fn()  # type: ignore[union-attr]
-
     try:
+        active_ref_fn = getattr(client, "active_chat_ref", None)
+        if own_source and active_ref_fn is not None:
+            source.chat_ref = await active_ref_fn()
         case_results, exit_code = await run_suite(
             suite,
             client=client,
