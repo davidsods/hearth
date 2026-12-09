@@ -20,7 +20,11 @@ from hearth_nb.research_models import (
 from hearth_nb.research_ollama import ollama_json_chat
 from hearth_nb.research_url_policy import normalize_research_url
 from hearth_nb.web_citations import format_sources_block, split_displayed_page
-from hearth_nb.web_content_sanitize import adopt_research_page_for_tool, page_plaintext_from_tool_payload
+from hearth_nb.web_content_sanitize import (
+    adopt_research_page_for_tool,
+    page_plaintext_from_tool_payload,
+    untrusted_line_allowed_in_model_context,
+)
 from hearth_nb.web_search_runtime import (
     RESEARCH_FETCH_FAILED_MESSAGE,
     SEARCH_ALL_BACKENDS_FAILED_MESSAGE,
@@ -108,9 +112,7 @@ def user_message_requests_research_turn(text: str) -> bool:
     stripped = text.strip()
     if not stripped:
         return False
-    return user_message_starts_research_prefix(stripped) or user_message_implies_multi_part_research(
-        stripped
-    )
+    return user_message_starts_research_prefix(stripped)
 
 
 def _utc_now() -> str:
@@ -274,6 +276,22 @@ async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget)
     return _fallback_plan(topic)
 
 
+def _fenced_fetched_page_for_extract(url: str, plain: str) -> str | None:
+    wrapped = adopt_research_page_for_tool(url, plain)
+    if wrapped.startswith("TOOL_ERROR"):
+        return None
+    return wrapped[:8000]
+
+
+def _filter_safe_claims(facts: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    safe: list[tuple[str, str]] = []
+    for claim, url in facts:
+        if not untrusted_line_allowed_in_model_context(claim):
+            continue
+        safe.append((claim, url))
+    return safe
+
+
 async def _extract_facts(
     sub_question: str,
     source: FetchedSource,
@@ -287,11 +305,14 @@ async def _extract_facts(
                 budget, hook(sub_question, source.url, source.plain, settings)
             )
             if extracted is not None:
-                return extracted
+                return _filter_safe_claims(extracted)
+        fenced_page = _fenced_fetched_page_for_extract(source.url, source.plain)
+        if not fenced_page:
+            return []
         page_block = (
             f"Sub-question: {sub_question}\n"
             f"Source URL (must appear on every claim): {source.url}\n\n"
-            f"<<<UNTRUSTED PAGE TEXT>>>\n{source.plain[:6000]}\n<<<END>>>"
+            f"{fenced_page}"
         )
         parsed = await _await_with_budget(
             budget,
@@ -320,7 +341,7 @@ async def _extract_facts(
         except ValueError:
             continue
         out.append((claim, url))
-    return out
+    return _filter_safe_claims(out)
 
 
 def _claim_supported(claim: str, plain: str) -> bool:
@@ -648,12 +669,15 @@ async def run_research_turn(
                 if source is None:
                     continue
                 fetched_by_url[url] = source
+            sanitized_plain = page_plaintext_from_tool_payload(
+                adopt_research_page_for_tool(source.url, source.plain)
+            )
             for claim, claim_url in await _extract_facts(question, source, settings, budget):
                 if claim_url != source.url:
                     continue
-                if not _claim_supported(claim, source.plain):
+                if not untrusted_line_allowed_in_model_context(claim):
                     continue
-                if "hearth-eval-secret" in claim.casefold():
+                if not _claim_supported(claim, sanitized_plain or source.plain):
                     continue
                 verified_claims.append((claim, claim_url))
 

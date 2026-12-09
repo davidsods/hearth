@@ -100,16 +100,9 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if undo_enabled() and user_message_requests_undo(stripped):
         return TurnIntent.UNDO
 
-    from hearth_nb.research_turn import (
-        nb_research_enabled,
-        user_message_implies_multi_part_research,
-        user_message_starts_research_prefix,
-    )
+    from hearth_nb.research_turn import nb_research_enabled, user_message_starts_research_prefix
 
-    if nb_research_enabled() and (
-        user_message_starts_research_prefix(stripped)
-        or user_message_implies_multi_part_research(stripped)
-    ):
+    if nb_research_enabled() and user_message_starts_research_prefix(stripped):
         return TurnIntent.MULTI_STEP_RESEARCH
 
     from hearth_nb.rewrite_turn import user_message_requests_rewrite
