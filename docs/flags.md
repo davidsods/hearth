@@ -21,6 +21,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_EGRESS_ENFORCE_ENABLED` | off | HEA-176 |  |
 | `HEARTH_NB_EVERYDAY_ENABLED` | off | HEA-144 |  |
 | `HEARTH_NB_FETCH_RELEVANCE_ENABLED` | off | HEA-178 |  |
+| `HEARTH_NB_FILE_READ` | off | HEA-52 |  |
 | `HEARTH_NB_FILE_SEARCH_ENABLED` | off | HEA-83 |  |
 | `HEARTH_NB_GATED_SEND_ENABLED` | off | HEA-224 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
