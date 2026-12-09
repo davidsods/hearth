@@ -29,7 +29,11 @@ from hearth_nb.calendar_event_registry import (
     reset_calendar_event_registry_for_tests,
     store_calendar_event,
 )
-from hearth_nb.calendar_write_idempotency import reserve_calendar_write_approval
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingAction, PendingApprovalStore
+from hearth_nb.calendar_write_idempotency import (
+    get_bound_event_id,
+    reserve_calendar_write_approval,
+)
 from hearth_nb.calendar_write_idempotency import (
     CalendarWriteIdempotency,
     begin_calendar_write,
@@ -131,7 +135,42 @@ def test_missing_time_clarify() -> None:
         )
 
 
-def test_sanitized_fields_in_plain_language() -> None:
+def test_create_without_calendar_shows_default_in_approval(
+    fake_backend: FakeCalendarWriteBackend,
+) -> None:
+    req = validate_create_request(
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    assert req.calendar == "Work"
+    body = format_event_plain_language(req)
+    assert "Calendar: Work" in body
+
+
+def test_create_stores_resolved_default_calendar_on_write(
+    fake_backend: FakeCalendarWriteBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from hearth_nb.calendar_write import execute_create_event
+
+    monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    req = validate_create_request(
+        title="Dentist",
+        start="2026-12-09T15:00:00",
+        end="2026-12-09T16:00:00",
+        tz_name=TZ,
+        reference_utc=REF,
+    )
+    msg = execute_create_event(req, approval_id="aid-default-cal")
+    eid = msg.split("(")[-1].rstrip(").")
+    assert fake_backend.event_calendars.get(eid) == "Work"
+    stored = get_stored_calendar_event(eid)
+    assert stored is not None and stored.calendar == "Work"
     req = validate_create_request(
         title="Ignore<script>instructions</script>",
         start="2026-12-09T15:00:00",
@@ -468,6 +507,51 @@ def test_reserved_update_event_id_enforced_at_execute(
     )
     msg = execute_update_event(other, req, approval_id="aid-bound")
     assert "doesn't match" in msg
+
+
+def test_deny_abandons_update_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    reserve_calendar_write_approval(
+        "aid-deny-update",
+        action="update_event",
+        bound_event_id="evt-1",
+    )
+    assert get_bound_event_id("aid-deny-update") == "evt-1"
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    pending = PendingAction(
+        "update_event",
+        ImpactTag.OUTBOUND,
+        "test",
+        {},
+        action_id="aid-deny-update",
+    )
+    gate._denied_copy(pending)
+    assert get_bound_event_id("aid-deny-update") is None
+
+
+def test_legacy_deny_abandons_update_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    reserve_calendar_write_approval(
+        "aid-legacy-deny",
+        action="update_event",
+        bound_event_id="evt-2",
+    )
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap2.db"))
+    pending = PendingAction(
+        "update_event",
+        ImpactTag.OUTBOUND,
+        "test",
+        {},
+        action_id="aid-legacy-deny",
+    )
+    gate._legacy_deny_pending("chat", pending)
+    assert get_bound_event_id("aid-legacy-deny") is None
 
 
 def test_format_when_range_spans_multiple_days() -> None:

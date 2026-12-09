@@ -96,6 +96,8 @@ class ParsedSchedulePhrase:
 class CalendarWriteBackend(Protocol):
     def list_calendar_titles(self) -> tuple[str, ...]: ...
 
+    def default_calendar_title(self) -> str | None: ...
+
     def create_event(self, request: CalendarWriteRequest) -> CalendarWriteOutcome: ...
 
     def update_event(
@@ -186,6 +188,16 @@ def _validate_named_calendar(name: str | None) -> str | None:
     return matches[0]
 
 
+def _resolve_default_calendar_for_create() -> str:
+    if _calendar_write_access_denied():
+        raise CalendarWriteValidationError(_MSG_DENIED)
+    title = _backend().default_calendar_title()
+    cleaned = _sanitize_calendar_field(str(title or "").strip()) if title else ""
+    if not cleaned:
+        raise CalendarWriteValidationError("I couldn't find a default calendar to save to.")
+    return cleaned
+
+
 def _validate_event_times(
     *,
     start: str,
@@ -236,11 +248,14 @@ def validate_create_request(
         tz_name=tz_name,
         reference_utc=reference_utc,
     )
+    resolved_calendar = _validate_named_calendar(calendar)
+    if resolved_calendar is None:
+        resolved_calendar = _resolve_default_calendar_for_create()
     return CalendarWriteRequest(
         title=clean_title,
         start=start_dt,
         end=end_dt,
-        calendar=_validate_named_calendar(calendar),
+        calendar=resolved_calendar,
         location=_sanitize_calendar_field(str(location).strip()) if location else None,
         notes=_sanitize_calendar_field(str(notes).strip()) if notes else None,
     )
@@ -626,6 +641,11 @@ class FakeCalendarWriteBackend:
     def list_calendar_titles(self) -> tuple[str, ...]:
         return self._calendar_titles
 
+    def default_calendar_title(self) -> str | None:
+        if self.permission != "granted":
+            return None
+        return self._calendar_titles[0] if self._calendar_titles else None
+
     def create_event(self, request: CalendarWriteRequest) -> CalendarWriteOutcome:
         if self.fail_writes:
             return CalendarWriteOutcome(False, "I couldn't save that event to Calendar just now.")
@@ -683,6 +703,26 @@ class FakeCalendarWriteBackend:
 
 
 class EventKitCalendarWriteBackend:
+    def default_calendar_title(self) -> str | None:
+        if sys.platform != "darwin":
+            return None
+        try:
+            import EventKit  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        try:
+            store = EventKit.EKEventStore.alloc().init()
+            status = int(EventKit.EKEventStore.authorizationStatusForEntityType_(0))
+            if status not in {3, 4}:
+                return None
+            default = store.defaultCalendarForNewEvents()
+            if default is None:
+                return None
+            return str(default.title() or "").strip() or None
+        except Exception:
+            logger.exception("EventKit default calendar lookup failed")
+            return None
+
     def list_calendar_titles(self) -> tuple[str, ...]:
         if sys.platform != "darwin":
             return ()

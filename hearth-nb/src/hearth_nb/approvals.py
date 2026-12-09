@@ -729,6 +729,9 @@ class ApprovalGate:
             approval_denied_reply_for_action,
             denied_reply_enabled,
         )
+        from hearth_nb.calendar_write import abandon_calendar_approval_reservation
+
+        abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)
