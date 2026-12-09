@@ -1,0 +1,135 @@
+"""Run the ordered handler pipeline inside a single turn trace."""
+
+from __future__ import annotations
+
+from hearth_nb import tracing as trace_db
+from hearth_nb.turn.completion import complete_approval_pending_path, complete_handler_path
+from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.registry import registered_handlers
+from hearth_nb.turn.trace_scope import bind_trace_hooks, prefetch_urls_for_turn
+from hearth_nb.turn_trace import start_turn, update_turn
+
+_PRE_TRACE_HANDLER_NAMES = frozenset({"briefing_setup"})
+_BEFORE_FETCH_HANDLER_NAMES = frozenset(
+    {
+        "capabilities_help",
+        "watch_early",
+        "meal_early",
+        "mail_draft_early",
+        "package_tracking_early",
+    }
+)
+
+
+async def _run_matched_handler(ctx: TurnContext, handler) -> str | None:
+    if not handler.match(ctx):
+        return None
+    outcome = await handler.handle(ctx)
+    if outcome is None:
+        return None
+    if outcome.skip_turn_completion:
+        return outcome.reply
+    return await complete_handler_path(ctx, outcome)
+
+
+async def run_handler_pipeline(ctx: TurnContext) -> str:
+    handlers = registered_handlers()
+    by_name = {h.name: h for h in handlers}
+
+    briefing = by_name["briefing_setup"]
+    if briefing.match(ctx):
+        await briefing.handle(ctx)
+
+    start_turn()
+    intent = ctx.turn_route.turn_intent
+    update_turn(
+        tool_profile=ctx.turn_route.tool_profile,
+        turn_intent=intent.value if intent is not None else None,
+    )
+    from hearth_nb.send.privacy import (
+        SEND_TRACE_USER_MESSAGE,
+        mark_send_trace_user_message_redacted,
+        trace_user_message_for_privacy,
+    )
+
+    trace_user_line = trace_user_message_for_privacy(ctx.user_text)
+    with trace_db.turn_trace(
+        ctx.settings,
+        source="hearth-nb",
+        channel=ctx.trace_channel,
+        chat_id=ctx.chat_id,
+        user_message=trace_user_line,
+    ) as traced:
+        ctx.traced = traced
+        if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
+            mark_send_trace_user_message_redacted(traced)
+
+        file_read = ctx.handler_notes.get("file_read_turn")
+        if file_read is not None and getattr(file_read, "reply", None) is not None:
+            from hearth_nb.turn.protocol import HandlerResult
+
+            return await complete_handler_path(
+                ctx,
+                HandlerResult(
+                    reply=file_read.reply,
+                    reset_briefing=True,
+                    remember_history_plain=True,
+                ),
+            )
+
+        help_handler = by_name["capabilities_help"]
+        early = await _run_matched_handler(ctx, help_handler)
+        if early is not None:
+            return early
+
+        watch_handler = by_name["watch_early"]
+        early = await _run_matched_handler(ctx, watch_handler)
+        if early is not None:
+            return early
+
+        await bind_trace_hooks(ctx)
+
+        meal_handler = by_name["meal_early"]
+        early = await _run_matched_handler(ctx, meal_handler)
+        if early is not None:
+            return early
+
+        mail_handler = by_name["mail_draft_early"]
+        early = await _run_matched_handler(ctx, mail_handler)
+        if early is not None:
+            return early
+
+        package_handler = by_name["package_tracking_early"]
+        early = await _run_matched_handler(ctx, package_handler)
+        if early is not None:
+            return early
+
+        await prefetch_urls_for_turn(ctx)
+
+        for handler in handlers:
+            if handler.name in _PRE_TRACE_HANDLER_NAMES | _BEFORE_FETCH_HANDLER_NAMES:
+                continue
+            if not handler.match(ctx):
+                continue
+            outcome = await handler.handle(ctx)
+            if outcome is None:
+                continue
+            if outcome.skip_turn_completion:
+                return outcome.reply
+            return await complete_handler_path(ctx, outcome)
+    return ""
+
+
+async def run_chat_handler_pipeline(
+    ctx: TurnContext,
+    *,
+    approval_pending_reply: str | None = None,
+    approval_redact_send_history: bool = False,
+) -> str:
+    if approval_pending_reply is not None:
+        return await complete_approval_pending_path(
+            ctx,
+            approval_pending_reply,
+            redact_send_history=approval_redact_send_history,
+        )
+    return await run_handler_pipeline(ctx)

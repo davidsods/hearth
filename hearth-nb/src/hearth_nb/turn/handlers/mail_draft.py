@@ -1,0 +1,42 @@
+"""HEA-99: Mail.app draft replies before URL prefetch."""
+
+from __future__ import annotations
+
+from hearth_nb.egress_policy import to_thread_with_context
+from hearth_nb.mail.flags import nb_mail_draft_enabled
+from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.protocol import HandlerResult
+
+
+class MailDraftHandler:
+    name = "mail_draft_early"
+
+    def match(self, ctx: TurnContext) -> bool:
+        if not nb_mail_draft_enabled():
+            return False
+        if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
+            return False
+        return True
+
+    async def handle(self, ctx: TurnContext) -> HandlerResult | None:
+        from hearth_nb.mail.drafts import DRAFT_TOOL_NAME, handle_draft_turn
+
+        draft_reply = await to_thread_with_context(
+            handle_draft_turn,
+            ctx.user_text,
+            chat_id=ctx.chat_id,
+            data_dir=ctx.settings.data_dir,
+        )
+        if draft_reply is None:
+            return None
+        draft_reply = redact_secrets(draft_reply)
+        if ctx.tracing_hook is not None:
+            ctx.tracing_hook.record_deterministic_tool(DRAFT_TOOL_NAME)
+        return HandlerResult(
+            reply=draft_reply,
+            reset_fetch=True,
+            reset_briefing=True,
+            record_why=False,
+            remember_history_plain=True,
+        )
