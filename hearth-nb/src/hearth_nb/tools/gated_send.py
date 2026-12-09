@@ -16,7 +16,11 @@ def gated_send_enabled() -> bool:
 
 
 def user_message_requests_gated_send(text: str) -> bool:
-    """True for an outbound chat message. Email stays on the stub path."""
+    """True for stub outbound chat messages when HEA-53 send is off."""
+    from hearth_nb.send.routing import user_message_is_nb_outbound_send_request
+
+    if user_message_is_nb_outbound_send_request(text):
+        return False
     low = text.lower()
     if any(word in low for word in ("email", "e-mail", "inbox")):
         return False

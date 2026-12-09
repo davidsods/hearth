@@ -56,6 +56,7 @@ _PAYLOAD_META_KEYS = frozenset({
     "_hearth_shortcut_approved",
     "_hearth_send_delivery_token",
     "_send_payload_hash",
+    "_hearth_approval_user_id",
 })
 
 _BOUND_CONFIRMATION_LEGACY = re.compile(
@@ -236,6 +237,22 @@ class PendingAction:
     action_id: str = ""
     supersedes_action_id: str = ""
     confirm_shown: bool = False
+    user_id: str = ""
+
+
+def pending_approval_owner_user_id(pending: PendingAction) -> str:
+    owner = str(pending.user_id or "").strip()
+    if owner:
+        return owner
+    return str(pending.payload.get("_hearth_approval_user_id") or "").strip()
+
+
+def acting_user_may_change_pending_send(pending: PendingAction, acting_user_id: str) -> bool:
+    owner = pending_approval_owner_user_id(pending)
+    actor = str(acting_user_id or "").strip()
+    if not owner:
+        return bool(actor)
+    return owner == actor
 
 
 ActionExecutor = Callable[[dict[str, Any]], str]
@@ -372,6 +389,7 @@ class ApprovalGate:
             action_id=str(payload.get("action_id") or ""),
             supersedes_action_id=str(payload.get("supersedes_action_id") or ""),
             confirm_shown=bool(payload.get("confirm_shown")),
+            user_id=str(payload.get("_hearth_approval_user_id") or ""),
         )
 
     def mark_confirm_shown(self, chat_id: str) -> None:
@@ -413,6 +431,7 @@ class ApprovalGate:
                 impact=impact,
                 summary=summary,
                 payload=payload,
+                user_id=user_id,
             )
         return self._persisted_request(
             chat_id,
@@ -431,10 +450,12 @@ class ApprovalGate:
         impact: ImpactTag,
         summary: str,
         payload: dict[str, Any] | None,
+        user_id: str | None = None,
     ) -> str:
         assert self._memory is not None
         body = dict(payload or {})
         body.pop("_hearth_shortcut_approved", None)
+        body["_hearth_approval_user_id"] = str(user_id or current_approval_user_id(chat_id))
         body["impact"] = impact.value
         body["summary"] = summary
         replaced: str | None = None
@@ -454,23 +475,43 @@ class ApprovalGate:
             from hearth_nb.send.schema import SendValidationError
 
             body["action_id"] = secrets.token_hex(8)
+            replaced_send: str | None = None
+            existing_send = self.get_pending(chat_id)
+            if (
+                existing_send is not None
+                and existing_send.action_type == "send_outbound_message"
+            ):
+                body["supersedes_action_id"] = existing_send.action_id or "previous"
+                replaced_send = existing_send.summary
             try:
                 body["_send_payload_hash"] = payload_hash_for_tool_args(
                     _tool_args_from_payload(body)
                 )
             except SendValidationError:
                 body.pop("_send_payload_hash", None)
-            prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
+            prompt = _approval_prompt_text(
+                impact, summary, replaced_summary=replaced_send
+            )
         else:
-            for key in (
-                "action_id",
-                "confirm_shown",
-                "supersedes_action_id",
-                "confirm_prompt",
-            ):
-                body.pop(key, None)
+            if action_type == "update_event":
+                body["action_id"] = secrets.token_hex(8)
+            else:
+                for key in (
+                    "action_id",
+                    "confirm_shown",
+                    "supersedes_action_id",
+                    "confirm_prompt",
+                ):
+                    body.pop(key, None)
             prompt = _approval_prompt_text(impact, summary, replaced_summary=None)
         self._memory.save_pending_approval(chat_id, action_type, body)
+        if action_type == "update_event":
+            from hearth_nb.calendar_write import reserve_calendar_update_approval
+
+            reserve_calendar_update_approval(
+                str(body.get("action_id") or ""),
+                str(body.get("event_id") or ""),
+            )
         return prompt
 
     def _persisted_request(
@@ -489,7 +530,10 @@ class ApprovalGate:
         tool_args = _tool_args_from_payload(body)
         description = approval_summary_for_gated_tool(action_type, tool_args) or summary
         replaced: str | None = None
-        extra: dict[str, Any] = {"confirm_shown": False}
+        extra: dict[str, Any] = {
+            "confirm_shown": False,
+            "_hearth_approval_user_id": uid,
+        }
         existing = self.get_pending(chat_id)
         if uses_bound_approval_id(action_type) and existing is not None:
             if action_type == "run_shortcut" and existing.action_type == "run_shortcut":
@@ -513,7 +557,7 @@ class ApprovalGate:
             except SendValidationError:
                 extra.pop("_send_payload_hash", None)
 
-        self._store.insert_pending(  # type: ignore[union-attr]
+        approval_id = self._store.insert_pending(  # type: ignore[union-attr]
             tool=action_type,
             args=tool_args,
             description=description,
@@ -522,6 +566,13 @@ class ApprovalGate:
             user_id=uid,
             extra=extra,
         )
+        if action_type == "update_event":
+            from hearth_nb.calendar_write import reserve_calendar_update_approval
+
+            reserve_calendar_update_approval(
+                approval_id,
+                str(tool_args.get("event_id") or ""),
+            )
         return prompt
 
     def _pending_from_row(self, row: ApprovalRow) -> PendingAction:
@@ -546,6 +597,7 @@ class ApprovalGate:
             action_id=row.id,
             supersedes_action_id=str(row.extra.get("supersedes_action_id") or ""),
             confirm_shown=bool(row.extra.get("confirm_shown")),
+            user_id=row.user_id,
         )
 
     def _executor_for(self, tool: str) -> ActionExecutor | None:
@@ -669,15 +721,18 @@ class ApprovalGate:
         user_id: str | None = None,
     ) -> str | None:
         if not self._persisted:
-            return self._legacy_handle_user_reply(chat_id, text)
+            return self._legacy_handle_user_reply(chat_id, text, user_id=user_id)
         return self._persisted_handle_user_reply(chat_id, text, user_id=user_id)
 
-    def _legacy_handle_user_reply(self, chat_id: str, text: str) -> str | None:
+    def _legacy_handle_user_reply(
+        self, chat_id: str, text: str, *, user_id: str | None = None
+    ) -> str | None:
+        uid = str(user_id or current_approval_user_id(chat_id))
         pending = self.get_pending(chat_id)
         if pending is None:
             return None
         if not _run_shortcut_binding(pending.action_type):
-            return self._legacy_handle_plain_reply(chat_id, pending, text)
+            return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
             return (
@@ -694,11 +749,18 @@ class ApprovalGate:
         return self.execute_approved(chat_id)
 
     def _legacy_handle_plain_reply(
-        self, chat_id: str, pending: PendingAction, text: str
+        self, chat_id: str, pending: PendingAction, text: str, *, user_id: str
     ) -> str:
+        from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
+
         decision = parse_confirmation(text)
         if decision is True:
-            return self.execute_approved(chat_id)
+            if (
+                pending.action_type == "send_outbound_message"
+                and not acting_user_may_change_pending_send(pending, user_id)
+            ):
+                return MSG_SEND_APPROVAL_OWNER_ONLY
+            return self.execute_approved(chat_id, user_id=user_id)
         if decision is False:
             return self._legacy_deny_pending(chat_id, pending)
         return (
@@ -712,6 +774,9 @@ class ApprovalGate:
             approval_denied_reply_for_action,
             denied_reply_enabled,
         )
+        from hearth_nb.calendar_write import abandon_calendar_approval_reservation
+
+        abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)
@@ -825,8 +890,15 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
+        from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
+
         decision = parse_confirmation(text)
         if decision is True:
+            if (
+                pending.action_type == "send_outbound_message"
+                and not acting_user_may_change_pending_send(pending, user_id)
+            ):
+                return MSG_SEND_APPROVAL_OWNER_ONLY
             kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
                 chat_id=str(chat_id),
                 user_id=user_id,
@@ -878,6 +950,9 @@ class ApprovalGate:
             approval_denied_reply_for_action,
             denied_reply_enabled,
         )
+        from hearth_nb.calendar_write import abandon_calendar_approval_reservation
+
+        abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)

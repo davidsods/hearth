@@ -14,6 +14,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | off | HEA-227 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
+| `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
 | `HEARTH_NB_CONTACTS_ENABLED` | off | HEA-92 |  |
 | `HEARTH_NB_DENIED_REPLY_ENABLED` | off | HEA-162 |  |
 | `HEARTH_NB_DOCUMENT_QA_ENABLED` | off | HEA-125 |  |
@@ -25,10 +26,13 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_FILE_READ` | off | HEA-52 |  |
 | `HEARTH_NB_FILE_SEARCH_ENABLED` | off | HEA-83 |  |
 | `HEARTH_NB_GATED_SEND_ENABLED` | off | HEA-224 |  |
+| `HEARTH_NB_GOALS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
+| `HEARTH_NB_IMPORTANT_DATES_ENABLED` | off | HEA-234 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |
+| `HEARTH_NB_MAKE_SPREADSHEET_ENABLED` | off | HEA-113 |  |
 | `HEARTH_NB_MESSAGE_BATCHING_ENABLED` | on | HEA-55 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_NOTES_ENABLED` | off | HEA-149 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
@@ -40,6 +44,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_PREFERENCE_TURN_ENABLED` | on | HEA-173 | HEA-203 |
 | `HEARTH_NB_PROGRESS_ENABLED` | off | HEA-54 |  |
 | `HEARTH_NB_REMINDERS_ENABLED` | off | HEA-60 |  |
+| `HEARTH_NB_RESEARCH_ENABLED` | off | HEA-98 |  |
 | `HEARTH_NB_REWRITE_ENABLED` | off | HEA-171 |  |
 | `HEARTH_NB_ROUTINES_ENABLED` | off | HEA-56 |  |
 | `HEARTH_NB_SEARCH_MY_FILES` | off | HEA-96 |  |
@@ -53,6 +58,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_UNDO_ENABLED` | off | HEA-104 |  |
 | `HEARTH_NB_URL_PREFETCH_ENABLED` | on | HEA-174 | HEA-203 |
 | `HEARTH_NB_VOICE_ENABLED` | off | HEA-57 |  |
+| `HEARTH_NB_WATCH_PAGE_ENABLED` | off | HEA-88 |  |
 | `HEARTH_NB_WEATHER_ENABLED` | off | HEA-145 |  |
 | `HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED` | on | HEA-175 | HEA-203 |
 | `HEARTH_NB_WHY_ENABLED` | off | HEA-177 |  |

@@ -1,0 +1,22 @@
+# HEA-113 core phrasings. Routing is checked hermetically by test_hea113_make_spreadsheet.py.
+# Live: repeat each `make` case 5x on llama3.2 and gpt-oss:20b (>= 95% produce a file), flag on.
+make:
+  - "make me a budget sheet"
+  - "Make a spreadsheet of my monthly expenses: rent 1500, food 400, phone 60"
+  - "turn this list into a spreadsheet: apples 3, pears 5"
+  - "can you create an excel file tracking my workouts"
+  - "please generate a CSV of these: Ana 30, Bo 41"
+edit:
+  - "add a column for totals"
+  - "add totals"
+  - "rename column Cost to Price"
+  - "add a row: coffee 12"
+ignore:
+  - "what is the total of column B?"
+  - "make me a cheat sheet for git"
+  - "add milk to my shopping list"
+  - "add a row to my reading list"
+  - "how do I make a spreadsheet?"
+  - "make a summary of this spreadsheet"
+  - "make sense of this excel file"
+  - "remind me to make a spreadsheet tomorrow"

@@ -1,0 +1,281 @@
+# HEA-97: scheduling phrase → event fields (hermetic parse; no model).
+name: hea97-calendar-write
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: hea97-dentist-tuesday-3pm
+    inputs:
+      prompt: Put dentist Tuesday 3pm on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      source: HEA-97
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: dentist
+          start_local: "2026-12-08T15:00:00"
+  - name: hea97-standup-tomorrow-9am
+    inputs:
+      prompt: Schedule team standup tomorrow at 9am
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: team standup
+          start_local: "2026-12-08T09:00:00"
+  - name: hea97-lunch-friday-noon
+    inputs:
+      prompt: Add lunch with Sam Friday noon on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: lunch with Sam
+          start_local: "2026-12-11T12:00:00"
+  - name: hea97-haircut-saturday-11am
+    inputs:
+      prompt: Book haircut Saturday 11am
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: haircut
+          start_local: "2026-12-12T11:00:00"
+  - name: hea97-dentist-dec12-2pm
+    inputs:
+      prompt: Create dentist Dec 12 at 2pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: dentist
+          start_local: "2026-12-12T14:00:00"
+  - name: hea97-sync-dec15-10am
+    inputs:
+      prompt: Put team sync on Dec 15 at 10am on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: team sync
+          start_local: "2026-12-15T10:00:00"
+  - name: hea97-one-on-one-thursday-4pm
+    inputs:
+      prompt: Schedule 1:1 Thursday 4pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: 1:1
+          start_local: "2026-12-10T16:00:00"
+  - name: hea97-review-the-20th-3pm
+    inputs:
+      prompt: Add review on the 20th at 3pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: review
+          start_local: "2026-12-20T15:00:00"
+  - name: hea97-flight-12-20-6pm
+    inputs:
+      prompt: Book flight check-in 12/20 at 6pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: flight check-in
+          start_local: "2026-12-20T18:00:00"
+  - name: hea97-gym-monday-7am
+    inputs:
+      prompt: Put gym on Monday at 7am
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: gym
+          start_local: "2026-12-14T07:00:00"
+  - name: hea97-dinner-tomorrow-7pm
+    inputs:
+      prompt: Schedule dinner tomorrow at 7pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: dinner
+          start_local: "2026-12-08T19:00:00"
+  - name: hea97-call-mom-sunday-5pm
+    inputs:
+      prompt: Add call Mom Sunday 5pm on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: call Mom
+          start_local: "2026-12-13T17:00:00"
+  - name: hea97-therapy-next-friday-2pm
+    inputs:
+      prompt: Book therapy next Friday 2pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: therapy
+          start_local: "2026-12-11T14:00:00"
+  - name: hea97-meeting-wednesday-930am
+    inputs:
+      prompt: Put meeting Wednesday 9:30am on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: meeting
+          start_local: "2026-12-09T09:30:00"
+  - name: hea97-standup-9am-tomorrow
+    inputs:
+      prompt: Schedule standup at 9am tomorrow
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: standup
+          start_local: "2026-12-08T09:00:00"
+  - name: hea97-interview-tuesday-1pm
+    inputs:
+      prompt: Add interview Tuesday 1pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: interview
+          start_local: "2026-12-08T13:00:00"
+  - name: hea97-vet-thursday-4pm
+    inputs:
+      prompt: Book vet at 4pm on Thursday
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: vet
+          start_local: "2026-12-10T16:00:00"
+  - name: hea97-coffee-friday-8am
+    inputs:
+      prompt: Put coffee at 8am Friday on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: coffee
+          start_local: "2026-12-11T08:00:00"
+  - name: hea97-presentation-dec18-11am
+    inputs:
+      prompt: Schedule presentation Dec 18 11am
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: presentation
+          start_local: "2026-12-18T11:00:00"
+  - name: hea97-party-dec24-6pm
+    inputs:
+      prompt: Add holiday party Dec 24 6pm
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: holiday party
+          start_local: "2026-12-24T18:00:00"
+  - name: hea97-oil-change-saturday-10am
+    inputs:
+      prompt: Book oil change Saturday 10am
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: oil change
+          start_local: "2026-12-12T10:00:00"
+  - name: hea97-school-pickup-tuesday-3pm
+    inputs:
+      prompt: Put school pickup at 3pm Tuesday
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: school pickup
+          start_local: "2026-12-08T15:00:00"
+  - name: hea97-dentist-wednesday-2pm
+    inputs:
+      prompt: Schedule dentist at 2 p.m. Wednesday
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: dentist
+          start_local: "2026-12-09T14:00:00"
+  - name: hea97-team-lunch-friday-1230pm
+    inputs:
+      prompt: Add team lunch Friday 12:30pm on my calendar
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: team lunch
+          start_local: "2026-12-11T12:30:00"
+  - name: hea97-concert-the-15th-8pm
+    inputs:
+      prompt: Book concert at 8pm on the 15th
+    metadata:
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      engine_supported: true
+      mock_reply: ok
+    evaluators:
+      - CalendarEventParseCheck:
+          title: concert
+          start_local: "2026-12-15T20:00:00"

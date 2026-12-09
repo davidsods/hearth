@@ -62,7 +62,7 @@ _REMINDER_SET_TOOLS = frozenset({"add_reminder"})
 _REMINDER_COMPLETE_TOOLS = frozenset({"complete_reminder"})
 _REMINDER_UPDATE_TOOLS = frozenset({"update_reminder"})
 _CANCEL_TOOL_PREFIXES = ("cancel_", "delete_", "remove_")
-_CALENDAR_TOOLS = frozenset({"create_calendar_event"})
+_CALENDAR_TOOLS = frozenset({"create_event", "update_event"})
 _LIST_WRITE_TOOLS = frozenset({"add_to_list", "remove_from_list", "clear_list"})
 
 _SAVED_PREF = re.compile(r"^Saved preference\s+([^=\s]+)=(.*)$", re.IGNORECASE)
@@ -278,6 +278,13 @@ def stub_capability_template(
                 return None
             return MSG_STUB_REMINDER
         if _email_request(text):
+            from hearth_nb.send.routing import user_message_is_nb_outbound_send_request
+
+            if user_message_is_nb_outbound_send_request(text):
+                if invoked & frozenset({"send_outbound_message"}):
+                    return None
+                if _catalog_real("send_outbound_message"):
+                    return None
             from hearth_nb.mail.flags import nb_mail_read_enabled
 
             mail_read_names: frozenset[str] = frozenset()
@@ -307,7 +314,7 @@ def stub_capability_template(
             if invoked & cal_tools:
                 return None
             if _calendar_write_request(text):
-                if _catalog_real("create_calendar_event"):
+                if _catalog_real("create_event"):
                     return None
                 return MSG_STUB_CALENDAR_WRITE
             if _catalog_real("list_calendar_events"):
@@ -336,7 +343,7 @@ def _unbacked_reminder_message() -> str:
 
 
 def _unbacked_calendar_message() -> str:
-    if not _catalog_real("create_calendar_event"):
+    if not _catalog_real("create_event"):
         return MSG_STUB_CALENDAR_WRITE
     return MSG_CALENDAR
 
@@ -1108,7 +1115,7 @@ def honest_executor_reply(reply: str) -> str:
     if "calendar" in low:
         logger.info(
             "action_verify corrected kinds=calendar cause=stub_adapter "
-            "tools=create_calendar_event:skipped"
+            "tools=create_event:skipped"
         )
         return MSG_STUB_CALENDAR_WRITE
     if "reminder" in low:

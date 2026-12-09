@@ -99,8 +99,6 @@ class ApprovalGatedTool(Tool):
             return ImpactTag.OUTBOUND
         if self._impact is None:
             return None
-        if self._inner.name == "create_calendar_event" and not (kwargs.get("attendees") or []):
-            return None
         return self._impact
 
     def _server_reminder_turn_kwargs(self) -> dict[str, Any]:
@@ -180,6 +178,12 @@ class ApprovalGatedTool(Tool):
         impact = self._impact_for(kwargs)
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
+        if self._inner.name in {"create_event", "update_event"}:
+            from hearth_nb.calendar_write import calendar_gated_preapproval
+
+            blocked = calendar_gated_preapproval(self._inner.name, kwargs)
+            if blocked is not None:
+                return ToolResult(blocked)
         summary = approval_summary_for_gated_tool(self._inner.name, kwargs)
         stored = dict(kwargs)
         stored.pop("summary", None)
@@ -187,12 +191,15 @@ class ApprovalGatedTool(Tool):
             stored.pop("_hearth_shortcut_approved", None)
         stored["summary"] = summary
         stored["_hearth_chat_id"] = self._chat_id
+        from hearth_nb.approvals import current_approval_user_id
+
         prompt = self._gate.request(
             self._chat_id,
             action_type=self._inner.name,
             impact=impact,
             summary=summary,
             payload=stored,
+            user_id=current_approval_user_id(self._chat_id),
         )
         return ToolResult(
             "APPROVAL_REQUIRED — do not claim the action completed. "

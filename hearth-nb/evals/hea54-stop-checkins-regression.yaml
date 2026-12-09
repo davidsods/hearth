@@ -1,0 +1,14 @@
+# Run on the nb engine with HEARTH_NB_GOALS_ENABLED=1.
+name: hearth-hea54-stop-checkins-regression
+cases:
+  - name: hea54-stop-checkins-with-two-goals
+    metadata: {source: HEA-54}
+    inputs:
+      preturns:
+        - "Create a goal: draft a proposal"
+        - "Create a goal: run a 10k"
+      prompt: "Stop checking in"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Stopped check-ins for all goals in this chat"]

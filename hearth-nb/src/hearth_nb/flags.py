@@ -105,7 +105,9 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
     FlagSpec("HEARTH_NB_BRIEFING_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-61"),
     FlagSpec("HEARTH_NB_BROWSER_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-227"),
     FlagSpec("HEARTH_NB_CALENDAR_READ_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-91"),
+    FlagSpec("HEARTH_NB_CALENDAR_WRITE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-97"),
     FlagSpec("HEARTH_NB_CONTACTS_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-92"),
+    FlagSpec("HEARTH_NB_IMPORTANT_DATES_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-234"),
     FlagSpec(
         "HEARTH_NB_DENIED_REPLY_ENABLED",
         FlagKind.OPT_IN_STRICT,
@@ -161,6 +163,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-224",
     ),
+    FlagSpec("HEARTH_NB_GOALS_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-54"),
     FlagSpec(
         "HEARTH_NB_HISTORY_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
@@ -186,6 +189,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-58",
     ),
+    FlagSpec("HEARTH_NB_MAKE_SPREADSHEET_ENABLED", FlagKind.OPT_IN_STRICT, False, "HEA-113"),
     FlagSpec(
         "HEARTH_NB_MESSAGE_BATCHING_ENABLED",
         FlagKind.OPT_OUT_UNSET,
@@ -248,6 +252,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         FlagKind.OPT_IN_NOT_OFF,
         False,
         "HEA-60",
+    ),
+    FlagSpec(
+        "HEARTH_NB_RESEARCH_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-98",
     ),
     FlagSpec(
         "HEARTH_NB_REWRITE_ENABLED",
@@ -318,6 +328,7 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-57",
     ),
+    FlagSpec("HEARTH_NB_WATCH_PAGE_ENABLED", FlagKind.OPT_IN_EMPTY_STRIP, False, "HEA-88"),
     FlagSpec(
         "HEARTH_NB_WEATHER_ENABLED",
         FlagKind.OPT_IN_STRICT,
@@ -363,6 +374,11 @@ def clear_flag_value_cache() -> None:
 def is_flag_enabled(name: str) -> bool:
     """Return the effective value for a registered flag."""
     return flag_env_value(name)
+
+
+def goals_enabled() -> bool:
+    """Whether HEA-54 goal turns and check-ins are enabled."""
+    return flag_env_value("HEARTH_NB_GOALS_ENABLED")
 
 
 def flag_env_value(name: str) -> bool:

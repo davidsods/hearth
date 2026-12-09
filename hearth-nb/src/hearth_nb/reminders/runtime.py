@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
@@ -15,12 +16,16 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 from zoneinfo import ZoneInfo
 
+from hearth_nb import important_dates
+from hearth_nb.flags import goals_enabled
+from hearth_nb.goals import ensure_goal_cron, stop_goal_cron
 from hearth_nb.store.db import get_hearth_db, lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from nanobot.cron.service import CronJobSkippedError, CronService
 from nanobot.cron.types import CronJob, CronJobState, CronPayload, CronSchedule
 
 ReminderStatus = Literal["pending", "fired", "completed", "canceled"]
 _ACTIVE: ReminderService | None = None
+_LOG = logging.getLogger(__name__)
 
 
 def nb_reminders_enabled() -> bool:
@@ -212,7 +217,10 @@ class ReminderService:
         *,
         deliver: Callable[[str, str], Awaitable[None]] | None = None,
         now_ms: Callable[[], int] | None = None,
+        schedule_reminders: bool = True,
     ) -> None:
+        self._data_dir = data_dir
+        self._schedule_reminders = schedule_reminders
         nb = data_dir / "nb"
         nb.mkdir(parents=True, exist_ok=True)
         get_hearth_db(data_dir)
@@ -227,10 +235,22 @@ class ReminderService:
             return
         await self._cron.start()
         known = {j.id for j in self._cron.list_jobs(include_disabled=True)}
-        for r in self.store.list_pending():
+        pending = self.store.list_pending() if self._schedule_reminders else []
+        for r in pending:
             jid = f"hearth-rem-{r.id}"
             if jid not in known:
                 self._schedule(r)
+        if important_dates.enabled():
+            self._cron.register_system_job(
+                CronJob(
+                    id=important_dates.JOB_ID,
+                    name="Important dates",
+                    schedule=CronSchedule(kind="every", every_ms=60_000),
+                    payload=CronPayload(kind="system_event", message="Check important dates"),
+                )
+            )
+        elif important_dates.JOB_ID in known:
+            self._cron.remove_system_job(important_dates.JOB_ID)
         self._started = True
 
     async def stop(self) -> None:
@@ -259,7 +279,11 @@ class ReminderService:
         self._cron.enable_job(f"hearth-rem-{rid}", False)
 
     async def _on_job(self, job: CronJob) -> None:
-        if not job.id.startswith("hearth-rem-"):
+        if job.id == important_dates.JOB_ID:
+            if important_dates.enabled() and self._deliver:
+                await important_dates.deliver_due(get_hearth_db(self._data_dir), self._now_ms(), self._deliver)
+            return
+        if not self._schedule_reminders or not job.id.startswith("hearth-rem-"):
             raise CronJobSkippedError("skip")
         rid = job.id.removeprefix("hearth-rem-")
         row = self.store.get(rid)
@@ -291,6 +315,10 @@ class ReminderService:
 
 async def stop_reminder_cron() -> None:
     global _ACTIVE
+    stop_goal_cron()
+    from hearth_nb.watch.service import stop_watch_cron
+
+    await stop_watch_cron()
     from hearth_nb.package_tracking import stop_package_watch
 
     stop_package_watch()
@@ -299,12 +327,13 @@ async def stop_reminder_cron() -> None:
         _ACTIVE = None
 
 
-def get_reminder_service(settings: Any) -> ReminderService | None:
+def get_reminder_service(settings: Any, *, for_delivery: bool = False) -> ReminderService | None:
     global _ACTIVE
-    if not nb_reminders_enabled():
+    reminders_enabled = nb_reminders_enabled()
+    if not (reminders_enabled or (for_delivery and important_dates.enabled())):
         return None
     if _ACTIVE is None:
-        _ACTIVE = ReminderService(settings.data_dir)
+        _ACTIVE = ReminderService(settings.data_dir, schedule_reminders=reminders_enabled)
     return _ACTIVE
 
 
@@ -316,12 +345,32 @@ def reset_reminder_service_for_tests() -> None:
 async def ensure_reminder_delivery(
     settings: Any,
     deliver: Callable[[str, str], Awaitable[None]],
+    *,
+    goal_delivery: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> ReminderService | None:
     """Attach Telegram (or test) delivery and start cron for pending rows."""
+    if goals_enabled():
+        from hearth_nb.channels.telegram import telegram_chat_allowed
+
+        async def deliver_goal(chat_id: str, body: str) -> None:
+            if not telegram_chat_allowed(
+                int(chat_id), allowed=settings.telegram_allowed_chat_ids,
+                unrestricted=settings.telegram_allow_unrestricted,
+            ):
+                raise PermissionError("Goal check-in chat is unavailable")
+            await (goal_delivery or deliver)(chat_id, body)
+
+        try:
+            await ensure_goal_cron(settings.data_dir, deliver_goal)
+        except Exception:
+            _LOG.warning("Could not start goal check-ins")
+    from hearth_nb.watch.service import ensure_watch_delivery
+
+    await ensure_watch_delivery(settings, deliver)  # HEA-88; no-op when its flag is off
     from hearth_nb.package_tracking import start_package_watch  # HEA-100, even with reminders off
 
     start_package_watch(settings, deliver)
-    svc = get_reminder_service(settings)
+    svc = get_reminder_service(settings, for_delivery=True)
     if svc is None:
         return None
     svc._deliver = deliver  # noqa: SLF001

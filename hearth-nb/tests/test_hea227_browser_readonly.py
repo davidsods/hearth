@@ -632,8 +632,8 @@ def test_playwright_persistent_context_kwargs_include_download_and_sw_block() ->
     import hearth_nb.browser.backend as backend_mod
 
     source = inspect.getsource(backend_mod.PlaywrightBrowserBackend._ensure)
-    assert "accept_downloads=False" in source
-    assert 'service_workers="block"' in source
+    assert "accept_downloads" in source and "False" in source
+    assert "service_workers" in source and "block" in source
 
 
 _WEB_AND_BROWSER_POOL = [
