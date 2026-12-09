@@ -484,9 +484,18 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
     if not col_token:
         return None
     index = resolve_column_index(table, col_token)
-    if index is None:
-        return None
-    return SheetQuery(op=op, column_index=index)
+    if index is not None:
+        return SheetQuery(op=op, column_index=index)
+    if letter_match:
+        # Recover named references such as "sales column in this CSV".
+        before_column = text[:letter_match.start()]
+        headers = sorted(enumerate(table.headers), key=lambda pair: len(pair[1]), reverse=True)
+        for index, header in headers:
+            if header and re.search(
+                rf"(?<!\w){re.escape(header)}\s+$", before_column, re.IGNORECASE
+            ):
+                return SheetQuery(op=op, column_index=index)
+    return None
 
 
 def parse_model_sheet_query(raw: str, table: TableData) -> SheetQuery | None:

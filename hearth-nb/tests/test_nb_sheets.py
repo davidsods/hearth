@@ -24,6 +24,9 @@ from hearth_nb.documents.sheets import (
     user_message_requests_sheet_aggregate,
 )
 from hearth_nb.documents.types import InboundDocument
+from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
+from hearth_nb.tracing import get_tracing
+from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from document_fixtures import write_xlsx
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
@@ -120,6 +123,49 @@ def test_csv_sum_mean_group_by() -> None:
     group_r = execute_sheet_query(table, group_q)
     assert group_r is not None
     assert group_r.value == "Feb"
+
+
+def test_named_column_fallback_requires_a_header_next_to_column() -> None:
+    table = TableData(headers=("Sales", "Net Sales"), rows=(("100", "80"),))
+    assert infer_sheet_query("Total of the Net Sales column in this file?", table) == SheetQuery(
+        op="sum", column_index=1
+    )
+    assert infer_sheet_query("Total of column Z in the Sales report?", table) is None
+
+
+@pytest.mark.parametrize("model", ["gpt-oss:20b", "llama3.2"])
+def test_hea89_csv_upload_totals_named_column_in_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", model)
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+
+    async def unexpected_model_turn(_handler: AgentLoopHandler, _context: object) -> None:
+        pytest.fail("A named CSV aggregate should resolve before the model loop")
+
+    monkeypatch.setattr(AgentLoopHandler, "handle", unexpected_model_turn)
+    path = tmp_path / "sales.csv"
+    _write_csv(
+        path, [["item", "sales"], ["apples", "10"], ["bananas", "20"], ["cherries", "30"]]
+    )
+    settings = load_settings()
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "csv-upload",
+            "What is the total of the sales column in this CSV? Reply with the number.",
+            InboundDocument(
+                filename=path.name, file_key="csv-upload", path=path, mime_type="text/csv"
+            ),
+        )
+    )
+    assert "The sum of sales is 60." in reply
+    runtime = get_tracing(settings)
+    assert runtime is not None
+    turn = runtime.store.recent_turns(1)[0]
+    assert turn["tools_invoked"] == [QUERY_SPREADSHEET_TOOL_NAME]
 
 
 def test_xlsx_read_via_openpyxl(
@@ -228,8 +274,6 @@ def test_deliver_csv_sum_requires_query_spreadsheet_tool(
     fake_ollama: FakeOllamaServer,
 ) -> None:
     import json
-
-    from hearth_nb.tools.sheets_tool import QUERY_SPREADSHEET_TOOL_NAME
 
     _settings_env(monkeypatch, tmp_path, fake_ollama.base_url)
     path = tmp_path / "sales.csv"
