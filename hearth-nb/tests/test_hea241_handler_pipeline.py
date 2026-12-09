@@ -69,6 +69,7 @@ def test_handler_order_pinned() -> None:
         "briefing_setup",
         "capabilities_help",
         "mail_draft_early",
+        "package_tracking_early",
         "notebook_early",
         "weather_early",
         "preference_setup",
@@ -91,6 +92,14 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
     if handler_name == "capabilities_help":
         ctx.user_text = "help"
+    if handler_name == "package_tracking_early":
+        monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
+        monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "true")
+        monkeypatch.setattr(
+            "hearth_nb.package_tracking.handle_package_turn",
+            lambda *_a, **_k: "In transit to you.",
+        )
+        ctx.user_text = "where's my package? 1Z999AA10123456784"
     if handler_name == "mail_draft_early":
         monkeypatch.setenv("HEARTH_NB_MAIL_DRAFT_ENABLED", "1")
         monkeypatch.setattr(
@@ -170,6 +179,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         assert any(ev.get("name") == "why_tool" for ev in (events or []))
     elif handler_name in {
         "mail_draft_early",
+        "package_tracking_early",
         "notebook_early",
         "weather_early",
         "everyday_early",

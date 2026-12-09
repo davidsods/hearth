@@ -10,7 +10,9 @@ from hearth_nb.turn.trace_scope import bind_trace_hooks, prefetch_urls_for_turn
 from hearth_nb.turn_trace import start_turn, update_turn
 
 _PRE_TRACE_HANDLER_NAMES = frozenset({"briefing_setup"})
-_BEFORE_FETCH_HANDLER_NAMES = frozenset({"capabilities_help", "mail_draft_early"})
+_BEFORE_FETCH_HANDLER_NAMES = frozenset(
+    {"capabilities_help", "mail_draft_early", "package_tracking_early"}
+)
 
 
 async def _run_matched_handler(ctx: TurnContext, handler) -> str | None:
@@ -78,6 +80,11 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         mail_handler = by_name["mail_draft_early"]
         early = await _run_matched_handler(ctx, mail_handler)
+        if early is not None:
+            return early
+
+        package_handler = by_name["package_tracking_early"]
+        early = await _run_matched_handler(ctx, package_handler)
         if early is not None:
             return early
 
