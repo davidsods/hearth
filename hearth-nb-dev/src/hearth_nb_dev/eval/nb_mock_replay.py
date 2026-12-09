@@ -1,0 +1,165 @@
+"""NB engine support for per-case recorded gpt-oss outputs (--mock and fake Ollama)."""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import os
+import urllib.error
+import urllib.request
+from types import SimpleNamespace
+from typing import Any
+
+from hearth_daemon.eval.models import HearthEvalInputs, HearthEvalOutput
+
+_nb_recorded_reply_case = contextvars.ContextVar("hearth_nb_recorded_reply_case", default=False)
+
+
+def set_nb_recorded_reply_case(enabled: bool) -> contextvars.Token[bool]:
+    return _nb_recorded_reply_case.set(enabled)
+
+
+def reset_nb_recorded_reply_case(token: contextvars.Token[bool]) -> None:
+    _nb_recorded_reply_case.reset(token)
+
+
+def push_fake_ollama_recorded_reply(content: str) -> None:
+    """Point the loopback fake Ollama server at one recorded assistant body (cross-process)."""
+    if not content.strip():
+        return
+    base = (os.environ.get("HEARTH_OLLAMA_BASE_URL") or "").strip().rstrip("/")
+    if not base:
+        return
+    if base.endswith("/v1"):
+        base = base[:-3]
+    payload = json.dumps({"content": content}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base}/hermetic/recorded-reply",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        urllib.request.urlopen(req, timeout=2)
+    except (OSError, urllib.error.URLError, TimeoutError):
+        pass
+
+
+def clear_fake_ollama_recorded_reply() -> None:
+    push_fake_ollama_recorded_reply("")
+
+
+def _refresh_eval_settings(runtime: Any) -> None:
+    from hearth_daemon.config import Settings
+
+    runtime.config.settings = Settings(data_dir=runtime.config.settings.data_dir)
+
+
+async def _nb_finalize_mock_reply(
+    runtime: Any,
+    chat_id: str,
+    prompt: str,
+    raw_reply: str,
+    *,
+    call_tools: list[str],
+) -> HearthEvalOutput:
+    from hearth_nb.finalize_reply import finalize_turn_reply
+
+    _refresh_eval_settings(runtime)
+    reply = finalize_turn_reply(prompt, raw_reply, tool_results=[])
+    runtime.memory.append_message(chat_id, "user", prompt)
+    runtime.memory.append_message(chat_id, "assistant", reply)
+    return HearthEvalOutput(reply=reply, tools_invoked=list(call_tools))
+
+
+def install_nb_mock_replay() -> None:
+    """Allow --engine nb with --mock and replay mock_reply through hearth-nb finalize."""
+    import hearth_daemon.eval.runner as runner
+
+    if getattr(runner.EvalRuntime, "_hearth_nb_mock_replay_wrap", False):
+        return
+
+    async def run_turn(  # type: ignore[no-untyped-def]
+        self,
+        chat_id: str,
+        prompt: str,
+        *,
+        inbound_document: Any | None = None,
+    ):
+        if self.config.engine == "nb":
+            _refresh_eval_settings(self)
+        model = runner._effective_test_model(self.config.test_model)
+        if (
+            self.config.engine == "nb"
+            and model is not None
+            and _nb_recorded_reply_case.get()
+        ):
+            raw = model.custom_output_text or ""
+            return await _nb_finalize_mock_reply(
+                self,
+                chat_id,
+                prompt,
+                raw,
+                call_tools=list(model.call_tools or []),
+            )
+        return await _orig_run_turn(
+            self, chat_id, prompt, inbound_document=inbound_document
+        )
+
+    _orig_run_turn = runner.EvalRuntime.run_turn
+    runner.EvalRuntime.run_turn = run_turn  # type: ignore[method-assign]
+    runner.EvalRuntime._hearth_nb_mock_replay_wrap = True  # type: ignore[attr-defined]
+
+
+def install_nb_engine_gap_overrides() -> None:
+    """Feature-ticket eval rows with mock_reply / nb_history_seed may run on nb."""
+    import hearth_daemon.eval.nb_engine_support as support
+
+    if getattr(support, "_hearth_nb_gap_override_wrap", False):
+        return
+    _orig_allowed = support._nb_multiturn_setup_allowed
+    _orig_gap = support.nb_engine_gap_reason
+
+    def _nb_multiturn_setup_allowed(meta: dict, parsed: HearthEvalInputs, label: str) -> bool:
+        if label == "seed_messages" and meta.get("nb_history_seed") and parsed.seed_messages:
+            return True
+        return _orig_allowed(meta, parsed, label)
+
+    def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -> str | None:
+        meta = case_metadata if isinstance(case_metadata, dict) else {}
+        patched = config
+        if (
+            config.engine == "nb"
+            and config.test_model is not None
+            and meta.get("nb_recorded_reply")
+            and meta.get("mock_reply") is not None
+        ):
+            patched = SimpleNamespace(
+                engine=config.engine,
+                test_model=None,
+                mode=config.mode,
+            )
+        reason = _orig_gap(
+            case_inputs=case_inputs,
+            case_metadata=case_metadata,
+            config=patched,
+        )
+        if not reason:
+            return None
+        if meta.get("nb_history_seed") and "seed_messages" in reason:
+            return None
+        if meta.get("nb_recorded_reply") and meta.get("mock_reply") and "TestModel" in reason:
+            return None
+        return reason
+
+    support._nb_multiturn_setup_allowed = _nb_multiturn_setup_allowed
+    support.nb_engine_gap_reason = nb_engine_gap_reason
+    support._hearth_nb_gap_override_wrap = True
+
+
+def register_hea80_evaluators() -> None:
+    from hearth_daemon.eval import evaluators as ev_mod
+    from hearth_nb_dev.eval.hea80_evaluators import ActiveOllamaModelCheck
+
+    if ActiveOllamaModelCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+        ev_mod.CUSTOM_EVALUATOR_TYPES.append(ActiveOllamaModelCheck)

@@ -36,6 +36,7 @@ class FakeOllamaState:
     chat_requests: list[dict[str, Any]] = field(default_factory=list)
     native_chat_requests: list[dict[str, Any]] = field(default_factory=list)
     intent_router_json: str = DEFAULT_INTENT_ROUTER_JSON
+    recorded_reply: str | None = None
 
     def set_chat_script(self, script: ChatScript) -> None:
         with self._lock:
@@ -115,6 +116,13 @@ class FakeOllamaServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 path = urlparse(self.path).path
+                if path == "/hermetic/recorded-reply":
+                    body = self._read_json()
+                    with state._lock:
+                        raw = body.get("content")
+                        state.recorded_reply = str(raw) if raw is not None else None
+                    self._send_json({"ok": True})
+                    return
                 if path == "/api/chat":
                     body = self._read_json()
                     with state._lock:
@@ -155,18 +163,23 @@ class FakeOllamaServer:
                     )
                     return
 
-                reply = script.replies[-1] if script.replies else {"content": "hermetic-ok"}
-                message: dict[str, Any] = {"role": "assistant"}
-                if reply.get("tool_calls"):
-                    message["content"] = None
-                    message["tool_calls"] = reply["tool_calls"]
+                with state._lock:
+                    recorded = state.recorded_reply
+                if recorded is not None:
+                    message = {"role": "assistant", "content": recorded}
                 else:
-                    message["content"] = reply.get("content", "hermetic-ok")
+                    reply = script.replies[-1] if script.replies else {"content": "hermetic-ok"}
+                    message = {"role": "assistant"}
+                    if reply.get("tool_calls"):
+                        message["content"] = None
+                        message["tool_calls"] = reply["tool_calls"]
+                    else:
+                        message["content"] = reply.get("content", "hermetic-ok")
 
                 if body.get("stream"):
                     chunks: list[dict[str, Any]] = []
-                    if reply.get("tool_calls"):
-                        first = reply["tool_calls"][0]
+                    if message.get("tool_calls"):
+                        first = message["tool_calls"][0]
                         fn = first.get("function") or {}
                         name = str(fn.get("name") or "")
                         arguments = fn.get("arguments")

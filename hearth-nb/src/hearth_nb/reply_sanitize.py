@@ -14,6 +14,14 @@ _TOOL_JSON_NAME = re.compile(
 _FAILED_FETCH_AS_ANSWER = re.compile(
     r"(?i)^(?:content from https?://[^\n]+:\s*)?(?:could not fetch|web research blocked)",
 )
+_HARMONY_FINAL = re.compile(
+    r"<\|channel\|>\s*final\s*<\|message\|>\s*(.*)\s*\Z",
+    re.DOTALL | re.IGNORECASE,
+)
+_HARMONY_ANALYSIS_BLOCK = re.compile(
+    r"<\|channel\|>\s*(?:analysis|commentary)\s*<\|message\|>.*?(?=<\|channel\|>|\Z)",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 def fold_typographic_apostrophes(text: str) -> str:
@@ -37,6 +45,19 @@ def reply_contains_raw_tool_call(text: str) -> bool:
     return False
 
 
+def strip_harmony_channel_artifacts(text: str) -> str:
+    """Keep only the final Harmony channel body when gpt-oss leaks template tokens."""
+    cleaned = (text or "").strip()
+    if not cleaned or "<|channel|>" not in cleaned:
+        return text
+    match = _HARMONY_FINAL.search(cleaned)
+    if match:
+        return match.group(1).strip()
+    stripped = _HARMONY_ANALYSIS_BLOCK.sub("", cleaned)
+    stripped = _TOOL_OPEN.sub("", stripped).strip()
+    return stripped if stripped else text
+
+
 _SOURCE_MSG_ID_LEAK = re.compile(r"\bsource message id\b", re.IGNORECASE)
 
 
@@ -44,6 +65,7 @@ def sanitize_assistant_reply(reply: str) -> str:
     from hearth_nb.web_content_sanitize import strip_untrusted_markers_from_reply
 
     text = strip_untrusted_markers_from_reply(reply.strip())
+    text = strip_harmony_channel_artifacts(text)
     if _SOURCE_MSG_ID_LEAK.search(text):
         return (
             "I couldn't set that reminder from here. Try again from Telegram, "
@@ -64,4 +86,7 @@ def sanitize_assistant_reply(reply: str) -> str:
             "I couldn't load that web page. Try again with a direct link "
             "or a more specific search."
         )
-    return cleaned.strip() if cleaned != text else reply
+    # Harmony/tool stripping works on ``text``; do not return the pre-strip ``reply``.
+    if cleaned.strip() != (reply or "").strip():
+        return cleaned.strip()
+    return reply
