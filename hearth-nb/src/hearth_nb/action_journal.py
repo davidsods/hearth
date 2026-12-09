@@ -391,11 +391,18 @@ def record_non_undoable(
     )
 
 
+def _default_data_dir() -> Path:
+    """Env override, else the configured settings dir (never a cwd-relative ``data``)."""
+    env = os.environ.get("HEARTH_DATA_DIR", "").strip()
+    if env:
+        return Path(env).expanduser()
+    from hearth_nb.app import load_settings
+
+    return Path(load_settings().data_dir).expanduser()
+
+
 def _memory_store(data_dir: Path | None) -> HearthDbStore:
-    if data_dir is not None:
-        return hearth_db_store(data_dir)
-    dd = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
-    return hearth_db_store(dd)
+    return hearth_db_store(data_dir if data_dir is not None else _default_data_dir())
 
 
 def _apply_preference_inverse(inv: dict[str, Any], *, data_dir: Path | None) -> bool:
@@ -512,7 +519,7 @@ def apply_inverse(row: JournalRow, *, data_dir: Path | None = None) -> bool:
         inv = {**inv, "chat_id": row.chat_id}
         return _apply_list_inverse(inv, action_type=row.action_type)
     if row.action_type.startswith("reminder_"):
-        dd = data_dir or Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+        dd = data_dir or _default_data_dir()
         return _apply_reminder_inverse(inv, action_type=row.action_type, data_dir=dd)
     return False
 

@@ -484,9 +484,19 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
     if not col_token:
         return None
     index = resolve_column_index(table, col_token)
-    if index is None:
-        return None
-    return SheetQuery(op=op, column_index=index)
+    if index is not None:
+        return SheetQuery(op=op, column_index=index)
+    if letter_match:
+        # In "sales column in this CSV", "in" looks like a column letter.
+        # Recover the header immediately before "column" when the token is invalid.
+        prefix = text[:letter_match.start()].rstrip()
+        by_header_length = sorted(
+            enumerate(table.headers), key=lambda col: len(col[1]), reverse=True
+        )
+        for index, header in by_header_length:
+            if header and re.search(rf"(?<!\w){re.escape(header)}$", prefix, re.IGNORECASE):
+                return SheetQuery(op=op, column_index=index)
+    return None
 
 
 def parse_model_sheet_query(raw: str, table: TableData) -> SheetQuery | None:

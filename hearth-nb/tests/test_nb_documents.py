@@ -6,13 +6,16 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from nanobot.providers.base import LLMResponse
 
 from hearth_nb.app import chat, load_settings
 import hearth_nb.app as app_mod
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.documents.extract import extract_local_document
+from hearth_nb.documents.grounding import literal_document_token
 from hearth_nb.documents import ingest as ingest_mod
 from hearth_nb.documents.limits import COULD_NOT_READ, TIMEOUT_REPLY, oversize_reply
 from hearth_nb.documents import pipeline as pipeline_mod
@@ -25,6 +28,7 @@ from hearth_nb.documents.pipeline import (
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.egress import maybe_install_egress_logger, stop_egress_sampler
+from hearth_nb.tracing import get_tracing
 from document_fixtures import build_text_pdf, write_docx, write_pptx, write_xlsx
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
@@ -73,6 +77,7 @@ def assert_not_false_document_miss(reply: str, prompt: str, needle: str) -> None
 _ROUNDTRIP_FIXTURES = (
     Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "roundtrip"
 )
+_SHORT_PDF_CAPTION = "What token string appears in this PDF? Reply with only that token."
 
 
 @pytest.fixture
@@ -498,6 +503,58 @@ def test_roundtrip_fixture_pdf_needle_reaches_model(
     combined = _combined_user_prompt(fake_ollama)
     assert token in prompt_mod.excerpt_from_rendered_document(combined)
     assert token in reply
+
+
+@pytest.mark.parametrize(
+    "model_reply", ["Token: hearth-roundtrip-doc-pdf", "I could not find it."]
+)
+def test_hea210_short_pdf_recovers_literal_token_after_model_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_reply: str,
+) -> None:
+    _settings_env(monkeypatch, tmp_path, "http://127.0.0.1:11434")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    settings = load_settings()
+    model_chat = AsyncMock(return_value=LLMResponse(content=model_reply))
+    monkeypatch.setattr(app_mod.HearthOllamaProvider, "chat_stream_with_retry", model_chat)
+    fixture = _ROUNDTRIP_FIXTURES / "hearth-roundtrip-sample.pdf"
+    upload = tmp_path / fixture.name
+    upload.write_bytes(fixture.read_bytes())
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings,
+            "chat-he210-short-pdf",
+            _SHORT_PDF_CAPTION,
+            InboundDocument(filename=upload.name, file_key="hea210", path=upload),
+        )
+    )
+    model_chat.assert_awaited_once()
+    assert not model_chat.call_args.kwargs.get("tools")
+    assert reply == f"I read {fixture.name} (the full text).\n\nhearth-roundtrip-doc-pdf"
+    runtime = get_tracing(settings)
+    assert runtime is not None
+    [turn] = runtime.store.recent_turns()
+    assert turn["channel"] == "telegram"
+    assert turn["user_message"] == _SHORT_PDF_CAPTION
+    assert turn["final_reply"] == reply
+    assert turn["tools_invoked"] == []
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "partial", "caption", "expected"),
+    [
+        (" Alpha_42\n", False, _SHORT_PDF_CAPTION, "Alpha_42"),
+        ("Alpha_42", True, _SHORT_PDF_CAPTION, None),
+        ("Alpha_42\nBeta_43", False, _SHORT_PDF_CAPTION, None),
+        ("Alpha_42", False, "What does this file say?", None),
+    ],
+)
+def test_literal_document_token_requires_an_unambiguous_exact_request(
+    excerpt: str, partial: bool, caption: str, expected: str | None,
+) -> None:
+    assert literal_document_token(
+        caption, document_excerpt=excerpt, read_was_partial=partial
+    ) == expected
 
 
 def test_he210_roundtrip_sample_pdf_read_in_full_not_partial_prompt(

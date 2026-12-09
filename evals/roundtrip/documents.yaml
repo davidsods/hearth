@@ -4,7 +4,7 @@ name: documents
 cases:
   - name: doc-txt-needle
     document: tests/fixtures/roundtrip/hearth-roundtrip-sample.txt
-    caption: "What is the Token value in this document? Reply with only the token string."
+    caption: "What is the Marker value in this document? Reply with only the marker string."
     expect_regex: "hearth-roundtrip-doc-txt"
     max_latency_s: 90
     expect_no_tools: true

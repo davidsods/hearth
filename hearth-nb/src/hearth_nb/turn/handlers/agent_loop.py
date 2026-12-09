@@ -168,6 +168,27 @@ class AgentLoopHandler:
                             allow_retry=False,
                         )
                 result.final_content = grounded
+
+            if ctx.doc_view is not None and not registry.tool_names:
+                from hearth_nb.documents.grounding import literal_document_token
+                from hearth_nb.finalize_reply import finalize_turn_reply
+
+                literal = literal_document_token(
+                    ctx.user_text,
+                    document_excerpt=ctx.doc_view.excerpt,
+                    read_was_partial=ctx.doc_view.read_was_partial,
+                )
+                # The model can miss a standalone token or prefix it with a label that
+                # triggers credential redaction. Validate the literal as a reply itself.
+                if literal is not None and result.final_content != literal:
+                    checked = finalize_turn_reply(
+                        ctx.user_text,
+                        literal,
+                        tool_results=state.tool_results,
+                        system_prompt=composed,
+                    )
+                    if checked == literal:
+                        result.final_content = checked
         finally:
             await cleanup_agent_loop_turn(ctx)
 
