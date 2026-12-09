@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -112,27 +114,52 @@ def test_refuses_file_swapped_after_lookup(
     assert _turn("what does it say?") is None
 
 
+@pytest.mark.parametrize("failure", ["interrupted", "growing source"])
 def test_failed_copy_preserves_staged_documents(
-    folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
+    failure: str, folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     allowed, _ = folders
-    shared = load_settings().data_dir / "inbound-tmp"
+    settings = load_settings()
+    shared = settings.data_dir / "inbound-tmp"
     shared.mkdir(parents=True)
     staged = shared / "trip.txt"
     staged.write_text("Already staged")
-    partial_copies = []
+    read_sizes = []
 
-    def fail_mid_copy(source, target):
-        partial_copies.append(Path(target.name))
-        target.write(source.read(4))
-        raise OSError("copy interrupted")
+    def read(size: int) -> bytes:
+        read_sizes.append(size)
+        if failure == "interrupted" and len(read_sizes) == 2:
+            raise OSError("copy interrupted")
+        # The descriptor starts below the limit, but the fake stream never reaches EOF.
+        assert len(read_sizes) <= 4
+        return b"x" * min(size, 1024)
 
-    monkeypatch.setattr(file_read_turn.shutil, "copyfileobj", fail_mid_copy)
+    @contextmanager
+    def open_source(*args, **kwargs):
+        with open(*args, **kwargs) as source:
+            wrapped = Mock(wraps=source)
+            wrapped.read.side_effect = read
+            yield wrapped
+
+    monkeypatch.setattr(file_read_turn, "open", open_source, raising=False)
     turn = _turn(f"read {allowed / staged.name}")
-    assert turn.reply == file_read_turn.COULD_NOT_READ and turn.view is None
-    assert len(partial_copies) == 1 and partial_copies[0].parent.parent == shared
+    if failure == "interrupted":
+        assert turn.reply == file_read_turn.COULD_NOT_READ
+        assert len(read_sizes) == 2
+    else:
+        assert turn.reply == file_read_turn.oversize_reply(settings.document_max_bytes)
+        assert read_sizes == [4001, 2977, 1953, 929]
+    assert turn.view is None
+    assert _turn("what does it say?") is None
     assert staged.read_text() == "Already staged"
     assert list(shared.iterdir()) == [staged]
+
+
+def test_reads_file_at_byte_limit(folders: tuple[Path, Path]) -> None:
+    allowed, _ = folders
+    (allowed / "limit.txt").write_bytes(b"x" * load_settings().document_max_bytes)
+    turn = _turn("read limit.txt")
+    assert turn.reply is None and turn.view is not None
 
 
 def test_find_then_ask_through_chat(

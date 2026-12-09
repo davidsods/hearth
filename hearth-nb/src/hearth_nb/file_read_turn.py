@@ -11,7 +11,6 @@ import fcntl
 import hashlib
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -157,7 +156,13 @@ def _copy_local_file(path: Path, copy: Path, roots: list[Path], max_bytes: int) 
         if info.st_size > max_bytes:
             return oversize_reply(max_bytes)
         with copy.open("xb") as target:
-            shutil.copyfileobj(source, target)
+            remaining = max_bytes
+            # Read one byte past the budget to distinguish EOF from an oversized file.
+            while chunk := source.read(min(64 * 1024, remaining + 1)):
+                if len(chunk) > remaining:
+                    return oversize_reply(max_bytes)
+                target.write(chunk)
+                remaining -= len(chunk)
     return None
 
 
