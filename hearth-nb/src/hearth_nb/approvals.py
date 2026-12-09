@@ -114,22 +114,15 @@ def pending_confirm_delivered(pending: "PendingAction") -> bool:
 def parse_bound_confirmation(text: str) -> tuple[bool, str | None] | None:
     """Return ``(approved, approval_id or None)``. None when ``text`` is not a confirmation."""
     t = text.strip()
-    match = _BOUND_CONFIRMATION_PERSISTED.match(t)
-    legacy_match = False
-    if not match:
-        pattern = _bound_confirmation_pattern()
-        match = pattern.match(t)
-        if (
-            not match
-            and not persisted_approvals_enabled()
-            and pattern is _BOUND_CONFIRMATION_LEGACY
-        ):
-            match = _BOUND_CONFIRMATION_LEGACY.match(t)
-            legacy_match = match is not None
+    pattern = _bound_confirmation_pattern()
+    match = pattern.match(t)
+    legacy_match = bool(match and pattern is _BOUND_CONFIRMATION_LEGACY)
+    if not match and pattern is _BOUND_CONFIRMATION_LEGACY:
+        match = _BOUND_CONFIRMATION_PERSISTED.match(t)
     if match:
         word = match.group(1).lower()
         action_id = match.group(2)
-        if legacy_match:
+        if not persisted_approvals_enabled() and legacy_match:
             action_id = action_id.lower()
         return (word in {"y", "yes"}, action_id)
     decision = parse_confirmation(text)
@@ -668,6 +661,16 @@ class ApprovalGate:
                 approval_id,
                 str(tool_args.get("event_id") or ""),
             )
+        if action_type != "run_shortcut":
+            delivered_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            store.update_extra(
+                approval_id,
+                {
+                    **extra,
+                    "confirm_shown": True,
+                    "confirm_delivered_at": delivered_at,
+                },
+            )
         if _organize_binding(action_type):
             return _approval_prompt_text(
                 impact, description, replaced_summary=replaced, approval_id=approval_id
@@ -901,7 +904,7 @@ class ApprovalGate:
             )
         if not approved:
             return self._legacy_deny_pending(chat_id, pending)
-        if pending.action_type == "run_shortcut" and not pending_confirm_delivered(pending):
+        if not pending_confirm_delivered(pending):
             return _shortcut_confirm_reply(pending)
         return self.execute_approved(chat_id)
 
@@ -1033,7 +1036,19 @@ class ApprovalGate:
                 f"({pending.impact.value}): {pending.summary}\n\n"
                 f"Reply **yes:{pending.action_id}** to proceed, or **no** to cancel."
             )
-        if pending.action_type == "run_shortcut" and not pending_confirm_delivered(pending):
+        row = self._store.get_by_id(pending.action_id)  # type: ignore[union-attr]
+        if row is not None and row.status == ApprovalStatus.PENDING.value:
+            from hearth_nb.approvals_store import _parse_iso, _utc_now
+
+            if _parse_iso(row.expires_at) < _utc_now():
+                kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
+                    pending.action_id,
+                    chat_id=str(chat_id),
+                    user_id=user_id,
+                )
+                if kind == "expired":
+                    return _EXPIRED_MESSAGE
+        if not pending_confirm_delivered(pending):
             return _shortcut_confirm_reply(pending)
         kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
             chat_id=str(chat_id),

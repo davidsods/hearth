@@ -24,6 +24,7 @@ from hearth_nb.file_organize import (
     set_organize_roots_for_tests,
     set_trash_dir_for_tests,
 )
+from hearth_nb.file_organize_plan import format_bound_plan_summary
 from hearth_nb.tools.file_organize import ApplyFileOrganizePlanTool
 from hearth_nb.tools.gated import ApprovalGatedTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
@@ -301,3 +302,52 @@ def test_destination_race(env, monkeypatch, op):
         original, racer = trash / src.name, src
     assert original.read_text() == "original"
     assert racer.read_text() == "racer"
+
+
+def test_organize_plain_yes_before_confirm_delivered_not_executed(
+    env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "confirm-guard.db"))
+    src = env / "guard.txt"
+    src.write_text("stay")
+    steps, digest = build_bound_plan_payload(
+        [{"op": "move", "from": str(src), "to": str(env / "Hold")}]
+    )
+    gate.request(
+        "chat-guard",
+        action_type="apply_file_organize_plan",
+        impact=ImpactTag.DESTRUCTIVE,
+        summary=format_bound_plan_summary(steps),
+        payload={
+            BOUND_PLAN_PAYLOAD_KEY: steps,
+            BOUND_HASH_PAYLOAD_KEY: digest,
+        },
+        user_id="user-guard",
+    )
+    row = gate.store.get_pending_for_chat("chat-guard")
+    assert row is not None
+    gate.store.update_extra(
+        row.id,
+        {**row.extra, "confirm_shown": False, "confirm_delivered_at": ""},
+    )
+    runs: list[str] = []
+
+    gate.register_executor(
+        "apply_file_organize_plan",
+        lambda payload: runs.append("ran") or "moved 1 of 1",
+    )
+    out = gate.handle_user_reply("chat-guard", "yes", user_id="user-guard")
+    assert out is not None
+    assert runs == []
+    assert src.exists() and src.read_text() == "stay"
+
+
+def test_legacy_bound_yes_uppercase_hex_id_normalized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hearth_nb.approvals import parse_bound_confirmation
+
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "0")
+    monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "0")
+    assert parse_bound_confirmation("yes:ABCDEF01") == (True, "abcdef01")
