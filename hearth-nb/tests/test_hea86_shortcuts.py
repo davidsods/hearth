@@ -648,15 +648,13 @@ def test_shortcut_stdout_redacted_as_untrusted_output(monkeypatch: pytest.Monkey
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
     secret = "shortcut-stdout-secret"
     fake = _FakeShortcutsRunner(
-        run_stdout=(
-            "Bearer " + secret + "\ntoken=sk-fake-shortcut-stderr-line-secret\n" + ("n" * 20_000)
-        ),
-        run_stderr="token=sk-fake-shortcut-stderr-other-secret",
+        run_stdout="Bearer " + secret + "\ntoken=stderr-secret\n" + ("n" * 20_000),
+        run_stderr="token=also-stderr-secret",
     )
     set_shortcuts_runner_for_tests(fake)
     out = asyncio.run(_run_shortcut(name="Hearth Test"))
     assert secret not in out
-    assert "sk-fake-shortcut-stderr" not in out
+    assert "stderr-secret" not in out
     assert "Bearer <REDACTED>" in out
     assert "token=<REDACTED>" in out
     assert UNTRUSTED_SHORTCUT_OUTPUT_MARK in out

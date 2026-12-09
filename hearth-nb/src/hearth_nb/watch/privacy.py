@@ -8,9 +8,6 @@ from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 from hearth_nb.secret_redaction import redact_secrets
 
 PAGE_URL = re.compile(r"https?://[^\s<>\"']+", re.I)
-_PATH_CREDENTIAL_ASSIGNMENT = re.compile(
-    r"(?i)(?:^|/)(?:token|api[_-]?key|key|secret|password|passwd|pwd|auth|sig|signature)=([^/?#]+)"
-)
 _CREDENTIAL_PARAMS = frozenset(
     "token key apikey apitoken secret secretkey password passwd pwd passphrase auth authorization "
     "accesskey accesstoken refreshtoken idtoken authtoken bearer credential credentials "
@@ -26,8 +23,6 @@ def url_has_credentials(parts: SplitResult) -> bool:
     if parts.username is not None:
         return True
     path = unquote(parts.path)
-    if _PATH_CREDENTIAL_ASSIGNMENT.search(path):
-        return True
     if redact_secrets(path) != path:
         return True
     # Some servers also accept semicolons as query separators.

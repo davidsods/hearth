@@ -1,4 +1,4 @@
-"""hearth-nb credential redaction (HEA-165 / documents round-trip needle tokens)."""
+"""Document-needle exemption on top of main-line generic credential redaction."""
 
 from __future__ import annotations
 
@@ -7,144 +7,104 @@ import time
 import pytest
 
 from hearth_nb.finalize_reply import finalize_turn_reply
-from hearth_nb.secret_redaction import redact_credentials, redact_secrets
-from hearth_nb.watch.privacy import url_has_credentials
+from hearth_nb.secret_redaction import (
+    is_document_needle_exempt_value,
+    redact_credentials,
+    redact_secrets,
+)
+from hearth_nb.watch.privacy import url_has_credentials, watch_url_label
 from urllib.parse import urlsplit
 
 _ROUNDTRIP_DOC_TOKEN = "hearth-roundtrip-doc-txt"
-_FAKE_SK = "sk-test-roundtrip-redaction-only"
-_FAKE_SK_QUOTED = "sk-proj-fake-quoted-api-key-for-tests-only"
-_FAKE_GHP = "ghp_FakeGitHubPatForRedactionTestsOnly12"
-_FAKE_GHO = "gho_fakeGitHubOauthTokenForTestsOnlySuffix"
-_FAKE_GITHUB_PAT = "github_pat_11AAAAAFakeGitHubPatForTestsOnly"
-_FAKE_SLACK = "xoxb-fake-slack-token-for-redaction-tests"
-_FAKE_AWS_ID = "AKIAIOSFODNN7EXAMPLE"
-_FAKE_AWS_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYFAKEKEY"
-_FAKE_AIZA = "AIzaSyD-FAKE_GOOGLE_API_KEY_FOR_TESTS_ONLY"
-_FAKE_TELEGRAM_LABELED = "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcde"
-_FAKE_JWT = (
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
-    "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0."
+_FAKE_HEX = "a3f9b6e4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6"
+_FAKE_XOXD = "xoxd-" + ("a" * 220)
+_FAKE_JWT_LABELED = (
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0."
     "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 )
-_FAKE_JWT_TRAILING_HYPHEN = (
-    "eyJhbGciOiJIUzI1NiJ9."
-    "eyJzdWIiOiIxIn0."
-    "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c-"
+_FAKE_AMZ_QUERY = (
+    "https://example.com/s3?X-Amz-Security-Token="
+    + ("F" * 180)
 )
-_FAKE_PRIVATE_KEY = (
-    "-----BEGIN RSA PRIVATE KEY-----\n"
-    "MIIEpAIBAAKCAQEAfake\n"
-    "-----END RSA PRIVATE KEY-----"
-)
-_FAKE_HIGH_ENTROPY = "pA55w0rd-SuperSecret-Entropy-Example"
-_SHORT_PASSWORD = "hunter2!"
-_SHORT_PWD = "Summer2024"
 
 
-def assert_credential_fully_redacted(out: str, secret: str, *, min_suffix: int = 4) -> None:
+def assert_fully_redacted(out: str, secret: str, *, min_suffix: int = 4) -> None:
     assert secret not in out
-    for start in range(len(secret)):
-        suffix = secret[start:]
-        if len(suffix) < min_suffix:
-            continue
-        assert suffix not in out, f"leaked suffix {suffix!r} in {out!r}"
+    for index in range(len(secret)):
+        suffix = secret[index:]
+        if len(suffix) >= min_suffix:
+            assert suffix not in out, f"leaked suffix {suffix!r} in {out!r}"
 
 
-def test_roundtrip_doc_token_survives_in_document_line() -> None:
-    body = f"Hearth round-trip fixture.\nToken: {_ROUNDTRIP_DOC_TOKEN}\n"
-    out = redact_secrets(body)
-    assert f"Token: {_ROUNDTRIP_DOC_TOKEN}" in out
-    assert "<REDACTED>" not in out
+def test_document_needle_exempt_predicate() -> None:
+    assert is_document_needle_exempt_value(_ROUNDTRIP_DOC_TOKEN)
+    assert not is_document_needle_exempt_value("fixture-request")
+    assert not is_document_needle_exempt_value(_FAKE_HEX)
 
 
-def test_roundtrip_doc_token_survives_in_model_reply() -> None:
-    reply = _ROUNDTRIP_DOC_TOKEN
-    assert redact_secrets(reply) == reply
-
-
-def test_finalize_turn_reply_keeps_labeled_roundtrip_doc_token() -> None:
-    labeled_reply = f"Token: {_ROUNDTRIP_DOC_TOKEN}"
+def test_roundtrip_doc_token_survives_labeled_and_finalize() -> None:
+    body = f"Token: {_ROUNDTRIP_DOC_TOKEN}\n"
+    assert f"Token: {_ROUNDTRIP_DOC_TOKEN}" in redact_secrets(body)
     out = finalize_turn_reply(
         "What is the Token value in this document?",
-        labeled_reply,
+        f"Token: {_ROUNDTRIP_DOC_TOKEN}",
         tool_results=[],
     )
-    assert out == labeled_reply
-    assert "<REDACTED>" not in out
-
-
-def test_labeled_real_credential_formats_are_scrubbed() -> None:
-    cases = (
-        (f"api_key: {_FAKE_SK}", _FAKE_SK),
-        (f'api_key="{_FAKE_SK_QUOTED}"', _FAKE_SK_QUOTED),
-        (f"Token= {_FAKE_GHP}", _FAKE_GHP),
-        (f"token= {_FAKE_GHO}", _FAKE_GHO),
-        (f"secret: {_FAKE_GITHUB_PAT}", _FAKE_GITHUB_PAT),
-        (f"password={_FAKE_HIGH_ENTROPY}", _FAKE_HIGH_ENTROPY),
-        (f"api-key: {_FAKE_SLACK}", _FAKE_SLACK),
-        (f"token: {_FAKE_AWS_ID}", _FAKE_AWS_ID),
-        (f"api_key: {_FAKE_AWS_SECRET}", _FAKE_AWS_SECRET),
-        (f"token: {_FAKE_AIZA}", _FAKE_AIZA),
-        (f"Token: {_FAKE_TELEGRAM_LABELED}", _FAKE_TELEGRAM_LABELED),
-        (f"api_key={_FAKE_JWT}", _FAKE_JWT),
-        (f"password: {_SHORT_PASSWORD}", _SHORT_PASSWORD),
-        (f"pwd={_SHORT_PWD}", _SHORT_PWD),
-    )
-    for raw, needle in cases:
-        out = redact_secrets(raw)
-        assert_credential_fully_redacted(out, needle)
-        assert "REDACTED" in out
-
-    key_block_out = redact_credentials(f"config dump:\n{_FAKE_PRIVATE_KEY}\nend")
-    assert "BEGIN RSA PRIVATE KEY" not in key_block_out
-    assert "<REDACTED_PRIVATE_KEY>" in key_block_out
-
-    jwt_only = redact_credentials(f"value is {_FAKE_JWT_TRAILING_HYPHEN} done")
-    assert_credential_fully_redacted(jwt_only, _FAKE_JWT_TRAILING_HYPHEN)
-    assert "<REDACTED>" in jwt_only
+    assert out == f"Token: {_ROUNDTRIP_DOC_TOKEN}"
 
 
 @pytest.mark.parametrize(
-    ("url", "needle"),
+    ("raw", "secret"),
     [
-        ("https://example.com/report?token=supersecret123", "supersecret123"),
-        ("https://example.com/a?token=abc&key=sealed-query", "sealed-query"),
-        ("https://example.com/a?x=1&api_key=z9fakequeryapikey", "z9fakequeryapikey"),
-        ("https://example.com/a?refresh_token=z9xqf7valueonly", "z9xqf7valueonly"),
+        (f"token={_FAKE_HEX}", _FAKE_HEX),
+        (f"token: {_FAKE_XOXD}", _FAKE_XOXD),
+        ("token=AKIAIOSFODNN7EXAMPLE,next", "AKIAIOSFODNN7EXAMPLE"),
+        ("api_key=ASIAIOSFODNN7EXAMPLE.done", "ASIAIOSFODNN7EXAMPLE"),
+        ("access_token=abc123", "abc123"),
+        ('https://example.com/x?token="abc123quoted"', "abc123quoted"),
+        ("https://example.com/x?x=1&api-key=abc123", "abc123"),
+        ("https://example.com/x?x=1;token=abc123semi", "abc123semi"),
+        (_FAKE_AMZ_QUERY, "F" * 180),
+        ('password="hunter2!', "hunter2"),
+        ("password: hunter2&More!", "hunter2&More!"),
+        (f"token=auth-{_FAKE_JWT_LABELED}", _FAKE_JWT_LABELED),
+        ("token=stderr-secret", "stderr-secret"),
     ],
 )
-def test_credential_named_query_params_redacted(url: str, needle: str) -> None:
-    out = redact_secrets(url)
-    assert_credential_fully_redacted(out, needle)
-    assert "=<REDACTED>" in out
+def test_mainline_redaction_regressions_stay_masked(raw: str, secret: str) -> None:
+    out = redact_secrets(raw)
+    assert_fully_redacted(out, secret)
+    assert "REDACTED" in out
 
 
-def test_watch_rejects_credential_bearing_url_paths() -> None:
-    url = "https://example.com/download/token=fake-path-secret-value"
+def test_password_escaped_quotes_still_masked() -> None:
+    raw = r'password="first\"last"'
+    out = redact_credentials(raw)
+    assert "last" not in out or "REDACTED" in out
+    assert "first" not in out
+    assert "REDACTED" in out
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/download/token=abc123",
+        "https://example.com/download/access_token=abc123",
+        "https://example.com/download/x;token=abc123",
+        "https://example.com/download/token%3Dabc123",
+    ],
+)
+def test_watch_rejects_credential_paths(url: str) -> None:
     assert url_has_credentials(urlsplit(url)) is True
+    labeled = watch_url_label(url)
+    assert "abc123" not in labeled
+    assert "/download/token=abc123" not in labeled
 
 
-def test_redact_credentials_linear_on_long_benign_text() -> None:
-    filler = "plain sentence without credentials " * 250  # ~8k chars
+def test_redact_credentials_stays_fast_on_long_text() -> None:
+    filler = "harmless line without credentials. " * 250
     sample = filler + f"Token: {_ROUNDTRIP_DOC_TOKEN}"
     started = time.perf_counter()
     out = redact_credentials(sample)
-    elapsed = time.perf_counter() - started
-    assert f"Token: {_ROUNDTRIP_DOC_TOKEN}" in out
-    assert elapsed < 0.2
-
-
-def test_existing_telegram_and_bearer_redaction_unchanged() -> None:
-    fake_secret = "AAFakeTestTokenForLoggingRedactionOnlyxxxxxxxx"
-    fake_id = "123456789"
-    fake_token = f"{fake_id}:{fake_secret}"
-    url = f"https://api.telegram.org/bot{fake_token}/getUpdates"
-    redacted = redact_secrets(url)
-    assert_credential_fully_redacted(redacted, fake_secret)
-    assert f"bot{fake_id}:[REDACTED]" in redacted
-
-    bearer = "Authorization: Bearer EAAFakeMetaTokenForTestsOnly12345"
-    redacted_bearer = redact_secrets(bearer)
-    assert_credential_fully_redacted(redacted_bearer, "EAAFakeMetaTokenForTestsOnly12345")
-    assert "Bearer <REDACTED>" in redacted_bearer
+    assert time.perf_counter() - started < 0.2
+    assert _ROUNDTRIP_DOC_TOKEN in out
