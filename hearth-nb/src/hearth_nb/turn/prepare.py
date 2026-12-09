@@ -56,10 +56,52 @@ async def prepare_turn_context(
         if settings.thread_history_enabled
         else None
     )
-    if approval_gate is None and skill_loader.skills_enabled_from_env():
-        from hearth_nb.channels.telegram_approvals import approval_gate_for
+    if approval_gate is None:
+        from hearth_nb.approvals import persisted_approvals_enabled
+        from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
-        approval_gate = approval_gate_for(settings)
+        if (
+            skill_loader.skills_enabled_from_env()
+            or nb_shortcuts_enabled()
+            or persisted_approvals_enabled()
+        ):
+            from hearth_nb.channels.telegram_approvals import approval_gate_for
+
+            approval_gate = approval_gate_for(settings)
+    if approval_gate is not None:
+        from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
+
+        parsed_bound = parse_bound_confirmation(user_text)
+        if parsed_bound is not None and parsed_bound[1] is not None:
+            bound_reply = approval_gate.handle_user_reply(
+                chat_id,
+                user_text,
+                user_id=str(user_id or current_approval_user_id(chat_id)),
+            )
+            if bound_reply is not None:
+                ctx = TurnContext(
+                    user_text=user_text,
+                    settings=settings,
+                    config=config,
+                    chat_id=chat_id,
+                    trace_channel=trace_channel,
+                    history=history,
+                    turn_route=turn_route or TurnRoute(),
+                    provider=provider,
+                    registry=registry or ToolRegistry(),
+                    approval_gate=approval_gate,
+                    state=integrity_state or TurnIntegrityState(user_text=user_text),
+                    prior_messages=prior_messages,
+                    channel_deliveries=channel_deliveries,
+                    system_prompt=system_prompt,
+                    model_user_text=model_user_text,
+                    doc_view=None,
+                    file_context=None,
+                    source_message_id=source_message_id,
+                    reply_target_text=reply_target_text,
+                    user_id=user_id,
+                )
+                return ctx, bound_reply, False, None
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         from hearth_nb.approvals import current_approval_user_id
 

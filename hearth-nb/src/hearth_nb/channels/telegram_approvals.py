@@ -23,10 +23,25 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
     if gate is None:
         get_hearth_db(settings.data_dir)
         db = resolve_hearth_db_path(settings.data_dir)
+        from hearth_nb.tools.shortcuts import (
+            nb_shortcuts_enabled,
+            register_shortcut_gate_executor,
+            try_open_shortcuts_approvals_store,
+        )
+
         if persisted_approvals_enabled():
             gate = ApprovalGate(ApprovalsStore.open(db_path=db))
+        elif nb_shortcuts_enabled():
+            store = try_open_shortcuts_approvals_store(settings.data_dir)
+            if store is None:
+                gate = ApprovalGate(PendingApprovalStore(db))
+                gate._shortcuts_store_unavailable = True  # type: ignore[attr-defined]
+            else:
+                gate = ApprovalGate(store)
         else:
             gate = ApprovalGate(PendingApprovalStore(db))
+        if nb_shortcuts_enabled() and not getattr(gate, "_shortcuts_store_unavailable", False):
+            register_shortcut_gate_executor(gate)
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():

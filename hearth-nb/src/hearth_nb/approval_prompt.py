@@ -144,10 +144,10 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))
         if name and rendered is not None:
-            return f"Run Apple Shortcut {name!r} with input {rendered}"
+            return f"Run {name!r} with input {rendered}? yes/no"
         if name:
-            return f"Run Apple Shortcut {name!r}"
-        return "Run Apple Shortcut"
+            return f"Run {name!r}? yes/no"
+        return "Run shortcut? yes/no"
     args_text = format_pending_tool_args(kwargs)
     if args_text:
         return f"Run {tool_name}: {args_text}"
