@@ -77,6 +77,12 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
 
     if nb_contacts_enabled():
         tools.extend(contacts_tools())
+    from hearth_nb.directions.runtime import nb_directions_enabled
+
+    if nb_directions_enabled():
+        from hearth_nb.tools.directions import directions_tools
+
+        tools.extend(directions_tools())
     from hearth_nb.mail.flags import nb_mail_read_enabled
 
     if nb_mail_read_enabled():
