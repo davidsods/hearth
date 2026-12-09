@@ -1,0 +1,135 @@
+"""HEA-225 regression for numbered sections in long stored documents."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from hearth_nb import app
+from hearth_nb.app import load_settings
+from hearth_nb.context_budget import document_excerpt_char_budget
+from hearth_nb.document_memory import document_memory_store
+from hearth_nb.document_turn import document_view_for_chat_turn
+from hearth_nb.documents.ingest import ingest_inbound_document
+from hearth_nb.documents.pipeline import deliver_inbound_document_turn
+from hearth_nb.documents.prompt import (
+    DocumentView,
+    excerpt_from_rendered_document,
+    select_relevant_excerpt,
+)
+from hearth_nb.documents.types import InboundDocument
+from hearth_nb.turn_policy import route_turn
+
+_FIXTURE = Path(__file__).parent / "fixtures" / "hea225" / "long-sections.txt"
+
+
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> app.HearthSettings:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_HEARTH_DB", str(tmp_path / "hearth.db"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "8192")
+    monkeypatch.setenv("HEARTH_NB_DOCUMENT_QA_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_DOC_FOLLOWUP_ENABLED", "1")
+    return load_settings()
+
+
+@pytest.fixture
+def inbound_document(tmp_path: Path) -> InboundDocument:
+    path = tmp_path / _FIXTURE.name
+    path.write_bytes(_FIXTURE.read_bytes())
+    return InboundDocument(filename=path.name, file_key="long-sections", path=path)
+
+
+@pytest.mark.parametrize(
+    ("flag_enabled", "question", "section", "marker", "start_segment"),
+    [
+        (True, "What is the marker word in section 2?", 2, "VERMILION-6072", 2),
+        (True, "Which marker word is in section 3?", 3, "COBALT-2082", 6),
+        (False, "What is the marker word in section 2?", 1, "ORCHID-4011", 0),
+    ],
+)
+def test_numbered_section_followup_uses_stored_document(
+    settings: app.HearthSettings,
+    inbound_document: InboundDocument,
+    monkeypatch: pytest.MonkeyPatch,
+    flag_enabled: bool,
+    question: str,
+    section: int,
+    marker: str,
+    start_segment: int,
+) -> None:
+    if not flag_enabled:
+        monkeypatch.setenv("HEARTH_NB_DOC_FOLLOWUP_ENABLED", "0")
+        settings = load_settings()
+    memory = document_memory_store(settings.data_dir)
+    chat_id = "hea225"
+
+    outcome = asyncio.run(
+        ingest_inbound_document(
+            settings,
+            memory,
+            chat_id,
+            "Please summarize this document.",
+            inbound_document,
+        )
+    )
+    assert outcome.ok
+    stored = memory.get_thread_document(chat_id)
+    assert stored is not None
+    assert len(stored.segments) == 13
+
+    view, _ = document_view_for_chat_turn(
+        question, settings=settings, chat_id=chat_id, turn_route=route_turn(question)
+    )
+
+    assert view is not None
+    assert view.read_was_partial
+    assert view.start_segment == start_segment
+    excerpt = excerpt_from_rendered_document(view.model_text)
+    assert excerpt.startswith(f"Section {section}: Inventory notes\nMarker word: {marker}")
+    assert len(excerpt) <= document_excerpt_char_budget(settings.ollama_num_ctx)
+    updated = memory.get_thread_document(chat_id)
+    assert updated is not None
+    assert (updated.last_segment_start, updated.last_segment_end) == (
+        view.start_segment,
+        view.end_segment,
+    )
+
+
+def test_numbered_section_in_upload_caption(
+    settings: app.HearthSettings,
+    inbound_document: InboundDocument,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_chat(
+        _question: str, *, inbound_document_view: DocumentView, **_: object
+    ) -> str:
+        return inbound_document_view.excerpt.splitlines()[1]
+
+    monkeypatch.setattr(app, "chat", fake_chat)
+    reply = asyncio.run(
+        deliver_inbound_document_turn(
+            settings, "hea225", "What is the marker word in section 2?", inbound_document
+        )
+    )
+    assert "VERMILION-6072" in reply
+
+
+@pytest.mark.parametrize(
+    "question", ["What is the deadline?", "What is the deadline in section 9?"]
+)
+def test_section_retrieval_preserves_passage_ranking_without_a_heading(question: str) -> None:
+    pages = (
+        "Section 1: Overview\n" + "Introduction. " * 50,
+        "Section 2: Schedule\nThe deadline is 15 April.\n" + "Milestones. " * 50,
+    )
+    legacy = select_relevant_excerpt(pages, question, max_chars=256, kind="pdf", pages_total=2)
+    targeted = select_relevant_excerpt(
+        pages, question, max_chars=256, kind="pdf", pages_total=2, doc_followup_enabled=True
+    )
+    assert targeted == legacy
+    assert "15 April" in targeted[0]

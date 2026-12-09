@@ -6,6 +6,8 @@ import hashlib
 import json
 import logging
 import re
+import shutil
+import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -118,6 +120,16 @@ def _load_state(path: Path) -> dict[str, Any]:
         return {}
 
 
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _folder_lock(folder: Path) -> threading.Lock:
+    """One lock per chat folder so allocation, publish and state writes never interleave."""
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(str(folder), threading.Lock())
+
+
 def _save_version(
     spec: Spec,
     folder: Path,
@@ -128,6 +140,21 @@ def _save_version(
     source_message_id: str | None,
 ) -> dict[str, Any]:
     """Stage a new version and its retry record before publishing either."""
+    with _folder_lock(folder):
+        return _save_version_locked(
+            spec, folder, as_csv=as_csv, summary=summary, marker=marker, source_message_id=source_message_id
+        )
+
+
+def _save_version_locked(
+    spec: Spec,
+    folder: Path,
+    *,
+    as_csv: bool,
+    summary: str,
+    marker: str | None,
+    source_message_id: str | None,
+) -> dict[str, Any]:
     state_path = folder / "state.json"
     # Another turn may have saved a version while this turn waited for the model.
     saved = _load_state(state_path)
@@ -138,9 +165,37 @@ def _save_version(
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     stem = re.sub(r"[^\w-]+", "-", spec.title).strip("-_")[:60] or "spreadsheet"
     version = 1
-    while list(folder.glob(f"{stem}-v{version}[.-]*")):
+    while True:
+        if not list(folder.glob(f"{stem}-v{version}[.-]*")):
+            try:  # Exclusive create makes the claim atomic even across processes.
+                (folder / f".reserve-{stem}-v{version}").mkdir(mode=0o700, exist_ok=False)
+                break
+            except FileExistsError:
+                pass
         version += 1
     base = f"{stem}-v{version}"
+    try:
+        return _stage_and_publish(
+            spec, folder, state_path, saved, turns, base,
+            as_csv=as_csv, summary=summary, marker=marker, source_message_id=source_message_id,
+        )
+    finally:
+        shutil.rmtree(folder / f".reserve-{base}", ignore_errors=True)
+
+
+def _stage_and_publish(
+    spec: Spec,
+    folder: Path,
+    state_path: Path,
+    saved: dict[str, Any],
+    turns: dict[str, Any],
+    base: str,
+    *,
+    as_csv: bool,
+    summary: str,
+    marker: str | None,
+    source_message_id: str | None,
+) -> dict[str, Any]:
     names = [f"{base}.xlsx"]
     with TemporaryDirectory(prefix=".spreadsheet-", dir=folder) as staging_dir:
         staging = Path(staging_dir)  # TemporaryDirectory creates this with mode 0700.
@@ -171,6 +226,11 @@ def _save_version(
 
 
 def _mark_delivered(state_path: Path, source_message_id: str, name: str) -> None:
+    with _folder_lock(state_path.parent):
+        _mark_delivered_locked(state_path, source_message_id, name)
+
+
+def _mark_delivered_locked(state_path: Path, source_message_id: str, name: str) -> None:
     # Reload after the upload so this update preserves any newer versions.
     saved = _load_state(state_path)
     record = saved.get("turns", {}).get(source_message_id)
