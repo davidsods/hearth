@@ -520,6 +520,17 @@ async def _disconnect_turn_client(client: Any) -> Exception | None:
     return None
 
 
+def _next_delay(interval_min: float, deadline: float | None, now: Callable[[], float]) -> float | None:
+    """Seconds to sleep before the next turn, or None when the deadline is reached."""
+    delay = max(0.0, interval_min * 60.0)
+    if deadline is None:
+        return delay
+    remaining = deadline - now()
+    if remaining <= 0:
+        return None
+    return min(delay, remaining)
+
+
 async def run_one_turn(*, client: Any, bot: str, turn: tuple[str, RoundtripCase, str], trace_source: Any, traces_path: Path, trace_wait_s: float, sleep: Callable[..., Any], secrets: Sequence[str] = ()) -> dict[str, Any]:
     kind, case, trace_msg = turn
     try:
@@ -573,11 +584,14 @@ async def soak_loop(
     session_lock: TelethonSessionLock | None = None,
     lock_wait_s: float = DEFAULT_LOCK_WAIT_MIN * 60.0,
     per_turn_connect: bool = False,
+    max_turns: int | None = None,
 ) -> None:
     pause, now = sleep or asyncio.sleep, clock or time.time
     targets = daemon_targets or soak_daemon_targets()
     resolve_daemon = detect_daemon or (lambda t: detect_serving_daemon(t))
-    started, deadline = now(), (now() + duration_min * 60.0 if duration_min else None)
+    if duration_min is not None and duration_min <= 0:
+        raise ValueError("duration_min must be positive, or None to run until stopped")
+    started, deadline = now(), (now() + duration_min * 60.0 if duration_min is not None else None)
     append_jsonl(
         paths.log_path,
         {
@@ -637,9 +651,12 @@ async def soak_loop(
                 {"type": "skipped", "ts": _iso(wall), "wall_ts": wall, "kind": kind, "reason": "session_lock_timeout"},
             )
             index += 1
-            if deadline is None or now() >= deadline:
+            if max_turns is not None and index >= max_turns:
                 break
-            await pause(max(0.0, interval_min * 60.0))
+            delay = _next_delay(interval_min, deadline, now)
+            if delay is None:
+                break
+            await pause(delay)
             continue
         connected_here = False
         outcome: dict[str, Any] | None = None
@@ -695,9 +712,12 @@ async def soak_loop(
             },
         )
         index += 1
-        if deadline is None or now() >= deadline:
+        if max_turns is not None and index >= max_turns:
             break
-        await pause(max(0.0, interval_min * 60.0))
+        delay = _next_delay(interval_min, deadline, now)
+        if delay is None:
+            break
+        await pause(delay)
 
 
 def _parser() -> argparse.ArgumentParser:

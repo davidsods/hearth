@@ -342,6 +342,119 @@ async def test_soak_loop_writes_turns(tmp_path: Path) -> None:
     assert [r for r in rows if r.get("type") == "turn"][0]["kind"] == TURN_ROTATION[0]
 
 
+def _soak_detect(paths: SoakPaths, clock: FakeClock):
+    def _detect(_targets: SoakDaemonTargets) -> tuple[str, DaemonSample, Path, Path]:
+        return "com.hearth.nb-test", DaemonSample(clock.now(), 9, 1, 50_000), paths.traces_path, paths.egress_log
+
+    return _detect
+
+
+@pytest.mark.asyncio
+async def test_soak_loop_without_duration_keeps_looping(tmp_path: Path) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+    clock = FakeClock()
+    client = FakeClient()
+
+    sleeps: list[float] = []
+
+    async def fast_sleep(s: float) -> None:
+        sleeps.append(s)
+
+    await soak_loop(
+        client=client,
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=None,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=fast_sleep,
+        detect_daemon=_soak_detect(paths, clock),
+        clock=clock.now,
+        max_turns=2,
+    )
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    turns = [row for row in rows if row.get("type") == "turn"]
+    assert len(turns) == 2
+    assert client.calls == 2
+    assert 600.0 in sleeps  # interval between turns (10 min)
+
+
+@pytest.mark.asyncio
+async def test_soak_loop_sleep_clamped_to_deadline(tmp_path: Path) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+
+    class SimClock:
+        def __init__(self) -> None:
+            self.value = 1.7e9
+
+        def now(self) -> float:
+            return self.value
+
+    sim = SimClock()
+    start = sim.value
+    sleeps: list[float] = []
+
+    async def sim_sleep(s: float) -> None:
+        sleeps.append(s)
+        sim.value += s
+
+    # Deadline (5 min) falls inside the 10 min interval.
+    await soak_loop(
+        client=FakeClient(),
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=5,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=sim_sleep,
+        detect_daemon=_soak_detect(paths, sim),
+        clock=sim.now,
+    )
+    deadline = 5 * 60.0
+    assert sleeps and max(sleeps) <= deadline
+    assert sim.value - start <= deadline + 1.0
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    assert len([r for r in rows if r.get("type") == "turn"]) == 1
+
+
+def test_next_delay_clamps_and_stops() -> None:
+    from hearth_nb_dev.telegram_soak import _next_delay
+
+    assert _next_delay(10, None, lambda: 0.0) == 600.0
+    assert _next_delay(10, 100.0, lambda: 40.0) == 60.0
+    assert _next_delay(10, 1000.0, lambda: 40.0) == 600.0
+    assert _next_delay(10, 100.0, lambda: 100.0) is None
+
+
+@pytest.mark.asyncio
+async def test_soak_loop_duration_stops_at_deadline(tmp_path: Path) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    paths.egress_log.write_text("", encoding="utf-8")
+    clock = FakeClock()
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    await soak_loop(
+        client=FakeClient(),
+        bot="@hearth_test_davidsods_bot",
+        paths=paths,
+        interval_min=10,
+        duration_min=0.01,
+        trace_wait_s=0.0,
+        token="tok",
+        sleep=fast_sleep,
+        detect_daemon=_soak_detect(paths, clock),
+        clock=clock.now,
+    )
+    rows = [json.loads(line) for line in paths.log_path.read_text(encoding="utf-8").splitlines()]
+    assert len([row for row in rows if row.get("type") == "turn"]) == 1
+
+
 def test_report_command_negative_control(tmp_path: Path) -> None:
     log = _write_log(tmp_path, "report-fail", success=0.89, awake_h=80)
     assert execute(["report", "--log", str(log)]) == 1
@@ -546,3 +659,26 @@ def _write_log(
     path = tmp_path / f"{name}.jsonl"
     path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     return path
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [0, 0.0, -5])
+async def test_soak_loop_rejects_non_positive_duration(tmp_path: Path, bad: float) -> None:
+    paths = SoakPaths(tmp_path / "soak.jsonl", tmp_path / "egress.jsonl", tmp_path / "traces.db")
+    client = FakeClient()
+
+    async def fast_sleep(_s: float) -> None:
+        return None
+
+    with pytest.raises(ValueError):
+        await soak_loop(
+            client=client,
+            bot="@hearth_test_davidsods_bot",
+            paths=paths,
+            interval_min=10,
+            duration_min=bad,
+            trace_wait_s=0.0,
+            token="tok",
+            secrets=[],
+            sleep=fast_sleep,
+        )
+    assert client.calls == 0
