@@ -230,3 +230,16 @@ def test_goal_startup_is_independent_of_reminders(tmp_path, monkeypatch, caplog,
             await runtime.stop_reminder_cron()
 
     asyncio.run(run())
+
+
+def test_goal_delivery_kwarg_only_passed_when_goals_enabled(monkeypatch):
+    from hearth_nb.channels import telegram as tg
+
+    channel = SimpleNamespace(send_goal_checkin=AsyncMock())
+    monkeypatch.delenv("HEARTH_NB_GOALS_ENABLED", raising=False)
+    assert tg._goal_delivery_kwargs(channel) == {}
+    monkeypatch.setenv("HEARTH_NB_GOALS_ENABLED", "1")
+    kwargs = tg._goal_delivery_kwargs(channel)
+    assert set(kwargs) == {"goal_delivery"}
+    asyncio.run(kwargs["goal_delivery"]("42", "hi"))
+    channel.send_goal_checkin.assert_awaited_once_with("42", "hi")

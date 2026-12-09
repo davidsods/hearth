@@ -1,0 +1,22 @@
+# HEA-52 file-read cases. Run hermetically by hearth-nb/tests/test_hea52_file_read.py,
+# which builds the fixtures. `reply`: fixed answer, no model. `excerpt`: text the model gets.
+name: hea52-file-read
+cases:
+  - name: file-read-short-text
+    prompt: summarize the file called trip
+    excerpt: Flight leaves Friday
+  - name: file-read-pdf
+    prompt: what does my lease say about pets?
+    excerpt: Pets are allowed
+  - name: file-read-find-lease
+    prompt: find my lease
+    reply: I found lease.pdf
+  - name: file-read-too-large
+    prompt: summarize big.txt
+    reply: too large
+  - name: file-read-outside-folders-refused
+    prompt: "read {outside}/secret.txt"
+    reply: outside the folders you allowed
+  - name: file-read-missing
+    prompt: open the file called nothing-here
+    reply: couldn't find a file
