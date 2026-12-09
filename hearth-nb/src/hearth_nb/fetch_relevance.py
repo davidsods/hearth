@@ -23,6 +23,22 @@ _FETCH_HEAD_CHARS = 480
 _FETCH_CHUNK_TOP_K = 6
 _OMIT_MARKER = "\n\n[… portions of the page omitted …]\n\n"
 
+# Set by meal planning while it prefetches a recipe page: it needs every ingredient line,
+# so the relevance excerpt (sized for the model context) is skipped. Sanitizing still runs.
+_FULL_PAGE_REQUESTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hearth_nb_fetch_full_page",
+    default=False,
+)
+
+
+def request_full_fetched_page() -> Token[bool]:
+    return _FULL_PAGE_REQUESTED.set(True)
+
+
+def reset_full_fetched_page(token: Token[bool]) -> None:
+    _FULL_PAGE_REQUESTED.reset(token)
+
+
 _TURN_USER_QUERY: contextvars.ContextVar[str] = contextvars.ContextVar(
     "hearth_nb_fetch_user_query",
     default="",
@@ -134,7 +150,7 @@ def prepare_fetched_page_tool_payload(
     num_ctx: int | None = None,
 ) -> str:
     """Sanitize like ``adopt_research_page_for_tool``; optionally relevance-cap long pages."""
-    if not fetch_relevance_enabled():
+    if not fetch_relevance_enabled() or _FULL_PAGE_REQUESTED.get():
         return adopt_research_page_for_tool(url, body)
 
     wrapped = adopt_research_page_for_tool(url, body)

@@ -323,12 +323,20 @@ async def run_meal_turn(
         if request.urls:
             if len(request.urls) != 1 or urls_from_user_text(user_text) != request.urls:
                 return "Please send one recipe link at a time."
-            prefetch = await url_prefetch_user_message(
-                user_text, tool_profile=tool_profile,
-                web_research_enabled=web_research_enabled_from_env(),
-                tracing_hook=tracing_hook, integrity_state=state,
-                research_tool=research_tool, num_ctx=settings.ollama_num_ctx,
-            )
+            from hearth_nb.fetch_relevance import request_full_fetched_page, reset_full_fetched_page
+
+            # Ingredient lines can sit anywhere on a long recipe page; the relevance excerpt
+            # is sized for the model context and can drop them on small num_ctx installs.
+            full_page = request_full_fetched_page()
+            try:
+                prefetch = await url_prefetch_user_message(
+                    user_text, tool_profile=tool_profile,
+                    web_research_enabled=web_research_enabled_from_env(),
+                    tracing_hook=tracing_hook, integrity_state=state,
+                    research_tool=research_tool, num_ctx=settings.ollama_num_ctx,
+                )
+            finally:
+                reset_full_fetched_page(full_page)
             if prefetch is None:
                 return "I can't open recipe links in this turn. Please paste the ingredient list."
             source = live_fetched_plaintext(prefetch.target_url, state.tool_results)

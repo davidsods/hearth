@@ -1,0 +1,320 @@
+"""HEA-113: make_spreadsheet writer, edits, routing, retry and idempotency (hermetic)."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import json
+import stat
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from openpyxl import load_workbook
+
+from hearth_nb import spreadsheet_make_turn as turn
+from hearth_nb.documents.make_sheet import Spec, spec_from_table, write_csv, write_xlsx
+from hearth_nb.documents.sheets import TableData
+from hearth_nb.finalize_reply import finalize_turn_reply
+
+_BUDGET = {
+    "title": "Budget",
+    "sheets": [{
+        "name": "Month",
+        "columns": [
+            {"name": "Item"},
+            {"name": "Cost", "type": "currency"},
+            {"name": "Qty", "type": "number"},
+            {"name": "Line", "type": "number", "formula": {"op": "product", "columns": ["Cost", "Qty"]}},
+            {"name": "Due", "type": "date"},
+        ],
+        "rows": [["Rent", "1,500", 1, None, "2026-12-01"], ["=1+1", 20.5, 2, None, None]],
+        "totals": ["Line"],
+    }],
+}
+
+
+def _client(*replies: object) -> tuple[httpx.AsyncClient, list[dict]]:
+    seen: list[dict] = []
+    queue = list(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": json.dumps(queue.pop(0))}})
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), seen
+
+
+def _run(tmp_path: Path, text: str, **kwargs: object) -> str | None:
+    settings = SimpleNamespace(
+        data_dir=tmp_path, ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="fake", ollama_num_ctx=4096,
+    )
+    state = kwargs.pop("state", SimpleNamespace(tool_results=[]))
+    hook = SimpleNamespace(record_deterministic_tool=lambda *a, **k: None)
+    return asyncio.run(turn.try_make_spreadsheet_turn(
+        text, settings=settings, chat_id="42", state=state, tracing_hook=hook, **kwargs
+    ))
+
+
+@pytest.fixture
+def flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(turn.FLAG, "1")
+
+
+def test_flag_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(turn.FLAG, raising=False)
+    assert _run(tmp_path, "make me a budget sheet") is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_eval_phrasings_route() -> None:
+    lines = (Path(__file__).parent / "fixtures" / "hea113_make_spreadsheet_eval.yaml").read_text().splitlines()
+    cases: dict[str, list[str]] = {}
+    for line in lines:
+        if line.endswith(":") and not line.startswith(("#", " ")):
+            current = cases.setdefault(line[:-1], [])
+        elif line.startswith("  - "):
+            current.append(json.loads(line[4:]))
+    assert all(turn._CREATE.match(t) for t in cases["make"])
+    assert all(turn._EDIT.match(t) and not turn._NOT_A_SHEET.search(t) for t in cases["edit"])
+    for t in cases["ignore"]:
+        assert not turn._CREATE.match(t), t
+        assert not turn._EDIT.match(t) or turn._NOT_A_SHEET.search(t), t
+
+
+def test_written_types_and_formulas(tmp_path: Path) -> None:
+    write_xlsx(Spec.model_validate(_BUDGET), tmp_path / "b.xlsx")
+    ws = load_workbook(tmp_path / "b.xlsx")["Month"]
+    assert (ws["B2"].value, ws["D2"].value, ws["D4"].value) == (1500, "=B2*C2", "=SUM(D2:D3)")
+    assert ws["E2"].value == datetime(2026, 12, 1) and ws["A4"].value == "Total"
+    assert ws["A3"].value == "'=1+1" and ws["A3"].data_type == "s"
+
+
+def test_export_neutralizes_formulas_after_leading_whitespace_and_controls(tmp_path: Path) -> None:
+    header = " \t=1+1"
+    risky = [' =HYPERLINK("https://example.com")', "\t=cmd", "\r\n+1", "\xa0-5", "\x7f \t@SUM(A1)"]
+    safe = " \t plain text"
+    spec = Spec.model_validate({
+        "title": "Export",
+        "sheets": [{
+            "columns": [{"name": header}, {"name": "Number", "type": "number"}],
+            "rows": [[value, -5] for value in [*risky, safe]],
+        }],
+    })
+    expected = ["'" + value for value in [header, *risky]] + [safe]
+
+    csv_path = tmp_path / "export.csv"
+    write_csv(spec.sheets[0], csv_path)
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        csv_rows = list(csv.reader(handle))
+    assert [row[0] for row in csv_rows] == expected
+    assert all(row[1] == "-5" for row in csv_rows[1:])
+
+    xlsx_path = tmp_path / "export.xlsx"
+    write_xlsx(spec, xlsx_path)
+    ws = load_workbook(xlsx_path).active
+    assert [cell.value for cell in ws["A"]] == expected
+    assert all(cell.data_type == "s" for cell in ws["A"])
+    assert all(cell.value == -5 and cell.data_type == "n" for cell in ws["B"][1:])
+
+
+def test_uploaded_table_keeps_numbers_and_leading_zeros() -> None:
+    spec = spec_from_table("u", TableData(headers=("Zip", "Cost"), rows=(("007", "$5"), ("010", "$1,200"))))
+    assert [c.type for c in spec.sheets[0].columns] == ["text", "currency"]
+    assert spec.sheets[0].rows[1] == ["010", 1200]
+
+
+def test_make_then_edit_keeps_original_and_dedupes(tmp_path: Path, flag_on: None) -> None:
+    client, seen = _client(_BUDGET)
+    state = SimpleNamespace(tool_results=[])
+    reply = _run(tmp_path, "make me a budget sheet as csv", client=client, source_message_id="1", state=state)
+    folder = tmp_path / "files" / "42"
+    original = (folder / "Budget-v1.xlsx").read_bytes()
+    assert "Budget-v1.csv" in reply and "'=1+1,20.5,2,41" in (folder / "Budget-v1.csv").read_text()
+    assert finalize_turn_reply("make me a budget sheet", reply, tool_results=state.tool_results) == reply
+    assert _run(tmp_path, "make me a budget sheet as csv", client=client, source_message_id="1") == reply
+    assert len(seen) == 1 and not list(folder.glob("*v2*"))
+
+    _run(tmp_path, "rename column cost to Price", client=client, source_message_id="2")
+    ws = load_workbook(folder / "Budget-v2.xlsx")["Month"]
+    assert ws["B1"].value == "Price" and ws["D2"].value == "=B2*C2"
+    assert (folder / "Budget-v1.xlsx").read_bytes() == original
+
+
+def test_newer_upload_is_edited_and_not_overwritten(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = _client(_BUDGET)
+    _run(tmp_path, "make me a budget sheet", client=client)
+    upload = SimpleNamespace(
+        filename="mine.csv", kind="csv", table=TableData(headers=("Item", "Cost"), rows=(("a", "2"),))
+    )
+    store = SimpleNamespace(get_thread_document=lambda chat_id: upload)
+    monkeypatch.setattr(turn, "document_memory_store", lambda data_dir: store)
+    assert "values only" in _run(tmp_path, "add totals")
+    assert load_workbook(tmp_path / "files" / "42" / "mine-v1.xlsx").active["B3"].value == "=SUM(B2:B2)"
+    # The next follow-up edits Hearth's new version, which already has totals.
+    assert "values only" not in _run(tmp_path, "add a column for totals")
+    assert (tmp_path / "files" / "42" / "mine-v2.xlsx").exists()
+
+
+def test_invalid_schema_retries_once_then_fails_honestly(tmp_path: Path, flag_on: None) -> None:
+    client, seen = _client({"title": "x"}, _BUDGET)
+    assert "I made" in _run(tmp_path / "a", "make a spreadsheet of rent", client=client)
+    assert len(seen) == 2
+    client, seen = _client({"title": "x"}, {"nope": 1}, _BUDGET)
+    reply = _run(tmp_path / "b", "make a spreadsheet of rent", client=client)
+    assert reply == turn.FAILED and len(seen) == 2
+    assert not (tmp_path / "b" / "files").exists()
+
+
+def test_csv_write_failure_leaves_no_new_files(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "files" / "42"
+    observed = []
+
+    def fail_csv(sheet, path: Path) -> None:
+        observed.append((path.parent.parent, stat.S_IMODE(path.parent.stat().st_mode),
+                         (path.parent / "Budget-v1.xlsx").is_file(), (folder / "Budget-v1.xlsx").exists()))
+        path.write_text("partial csv", encoding="utf-8")
+        raise OSError("CSV write failed")
+
+    monkeypatch.setattr(turn, "write_csv", fail_csv)
+    client, _ = _client(_BUDGET)
+    assert _run(tmp_path, "make me a budget sheet as csv", client=client) == turn.FAILED
+    assert observed == [(folder, 0o700, True, False)]
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize(("method", "failed_file"), [("rename", "Budget-v2.csv"), ("replace", "state.json")])
+def test_publish_failure_rolls_back_new_version_and_preserves_state(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch, method: str, failed_file: str
+) -> None:
+    folder = tmp_path / "files" / "42"
+    request = "make me a budget sheet as csv"
+    client, seen = _client(_BUDGET, _BUDGET, _BUDGET)
+    _run(tmp_path, request, client=client, source_message_id="1")
+    original = {path.name: path.read_bytes() for path in folder.iterdir()}
+    move = getattr(Path, method)
+    xlsx_published = []
+
+    def fail_publish(path: Path, target: Path) -> Path:
+        if target == folder / failed_file:
+            xlsx_published.append((folder / "Budget-v2.xlsx").exists())
+            raise OSError("publish failed")
+        return move(path, target)
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        pytest.fail("Delivery started before the version was committed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, method, fail_publish)
+        patch.setattr(turn, "send_telegram_file", fake_send)
+        assert _run(tmp_path, request, client=client, source_message_id="2", channel="telegram") == turn.FAILED
+    assert xlsx_published == [True]
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == original
+
+    reply = _run(tmp_path, request, client=client, source_message_id="2")
+    assert "Budget-v2.xlsx" in reply
+    assert _run(tmp_path, request, client=client, source_message_id="2") == reply
+    assert len(seen) == 3 and not list(folder.glob("*v3*"))
+
+
+def test_telegram_send_failure_is_honest_and_retried(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outcomes, sent = [False, True], []
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        sent.append(path.name)
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    client, _ = _client(_BUDGET)
+    kwargs = {"client": client, "channel": "telegram", "source_message_id": "9"}
+    assert "failed" in _run(tmp_path, "make me a budget sheet", **kwargs)
+    assert "Sent Budget-v1.xlsx" in _run(tmp_path, "make me a budget sheet", **kwargs)
+    _run(tmp_path, "make me a budget sheet", **kwargs)
+    assert sent == ["Budget-v1.xlsx", "Budget-v1.xlsx"]
+
+
+def test_delivery_state_write_failure_does_not_create_another_version(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "files" / "42"
+    state_path = folder / "state.json"
+    replace = Path.replace
+
+    def fail_replace(path: Path, target: Path) -> Path:
+        if target == state_path:
+            raise OSError("delivery state write failed")
+        return replace(path, target)
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        record = json.loads(state_path.read_text())["turns"]["9"]
+        assert record["files"] == [path.name] == ["Budget-v1.xlsx"]
+        assert path.is_file()
+        monkeypatch.setattr(Path, "replace", fail_replace)
+        return True
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    client, seen = _client(_BUDGET)
+    kwargs = {"client": client, "channel": "telegram", "source_message_id": "9"}
+    for _ in range(2):
+        assert "Sent Budget-v1.xlsx" in _run(tmp_path, "make me a budget sheet", **kwargs)
+    assert len(seen) == 1
+    assert {path.name for path in folder.iterdir()} == {"Budget-v1.xlsx", "state.json"}
+
+
+def test_telegram_partial_delivery_retries_only_failed_files(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_path = tmp_path / "files" / "42" / "state.json"
+    workbook, first_csv, second_csv = "Budget-v1.xlsx", "Budget-v1-1.csv", "Budget-v1-2.csv"
+    uploads = []
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        delivered = json.loads(state_path.read_text())["turns"]["9"].get("delivered_files", [])
+        if path.name == first_csv:
+            assert workbook in delivered
+        uploads.append(path.name)
+        return path.name != first_csv or uploads.count(first_csv) == 2
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    first_sheet = _BUDGET["sheets"][0]
+    client, seen = _client({**_BUDGET, "sheets": [first_sheet, {**first_sheet, "name": "Next Month"}]})
+    kwargs = {"client": client, "channel": "telegram", "source_message_id": "9"}
+    request = "make me a budget sheet as csv"
+    assert "failed" in _run(tmp_path, request, **kwargs)
+    record = json.loads(state_path.read_text())["turns"]["9"]
+    assert record["delivered_files"] == [workbook, second_csv]
+
+    reply = _run(tmp_path, request, **kwargs)
+    assert f"Sent {workbook}, {first_csv}, {second_csv}" in reply
+    assert _run(tmp_path, request, **kwargs) == reply
+    assert uploads == [workbook, first_csv, second_csv, first_csv]
+    assert len(seen) == 1
+
+
+def test_telegram_retry_recognizes_legacy_sent_record(
+    tmp_path: Path, flag_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "files" / "42"
+    folder.mkdir(parents=True)
+    record = {"summary": "I made the spreadsheet.", "files": ["Budget-v1.xlsx", "Budget-v1.csv"], "sent": True}
+    (folder / "state.json").write_text(json.dumps({"turns": {"9": record}}), encoding="utf-8")
+
+    async def fake_send(chat_id: str, path: Path) -> bool:
+        pytest.fail("A previously sent file was retried")
+
+    monkeypatch.setattr(turn, "send_telegram_file", fake_send)
+    reply = _run(tmp_path, "make me a budget sheet as csv", channel="telegram", source_message_id="9")
+    assert reply == "I made the spreadsheet. Sent Budget-v1.xlsx, Budget-v1.csv."
+
+
+def test_edit_without_a_sheet_falls_through(tmp_path: Path, flag_on: None) -> None:
+    assert _run(tmp_path, "add totals") is None

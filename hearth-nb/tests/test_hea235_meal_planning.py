@@ -189,6 +189,8 @@ def test_recipe_url_is_not_fetched_when_prefetch_is_disabled(model, monkeypatch)
 @pytest.mark.parametrize("relevance", ["0", "1"])
 def test_long_recipe_page_reads_whole_ingredient_lines(model, monkeypatch, relevance):
     monkeypatch.setenv("HEARTH_NB_FETCH_RELEVANCE_ENABLED", relevance)
+    # Small-RAM installs and CI use num_ctx 4096, where the relevance excerpt is ~2000 chars.
+    monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "4096")
     filler = "<p>Our kitchen story continues.</p>\n" * 200
     page = (
         f"<html><body>{filler}<p>Serves 2</p><h2>Ingredients</h2><ul>\n"

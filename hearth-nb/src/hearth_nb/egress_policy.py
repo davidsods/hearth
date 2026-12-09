@@ -336,12 +336,12 @@ def user_egress_tool(
     call_id = secrets.token_hex(8)
     log_tool_phase("start", tool, call_id=call_id, egress_hosts=declared_hosts)
     token = _TOOL_CALL_ID.set(call_id)
-    with tool_enforce_context(tool, declared_hosts=declared_hosts):
-        try:
+    try:
+        with tool_enforce_context(tool, declared_hosts=declared_hosts):
             yield
-        finally:
-            _TOOL_CALL_ID.reset(token)
-            log_tool_phase("end", tool, call_id=call_id)
+    finally:
+        _TOOL_CALL_ID.reset(token)
+        log_tool_phase("end", tool, call_id=call_id)
 
 
 @contextmanager
@@ -544,35 +544,41 @@ def _resolve_host_ips(host: str) -> frozenset[str]:
     return frozenset(ips)
 
 
-def sbpl_remote_ip_host_token(ip: str) -> str | None:
-    """Map a resolved IP to a macOS Seatbelt ``remote ip`` host token.
-
-    ``sandbox-exec`` rejects numeric loopback literals (``127.0.0.1``, ``::1``);
-    use ``localhost`` in SBPL instead. Non-loopback IPs are returned unchanged.
-    """
-    normalized = normalize_egress_host(ip)
-    if not normalized:
-        return None
-    if _is_loopback_label(normalized):
-        return "localhost"
-    try:
-        ipaddress.ip_address(normalized)
-    except ValueError:
-        return None
-    return normalized
-
-
 def sbpl_loopback_port_allow_rule(port: int) -> str:
     """Seatbelt rule for Ollama (or similar) on loopback only."""
     return f'(allow network-outbound (remote ip "localhost:{int(port)}"))'
 
 
-def sbpl_remote_ip_allow_rule(ip: str) -> str | None:
-    """Seatbelt allow rule for one infrastructure IP, or None when skipped."""
-    token = sbpl_remote_ip_host_token(ip)
-    if token is None or token == "localhost":
-        return None
-    return f'(allow network-outbound (remote ip "{token}"))'
+_MDNS_RESPONDER_SOCKET = "/private/var/run/mDNSResponder"
+
+
+def sbpl_dns_resolver_allow_rules() -> list[str]:
+    """Seatbelt rules so libc/system DNS can reach mDNSResponder (not ``*:53``)."""
+    return [
+        "; DNS via system resolver (Unix socket to mDNSResponder).",
+        "(deny network-outbound (remote unix-socket))",
+        (
+            '(allow network-outbound (remote unix-socket '
+            f'(path-literal "{_MDNS_RESPONDER_SOCKET}")))'
+        ),
+    ]
+
+
+def sbpl_egress_proxy_loopback_rules(*, proxy_port: int, ollama_port: int) -> list[str]:
+    """Loopback-only outbound: Ollama inference + localhost CONNECT proxy + DNS socket."""
+    port = int(proxy_port)
+    ollama = int(ollama_port)
+    return [
+        "; Egress via localhost CONNECT proxy (host allowlist enforced in proxy).",
+        sbpl_loopback_port_allow_rule(ollama),
+        sbpl_loopback_port_allow_rule(port),
+        *sbpl_dns_resolver_allow_rules(),
+    ]
+
+
+def sbpl_profile_has_wildcard_remote(text: str) -> bool:
+    """True when the profile contains ``remote ip \"*:<port>\"`` rules."""
+    return 'remote ip "*:' in text
 
 
 def _span_open_at(span: _ToolCallSpan, ts: datetime) -> bool:

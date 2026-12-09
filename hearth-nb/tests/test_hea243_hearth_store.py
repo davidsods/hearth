@@ -50,6 +50,9 @@ def test_migrations_from_empty(tmp_path: Path) -> None:
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='preferences'"
     ).fetchone()
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+    ).fetchone()
 
 
 def test_migrations_from_version_2_applies_three_through_five(
@@ -75,7 +78,7 @@ def test_migrations_from_version_2_applies_three_through_five(
     reset_hearth_db_cache_for_tests()
     conn = open_hearth_connection(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == {1, 2, 3, 4, 5, 6}
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='approvals'"
     ).fetchone()
@@ -84,6 +87,22 @@ def test_migrations_from_version_2_applies_three_through_five(
     ).fetchone()
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='thread_photos'"
+    ).fetchone()
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
+    ).fetchone()
+    conn.close()
+
+
+def test_m0006_research_cache_idempotent(tmp_path: Path) -> None:
+    from hearth_nb.store.migrations.m0006_research_turn_cache import upgrade as upgrade_m0006
+
+    db = tmp_path / "hearth.db"
+    conn = open_hearth_connection(db)
+    upgrade_m0006(conn)
+    upgrade_m0006(conn)
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='research_turn_cache'"
     ).fetchone()
     conn.close()
 
@@ -231,7 +250,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     open_hearth_connection(db)
     conn = sqlite3.connect(db)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 4, 5}
+    assert versions == {1, 2, 4, 5, 6}
     conn.close()
 
     monkeypatch.setattr(migrate_mod, "_MIGRATIONS_BY_VERSION", dict(_MIGRATIONS_BY_VERSION))
@@ -240,7 +259,7 @@ def test_migration_runner_fills_a_future_gap_version(tmp_path: Path, monkeypatch
     conn = open_hearth_connection(db)
     apply_migrations(conn)
     versions = {int(row[0]) for row in conn.execute("SELECT version FROM hearth_schema_version")}
-    assert versions == {1, 2, 3, 4, 5}
+    assert versions == {1, 2, 3, 4, 5, 6}
     conn.close()
 
 
