@@ -65,6 +65,7 @@ class TurnIntent(str, Enum):
     REMINDER = "reminder"
     CALENDAR_READ = "calendar_read"
     CONTACT_LOOKUP = "contact_lookup"
+    TRAVEL_DIRECTIONS = "travel_directions"
     MAIL_READ = "mail_read"
     BRIEFING = "briefing"
     NAMED_LIST = "named_list"
@@ -130,6 +131,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if nb_contacts_enabled() and user_message_requests_contact_lookup(stripped):
         return TurnIntent.CONTACT_LOOKUP
+
+    from hearth_nb.directions.runtime import nb_directions_enabled, user_message_requests_travel_directions
+
+    if nb_directions_enabled() and user_message_requests_travel_directions(stripped):
+        return TurnIntent.TRAVEL_DIRECTIONS
 
     from hearth_nb.mail.flags import nb_mail_read_enabled
 
@@ -326,6 +332,24 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=CONTACT_LOOKUP_TOOL_NAMES,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.TRAVEL_DIRECTIONS:
+        from hearth_nb.directions.runtime import (
+            SEARCH_NEARBY_TOOL_NAME,
+            TRAVEL_TIME_TOOL_NAME,
+            parse_nearby_request,
+        )
+
+        if parse_nearby_request(stripped):
+            allow: frozenset[str] = frozenset({SEARCH_NEARBY_TOOL_NAME})
+        else:
+            allow = frozenset({TRAVEL_TIME_TOOL_NAME})
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=allow,
             turn_intent=intent,
         )
 
