@@ -165,7 +165,7 @@ def test_hea90_sanitizes_request_and_quoted_text_before_drafting(harness):
     ) == ""
     assert harness.requests == [{
         "request": "Draft a report about [removed].\nToken=fixture-request",
-        "quoted_source": "Maple Library opens Monday.\nPassword=fixture-quote",
+        "quoted_source": "Maple Library opens Monday.\nPassword=<REDACTED>",
         "last_document": None,
     }]
 
