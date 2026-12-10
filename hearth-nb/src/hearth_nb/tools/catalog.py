@@ -20,6 +20,7 @@ _CALENDAR_WRITE_TOOLS = frozenset({"create_event", "update_event"})
 _CONTACTS_TOOLS = frozenset({"find_contact"})
 _DIRECTIONS_TOOLS = frozenset({"travel_time", "search_nearby"})
 _MAIL_READ_TOOLS = frozenset({"mail_list_recent", "mail_read", "mail_search"})
+_GOOGLE_READ_TOOLS = frozenset({"gmail_read_recent"})
 _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
@@ -107,6 +108,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "mail_search",
         "disabled",
         "Search Mail when HEARTH_NB_MAIL_READ_ENABLED.",
+    ),
+    ToolCatalogEntry(
+        "gmail_read_recent",
+        "disabled",
+        "Read Gmail inbox when HEARTH_NB_GOOGLE_CONNECT_ENABLED (read-only API).",
     ),
     ToolCatalogEntry(
         "send_email",
@@ -291,6 +297,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.mail.flags import nb_mail_read_enabled
 
         return nb_mail_read_enabled()
+    if entry.name in _GOOGLE_READ_TOOLS:
+        from hearth_nb.google.flags import nb_google_connect_enabled
+
+        return nb_google_connect_enabled()
     if entry.name in _BRIEFING_TOOLS:
         from hearth_nb.briefing.runtime import nb_briefing_enabled
 

@@ -551,7 +551,21 @@ def reset_calendar_backend_for_tests() -> None:
 
 def list_events_for_query(query: CalendarQuery) -> CalendarListResult:
     backend: CalendarReadBackend = _TEST_BACKEND or EventKitCalendarBackend()
-    return backend.list_events(start=query.start_local, end=query.end_local)
+    result = backend.list_events(start=query.start_local, end=query.end_local)
+    try:
+        from hearth_nb.google.api import list_google_calendar_events
+        from hearth_nb.google.flags import nb_google_connect_enabled
+
+        if nb_google_connect_enabled():
+            extra = list_google_calendar_events(start=query.start_local, end=query.end_local)
+            if isinstance(extra, tuple) and extra:
+                merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
+                return CalendarListResult(merged, result.permission, result.detail)
+            if isinstance(extra, str) and not result.events:
+                return CalendarListResult((), "unavailable", extra)
+    except Exception:
+        logger.debug("google calendar merge skipped", exc_info=True)
+    return result
 
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:

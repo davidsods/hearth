@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
+from hearth_nb.turn.handlers.calendar_early import CalendarReadEarlyHandler
 from hearth_nb.turn.handlers.directions import DirectionsHandler
 from hearth_nb.turn.handlers.apple_reminders import AppleRemindersEarlyHandler
 from hearth_nb.turn.handlers.shortcuts import ShortcutsRunHandler
 from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from hearth_nb.turn.handlers.everyday import EverydayHandler
+from hearth_nb.turn.handlers.google_connect import GoogleConnectHandler
+from hearth_nb.turn.handlers.google_mail import GoogleMailHandler
 from hearth_nb.turn.handlers.greeting import GreetingHandler
 from hearth_nb.turn.handlers.help import HelpHandler
 from hearth_nb.turn.handlers.permission_check import PermissionCheckHandler
@@ -46,6 +49,9 @@ _HANDLERS: tuple[Handler, ...] = (
     MeetingPrepHandler(),
     PackageTrackingHandler(),
     MoneyAdminHandler(),
+    GoogleConnectHandler(),
+    GoogleMailHandler(),
+    CalendarReadEarlyHandler(),
     OrganizeFilesHandler(),
     DirectionsHandler(),
     AppleRemindersEarlyHandler(),

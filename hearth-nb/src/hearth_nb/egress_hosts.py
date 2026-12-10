@@ -33,6 +33,14 @@ SEARCH_WEB_DDGS_BACKEND_HOSTS: dict[str, frozenset[str]] = {
 
 TAVILY_SEARCH_HOSTS: frozenset[str] = frozenset({"api.tavily.com"})
 
+# Google read-only OAuth + APIs (HEA-258; only when HEARTH_NB_GOOGLE_CONNECT_ENABLED).
+GOOGLE_CONNECT_HOSTS: frozenset[str] = frozenset({
+    "accounts.google.com",
+    "oauth2.googleapis.com",
+    "gmail.googleapis.com",
+    "www.googleapis.com",
+})
+
 SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset(
     host for hosts in SEARCH_WEB_DDGS_BACKEND_HOSTS.values() for host in hosts
 ) | TAVILY_SEARCH_HOSTS
