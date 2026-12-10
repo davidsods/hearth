@@ -235,6 +235,7 @@ def install_stub_flag_lifecycle() -> None:
         apply_shortcuts_eval_fixture,
         clear_shortcuts_eval_fixture,
     )
+    from hearth_nb_dev.eval.google_fixture import apply_google_eval_fixture, clear_google_eval_fixture
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
     from hearth_nb_dev.eval.notes_fixture import apply_notes_eval_fixture, clear_notes_eval_fixture
     from hearth_nb_dev.eval.meeting_prep_fixture import (
@@ -276,6 +277,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_permission_fixture: bool = False
         _nb_voice_fixture: bool = False
         _nb_meeting_prep_fixture: bool = False
+        _nb_google_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
@@ -294,6 +296,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_permission_fixture = apply_permission_eval_fixture(meta)
             self._nb_voice_fixture = apply_voice_eval_fixture(meta)
             self._nb_meeting_prep_fixture = apply_meeting_prep_eval_fixture(meta)
+            self._nb_google_fixture = apply_google_eval_fixture(meta)
             if self._nb_browser_fixture:
                 from hearth_nb_dev.eval.browser_fixture import browser_eval_prompt_base_url
 
@@ -372,6 +375,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_meeting_prep_fixture:
                 clear_meeting_prep_eval_fixture()
                 self._nb_meeting_prep_fixture = False
+            if self._nb_google_fixture:
+                clear_google_eval_fixture()
+                self._nb_google_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)

@@ -211,6 +211,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-233",
     ),
     FlagSpec(
+        "HEARTH_NB_GOOGLE_CONNECT_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-258",
+    ),
+    FlagSpec(
         "HEARTH_NB_MODEL_BAKEOFF_ENABLED",
         FlagKind.OPT_IN_STRICT,
         False,

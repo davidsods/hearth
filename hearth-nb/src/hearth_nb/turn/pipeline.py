@@ -23,6 +23,9 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "package_tracking_early",
         "spending_totals_early",
         "money_admin_early",
+        "google_connect_early",
+        "google_mail_early",
+        "calendar_read_early",
         "organize_files_early",
     }
 )
@@ -142,6 +145,21 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         money_admin_handler = by_name["money_admin_early"]
         early = await _run_matched_handler(ctx, money_admin_handler)
+        if early is not None:
+            return early
+
+        google_connect_handler = by_name["google_connect_early"]
+        early = await _run_matched_handler(ctx, google_connect_handler)
+        if early is not None:
+            return early
+
+        google_mail_handler = by_name["google_mail_early"]
+        early = await _run_matched_handler(ctx, google_mail_handler)
+        if early is not None:
+            return early
+
+        calendar_read_handler = by_name["calendar_read_early"]
+        early = await _run_matched_handler(ctx, calendar_read_handler)
         if early is not None:
             return early
 

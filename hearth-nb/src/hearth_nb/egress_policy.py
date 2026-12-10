@@ -40,6 +40,9 @@ USER_EGRESS_TOOLS = frozenset({
     "browser_read",
     "browser_extract",
     "browser_find_links",
+    "google_oauth",
+    "gmail_read_recent",
+    "google_calendar_read",
 })
 # CLI spans with no declared hosts. ``run_shortcut`` can still reach the network;
 # see ``SHORTCUT_EGRESS_NOTE``. The frozenset name is historical.

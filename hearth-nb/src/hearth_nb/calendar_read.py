@@ -119,6 +119,13 @@ def _sanitize_calendar_field(text: str | None) -> str | None:
     return cleaned or None
 
 
+def _calendar_field_visible_in_reply(text: str | None) -> str | None:
+    """Omit fenced Google Calendar fields from short list replies (HEA-258)."""
+    if not text or "HEARTH_UNTRUSTED_CALENDAR_START" in text:
+        return None
+    return _sanitize_calendar_field(text)
+
+
 def _sanitize_calendar_fields(event: CalendarEvent) -> CalendarEvent:
     attendees = tuple(
         part
@@ -551,7 +558,26 @@ def reset_calendar_backend_for_tests() -> None:
 
 def list_events_for_query(query: CalendarQuery) -> CalendarListResult:
     backend: CalendarReadBackend = _TEST_BACKEND or EventKitCalendarBackend()
-    return backend.list_events(start=query.start_local, end=query.end_local)
+    result = backend.list_events(start=query.start_local, end=query.end_local)
+    try:
+        from hearth_nb.google.api import list_google_calendar_events
+        from hearth_nb.google.flags import nb_google_connect_enabled
+
+        if nb_google_connect_enabled():
+            extra = list_google_calendar_events(start=query.start_local, end=query.end_local)
+            if isinstance(extra, tuple) and extra:
+                merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
+                perm = result.permission
+                detail = result.detail
+                if merged and perm == "unavailable":
+                    perm = "granted"
+                    detail = None
+                return CalendarListResult(merged, perm, detail)
+            if isinstance(extra, str) and not result.events:
+                return CalendarListResult((), "unavailable", extra)
+    except Exception:
+        logger.debug("google calendar merge skipped", exc_info=True)
+    return result
 
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:
@@ -578,12 +604,13 @@ def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> s
             f"{ev.start_local.strftime('%I:%M %p').lstrip('0')} – "
             f"{ev.end_local.strftime('%I:%M %p').lstrip('0')}"
         )
-        loc = f" @ {ev.location}" if ev.location else ""
+        loc_value = _calendar_field_visible_in_reply(ev.location)
+        loc = f" @ {loc_value}" if loc_value else ""
         lines.append(f"- {ev.title!r}: {when}{loc}")
         for label, value in (
-            ("notes", ev.notes),
-            ("organizer", ev.organizer),
-            ("url", ev.url),
+            ("notes", _calendar_field_visible_in_reply(ev.notes)),
+            ("organizer", _calendar_field_visible_in_reply(ev.organizer)),
+            ("url", _calendar_field_visible_in_reply(ev.url)),
         ):
             if value:
                 lines.append(f"  {label}: {value}")

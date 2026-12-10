@@ -17,6 +17,8 @@ from hearth_nb.egress_hosts import normalize_egress_host
 from hearth_nb.egress_policy import CHANNEL_EGRESS
 from hearth_nb.egress_policy import USER_EGRESS_TOOLS
 from hearth_nb.prompts.loader import web_research_enabled_from_env
+from hearth_nb.google.flags import nb_google_connect_enabled
+from hearth_nb.egress_hosts import GOOGLE_CONNECT_HOSTS
 from hearth_nb.tavily_search import tavily_enabled
 
 _BROWSER_TOOLS = frozenset({
@@ -44,6 +46,8 @@ def static_connect_allowlist_hosts() -> frozenset[str]:
         hosts |= set(SEARCH_WEB_BACKEND_HOSTS)
         if not tavily_enabled():
             hosts -= set(TAVILY_SEARCH_HOSTS)
+    if nb_google_connect_enabled():
+        hosts |= set(GOOGLE_CONNECT_HOSTS)
     return frozenset(normalize_egress_host(h) for h in hosts if normalize_egress_host(h))
 
 
