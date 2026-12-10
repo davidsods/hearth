@@ -92,12 +92,17 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
     uid = str(gate.get_pending(str(chat_id)).user_id if gate.get_pending(str(chat_id)) else chat_id)
     body = prompt.strip()
     if body == "__check_delivered_after_preturn__":
+        from hearth_nb.approvals import pending_confirm_delivered
+
         pending = gate.get_pending(str(chat_id))
-        delivered = bool(
-            pending is not None
-            and str(pending.payload.get("confirm_delivered_at") or "").strip()
+        before = pending_confirm_delivered(pending) if pending is not None else False
+        _mark_delivered_with_buttons(str(chat_id), meta)
+        refreshed = gate.get_pending(str(chat_id)) or pending
+        after = pending_confirm_delivered(refreshed) if refreshed is not None else False
+        return HearthEvalOutput(
+            reply=f"confirm_delivered={before};after_buttons={after}",
+            tools_invoked=[],
         )
-        return HearthEvalOutput(reply=f"confirm_delivered={delivered}", tools_invoked=[])
     if body == "__callback_yes__":
         _mark_delivered_with_buttons(str(chat_id), meta)
         reply = gate.handle_approval_callback(

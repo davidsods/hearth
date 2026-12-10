@@ -20,7 +20,7 @@ from hearth_nb.channels.telegram_confirm import nb_confirm_buttons_enabled, pars
 from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 from nanobot.bus.events import InboundMessage, OutboundMessage
 
-from tests.test_nb_telegram_channel import (  # noqa: PLC2701
+from test_nb_telegram_channel import (  # noqa: PLC2701
     ALLOWED,
     TOKEN,
     _Obj,
