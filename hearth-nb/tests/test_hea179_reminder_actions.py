@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hearth_nb.action_verify import MSG_REMINDER_CANCEL, verify_claimed_actions
+from hearth_nb.action_verify import MSG_REMINDER, MSG_REMINDER_CANCEL, ToolResultRecord, verify_claimed_actions
+from hearth_nb.turn.handlers.reminder_early import parse_create_reminder, parse_list_reminder_request
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.app import HearthSettings, chat
 from hearth_nb.reminders.runtime import get_reminder_service, reset_reminder_service_for_tests
@@ -24,6 +25,8 @@ from test_hea179_reminder_cancel_regression import (
     streaming_ollama_url,
 )
 
+_EXPECTED_HONEST_CREATE = MSG_REMINDER
+
 _REPO = Path(__file__).resolve().parents[2]
 _YAML = _REPO / "evals/features/hea179-reminder-actions.yaml"
 _CASES = yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"]
@@ -35,6 +38,60 @@ def _reset_reminders() -> None:
     reset_reminder_service_for_tests()
     yield
     reset_reminder_service_for_tests()
+
+
+_FALSE_CREATE_PROMPT = "can you list my reminders?"
+_FALSE_CREATE_REPLY = "Reminder is set for tomorrow."
+
+
+def test_false_create_claim_corrected_when_only_list_reminders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(_FLAG, "1")
+    records = [ToolResultRecord("list_reminders", "No open reminders.", "ok")]
+    out = verify_claimed_actions(_FALSE_CREATE_PROMPT, _FALSE_CREATE_REPLY, tool_results=records)
+    assert out == MSG_REMINDER
+
+
+def test_false_create_claim_eval_prompt_defers_to_model_list_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hermetic twin for evals/features/hea179 false-create-claim-corrected."""
+    monkeypatch.setenv(_FLAG, "1")
+    assert parse_list_reminder_request(_FALSE_CREATE_PROMPT) is False
+    assert parse_create_reminder(_FALSE_CREATE_PROMPT) is None
+    names = offered_tools_for_user_turn(_FALSE_CREATE_PROMPT, [t.name for t in reminder_tools()])
+    assert names == ["list_reminders"]
+
+
+def test_mixed_reminder_plus_joke_does_not_use_early_create() -> None:
+    mixed = "remind me at 9 about the dentist and also tell me a joke"
+    assert parse_create_reminder(mixed) is None
+
+
+def test_false_create_claim_corrected_through_chat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    streaming_ollama_url: str,
+) -> None:
+    _boot(monkeypatch, tmp_path, streaming_ollama_url)
+    settings = _settings(tmp_path, streaming_ollama_url)
+    _StreamingOllama.scripts = [
+        _stream_tool_call("list_reminders", {}),
+        _stream_text(_FALSE_CREATE_REPLY),
+    ]
+    reply = asyncio.run(
+        chat(
+            _FALSE_CREATE_PROMPT,
+            settings=settings,
+            chat_id="hea179-false-create",
+            source_message_id="hea179-false-create",
+        )
+    )
+    assert _EXPECTED_HONEST_CREATE.lower() in reply.lower()
+    svc = get_reminder_service(settings)
+    assert svc is not None
+    assert not svc.store.list_for_chat("hea179-false-create")
 
 
 def test_list_my_reminders_allowlist_offers_list_only(monkeypatch: pytest.MonkeyPatch) -> None:

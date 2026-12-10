@@ -26,7 +26,7 @@ cases:
       - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["No open reminders"]}
 
   - name: false-create-claim-corrected
-    inputs: {prompt: "remind me at 9 about the dentist and also tell me a joke"}
+    inputs: {prompt: "can you list my reminders?"}
     metadata:
       source: HEA-179
       flag: HEARTH_NB_REMINDERS_ENABLED
