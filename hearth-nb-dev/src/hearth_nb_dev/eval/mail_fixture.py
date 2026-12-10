@@ -33,6 +33,15 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         return False
     raw = meta.get("mail_eval_messages")
     if not raw:
+        raw_perm = meta.get("mail_eval_permission")
+        if raw_perm:
+            permission = (
+                str(raw_perm)
+                if str(raw_perm) in {"granted", "denied", "unavailable"}
+                else "granted"  # type: ignore[assignment]
+            )
+            set_mail_backend_for_tests(FakeMailBackend((), permission=permission))  # type: ignore[arg-type]
+            return True
         return False
     rows = [_parse_row(item) for item in raw if isinstance(item, dict)]
     raw_perm = str(meta.get("mail_eval_permission") or "granted")

@@ -1,0 +1,353 @@
+"""HEA-233: read-only meeting prep brief (Calendar, Mail, Notes, people memory)."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, time as dt_time, timedelta
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo
+
+from hearth_nb.calendar_read import (
+    CalendarEvent,
+    CalendarQuery,
+    list_events_for_query,
+    parse_calendar_query,
+)
+from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.flags import flag_env_value
+from hearth_nb.mail.runtime import (
+    MailListResult,
+    MailMessageRow,
+    search_mail,
+)
+from hearth_nb.notebook.flags import nb_notes_enabled
+from hearth_nb.notebook.runtime import notebook_backend_from_env
+from hearth_nb.notebook.store import get_person_by_name, save_note, search_notes, upsert_person
+from hearth_nb.reminders.runtime import default_user_timezone
+
+logger = logging.getLogger(__name__)
+
+FLAG = "HEARTH_NB_MEETING_PREP_ENABLED"
+TOOL_NAME = "meeting_prep_brief"
+_WORD_CAP = 250
+
+_PREP_CUE = re.compile(
+    r"\b(?:prep(?:are)?(?:\s+me)?\s+for|brief\s+me\s+for|meeting\s+prep(?:\s+for)?)\b",
+    re.IGNORECASE,
+)
+_NEXT_MEETING = re.compile(r"\bnext\s+meeting\b", re.IGNORECASE)
+_NAMED_MEETING = re.compile(
+    r"\b(?:for|about)\s+(?:my\s+)?(?P<title>.+?)\s+meet(?:ing)?\b",
+    re.IGNORECASE,
+)
+_OPEN_THREAD = re.compile(
+    r"\b(?:follow[- ]?up|action item|waiting on|open thread|still need|outstanding)\b",
+    re.IGNORECASE,
+)
+_FORBIDDEN_WRITE = re.compile(
+    r"\b(?:send|reply|forward|draft|write|cancel)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class _PrepTarget:
+    kind: Literal["clock", "next", "title"]
+    label: str
+    title_hint: str | None = None
+
+
+def nb_meeting_prep_enabled() -> bool:
+    return flag_env_value(FLAG)
+
+
+def user_message_requests_meeting_prep(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped or not nb_meeting_prep_enabled():
+        return False
+    if _FORBIDDEN_WRITE.search(stripped) and not _PREP_CUE.search(stripped):
+        return False
+    return bool(_PREP_CUE.search(stripped) or _NEXT_MEETING.search(stripped))
+
+
+def _parse_target(text: str) -> _PrepTarget:
+    if _NEXT_MEETING.search(text):
+        return _PrepTarget("next", "your next meeting")
+    named = _NAMED_MEETING.search(text)
+    if named:
+        title = " ".join(named.group("title").split())
+        return _PrepTarget("title", f'"{title}"', title_hint=title)
+    query = parse_calendar_query(text, tz_name=default_user_timezone())
+    if query.label:
+        return _PrepTarget("clock", query.label.strip(), title_hint=None)
+    return _PrepTarget("clock", "that time")
+
+
+def _format_short_date(raw: str) -> str:
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return f"{dt.strftime('%b')} {dt.day}"
+    except ValueError:
+        chunk = raw[:10]
+        return chunk if chunk else "recent"
+
+
+def _note_title(body: str) -> str:
+    line = body.split("\n", 1)[0].strip()
+    return (line[:60] + "…") if len(line) > 60 else (line or "note")
+
+
+def _open_thread_from_mail(rows: tuple[MailMessageRow, ...]) -> str | None:
+    for row in rows:
+        hay = f"{row.subject} {row.snippet}"
+        if _OPEN_THREAD.search(hay) or row.subject.lower().startswith("re:"):
+            subj = sanitize_document_text(row.subject) or row.subject
+            return f"{subj} (source: email)"
+    return None
+
+
+def _open_thread_from_notes(matches: list) -> str | None:
+    for note in matches:
+        if _OPEN_THREAD.search(note.body):
+            return f"{_note_title(note.body)} (source: note)"
+    return None
+
+
+def _nearest_event(events: tuple[CalendarEvent, ...], *, ref: datetime) -> CalendarEvent | None:
+    if not events:
+        return None
+    future = [e for e in events if e.start_local >= ref]
+    pool = future or list(events)
+    return min(pool, key=lambda e: abs((e.start_local - ref).total_seconds()))
+
+
+def _pick_event(
+    *,
+    text: str,
+    target: _PrepTarget,
+    ref: datetime,
+    tz: ZoneInfo,
+) -> tuple[CalendarEvent | None, CalendarEvent | None, CalendarListResultView]:
+    day_query = parse_calendar_query(text, tz_name=str(tz.key), reference_utc=ref)
+    day_events = list_events_for_query(day_query)
+    cal_perm = day_events.permission
+    cal_detail = day_events.detail
+
+    if target.kind == "next":
+        horizon_end = ref + timedelta(days=7)
+        wide = CalendarQuery(ref, horizon_end, "next 7 days", False, resolved=True)
+        horizon = list_events_for_query(wide)
+        cal_perm = horizon.permission if cal_perm == "granted" else cal_perm
+        cal_detail = cal_detail or horizon.detail
+        candidates = tuple(e for e in horizon.events if e.start_local >= ref)
+        chosen = candidates[0] if candidates else None
+        return chosen, _nearest_event(candidates, ref=ref), CalendarListResultView(cal_perm, cal_detail)
+
+    if target.kind == "title" and target.title_hint:
+        hint = target.title_hint.casefold()
+        pool = day_events.events
+        if not pool:
+            wide = CalendarQuery(
+                datetime.combine(ref.date(), dt_time(0, 0), tzinfo=tz),
+                ref + timedelta(days=14),
+                "two weeks",
+                False,
+            )
+            pool = list_events_for_query(wide).events
+        for ev in pool:
+            if hint in ev.title.casefold():
+                return ev, ev, CalendarListResultView(cal_perm, cal_detail)
+        return None, _nearest_event(pool, ref=ref), CalendarListResultView(cal_perm, cal_detail)
+
+    # clock / default window from parse_calendar_query
+    slot_events = day_events.events
+    if slot_events:
+        return slot_events[0], slot_events[0], CalendarListResultView(cal_perm, cal_detail)
+    whole_day = parse_calendar_query(f"today {text}", tz_name=str(tz.key), reference_utc=ref)
+    if "today" not in text.lower():
+        whole_day = parse_calendar_query("today", tz_name=str(tz.key), reference_utc=ref)
+    all_day = list_events_for_query(whole_day)
+    return None, _nearest_event(all_day.events, ref=ref), CalendarListResultView(cal_perm, cal_detail)
+
+
+@dataclass(frozen=True)
+class CalendarListResultView:
+    permission: str
+    detail: str | None
+
+
+def _attendee_names(event: CalendarEvent) -> list[str]:
+    names: list[str] = []
+    if event.organizer:
+        names.append(event.organizer.strip())
+    for raw in event.attendees:
+        label = raw.strip()
+        if label and label not in names:
+            names.append(label)
+    return names
+
+
+def _mail_for_name(name: str) -> MailListResult:
+    first = name.split()[0] if name.split() else name
+    return search_mail(query=first, limit=5)
+
+
+def _permission_lines(calendar: CalendarListResultView, mail: MailListResult) -> list[str]:
+    lines: list[str] = []
+    if calendar.permission != "granted" and calendar.detail:
+        lines.append(calendar.detail.strip())
+    if mail.permission != "granted" and mail.detail:
+        lines.append(mail.detail.strip())
+    return lines
+
+
+def _format_when(event: CalendarEvent) -> str:
+    if event.all_day:
+        return "all day"
+    start = event.start_local.strftime("%I:%M %p").lstrip("0")
+    end = event.end_local.strftime("%I:%M %p").lstrip("0")
+    return f"{start} – {end}"
+
+
+def build_meeting_prep_brief(
+    user_text: str,
+    *,
+    data_dir: Path,
+    reference_utc: datetime | None = None,
+) -> str:
+    tz = ZoneInfo(default_user_timezone())
+    ref = (reference_utc or datetime.now(tz=tz)).astimezone(tz)
+    target = _parse_target(user_text)
+    event, nearest, cal_view = _pick_event(text=user_text, target=target, ref=ref, tz=tz)
+
+    preamble = _permission_lines(cal_view, MailListResult((), "granted"))
+    if event is None:
+        nearest_when = ""
+        if nearest is not None:
+            nearest_when = (
+                f" Nearest on your calendar: {nearest.title!r} at "
+                f"{nearest.start_local.strftime('%I:%M %p').lstrip('0')} (source: calendar)."
+            )
+        body = f"I don't see a meeting at {target.label}.{nearest_when}"
+        if preamble:
+            body = "\n".join(preamble + [body])
+        return _cap_words(body)
+
+    when = _format_when(event)
+    lines: list[str] = preamble.copy()
+    lines.append(f"Meeting prep: {event.title!r} — {when} (source: calendar)")
+    if event.location:
+        loc = sanitize_document_text(event.location)
+        if loc:
+            lines.append(f"Where: {loc} (source: calendar)")
+    attendees = _attendee_names(event)
+    if attendees:
+        lines.append("Attending: " + ", ".join(attendees))
+    else:
+        lines.append("Attending: (no attendees listed on the event)")
+
+    notebook = notebook_backend_from_env(data_dir) if nb_notes_enabled() else None
+
+    for name in attendees:
+        section: list[str] = [f"\n{name}"]
+        mail_result = _mail_for_name(name)
+        if mail_result.permission != "granted":
+            preamble_line = mail_result.detail
+            if preamble_line and preamble_line not in lines:
+                lines.insert(0, preamble_line)
+        hits = [r for r in mail_result.messages if name.split()[0].casefold() in r.sender.casefold()
+                or name.casefold() in r.sender.casefold()]
+        if not hits and mail_result.messages:
+            hits = list(mail_result.messages[:1])
+        if hits:
+            row = hits[0]
+            subj = sanitize_document_text(row.subject) or row.subject
+            section.append(f"- Last email: {_format_short_date(row.date)} — {subj!r} (source: email)")
+            thread = _open_thread_from_mail(tuple(hits))
+            if thread:
+                section.append(f"- Open thread: {thread}")
+        else:
+            section.append("- no recent contact found")
+
+        if notebook is not None:
+            notes = search_notes(notebook, name, limit=3)
+            if notes:
+                section.append(
+                    f"- Note: {_note_title(notes[0].body)} (source: note)"
+                )
+                note_thread = _open_thread_from_notes(notes)
+                if note_thread and (not hits or "Open thread" not in "\n".join(section)):
+                    section.append(f"- Open thread: {note_thread}")
+            person = get_person_by_name(notebook, name)
+            if person is not None and person.how_you_know:
+                rel = sanitize_document_text(person.how_you_know)
+                if rel:
+                    section.append(f"- People memory: {rel} (source: people memory)")
+
+        lines.extend(section)
+
+    logger.info(
+        "meeting_prep action=brief attendees=%d status=ok",
+        len(attendees),
+    )
+    return _cap_words("\n".join(lines))
+
+
+def _cap_words(text: str) -> str:
+    words = text.split()
+    if len(words) <= _WORD_CAP:
+        return text.strip()
+    return " ".join(words[:_WORD_CAP]).rstrip() + "…"
+
+
+def handle_meeting_prep_turn(
+    user_text: str,
+    *,
+    data_dir: Path,
+    reference_utc: datetime | None = None,
+) -> str | None:
+    if not user_message_requests_meeting_prep(user_text):
+        return None
+    return build_meeting_prep_brief(
+        user_text,
+        data_dir=data_dir,
+        reference_utc=reference_utc,
+    )
+
+
+def seed_meeting_prep_eval_fixtures(
+    *,
+    data_dir: Path,
+    notes: list[str] | None,
+    people: list[dict[str, str]] | None,
+) -> None:
+    """Hermetic eval: seed notebook notes and people rows (synthetic only)."""
+    if not notes and not people:
+        return
+    from hearth_nb.notebook.flags import HEARTH_NB_NOTES_ENABLED_ENV
+    import os
+
+    os.environ.setdefault(HEARTH_NB_NOTES_ENABLED_ENV, "1")
+    store = notebook_backend_from_env(data_dir)
+    for body in notes or []:
+        save_note(
+            store,
+            body=body,
+            source_chat_id="eval",
+            source_message_id=None,
+        )
+    for row in people or []:
+        upsert_person(
+            store,
+            name=str(row.get("name") or ""),
+            relationship=str(row.get("relationship") or "") or None,
+            how_you_know=str(row.get("how_you_know") or "") or None,
+            preferences=None,
+            phone=None,
+            address=None,
+            source_chat_id="eval",
+            source_message_id=None,
+        )
