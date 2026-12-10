@@ -57,6 +57,7 @@ macos = [
     "pyobjc-core==13.1; sys_platform == 'darwin'",
     "pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'",
     "pyobjc-framework-EventKit==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Security==13.1; sys_platform == 'darwin'",
 ]
 
 [tool.hatch.build.targets.wheel]
