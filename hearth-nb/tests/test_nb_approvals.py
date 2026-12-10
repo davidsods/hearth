@@ -64,13 +64,21 @@ def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
     assert "Reply **yes** to proceed, or **no** to cancel." in prompt
 
 
-def test_tagged_pause_count(gate: ApprovalGate) -> None:
+def test_tagged_pause_count(gate: ApprovalGate, monkeypatch: pytest.MonkeyPatch) -> None:
     from hearth_nb.calendar_write import (
         FakeCalendarWriteBackend,
         reset_calendar_write_backend_for_tests,
         set_calendar_write_backend_for_tests,
     )
+    from hearth_nb.tools.shortcuts import ShortcutRecord
 
+    monkeypatch.setattr(
+        "hearth_nb.tools.shortcuts.resolve_shortcut_name",
+        lambda name: (
+            ShortcutRecord(name=name, identifier="test-uuid", folder=None),
+            None,
+        ),
+    )
     set_calendar_write_backend_for_tests(FakeCalendarWriteBackend())
     try:
 
@@ -96,7 +104,9 @@ def test_runs_after_yes(gate: ApprovalGate) -> None:
             to_address="a@b.com", subject="s", body="b"
         )
         assert t.ran == 0
-        return gate.handle_user_reply("y", "yes")
+        from approval_test_helpers import handle_user_reply_with_delivery
+
+        return handle_user_reply_with_delivery(gate, "y", "yes")
 
     assert "ran send_email" in (asyncio.run(_run()) or "")
 
@@ -136,7 +146,9 @@ def test_tagged_pause_again_after_prior_yes_with_thread_history(
 
         await wrapped.execute(list_name="groceries")
         assert t.ran == 0 and gate.has_pending("h")
-        approved = gate.handle_user_reply("h", "yes") or ""
+        from approval_test_helpers import handle_user_reply_with_delivery
+
+        approved = handle_user_reply_with_delivery(gate, "h", "yes") or ""
         assert "ran clear_list" in approved and t.ran == 1
         remember_channel_turn(settings, "h", "yes", approved)
 

@@ -91,7 +91,11 @@ def test_side_effect_pauses_until_yes(tmp_path: Path, gate: ApprovalGate) -> Non
             out = await tool.execute(title="note-1")
             assert "APPROVAL_REQUIRED" in str(out)
             assert gate.has_pending("approve")
-            reply = await asyncio.to_thread(gate.handle_user_reply, "approve", "yes")
+            from approval_test_helpers import handle_user_reply_with_delivery
+
+            reply = await asyncio.to_thread(
+                handle_user_reply_with_delivery, gate, "approve", "yes"
+            )
             assert reply and "written:note-1" in reply
         finally:
             await session.aclose()

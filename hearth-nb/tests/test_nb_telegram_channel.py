@@ -387,6 +387,7 @@ def test_approval_yes_no_text_and_buttons(
         summary=summary,
         payload={},
     )
+    gate.mark_confirm_shown(str(ALLOWED))
 
     async def _approve() -> None:
         await deliver_turn(
@@ -413,6 +414,7 @@ def test_approval_yes_no_text_and_buttons(
         summary=summary,
         payload={},
     )
+    gate.mark_confirm_shown(str(ALLOWED))
 
     async def _button_yes() -> None:
         await deliver_turn(
@@ -492,6 +494,7 @@ def test_callback_query_routes_button_label(
         summary="Send email",
         payload={},
     )
+    gate.mark_confirm_shown(str(ALLOWED))
 
     class _Query:
         def __init__(self) -> None:
