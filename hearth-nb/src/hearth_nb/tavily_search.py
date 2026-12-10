@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from hearth_nb import tracing
-from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
+from hearth_nb.secret_redaction import redact_secrets
 
 HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
 HEARTH_TAVILY_API_KEY_ENV = "HEARTH_TAVILY_API_KEY"
@@ -166,14 +166,8 @@ def register_tavily_key_redaction(api_key: str) -> None:
     cleaned = str(api_key).strip()
     if len(cleaned) < 6:
         return
-    register_exact_secret(cleaned)
+    tracing.register_live_secret_redaction(cleaned)
     _install_key_log_filter()
-    turn = tracing.current_turn()
-    if turn is not None and turn.runtime is not None:
-        turn.runtime.redactor.add_secret(cleaned)
-    with tracing._RUNTIMES_LOCK:
-        for runtime in tracing._RUNTIMES.values():
-            runtime.redactor.add_secret(cleaned)
 
 
 def _result_urls(rows: object, max_results: int) -> list[str]:

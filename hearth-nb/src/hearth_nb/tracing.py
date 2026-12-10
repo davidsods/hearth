@@ -109,6 +109,20 @@ class Redactor:
         return truncate(s, limit)
 
 
+def register_live_secret_redaction(secret: str) -> None:
+    """Register a runtime secret for exact redaction in logs and every trace store."""
+    cleaned = str(secret).strip()
+    if len(cleaned) < 6:
+        return
+    register_exact_secret(cleaned)
+    turn = current_turn()
+    if turn is not None and turn.runtime is not None:
+        turn.runtime.redactor.add_secret(cleaned)
+    with _RUNTIMES_LOCK:
+        for runtime in _RUNTIMES.values():
+            runtime.redactor.add_secret(cleaned)
+
+
 def truncate(text: str, limit: int) -> str:
     if limit <= 0 or len(text) <= limit:
         return text

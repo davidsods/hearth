@@ -1,7 +1,8 @@
-"""HEA-258 prerequisite A: Google OAuth secret redaction and canary scan (hermetic)."""
+"""HEA-259: Google OAuth secret redaction and canary scan (hermetic)."""
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -23,8 +24,10 @@ from google_oauth_canary import (
     CANARY_GOOGLE_REFRESH,
     CANARY_OAUTH_CODE,
     CANARY_OAUTH_STATE,
+    _oauth_flow_canaries,
     assert_no_canaries_in_sinks,
     build_canary_payload,
+    collect_mocked_oauth_flow_sinks,
     collect_redaction_sinks,
     find_canary_leaks,
 )
@@ -133,6 +136,36 @@ def test_exact_secret_registry_redacts_outside_patterns() -> None:
 def test_canary_scan_never_leaks_via_logs_or_traces(tmp_path: Path) -> None:
     sinks = collect_redaction_sinks(tmp_path, settings_factory=_settings)
     assert_no_canaries_in_sinks(sinks)
+
+
+def test_register_live_secret_redaction_covers_traces_and_logs(tmp_path: Path) -> None:
+    live_only = "hearth-live-oauth-token-not-matching-ya29-shape-259"
+    settings = _settings(tmp_path)
+    rt = nb_tracing.get_tracing(settings)
+    assert rt is not None
+    try:
+        nb_tracing.register_live_secret_redaction(live_only)
+        with rt.turn(
+            source="test",
+            channel="test",
+            chat_id="1122334455",
+            user_message=f"secret {live_only}",
+        ) as turn:
+            turn.final_reply = live_only
+        trace = rt.store.full_trace(turn.trace_id)
+        assert trace is not None
+        blob = json.dumps(trace)
+        assert live_only not in blob
+        assert live_only not in redact_secrets(f"log line {live_only}")
+    finally:
+        from hearth_nb.secret_redaction import unregister_exact_secret
+
+        unregister_exact_secret(live_only)
+
+
+def test_mocked_oauth_flow_scans_logs_and_traces_without_leaks(tmp_path: Path) -> None:
+    sinks = collect_mocked_oauth_flow_sinks(tmp_path, settings_factory=_settings)
+    assert_no_canaries_in_sinks(sinks, _oauth_flow_canaries())
 
 
 def test_trace_db_dump_has_no_google_canaries(tmp_path: Path) -> None:
