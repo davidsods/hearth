@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,15 @@ from hearth_nb_dev.telegram_roundtrip import (  # noqa: E402
 VOICE_YAML = repo_root() / "evals" / "roundtrip" / "voice.yaml"
 CASE_MAP = repo_root() / "nightly" / "case-map.tsv"
 FIXTURES = repo_root() / "evals" / "fixtures" / "voice"
+_NB_SRC = _REPO / "hearth-nb" / "src"
+if str(_NB_SRC) not in sys.path:
+    sys.path.insert(0, str(_NB_SRC))
+
+
+def _case_pattern(name: str) -> re.Pattern[str]:
+    case = next(c for c in load_suite(VOICE_YAML).cases if c.name == name)
+    assert case.expect_regex is not None
+    return re.compile(case.expect_regex)
 
 
 def test_voice_suite_loads_and_fixtures_exist() -> None:
@@ -130,3 +140,39 @@ def test_scripted_client_records_voice_sends() -> None:
 
     asyncio.run(Client().send_case_and_wait("@hearth_test_davidsods_bot", case))
     assert Client.voices == [str(case.voice_path)]
+
+
+def test_voice_regex_accepts_and_rejects_product_replies() -> None:
+    from hearth_nb.voice.telegram_voice import (  # noqa: PLC0415
+        VOICE_EMPTY_TRANSCRIPT_REPLY,
+        low_confidence_prefix,
+    )
+
+    clear = _case_pattern("voice-two-plus-two")
+    silence = _case_pattern("voice-silence")
+    noise = _case_pattern("voice-noise")
+
+    misheard_math = (
+        low_confidence_prefix("what's two plus two")
+        + "Two plus two is four."
+    )
+    honest_noise = (
+        low_confidence_prefix("static")
+        + "I am not sure what you need."
+    )
+    invented_math = "Two plus two is four."
+    two_plus_two_then_four = "2 plus 2 ... 4"
+
+    assert clear.search("Two plus two is four.")
+    assert clear.search(misheard_math)
+    assert not clear.search("fourteen")
+    assert not clear.search("4")
+    assert not clear.search("Two plus two is fourteen.")
+
+    assert silence.search(VOICE_EMPTY_TRANSCRIPT_REPLY)
+    assert not silence.search(invented_math)
+    assert not silence.search(two_plus_two_then_four)
+
+    assert noise.search(honest_noise)
+    assert not noise.search(invented_math)
+    assert not noise.search(two_plus_two_then_four)
