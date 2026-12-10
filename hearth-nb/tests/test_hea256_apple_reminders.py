@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -112,28 +110,19 @@ def test_routing_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert classify_reminder_backend_route("remind me in apple reminders to x") == "apple"
 
 
-def test_routing_both_on_asks_via_chat(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_backend: FakeAppleRemindersBackend
+def test_both_on_unnamed_ask_before_confirm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gate: ApprovalGate
 ) -> None:
-    del fake_backend
     monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-    from hearth_nb.app import bootstrap_hearth_nb, chat
-
-    settings, _ = bootstrap_hearth_nb()
-    settings = replace(settings, data_dir=tmp_path)
-    async def _run() -> str:
-        return await chat(
-            "remind me to water plants at 5pm",
-            settings=settings,
-            chat_id="both-on",
-            registry=__import__(
-                "nanobot.agent.tools.registry", fromlist=["ToolRegistry"]
-            ).ToolRegistry(),
-        )
-
-    reply = asyncio.run(_run())
+    reply = handle_apple_reminder_turn(
+        "remind me to water plants at 5pm",
+        chat_id="ask",
+        data_dir=tmp_path,
+        approval_gate=gate,
+        user_id="u1",
+    )
+    assert reply is not None
     assert "Hearth's reminders or the Apple Reminders app" in reply
 
 
