@@ -124,20 +124,29 @@ async def _test_telegram_lifecycle_add_update_complete_cancel(tmp_path: Path) ->
                         "due_iso": _DUE,
                     },
                 },
-                {"content": "Updated reminder: call mom and dad."},
+                {"content": "I can update the mom reminder. Reply yes to proceed."},
             ]
         )
-        await session.say("Change the mom reminder to call mom and dad")
+        pending_reply = await session.say("Change the mom reminder to call mom and dad")
+        assert "approval" in pending_reply.lower()
+        rows = session.reminder_rows()
+        assert not any("dad" in str(r.get("text")) for r in rows)
+        await session.say("yes")
         rows = session.reminder_rows()
         assert any(r.get("status") == "pending" and "dad" in str(r.get("text")) for r in rows)
 
         session.script(
             [
                 {"tool": "complete_reminder", "arguments": {"text_match": "dad"}},
-                {"content": "Completed reminder: call mom and dad."},
+                {"content": "I can complete that reminder. Reply yes to proceed."},
             ]
         )
-        await session.say("Mark the mom and dad reminder complete")
+        pending_reply = await session.say("Mark the mom and dad reminder complete")
+        assert "approval" in pending_reply.lower()
+        rows = session.reminder_rows()
+        assert any(r.get("status") == "pending" and "dad" in str(r.get("text")) for r in rows)
+        assert not any(r.get("status") == "completed" for r in rows)
+        await session.say("yes")
         rows = session.reminder_rows()
         assert not any(r.get("status") == "pending" for r in rows)
         assert any(r.get("status") == "completed" for r in rows)
@@ -225,6 +234,64 @@ async def _test_cancel_tool_prompts_for_approval(
     assert tool is not None
     out = await tool.execute(text_match="dentist")
     assert "approval" in str(getattr(out, "content", out)).lower()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "args", "user"),
+    [
+        ("update_reminder", {"new_title": "orthodontist"}, "Move the dentist reminder to at 9"),
+        ("complete_reminder", {}, "Mark the dentist reminder complete"),
+    ],
+)
+def test_mutation_runs_only_after_yes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    args: dict[str, str],
+    user: str,
+) -> None:
+    from approval_test_helpers import handle_user_reply_with_delivery
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
+    from hearth_nb.reminders.runtime import (
+        ParsedDue,
+        ReminderTurnContext,
+        get_reminder_service,
+        set_reminder_turn_context,
+    )
+    from hearth_nb.tools.registry import wrap_tool
+
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+
+    class _Settings:
+        data_dir = tmp_path
+
+    svc = get_reminder_service(_Settings())
+    assert svc is not None
+    due = ParsedDue(due_at_utc=datetime(2099, 1, 1, tzinfo=timezone.utc), display_local="x")
+    asyncio.run(
+        svc.create(chat_id="m", source_message_id="s", text="dentist", due=due, tz="UTC")
+    )
+    before = svc.store.find_match("m", "dentist")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    inner = next(t for t in reminder_tools() if t.name == tool_name)
+    tool = wrap_tool(inner, gate=gate, chat_id="m")
+
+    set_reminder_turn_context(ReminderTurnContext(chat_id="m", user_turn_text=user))
+    try:
+        out = asyncio.run(tool.execute(text_match="dentist", **args))
+    finally:
+        set_reminder_turn_context(None)
+    assert "APPROVAL_REQUIRED" in str(out)
+    assert svc.store.get(before.id) == before
+
+    reply = handle_user_reply_with_delivery(gate, "m", "yes") or ""
+    after = svc.store.get(before.id)
+    if tool_name == "complete_reminder":
+        assert "Completed reminder" in reply and after.status == "completed"
+    else:
+        assert "Updated reminder" in reply and after.text == "orthodontist"
+        assert after.due_at_utc != before.due_at_utc
 
 
 def test_fires_once_via_telegram_deliver_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
