@@ -13,6 +13,7 @@ from hearth_nb.approvals import (
     PendingApprovalStore,
     pending_confirm_delivered,
     require_confirm_delivered,
+    requires_confirm_delivery,
 )
 from hearth_nb.file_organize import (
     BOUND_HASH_PAYLOAD_KEY,
@@ -75,6 +76,67 @@ def test_mcp_tool_plain_yes_blocked_until_confirm_delivered(
         gate, "mcp", pending.action_id, user_id="u1"
     )
     assert gate.handle_user_reply("mcp", "yes", user_id="u1") == "done"
+    assert ran == ["ran"]
+
+
+def test_unlisted_action_type_blocks_yes_until_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Action types outside TOOL_IMPACT still fail-closed on the delivery gate."""
+    assert requires_confirm_delivery(None) is True
+    assert requires_confirm_delivery("synthetic_unlisted_action_type") is True
+
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    gate = _gate(tmp_path, persisted="1")
+    ran: list[str] = []
+    tool = "mcp_synthetic_unlisted_action_type"
+    gate.register_executor(tool, lambda _payload: ran.append("once") or "once")
+    gate.request(
+        "syn",
+        action_type=tool,
+        impact=ImpactTag.OUTBOUND,
+        summary="Synthetic action",
+        payload={},
+        user_id="u-syn",
+    )
+    pending = gate.get_pending("syn")
+    assert pending is not None
+    assert gate.handle_user_reply("syn", "yes", user_id="u-syn") is not None
+    assert ran == []
+    assert gate.handle_user_reply("syn", f"yes:{pending.action_id}", user_id="u-syn") is not None
+    assert ran == []
+    mark_confirm_delivered_after_send(gate, "syn", pending.action_id, user_id="u-syn")
+    assert gate.handle_user_reply("syn", "yes", user_id="u-syn") == "once"
+    assert ran == ["once"]
+    assert gate.get_pending("syn") is None
+
+
+def test_run_shortcut_shortcuts_flag_off_blocks_yes_until_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_SHORTCUTS_ENABLED", raising=False)
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "0")
+    gate = _gate(tmp_path, persisted="0")
+    ran: list[str] = []
+    gate.register_executor("run_shortcut", lambda _payload: ran.append("ran") or "ran")
+    gate.request(
+        "off",
+        action_type="run_shortcut",
+        impact=ImpactTag.OUTBOUND,
+        summary="Run 'Hearth Test'? yes/no",
+        payload={"name": "Hearth Test", "shortcut_uuid": _HEARTH_TEST_ID},
+        user_id="off-user",
+    )
+    pending = gate.get_pending("off")
+    assert pending is not None
+    assert gate.handle_user_reply("off", "yes", user_id="off-user") is not None
+    assert ran == []
+    assert gate.handle_user_reply("off", f"yes:{pending.action_id}", user_id="off-user") is not None
+    assert ran == []
+    gate.mark_confirm_delivered(
+        pending.action_id, chat_id="off", user_id="off-user"
+    )
+    assert gate.handle_user_reply("off", "yes", user_id="off-user") == "ran"
     assert ran == ["ran"]
 
 

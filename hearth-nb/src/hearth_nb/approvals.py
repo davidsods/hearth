@@ -177,23 +177,11 @@ def _legacy_bound_reply(action_type: str) -> bool:
 CONFIRM_DELIVERY_OPT_OUT: frozenset[str] = frozenset()
 
 
-def requires_confirm_delivery(action_type: str) -> bool:
-    """True for every tool that holds a user-confirmable pending approval."""
+def requires_confirm_delivery(action_type: str | None) -> bool:
+    """Fail-closed: every approval action type requires delivery unless explicitly opted out."""
     if action_type in CONFIRM_DELIVERY_OPT_OUT:
         return False
-    if action_type == "run_shortcut" and not _run_shortcut_binding(action_type):
-        return False
-    if _side_store_binding(action_type):
-        return True
-    from hearth_nb.tools.registry import TOOL_IMPACT
-
-    if action_type in TOOL_IMPACT:
-        return True
-    if action_type.startswith("mcp_"):
-        return True
-    if action_type in ("skill_enable", "send_outbound_message"):
-        return True
-    return False
+    return True
 
 
 def require_confirm_delivered(pending: "PendingAction") -> bool:
