@@ -170,6 +170,7 @@ class RoundtripCase:
     expect_no_tools: bool = False
     require_trace: bool = False
     document_path: Path | None = None
+    voice_path: Path | None = None
     caption: str | None = None
     timeout_s: float | None = None
     # Observed mode: watch every bot message for the turn, including ones the bot later deletes
@@ -208,6 +209,10 @@ class RoundtripCase:
     @property
     def sends_document(self) -> bool:
         return self.document_path is not None
+
+    @property
+    def sends_voice(self) -> bool:
+        return self.voice_path is not None
 
 
 @dataclass(frozen=True)
@@ -451,6 +456,16 @@ def _parse_case(
         document_path = Path(document_raw.strip())
         if not document_path.is_absolute():
             document_path = repo_root() / document_path
+    voice_raw = raw.get("voice")
+    voice_path: Path | None = None
+    if voice_raw is not None:
+        if not isinstance(voice_raw, str) or not voice_raw.strip():
+            raise RoundtripUsage(f"Case {name} voice must be a path string.")
+        voice_path = Path(voice_raw.strip())
+        if not voice_path.is_absolute():
+            voice_path = repo_root() / voice_path
+    if document_path is not None and voice_path is not None:
+        raise RoundtripUsage(f"Case {name} cannot send both a document and a voice note.")
     caption_raw = raw.get("caption")
     caption: str | None = None
     if caption_raw is not None:
@@ -458,10 +473,19 @@ def _parse_case(
             raise RoundtripUsage(f"Case {name} caption must be a string.")
         caption = caption_raw.strip() or None
     message = raw.get("message")
-    if document_path is None:
+    if document_path is None and voice_path is None:
         if not isinstance(message, str) or not message.strip():
-            raise RoundtripUsage(f"Case {name} needs a message or a document.")
+            raise RoundtripUsage(f"Case {name} needs a message, document, or voice fixture.")
         message = message.strip()
+    elif voice_path is not None:
+        if not voice_path.is_file():
+            raise RoundtripUsage(
+                f"Case {name} voice fixture not found: {voice_path} "
+                "(paths are relative to the repo root)."
+            )
+        message = str(message or "").strip()
+        if caption:
+            raise RoundtripUsage(f"Case {name} cannot use caption with a voice fixture.")
     else:
         if not document_path.is_file():
             raise RoundtripUsage(
@@ -511,9 +535,16 @@ def _parse_case(
     if expect_deny or setup_message:
         if not (expect_deny and setup_message):
             raise RoundtripUsage(f"Case {name} needs both expect_deny and setup_message.")
-        if tool or expect_no_tools or require_trace or document_path is not None:
+        if (
+            tool
+            or expect_no_tools
+            or require_trace
+            or document_path is not None
+            or voice_path is not None
+        ):
             raise RoundtripUsage(
-                f"Case {name} expect_deny cannot be combined with trace checks or a document."
+                f"Case {name} expect_deny cannot be combined with trace checks, "
+                "a document, or a voice fixture."
             )
         if caption or not _DENY_WORD.match(message):
             raise RoundtripUsage(f"Case {name} expect_deny needs a message such as 'no'.")
@@ -537,6 +568,7 @@ def _parse_case(
         expect_deny=expect_deny,
         setup_message=setup_message,
         document_path=document_path,
+        voice_path=voice_path,
         caption=caption,
         timeout_s=timeout_s,
         reply_grader=reply_grader,
@@ -1148,7 +1180,12 @@ class SqliteTraceSource:
         return rows[0] if len(rows) == 1 else None
 
     def find_trace(
-        self, user_message: str, not_before: float, *, expect_send: bool = False
+        self,
+        user_message: str,
+        not_before: float,
+        *,
+        expect_send: bool = False,
+        voice_turn: bool = False,
     ) -> dict[str, Any] | None:
         from hearth_daemon.tracing import open_store_readonly
 
@@ -1159,6 +1196,26 @@ class SqliteTraceSource:
             want = user_message.strip()
             if want == _SEND_PLACEHOLDER:
                 return None
+            turns = store.recent_turns(80)
+            want_cmp = want.casefold() if voice_turn and want else ""
+            if voice_turn and not want:
+                voice_rows: list[tuple[float, str]] = []
+                for turn in turns:
+                    stored = (turn.get("user_message") or "").strip()
+                    if not stored or _is_send_placeholder(turn):
+                        continue
+                    started = float(turn.get("started_at") or 0)
+                    if started < not_before - 2.0:
+                        continue
+                    trace_id = str(turn.get("trace_id") or "")
+                    if not trace_id or trace_id in self._used:
+                        continue
+                    voice_rows.append((started, trace_id))
+                if voice_rows:
+                    _, chosen = max(voice_rows, key=lambda row: row[0])
+                    self._used.add(chosen)
+                    return store.full_trace(chosen)
+                return None
             # Word-based placeholder match (HEA-53) applies only without lane chat_ref;
             # lanes with chat_ref require explicit expect_send for redacted correlation.
             allow_redacted_loop = (
@@ -1166,11 +1223,12 @@ class SqliteTraceSource:
                 and not expect_send
                 and bool(_SEND_REQUEST_WORD.search(want))
             )
-            turns = store.recent_turns(80)
             matches: list[tuple[bool, float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
-                exact = stored == want
+                exact = stored == want or (
+                    voice_turn and stored.casefold() == want_cmp
+                )
                 if exact:
                     pass
                 elif _is_send_placeholder(turn):
@@ -1452,6 +1510,28 @@ class TelethonRoundTripClient:
             sent_msg_id=sent_id,
         )
 
+    async def send_voice_and_wait(self, bot: str, path: Path, *, timeout_s: float) -> InboundReply:
+        entity = self._lanes.get(bot) or await self._raw.get_entity(bot)
+        before = await self._chat_messages(entity, limit=5)
+        baseline = 0
+        for msg in before:
+            baseline = max(baseline, int(getattr(msg, "id", 0) or 0))
+        sent_at = time.time()
+        started = time.perf_counter()
+        send_file = getattr(self._raw, "send_file", None)
+        if send_file is None:
+            raise RoundtripUsage("Telethon client does not support send_file.")
+        sent = await send_file(entity, str(path), voice_note=True)
+        sent_id = int(getattr(sent, "id", 0) or 0) or None
+        return await self._poll_reply(
+            entity,
+            baseline=baseline,
+            started=started,
+            sent_at=sent_at,
+            timeout_s=timeout_s,
+            sent_msg_id=sent_id,
+        )
+
     async def send_file_and_wait(
         self,
         bot: str,
@@ -1543,8 +1623,14 @@ class TelethonRoundTripClient:
 
     async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
         timeout_s = case.reply_timeout_s
-        if case.observe and not case.sends_document:
+        if case.observe and not case.sends_document and not case.sends_voice:
             return await self.send_observed(bot, case)
+        if case.sends_voice and case.voice_path is not None:
+            return await self.send_voice_and_wait(
+                bot,
+                case.voice_path,
+                timeout_s=timeout_s,
+            )
         if case.sends_document and case.document_path is not None:
             return await self.send_file_and_wait(
                 bot,
@@ -1730,14 +1816,18 @@ async def _poll_trace(
     timeout_s: float,
     sleep: Callable[..., Any],
     expect_send: bool = False,
+    voice_turn: bool = False,
 ) -> dict[str, Any] | None:
     deadline = time.monotonic() + max(0.0, timeout_s)
     while True:
-        found = (
-            source.find_trace(message, not_before, expect_send=True)
-            if expect_send
-            else source.find_trace(message, not_before)
-        )
+        if expect_send:
+            found = source.find_trace(
+                message, not_before, expect_send=True, voice_turn=voice_turn
+            )
+        else:
+            found = source.find_trace(
+                message, not_before, voice_turn=voice_turn
+            )
         if found is not None:
             return found
         if time.monotonic() >= deadline:
@@ -1916,8 +2006,13 @@ async def _one_attempt(
     trace = None
     if case.needs_trace and trace_source is not None:
         trace = await _poll_trace(
-            trace_source, case.trace_message, reply.sent_at, trace_wait_s, sleep,
+            trace_source,
+            case.trace_message,
+            reply.sent_at,
+            trace_wait_s,
+            sleep,
             expect_send=case.expect_send,
+            voice_turn=case.sends_voice,
         )
     approval_outcome: str | None = None
     send_happened: bool | None = None
