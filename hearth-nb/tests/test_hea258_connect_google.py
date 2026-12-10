@@ -16,7 +16,7 @@ from hearth_nb.google.gmail_turn import handle_google_mail_turn
 from hearth_nb.google.oauth_flow import is_google_connected
 from hearth_nb.google.oauth_storage import KeychainGoogleTokenStorage
 from hearth_nb.keychain import memory_keychain_backend, set_backend_for_tests
-from hearth_nb_dev.eval.agent_entry import block_non_loopback_connects
+from hearth_nb.google.eval_socket_guard import block_non_loopback_connects
 from hearth_nb_dev.eval.google_fixture import apply_google_eval_fixture, clear_google_eval_fixture
 
 _YAML = Path(__file__).resolve().parents[2] / "evals/features/hea258-connect-google.yaml"

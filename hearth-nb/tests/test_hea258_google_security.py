@@ -18,7 +18,7 @@ from hearth_nb.google.oauth_flow import complete_connect_from_callback, connect_
 from hearth_nb.google.pkce import generate_oauth_state, state_matches
 from hearth_nb.google.scopes import GOOGLE_OAUTH_SCOPE_PARAM, REQUESTED_SCOPES, scopes_match_requested
 from hearth_nb.keychain import memory_keychain_backend, set_backend_for_tests
-from hearth_nb_dev.eval.agent_entry import block_non_loopback_connects
+from hearth_nb.google.eval_socket_guard import block_non_loopback_connects
 from hearth_nb_dev.eval.google_fixture import apply_google_eval_fixture, clear_google_eval_fixture
 
 
