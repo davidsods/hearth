@@ -29,6 +29,15 @@ def fold_typographic_apostrophes(text: str) -> str:
     return text.replace("\u2019", "'").replace("\u2018", "'")
 
 
+def fold_typographic_quotes(text: str) -> str:
+    """Map curly double/single quotes to ASCII for routing and stub guards."""
+    return (
+        fold_typographic_apostrophes(text)
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+    )
+
+
 def reply_contains_raw_tool_call(text: str) -> bool:
     if _TOOL_XML.search(text):
         return True

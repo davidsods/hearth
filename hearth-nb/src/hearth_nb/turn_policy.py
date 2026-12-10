@@ -343,7 +343,10 @@ def user_message_requests_stub_capability(text: str) -> bool:
 
     # Ignore quoted spans so travel wording inside another request (e.g. an email
     # search subject) does not bypass the stub-only reply.
-    unquoted = re.sub(r"(?:(?<=\s)|^)(['\"])[^'\"]*\1", " ", text)
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    normalized = fold_typographic_quotes(text)
+    unquoted = re.sub(r"(?:(?<=\s)|^)(['\"])[^'\"]*\1", " ", normalized)
     if nb_directions_enabled() and user_message_requests_travel_directions(unquoted):
         return False
 

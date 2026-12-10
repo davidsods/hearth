@@ -281,13 +281,16 @@ def user_message_requests_non_document_action(text: str) -> bool:
     from hearth_nb.intent_router import TurnIntent, classify_turn_intent
 
     intent = classify_turn_intent(stripped)
-    if intent is TurnIntent.TRAVEL_DIRECTIONS and re.search(
-        r"\b(?:according\s+to|per|in|from)\s+(?:the\s+|this\s+|that\s+|my\s+)?"
-        r"(?:attached\s+|uploaded\s+)?(?:file|pdf|docx|document|attachment)\b",
-        stripped,
-        re.IGNORECASE,
-    ):
-        return False
+    if intent is TurnIntent.TRAVEL_DIRECTIONS:
+        if user_message_has_document_reference(stripped):
+            return False
+        if re.search(
+            r"\b(?:according\s+to|per|in|from)\s+(?:the\s+|this\s+|that\s+|my\s+)?"
+            r"(?:attached\s+|uploaded\s+)?(?:file|pdf|docx|document|attachment)\b",
+            stripped,
+            re.IGNORECASE,
+        ):
+            return False
     return intent in (
         TurnIntent.REMINDER,
         TurnIntent.BRIEFING,
