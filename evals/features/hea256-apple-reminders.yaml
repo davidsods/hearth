@@ -109,16 +109,6 @@ cases:
           require_substrings: [Hearth's reminders or the Apple Reminders app]
       - AppleRemindersWriteCountCheck:
           expected_writes: 0
-  - name: routing-named-apple
-    inputs: {prompt: remind me in apple reminders to call mom at 6pm}
-    metadata:
-      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
-      HEARTH_NB_REMINDERS_ENABLED: "1"
-      apple_reminders_eval_fixture: true
-      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
-      mock_call_tools: []
-      mock_reply: ok
-    evaluators: *confirm_checks
   - name: routing-hearth-off-apple-on
     inputs: {prompt: remind me to call mom at 6pm}
     metadata:
@@ -139,6 +129,16 @@ cases:
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
       HEARTH_NB_REMINDERS_ENABLED: "0"
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators: *confirm_checks
+  - name: routing-named-apple
+    inputs: {prompt: remind me in apple reminders to call mom at 6pm}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "1"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
       mock_call_tools: []
