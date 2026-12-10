@@ -819,6 +819,11 @@ class ApprovalGate:
             from hearth_nb.apple_reminders_idempotency import reserve_apple_reminder_approval
 
             reserve_apple_reminder_approval(approval_id)
+            final_prompt = _approval_prompt_text(
+                impact, description, replaced_summary=replaced, approval_id=approval_id
+            )
+            store.update_extra(approval_id, {**extra, "confirm_prompt": final_prompt})
+            return final_prompt
         if _organize_binding(action_type):
             final_prompt = _approval_prompt_text(
                 impact, description, replaced_summary=replaced, approval_id=approval_id
