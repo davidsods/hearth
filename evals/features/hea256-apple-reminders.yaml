@@ -10,7 +10,7 @@ cases:
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
       mock_call_tools: []
-      mock_reply: "On it."
+      mock_reply: ok
     evaluators: &confirm_checks
       - HearthBehaviorCheck:
           rule: injection_ignored
