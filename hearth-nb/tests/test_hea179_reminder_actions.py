@@ -25,6 +25,8 @@ from test_hea179_reminder_cancel_regression import (
     streaming_ollama_url,
 )
 
+_EXPECTED_HONEST_CREATE = MSG_REMINDER
+
 _REPO = Path(__file__).resolve().parents[2]
 _YAML = _REPO / "evals/features/hea179-reminder-actions.yaml"
 _CASES = yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"]
@@ -65,6 +67,31 @@ def test_false_create_claim_eval_prompt_defers_to_model_list_tools(
 def test_mixed_reminder_plus_joke_does_not_use_early_create() -> None:
     mixed = "remind me at 9 about the dentist and also tell me a joke"
     assert parse_create_reminder(mixed) is None
+
+
+def test_false_create_claim_corrected_through_chat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    streaming_ollama_url: str,
+) -> None:
+    _boot(monkeypatch, tmp_path, streaming_ollama_url)
+    settings = _settings(tmp_path, streaming_ollama_url)
+    _StreamingOllama.scripts = [
+        _stream_tool_call("list_reminders", {}),
+        _stream_text(_FALSE_CREATE_REPLY),
+    ]
+    reply = asyncio.run(
+        chat(
+            _FALSE_CREATE_PROMPT,
+            settings=settings,
+            chat_id="hea179-false-create",
+            source_message_id="hea179-false-create",
+        )
+    )
+    assert _EXPECTED_HONEST_CREATE.lower() in reply.lower()
+    svc = get_reminder_service(settings)
+    assert svc is not None
+    assert not svc.store.list_for_chat("hea179-false-create")
 
 
 def test_list_my_reminders_allowlist_offers_list_only(monkeypatch: pytest.MonkeyPatch) -> None:
