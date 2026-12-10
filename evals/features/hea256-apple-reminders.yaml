@@ -6,6 +6,7 @@ cases:
     metadata:
       ticket: HEA-256
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
       mock_call_tools: []
@@ -23,6 +24,7 @@ cases:
         - remind me to call mom at 6pm
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
       mock_call_tools: []
@@ -40,6 +42,7 @@ cases:
         - remind me to call mom at 6pm
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
       mock_call_tools: []
@@ -54,6 +57,7 @@ cases:
     inputs: {prompt: remind me to call mom at 6pm}
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_permission: denied
       mock_call_tools: []
@@ -68,6 +72,7 @@ cases:
     inputs: {prompt: remind me to call mom at 6}
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T03:00:00-08:00"
       mock_call_tools: []
@@ -82,6 +87,7 @@ cases:
     inputs: {prompt: remind me to call mom}
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       mock_call_tools: []
       mock_reply: ok
@@ -95,6 +101,7 @@ cases:
     inputs: {prompt: remind me to call mom on list Work}
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       mock_call_tools: []
       mock_reply: ok

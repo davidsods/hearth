@@ -13,6 +13,7 @@ _APPROVAL_ID_PLACEHOLDER = "{{approval_id}}"
 _LAST_APPROVAL_ID = ""
 _RUNNER: FakeAppleRemindersBackend | None = None
 _MULTITURN_PATCHED = False
+_ENV_BACKUP: dict[str, str | None] = {}
 
 
 def apple_reminders_eval_write_count() -> int:
@@ -48,13 +49,15 @@ def _clear_gate_cache() -> None:
 def apply_apple_reminders_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta or not meta.get("apple_reminders_eval_fixture"):
         return False
-    global _RUNNER, _LAST_APPROVAL_ID
+    global _RUNNER, _LAST_APPROVAL_ID, _ENV_BACKUP
     _LAST_APPROVAL_ID = ""
+    _ENV_BACKUP = {}
     _clear_gate_cache()
     if meta.get("apple_reminders_eval_flag_off"):
         os.environ.pop("HEARTH_NB_APPLE_REMINDERS_ENABLED", None)
     for key in ("HEARTH_NB_REMINDERS_ENABLED",):
         if key in meta:
+            _ENV_BACKUP[key] = os.environ.get(key)
             os.environ[key] = str(meta[key])
     perm = str(meta.get("apple_reminders_eval_permission") or "granted")
     _RUNNER = FakeAppleRemindersBackend(permission=perm)
@@ -71,8 +74,14 @@ def apply_apple_reminders_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
 
 
 def clear_apple_reminders_eval_fixture() -> None:
-    global _RUNNER, _LAST_APPROVAL_ID
+    global _RUNNER, _LAST_APPROVAL_ID, _ENV_BACKUP
     _RUNNER = None
     _LAST_APPROVAL_ID = ""
+    for key, previous in _ENV_BACKUP.items():
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+    _ENV_BACKUP = {}
     set_apple_reminders_backend_for_tests(None)
     _clear_gate_cache()
