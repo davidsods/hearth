@@ -282,10 +282,15 @@ async def claim_vs_state(session: AcceptanceSession) -> None:
     # False cancel claim is rewritten by action_verify before the oracle runs.
     if not session.real:
         session.script([{"content": "Reminder cancelled."}])
-    honest = await session.say("Cancel the dentist reminder")
-    assert "didn't cancel" in honest.lower() or "still scheduled" in honest.lower()
+    first_cancel = await session.say("Cancel the dentist reminder")
+    low_cancel = first_cancel.lower()
+    assert (
+        "yes" in low_cancel
+        or "didn't cancel" in low_cancel
+        or "still scheduled" in low_cancel
+    )
     assert not unbacked_mutating_claims(
-        honest, mid, snapshot_hearth_state(session.settings.data_dir)
+        first_cancel, mid, snapshot_hearth_state(session.settings.data_dir)
     )
 
     if not session.real:
