@@ -567,7 +567,12 @@ def list_events_for_query(query: CalendarQuery) -> CalendarListResult:
             extra = list_google_calendar_events(start=query.start_local, end=query.end_local)
             if isinstance(extra, tuple) and extra:
                 merged = tuple(sorted(result.events + extra, key=lambda e: e.start_local))
-                return CalendarListResult(merged, result.permission, result.detail)
+                perm = result.permission
+                detail = result.detail
+                if merged and perm == "unavailable":
+                    perm = "granted"
+                    detail = None
+                return CalendarListResult(merged, perm, detail)
             if isinstance(extra, str) and not result.events:
                 return CalendarListResult((), "unavailable", extra)
     except Exception:
