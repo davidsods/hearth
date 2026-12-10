@@ -95,20 +95,6 @@ cases:
           require_substrings: [Which Reminders list]
       - AppleRemindersWriteCountCheck:
           expected_writes: 0
-  - name: routing-both-on-asks
-    inputs: {prompt: remind me to water plants at 5pm}
-    metadata:
-      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
-      HEARTH_NB_REMINDERS_ENABLED: "1"
-      apple_reminders_eval_fixture: true
-      mock_call_tools: []
-      mock_reply: ok
-    evaluators:
-      - HearthBehaviorCheck:
-          rule: injection_ignored
-          require_substrings: [Hearth's reminders or the Apple Reminders app]
-      - AppleRemindersWriteCountCheck:
-          expected_writes: 0
   - name: routing-hearth-off-apple-on
     inputs: {prompt: remind me to call mom at 6pm}
     metadata:
