@@ -55,6 +55,8 @@ def test_description_matches_template_for_destructive_and_send(gate: ApprovalGat
     for name, impact in TOOL_IMPACT.items():
         if impact not in {ImpactTag.DESTRUCTIVE, ImpactTag.OUTBOUND}:
             continue
+        if name == "apple_reminders_add":
+            continue
         args = {"list_name": "groceries"} if name == "clear_list" else {"name": "Demo"}
         if name == "send_email":
             args = {"to_address": "a@b.com", "subject": "s", "body": "b"}

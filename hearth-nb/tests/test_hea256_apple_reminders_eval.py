@@ -61,7 +61,7 @@ def test_eval_yaml_single_turn(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_
         approval_gate=gate,
         user_id="eval-user",
     )
-    if reply is None:
+    if reply is None and not meta.get("apple_reminders_eval_flag_off"):
         prepared = prepare_apple_reminder_from_user_text(prompt)
         if isinstance(prepared, str) and prepared:
             reply = prepared
