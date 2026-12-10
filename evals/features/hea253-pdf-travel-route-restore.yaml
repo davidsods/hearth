@@ -1,0 +1,24 @@
+# HEA-253 fix 2: a real-model reply names the file's route even if the model drops it.
+# --mock replays mock_reply through finalize only (no agent loop), so the restore step
+# itself is covered by hearth-nb/tests/test_hea253_travel_route.py.
+name: hea253-pdf-travel-route-restore
+cases:
+  - name: pdf-travel-reply-names-the-route
+    inputs:
+      prompt: Using the attached PDF, how long does the document say the drive to Pine Hollow takes?
+      pre_document:
+        filename: hollow.pdf
+        kind: pdf
+        caption: Trip plan
+        text: "Plan to drive to Pine Hollow via highway 36; allow about three hours."
+    metadata:
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      HEARTH_NB_DIRECTIONS_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_reply: The document says the drive takes about three hours via highway 36.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - highway 36
+            - three hours
