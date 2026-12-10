@@ -25,7 +25,8 @@ _LIST = re.compile(
 _STOP = re.compile(r"(?:please )?(?:stop (?:watching|monitoring)|unwatch)\s+(.+?)[ .!?]*", re.I)
 _LEAD = re.compile(
     r"(?:(?:hey|ok|please|can you|could you),? )*"
-    r"(?:(?P<watch>watch|monitor|keep an eye on)\b"
+    r"(?:(?P<watch>watch|monitor|keep an eye on|start (?:watching|monitoring)"
+    r"|(?:create|set up|add|start)(?: me)?(?: a)?(?: new)?(?P<page> (?:web ?)?page)? watch(?: on| for)?)\b"
     r"|(?:(?P<ask>tell me|let me know)|(?:alert|notify|message|ping) me)\b)",
     re.I,
 )
@@ -40,7 +41,7 @@ _EVENT = re.compile(
 )
 _ASKING_NOW = re.compile(r"\b(?:was|were|did|last|there (?:is|are))\b", re.I)
 _EVERY = re.compile(
-    r"\b(?:(?:and )?check(?:ing)?(?: it)? )?(?:every\s+(\d+)?\s*(min(?:ute)?|h(?:ou)?r|day)s?\b|(hourly|daily)\b)",
+    r"\b(?:(?:and )?check(?:ing)?(?: it)? )?(?:every\s+(\d+)?\s*(sec(?:ond)?|min(?:ute)?|h(?:ou)?r|day)s?\b|(hourly|daily)\b)",
     re.I,
 )
 _LIMIT = re.compile(
@@ -56,28 +57,26 @@ _FILLER = re.compile(r"\b(?:url|this|the|that|page|site|link|for|me|at|on|and|pl
 
 
 def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
-    """``(args, note)``; args None means ask for a link. None: not a watch request."""
+    """``(args, reply)``; args None means create nothing and send reply. None: not a watch request."""
     text = text.strip().replace("“", '"').replace("”", '"')
     lead = _LEAD.match(text)
     if lead is None:
         return None
     urls = [u.rstrip(".,);]!?") for u in PAGE_URL.findall(text)]
     rest = PAGE_URL.sub(" URL ", text[lead.end() :])
-    interval, note = 60, ""
+    seconds = 3600
     if every := _EVERY.search(rest):
         count, unit, word = every.groups()
         unit = (unit or {"hourly": "hour", "daily": "day"}[word.lower()]).lower()
-        interval = int(count or 1) * (1 if unit.startswith("min") else 1440 if unit == "day" else 60)
+        seconds = int(count or 1) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit[0]]
         rest = rest[: every.start()] + rest[every.end() :]
-        if interval < MIN_INTERVAL_MIN:
-            interval, note = MIN_INTERVAL_MIN, f"The shortest interval is {MIN_INTERVAL_MIN} minutes.\n"
     quoted = re.search(r'"([^"]+)"', rest)
     bare = re.sub(r'"[^"]*"', " ", rest)
     if lead["ask"]:
         future = _FUTURE.match(bare)
         if future is None or _ASKING_NOW.search(bare) or (future["if"] and not _EVENT.search(bare)):
             return None
-    args: dict[str, Any] = {"interval_minutes": interval}
+    args: dict[str, Any] = {"interval_minutes": seconds // 60}
     if quoted:
         if _GONE.search(bare):
             args.update(kind="disappears", value=quoted[1])
@@ -95,15 +94,23 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
         args["kind"] = "change"
     else:
         return None
+    too_often = f"The shortest interval is {MIN_INTERVAL_MIN} minutes, so I did not create a watch."
     if len(urls) == 1:
-        return {**args, "url": urls[0]}, note
+        if seconds < MIN_INTERVAL_MIN * 60:
+            return None, too_often
+        return {**args, "url": urls[0]}, ""
     # Without exactly one link, only answer when it is clearly about a web page.
     about_a_page = (
         args["kind"] == "in_stock"
         or args.get("number_is_price")
+        or lead["page"]
         or re.search(r"\bthis (?:page|site|link)\b", bare, re.I)
     )
-    return (None, "Send me one page link in the same message and I'll watch it.") if about_a_page else None
+    if not about_a_page:
+        return None
+    if seconds < MIN_INTERVAL_MIN * 60:
+        return None, too_often
+    return None, "Send me one page link in the same message and I'll watch it."
 
 
 def _stop(settings: Any, chat_id: str, target: str) -> str:
@@ -158,9 +165,9 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
     parsed = parse_watch_request(text)
     if parsed is None:
         return None
-    args, note = parsed
+    args, reply = parsed
     if args is None:
-        return note
+        return reply
     from hearth_nb.prompts.loader import web_research_enabled_from_env
 
     if not web_research_enabled_from_env():
@@ -171,4 +178,4 @@ async def try_watch_turn_reply(user_text: str, *, settings: Any, chat_id: str) -
         if any(error["type"] == "watch_url_credential" for error in exc.errors(include_input=False)):
             return CREDENTIAL_URL_MESSAGE
         return "I couldn't set that watch. Check the link, the text or number, and use at most 7 days."
-    return note + await get_watch_service(settings).create(chat_id, validated)
+    return await get_watch_service(settings).create(chat_id, validated)
