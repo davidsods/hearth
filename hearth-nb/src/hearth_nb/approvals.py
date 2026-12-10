@@ -820,6 +820,7 @@ class ApprovalGate:
             prompt = _approval_prompt_text(
                 impact, summary, replaced_summary=replaced_send
             )
+            body["confirm_prompt"] = prompt
         else:
             if action_type in {"update_event", "apply_file_organize_plan"}:
                 body["action_id"] = secrets.token_hex(8)
@@ -838,6 +839,8 @@ class ApprovalGate:
                 impact, summary, replaced_summary=None,
                 approval_id=body.get("action_id") if _organize_binding(action_type) else None,
             )
+            if requires_confirm_delivery(action_type):
+                body["confirm_prompt"] = prompt
         self._memory.save_pending_approval(chat_id, action_type, body)
         if action_type == "update_event":
             from hearth_nb.calendar_write import reserve_calendar_update_approval

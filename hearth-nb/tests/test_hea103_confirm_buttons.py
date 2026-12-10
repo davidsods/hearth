@@ -16,8 +16,16 @@ from hearth_nb.apple_reminders_turn import register_apple_reminders_gate_executo
 from hearth_nb.approvals import ApprovalGate, ImpactTag, pending_confirm_delivered
 from hearth_nb.approvals_store import ApprovalsStore, ApprovalStatus
 from hearth_nb.channels import telegram as tg_mod
-from hearth_nb.channels.telegram_confirm import nb_confirm_buttons_enabled, parse_approval_callback_data
-from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
+from hearth_nb.channels.telegram_confirm import (
+    LEGACY_CALLBACK_ANSWER,
+    approval_button_rows,
+    nb_confirm_buttons_enabled,
+    parse_approval_callback_data,
+)
+from hearth_nb.shortcut_reply import (
+    mark_confirm_delivered_after_send,
+    outbound_reply_shows_pending_confirm,
+)
 from nanobot.bus.events import InboundMessage, OutboundMessage
 
 from test_nb_telegram_channel import (  # noqa: PLC2701
@@ -320,3 +328,131 @@ def test_text_yes_id_requires_delivered_row(tmp_path: Path, monkeypatch: pytest.
 def test_confirm_buttons_flag_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", raising=False)
     assert not nb_confirm_buttons_enabled()
+
+
+def test_boilerplate_only_send_does_not_mark_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PERSISTED_APPROVALS_ENABLED", "1")
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "b.db"))
+    gate.register_executor("send_email", lambda _p: "sent")
+    gate.request(
+        "c",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    pending = gate.get_pending("c")
+    assert pending is not None
+    stored = str(pending.payload.get("confirm_prompt") or "")
+    assert stored
+    boilerplate = (
+        "I need your approval before I do this (outbound):\nSend email to Ada\n\n"
+        "Reply **yes** to proceed, or **no** to cancel."
+    )
+    assert boilerplate not in stored or stored not in boilerplate
+    mark_confirm_delivered_after_send(
+        gate,
+        "c",
+        pending.action_id,
+        sent_text=boilerplate,
+        buttons=[],
+    )
+    assert not outbound_reply_shows_pending_confirm(gate, "c", boilerplate)
+    assert not pending_confirm_delivered(gate.get_pending("c") or pending)
+    blocked = gate.handle_user_reply("c", f"yes:{pending.action_id}")
+    assert blocked is not None
+    assert gate.get_pending("c") is not None
+
+
+def test_stored_confirm_prompt_marks_delivered(tmp_path: Path) -> None:
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "s.db"))
+    gate.register_executor("send_email", lambda _p: "sent")
+    gate.request(
+        "c",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    pending = gate.get_pending("c")
+    assert pending is not None
+    stored = str(pending.payload.get("confirm_prompt") or "")
+    mark_confirm_delivered_after_send(
+        gate,
+        "c",
+        pending.action_id,
+        sent_text=stored,
+        buttons=[],
+    )
+    assert pending_confirm_delivered(gate.get_pending("c") or pending)
+
+
+def test_bound_buttons_mark_delivered(tmp_path: Path) -> None:
+    gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "btn.db"))
+    gate.register_executor("send_email", lambda _p: "sent")
+    gate.request(
+        "c",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    pending = gate.get_pending("c")
+    assert pending is not None
+    mark_confirm_delivered_after_send(
+        gate,
+        "c",
+        pending.action_id,
+        sent_text="",
+        buttons=approval_button_rows(pending.action_id),
+    )
+    assert pending_confirm_delivered(gate.get_pending("c") or pending)
+
+
+@pytest.mark.parametrize("callback_data", ["yes", "no", "not-a-callback"])
+def test_legacy_callback_never_reaches_bus_or_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    callback_data: str,
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    claims: list[object] = []
+    original_claim = gate.handle_approval_callback
+
+    def _spy_claim(**kwargs: object) -> str:
+        claims.append(kwargs)
+        return original_claim(**kwargs)
+
+    gate.handle_approval_callback = _spy_claim  # type: ignore[method-assign]
+    published: list[InboundMessage] = []
+    answers: list[str | None] = []
+
+    async def _spy_publish(msg: InboundMessage) -> None:
+        published.append(msg)
+
+    channel.bus.publish_inbound = _spy_publish  # type: ignore[method-assign]
+
+    class _Query:
+        def __init__(self) -> None:
+            self.data = callback_data
+            self.message = _Obj(chat_id=ALLOWED, message_id=1, chat=_Obj(type="private"))
+
+        async def answer(self, text: str | None = None, show_alert: bool = False) -> None:
+            del show_alert
+            answers.append(text)
+
+    update = _Obj(callback_query=_Query(), effective_user=_Obj(id=ALLOWED))
+
+    async def _tap() -> None:
+        await channel._on_callback_query(update, None)  # noqa: SLF001
+
+    asyncio.run(_tap())
+    assert published == []
+    assert claims == []
+    assert answers == [LEGACY_CALLBACK_ANSWER]

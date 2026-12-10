@@ -186,8 +186,7 @@ def mark_confirm_delivered_after_send(
 
 
 def outbound_reply_shows_pending_confirm(gate: Any, chat_id: str, reply: str) -> bool:
-    """True when outbound text includes the pending approval confirm for this chat."""
-    from hearth_nb.approval_prompt import format_gate_approval_prompt
+    """True only when outbound text contains this row's stored confirm prompt."""
     from hearth_nb.approvals import requires_confirm_delivery
 
     pending = gate.get_pending(str(chat_id))
@@ -197,20 +196,7 @@ def outbound_reply_shows_pending_confirm(gate: Any, chat_id: str, reply: str) ->
     if not body.strip():
         return False
     stored = str(pending.payload.get("confirm_prompt") or "").strip()
-    if stored and stored in body:
-        return True
-    canonical = stored or format_gate_approval_prompt(pending)
-    if canonical and canonical in body:
-        return True
-    lowered = body.lower()
-    if "i need your approval before i do this" in lowered:
-        return True
-    if "i still need an explicit yes or no" in lowered:
-        return True
-    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
-    if prompt and pending.action_type == "run_shortcut" and "? yes/no" in body:
-        return True
-    return False
+    return bool(stored and stored in body)
 
 
 def mark_confirm_delivered_for_outbound_reply(

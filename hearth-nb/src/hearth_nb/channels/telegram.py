@@ -52,6 +52,7 @@ from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_confirm import (
+    LEGACY_CALLBACK_ANSWER,
     build_approval_inline_keyboard,
     nb_confirm_buttons_enabled,
     parse_approval_callback_data,
@@ -398,6 +399,8 @@ class HearthTelegramChannel(TelegramChannel):
                 with contextlib.suppress(BadRequest):
                     await query.edit_message_reply_markup(reply_markup=None)
                 return
+            await query.answer(LEGACY_CALLBACK_ANSWER)
+            return
         await query.answer()
         await self._handle_message(
             sender_id=tapping_user,

@@ -10,6 +10,7 @@ _CALLBACK_BOUND = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 _BUTTON_YES_LABEL = "Do it"
 _BUTTON_NO_LABEL = "Cancel"
 CONFIRM_BUTTONS_FLAG = "HEARTH_NB_CONFIRM_BUTTONS_ENABLED"
+LEGACY_CALLBACK_ANSWER = "This button expired, ask again."
 
 
 def nb_confirm_buttons_enabled() -> bool:
