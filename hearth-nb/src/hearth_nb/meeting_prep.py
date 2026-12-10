@@ -103,6 +103,15 @@ def _note_title(body: str) -> str:
     return (line[:60] + "…") if len(line) > 60 else (line or "note")
 
 
+def _notes_for_attendee(store, name: str, *, limit: int = 3) -> list:
+    tokens = [part.casefold() for part in name.split() if part.strip()]
+    if not tokens:
+        return []
+    hits = search_notes(store, name, limit=limit * 4)
+    filtered = [note for note in hits if all(token in note.body.casefold() for token in tokens)]
+    return filtered[:limit]
+
+
 def _parse_mail_date(raw: str) -> datetime:
     try:
         return datetime.fromisoformat(raw.replace("Z", "+00:00"))
@@ -311,7 +320,7 @@ def build_meeting_prep_brief(
             if preamble_line and preamble_line not in lines:
                 lines.insert(0, preamble_line)
         hits = _mail_rows_for_attendee(name, mail_result) if mail_result.permission == "granted" else ()
-        notes = search_notes(notebook, name, limit=3) if notebook is not None else []
+        notes = _notes_for_attendee(notebook, name) if notebook is not None else []
         has_mail = bool(hits)
         has_notes = bool(notes)
         if hits:

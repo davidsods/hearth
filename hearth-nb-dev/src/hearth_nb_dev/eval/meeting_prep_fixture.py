@@ -17,9 +17,12 @@ def apply_meeting_prep_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     people = meta.get("meeting_prep_eval_people")
     if not notes and not people:
         return False
-    data_dir = Path(os.environ.get("HEARTH_DATA_DIR") or "/tmp/hearth-meeting-prep-eval").expanduser()
+    raw_dir = os.environ.get("HEARTH_DATA_DIR")
+    if not raw_dir:
+        # Shared nb eval seeds into the runtime data_dir inside agent_entry.
+        return True
+    data_dir = Path(raw_dir).expanduser()
     data_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["HEARTH_DATA_DIR"] = str(data_dir)
     seed_meeting_prep_eval_fixtures(
         data_dir=data_dir,
         notes=[str(n) for n in notes] if isinstance(notes, list) else None,
