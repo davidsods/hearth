@@ -20,6 +20,20 @@ HEARTH_NB_WHISPER_MODEL_ENV = "HEARTH_NB_WHISPER_MODEL"
 LOW_CONFIDENCE_THRESHOLD = 0.55
 MAX_VOICE_DURATION_SEC = 120
 MAX_VOICE_BYTES = 20 * 1024 * 1024
+AFCONVERT_PATH = Path("/usr/bin/afconvert")
+CONVERT_TIMEOUT_SEC = 120
+
+
+def afconvert_available() -> bool:
+    return AFCONVERT_PATH.is_file()
+
+
+class VoiceConversionUnavailable(Exception):
+    """No macOS afconvert / ffmpeg, or conversion failed."""
+
+
+class WhisperTranscriptionFailed(Exception):
+    """whisper-cli failed after audio was prepared."""
 
 
 @dataclass(frozen=True)
@@ -32,6 +46,73 @@ class VoiceTranscriber(Protocol):
     async def transcribe_file(self, path: Path) -> TranscriptionResult: ...
 
 
+def _is_wav(path: Path) -> bool:
+    return path.suffix.lower() == ".wav"
+
+
+def convert_to_whisper_wav(source: Path) -> tuple[Path, Path | None]:
+    """Return (whisper input path, temp wav to delete after transcription, if any)."""
+    if _is_wav(source):
+        return source, None
+    dest = source.with_name(f"{source.stem}.whisper.wav")
+    dest.unlink(missing_ok=True)
+    if afconvert_available():
+        cmd = [
+            str(AFCONVERT_PATH),
+            "-f",
+            "WAVE",
+            "-d",
+            "LEI16@16000",
+            "-c",
+            "1",
+            str(source),
+            str(dest),
+        ]
+        tool = "afconvert"
+    else:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            logger.warning("voice transcription: no afconvert or ffmpeg for format %s", source.suffix)
+            raise VoiceConversionUnavailable("no audio converter")
+        cmd = [
+            ffmpeg,
+            "-nostdin",
+            "-y",
+            "-i",
+            str(source),
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-sample_fmt",
+            "s16",
+            str(dest),
+        ]
+        tool = "ffmpeg"
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CONVERT_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("voice audio conversion timed out tool=%s", tool)
+        dest.unlink(missing_ok=True)
+        raise VoiceConversionUnavailable("conversion timed out") from None
+    if proc.returncode != 0 or not dest.is_file():
+        logger.warning("voice audio conversion failed tool=%s exit=%s", tool, proc.returncode)
+        dest.unlink(missing_ok=True)
+        raise VoiceConversionUnavailable("conversion failed")
+    return dest, dest
+
+
+def _unlink_whisper_sidecars(out_base: Path) -> None:
+    Path(f"{out_base}.json").unlink(missing_ok=True)
+    Path(f"{out_base}.txt").unlink(missing_ok=True)
+
+
 @dataclass
 class WhisperCliTranscriber:
     cli_path: Path
@@ -41,29 +122,34 @@ class WhisperCliTranscriber:
         return await asyncio.to_thread(self._transcribe_sync, path)
 
     def _transcribe_sync(self, path: Path) -> TranscriptionResult:
-        out = path.with_suffix(path.suffix + ".wout")
-        json_path = Path(f"{out}.json")
-        json_path.unlink(missing_ok=True)
-        cmd = [
-            str(self.cli_path),
-            "-m",
-            str(self.model_path),
-            "-f",
-            str(path),
-            "-oj",
-            "-of",
-            str(out),
-            "-np",
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        converted: Path | None = None
+        out_base: Path | None = None
         try:
+            whisper_input, converted = convert_to_whisper_wav(path)
+            out_base = whisper_input.with_suffix(whisper_input.suffix + ".wout")
+            json_path = Path(f"{out_base}.json")
+            json_path.unlink(missing_ok=True)
+            cmd = [
+                str(self.cli_path),
+                "-m",
+                str(self.model_path),
+                "-f",
+                str(whisper_input),
+                "-oj",
+                "-of",
+                str(out_base),
+                "-np",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if proc.returncode != 0:
                 logger.warning("whisper-cli failed exit=%s", proc.returncode)
-                return TranscriptionResult("", None)
-            return _parse_whisper_output(json_path, Path(f"{out}.txt"))
+                raise WhisperTranscriptionFailed(f"exit {proc.returncode}")
+            return _parse_whisper_output(json_path, Path(f"{out_base}.txt"))
         finally:
-            json_path.unlink(missing_ok=True)
-            Path(f"{out}.txt").unlink(missing_ok=True)
+            if out_base is not None:
+                _unlink_whisper_sidecars(out_base)
+            if converted is not None:
+                converted.unlink(missing_ok=True)
 
 
 def _parse_whisper_output(json_path: Path, txt_path: Path) -> TranscriptionResult:
