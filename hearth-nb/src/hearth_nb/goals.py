@@ -8,10 +8,12 @@ import re
 import sqlite3
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.cron.service import CronService
 from nanobot.cron.types import CronJob, CronPayload, CronSchedule
 
@@ -19,8 +21,14 @@ from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.store.db import HearthDbHandle, get_hearth_db
 
 _CREATE = re.compile(
-    r"(?:create (?:a )?goal: *(?P<explicit>.+)|i (?:want|would like) to (?P<target>.+)"
-    r"|help me (?P<followup>.+?), *check[ -]in on me)[.!]?", re.I
+    r"(?:(?:please )?create (?:a )?goal: *(?P<explicit>.+)|i (?:want|would like) to (?P<target>.+)"
+    r"|my goal is (?P<declared>.+)|help me (?P<followup>.+?), *check[ -]in on me)[.!]?", re.I
+)
+_SAVE = re.compile(
+    r"(?:(?:please|can you|could you) +)?(?:"
+    r"(?:save|add|set|record) (?:a |my |this )?goal(?: *: *| (?:to|of) )(?P<explicit>.+)"
+    r"|(?:save|add|record) (?P<target>.+?) (?:as|to) (?:a goal|my goals)"
+    r")[.!?]?", re.I,
 )
 _MONTH = (r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
           r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?")
@@ -53,6 +61,10 @@ _LIST_LIMIT = 7
 _FAILED = "Check-in failed. Retry pending"
 _TIME_FORMAT = "YYYY-MM-DD HH:MM with a UTC offset (or Z), optionally followed by 'weekly'"
 _LOG = logging.getLogger(__name__)
+_STORE_ERROR = "I couldn't complete that goal request. Please try again."
+_MISSING_SOURCE = "I couldn't identify that goal request. Please send it again from Telegram."
+_INVALID_TITLE = "Please give the goal in 1 to 240 characters."
+_ALREADY_PROCESSED = "I already processed that goal request."
 
 
 class GoalDeliveryUnconfirmed(Exception):
@@ -105,10 +117,15 @@ def _goal_line(row: sqlite3.Row) -> str:
     return f'Goal {row["id"]} • {row["title"]}\nNext step — {row["step"]}\n{schedule}.'
 
 
-def goal_reply(
-    data_dir: Path, chat_id: str, text: str, message_id: str | None,
-    reply_target: str | None = None, *, can_schedule: bool, now: Callable[[], float] = time.time,
-) -> str | None:
+@dataclass(frozen=True)
+class GoalRequest:
+    action: str
+    goal_id: str | None = None
+    value: str | None = None
+    quoted_due: str | None = None
+
+
+def parse_goal_request(text: str, reply_target: str | None) -> GoalRequest | None:
     text = text.strip()
     command = text.rstrip(".?!").casefold()
     quoted = _QUOTED.fullmatch(reply_target.split("\n", 1)[0]) if reply_target else None
@@ -116,21 +133,59 @@ def goal_reply(
     stop = command in _STOP
     title = None
     if create := _CREATE.fullmatch(text):
-        title = create["explicit"] or create["followup"]
+        title = create["explicit"] or create["followup"] or create["declared"]
         if title is None:
             target = create["target"].rstrip(".!?")
             task, _, deadline = target.lower().rpartition(" by ")
             if task.strip() and _DEADLINE.fullmatch(deadline.strip()):
                 title = target
-    listing = _LIST.fullmatch(text)
-    if not (title or listing or edit or quoted or stop):
+    if _LIST.fullmatch(text):
+        return GoalRequest("list")
+    if stop:
+        return GoalRequest("stop", quoted[1]) if quoted else GoalRequest("stop_all")
+    if title:
+        return GoalRequest("create", value=title)
+    if edit:
+        action, goal_id, value = edit.groups()
+        return GoalRequest(action.lower(), goal_id, value)
+    if quoted:
+        return GoalRequest("update", quoted[1], text, quoted[2])
+    return None
+
+
+def goal_reply(
+    data_dir: Path, chat_id: str, text: str, message_id: str | None,
+    reply_target: str | None = None, *, can_schedule: bool, now: Callable[[], float] = time.time,
+) -> str | None:
+    request = parse_goal_request(text, reply_target)
+    if request is None:
         return None
-    if not listing and not message_id:
-        return "I couldn't identify that goal request. Please send it again from Telegram."
+    return str(run_goal_request(
+        data_dir, chat_id, request, message_id, can_schedule=can_schedule, now=now,
+    ))
+
+
+def run_goal_request(
+    data_dir: Path, chat_id: str, request: GoalRequest, message_id: str | None,
+    *, can_schedule: bool, now: Callable[[], float] = time.time,
+) -> ToolResult:
+    reply = _apply_goal_request(data_dir, chat_id, request, message_id, can_schedule, now)
+    if reply in {_MISSING_SOURCE, _INVALID_TITLE, _STORE_ERROR}:
+        return ToolResult.error(reply)
+    return ToolResult(reply)
+
+
+def _apply_goal_request(
+    data_dir: Path, chat_id: str, request: GoalRequest, message_id: str | None,
+    can_schedule: bool, now: Callable[[], float],
+) -> str:
+    action = request.action
+    if action != "list" and not message_id:
+        return _MISSING_SOURCE
 
     try:
         with _transaction(_open(data_dir)) as conn:
-            if listing:
+            if action == "list":
                 rows = conn.execute(
                     "SELECT * FROM goals WHERE chat_id=? ORDER BY id LIMIT ?",
                     (chat_id, _LIST_LIMIT + 1),
@@ -150,19 +205,17 @@ def goal_reply(
             if not conn.execute(
                 "INSERT OR IGNORE INTO goal_turns VALUES (?, ?)", (chat_id, message_id)
             ).rowcount:
-                return "I already processed that goal request."
-            if stop:
-                if quoted:
-                    return _edit_goal(conn, chat_id, "stop", quoted[1], None, now())
+                return _ALREADY_PROCESSED
+            if action == "stop_all":
                 conn.execute(
                     "UPDATE goals SET due=NULL, weekly=0, last_due=NULL, sending=0, "
                     "checkin_issue=NULL WHERE chat_id=?", (chat_id,),
                 )
                 return "Stopped check-ins for all goals in this chat."
-            if title:
-                title = title.strip().rstrip(".!")
+            if action == "create":
+                title = (request.value or "").strip().rstrip(".!?")
                 if not 1 <= len(title) <= 240 or not title.isprintable():
-                    return "Please give the goal in 1 to 240 characters."
+                    return _INVALID_TITLE
                 step = "Choose one milestone for this week and block out time for the first task."
                 if re.match(r"run (?:a |the )?\d", title, re.I):
                     step = "Note how far you can run comfortably and choose a short first run this week."
@@ -173,17 +226,50 @@ def goal_reply(
                     "ON CONFLICT(chat_id, title) DO UPDATE SET title=excluded.title RETURNING *",
                     (chat_id, title, step),
                 ).fetchone()
+                if row is None:
+                    raise sqlite3.IntegrityError("Goal insert did not return a row")
                 return (f"{_goal_line(row)}\n"
                         f"To agree on a check-in, send Schedule goal {row['id']}: {_TIME_FORMAT}.")
-            if edit:
-                action, goal_id, value = edit.groups()
-                if action.lower() == "schedule" and not can_schedule:
-                    return "Set goal check-ins from the Telegram chat where you want to receive them."
-                return _edit_goal(conn, chat_id, action.lower(), goal_id, value, now())
-            return _edit_goal(conn, chat_id, "update", quoted[1], text, now(), quoted[2])
+            if action == "schedule" and not can_schedule:
+                return "Set goal check-ins from the Telegram chat where you want to receive them."
+            return _edit_goal(conn, chat_id, action, request.goal_id, request.value, now(), request.quoted_due)
     except (sqlite3.Error, OSError):
         _LOG.warning("Could not access the goal store")
-        return "I couldn't complete that goal request. Please try again."
+        return _STORE_ERROR
+
+
+class GoalSaveTool(Tool):
+    """Save only the goal authorized by the current user message."""
+
+    name = "save_goal"
+    description = "Save the goal from the current user request."
+    parameters = {"type": "object", "properties": {}, "additionalProperties": False}
+
+    def __init__(self, data_dir: Path, chat_id: str, title: str, message_id: str | None):
+        self.data_dir = data_dir
+        self.chat_id = chat_id
+        self.title = title
+        self.message_id = message_id
+        self.result = ToolResult.error("I couldn't save that goal. Try sending 'Create a goal: …'.")
+        self._attempted = False
+
+    async def execute(self) -> ToolResult:
+        if not self._attempted:
+            self.result = run_goal_request(
+                self.data_dir, self.chat_id, GoalRequest("create", value=self.title),
+                self.message_id, can_schedule=False,
+            )
+            self._attempted = True
+        return self.result
+
+    @classmethod
+    def for_request(
+        cls, data_dir: Path, chat_id: str, text: str, message_id: str | None,
+    ) -> GoalSaveTool | None:
+        match = _SAVE.fullmatch(text.strip())
+        if match:
+            return cls(data_dir, chat_id, match["explicit"] or match["target"], message_id)
+        return None
 
 
 def _edit_goal(conn: sqlite3.Connection, chat_id: str, action: str, goal_id: str | None,
