@@ -753,7 +753,10 @@ class ApprovalGate:
         body.pop("_hearth_shortcut_approved", None)
         uid = str(user_id or current_approval_user_id(chat_id))
         tool_args = _tool_args_from_payload(body)
-        description = approval_summary_for_gated_tool(action_type, tool_args) or summary
+        if action_type == "apple_reminders_add":
+            description = summary
+        else:
+            description = approval_summary_for_gated_tool(action_type, tool_args) or summary
         replaced: str | None = None
         extra: dict[str, Any] = {
             "confirm_shown": False,

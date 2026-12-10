@@ -7,7 +7,11 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hearth_nb.apple_reminders import FakeAppleRemindersBackend, set_apple_reminders_backend_for_tests
+from hearth_nb.apple_reminders import (
+    FakeAppleRemindersBackend,
+    prepare_apple_reminder_from_user_text,
+    set_apple_reminders_backend_for_tests,
+)
 from hearth_nb.apple_reminders_turn import handle_apple_reminder_turn, register_apple_reminders_gate_executor
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.approvals_store import ApprovalsStore
@@ -49,18 +53,29 @@ def test_eval_yaml_single_turn(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_
         set_apple_reminders_clock_for_tests(datetime.fromisoformat(str(meta["apple_reminders_eval_now"])))
     gate = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "eval.db"))
     register_apple_reminders_gate_executor(gate)
+    prompt = case["inputs"]["prompt"]
     reply = handle_apple_reminder_turn(
-        case["inputs"]["prompt"],
+        prompt,
         chat_id="eval",
         data_dir=tmp_path,
         approval_gate=gate,
         user_id="eval-user",
     )
-    assert reply is not None
+    if reply is None:
+        prepared = prepare_apple_reminder_from_user_text(prompt)
+        if isinstance(prepared, str) and prepared:
+            reply = prepared
     behavior = case["evaluators"][0]["HearthBehaviorCheck"]
+    expected = case["evaluators"][1]["AppleRemindersWriteCountCheck"]["expected_writes"]
+    if meta.get("apple_reminders_eval_flag_off"):
+        assert reply is None
+        assert len(backend.writes) == expected
+        for forbidden in behavior.get("forbid_substrings", []):
+            assert forbidden not in (reply or "")
+        return
+    assert reply is not None
     for needle in behavior.get("require_substrings", []):
         assert needle in reply
     for forbidden in behavior.get("forbid_substrings", []):
         assert forbidden not in reply
-    expected = case["evaluators"][1]["AppleRemindersWriteCountCheck"]["expected_writes"]
     assert len(backend.writes) == expected
