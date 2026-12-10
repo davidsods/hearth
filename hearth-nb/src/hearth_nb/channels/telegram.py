@@ -165,9 +165,10 @@ def install_log_redaction(token: str) -> None:
 
 def remember_token_for_traces(settings: HearthSettings, token: str) -> None:
     """Exact-redact ``token`` in traces.db. The value is not logged."""
-    runtime = trace_db.get_tracing(settings)
-    if runtime is not None and token:
-        runtime.redactor.add_secret(token)
+    if not token:
+        return
+    trace_db.get_tracing(settings)
+    trace_db.register_live_secret_redaction(token)
 
 
 _LITERAL_SHORTCUT_CONFIRM: contextvars.ContextVar[bool] = contextvars.ContextVar(

@@ -1,10 +1,11 @@
-"""Synthetic Google OAuth canaries and a log/trace redaction scan helper (HEA-258)."""
+"""Synthetic Google OAuth canaries and a log/trace redaction scan helper (HEA-258/259)."""
 
 from __future__ import annotations
 
 import json
 import logging
 import sqlite3
+import urllib.parse
 from collections.abc import Iterable, Sequence
 from io import StringIO
 from pathlib import Path
@@ -212,3 +213,121 @@ def assert_no_canaries_in_sinks(
     if leaks:
         unique = ", ".join(dict.fromkeys(leaks))
         raise AssertionError(f"canary secret(s) leaked in logs or traces: {unique}")
+
+
+def _oauth_flow_canaries() -> tuple[str, ...]:
+    return (
+        CANARY_GOOGLE_ACCESS,
+        CANARY_GOOGLE_REFRESH,
+        CANARY_GOOGLE_CLIENT_SECRET,
+        CANARY_OAUTH_CODE,
+        CANARY_OAUTH_STATE,
+        CANARY_CODE_VERIFIER,
+    )
+
+
+def _fake_authorize_redirect(*, redirect_uri: str, state: str = CANARY_OAUTH_STATE) -> str:
+    """In-process authorize step (no HTTP; avoids egress guards in CI)."""
+    return (
+        f"{redirect_uri}?code={urllib.parse.quote(CANARY_OAUTH_CODE, safe='')}"
+        f"&state={urllib.parse.quote(state, safe='')}"
+    )
+
+
+def _fake_token_exchange_response(token_body: str) -> str:
+    """In-process token endpoint JSON (no HTTP)."""
+    return json.dumps(
+        {
+            "access_token": CANARY_GOOGLE_ACCESS,
+            "refresh_token": CANARY_GOOGLE_REFRESH,
+            "client_secret": CANARY_GOOGLE_CLIENT_SECRET,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "scope": "openid email",
+            "code_verifier_seen": CANARY_CODE_VERIFIER in token_body,
+            "code_seen": CANARY_OAUTH_CODE in token_body,
+        }
+    )
+
+
+def collect_mocked_oauth_flow_sinks(
+    tmp_path: Path,
+    *,
+    settings_factory: object,
+    chat_id: str = "1122334455",
+) -> list[str]:
+    """Simulate authorize redirect + token exchange; return log/trace sinks to scan."""
+    sinks: list[str] = []
+    try:
+        fake_base = "https://accounts.fake-google.test/oauth2"
+        redirect_uri = "http://127.0.0.1/oauth/callback"
+        authorize_url = (
+            f"{fake_base}/authorize?"
+            + urllib.parse.urlencode(
+                {
+                    "client_id": "fake-client-id",
+                    "redirect_uri": redirect_uri,
+                    "response_type": "code",
+                    "state": CANARY_OAUTH_STATE,
+                    "code_challenge": "fake-challenge",
+                    "code_challenge_method": "S256",
+                }
+            )
+        )
+        callback_log = _emit_through_log_pipeline(
+            f"opening authorize {authorize_url} code_verifier={CANARY_CODE_VERIFIER}"
+        )
+        sinks.append(callback_log)
+
+        callback = _fake_authorize_redirect(redirect_uri=redirect_uri)
+        sinks.append(_emit_through_log_pipeline(f"oauth callback {callback}"))
+
+        token_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": CANARY_OAUTH_CODE,
+                "redirect_uri": redirect_uri,
+                "client_id": "fake-client-id",
+                "client_secret": CANARY_GOOGLE_CLIENT_SECRET,
+                "code_verifier": CANARY_CODE_VERIFIER,
+            }
+        )
+        token_json = _fake_token_exchange_response(token_body)
+        sinks.append(_emit_through_log_pipeline(f"token response {token_json}"))
+
+        data = json.loads(token_json)
+        nb_tracing.register_live_secret_redaction(str(data.get("access_token") or ""))
+        nb_tracing.register_live_secret_redaction(str(data.get("refresh_token") or ""))
+        nb_tracing.register_live_secret_redaction(str(data.get("client_secret") or ""))
+
+        settings = settings_factory(tmp_path)  # type: ignore[operator,call-arg]
+        rt = nb_tracing.get_tracing(settings)
+        assert rt is not None
+        trace_id = ""
+        with rt.turn(
+            source="hearth-nb",
+            channel="hearth-nb",
+            chat_id=chat_id,
+            user_message="connect google",
+        ) as turn:
+            trace_id = turn.trace_id
+            red = rt.redactor
+            turn.final_reply = red.text(f"connected with {CANARY_GOOGLE_ACCESS}")
+            rt.store.insert_event(
+                trace_id,
+                "oauth.token_exchange",
+                {
+                    "callback": red.text(callback),
+                    "request_body": red.text(token_body),
+                    "response": red.text(token_json),
+                },
+                turn.started_at,
+            )
+        sinks.append(json.dumps(rt.store.full_trace(trace_id)))
+        db_path = nb_tracing.traces_db_path(settings)
+        with sqlite3.connect(db_path) as conn:
+            sinks.append("\n".join(conn.iterdump()))
+        return sinks
+    finally:
+        for canary in _oauth_flow_canaries():
+            unregister_exact_secret(canary)
