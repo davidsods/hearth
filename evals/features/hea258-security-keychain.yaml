@@ -1,0 +1,14 @@
+# HEA-258 prereq B: Security.framework keychain module (no Telegram/Tavily wiring).
+# Agent smoke: product behavior unchanged. Twin: hearth-nb/tests/test_hea258_keychain_eval.py
+name: hea258-security-keychain
+cases:
+  - name: agent-smoke-unchanged
+    inputs:
+      prompt: say ok
+    metadata:
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]
