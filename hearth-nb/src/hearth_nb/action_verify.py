@@ -800,7 +800,7 @@ def _user_wants_send(text: str) -> bool:
 
 
 def _reminder_verify_turn(user_text: str, invoked_names: set[str]) -> bool:
-    """True when a false reminder set/cancel claim should be corrected (HEA-179)."""
+    """True when a false reminder-set claim should be corrected (HEA-179)."""
     from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES, user_message_requests_reminder_action
     from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
 
@@ -814,6 +814,28 @@ def _reminder_verify_turn(user_text: str, invoked_names: set[str]) -> bool:
     if invoked_names - REMINDER_TOOL_NAMES:
         return False
     return _catalog_real("add_reminder") or _catalog_real("cancel_reminder")
+
+
+def _reminder_cancel_verify_turn(
+    user_text: str, reply: str, invoked_names: set[str]
+) -> bool:
+    """True when a false reminder-cancel claim should be corrected (HEA-179)."""
+    from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES, user_message_requests_reminder_action
+    from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
+
+    if turn_has_document_or_file_context():
+        return False
+    if not _catalog_real("cancel_reminder"):
+        return False
+    if invoked_names - REMINDER_TOOL_NAMES:
+        return False
+    low_u = (user_text or "").lower()
+    low_r = (reply or "").lower()
+    if user_message_requests_reminder_action(user_text):
+        if re.search(r"\bcalendar\b", low_u) and "remind" not in low_u:
+            return False
+        return True
+    return "cancel" in low_u and "remind" in low_r
 
 
 def _user_wants_reminder(text: str) -> bool:
@@ -1076,7 +1098,9 @@ def verify_claimed_actions(
         and not (list_claimed and _user_wants_list_write(user_text))
     ):
         honest_kind = _delete_honest_kind(user_text, text)
-        scoped = honest_kind != "reminder_cancel" or reminder_verify_turn
+        scoped = honest_kind != "reminder_cancel" or _reminder_cancel_verify_turn(
+            user_text, text, invoked_names
+        )
         if scoped and not _honest(text, honest_kind):
             msg, cause = _unbacked_delete_reply(user_text, text)
             corrections.append(("delete", msg, cause))
@@ -1101,10 +1125,10 @@ def verify_claimed_actions(
         _bare_done(text) and _user_wants_reminder(user_text)
     )
     if (
-        reminder_verify_turn
-        and reminder_claimed
+        reminder_claimed
         and not reminder_set_ok
         and not _honest(text, "reminder")
+        and (reminder_verify_turn or not _catalog_real("add_reminder"))
     ):
         corrections.append(("reminder", _unbacked_reminder_message(), "no_successful_reminder"))
 

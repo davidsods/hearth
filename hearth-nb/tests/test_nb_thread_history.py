@@ -93,13 +93,39 @@ def test_flag_on_request_replays_earlier_turn(model, monkeypatch, tmp_path, firs
     monkeypatch.setenv(FLAG, "1")
     replies.extend([answer, "Understood."])
     kwargs = {}
+    if first == "List my reminders":
+        from datetime import datetime, timezone
+
+        from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore
+        from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
+
+        get_hearth_db(tmp_path / "data")
+
+        store = SQLiteReminderStore(resolve_hearth_db_path(tmp_path / "data"))
+        now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        due = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        store.upsert(
+            Reminder(
+                id=store.new_id(),
+                source_message_id="seed-basil",
+                chat_id="telegram:42",
+                text="water the basil",
+                due_at_utc=due,
+                tz="UTC",
+                status="pending",
+                created_at=now,
+            )
+        )
     if followup == "Summarize that":
         kwargs["inbound_document_view"] = DocumentView(
             "memo.txt", "Part 1", "The library will be renovated in July.",
             first, False, "deadbeef", 0, 1, True,
         )
     finalized = _chat(first, **kwargs)
-    assert answer in finalized
+    if first == "List my reminders":
+        assert "water the basil" in finalized.lower()
+    else:
+        assert answer in finalized
     _chat(followup)
 
     if followup == "Summarize that":
@@ -110,6 +136,15 @@ def test_flag_on_request_replays_earlier_turn(model, monkeypatch, tmp_path, firs
         assert "HEARTH_UNTRUSTED_PAGE_START:" in blob
         assert "The library will be renovated in July." not in _outside_fence(blob)
         assert not any(message["role"] == "assistant" for message in messages)
+    elif followup == "Cancel it":
+        messages = requests[-1]["messages"]
+        assert messages[0] == {"role": "system", "content": SYSTEM}
+        user_turn = messages[-1]
+        assert user_turn["role"] == "user"
+        assert first in user_turn["content"]
+        assert followup in user_turn["content"]
+        assert "water the basil" in user_turn["content"]
+        assert "replayed-tool-output" in user_turn["content"]
     else:
         assert requests[-1]["messages"] == _messages(
             ("user", first), ("assistant", finalized), ("user", followup)
