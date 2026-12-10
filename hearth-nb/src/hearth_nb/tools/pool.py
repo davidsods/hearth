@@ -107,12 +107,6 @@ def build_hearth_tool_pool(settings: HearthSettings | None = None) -> list[Tool]
         tools.append(SendOutboundMessageTool())
     if nb_shortcuts_enabled():
         tools.extend(shortcut_tools())
-    from hearth_nb.apple_reminders import nb_apple_reminders_enabled
-
-    if nb_apple_reminders_enabled():
-        from hearth_nb.tools.apple_reminders import apple_reminders_tools
-
-        tools.extend(apple_reminders_tools())
     if nb_everyday_enabled():
         tools.extend(everyday_tools())
     from hearth_nb.file_organize_config import organize_files_enabled

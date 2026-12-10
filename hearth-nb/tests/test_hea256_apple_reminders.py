@@ -11,11 +11,20 @@ import pytest
 from hearth_nb.apple_reminders import (
     FakeAppleRemindersBackend,
     classify_reminder_backend_route,
+    due_at_to_component_fields,
+    prepare_apple_reminder_from_user_text,
     set_apple_reminders_backend_for_tests,
     set_apple_reminders_clock_for_tests,
 )
 from hearth_nb.apple_reminders_idempotency import reset_apple_reminders_idempotency_for_tests
-from hearth_nb.apple_reminders_turn import handle_apple_reminder_turn, register_apple_reminders_gate_executor
+from hearth_nb.apple_reminders_turn import (
+    apple_reminder_turn_should_run,
+    handle_apple_reminder_turn,
+    register_apple_reminders_gate_executor,
+)
+from hearth_nb.reminders.routing import user_message_requests_reminder_action
+from hearth_nb.tools.catalog import tool_name_offered_to_model
+from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.approvals_store import ApprovalsStore
 from approval_test_helpers import handle_user_reply_with_delivery
@@ -40,6 +49,54 @@ def gate(tmp_path: Path) -> ApprovalGate:
   g = ApprovalGate(ApprovalsStore.open(db_path=tmp_path / "ap.db"))
   register_apple_reminders_gate_executor(g)
   return g
+
+
+def test_apple_reminders_add_not_a_model_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+    assert tool_name_offered_to_model("apple_reminders_add") is False
+    names = {t.name for t in build_hearth_tool_pool()}
+    assert "apple_reminders_add" not in names
+
+
+def test_due_at_to_component_fields() -> None:
+    tz = ZoneInfo("America/Los_Angeles")
+    due = datetime(2026, 12, 9, 18, 0, tzinfo=tz)
+    fields = due_at_to_component_fields(due, tz)
+    assert (fields.year, fields.month, fields.day, fields.hour, fields.minute) == (
+        2026,
+        12,
+        9,
+        18,
+        0,
+    )
+
+
+def test_list_write_guard_returns_message(
+    fake_backend: FakeAppleRemindersBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_APPLE_REMINDERS_LIVE", raising=False)
+    out = prepare_apple_reminder_from_user_text("remind me to buy milk on list Groceries")
+    assert isinstance(out, str)
+    assert "Hearth Test" in out
+    assert fake_backend.writes == []
+
+
+def test_routing_hearth_named_when_both_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    msg = "remind me in Hearth reminders to water plants at 5pm"
+    assert classify_reminder_backend_route(msg) == "hearth"
+    assert apple_reminder_turn_should_run(msg) is False
+
+
+def test_flag_off_leaves_recall_and_skips_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "0")
+    recall = "remind me what my favorite color is"
+    assert user_message_requests_reminder_action(recall) is True
+    assert apple_reminder_turn_should_run(recall) is False
+    assert apple_reminder_turn_should_run("remind me to call mom") is False
 
 
 def test_routing_matrix(monkeypatch: pytest.MonkeyPatch) -> None:

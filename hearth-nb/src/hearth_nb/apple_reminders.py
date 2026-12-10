@@ -46,6 +46,11 @@ _APPLE_NAMED = re.compile(
     r"\b(?:apple\s+reminders?|reminders?\s+app|macos\s+reminders?|in\s+apple)\b",
     re.I,
 )
+_HEARTH_NAMED = re.compile(r"\bhearth(?:'?s)?\s+reminders?\b", re.I)
+_RECALL_REMIND_ME = re.compile(
+    r"^\s*remind\s+me\s+(?:what|when|where|who|how|if)\b",
+    re.IGNORECASE,
+)
 _LIST_TAIL = re.compile(r"\s+on\s+list\s+(.+)$", re.I)
 _AT_TIME = re.compile(r"\s+at\s+(.+)$", re.I)
 _NOW: contextvars.ContextVar[datetime | None] = contextvars.ContextVar("hearth_apple_reminder_now", default=None)
@@ -83,16 +88,20 @@ def classify_reminder_backend_route(text: str) -> str:
     """Return apple, hearth, ask, unavailable, or none."""
     if not user_message_requests_reminder_action(text):
         return "none"
+    if nb_apple_reminders_enabled() and _RECALL_REMIND_ME.match((text or "").strip()):
+        return "none"
     hearth = _hearth_reminders_on()
     apple = nb_apple_reminders_enabled()
     if not hearth and not apple:
         return "unavailable"
-    if apple and (mentions_apple_reminders(text) or not hearth):
-        return "apple"
-    if hearth and not apple:
-        return "hearth"
     if hearth and apple:
+        if mentions_apple_reminders(text):
+            return "apple"
+        if _HEARTH_NAMED.search(text):
+            return "hearth"
         return "ask"
+    if apple:
+        return "apple"
     return "hearth"
 
 
@@ -289,6 +298,52 @@ class ReminderListRef:
     calendar_id: str
 
 
+@dataclass(frozen=True)
+class DueDateComponentFields:
+    year: int
+    month: int
+    day: int
+    hour: int
+    minute: int
+    second: int
+
+
+def due_at_to_component_fields(due_at: datetime, tz: ZoneInfo) -> DueDateComponentFields:
+    local = due_at.astimezone(tz)
+    return DueDateComponentFields(
+        year=local.year,
+        month=local.month,
+        day=local.day,
+        hour=local.hour,
+        minute=local.minute,
+        second=local.second,
+    )
+
+
+def build_ns_date_components_for_due_at(due_at: datetime, tz: ZoneInfo) -> object:
+    """Build Foundation NSDateComponents for EventKit (macOS only)."""
+    if sys.platform != "darwin":
+        raise RuntimeError("NSDateComponents require macOS")
+    from Foundation import NSCalendar, NSDate  # type: ignore[import-not-found]
+
+    local = due_at.astimezone(tz)
+    ns_date = NSDate.dateWithTimeIntervalSince1970_(local.timestamp())
+    calendar = NSCalendar.currentCalendar()
+    try:
+        calendar.setTimeZone_(str(tz))
+    except Exception:
+        pass
+    units = (
+        getattr(NSCalendar, "NSCalendarUnitYear", 1 << 1)
+        | getattr(NSCalendar, "NSCalendarUnitMonth", 1 << 2)
+        | getattr(NSCalendar, "NSCalendarUnitDay", 1 << 3)
+        | getattr(NSCalendar, "NSCalendarUnitHour", 1 << 4)
+        | getattr(NSCalendar, "NSCalendarUnitMinute", 1 << 5)
+        | getattr(NSCalendar, "NSCalendarUnitSecond", 1 << 6)
+    )
+    return calendar.componentsFromDate_(units, ns_date)
+
+
 class AppleRemindersBackend(Protocol):
     def permission(self) -> str: ...
     def resolve_list(self, name: str | None) -> ReminderListRef | str: ...
@@ -318,9 +373,14 @@ class FakeAppleRemindersBackend:
     def resolve_list(self, name: str | None) -> ReminderListRef | str:
         if self._permission != "granted":
             return _MSG_PERMISSION
-        key = (name or _ALLOWED_TEST_LIST).strip()
+        key = (name or "").strip()
         if not key:
-            key = _ALLOWED_TEST_LIST
+            for default_name in ("Default", _ALLOWED_TEST_LIST):
+                if default_name in self._lists:
+                    key = default_name
+                    break
+            if not key and self._lists:
+                key = next(iter(sorted(self._lists)))
         cid = self._lists.get(key)
         if cid is None:
             known = ", ".join(sorted(self._lists))
@@ -373,8 +433,11 @@ class EventKitAppleRemindersBackend:
         if not want:
             default = store.defaultCalendarForNewReminders()
             if default is not None:
+                title = str(default.title() or "").strip()
+                if not title:
+                    return "No default Reminders list title is visible."
                 return ReminderListRef(
-                    title=str(default.title() or _ALLOWED_TEST_LIST),
+                    title=title,
                     calendar_id=str(default.calendarIdentifier() or ""),
                 )
             want = next(iter(by_title))
@@ -407,12 +470,7 @@ class EventKitAppleRemindersBackend:
             return "That Reminders list is no longer available."
         reminder.setCalendar_(cal)
         if due_at is not None:
-            comps = store.componentsForDate_fromDate_toDate_units_(
-                due_at.astimezone(_user_tz()),
-                None,
-                None,
-                0,
-            )
+            comps = build_ns_date_components_for_due_at(due_at, _user_tz())
             reminder.setDueDateComponents_(comps)
         ok, err = store.saveReminder_commit_error_(reminder, True, None)
         if not ok:
@@ -451,7 +509,10 @@ def prepare_apple_reminder_from_user_text(user_text: str) -> ResolvedAppleRemind
     resolved = _backend().resolve_list(list_hint)
     if isinstance(resolved, str):
         return resolved
-    enforce_list_write_guard(resolved.title)
+    try:
+        enforce_list_write_guard(resolved.title)
+    except AppleReminderClarify as exc:
+        return exc.question
     return ResolvedAppleReminder(
         title=title,
         due_at=due_at,
@@ -497,7 +558,9 @@ def execute_apple_reminders_add(payload: dict[str, Any], *, approval_id: str = "
         return "That action is already running."
     try:
         rid = _backend().write_reminder(title=title, list_id=list_id, due_at=due_at)
-        if rid.startswith(("I ", "EventKit", "That Reminders", "No Reminders")):
+        if rid.startswith(
+            ("I ", "EventKit", "That Reminders", "No Reminders", "Reminders access")
+        ):
             abandon_apple_reminder_approval(aid)
             return rid
         msg = f"Added {title!r} to Apple Reminders list {payload.get('list')!r}."
@@ -508,10 +571,3 @@ def execute_apple_reminders_add(payload: dict[str, Any], *, approval_id: str = "
         logger.exception("apple reminder write failed")
         return "I couldn't save that reminder to Apple Reminders."
 
-
-def apple_gated_preapproval(_tool_name: str, kwargs: dict[str, Any]) -> str | None:
-    if not nb_apple_reminders_enabled():
-        return None
-    if not str(kwargs.get("list_calendar_id") or "").strip():
-        return "I need a Reminders list resolved before I can ask for approval."
-    return None

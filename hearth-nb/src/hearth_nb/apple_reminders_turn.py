@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
 
 def apple_reminder_turn_should_run(user_text: str) -> bool:
+    if not nb_apple_reminders_enabled():
+        return False
     if not user_message_requests_reminder_action(user_text):
         return False
     route = classify_reminder_backend_route(user_text)

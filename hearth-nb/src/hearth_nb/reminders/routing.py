@@ -9,15 +9,7 @@ REMINDER_TOOL_NAMES = frozenset(
 )
 
 
-_RECALL_REMIND_ME = re.compile(
-    r"^\s*remind\s+me\s+(?:what|when|where|who|how|if)\b",
-    re.IGNORECASE,
-)
-
-
 def user_message_requests_reminder_action(text: str) -> bool:
-    if _RECALL_REMIND_ME.match((text or "").strip()):
-        return False
     low = text.lower()
     return (
         "remind me" in low

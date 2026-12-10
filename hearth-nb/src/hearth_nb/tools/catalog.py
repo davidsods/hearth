@@ -311,9 +311,7 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
 
         return nb_shortcuts_enabled()
     if entry.name in _APPLE_REMINDER_TOOLS:
-        from hearth_nb.apple_reminders import nb_apple_reminders_enabled
-
-        return nb_apple_reminders_enabled()
+        return False
     if entry.name in _EVERYDAY_TOOLS:
         from hearth_nb.everyday_runtime import nb_everyday_enabled
 

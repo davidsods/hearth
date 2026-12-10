@@ -626,6 +626,21 @@ class ApprovalGate:
                 user_id=user_id,
                 store=store,
             )
+        if _apple_reminders_binding(action_type):
+            from hearth_nb.apple_reminders import _MSG_STORE_UNAVAILABLE
+
+            store = self._approval_store_for(action_type)
+            if store is None:
+                return _MSG_STORE_UNAVAILABLE
+            return self._persisted_request(
+                chat_id,
+                action_type=action_type,
+                impact=impact,
+                summary=summary,
+                payload=payload,
+                user_id=user_id,
+                store=store,
+            )
         if not self._persisted:
             return self._legacy_request(
                 chat_id,

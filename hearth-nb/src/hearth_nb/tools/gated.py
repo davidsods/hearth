@@ -203,12 +203,6 @@ class ApprovalGatedTool(Tool):
             blocked = calendar_gated_preapproval(self._inner.name, kwargs)
             if blocked is not None:
                 return ToolResult(blocked)
-        if self._inner.name == "apple_reminders_add":
-            from hearth_nb.apple_reminders import apple_gated_preapproval
-
-            blocked = apple_gated_preapproval(self._inner.name, kwargs)
-            if blocked is not None:
-                return ToolResult(blocked)
         stored = dict(kwargs)
         if self._inner.name == _ORGANIZE_TOOL_NAME:
             from hearth_nb.file_organize import attach_bound_plan_to_payload

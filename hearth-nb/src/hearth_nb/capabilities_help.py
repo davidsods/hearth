@@ -142,7 +142,6 @@ def _unavailable_categories() -> list[str]:
                     "update_reminder",
                     "cancel_reminder",
                     "complete_reminder",
-                    "apple_reminders_add",
                 )
             ):
                 continue

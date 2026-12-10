@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import threading
 from datetime import UTC, datetime
@@ -29,7 +28,9 @@ class AppleReminderWriteIdempotency(str, Enum):
 
 
 def _db_path() -> Path:
-    data = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+    from hearth_nb.settings import get_settings
+
+    data = Path(get_settings().data_dir).expanduser()
     return data / "nb" / "apple-reminders-idempotency.db"
 
 
