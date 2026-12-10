@@ -35,7 +35,12 @@ _KEY_PREFIX = "localfile-"
 
 _LEAD = r"^\s*(?:(?:please|can you|could you)\s+)?"
 _VERB = r"(?P<verb>find|open|read|summari[sz]e)\s+"
-_END = r"(?:\s+for me)?\s*[?.!]*\s*$"
+# "..., open it and summarize what it says": a follow-on ask, never part of the file name.
+_THEN = (
+    r"(?P<then>(?:\s*,)?\s+(?:(?:and|then)\s+)?(?:open\s+it\s*,?\s+(?:and\s+)?)?"
+    r"(?:summari[sz]e|tell me|show me)\s+(?:it|what(?:'s|’s| is)? in it|what it says))?"
+)
+_END = _THEN + r"(?:\s+for me)?\s*[?.!]*\s*$"
 _EXT = "(?:" + "|".join(ext[1:] for ext in (*SUPPORTED_EXTENSIONS, ".csv")) + ")"
 # (pattern, explicit): explicit requests always get an answer, loose ones only on a match.
 _PATTERNS = tuple(
@@ -44,10 +49,24 @@ _PATTERNS = tuple(
         (_VERB + r"(?:(?:the|my|a)\s+)?(?:file|document)\s+(?:called|named)\s+(?P<name>.+?)" + _END, True),
         (_VERB + r"(?:(?:the|my)\s+)?(?P<name>(?:~?/.+?)|(?:[\w.-]+\." + _EXT + r"))" + _END, True),
         (r"what does\s+(?P<name>[\w.-]+\." + _EXT + r")\s+say(?:\s+about\s+.+?)?" + _END, True),
+        (r"(?P<verb>find)\s+(?:my|the|a)\s+(?:local\s+)?(?:file|document)\s+(?:about|on)\s+"
+         r"(?:(?:the|my)\s+)?(?P<name>[\w -]+?)" + _END, True),
         (r"(?P<verb>find|open)\s+(?:my|the)\s+(?P<name>[\w -]+?)" + _END, False),
         (r"(?P<verb>read|summari[sz]e)\s+my\s+(?P<name>[\w -]+?)" + _END, False),
         (r"what does\s+my\s+(?P<name>[\w -]+?)\s+say(?:\s+about\s+.+?)?" + _END, False),
     )
+)
+# Path-shaped tokens (not URL paths); refuse when any resolve outside allowed folders.
+_PATH_TOKEN = re.compile(
+    r"file://[^\s\"'`<>]+|"
+    r"(?<![\w:/.])(?:~|\.\.)(?:/[^\s\"'`<>]*)?|"
+    r"(?<![\w:/.])/(?:[\w.-]+/)+[\w.-]*|"
+    r"(?<![\w:/.])/[\w][\w.-]*",
+    re.IGNORECASE,
+)
+# Incidental paths in reminders or scheduling are not live file-read asks.
+_INCIDENTAL_PATH = re.compile(
+    r"\b(?:remind(?:er)?|schedule[sd]?|tomorrow|next week|later)\b", re.IGNORECASE
 )
 _FOLLOWUP = re.compile(
     _LEAD + r"(?:(?:what does it say|does it (?:say|mention))\b.*|summari[sz]e it" + _END + ")",
@@ -66,6 +85,7 @@ class FileReadTurn:
 
     reply: str | None = None
     view: DocumentView | None = None
+    searched: bool = False  # a local file search ran (recorded in the turn trace)
 
 
 def _words(text: str) -> set[str]:
@@ -128,6 +148,50 @@ def _locate(name: str, explicit: bool) -> tuple[Path, list[Path]] | str | None:
         listed = "\n".join(f"- {path}" for path in matches[:5])
         return f"I found more than one match. Say \"open\" and the full path of one:\n{listed}"
     return f"I couldn't find a file called {name} in the folders you allowed." if explicit else None
+
+
+def _path_token_bounds(text: str) -> list[tuple[int, int, str]]:
+    scrubbed = re.sub(
+        r"https?://\S+",
+        lambda match: " " * len(match.group(0)),
+        text,
+        flags=re.IGNORECASE,
+    )
+    return [(m.start(), m.end(), m.group(0)) for m in _PATH_TOKEN.finditer(scrubbed)]
+
+
+def _resolved_path_token(text: str, start: int, raw: str, roots: list[Path]) -> Path:
+    """Best-effort path for ``raw``; extend through allowed roots that contain spaces."""
+    cleaned = raw.rstrip(".,;:?!)\"'")
+    rest = os.path.expanduser(text[start:])
+    for root in roots:
+        prefix = f"{root}{os.sep}"
+        if " " in prefix and rest.startswith(prefix):
+            tail = rest[len(prefix):].split()
+            if tail:
+                cleaned = prefix + tail[0]
+            break
+    return Path(cleaned)
+
+
+def _outside_refusal(text: str) -> FileReadTurn | None:
+    """Refuse a path outside the allowed folders in code, so the model never answers for it.
+
+    Applies with every flag off too. It only refuses; nothing is opened here.
+    """
+    if _INCIDENTAL_PATH.search(text):
+        return None
+    tokens = _path_token_bounds(text)
+    if not tokens:
+        return None
+    configured = get_settings().file_search_roots.strip()
+    roots = file_search.expand_search_roots() if configured else []
+    for start, _end, raw in tokens:
+        candidate = _resolved_path_token(text, start, raw, roots)
+        if file_search.path_allowed_for_read(candidate, roots) is not None:
+            continue
+        return FileReadTurn(reply=OUTSIDE)
+    return None
 
 
 def _opened_path(fd: int) -> Path:
@@ -209,10 +273,13 @@ def _view(user_text: str, settings, chat_id: str, *, summary: bool) -> FileReadT
 
 
 async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileReadTurn | None:
-    """None means this is not a file-read turn (always so with the flag off)."""
-    if not flag_env_value("HEARTH_NB_FILE_READ") or not settings.document_qa_enabled:
-        return None
+    """None means this is not a file-read turn.
+
+    With the flag off, only the outside-the-allowed-folders refusal applies.
+    """
     text = user_text or ""
+    if not flag_env_value("HEARTH_NB_FILE_READ") or not settings.document_qa_enabled:
+        return _outside_refusal(text)
     if _FOLLOWUP.match(text) or asks_for_next_part(text):
         stored = document_memory_store(settings.data_dir).get_thread_document(chat_id)
         if stored is None or not stored.file_key.startswith(_KEY_PREFIX):
@@ -231,17 +298,21 @@ async def try_file_read_turn(user_text: str, *, settings, chat_id: str) -> FileR
         if stored and stored.filename == name and not stored.file_key.startswith(_KEY_PREFIX):
             return None  # an uploaded attachment of that name keeps its usual path
         located = await asyncio.to_thread(_locate, name, explicit)
+        searched = not (name.startswith("~") or "/" in name) and located not in (None, NO_FOLDERS)
         if not isinstance(located, tuple):
-            return None if located is None else FileReadTurn(reply=located)
+            return None if located is None else FileReadTurn(reply=located, searched=searched)
         path, roots = located
         failure = await _load(path, roots, settings, chat_id)
         if failure is not None:
-            return FileReadTurn(reply=failure)
+            return FileReadTurn(reply=failure, searched=searched)
         verb = (match.groupdict().get("verb") or "").lower()
-        if verb in ("find", "open"):
+        then = (match["then"] or "").lower()
+        if verb in ("find", "open") and not then:
             shown = safe_display_name(path.name)
             return FileReadTurn(
-                reply=f"I found {shown} in {path.parent} and opened it. Ask me what it says."
+                reply=f"I found {shown} in {path.parent} and opened it. Ask me what it says.",
+                searched=searched,
             )
-        return _view(text, settings, chat_id, summary=verb.startswith(("read", "summari")))
-    return None
+        summary = bool(then) or verb.startswith(("read", "summari"))
+        return replace(_view(text, settings, chat_id, summary=summary), searched=searched)
+    return _outside_refusal(text)

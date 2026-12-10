@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -182,7 +183,10 @@ class FileSearchHit:
 
 
 def _name_matches(path: Path, needle: str) -> bool:
-    return needle in path.name.casefold()
+    name = path.name.casefold()
+    # "quarterly budget" must find quarterly-budget.txt: every query word, any separator.
+    words = re.findall(r"[^\W_]+", needle)
+    return needle in name or (len(words) > 1 and set(words) <= set(re.findall(r"[^\W_]+", name)))
 
 
 def _content_matches(path: Path, needle: str) -> str | None:
