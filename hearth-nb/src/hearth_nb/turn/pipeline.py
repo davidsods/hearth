@@ -67,7 +67,9 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
             if searched:
                 update_turn(tools_invoked=["search_local_files"])
-                trace_db.update_turn(tools_invoked=["search_local_files"])
+                from hearth_nb import tracing
+
+                tracing.update_turn(tools_invoked=["search_local_files"])
 
             return await complete_handler_path(
                 ctx,

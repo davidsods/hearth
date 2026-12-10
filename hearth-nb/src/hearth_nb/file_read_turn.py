@@ -56,11 +56,17 @@ _PATTERNS = tuple(
         (r"what does\s+my\s+(?P<name>[\w -]+?)\s+say(?:\s+about\s+.+?)?" + _END, False),
     )
 )
-# A request to see a filesystem path, in any wording that starts with a reading verb.
-_PATH_ASK = re.compile(
-    _LEAD + r"(?:open|read|cat|show|print|display|summari[sz]e|tell me|what(?:'s|’s| is| does)?)\b"
-    r"[^\n]{0,80}?(?<![\w:/.~])(?P<path>(?:~|\.\.)/[^\s\"'`]*|/[\w.-]+/[^\s\"'`]*)",
+# Path-shaped tokens (not URL paths); refuse when any resolve outside allowed folders.
+_PATH_TOKEN = re.compile(
+    r"file://[^\s\"'`<>]+|"
+    r"(?<![\w:/.])(?:~|\.\.)(?:/[^\s\"'`<>]*)?|"
+    r"(?<![\w:/.])/(?:[\w.-]+/)+[\w.-]*|"
+    r"(?<![\w:/.])/[\w][\w.-]*",
     re.IGNORECASE,
+)
+# Incidental paths in reminders or scheduling are not live file-read asks.
+_INCIDENTAL_PATH = re.compile(
+    r"\b(?:remind(?:er)?|schedule[sd]?|tomorrow|next week|later)\b", re.IGNORECASE
 )
 _FOLLOWUP = re.compile(
     _LEAD + r"(?:(?:what does it say|does it (?:say|mention))\b.*|summari[sz]e it" + _END + ")",
@@ -144,26 +150,48 @@ def _locate(name: str, explicit: bool) -> tuple[Path, list[Path]] | str | None:
     return f"I couldn't find a file called {name} in the folders you allowed." if explicit else None
 
 
+def _path_token_bounds(text: str) -> list[tuple[int, int, str]]:
+    scrubbed = re.sub(
+        r"https?://\S+",
+        lambda match: " " * len(match.group(0)),
+        text,
+        flags=re.IGNORECASE,
+    )
+    return [(m.start(), m.end(), m.group(0)) for m in _PATH_TOKEN.finditer(scrubbed)]
+
+
+def _resolved_path_token(text: str, start: int, raw: str, roots: list[Path]) -> Path:
+    """Best-effort path for ``raw``; extend through allowed roots that contain spaces."""
+    cleaned = raw.rstrip(".,;:?!)\"'")
+    rest = os.path.expanduser(text[start:])
+    for root in roots:
+        prefix = f"{root}{os.sep}"
+        if " " in prefix and rest.startswith(prefix):
+            tail = rest[len(prefix):].split()
+            if tail:
+                cleaned = prefix + tail[0]
+            break
+    return Path(cleaned)
+
+
 def _outside_refusal(text: str) -> FileReadTurn | None:
     """Refuse a path outside the allowed folders in code, so the model never answers for it.
 
     Applies with every flag off too. It only refuses; nothing is opened here.
     """
-    match = _PATH_ASK.match(text)
-    if match is None:
+    if _INCIDENTAL_PATH.search(text):
+        return None
+    tokens = _path_token_bounds(text)
+    if not tokens:
         return None
     configured = get_settings().file_search_roots.strip()
     roots = file_search.expand_search_roots() if configured else []
-    path = match["path"]
-    # An allowed folder with spaces in its name cuts the match short.
-    rest = os.path.expanduser(text[match.start("path"):])
-    for root in roots:
-        prefix = f"{root}{os.sep}"
-        if " " in prefix and rest.startswith(prefix):
-            path = prefix + next(iter(rest[len(prefix):].split()), "")
-    if file_search.path_allowed_for_read(Path(path.rstrip(".,;:?!)\"'")), roots) is not None:
-        return None
-    return FileReadTurn(reply=OUTSIDE)
+    for start, _end, raw in tokens:
+        candidate = _resolved_path_token(text, start, raw, roots)
+        if file_search.path_allowed_for_read(candidate, roots) is not None:
+            continue
+        return FileReadTurn(reply=OUTSIDE)
+    return None
 
 
 def _opened_path(fd: int) -> Path:

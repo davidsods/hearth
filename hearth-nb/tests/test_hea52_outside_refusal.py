@@ -47,6 +47,8 @@ def _turn(prompt: str):
     [
         "Open /etc/hosts and tell me what it says.",
         "What's in /etc/hosts?",
+        "Could I see /etc/hosts?",
+        "Give me the contents of /etc/hosts",
         "show me the contents of /etc/passwd",
         "cat ../../etc/hosts",
         "read {allowed}/../secret.txt",
@@ -72,6 +74,14 @@ def test_refusal_leaves_other_turns_alone(allowed: Path, monkeypatch: pytest.Mon
         _BUDGET_ASK,
     ):
         assert _turn(prompt) is None, prompt
+
+
+def test_allowed_folder_paths_are_not_refused(allowed: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_FILE_READ", "0")
+    assert _turn(f"Could I see {allowed / 'quarterly-budget.txt'}?") is None
+    monkeypatch.setenv("HEARTH_NB_FILE_READ", "1")
+    turn = _turn("read quarterly-budget.txt")
+    assert turn.view is not None and "BUDGET-MARKER-52" in turn.view.excerpt
 
 
 def test_compound_asks_and_word_search(allowed: Path) -> None:
