@@ -158,19 +158,44 @@ def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
         hay = f"{title}\n{body}".lower()
         if query and query not in hay:
             continue
+        stored_body = str(row.get("body") or body)
+        snippet = str(row.get("snippet") or stored_body[:180])
         hits.append(
             {
                 "id": str(row.get("id") or f"note-{len(hits) + 1}"),
                 "title": title,
                 "folder": str(row.get("folder") or "Notes"),
                 "modified_date": str(row.get("modified_date") or "2026-12-08T12:00:00+00:00"),
-                "snippet": body[:180],
-                "body": body,
+                "snippet": snippet,
             }
         )
         if len(hits) >= limit:
             break
     return {"rows": hits, "locked": locked}
+
+
+def read_apple_note_text(note_id: str) -> dict[str, Any]:
+    if not apple_notes_enabled():
+        return {"error": "Apple Notes access is disabled."}
+    note_id = str(note_id or "").strip()
+    if not note_id:
+        return {"error": UNAVAILABLE}
+    args = {"id": note_id}
+    if _TEST_NOTES_ROWS is not None:
+        try:
+            payload = _invoke(args)
+            if isinstance(payload, dict) and payload.get("locked") is False:
+                return {"error": "I couldn't find an Apple note with that ID."}
+            return {"text": str(payload.get("text") or "")}
+        except NotesError as exc:
+            return {"error": str(exc)}
+    try:
+        payload = _invoke(args)
+        if isinstance(payload, dict) and payload.get("locked") is False:
+            return {"error": "I couldn't find an Apple note with that ID."}
+        return {"text": str(payload.get("text") or "")}
+    except NotesError as exc:
+        return {"error": str(exc)}
 
 
 def scan_apple_notes(query: str, *, limit: int = 10) -> dict[str, Any]:

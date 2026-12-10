@@ -12,10 +12,13 @@ from hearth_nb.tools.apple_notes import (
 
 
 def _row(item: Mapping[str, Any]) -> dict[str, str]:
+    body = str(item.get("body") or item.get("text") or "")
+    snippet = str(item.get("snippet") or body[:180])
     return {
         "id": str(item.get("id") or item.get("note_id") or "1"),
         "title": str(item.get("title") or "Untitled"),
-        "body": str(item.get("body") or item.get("text") or ""),
+        "snippet": snippet,
+        "body": body,
         "folder": str(item.get("folder") or "Notes"),
         "modified_date": str(item.get("modified_date") or "2026-12-08T12:00:00+00:00"),
     }

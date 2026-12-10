@@ -143,8 +143,75 @@ def test_subscription_scan_hermetic(monkeypatch: pytest.MonkeyPatch) -> None:
         MailMessageRow("1", "svc@example.com", "Plan renewed", "2026-12-01", None, "", "Subscription renewed $9.99 per month"),
         MailMessageRow("2", "shop@example.com", "Order confirmation", "2026-12-02", None, "", "One-time purchase $50"),
     )
-    set_mail_backend_for_tests(FakeMailBackend(rows))
+    fake = FakeMailBackend(rows)
+    set_mail_backend_for_tests(fake)
+    listed = fake.list_recent(limit=10, mailbox="INBOX", since_hours=0).messages[0]
+    assert not listed.body
+    assert listed.snippet
     reply = asyncio.run(ma.handle_money_admin_turn("Find every subscription I'm paying for", chat_id="x"))
     assert reply is not None
     assert "$9.99" in reply
     assert "$50" not in reply
+
+
+def test_money_admin_trace_redacts_final_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from hearth_nb.mail.runtime import reset_mail_backend_for_tests, set_mail_backend_for_tests
+    from hearth_nb.money_admin_privacy import TRACE_REPLY_REDACTED
+    from hearth_nb.turn.completion import complete_handler_path
+    from hearth_nb.turn.context import TurnContext
+    from hearth_nb.turn.handlers.money_admin import MoneyAdminHandler
+
+    monkeypatch.setenv("HEARTH_NB_MONEY_ADMIN_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
+    monkeypatch.setattr(
+        "hearth_nb.turn.completion.finalize_turn_reply",
+        lambda _user, reply, **_: reply,
+    )
+    monkeypatch.setattr("hearth_nb.app._send_privacy_redaction_for_turn", lambda *_a, **_k: False)
+    rows = (
+        MailMessageRow(
+            "s1",
+            "billing@streamflix.example",
+            "Your StreamFlix plan renewed",
+            "2026-11-01",
+            None,
+            "monthly subscription renewed",
+            "Your monthly subscription renewed. Amount charged $15.99 per month.",
+        ),
+    )
+    set_mail_backend_for_tests(FakeMailBackend(rows))
+    traced = MagicMock(enabled=True, final_reply="", tools_invoked=[])
+    hook = MagicMock(tools_invoked=["money_admin_subscriptions"])
+    hook.record_deterministic_tool = lambda name, **kw: hook.tools_invoked.append(name)
+    ctx = TurnContext(
+        user_text="Find every subscription I'm paying for",
+        settings=MagicMock(data_dir=MagicMock()),
+        config=MagicMock(),
+        chat_id="c",
+        trace_channel="test",
+        history=MagicMock(),
+        turn_route=MagicMock(),
+        provider=MagicMock(aclose=AsyncMock()),
+        registry=MagicMock(),
+        approval_gate=None,
+        state=MagicMock(tool_results=[], pattern_saved=False, memory=None),
+        prior_messages=None,
+        channel_deliveries=None,
+        system_prompt=None,
+        model_user_text=None,
+        doc_view=None,
+        file_context=None,
+        source_message_id=None,
+        reply_target_text=None,
+        user_id=None,
+        traced=traced,
+        tracing_hook=hook,
+    )
+    outcome = asyncio.run(MoneyAdminHandler().handle(ctx))
+    assert outcome is not None
+    user_reply = asyncio.run(complete_handler_path(ctx, outcome))
+    assert "$15.99" in user_reply
+    assert traced.final_reply == TRACE_REPLY_REDACTED
+    reset_mail_backend_for_tests()
