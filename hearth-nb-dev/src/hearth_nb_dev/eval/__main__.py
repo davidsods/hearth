@@ -227,6 +227,10 @@ def install_stub_flag_lifecycle() -> None:
         apply_apple_reminders_eval_fixture,
         clear_apple_reminders_eval_fixture,
     )
+    from hearth_nb_dev.eval.confirm_buttons_fixture import (
+        apply_confirm_buttons_eval_fixture,
+        clear_confirm_buttons_eval_fixture,
+    )
     from hearth_nb_dev.eval.shortcuts_fixture import (
         apply_shortcuts_eval_fixture,
         clear_shortcuts_eval_fixture,
@@ -266,6 +270,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_directions_fixture: bool = False
         _nb_shortcuts_fixture: bool = False
         _nb_apple_reminders_fixture: bool = False
+        _nb_confirm_buttons_fixture: bool = False
         _nb_permission_fixture: bool = False
         _nb_voice_fixture: bool = False
         _nb_meeting_prep_fixture: bool = False
@@ -282,6 +287,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
             self._nb_apple_reminders_fixture = apply_apple_reminders_eval_fixture(meta)
+            self._nb_confirm_buttons_fixture = apply_confirm_buttons_eval_fixture(meta)
             self._nb_permission_fixture = apply_permission_eval_fixture(meta)
             self._nb_voice_fixture = apply_voice_eval_fixture(meta)
             self._nb_meeting_prep_fixture = apply_meeting_prep_eval_fixture(meta)
@@ -338,6 +344,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_apple_reminders_fixture:
                 clear_apple_reminders_eval_fixture()
                 self._nb_apple_reminders_fixture = False
+            if self._nb_confirm_buttons_fixture:
+                clear_confirm_buttons_eval_fixture()
+                self._nb_confirm_buttons_fixture = False
             if self._nb_permission_fixture:
                 clear_permission_eval_fixture()
                 self._nb_permission_fixture = False

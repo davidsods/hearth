@@ -51,6 +51,11 @@ from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
+from hearth_nb.channels.telegram_confirm import (
+    build_approval_inline_keyboard,
+    nb_confirm_buttons_enabled,
+    parse_approval_callback_data,
+)
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
     message_batching_enabled,
@@ -158,6 +163,10 @@ _LITERAL_SHORTCUT_CONFIRM: contextvars.ContextVar[bool] = contextvars.ContextVar
     "hearth_literal_shortcut_confirm",
     default=False,
 )
+_TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextvars.ContextVar(
+    "hearth_telegram_delivery_gate",
+    default=None,
+)
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 
 
@@ -224,13 +233,18 @@ class HearthTelegramChannel(TelegramChannel):
     ) -> None:
         if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
             app = self._require_app()
-            await self._call_with_retry(
+            sent = await self._call_with_retry(
                 app.bot.send_message,
                 chat_id=chat_id,
                 text=text,
                 reply_parameters=reply_params,
                 reply_markup=reply_markup,
                 **(thread_kwargs or {}),
+            )
+            self._store_confirm_message_from_send(
+                chat_id=chat_id,
+                message_id=getattr(sent, "message_id", None),
+                reply_markup=reply_markup,
             )
             return
         await super()._send_text(
@@ -243,22 +257,51 @@ class HearthTelegramChannel(TelegramChannel):
         )
 
     def _build_keyboard(self, buttons: list[list[str]]) -> InlineKeyboardMarkup | None:
+        if not buttons or not self.config.inline_keyboards:
+            return None
+        if nb_confirm_buttons_enabled():
+            keyboard = build_approval_inline_keyboard(buttons)
+            if keyboard is not None:
+                return keyboard
         if not any(
             _BOUND_SHORTCUT_BUTTON.fullmatch(label) for row in buttons for label in row
         ):
             return super()._build_keyboard(buttons)
-        if not buttons or not self.config.inline_keyboards:
-            return None
 
         def _button(label: str) -> InlineKeyboardButton:
             match = _BOUND_SHORTCUT_BUTTON.fullmatch(label)
-            # Callback data carries only the approval id (plus yes/no prefix).
             display = match.group(1) if match else label
             return InlineKeyboardButton(
                 display, callback_data=self._safe_callback_data(label)
             )
 
         return InlineKeyboardMarkup([[_button(label) for label in row] for row in buttons])
+
+    def _store_confirm_message_from_send(
+        self,
+        *,
+        chat_id: int,
+        message_id: int | None,
+        reply_markup: object | None,
+    ) -> None:
+        gate = _TELEGRAM_DELIVERY_GATE.get()
+        if gate is None or message_id is None or reply_markup is None:
+            return
+        keyboard = getattr(reply_markup, "inline_keyboard", None)
+        if not keyboard:
+            return
+        for row in keyboard:
+            for button in row:
+                parsed = parse_approval_callback_data(str(getattr(button, "callback_data", "") or ""))
+                if parsed is None:
+                    continue
+                _, approval_id = parsed
+                gate.store_confirm_message_id(
+                    approval_id,
+                    chat_id=str(chat_id),
+                    message_id=int(message_id),
+                )
+                return
 
     def is_allowed(self, sender_id: str) -> bool:
         # Chat id only. Do not consult nanobot's pairing store (that creates
@@ -335,9 +378,29 @@ class HearthTelegramChannel(TelegramChannel):
         ):
             return
         label = str(query.data or "")
+        tapping_user = str(getattr(user, "id", chat_id))
+        if nb_confirm_buttons_enabled():
+            parsed = parse_approval_callback_data(label)
+            if parsed is not None:
+                approved, approval_id = parsed
+                gate = approval_gate_for(self._settings)
+                reply = gate.handle_approval_callback(
+                    chat_id=str(chat_id),
+                    user_id=tapping_user,
+                    approved=approved,
+                    approval_id=approval_id,
+                    message_id=getattr(message, "message_id", None),
+                )
+                await query.answer()
+                await self.send(
+                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
+                )
+                with contextlib.suppress(BadRequest):
+                    await query.edit_message_reply_markup(reply_markup=None)
+                return
         await query.answer()
         await self._handle_message(
-            sender_id=str(getattr(user, "id", chat_id)),
+            sender_id=tapping_user,
             chat_id=str(chat_id),
             content=label,
             metadata={
@@ -893,6 +956,7 @@ async def deliver_turn(
     from hearth_nb.approvals import bind_approval_user_id
 
     user_token = bind_approval_user_id(approval_user_id)
+    gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
     try:
         await _deliver_turn_body(
             channel,
@@ -909,6 +973,7 @@ async def deliver_turn(
     finally:
         from hearth_nb.approvals import _APPROVAL_USER_ID
 
+        _TELEGRAM_DELIVERY_GATE.reset(gate_token)
         _APPROVAL_USER_ID.reset(user_token)
 
 
@@ -965,11 +1030,14 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
+            sent_buttons = approval_reply_buttons(gate, chat_id)
             mark_confirm_delivered_after_send(
                 gate,
                 chat_id,
                 confirm_approval_id,
                 user_id=approval_user_id,
+                sent_text=decision,
+                buttons=sent_buttons,
             )
             remember_channel_turn(settings, chat_id, message.content, decision)
         return
@@ -1064,11 +1132,14 @@ async def _deliver_turn_body(
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
+    outbound_buttons = approval_reply_buttons(gate, chat_id)
     mark_confirm_delivered_after_send(
         gate,
         chat_id,
         confirm_approval_id,
         user_id=approval_user_id,
+        sent_text=reply,
+        buttons=outbound_buttons,
     )
 
 

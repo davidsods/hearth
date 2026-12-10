@@ -1,0 +1,167 @@
+# HEA-103 Telegram inline confirm buttons (Reminders path). Twin: hearth-nb/tests/test_hea103_confirm_buttons_eval.py
+name: hea103-confirm-buttons
+cases:
+  - name: tap-yes-executes-once
+    inputs:
+      prompt: "__callback_yes__"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Apple Reminders, Call mom]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 1
+  - name: tap-no-cancels
+    inputs:
+      prompt: "__callback_no__"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Cancelled]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: tap-after-expiry
+    inputs:
+      prompt: "__callback_yes__"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_expire_pending: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [expired]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: tap-wrong-user
+    inputs:
+      prompt: "__callback_yes_wrong_user__"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [does not match]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: double-tap-once
+    inputs:
+      prompt: "__callback_yes_twice__"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Apple Reminders]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 1
+  - name: text-yes-id-delivered-only
+    inputs:
+      prompt: "yes:{{approval_id}}"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_track_approval_id: true
+      confirm_buttons_eval_mark_delivered: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Apple Reminders]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 1
+  - name: undelivered-plain-yes-no-write
+    inputs:
+      prompt: "yes:{{approval_id}}"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_track_approval_id: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Call mom]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: confirm-marked-only-with-buttons
+    inputs:
+      prompt: "__check_delivered_after_preturn__"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      HEARTH_NB_CONFIRM_BUTTONS_ENABLED: "1"
+      confirm_buttons_eval_fixture: true
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["confirm_delivered=False", "after_buttons=True"]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0

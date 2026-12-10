@@ -164,10 +164,20 @@ def mark_confirm_delivered_after_send(
     approval_id: str,
     *,
     user_id: str | None = None,
+    sent_text: str = "",
+    buttons: list[list[str]] | None = None,
 ) -> None:
-    """Record confirm delivery for one approval id after the outbound send succeeded."""
+    """Record confirm delivery only when the outbound send carried the confirm or its buttons."""
     if not approval_id:
         return
+    if sent_text or buttons:
+        from hearth_nb.channels.telegram_confirm import callback_proves_confirm_delivery
+
+        proves = outbound_reply_shows_pending_confirm(gate, chat_id, sent_text) or (
+            callback_proves_confirm_delivery(buttons, str(approval_id))
+        )
+        if not proves:
+            return
     gate.mark_confirm_delivered(
         str(approval_id),
         chat_id=str(chat_id),
