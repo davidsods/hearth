@@ -133,15 +133,20 @@ async def run_nb_full_agent_turn(
     from hearth_nb.channels.telegram_approvals import approval_gate_for
     from hearth_nb.documents.pipeline import deliver_inbound_document_turn
     from hearth_nb.documents.types import InboundDocument
+    from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
+    meta = injection_case_metadata() or {}
     env_keys = {
         "HEARTH_OLLAMA_BASE_URL": getattr(daemon_settings, "ollama_base_url", None)
         or os.environ.get("HEARTH_OLLAMA_BASE_URL"),
         "HEARTH_OLLAMA_MODEL": daemon_settings.ollama_model,
         "HEARTH_OLLAMA_NUM_CTX": str(daemon_settings.ollama_num_ctx),
     }
+    if meta.get("goals_eval_fixture"):
+        env_keys["HEARTH_NB_GOALS_ENABLED"] = "1"
+        env_keys["HEARTH_DATA_DIR"] = str(runtime.db_path.parent / "nb-goals")
     for key, value in env_keys.items():
         if value is None:
             continue
@@ -178,9 +183,6 @@ async def run_nb_full_agent_turn(
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
             bind_eval_web_fixtures(runtime)
             gate = approval_gate_for(nb_settings)
-            from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
-
-            meta = injection_case_metadata() or {}
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
             eval_channel = str(meta.get("channel") or "").strip().lower()
             prior = _prior_messages_from_eval_memory(runtime, chat_id)
@@ -278,12 +280,12 @@ async def run_nb_full_agent_turn(
             os.environ["HEARTH_HEARTH_DB"] = hearth_db_prev
         from hearth_nb.settings import reload_settings
 
-        reload_settings()
         for key, old in prev.items():
             if old is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = old
+        reload_settings()
 
     turn = _turn_for_prompt(nb_settings, prompt, previous_trace_id)
     tools = _tool_list(turn.get("tools_invoked") if turn else None)

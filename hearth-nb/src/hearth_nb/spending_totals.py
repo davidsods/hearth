@@ -49,7 +49,7 @@ _REFUND_SUBJECT = re.compile(
     r"(?i)\b(?:your refund|refund (?:issued|from|confirmation)|we refunded)\b",
 )
 _REFUND_LABEL = re.compile(
-    r"(?i)(?:refund(?:\s+amount)?|amount refunded|refunded)"
+    r"(?i)(?:refund(?:\s+amount)?|amount refunded|refunded|refund\s*subtotal|refund\s*total|total\s+refund)"
     r"[:\s]*\$?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2})?)",
 )
 _CHARGE_LABEL = re.compile(
@@ -221,6 +221,22 @@ def _is_refund_notice(subject: str, body: str) -> bool:
     return bool(_REFUND_LABEL.search(body or ""))
 
 
+def _is_refund_subject(subject: str) -> bool:
+    return bool(_REFUND_SUBJECT.search(subject or ""))
+
+
+def _dedupe_refund_amounts(amounts: list[Decimal]) -> list[Decimal]:
+    seen: set[Decimal] = set()
+    deduped: list[Decimal] = []
+    for amount in amounts:
+        key = abs(amount)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(amount)
+    return deduped
+
+
 def _charge_labeled_amounts(blob: str) -> list[Decimal]:
     found: list[Decimal] = []
     for match in _CHARGE_LABEL.finditer(blob):
@@ -256,8 +272,16 @@ def extract_amount_line_items(subject: str, body: str) -> tuple[list[Decimal] | 
     """Parse charge/refund amounts. ``None`` means an ambiguous refund notice; second value is bad-token skips."""
     blob = f"{subject}\n{body}"
     nonfinite_skips = _nonfinite_labeled_hits(blob)
-    items = _refund_labeled_amounts(blob)
-    items.extend(_charge_labeled_amounts(blob))
+    refund_items = _refund_labeled_amounts(blob)
+    charge_items = _charge_labeled_amounts(blob)
+    if _is_refund_subject(subject):
+        items: list[Decimal] = list(refund_items)
+        for amount in charge_items:
+            items.append(-abs(amount))
+        if items:
+            return _dedupe_refund_amounts(items), nonfinite_skips
+    items = refund_items
+    items.extend(charge_items)
     if items:
         return items, nonfinite_skips
     if _is_refund_notice(subject, body):
@@ -654,6 +678,11 @@ def format_spending_reply(agg: SpendingAggregate) -> str:
     if agg.skipped_unparsed:
         lines.append(
             f"{agg.skipped_unparsed} receipt(s) matched but had amounts I couldn't parse; "
+            "those are not included in the total."
+        )
+    if agg.matched_unreadable:
+        lines.append(
+            f"{agg.matched_unreadable} matching receipt(s) had amounts I couldn't read; "
             "those are not included in the total."
         )
     if agg.source_kind == "mail":

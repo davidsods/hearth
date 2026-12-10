@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 
 from hearth_nb import tracing
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 
 HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
 HEARTH_TAVILY_API_KEY_ENV = "HEARTH_TAVILY_API_KEY"
@@ -27,8 +27,6 @@ _TAVILY_KEYCHAIN_SERVICE = "hearth-tavily"
 _TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 _DEFAULT_DAILY_CAP = 30
 _COUNTER_NAME = "tavily_daily.json"
-_REGISTERED_KEYS: set[str] = set()
-_REGISTERED_LOCK = threading.Lock()
 _COUNTER_LOCK = threading.Lock()
 
 
@@ -126,11 +124,6 @@ def load_tavily_api_key() -> str | None:
 
 
 def _scrub_secret_text(text: str) -> str:
-    with _REGISTERED_LOCK:
-        secrets = tuple(_REGISTERED_KEYS)
-    for secret in secrets:
-        if secret and secret in text:
-            text = text.replace(secret, "<REDACTED>")
     return redact_secrets(text)
 
 
@@ -173,16 +166,11 @@ def register_tavily_key_redaction(api_key: str) -> None:
     cleaned = str(api_key).strip()
     if len(cleaned) < 6:
         return
-    with _REGISTERED_LOCK:
-        fresh = cleaned not in _REGISTERED_KEYS
-        if fresh:
-            _REGISTERED_KEYS.add(cleaned)
+    register_exact_secret(cleaned)
     _install_key_log_filter()
     turn = tracing.current_turn()
     if turn is not None and turn.runtime is not None:
         turn.runtime.redactor.add_secret(cleaned)
-    if not fresh:
-        return
     with tracing._RUNTIMES_LOCK:
         for runtime in tracing._RUNTIMES.values():
             runtime.redactor.add_secret(cleaned)

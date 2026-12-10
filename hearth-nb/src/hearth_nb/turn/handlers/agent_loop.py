@@ -193,6 +193,14 @@ class AgentLoopHandler:
             await cleanup_agent_loop_turn(ctx)
 
         assert result is not None
+        goal_save_tool = ctx.handler_notes.get("goal_save_tool")
+        if goal_save_tool is not None:
+            # Iteration limits and provider errors can skip the finalization hook.
+            result.final_content = integrity.goal_save_reply()
+            if not state.finalized and ctx.channel_deliveries is not None:
+                ctx.channel_deliveries.append(result.final_content)
+            if ctx.traced is not None and goal_save_tool.result.is_error:
+                ctx.traced.status = "error"
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
         if ctx.doc_view is not None and result.final_content is not None:
             from hearth_nb.documents.prompt import compose_document_reply

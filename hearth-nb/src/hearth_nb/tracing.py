@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,8 @@ class Redactor:
             key=len,
             reverse=True,
         )
+        for secret in self._secrets:
+            register_exact_secret(secret)
 
     def add_secret(self, secret: str) -> None:
         """Exact-match redaction for a runtime secret (for example a bot token)."""
@@ -87,6 +89,7 @@ class Redactor:
             return
         self._secrets.append(cleaned)
         self._secrets.sort(key=len, reverse=True)
+        register_exact_secret(cleaned)
 
     def add_chat_id(self, chat_id: str) -> None:
         digits = "".join(ch for ch in str(chat_id) if ch.isdigit())

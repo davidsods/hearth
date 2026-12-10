@@ -54,6 +54,15 @@ def _nb_settings_reload_on_env_change(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_exact_secrets_registry_between_tests() -> None:
+    from hearth_nb.secret_redaction import reset_exact_secrets_for_tests
+
+    reset_exact_secrets_for_tests()
+    yield
+    reset_exact_secrets_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _reset_hearth_store_caches_between_tests() -> None:
     from hearth_nb.action_journal import reset_journal_store_for_tests
     from hearth_nb.lists.runtime import reset_lists_store_for_tests

@@ -337,9 +337,11 @@ class TracingHook(AgentHook):
             redacted = redact_send_tool_trace_text(
                 traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
             )
+            from hearth_nb.money_admin_privacy import redact_money_admin_tool_trace_text
             from hearth_nb.spending_totals_privacy import redact_spending_totals_tool_trace_text
 
-            attrs["result"] = redact_spending_totals_tool_trace_text(traced, redacted)
+            redacted = redact_spending_totals_tool_trace_text(traced, redacted)
+            attrs["result"] = redact_money_admin_tool_trace_text(traced, redacted)
         self._insert_span(
             name="running tool",
             kind="tool",

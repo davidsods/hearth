@@ -1,6 +1,7 @@
 """Goal turns and scheduler delivery without a model, a bot, or a real clock."""
 
 import asyncio
+import sqlite3
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,9 +9,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from nanobot.cron import service as cron
+from nanobot.providers.base import LLMResponse, ToolCallRequest
 from telegram.error import BadRequest, NetworkError, TimedOut
 
-from hearth_nb import app
+from hearth_nb import app, tracing
 from hearth_nb.goals import GoalDeliveryUnconfirmed, GoalScheduler, goal_reply
 from hearth_nb.reminders import runtime
 from hearth_nb.store.db import reset_hearth_db_cache_for_tests
@@ -36,6 +38,71 @@ def test_goal_turn_routes_only_when_enabled(tmp_path, monkeypatch):
             asyncio.run(app.chat(ordinary, settings=settings, source_message_id="1"))
     assert not (tmp_path / "nb" / "hearth.db").exists()
     assert "No check-in scheduled" in asyncio.run(app.chat(prompt, settings=settings, source_message_id="1"))
+
+
+@pytest.mark.parametrize("path", ["regex", "tool", "tool-skipped"])
+def test_goal_confirmation_requires_a_committed_write(tmp_path, monkeypatch, path):
+    monkeypatch.setenv("HEARTH_NB_GOALS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    settings = app.HearthSettings(
+        "http://localhost:11434", "fake", 4096, "", "5m", False, None, tmp_path,
+    )
+    model_claim = LLMResponse(content="Got it! Your goal is to draft a proposal.")
+    call = LLMResponse(content=None, tool_calls=[
+        ToolCallRequest(id="goal", name="save_goal", arguments={}),
+    ], finish_reason="tool_calls")
+    responses = ([call, model_claim] if path == "tool" else [model_claim]) * 2
+    model = AsyncMock(side_effect=responses)
+    monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream_with_retry", model)
+
+    def turn(text, source=None):
+        return asyncio.run(app.chat(
+            text, settings=settings, chat_id="goal-test", trace_channel="telegram",
+            source_message_id=source,
+        ))
+
+    prompt = ("Create a goal: draft a proposal" if path == "regex"
+              else "Please save draft a proposal as a goal")
+    assert turn("What are my goals?") == "You have no saved goals."
+    with sqlite3.connect(tmp_path / "nb" / "hearth.db") as conn:
+        conn.executescript("""
+            CREATE TABLE goal_parent (id INTEGER PRIMARY KEY);
+            CREATE TABLE goal_constraint (
+                id INTEGER REFERENCES goal_parent(id) DEFERRABLE INITIALLY DEFERRED
+            );
+            CREATE TRIGGER fail_goal_commit AFTER INSERT ON goals BEGIN
+                INSERT INTO goal_constraint VALUES (1);
+            END;
+        """)
+        failed = turn(prompt, "create")
+        assert "couldn't" in failed and "Got it!" not in failed
+        assert conn.execute("SELECT count(*) FROM goals").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM goal_turns").fetchone() == (0,)
+        conn.execute("DROP TRIGGER fail_goal_commit")
+    reply = turn(prompt, "create")
+    listing = turn("What are my goals?")
+    runtime = tracing.get_tracing(settings)
+    assert runtime is not None
+    turns = runtime.store.recent_turns()
+    assert [turn["final_reply"] for turn in turns[:3]] == [listing, reply, failed]
+    assert turns[2]["status"] == "error"
+
+    if path == "tool-skipped":
+        assert "couldn't save" in reply
+        assert listing == "You have no saved goals."
+        return
+    assert "Goal 1 • draft a proposal" in reply and "Got it!" not in reply
+    assert "Goal 1 • draft a proposal" in listing
+    if path == "tool":
+        assert turns[1]["tools_invoked"] == ["save_goal"]
+    else:
+        model.assert_not_awaited()
+    adjusted = turn("Update goal 1: Sketch the outline", "update")
+    stopped = turn("Stop checking in", "stop")
+    assert "Sketch the outline" in adjusted
+    assert "Stopped check-ins" in stopped
+    assert [t["final_reply"] for t in runtime.store.recent_turns()[:2]] == [stopped, adjusted]
 
 
 @pytest.mark.parametrize("deadline", [

@@ -84,13 +84,11 @@ def _fresh_tracing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv(HEARTH_NB_TAVILY_ENABLED_ENV, raising=False)
     for name in _ENV_KEY_NAMES:
         monkeypatch.delenv(name, raising=False)
-    tavily_search._REGISTERED_KEYS.clear()
     nb_tracing._RUNTIMES.clear()
     yield
     for rt in list(nb_tracing._RUNTIMES.values()):
         rt.store.close()
     nb_tracing._RUNTIMES.clear()
-    tavily_search._REGISTERED_KEYS.clear()
 
 
 def _tracing_settings(tmp_path: Path) -> HearthSettings:

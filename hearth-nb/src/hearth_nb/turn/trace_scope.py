@@ -2,10 +2,36 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from hearth_nb import tracing as trace_db
 from hearth_nb.fetch_relevance import bind_fetch_turn_context
 from hearth_nb.integrity_hook import HearthIntegrityHook
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn.context import TurnContext
+
+
+@contextmanager
+def trace_chat_turn(ctx: TurnContext) -> Iterator[trace_db.TurnTrace]:
+    from hearth_nb.send.privacy import (
+        SEND_TRACE_USER_MESSAGE,
+        mark_send_trace_user_message_redacted,
+        trace_user_message_for_privacy,
+    )
+
+    trace_user_line = trace_user_message_for_privacy(ctx.user_text)
+    with trace_db.turn_trace(
+        ctx.settings,
+        source="hearth-nb",
+        channel=ctx.trace_channel,
+        chat_id=ctx.chat_id,
+        user_message=trace_user_line,
+    ) as traced:
+        ctx.traced = traced
+        if traced.enabled and trace_user_line == SEND_TRACE_USER_MESSAGE:
+            mark_send_trace_user_message_redacted(traced)
+        yield traced
 
 
 async def bind_trace_hooks(ctx: TurnContext) -> None:
@@ -15,7 +41,10 @@ async def bind_trace_hooks(ctx: TurnContext) -> None:
         num_ctx=ctx.settings.ollama_num_ctx,
     )
     integrity = HearthIntegrityHook(
-        ctx.registry, ctx.state, channel_deliveries=ctx.channel_deliveries
+        ctx.registry,
+        ctx.state,
+        channel_deliveries=ctx.channel_deliveries,
+        goal_save_tool=ctx.handler_notes.get("goal_save_tool"),
     )
     ctx.handler_notes["integrity_hook"] = integrity
     intent = ctx.turn_route.turn_intent

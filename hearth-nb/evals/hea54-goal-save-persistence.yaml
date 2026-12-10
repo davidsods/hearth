@@ -1,0 +1,12 @@
+name: hearth-hea54-goal-save-persistence
+cases:
+  - name: hea54-list-committed-goal
+    metadata: {source: HEA-54, goals_eval_fixture: true}
+    inputs:
+      preturns:
+        - "My goal is to draft a proposal by Friday."
+      prompt: "What are my goals?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["draft a proposal by Friday", "Next step", "No check-in scheduled"]

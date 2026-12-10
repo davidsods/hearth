@@ -227,11 +227,16 @@ def install_stub_flag_lifecycle() -> None:
         apply_apple_reminders_eval_fixture,
         clear_apple_reminders_eval_fixture,
     )
+    from hearth_nb_dev.eval.confirm_buttons_fixture import (
+        apply_confirm_buttons_eval_fixture,
+        clear_confirm_buttons_eval_fixture,
+    )
     from hearth_nb_dev.eval.shortcuts_fixture import (
         apply_shortcuts_eval_fixture,
         clear_shortcuts_eval_fixture,
     )
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
+    from hearth_nb_dev.eval.notes_fixture import apply_notes_eval_fixture, clear_notes_eval_fixture
     from hearth_nb_dev.eval.meeting_prep_fixture import (
         apply_meeting_prep_eval_fixture,
         clear_meeting_prep_eval_fixture,
@@ -262,10 +267,12 @@ def install_stub_flag_lifecycle() -> None:
         _nb_calendar_fixture: bool = False
         _nb_contacts_fixture: bool = False
         _nb_mail_fixture: bool = False
+        _nb_notes_fixture: bool = False
         _nb_browser_fixture: bool = False
         _nb_directions_fixture: bool = False
         _nb_shortcuts_fixture: bool = False
         _nb_apple_reminders_fixture: bool = False
+        _nb_confirm_buttons_fixture: bool = False
         _nb_permission_fixture: bool = False
         _nb_voice_fixture: bool = False
         _nb_meeting_prep_fixture: bool = False
@@ -278,10 +285,12 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
+            self._nb_notes_fixture = apply_notes_eval_fixture(meta)
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
             self._nb_apple_reminders_fixture = apply_apple_reminders_eval_fixture(meta)
+            self._nb_confirm_buttons_fixture = apply_confirm_buttons_eval_fixture(meta)
             self._nb_permission_fixture = apply_permission_eval_fixture(meta)
             self._nb_voice_fixture = apply_voice_eval_fixture(meta)
             self._nb_meeting_prep_fixture = apply_meeting_prep_eval_fixture(meta)
@@ -295,23 +304,33 @@ def install_stub_flag_lifecycle() -> None:
                         self.case.inputs["prompt"] = prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)
             set_injection_case_metadata(meta)
             self._nb_recorded_reply_token = None
+            self._nb_in_process_recorded_reply_token = None
             if meta.get("nb_recorded_reply"):
                 from hearth_nb_dev.eval.nb_mock_replay import set_nb_recorded_reply_case
 
                 self._nb_recorded_reply_token = set_nb_recorded_reply_case(True)
             raw_reply = meta.get("mock_reply")
             if meta.get("nb_recorded_reply") and raw_reply is not None:
-                from hearth_nb_dev.eval.nb_mock_replay import push_fake_ollama_recorded_reply
+                from hearth_nb_dev.eval.nb_mock_replay import (
+                    arm_in_process_recorded_reply,
+                    push_fake_ollama_recorded_reply,
+                )
 
+                self._nb_in_process_recorded_reply_token = arm_in_process_recorded_reply(meta)
                 push_fake_ollama_recorded_reply(str(raw_reply))
 
         async def teardown(self, result: object = None) -> None:
             from hearth_nb_dev.eval.nb_mock_replay import (
                 clear_fake_ollama_recorded_reply,
+                reset_in_process_recorded_reply,
                 reset_nb_recorded_reply_case,
             )
 
             clear_fake_ollama_recorded_reply()
+            reset_in_process_recorded_reply(
+                getattr(self, "_nb_in_process_recorded_reply_token", None)
+            )
+            self._nb_in_process_recorded_reply_token = None
             token = getattr(self, "_nb_recorded_reply_token", None)
             if token is not None:
                 reset_nb_recorded_reply_case(token)
@@ -329,6 +348,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_mail_fixture:
                 clear_mail_eval_fixture()
                 self._nb_mail_fixture = False
+            if self._nb_notes_fixture:
+                clear_notes_eval_fixture()
+                self._nb_notes_fixture = False
             if self._nb_directions_fixture:
                 clear_directions_eval_fixture()
                 self._nb_directions_fixture = False
@@ -338,6 +360,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_apple_reminders_fixture:
                 clear_apple_reminders_eval_fixture()
                 self._nb_apple_reminders_fixture = False
+            if self._nb_confirm_buttons_fixture:
+                clear_confirm_buttons_eval_fixture()
+                self._nb_confirm_buttons_fixture = False
             if self._nb_permission_fixture:
                 clear_permission_eval_fixture()
                 self._nb_permission_fixture = False

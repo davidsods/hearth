@@ -152,6 +152,24 @@ def test_partial_refund_counts_charge_and_refund() -> None:
     assert Decimal("40.00") in amounts and Decimal("-5.00") in amounts
 
 
+def test_refund_notice_total_line_counts_negative() -> None:
+    amounts, skipped = st.extract_amount_line_items(
+        "Your refund from Amazon.com",
+        "Refund total: $12.50",
+    )
+    assert skipped == 0
+    assert amounts == [Decimal("-12.50")]
+
+
+def test_refund_notice_subtotal_and_total_refund_deduped_negative() -> None:
+    amounts, skipped = st.extract_amount_line_items(
+        "Your refund from Amazon.com",
+        "Refund subtotal: $12.50 / Total refund: $12.50",
+    )
+    assert skipped == 0
+    assert amounts == [Decimal("-12.50")]
+
+
 def test_refund_notice_unlabeled_single_amount_is_negative() -> None:
     amounts, skipped = st.extract_amount_line_items(
         "Your refund from Amazon.com",
@@ -312,6 +330,34 @@ def test_non_finite_counts_in_skipped_when_other_receipts_parse(
     assert reply is not None
     assert "$8.00" in reply
     assert "couldn't parse" in reply
+
+
+def test_ambiguous_refund_reported_when_other_receipts_parse(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    meta = {
+        "mail_eval_messages": [
+            {
+                "message_id": "g1",
+                "sender": "Amazon.com <order-update@amazon.example>",
+                "subject": "Your Amazon.com order",
+                "date": "2026-07-01T12:00:00+00:00",
+                "body": "Order total $5.00.",
+            },
+            {
+                "message_id": "r1",
+                "sender": "Amazon.com <refunds@amazon.example>",
+                "subject": "Your refund from Amazon.com",
+                "date": "2026-06-01T12:00:00+00:00",
+                "body": "Refund issued. $10.00 and $20.00 were adjusted on your order.",
+            },
+        ],
+    }
+    _env_from_meta({"HEARTH_NB_MAIL_READ_ENABLED": "1"}, monkeypatch)
+    reply = _turn("What did I spend on Amazon this year?", meta, data_dir=tmp_path)
+    assert reply is not None
+    assert "$5.00" in reply
+    assert "couldn't read" in reply
 
 
 def test_unparsed_amounts_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
