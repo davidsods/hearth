@@ -947,6 +947,10 @@ async def _deliver_turn_body(
                 from hearth_nb.tools.shortcuts import present_shortcut_user_decision
 
                 decision = present_shortcut_user_decision(decision)
+            pending_for_confirm = gate.get_pending(chat_id)
+            confirm_approval_id = (
+                str(pending_for_confirm.action_id) if pending_for_confirm else ""
+            )
             await channel.send(
                 OutboundMessage(
                     channel="telegram",
@@ -957,7 +961,12 @@ async def _deliver_turn_body(
             )
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            mark_confirm_delivered_after_send(gate, chat_id, decision)
+            mark_confirm_delivered_after_send(
+                gate,
+                chat_id,
+                confirm_approval_id,
+                user_id=approval_user_id,
+            )
             remember_channel_turn(settings, chat_id, message.content, decision)
         return
     deliveries: list[str] = []
@@ -1029,6 +1038,10 @@ async def _deliver_turn_body(
     reply = deliver_pending_gate_confirm(gate, chat_id, reply or "")
     if not reply:
         return
+    pending_for_confirm = gate.get_pending(chat_id)
+    confirm_approval_id = (
+        str(pending_for_confirm.action_id) if pending_for_confirm else ""
+    )
     heard = (meta or {}).get("voice_heard_for_note")
     if isinstance(heard, str) and heard.strip():
         from hearth_nb.voice.telegram_voice import low_confidence_prefix
@@ -1043,7 +1056,12 @@ async def _deliver_turn_body(
             buttons=approval_reply_buttons(gate, chat_id),
         )
     )
-    mark_confirm_delivered_after_send(gate, chat_id, reply)
+    mark_confirm_delivered_after_send(
+        gate,
+        chat_id,
+        confirm_approval_id,
+        user_id=approval_user_id,
+    )
 
 
 async def dispatch_inbound_once(

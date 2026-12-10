@@ -410,6 +410,48 @@ class ApprovalsStore:
             )
             self._conn.commit()
 
+    def mark_confirm_delivered_if_pending(
+        self,
+        approval_id: str,
+        *,
+        chat_id: str,
+        user_id: str,
+        delivered_at: str,
+    ) -> bool:
+        with self._lock:
+            raw = self._conn.execute(
+                "SELECT extra_json, status, chat_id, user_id FROM approvals WHERE id=?",
+                (str(approval_id),),
+            ).fetchone()
+            if raw is None:
+                return False
+            if (
+                str(raw["status"]) != ApprovalStatus.PENDING.value
+                or str(raw["chat_id"]) != str(chat_id)
+                or str(raw["user_id"]) != str(user_id)
+            ):
+                return False
+            extra = json.loads(str(raw["extra_json"]))
+            if not isinstance(extra, dict):
+                extra = {}
+            if extra.get("confirm_shown") is True:
+                return False
+            extra["confirm_shown"] = True
+            extra["confirm_delivered_at"] = delivered_at
+            cur = self._conn.execute(
+                "UPDATE approvals SET extra_json=? WHERE id=? AND status=? "
+                "AND chat_id=? AND user_id=?",
+                (
+                    json.dumps(extra, sort_keys=True),
+                    str(approval_id),
+                    ApprovalStatus.PENDING.value,
+                    str(chat_id),
+                    str(user_id),
+                ),
+            )
+            self._conn.commit()
+            return cur.rowcount == 1
+
     def _expire_if_needed(self, row: ApprovalRow, *, locked: bool = False) -> ApprovalRow:
         if row.status != ApprovalStatus.PENDING.value:
             return row

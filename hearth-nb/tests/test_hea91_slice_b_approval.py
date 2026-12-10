@@ -352,7 +352,7 @@ def test_organize_yes_id_lifecycle_requires_confirm_delivery_before_execute(
     assert not (dst_dir / "lifecycle.txt").exists()
 
     sent = f"{prompt}\n\norganize preview sent"
-    mark_confirm_delivered_after_send(gate, "chat-life", sent)
+    mark_confirm_delivered_after_send(gate, "chat-life", pending.action_id, user_id="user-life")
     pending_after = gate.get_pending("chat-life")
     assert pending_after is not None
     assert pending_confirm_delivered(pending_after)

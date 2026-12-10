@@ -11,12 +11,9 @@ from hearth_nb.approvals import (
     ImpactTag,
     PERSISTED_APPROVALS_FLAG,
     PendingApprovalStore,
-    approvable_tool_names,
     pending_confirm_delivered,
     require_confirm_delivered,
-    uses_bound_approval_id,
 )
-from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.file_organize import (
     BOUND_HASH_PAYLOAD_KEY,
     BOUND_PLAN_PAYLOAD_KEY,
@@ -31,7 +28,7 @@ from hearth_nb.tools.shortcuts import (
     set_shortcuts_runner_for_tests,
 )
 
-_DUMMY_TOOL = "mcp_confirm_gate_dummy"
+_MCP_TOOL = "mcp_confirm_gate_dummy"
 _HEARTH_TEST_ID = "11111111-1111-1111-1111-111111111111"
 
 
@@ -50,59 +47,64 @@ class _FakeShortcutsRunner:
         return 127, "", ""
 
 
-@pytest.fixture
-def _dummy_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    real_names = approvable_tool_names()
-    real_uses = uses_bound_approval_id
-
-    def _uses(action_type: str) -> bool:
-        if action_type == _DUMMY_TOOL:
-            return True
-        return real_uses(action_type)
-
-    monkeypatch.setattr(
-        "hearth_nb.approvals.approvable_tool_names",
-        lambda: real_names | {_DUMMY_TOOL},
-    )
-    monkeypatch.setattr("hearth_nb.approvals.uses_bound_approval_id", _uses)
-
-
 def _gate(tmp_path: Path, *, persisted: str) -> ApprovalGate:
     return ApprovalGate(PendingApprovalStore(tmp_path / f"gate-{persisted}.db"))
 
 
-def test_dummy_tool_yes_and_yes_id_blocked_until_confirm_delivered(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    _dummy_bound: None,
+def test_mcp_tool_plain_yes_blocked_until_confirm_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
     gate = _gate(tmp_path, persisted="1")
     ran: list[str] = []
-    gate.register_executor(_DUMMY_TOOL, lambda _payload: ran.append("ran") or "done")
-    prompt = gate.request(
-        "dummy",
-        action_type=_DUMMY_TOOL,
-        impact=ImpactTag.DESTRUCTIVE,
-        summary="Dummy destructive action",
-        payload={"x": 1},
+    gate.register_executor(_MCP_TOOL, lambda _payload: ran.append("ran") or "done")
+    gate.request(
+        "mcp",
+        action_type=_MCP_TOOL,
+        impact=ImpactTag.OUTBOUND,
+        summary="Outbound MCP action",
+        payload={"q": 1},
         user_id="u1",
     )
-    pending = gate.get_pending("dummy")
+    pending = gate.get_pending("mcp")
     assert pending is not None
     assert not require_confirm_delivered(pending)
-
-    assert gate.handle_user_reply("dummy", "yes", user_id="u1") is not None
+    assert gate.handle_user_reply("mcp", "yes", user_id="u1") is not None
     assert ran == []
-    assert gate.handle_user_reply("dummy", f"yes:{pending.action_id}", user_id="u1") is not None
-    assert ran == []
-
-    mark_confirm_delivered_after_send(gate, "dummy", f"{prompt}\n\nsent")
-    assert pending_confirm_delivered(gate.get_pending("dummy") or pending)
-
-    out = gate.handle_user_reply("dummy", "yes", user_id="u1")
-    assert out == "done"
+    mark_confirm_delivered_after_send(
+        gate, "mcp", pending.action_id, user_id="u1"
+    )
+    assert gate.handle_user_reply("mcp", "yes", user_id="u1") == "done"
     assert ran == ["ran"]
+
+
+def test_legacy_in_memory_send_email_blocks_plain_yes_until_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "0")
+    gate = _gate(tmp_path, persisted="0")
+    ran: list[str] = []
+    gate.register_executor(
+        "send_email",
+        lambda _payload: ran.append("sent") or "sent",
+    )
+    gate.request(
+        "legacy",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="send_email",
+        payload={"to_address": "a@b.com", "subject": "s", "body": "b"},
+        user_id="legacy-user",
+    )
+    pending = gate.get_pending("legacy")
+    assert pending is not None
+    assert gate.handle_user_reply("legacy", "yes", user_id="legacy-user") is not None
+    assert ran == []
+    gate.mark_confirm_delivered(
+        pending.action_id, chat_id="legacy", user_id="legacy-user"
+    )
+    assert gate.handle_user_reply("legacy", "yes", user_id="legacy-user") == "sent"
+    assert ran == ["sent"]
 
 
 @pytest.mark.parametrize("persisted_flag", ["0", "1"])
@@ -115,7 +117,7 @@ def test_run_shortcut_confirm_gate_regression(
     fake = _FakeShortcutsRunner()
     set_shortcuts_runner_for_tests(fake)
     register_shortcut_gate_executor(gate)
-    prompt = gate.request(
+    gate.request(
         "sc",
         action_type="run_shortcut",
         impact=ImpactTag.OUTBOUND,
@@ -128,7 +130,7 @@ def test_run_shortcut_confirm_gate_regression(
     assert fake.runs == []
     assert gate.handle_user_reply("sc", f"yes:{pending.action_id}") is not None
     assert fake.runs == []
-    mark_confirm_delivered_after_send(gate, "sc", prompt)
+    mark_confirm_delivered_after_send(gate, "sc", pending.action_id)
     gate.handle_user_reply("sc", "yes")
     assert len(fake.runs) == 1
 
@@ -154,7 +156,7 @@ def test_organize_yes_id_blocked_until_confirm_delivered(
     steps, digest = build_bound_plan_payload(
         [{"op": "move", "from": str(src), "to": str(roots / "Out")}]
     )
-    prompt = gate.request(
+    gate.request(
         "org",
         action_type="apply_file_organize_plan",
         impact=ImpactTag.DESTRUCTIVE,
@@ -177,12 +179,12 @@ def test_organize_yes_id_blocked_until_confirm_delivered(
     )
     assert gate.handle_user_reply("org", f"yes:{pending.action_id}") is not None
     assert src.exists()
-    mark_confirm_delivered_after_send(gate, "org", prompt)
+    mark_confirm_delivered_after_send(gate, "org", pending.action_id)
     out = gate.handle_user_reply("org", f"yes:{pending.action_id}")
     assert out is not None and "moved" in out.lower()
 
 
-def test_failed_channel_send_leaves_confirm_undelivered(
+def test_failed_send_does_not_mark_confirm_delivered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "true")
@@ -198,8 +200,45 @@ def test_failed_channel_send_leaves_confirm_undelivered(
     )
     pending = gate.get_pending("chat")
     assert pending is not None
-    mark_confirm_delivered_after_send(gate, "chat", "unrelated body without prompt")
+    assert not gate.mark_confirm_delivered(
+        "wrong-approval-id", chat_id="chat", user_id=pending.user_id
+    )
     assert not pending_confirm_delivered(gate.get_pending("chat") or pending)
+
+
+def test_identical_prompts_mark_only_sent_approval_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    gate = _gate(tmp_path, persisted="1")
+    shared_summary = "Run send_email: body='hi', subject='Hello', to_address='ada@example.com'"
+    payload = {"to_address": "ada@example.com", "subject": "Hello", "body": "hi"}
+    gate.register_executor("send_email", lambda _p: "ok")
+    gate.request(
+        "chat-a",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary=shared_summary,
+        payload=payload,
+        user_id="owner",
+    )
+    gate.request(
+        "chat-b",
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary=shared_summary,
+        payload=payload,
+        user_id="owner",
+    )
+    pending_a = gate.get_pending("chat-a")
+    pending_b = gate.get_pending("chat-b")
+    assert pending_a is not None and pending_b is not None
+    assert pending_a.action_id != pending_b.action_id
+    mark_confirm_delivered_after_send(
+        gate, "chat-a", pending_a.action_id, user_id="owner"
+    )
+    assert pending_confirm_delivered(gate.get_pending("chat-a") or pending_a)
+    assert not pending_confirm_delivered(gate.get_pending("chat-b") or pending_b)
 
 
 def test_run_shortcut_refuses_when_side_store_unavailable(

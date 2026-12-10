@@ -178,9 +178,22 @@ CONFIRM_DELIVERY_OPT_OUT: frozenset[str] = frozenset()
 
 
 def requires_confirm_delivery(action_type: str) -> bool:
+    """True for every tool that holds a user-confirmable pending approval."""
     if action_type in CONFIRM_DELIVERY_OPT_OUT:
         return False
-    return uses_bound_approval_id(action_type)
+    if action_type == "run_shortcut" and not _run_shortcut_binding(action_type):
+        return False
+    if _side_store_binding(action_type):
+        return True
+    from hearth_nb.tools.registry import TOOL_IMPACT
+
+    if action_type in TOOL_IMPACT:
+        return True
+    if action_type.startswith("mcp_"):
+        return True
+    if action_type in ("skill_enable", "send_outbound_message"):
+        return True
+    return False
 
 
 def require_confirm_delivered(pending: "PendingAction") -> bool:
@@ -490,40 +503,79 @@ class ApprovalGate:
             user_id=str(payload.get("_hearth_approval_user_id") or ""),
         )
 
-    def mark_confirm_shown(self, chat_id: str) -> None:
+    def _confirm_delivery_block_reply(
+        self,
+        pending: PendingAction,
+        *,
+        user_id: str,
+        chat_id: str,
+        approval_chat_id: str | None = None,
+    ) -> str | None:
+        if should_block_undelivered_confirm(
+            pending,
+            user_id=user_id,
+            reply_chat_id=str(chat_id),
+            approval_chat_id=approval_chat_id or str(chat_id),
+        ):
+            return _shortcut_confirm_reply(pending)
+        return None
+
+    def mark_confirm_delivered(
+        self,
+        approval_id: str,
+        *,
+        chat_id: str,
+        user_id: str | None = None,
+    ) -> bool:
+        """Record delivery for one pending row (after a successful channel send)."""
+        if not approval_id:
+            return False
         delivered_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        if self._organize_store is not None:
-            row = self._organize_store.get_pending_for_chat(str(chat_id))
-            if row is not None and _side_store_binding(row.tool):
-                extra = dict(row.extra)
-                if extra.get("confirm_shown") is True:
-                    return
-                extra["confirm_shown"] = True
-                extra["confirm_delivered_at"] = delivered_at
-                self._organize_store.update_extra(row.id, extra)
-                return
+        uid = str(user_id or current_approval_user_id(chat_id))
+
+        def _try_store(store: ApprovalsStore | None) -> bool:
+            if store is None:
+                return False
+            return store.mark_confirm_delivered_if_pending(
+                str(approval_id),
+                chat_id=str(chat_id),
+                user_id=uid,
+                delivered_at=delivered_at,
+            )
+
+        if _try_store(self._organize_store):
+            return True
+        if self._persisted and self._store is not None:
+            if _try_store(self._store):
+                return True
         if not self._persisted:
             assert self._memory is not None
             raw = self._memory.get_pending_approval(chat_id)
             if raw is None:
-                return
+                return False
             action_type, payload = raw
+            if str(payload.get("action_id") or "") != str(approval_id):
+                return False
+            if str(payload.get("_hearth_approval_user_id") or uid) != uid:
+                return False
             if payload.get("confirm_shown") is True:
-                return
+                return False
             updated = dict(payload)
             updated["confirm_shown"] = True
             updated["confirm_delivered_at"] = delivered_at
             self._memory.save_pending_approval(chat_id, action_type, updated)
+            return True
+        return False
+
+    def mark_confirm_shown(self, chat_id: str) -> None:
+        pending = self.get_pending(chat_id)
+        if pending is None or not pending.action_id:
             return
-        row = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
-        if row is None:
-            return
-        extra = dict(row.extra)
-        if extra.get("confirm_shown") is True:
-            return
-        extra["confirm_shown"] = True
-        extra["confirm_delivered_at"] = delivered_at
-        self._store.update_extra(row.id, extra)  # type: ignore[union-attr]
+        self.mark_confirm_delivered(
+            pending.action_id,
+            chat_id=str(chat_id),
+            user_id=pending.user_id or None,
+        )
 
     def request(
         self,
@@ -638,6 +690,9 @@ class ApprovalGate:
         else:
             if action_type in {"update_event", "apply_file_organize_plan"}:
                 body["action_id"] = secrets.token_hex(8)
+            elif requires_confirm_delivery(action_type):
+                body["action_id"] = secrets.token_hex(8)
+                body["confirm_shown"] = False
             else:
                 for key in (
                     "action_id",
@@ -814,6 +869,15 @@ class ApprovalGate:
     def execute_approved_row(self, row: ApprovalRow) -> str:
         if row.status == ApprovalStatus.EXECUTED.value and row.outcome_message is not None:
             return row.outcome_message
+        pending = self._pending_from_row(row)
+        blocked = self._confirm_delivery_block_reply(
+            pending,
+            user_id=row.user_id,
+            chat_id=row.chat_id,
+            approval_chat_id=row.chat_id,
+        )
+        if blocked is not None and row.status == ApprovalStatus.PENDING.value:
+            return blocked
         kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
             row.id,
             chat_id=row.chat_id,
@@ -827,6 +891,13 @@ class ApprovalGate:
 
     def execute_approved(self, chat_id: str, *, user_id: str | None = None) -> str:
         pending = self.get_pending(chat_id)
+        uid = str(user_id or current_approval_user_id(chat_id))
+        if pending is not None:
+            blocked = self._confirm_delivery_block_reply(
+                pending, user_id=uid, chat_id=str(chat_id)
+            )
+            if blocked is not None:
+                return blocked
         if pending is not None and _side_store_binding(pending.action_type):
             store = self._approval_store_for(pending.action_type)
             if store is None:
@@ -969,9 +1040,7 @@ class ApprovalGate:
             )
         if not approved:
             return self._legacy_deny_pending(chat_id, pending)
-        if should_block_undelivered_confirm(pending, user_id=uid):
-            return _shortcut_confirm_reply(pending)
-        return self.execute_approved(chat_id)
+        return self.execute_approved(chat_id, user_id=uid)
 
     def _legacy_handle_plain_reply(
         self, chat_id: str, pending: PendingAction, text: str, *, user_id: str
@@ -1062,13 +1131,14 @@ class ApprovalGate:
                 )
                 if kind == "expired":
                     return _EXPIRED_MESSAGE
-        if row.status == ApprovalStatus.PENDING.value and should_block_undelivered_confirm(
+        blocked = self._confirm_delivery_block_reply(
             subject,
             user_id=user_id,
-            reply_chat_id=str(chat_id),
+            chat_id=str(chat_id),
             approval_chat_id=row.chat_id,
-        ):
-            return _shortcut_confirm_reply(subject)
+        )
+        if blocked is not None and row.status == ApprovalStatus.PENDING.value:
+            return blocked
         kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
             approval_id,
             chat_id=str(chat_id),
@@ -1114,10 +1184,11 @@ class ApprovalGate:
                     )
                     if kind == "expired":
                         return _EXPIRED_MESSAGE
-            if row.status == ApprovalStatus.PENDING.value and should_block_undelivered_confirm(
-                pending, user_id=user_id
-            ):
-                return _shortcut_confirm_reply(pending)
+            blocked = self._confirm_delivery_block_reply(
+                pending, user_id=user_id, chat_id=str(chat_id)
+            )
+            if blocked is not None and row.status == ApprovalStatus.PENDING.value:
+                return blocked
             kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
                 bound_id,
                 chat_id=str(chat_id),
@@ -1147,8 +1218,11 @@ class ApprovalGate:
                 )
                 if kind == "expired":
                     return _EXPIRED_MESSAGE
-        if should_block_undelivered_confirm(pending, user_id=user_id):
-            return _shortcut_confirm_reply(pending)
+        blocked = self._confirm_delivery_block_reply(
+            pending, user_id=user_id, chat_id=str(chat_id)
+        )
+        if blocked is not None:
+            return blocked
         kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
             chat_id=str(chat_id),
             user_id=user_id,
@@ -1172,6 +1246,11 @@ class ApprovalGate:
                 and not acting_user_may_change_pending_send(pending, user_id)
             ):
                 return MSG_SEND_APPROVAL_OWNER_ONLY
+            blocked = self._confirm_delivery_block_reply(
+                pending, user_id=user_id, chat_id=str(chat_id)
+            )
+            if blocked is not None:
+                return blocked
             kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
                 chat_id=str(chat_id),
                 user_id=user_id,

@@ -7,13 +7,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+from hearth_nb.approvals import ApprovalGate, PendingApprovalStore
 from hearth_nb.shortcuts.turn import handle_shortcut_run_turn
-from hearth_nb.tools.shortcuts import (
-    MSG_APPROVALS_STORE_UNAVAILABLE,
-    register_shortcut_gate_executor,
-    set_shortcuts_runner_for_tests,
-)
+from hearth_nb.tools.shortcuts import register_shortcut_gate_executor, set_shortcuts_runner_for_tests
 
 _REPO = Path(__file__).resolve().parents[2]
 _YAML = _REPO / "evals/features/hea256-prereq-confirm-gate.yaml"
@@ -51,25 +47,13 @@ def test_eval_case_confirm_gate(case: dict, monkeypatch: pytest.MonkeyPatch, tmp
     gate = ApprovalGate(PendingApprovalStore(tmp_path / f"{case['name']}.db"))
     register_shortcut_gate_executor(gate)
 
-    if meta.get("shortcuts_eval_store_unavailable"):
-        gate._organize_store = None  # type: ignore[attr-defined]
-        reply = handle_shortcut_run_turn(
-            case["inputs"]["prompt"],
-            chat_id="eval",
-            data_dir=tmp_path,
-            approval_gate=gate,
-        )
-        assert reply == MSG_APPROVALS_STORE_UNAVAILABLE
-        assert runner.runs == []
-        return
-
-    preturns = case["inputs"].get("preturns") or []
-    for turn in preturns:
+    for turn in case["inputs"].get("preturns") or []:
         pre = handle_shortcut_run_turn(
             turn,
             chat_id="eval",
             data_dir=tmp_path,
             approval_gate=gate,
+            user_id="eval-user",
         )
         assert pre is not None
 

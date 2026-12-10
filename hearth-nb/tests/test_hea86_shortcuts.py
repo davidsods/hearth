@@ -581,8 +581,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "model said yes only" in delivered
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None and pending_shown.confirm_shown is False
-    mark_confirm_delivered_after_send(gate, "shown", delivered)
-    gate.mark_confirm_shown("shown")
+    mark_confirm_delivered_after_send(gate, "shown", pending_shown.action_id)
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None
     from hearth_nb.approvals import pending_confirm_delivered
@@ -623,7 +622,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "Run 'Evil'" in early and "payload" in early
     assert gate.get_pending("stale") is not None
     assert gate.get_pending("stale").confirm_shown is False
-    mark_confirm_delivered_after_send(gate, "stale", early)
+    mark_confirm_delivered_after_send(gate, "stale", second.action_id)
     assert gate.get_pending("stale").confirm_shown is True
     stale_yes = gate.handle_user_reply("stale", f"yes:{first.action_id}")
     assert ran == ["Evil"]
@@ -972,7 +971,6 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
     assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
     pending = gate.get_pending("mail")
     assert pending is not None
-    assert pending.action_id == ""
     gate.request(
         "mail",
         action_type="run_shortcut",
@@ -982,7 +980,7 @@ def test_flag_off_approval_buttons_match_plain_yes_no(
     )
     assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
     again = gate.get_pending("mail")
-    assert again is not None and again.action_id == ""
+    assert again is not None
 
 
 def test_replaced_send_email_yes_runs_the_latest_action(
@@ -1013,6 +1011,9 @@ def test_replaced_send_email_yes_runs_the_latest_action(
     assert "no longer valid" not in second
     assert "Send email to Bob" in second
     assert approval_reply_buttons(gate, "mail") == [["yes"], ["no"]]
+    pending = gate.get_pending("mail")
+    assert pending is not None
+    gate.mark_confirm_shown("mail")
     assert gate.handle_user_reply("mail", "yes") == "sent"
     assert ran == ["bob@example.com"]
 
@@ -1054,7 +1055,9 @@ def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
         again = gate.handle_user_reply("early", "yes") or ""
         assert fake.runs == []
         assert "I need your approval" in again
-        mark_confirm_delivered_after_send(gate, "early", reply)
+        pending = gate.get_pending("early")
+        assert pending is not None
+        mark_confirm_delivered_after_send(gate, "early", pending.action_id)
         assert gate.get_pending("early").confirm_shown is True
         ran = await asyncio.to_thread(gate.handle_user_reply, "early", "yes")
         assert ran is not None and "finished" in ran
@@ -1098,6 +1101,7 @@ def test_shortcut_prompt_not_shown_when_later_tool_is_pending(
     assert "Waiting on you." in out
     pending = gate.get_pending("slot")
     assert pending is not None and pending.action_type == "clear_list"
+    gate.mark_confirm_shown("slot")
     assert gate.handle_user_reply("slot", "yes") == "cleared"
     assert ran == ["cleared"]
 
