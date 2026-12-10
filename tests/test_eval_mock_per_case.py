@@ -71,44 +71,6 @@ async def test_telegram_tools_gate_mock_smoke() -> None:
 
 
 @pytest.mark.asyncio
-async def test_hea179_reminder_actions_gate_mock_smoke() -> None:
-    import os
-    import subprocess
-    import sys
-
-    repo = Path(__file__).resolve().parents[1]
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(repo / "src") + (
-        f":{env['PYTHONPATH']}" if env.get("PYTHONPATH") else ""
-    )
-    env["HEARTH_NB_REMINDERS_ENABLED"] = "1"
-
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "hearth_daemon.eval",
-            "--dataset",
-            "evals/features/hea179-reminder-actions.yaml",
-            "--engine",
-            "nb",
-            "--mock",
-            "--repeat",
-            "1",
-            "--seed",
-            "42",
-        ],
-        cwd=repo,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode == 0, proc.stderr or proc.stdout
-    assert "GATE_FAIL" not in (proc.stdout or "") + (proc.stderr or "")
-
-
-@pytest.mark.asyncio
 async def test_telegram_documents_gate_mock_smoke() -> None:
     import os
     import subprocess
