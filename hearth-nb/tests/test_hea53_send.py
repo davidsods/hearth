@@ -24,6 +24,7 @@ from hearth_nb.send.schema import SendValidationError, parse_send_request
 from hearth_nb.tools.outbound_send import SendOutboundMessageTool
 from hearth_nb.tools.pool import build_hearth_tool_pool
 from hearth_nb.tools.registry import wrap_tool
+from approval_test_helpers import simulate_confirm_prompt_delivered_for_test
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +81,9 @@ async def test_draft_then_yes_sends_once(
     assert gate.has_pending("hea53")
     assert len(recording_backend().sent_by_key) == 0
 
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53", reply=str(out), user_id="u1"
+    )
     reply = gate.handle_user_reply("hea53", "yes", user_id="u1")
     assert reply is not None
     assert "sent" in reply.lower()
@@ -180,7 +184,12 @@ async def test_backend_failure_honest(
         chat_id="hea53-fail",
         impact=ImpactTag.OUTBOUND,
     )
-    await wrapped.execute(recipient="jordan@example.com", channel="email", text="ping")
+    fail_out = await wrapped.execute(
+        recipient="jordan@example.com", channel="email", text="ping"
+    )
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-fail", reply=str(fail_out), user_id="u1"
+    )
     reply = gate.handle_user_reply("hea53-fail", "yes", user_id="u1")
     assert reply is not None
     assert "could not" in reply.lower() or "failure" in reply.lower()
@@ -220,7 +229,12 @@ async def test_allowlist_blocks_unknown_recipient_after_approval_token(
         chat_id="hea53-allow",
         impact=ImpactTag.OUTBOUND,
     )
-    await wrapped.execute(recipient="other@example.com", channel="email", text="hi")
+    allow_out = await wrapped.execute(
+        recipient="other@example.com", channel="email", text="hi"
+    )
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-allow", reply=str(allow_out), user_id="u1"
+    )
     reply = gate.handle_user_reply("hea53-allow", "yes", user_id="u1")
     assert reply is not None
     assert "allow-list" in reply.lower()
@@ -989,16 +1003,22 @@ async def test_durable_idempotency_blocks_duplicate_delivery(
         chat_id="hea53-idem",
         impact=ImpactTag.OUTBOUND,
     )
-    await wrapped.execute(
+    idem_out = await wrapped.execute(
         recipient="jordan@example.com",
         channel="email",
         text="once",
     )
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-idem", reply=str(idem_out), user_id="u1"
+    )
     gate.handle_user_reply("hea53-idem", "yes", user_id="u1")
-    await wrapped.execute(
+    idem_out2 = await wrapped.execute(
         recipient="jordan@example.com",
         channel="email",
         text="once",
+    )
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-idem", reply=str(idem_out2), user_id="u1"
     )
     second = gate.handle_user_reply("hea53-idem", "yes", user_id="u1")
     assert second is not None
@@ -1023,14 +1043,24 @@ async def test_retry_after_definitive_backend_failure(
         chat_id="hea53-retry",
         impact=ImpactTag.OUTBOUND,
     )
-    await wrapped.execute(recipient="jordan@example.com", channel="email", text="retry-me")
+    retry_out = await wrapped.execute(
+        recipient="jordan@example.com", channel="email", text="retry-me"
+    )
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-retry", reply=str(retry_out), user_id="u1"
+    )
     recording_backend().fail_next = True
     fail_reply = gate.handle_user_reply("hea53-retry", "yes", user_id="u1")
     assert fail_reply is not None
     assert "could not" in fail_reply.lower() or "failure" in fail_reply.lower()
     assert len(recording_backend().sent_by_key) == 0
 
-    await wrapped.execute(recipient="jordan@example.com", channel="email", text="retry-me")
+    retry_out2 = await wrapped.execute(
+        recipient="jordan@example.com", channel="email", text="retry-me"
+    )
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-retry", reply=str(retry_out2), user_id="u1"
+    )
     ok_reply = gate.handle_user_reply("hea53-retry", "yes", user_id="u1")
     assert ok_reply is not None
     assert "sent" in ok_reply.lower()

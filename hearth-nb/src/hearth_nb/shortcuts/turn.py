@@ -44,7 +44,7 @@ def handle_shortcut_run_turn(
         register_shortcut_gate_executor(gate)
     if getattr(gate, "_shortcuts_store_unavailable", False):
         return MSG_APPROVALS_STORE_UNAVAILABLE
-    if not gate._persisted:  # type: ignore[attr-defined]
+    if gate._approval_store_for("run_shortcut") is None:  # type: ignore[attr-defined]
         return MSG_APPROVALS_STORE_UNAVAILABLE
     record, err = resolve_shortcut_name(name)
     if err:

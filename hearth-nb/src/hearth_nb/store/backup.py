@@ -593,7 +593,11 @@ def restore_hearth_db(
 
     safety: Path | None = None
     staged: Path | None = None
-    from hearth_nb.store.db import drop_hearth_db_handle, open_hearth_connection, reset_hearth_db_cache_for_tests
+    from hearth_nb.store.db import (
+        drop_hearth_db_handle,
+        open_hearth_connection,
+        reset_hearth_db_connection_cache,
+    )
 
     try:
         if live.is_file():
@@ -614,7 +618,7 @@ def restore_hearth_db(
         drop_hearth_db_handle(live)
         open_hearth_connection(live)
     except Exception:
-        reset_hearth_db_cache_for_tests()
+        reset_hearth_db_connection_cache()
         if staged is not None and staged.is_file():
             staged.unlink(missing_ok=True)
         if safety is not None and safety.is_file():

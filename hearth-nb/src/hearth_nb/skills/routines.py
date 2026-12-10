@@ -133,13 +133,14 @@ class Routines:
         if old:  # declined draft or disabled routine: start over with a fresh yes
             self.remove(sid)
         self.skills.create_draft(name=name, description=plain, instructions_md=body, skill_id=sid, proposed_by=ROUTINE)
-        return gate.request(
+        prompt = gate.request(
             spec.chat_id,
             action_type="skill_enable",
             impact=ImpactTag.BEHAVIOR,
             summary=f"turn on the routine '{name}'. {plain}",
             payload={"skill_id": sid, "name": name},
         )
+        return prompt
 
     def remove(self, sid: str) -> None:
         with self.skills._lock, self.skills._conn:  # noqa: SLF001

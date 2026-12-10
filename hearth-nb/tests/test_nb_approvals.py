@@ -9,6 +9,10 @@ from typing import Any
 
 import pytest
 
+from approval_test_helpers import (
+    handle_user_reply_with_delivery,
+    simulate_confirm_prompt_delivered_for_test,
+)
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, parse_confirmation
 from hearth_nb.tools.gated import ApprovalGatedTool
 from hearth_nb.tools.registry import TOOL_IMPACT, RegistrySealError, assert_registry_wrapped, wrap_tool
@@ -64,13 +68,21 @@ def test_golden_parse_and_prompt(gate: ApprovalGate) -> None:
     assert "Reply **yes** to proceed, or **no** to cancel." in prompt
 
 
-def test_tagged_pause_count(gate: ApprovalGate) -> None:
+def test_tagged_pause_count(gate: ApprovalGate, monkeypatch: pytest.MonkeyPatch) -> None:
     from hearth_nb.calendar_write import (
         FakeCalendarWriteBackend,
         reset_calendar_write_backend_for_tests,
         set_calendar_write_backend_for_tests,
     )
+    from hearth_nb.tools.shortcuts import ShortcutRecord
 
+    monkeypatch.setattr(
+        "hearth_nb.tools.shortcuts.resolve_shortcut_name",
+        lambda name: (
+            ShortcutRecord(name=name, identifier="test-uuid", folder=None),
+            None,
+        ),
+    )
     set_calendar_write_backend_for_tests(FakeCalendarWriteBackend())
     try:
 
@@ -89,6 +101,24 @@ def test_tagged_pause_count(gate: ApprovalGate) -> None:
         reset_calendar_write_backend_for_tests()
 
 
+def test_yes_executes_after_confirm_delivered_refuses_when_not(
+    gate: ApprovalGate,
+) -> None:
+    async def _run() -> tuple[str | None, str | None]:
+        t = _Stub("send_email")
+        out = await wrap_tool(t, gate=gate, chat_id="d").execute(
+            to_address="a@b.com", subject="s", body="b"
+        )
+        blocked = gate.handle_user_reply("d", "yes")
+        simulate_confirm_prompt_delivered_for_test(gate, "d", reply=str(out))
+        ran = gate.handle_user_reply("d", "yes")
+        return blocked, ran
+
+    blocked, ran = asyncio.run(_run())
+    assert blocked and "need your approval" in blocked.lower()
+    assert "ran send_email" in (ran or "")
+
+
 def test_runs_after_yes(gate: ApprovalGate) -> None:
     async def _run() -> str | None:
         t = _Stub("send_email")
@@ -96,7 +126,7 @@ def test_runs_after_yes(gate: ApprovalGate) -> None:
             to_address="a@b.com", subject="s", body="b"
         )
         assert t.ran == 0
-        return gate.handle_user_reply("y", "yes")
+        return handle_user_reply_with_delivery(gate, "y", "yes")
 
     assert "ran send_email" in (asyncio.run(_run()) or "")
 
@@ -136,7 +166,7 @@ def test_tagged_pause_again_after_prior_yes_with_thread_history(
 
         await wrapped.execute(list_name="groceries")
         assert t.ran == 0 and gate.has_pending("h")
-        approved = gate.handle_user_reply("h", "yes") or ""
+        approved = handle_user_reply_with_delivery(gate, "h", "yes") or ""
         assert "ran clear_list" in approved and t.ran == 1
         remember_channel_turn(settings, "h", "yes", approved)
 

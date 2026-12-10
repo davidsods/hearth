@@ -39,7 +39,7 @@ def _request_send_email(gate: ApprovalGate, chat_id: str, user_id: str, **extra:
         "body": "Hi",
         **extra,
     }
-    return gate.request(
+    prompt = gate.request(
         chat_id,
         action_type="send_email",
         impact=ImpactTag.OUTBOUND,
@@ -47,6 +47,8 @@ def _request_send_email(gate: ApprovalGate, chat_id: str, user_id: str, **extra:
         payload=payload,
         user_id=user_id,
     )
+    gate.mark_confirm_shown(chat_id)
+    return prompt
 
 
 def test_description_matches_template_for_destructive_and_send(gate: ApprovalGate) -> None:
@@ -193,6 +195,7 @@ def test_model_cannot_mutate_args_after_display(gate: ApprovalGate) -> None:
         payload={"recipient": "Sam", "body": "hello"},
         user_id="u1",
     )
+    gate.mark_confirm_shown("chat1")
     row = gate.store.get_pending_for_chat("chat1")
     assert row is not None
     assert row.args.get("body") == "hello"

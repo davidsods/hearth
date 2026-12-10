@@ -621,6 +621,36 @@ def remember_channel_turn(settings: HearthSettings, chat_id: str, user_text: str
     )
 
 
+def _mark_direct_chat_confirm_delivered_if_outbound(
+    gate: ApprovalGate | None,
+    chat_id: str,
+    reply: str,
+    *,
+    trace_channel: str,
+    user_id: str | None,
+) -> None:
+    """Direct/CLI chat: mark confirm delivery only when the reply is returned to the caller.
+
+    Telegram marks after ``channel.send`` succeeds. Hermetic eval must not mark here so
+    ``yes`` before confirm-delivered stays fail-closed.
+    """
+    if gate is None or trace_channel == "telegram":
+        return
+    from hearth_nb.egress_policy import egress_eval_mode_enabled
+    from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
+
+    if egress_eval_mode_enabled():
+        return
+    from hearth_nb.approvals import current_approval_user_id
+
+    mark_confirm_delivered_for_outbound_reply(
+        gate,
+        chat_id,
+        reply,
+        user_id=user_id or current_approval_user_id(chat_id),
+    )
+
+
 async def chat(
     user_text: str,
     *,
@@ -702,18 +732,41 @@ async def chat(
 
     if undo_immediate_reply is not None:
         await reset_prepare_turn_installations(ctx)
+        _mark_direct_chat_confirm_delivered_if_outbound(
+            approval_gate,
+            chat_id,
+            undo_immediate_reply,
+            trace_channel=trace_channel,
+            user_id=user_id,
+        )
         return undo_immediate_reply
     if approval_pending_reply is not None:
         await reset_prepare_turn_installations(ctx)
-        return await complete_approval_pending_path(
+        reply = await complete_approval_pending_path(
             ctx,
             approval_pending_reply,
             redact_send_history=approval_redact_send_history,
         )
+        _mark_direct_chat_confirm_delivered_if_outbound(
+            approval_gate,
+            chat_id,
+            reply,
+            trace_channel=trace_channel,
+            user_id=user_id,
+        )
+        return reply
     try:
         provider = _provider(config, settings)
     except Exception:
         await reset_prepare_turn_installations(ctx)
         raise
     ctx.provider = provider
-    return await run_chat_handler_pipeline(ctx)
+    reply = await run_chat_handler_pipeline(ctx)
+    _mark_direct_chat_confirm_delivered_if_outbound(
+        approval_gate,
+        chat_id,
+        reply,
+        trace_channel=trace_channel,
+        user_id=user_id,
+    )
+    return reply

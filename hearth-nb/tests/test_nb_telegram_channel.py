@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.app import HearthSettings
-from hearth_nb.approvals import ImpactTag
+from hearth_nb.approvals import ImpactTag, pending_confirm_delivered
 from hearth_nb.capabilities_help import build_capabilities_help_reply
 from hearth_nb.channels import telegram as tg_mod
 from hearth_nb.channels.telegram import (
@@ -26,7 +26,7 @@ from hearth_nb.documents.limits import oversize_reply
 from hearth_nb.photos.limits import oversize_photo_reply
 from hearth_nb_dev.eval.capture import load_draft_from_store, telegram_badreply_reply
 from hearth_nb import tracing as trace_db
-from nanobot.bus.events import InboundMessage
+from nanobot.bus.events import InboundMessage, OutboundMessage
 from hearth_nb.integrity_hook import finalize_turn_reply
 from hearth_nb import test_bot_token as token_mod
 from hearth_nb.test_bot_token import require_test_bot_token
@@ -339,6 +339,139 @@ def test_badreply_writes_loadable_draft(tmp_path: Path, monkeypatch: pytest.Monk
         store2.close()
 
 
+async def _deliver_telegram_yes(
+    channel: tg_mod.HearthTelegramChannel,
+    settings: HearthSettings,
+    token: str,
+) -> None:
+    await deliver_turn(
+        channel,
+        settings,
+        token,
+        InboundMessage(
+            channel="telegram",
+            sender_id=str(ALLOWED),
+            chat_id=str(ALLOWED),
+            content="yes",
+        ),
+    )
+
+
+def test_telegram_send_raises_leaves_confirm_undelivered_yes_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    runs: list[str] = []
+    gate.register_executor(
+        "send_email",
+        lambda _payload: runs.append("ran") or "Email sent (stub).",
+    )
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    pending = gate.get_pending(str(ALLOWED))
+    assert pending is not None
+    assert not pending_confirm_delivered(pending)
+
+    async def _send_fail(_msg: OutboundMessage) -> None:
+        raise OSError("telegram send failed")
+
+    channel.send = _send_fail  # type: ignore[method-assign]
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    assert runs == []
+    assert gate.has_pending(str(ALLOWED))
+    pending_after = gate.get_pending(str(ALLOWED))
+    assert pending_after is not None and not pending_confirm_delivered(pending_after)
+
+
+def test_routine_proposal_telegram_send_raises_yes_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    from hearth_nb.skills.enable import make_skill_enable_executor
+    from hearth_nb.skills.routines import Routines
+
+    routines = Routines(settings.data_dir)
+    gate.register_executor("skill_enable", make_skill_enable_executor(routines.skills))
+    gate.request(
+        str(ALLOWED),
+        action_type="skill_enable",
+        impact=ImpactTag.BEHAVIOR,
+        summary="turn on the routine 'gym log'. when I say gym, log it",
+        payload={"skill_id": "gym-log", "name": "gym log"},
+    )
+    pending = gate.get_pending(str(ALLOWED))
+    assert pending is not None
+    assert not pending_confirm_delivered(pending)
+
+    async def _send_fail(_msg: OutboundMessage) -> None:
+        raise OSError("telegram send failed")
+
+    channel.send = _send_fail  # type: ignore[method-assign]
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    rec = routines.skills.get("gym-log")
+    assert rec is None or rec.status.value != "enabled"
+    pending_after = gate.get_pending(str(ALLOWED))
+    assert pending_after is not None and not pending_confirm_delivered(pending_after)
+
+
+def test_telegram_confirm_gate_undelivered_yes_refuses_then_delivered_yes_executes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Channel path: first yes re-shows confirm (no execute); after outbound, yes runs."""
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    runs: list[str] = []
+    gate.register_executor(
+        "send_email",
+        lambda _payload: runs.append("ran") or "Email sent (stub).",
+    )
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    pending = gate.get_pending(str(ALLOWED))
+    assert pending is not None
+    assert not pending_confirm_delivered(pending)
+
+    outbound: list[OutboundMessage] = []
+
+    async def _send(msg: OutboundMessage) -> None:
+        outbound.append(msg)
+
+    channel.send = _send  # type: ignore[method-assign]
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    assert runs == []
+    assert gate.has_pending(str(ALLOWED))
+    assert outbound and (
+        "need your approval" in outbound[0].content.lower()
+        or "explicit yes or no" in outbound[0].content.lower()
+    )
+    pending_mid = gate.get_pending(str(ALLOWED))
+    assert pending_mid is not None and pending_confirm_delivered(pending_mid)
+
+    outbound.clear()
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    assert runs == ["ran"]
+    assert not gate.has_pending(str(ALLOWED))
+    assert outbound and "Email sent" in outbound[0].content
+
+
 def test_approval_yes_no_text_and_buttons(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -388,23 +521,11 @@ def test_approval_yes_no_text_and_buttons(
         payload={},
     )
 
-    async def _approve() -> None:
-        await deliver_turn(
-            channel,
-            settings,
-            TOKEN,
-            InboundMessage(
-                channel="telegram",
-                sender_id=str(ALLOWED),
-                chat_id=str(ALLOWED),
-                content="yes",
-            ),
-        )
-
     outbound.clear()
-    asyncio.run(_approve())
-    assert len(outbound) == 1
-    assert "Email sent" in outbound[0].content
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    assert len(outbound) >= 1
+    assert "Email sent" in outbound[-1].content
 
     gate.request(
         str(ALLOWED),
@@ -414,22 +535,10 @@ def test_approval_yes_no_text_and_buttons(
         payload={},
     )
 
-    async def _button_yes() -> None:
-        await deliver_turn(
-            channel,
-            settings,
-            TOKEN,
-            InboundMessage(
-                channel="telegram",
-                sender_id=str(ALLOWED),
-                chat_id=str(ALLOWED),
-                content="yes",
-            ),
-        )
-
     outbound.clear()
-    asyncio.run(_button_yes())
-    assert outbound[0].content
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    assert outbound[-1].content
 
 
 def test_pending_approval_reply_is_stored(
@@ -517,7 +626,8 @@ def test_callback_query_routes_button_label(
 
     channel.send = _send  # type: ignore[method-assign]
     asyncio.run(_tap())
-    assert outbound and "Email sent" in outbound[0].content
+    asyncio.run(_tap())
+    assert outbound and "Email sent" in outbound[-1].content
 
 
 def test_oversized_document_refusal_matches_daemon(

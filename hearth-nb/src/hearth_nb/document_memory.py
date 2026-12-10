@@ -326,3 +326,9 @@ def hearth_db_store(data_dir: Path) -> HearthDbStore:
 
 def document_memory_store(data_dir: Path) -> HearthDbStore:
     return hearth_db_store(data_dir)
+
+
+def reset_document_memory_stores_for_tests() -> None:
+    """Drop cached ``HearthDbStore`` wrappers after test teardown closes handles."""
+    with _STORE_LOCK:
+        _STORES.clear()

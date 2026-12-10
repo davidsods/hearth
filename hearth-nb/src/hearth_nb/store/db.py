@@ -122,11 +122,19 @@ def drop_hearth_db_handle(db_path: Path) -> None:
         handle.close()
 
 
-def reset_hearth_db_cache_for_tests() -> None:
+def reset_hearth_db_connection_cache() -> None:
+    """Close all cached ``hearth.db`` handles (e.g. restore failure rollback)."""
     with _HANDLE_LOCK:
         for handle in _HANDLES.values():
             handle.close()
         _HANDLES.clear()
+
+
+def reset_hearth_db_cache_for_tests() -> None:
+    reset_hearth_db_connection_cache()
+    from hearth_nb.document_memory import reset_document_memory_stores_for_tests
+
+    reset_document_memory_stores_for_tests()
 
 
 __all__ = [
@@ -136,6 +144,7 @@ __all__ = [
     "drop_hearth_db_handle",
     "get_hearth_db",
     "open_hearth_connection",
+    "reset_hearth_db_connection_cache",
     "reset_hearth_db_cache_for_tests",
     "resolve_backups_dir",
     "resolve_hearth_db_path",

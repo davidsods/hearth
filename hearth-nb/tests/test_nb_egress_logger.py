@@ -66,7 +66,10 @@ def test_audit_hook_records_tool_call_id(tmp_path: Path, monkeypatch: pytest.Mon
 
     sock = socket.socket()
     try:
-        with user_egress_tool("search_web", declared_hosts=("duckduckgo.com",)):
+        with user_egress_tool(
+            "search_web",
+            declared_hosts=("duckduckgo.com", "93.184.216.34", "example.com"),
+        ):
             try:
                 sock.connect(("93.184.216.34", 80))
             except OSError:
