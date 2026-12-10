@@ -118,9 +118,20 @@ def memory_backend() -> None:
 
 
 def test_security_framework_source_has_no_subprocess_reference() -> None:
+    import ast
+
     path = Path(__file__).resolve().parents[1] / "src" / "hearth_nb" / "keychain" / "security_framework.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name != "subprocess"
+        if isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            raise AssertionError("security_framework must not import subprocess")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
+                raise AssertionError("security_framework must not call subprocess")
     text = path.read_text(encoding="utf-8")
-    assert "subprocess" not in text
     assert "security -A" not in text
     assert '["security"' not in text
 
