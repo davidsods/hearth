@@ -67,7 +67,7 @@ from hearth_nb.documents.pipeline import deliver_inbound_document_turn, immediat
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.eval_draft import telegram_badreply_reply
 from hearth_nb.prompts.loader import web_research_enabled_from_env
-from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 from hearth_nb.test_bot_token import verify_test_bot_token
 from hearth_nb.traces_cli import telegram_traces_reply
 from hearth_nb.why_command import WHY_TURN_LABEL, telegram_why_reply, why_enabled
@@ -124,6 +124,8 @@ class _SecretLogFilter(logging.Filter):
 
 def install_log_redaction(token: str) -> None:
     """Install token redaction on the root logger and loguru, if present."""
+    if token:
+        register_exact_secret(token)
     secrets = (token,) if token else ()
     filt = _SecretLogFilter(secrets)
     root = logging.getLogger()
