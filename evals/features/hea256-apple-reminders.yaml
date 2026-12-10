@@ -138,7 +138,7 @@ cases:
     inputs: {prompt: remind me in apple reminders to call mom at 6pm}
     metadata:
       flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
-      HEARTH_NB_REMINDERS_ENABLED: "1"
+      HEARTH_NB_REMINDERS_ENABLED: "0"
       apple_reminders_eval_fixture: true
       apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
       mock_call_tools: []
