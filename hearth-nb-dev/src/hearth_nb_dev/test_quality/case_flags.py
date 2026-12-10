@@ -30,6 +30,13 @@ def apply_nb_case_feature_flags(meta: Mapping[str, Any] | None) -> dict[str, str
         for hist_flag in ("HEARTH_NB_HISTORY_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED"):
             backup[hist_flag] = os.environ.get(hist_flag)
             os.environ[hist_flag] = "1"
+    for key, value in meta.items():
+        if not isinstance(key, str) or not key.startswith("HEARTH_NB_"):
+            continue
+        if value is None or str(value).strip() == "":
+            continue
+        backup.setdefault(key, os.environ.get(key))
+        os.environ[key] = str(value).strip()
     return backup
 
 

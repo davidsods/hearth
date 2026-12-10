@@ -134,6 +134,17 @@ def _unavailable_categories() -> list[str]:
         elif "calendar" in entry.name:
             key = "calendar"
         elif "reminder" in entry.name:
+            if any(
+                tool_name_offered_to_model(n)
+                for n in (
+                    "add_reminder",
+                    "list_reminders",
+                    "update_reminder",
+                    "cancel_reminder",
+                    "complete_reminder",
+                )
+            ):
+                continue
             key = "reminders"
         else:
             continue

@@ -100,9 +100,10 @@ def parse_confirmation(text: str) -> bool | None:
 def _bound_confirmation_pattern() -> re.Pattern[str]:
     if persisted_approvals_enabled():
         return _BOUND_CONFIRMATION_PERSISTED
+    from hearth_nb.apple_reminders import nb_apple_reminders_enabled
     from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
-    if nb_shortcuts_enabled():
+    if nb_shortcuts_enabled() or nb_apple_reminders_enabled():
         return _BOUND_CONFIRMATION_PERSISTED
     return _BOUND_CONFIRMATION_LEGACY
 
@@ -149,9 +150,12 @@ def uses_bound_approval_id(action_type: str) -> bool:
     if persisted_approvals_enabled():
         if action_type in approvable_tool_names():
             return True
+        from hearth_nb.apple_reminders import nb_apple_reminders_enabled
         from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
         if action_type == "run_shortcut" and nb_shortcuts_enabled():
+            return True
+        if action_type == "apple_reminders_add" and nb_apple_reminders_enabled():
             return True
         return _organize_binding(action_type)
     return _legacy_bound_reply(action_type)
@@ -165,12 +169,24 @@ def _run_shortcut_binding(action_type: str) -> bool:
     return nb_shortcuts_enabled()
 
 
+def _apple_reminders_binding(action_type: str) -> bool:
+    if action_type != "apple_reminders_add":
+        return False
+    from hearth_nb.apple_reminders import nb_apple_reminders_enabled
+
+    return nb_apple_reminders_enabled()
+
+
 def _organize_binding(action_type: str) -> bool:
     return action_type == "apply_file_organize_plan"
 
 
 def _legacy_bound_reply(action_type: str) -> bool:
-    return _run_shortcut_binding(action_type) or _organize_binding(action_type)
+    return (
+        _run_shortcut_binding(action_type)
+        or _apple_reminders_binding(action_type)
+        or _organize_binding(action_type)
+    )
 
 
 # Named opt-outs only; empty unless a tool truly cannot use the delivered-confirm gate.
@@ -215,7 +231,11 @@ def should_block_undelivered_confirm(
 
 def _side_store_binding(action_type: str) -> bool:
     """Tools that always use the shared persisted ApprovalsStore (organize + shortcuts)."""
-    return _organize_binding(action_type) or _run_shortcut_binding(action_type)
+    return (
+        _organize_binding(action_type)
+        or _run_shortcut_binding(action_type)
+        or _apple_reminders_binding(action_type)
+    )
 
 
 def _approval_prompt_text(
@@ -606,6 +626,21 @@ class ApprovalGate:
                 user_id=user_id,
                 store=store,
             )
+        if _apple_reminders_binding(action_type):
+            from hearth_nb.apple_reminders import _MSG_STORE_UNAVAILABLE
+
+            store = self._approval_store_for(action_type)
+            if store is None:
+                return _MSG_STORE_UNAVAILABLE
+            return self._persisted_request(
+                chat_id,
+                action_type=action_type,
+                impact=impact,
+                summary=summary,
+                payload=payload,
+                user_id=user_id,
+                store=store,
+            )
         if not self._persisted:
             return self._legacy_request(
                 chat_id,
@@ -718,7 +753,10 @@ class ApprovalGate:
         body.pop("_hearth_shortcut_approved", None)
         uid = str(user_id or current_approval_user_id(chat_id))
         tool_args = _tool_args_from_payload(body)
-        description = approval_summary_for_gated_tool(action_type, tool_args) or summary
+        if action_type == "apple_reminders_add":
+            description = summary
+        else:
+            description = approval_summary_for_gated_tool(action_type, tool_args) or summary
         replaced: str | None = None
         extra: dict[str, Any] = {
             "confirm_shown": False,
@@ -756,6 +794,10 @@ class ApprovalGate:
             from hearth_nb.tools.shortcuts import _SHORTCUT_APPROVAL_TTL_SECONDS
 
             ttl_seconds = _SHORTCUT_APPROVAL_TTL_SECONDS
+        if action_type == "apple_reminders_add":
+            from hearth_nb.apple_reminders import _APPROVAL_TTL_SECONDS
+
+            ttl_seconds = _APPROVAL_TTL_SECONDS
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,
@@ -773,6 +815,15 @@ class ApprovalGate:
                 approval_id,
                 str(tool_args.get("event_id") or ""),
             )
+        if action_type == "apple_reminders_add":
+            from hearth_nb.apple_reminders_idempotency import reserve_apple_reminder_approval
+
+            reserve_apple_reminder_approval(approval_id)
+            final_prompt = _approval_prompt_text(
+                impact, description, replaced_summary=replaced, approval_id=approval_id
+            )
+            store.update_extra(approval_id, {**extra, "confirm_prompt": final_prompt})
+            return final_prompt
         if _organize_binding(action_type):
             final_prompt = _approval_prompt_text(
                 impact, description, replaced_summary=replaced, approval_id=approval_id
@@ -1056,9 +1107,12 @@ class ApprovalGate:
             approval_denied_reply_for_action,
             denied_reply_enabled,
         )
+        from hearth_nb.apple_reminders_idempotency import abandon_apple_reminder_approval
         from hearth_nb.calendar_write import abandon_calendar_approval_reservation
 
         abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
+        if pending.action_type == "apple_reminders_add":
+            abandon_apple_reminder_approval(pending.action_id)
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)
@@ -1290,9 +1344,12 @@ class ApprovalGate:
             approval_denied_reply_for_action,
             denied_reply_enabled,
         )
+        from hearth_nb.apple_reminders_idempotency import abandon_apple_reminder_approval
         from hearth_nb.calendar_write import abandon_calendar_approval_reservation
 
         abandon_calendar_approval_reservation(pending.action_type, pending.action_id)
+        if pending.action_type == "apple_reminders_add":
+            abandon_apple_reminder_approval(pending.action_id)
 
         if denied_reply_enabled():
             return approval_denied_reply_for_action(pending.action_type)

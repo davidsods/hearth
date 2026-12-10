@@ -280,6 +280,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-60",
     ),
     FlagSpec(
+        "HEARTH_NB_APPLE_REMINDERS_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-256",
+    ),
+    FlagSpec(
         "HEARTH_NB_RESEARCH_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,

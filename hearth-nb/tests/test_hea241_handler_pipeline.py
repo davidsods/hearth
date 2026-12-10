@@ -79,6 +79,7 @@ def test_handler_order_pinned() -> None:
         "package_tracking_early",
         "organize_files_early",
         "directions_early",
+        "apple_reminders_early",
         "shortcuts_run_early",
         "notebook_early",
         "weather_early",

@@ -24,6 +24,7 @@ _BRIEFING_TOOLS = frozenset({"configure_daily_briefing", "stop_daily_briefing"})
 _LIST_TOOLS = frozenset({"add_to_list", "remove_from_list", "read_list", "clear_list"})
 _SKILL_TOOLS = frozenset({"propose_skill", "list_skills", "invoke_skill"})
 _SHORTCUT_TOOLS = frozenset({"list_shortcuts", "run_shortcut"})
+_APPLE_REMINDER_TOOLS = frozenset({"apple_reminders_add"})
 _BROWSER_TOOLS = frozenset({
     "browser_open",
     "browser_read",
@@ -178,6 +179,11 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "Run Apple Shortcuts (approval-gated) when HEARTH_NB_SHORTCUTS_ENABLED.",
     ),
     ToolCatalogEntry(
+        "apple_reminders_add",
+        "disabled",
+        "Add macOS Reminders (EventKit, approval-gated) when HEARTH_NB_APPLE_REMINDERS_ENABLED.",
+    ),
+    ToolCatalogEntry(
         "configure_daily_briefing",
         "disabled",
         "Daily briefing when HEARTH_NB_BRIEFING_ENABLED.",
@@ -304,6 +310,8 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
         from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
         return nb_shortcuts_enabled()
+    if entry.name in _APPLE_REMINDER_TOOLS:
+        return False
     if entry.name in _EVERYDAY_TOOLS:
         from hearth_nb.everyday_runtime import nb_everyday_enabled
 
