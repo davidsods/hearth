@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import sqlite3
+import threading
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
@@ -23,6 +26,7 @@ from hearth_nb.mail.runtime import (
     MailMessageRow,
     search_mail,
 )
+from hearth_nb.notebook.backend import HearthDbNotebookBackend, NotebookBackend
 from hearth_nb.notebook.flags import nb_notes_enabled
 from hearth_nb.notebook.runtime import notebook_backend_from_env
 from hearth_nb.notebook.store import get_person_by_name, save_note, search_notes, upsert_person
@@ -52,6 +56,13 @@ _FORBIDDEN_WRITE = re.compile(
     r"\b(?:send|reply|forward|draft|write|cancel)\b",
     re.IGNORECASE,
 )
+_WITHHELD_SUBJECT = "(subject withheld)"
+
+
+@dataclass
+class _ReadOnlyNotebookHandle:
+    _conn: sqlite3.Connection
+    _lock: threading.RLock
 
 
 @dataclass(frozen=True)
@@ -127,9 +138,43 @@ def _sender_matches_name(sender: str, name: str) -> bool:
     return all(token in hay for token in tokens)
 
 
+def _safe_mail_subject(raw: str) -> str:
+    cleaned = sanitize_document_text(raw)
+    return cleaned if cleaned else _WITHHELD_SUBJECT
+
+
+def _notebook_db_path(data_dir: Path) -> Path:
+    from hearth_nb.document_memory import resolve_hearth_db_path
+
+    override = os.environ.get("HEARTH_HEARTH_DB", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return resolve_hearth_db_path(data_dir)
+
+
+def _notebook_backend_readonly(data_dir: Path) -> NotebookBackend | None:
+    """Open notes/people tables read-only; never create or migrate ``hearth.db``."""
+    db_path = _notebook_db_path(data_dir)
+    if not db_path.is_file():
+        return None
+    from hearth_nb.store.db import lookup_hearth_handle
+
+    shared = lookup_hearth_handle(db_path)
+    if shared is not None:
+        return HearthDbNotebookBackend(
+            _ReadOnlyNotebookHandle(_conn=shared.conn, _lock=shared.lock)
+        )
+    conn = sqlite3.connect(
+        f"file:{db_path.expanduser().resolve()}?mode=ro",
+        uri=True,
+        check_same_thread=False,
+    )
+    conn.row_factory = sqlite3.Row
+    handle = _ReadOnlyNotebookHandle(conn=conn, _lock=threading.RLock())
+    return HearthDbNotebookBackend(handle)
+
+
 def _mail_rows_for_attendee(name: str, result: MailListResult) -> tuple[MailMessageRow, ...]:
-    if result.permission != "granted":
-        return ()
     if result.permission != "granted":
         return ()
     hits = [row for row in result.messages if _sender_matches_name(row.sender, name)]
@@ -140,9 +185,11 @@ def _mail_rows_for_attendee(name: str, result: MailListResult) -> tuple[MailMess
 def _open_thread_from_mail(rows: tuple[MailMessageRow, ...]) -> str | None:
     for row in rows:
         hay = f"{row.subject} {row.snippet}"
+        safe_subj = _safe_mail_subject(row.subject)
+        if safe_subj == _WITHHELD_SUBJECT:
+            continue
         if _OPEN_THREAD.search(hay) or row.subject.lower().startswith("re:"):
-            subj = sanitize_document_text(row.subject) or row.subject
-            return f"{subj} (source: email)"
+            return f"{safe_subj} (source: email)"
     return None
 
 
@@ -310,7 +357,7 @@ def build_meeting_prep_brief(
     else:
         lines.append("Attending: (no attendees listed on the event)")
 
-    notebook = notebook_backend_from_env(data_dir) if nb_notes_enabled() else None
+    notebook = _notebook_backend_readonly(data_dir) if nb_notes_enabled() else None
 
     for name in attendees:
         section: list[str] = [f"\n{name}"]
@@ -325,7 +372,7 @@ def build_meeting_prep_brief(
         has_notes = bool(notes)
         if hits:
             row = hits[0]
-            subj = sanitize_document_text(row.subject) or row.subject
+            subj = _safe_mail_subject(row.subject)
             section.append(f"- Last email: {_format_short_date(row.date)} — {subj!r} (source: email)")
         if notes:
             section.append(f"- Note: {_note_title(notes[0].body)} (source: note)")
