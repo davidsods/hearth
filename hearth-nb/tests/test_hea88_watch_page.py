@@ -249,6 +249,9 @@ def test_honest_failures_create_nothing(web: Web) -> None:
     "text",
     [
         f"summarize {URL}",
+        f"check {URL}",
+        f"check {URL} and tell me what changed",
+        f"check {URL} every hour for broken links",
         f"tell me about {URL}",
         f"watch the video at {URL} and summarize it",
         "let me know when you are done",
@@ -358,6 +361,51 @@ def test_default_fetch_goes_through_guarded_path(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(web_search_runtime, "fetch_https_page_sync_result", fake)
     assert asyncio.run(watch.fetch_page_html(URL)) == "<p>hi</p>"
     assert seen == [(URL, 2_000_000)]
+
+
+@pytest.mark.parametrize("model", ["gpt-oss:20b", "llama3.2"])
+def test_chat_routes_common_watch_phrasings_before_model_routing(
+    web: Web, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    from hearth_nb import tracing
+    from hearth_nb.app import chat, load_settings
+
+    async def unexpected_model_call(*args, **kwargs):
+        pytest.fail("A page-watch turn must not call the model")
+
+    monkeypatch.setattr(
+        "hearth_nb.intent_router_ollama.classify_turn_intent_ollama", unexpected_model_call
+    )
+    monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat", unexpected_model_call)
+    monkeypatch.setenv("HOME", str(web.dir))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(web.dir / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", model)
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "hybrid")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    settings = load_settings()
+
+    assert asyncio.run(chat("Tell me when this is back in stock", settings=settings, chat_id="1")) == (
+        "Send me one page link in the same message and I'll watch it."
+    )
+    assert web.fetched == []
+    for chat_id, prompt, interval in (
+        ("1", f"Could you keep tabs on {URL}?", 60),
+        ("2", f"Please check {URL} every 30 minutes and let me know if anything changes.", 30),
+        ("3", f"Watch {URL} for changes every 15 minutes", 15),
+    ):
+        reply = asyncio.run(chat(prompt, settings=settings, chat_id=chat_id))
+        assert reply.startswith("Watching (#")
+        assert [(row["kind"], row["url"], row["interval_min"]) for row in web.service.list_for_chat(chat_id)] == [
+            ("change", URL, interval)
+        ]
+    assert web.fetched == [URL] * 3
+    assert asyncio.run(chat("stop watching shop.example", settings=settings, chat_id="1")) == (
+        f"Stopped watching:\n{URL}"
+    )
+    assert asyncio.run(chat("list watches", settings=settings, chat_id="1")) == "You have no page watches."
+    traces = tracing.get_tracing(settings).store.recent_turns(limit=6)
+    assert [trace["tools_invoked"] for trace in traces] == [["watch_page"]] * 6
 
 
 def test_chat_handles_watch_urls_without_model(web: Web, monkeypatch: pytest.MonkeyPatch) -> None:

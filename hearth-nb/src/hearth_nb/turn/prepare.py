@@ -286,11 +286,18 @@ async def prepare_turn_context(
 
     from hearth_nb import app as hearth_app
     from hearth_nb.meal_planning import meal_request
+    from hearth_nb.watch.turn import user_message_might_be_watch_turn
 
     meal = meal_request(user_text)
+    watch_request = (
+        model_user_text is None
+        and inbound_document_view is None
+        and not uploaded_file_context
+        and user_message_might_be_watch_turn(user_text)
+    )
     if meal is not None and not meal.urls:
         turn_route = TurnRoute(tool_profile="none")
-    else:
+    elif not watch_request:
         route_text = (
             re.sub(r"\s*\n\s*", ": ", user_text.strip(), count=1) if meal is not None else user_text
         )
@@ -317,11 +324,11 @@ async def prepare_turn_context(
     if inbound_document_view is not None:
         doc_view = inbound_document_view
     elif model_user_text is None and file_read_turn is None:
-        doc_view, turn_route = document_view_for_chat_turn(
+        doc_view, _ = document_view_for_chat_turn(
             user_text,
             settings=settings,
             chat_id=chat_id,
-            turn_route=turn_route,
+            turn_route=turn_route or TurnRoute(),
         )
     memory_store = document_memory_store(settings.data_dir)
     file_context = uploaded_file_context
@@ -337,6 +344,13 @@ async def prepare_turn_context(
         from hearth_nb.photos.followup import prepare_photo_context_message
 
         file_context = prepare_photo_context_message(memory_store, chat_id, user_text)
+    if turn_route is None:
+        if doc_view is None and not file_context and file_read_turn is None:
+            turn_route = TurnRoute(tool_profile="none")
+        else:
+            turn_route = await hearth_app.resolve_turn_route(
+                user_text, settings, reply_target_text=reply_target_text
+            )
     from hearth_nb.documents.pipeline import (
         document_text_tool_route,
         document_turn_route,
