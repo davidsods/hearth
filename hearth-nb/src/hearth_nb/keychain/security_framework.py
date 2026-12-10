@@ -56,34 +56,47 @@ def _security_bindings(security_module: Any | None = None) -> Any:
     return Security
 
 
-def create_trusted_app_access(Security: Any, executable_path: str) -> Any:
-    """``SecAccessCreate`` ACL with exactly one ``SecTrustedApplicationCreateFromPath`` entry."""
-    trusted, error = Security.SecTrustedApplicationCreateFromPath(executable_path, None)
-    if trusted is None:
-        status = int(error.code()) if error is not None else None
+def _raise_on_status(
+    status: int,
+    *,
+    operation: str,
+    service: str,
+    account: str,
+    detail: str,
+) -> None:
+    if status != _ERR_SEC_SUCCESS:
+        raise KeychainError(
+            operation=operation,
+            service=service,
+            account=account,
+            status=status,
+            detail=detail,
+        )
+
+
+def create_trusted_app_access(Security: Any, executable_path: str, *, descriptor: str) -> Any:
+    """``SecAccessCreate(descriptor, trustedList, &access)`` with one trusted application."""
+    status, trusted = Security.SecTrustedApplicationCreateFromPath(executable_path, None)
+    if status != _ERR_SEC_SUCCESS or trusted is None:
         raise KeychainError(
             operation="trusted_app",
             service="",
             account="",
-            status=status,
+            status=status if status != _ERR_SEC_SUCCESS else None,
             detail="SecTrustedApplicationCreateFromPath failed",
         )
     trusted_list = [trusted]
-    access, error = Security.SecAccessCreate(
-        trusted_list,
-        Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        None,
-    )
-    if access is None:
-        status = int(error.code()) if error is not None else None
+    # PyObjC: OSStatus return + SecAccessRef out-parameter (arg order matches Security.framework).
+    status, access = Security.SecAccessCreate(descriptor, trusted_list, None)
+    if status != _ERR_SEC_SUCCESS or access is None:
         raise KeychainError(
             operation="access",
             service="",
             account="",
-            status=status,
+            status=status if status != _ERR_SEC_SUCCESS else None,
             detail="SecAccessCreate failed",
         )
-    return access, trusted_list
+    return access
 
 
 def _base_query(Security: Any, service: str, account: str) -> dict[Any, Any]:
@@ -93,6 +106,22 @@ def _base_query(Security: Any, service: str, account: str) -> dict[Any, Any]:
         Security.kSecAttrAccount: account,
         Security.kSecAttrSynchronizable: False,
     }
+
+
+def _add_attributes(
+    Security: Any,
+    *,
+    service: str,
+    account: str,
+    value: bytes,
+    access: Any,
+) -> dict[Any, Any]:
+    attrs: dict[Any, Any] = _base_query(Security, service, account)
+    attrs[Security.kSecValueData] = value
+    attrs[Security.kSecAttrAccessible] = Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    attrs[Security.kSecAttrAccess] = access
+    attrs[Security.kSecAttrLabel] = f"hearth:{service}"
+    return attrs
 
 
 class SecurityFrameworkBackend:
@@ -144,20 +173,35 @@ class SecurityFrameworkBackend:
     def set(self, service: str, account: str, value: bytes) -> None:
         Security = self._security()
         trusted_path = self._trusted_path()
-        access, _trusted_list = create_trusted_app_access(Security, trusted_path)
-        attrs: dict[Any, Any] = _base_query(Security, service, account)
-        attrs[Security.kSecValueData] = value
-        attrs[Security.kSecAttrAccessible] = Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        attrs[Security.kSecAttrAccess] = access
-        attrs[Security.kSecAttrLabel] = f"hearth:{service}"
+        descriptor = f"hearth:{service}"
+        access = create_trusted_app_access(Security, trusted_path, descriptor=descriptor)
+        attrs = _add_attributes(
+            Security,
+            service=service,
+            account=account,
+            value=value,
+            access=access,
+        )
 
         status = Security.SecItemAdd(attrs, None)
         if status == _ERR_SEC_DUPLICATE_ITEM:
-            update_query = _base_query(Security, service, account)
-            update_payload = {Security.kSecValueData: value}
-            status = Security.SecItemUpdate(update_query, update_payload)
-        if status != _ERR_SEC_SUCCESS:
-            raise KeychainError(operation="set", service=service, account=account, status=status)
+            delete_query = _base_query(Security, service, account)
+            del_status = Security.SecItemDelete(delete_query)
+            _raise_on_status(
+                del_status,
+                operation="delete",
+                service=service,
+                account=account,
+                detail="SecItemDelete failed before ACL re-add",
+            )
+            status = Security.SecItemAdd(attrs, None)
+        _raise_on_status(
+            status,
+            operation="set",
+            service=service,
+            account=account,
+            detail="SecItemAdd failed",
+        )
 
     def delete(self, service: str, account: str) -> bool:
         Security = self._security()

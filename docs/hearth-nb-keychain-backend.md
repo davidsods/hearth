@@ -19,7 +19,7 @@ Only these service names are accepted by the API allowlist.
 |---------|--------|
 | Accessibility | `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on add |
 | iCloud sync | `kSecAttrSynchronizable` = false |
-| App restriction | `kSecAttrAccess` from `SecAccessCreate`, trusted list = **one** `SecTrustedApplicationCreateFromPath` entry |
+| App restriction | `SecAccessCreate(descriptor, trustedList, &access)` — CFString label `hearth:<service>`, trusted list = **one** `SecTrustedApplicationCreateFromPath` entry; `kSecAttrAccess` on the item |
 
 The trusted path defaults to `os.path.realpath(sys.executable)`. Callers may pass a different path to `SecurityFrameworkBackend(trusted_executable_path=…)` (e.g. the `Hearth.app` helper binary once Google connect wires it). There is no `-A`-style “any application” ACL. If trusted-app or `SecAccessCreate` fails, `set` raises `KeychainError` and **does not** call `SecItemAdd`.
 
