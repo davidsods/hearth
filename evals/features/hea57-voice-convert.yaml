@@ -1,0 +1,25 @@
+# HEA-57 inbound voice conversion + immediate replies (mock CI contract).
+# Behavior coverage: hearth-nb/tests/test_nb_voice_transcribe.py
+name: hea57-voice-convert
+cases:
+  - name: voice-setup-reply
+    inputs: {prompt: ping}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      mock_reply: "Voice notes need local setup on this Mac. Run: bash hearth-nb/scripts/setup-voice-whisper.sh"
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: [setup-voice-whisper]}
+  - name: voice-unreadable-reply
+    inputs: {prompt: ping}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      mock_reply: "I couldn't read that voice note. Try again or type your message."
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["couldn't read that voice note"]}
+  - name: voice-whisper-failed-reply
+    inputs: {prompt: ping}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      mock_reply: "Local transcription failed. Check whisper-cli and HEARTH_NB_WHISPER_MODEL, then try again."
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: [whisper-cli]}

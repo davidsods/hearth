@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,13 +14,16 @@ from hearth_nb.voice.telegram_voice import (
     VOICE_EMPTY_TRANSCRIPT_REPLY,
     VOICE_SETUP_REPLY,
     VOICE_TRANSCRIBE_FAILED_REPLY,
+    VOICE_UNREADABLE_REPLY,
     prepare_voice_turn,
 )
 from hearth_nb.voice.transcribe import (
     AFCONVERT_PATH,
+    VoiceConversionFailed,
     VoiceConversionUnavailable,
     WhisperCliTranscriber,
     WhisperTranscriptionFailed,
+    _ffmpeg_convert_cmd,
     convert_to_whisper_wav,
 )
 
@@ -82,15 +86,47 @@ def test_convert_ogg_afconvert_wav_skip_and_ffmpeg(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr("hearth_nb.voice.transcribe.afconvert_available", lambda: False)
     monkeypatch.setattr("hearth_nb.voice.transcribe.shutil.which", lambda n: "/bin/ffmpeg" if n == "ffmpeg" else None)
     convert_to_whisper_wav(ogg)
-    assert calls[0][0] == "/bin/ffmpeg"
+    assert calls[0] == _ffmpeg_convert_cmd("/bin/ffmpeg", ogg, wav_out)
+
+
+def test_convert_no_tool_vs_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ogg = tmp_path / "v.ogg"
+    ogg.write_bytes(b"ogg")
+    monkeypatch.setattr("hearth_nb.voice.transcribe.afconvert_available", lambda: False)
+    monkeypatch.setattr("hearth_nb.voice.transcribe.shutil.which", lambda _n: None)
+    with pytest.raises(VoiceConversionUnavailable):
+        convert_to_whisper_wav(ogg)
 
     def bad(_cmd, **_kw):
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
     monkeypatch.setattr("hearth_nb.voice.transcribe.afconvert_available", lambda: True)
+    monkeypatch.setattr("hearth_nb.voice.transcribe.shutil.which", lambda _n: None)
     _patch_run(monkeypatch, bad)
-    with pytest.raises(VoiceConversionUnavailable):
+    with pytest.raises(VoiceConversionFailed):
         convert_to_whisper_wav(ogg)
+
+
+def test_afconvert_fail_ffmpeg_fallback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ogg = tmp_path / "voice.ogg"
+    ogg.write_bytes(b"ogg")
+    wav_out = tmp_path / "voice.whisper.wav"
+    calls: list[list[str]] = []
+
+    def staged(cmd, **_kw):
+        calls.append(cmd)
+        if cmd[0] == str(AFCONVERT_PATH):
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        Path(cmd[-1]).write_bytes(b"wav")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("hearth_nb.voice.transcribe.afconvert_available", lambda: True)
+    monkeypatch.setattr("hearth_nb.voice.transcribe.shutil.which", lambda n: "/opt/ffmpeg" if n == "ffmpeg" else None)
+    _patch_run(monkeypatch, staged)
+    inp, cleanup = convert_to_whisper_wav(ogg)
+    assert inp == wav_out and cleanup == wav_out
+    assert len(calls) == 2
+    assert calls[1] == _ffmpeg_convert_cmd("/opt/ffmpeg", ogg, wav_out)
 
 
 def test_whisper_and_prepare_error_replies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -120,10 +156,43 @@ def test_whisper_and_prepare_error_replies(monkeypatch: pytest.MonkeyPatch, tmp_
     )
     assert setup == VOICE_SETUP_REPLY and setup != VOICE_EMPTY_TRANSCRIPT_REPLY
 
+    def both_fail(_cmd, **_kw):
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
     monkeypatch.setattr("hearth_nb.voice.transcribe.afconvert_available", lambda: True)
+    monkeypatch.setattr("hearth_nb.voice.transcribe.shutil.which", lambda n: "/bin/ffmpeg" if n == "ffmpeg" else None)
+    _patch_run(monkeypatch, both_fail)
+    _, _, unreadable = asyncio.run(
+        prepare_voice_turn(_settings(tmp_path), download_path=ogg, duration_sec=1, declared_bytes=10, transcriber=WhisperCliTranscriber(cli, model))
+    )
+    assert unreadable == VOICE_UNREADABLE_REPLY and unreadable != VOICE_SETUP_REPLY
+
     _patch_run(monkeypatch, staged)
     _, _, failed = asyncio.run(
         prepare_voice_turn(_settings(tmp_path), download_path=ogg, duration_sec=1, declared_bytes=10, transcriber=WhisperCliTranscriber(cli, model))
     )
     assert failed == VOICE_TRANSCRIBE_FAILED_REPLY
     assert "could not make out" not in (failed or "").lower()
+
+
+def test_whisper_timeout_cleans_converted_wav(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    ogg = tmp_path / "voice.ogg"
+    ogg.write_bytes(b"ogg")
+    wav_out = tmp_path / "voice.whisper.wav"
+    cli = tmp_path / "whisper-cli"
+    cli.write_text("#!/bin/sh\nsleep 9\n")
+    cli.chmod(0o755)
+    model = tmp_path / "m.bin"
+    model.write_bytes(b"m")
+
+    def staged(cmd, **kw):
+        if cmd[0] == str(AFCONVERT_PATH):
+            wav_out.write_bytes(b"wav")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+
+    monkeypatch.setattr("hearth_nb.voice.transcribe.afconvert_available", lambda: True)
+    _patch_run(monkeypatch, staged)
+    with pytest.raises(WhisperTranscriptionFailed):
+        WhisperCliTranscriber(cli, model)._transcribe_sync(ogg)
+    assert not wav_out.exists()
