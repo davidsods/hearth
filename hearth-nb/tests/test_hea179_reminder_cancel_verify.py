@@ -20,6 +20,17 @@ _USER_CANCEL = "Cancel the reminder about the dentist"
 _FALSE_CANCEL = "Reminder cancelled."
 
 
+def test_false_cancel_claim_corrected_when_reminders_flag_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("HEARTH_NB_REMINDERS_ENABLED", raising=False)
+    records = [
+        ToolResultRecord("list_reminders", "2 reminder(s):\n- dentist (id=abc12345)", "ok"),
+    ]
+    out = verify_claimed_actions(_USER_CANCEL, _FALSE_CANCEL, tool_results=records)
+    assert out == MSG_REMINDER_CANCEL
+
+
 def test_false_cancel_claim_with_only_list_reminders_is_replaced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

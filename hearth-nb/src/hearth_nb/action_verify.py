@@ -825,8 +825,6 @@ def _reminder_cancel_verify_turn(
 
     if turn_has_document_or_file_context():
         return False
-    if not _catalog_real("cancel_reminder"):
-        return False
     if invoked_names - REMINDER_TOOL_NAMES:
         return False
     low_u = (user_text or "").lower()
