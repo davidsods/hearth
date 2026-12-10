@@ -187,13 +187,13 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
         args = DocumentArgs.model_validate({
             key: redact_credentials(value) for key, value in args.model_dump().items()
         })
-        caption = f"Document ready (v{version})."
+        pdf_fallback = False
         try:
             rendered = create_document(**args.model_dump())
         except PdfTextEncodingError:
             args = args.model_copy(update={"format": "md"})
             rendered = create_document(**args.model_dump())
-            caption = f"{caption} {_PDF_FALLBACK}"
+            pdf_fallback = True
         path = _draft_path(root, args, family, version)
         with db:
             # Serialize the version check, file write and claim across processes.
@@ -212,6 +212,9 @@ async def _deliver(settings, channel, chat, scope, request_id, root,
                 "INSERT INTO drafts (request_id, scope, payload, version, family) VALUES (?, ?, ?, ?, ?)",
                 (request_id, scope, args.model_dump_json(), version, family),
             )
+        caption = f"Created {path.name}."
+        if pdf_fallback:
+            caption = f"{caption} {_PDF_FALLBACK}"
         integrity.finalized = True
         try:
             await send_file(channel._require_app().bot, chat, path,
