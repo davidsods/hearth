@@ -119,6 +119,14 @@ class _SecretLogFilter(logging.Filter):
                 _scrub(arg, self._secrets) if isinstance(arg, str) else arg
                 for arg in record.args
             )
+        if record.exc_info:
+            record.exc_text = _scrub(
+                logging.Formatter().formatException(record.exc_info),
+                self._secrets,
+            )
+            record.exc_info = None
+        elif isinstance(record.exc_text, str):
+            record.exc_text = _scrub(record.exc_text, self._secrets)
         return True
 
 

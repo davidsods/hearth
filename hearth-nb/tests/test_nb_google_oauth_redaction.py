@@ -69,6 +69,8 @@ def _settings(tmp_path: Path) -> HearthSettings:
     [
         (f"tok={CANARY_GOOGLE_ACCESS}", CANARY_GOOGLE_ACCESS),
         (f"refresh={CANARY_GOOGLE_REFRESH}", CANARY_GOOGLE_REFRESH),
+        (f"x{CANARY_GOOGLE_REFRESH}", CANARY_GOOGLE_REFRESH),
+        (f"token={CANARY_GOOGLE_REFRESH}", CANARY_GOOGLE_REFRESH),
         (f"secret={CANARY_GOOGLE_CLIENT_SECRET}", CANARY_GOOGLE_CLIENT_SECRET),
         (
             f"https://localhost/cb?code={CANARY_OAUTH_CODE}&state={CANARY_OAUTH_STATE}",
@@ -92,12 +94,30 @@ def _settings(tmp_path: Path) -> HearthSettings:
             '{"code_verifier": "' + CANARY_CODE_VERIFIER + '"}',
             CANARY_CODE_VERIFIER,
         ),
+        (
+            '{"code": "' + CANARY_OAUTH_CODE + '", "state": "' + CANARY_OAUTH_STATE + '"}',
+            CANARY_OAUTH_CODE,
+        ),
+        (
+            "{'code': '" + CANARY_OAUTH_CODE + "', 'state': '" + CANARY_OAUTH_STATE + "'}",
+            CANARY_OAUTH_STATE,
+        ),
+        (
+            f"code={CANARY_OAUTH_CODE}&grant_type=authorization_code&state={CANARY_OAUTH_STATE}",
+            CANARY_OAUTH_CODE,
+        ),
+        (f"received {CANARY_OAUTH_CODE} from redirect", CANARY_OAUTH_CODE),
     ],
 )
 def test_google_oauth_patterns_redact(raw: str, needle: str) -> None:
     redacted = redact_credentials(raw)
     assert needle not in redacted
     assert "<REDACTED>" in redacted
+
+
+def test_refresh_token_pattern_does_not_mangle_url_path_segments() -> None:
+    raw = "GET https://api.example.com/v1//path/resource ok"
+    assert redact_credentials(raw) == raw
 
 
 def test_exact_secret_registry_redacts_outside_patterns() -> None:

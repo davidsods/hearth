@@ -21,13 +21,17 @@ _BEARER = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _ACCESS_TOKEN_QUERY = re.compile(r"(?i)(access_token=)[^&\s\"']+")
 # Google OAuth token shapes (read-only connect / HEA-258).
 _GOOGLE_ACCESS_TOKEN = re.compile(r"ya29\.[A-Za-z0-9._-]+")
-_GOOGLE_REFRESH_TOKEN = re.compile(r"1//[A-Za-z0-9_-]+")
+_GOOGLE_REFRESH_TOKEN = re.compile(r"1//[A-Za-z0-9_-]{20,}")
 _GOOGLE_CLIENT_SECRET = re.compile(r"GOCSPX-[A-Za-z0-9_-]+")
-_OAUTH_CODE_QUERY = re.compile(r"(?i)([?&]code=)[^&\s\"'#]+")
-_OAUTH_STATE_QUERY = re.compile(r"(?i)([?&]state=)[^&\s\"'#]+")
-_CODE_VERIFIER_QUERY = re.compile(r"(?i)(code_verifier=)[^&\s\"']+")
-_JSON_OAUTH_STRING = re.compile(
-    r'(?i)("(?:refresh_token|access_token|code_verifier|client_secret)"\s*:\s*")[^"]+(")'
+_GOOGLE_AUTH_CODE = re.compile(r"4/0[A-Za-z0-9_-]{20,}")
+_OAUTH_CODE_QUERY = re.compile(r"(?i)((?:^|[?&\s])code=)[^&\s\"'#]+")
+_OAUTH_STATE_QUERY = re.compile(r"(?i)((?:^|[?&\s])state=)[^&\s\"'#]+")
+_CODE_VERIFIER_QUERY = re.compile(r"(?i)((?:^|[?&\s])code_verifier=)[^&\s\"']+")
+_JSON_OAUTH_DOUBLE = re.compile(
+    r'(?i)("(?:refresh_token|access_token|code_verifier|client_secret|code|state)"\s*:\s*")[^"]+(")'
+)
+_JSON_OAUTH_SINGLE = re.compile(
+    r"(?i)('(?:refresh_token|access_token|code_verifier|client_secret|code|state)'\s*:\s*')[^']+(')"
 )
 _ENV_ASSIGNMENT = re.compile(r"(?i)\b(HEARTH_[A-Z0-9_]+)\s*=\s*[^\s#]+")
 _GENERIC_SECRET = re.compile(
@@ -67,6 +71,12 @@ def unregister_exact_secret(value: str) -> None:
         _EXACT_SECRETS.discard(cleaned)
 
 
+def reset_exact_secrets_for_tests() -> None:
+    """Clear the in-memory exact-secret registry (hermetic tests only)."""
+    with _EXACT_LOCK:
+        _EXACT_SECRETS.clear()
+
+
 def _apply_exact_secrets(text: str) -> str:
     with _EXACT_LOCK:
         if not _EXACT_SECRETS:
@@ -92,7 +102,9 @@ def redact_credentials(text: str) -> str:
     redacted = _OAUTH_CODE_QUERY.sub(r"\1<REDACTED>", redacted)
     redacted = _OAUTH_STATE_QUERY.sub(r"\1<REDACTED>", redacted)
     redacted = _CODE_VERIFIER_QUERY.sub(r"\1<REDACTED>", redacted)
-    redacted = _JSON_OAUTH_STRING.sub(r"\1<REDACTED>\2", redacted)
+    redacted = _GOOGLE_AUTH_CODE.sub("<REDACTED>", redacted)
+    redacted = _JSON_OAUTH_DOUBLE.sub(r"\1<REDACTED>\2", redacted)
+    redacted = _JSON_OAUTH_SINGLE.sub(r"\1<REDACTED>\2", redacted)
     redacted = _ACCESS_TOKEN_QUERY.sub(r"\1<REDACTED>", redacted)
     redacted = _ENV_ASSIGNMENT.sub(r"\1=<REDACTED>", redacted)
     redacted = _GENERIC_SECRET.sub(r"\1=<REDACTED>", redacted)
