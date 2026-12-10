@@ -135,7 +135,7 @@ def test_csv_upload_total(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
 
 
 def test_refund_footer_does_not_flip_purchase_positive() -> None:
-    amounts = st.extract_amount_line_items(
+    amounts, _skipped = st.extract_amount_line_items(
         "Your Amazon.com order",
         "Order total $29.99. Request a refund within 30 days if needed.",
     )
@@ -143,12 +143,66 @@ def test_refund_footer_does_not_flip_purchase_positive() -> None:
 
 
 def test_partial_refund_counts_charge_and_refund() -> None:
-    amounts = st.extract_amount_line_items(
+    amounts, _skipped = st.extract_amount_line_items(
         "Your Amazon.com order",
         "Order total: $40.00. We processed a Refund amount: $5.00 for one item.",
     )
+    assert amounts is not None
     assert sum(amounts) == Decimal("35.00")
     assert Decimal("40.00") in amounts and Decimal("-5.00") in amounts
+
+
+def test_refund_notice_unlabeled_single_amount_is_negative() -> None:
+    amounts, skipped = st.extract_amount_line_items(
+        "Your refund from Amazon.com",
+        "We sent $12.50 back to your card.",
+    )
+    assert skipped == 0
+    assert amounts == [Decimal("-12.50")]
+
+
+def test_refund_notice_ambiguous_unlabeled_is_unreadable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    meta = {
+        "mail_eval_messages": [
+            {
+                "message_id": "r1",
+                "sender": "Amazon.com <refunds@amazon.example>",
+                "subject": "Your refund from Amazon.com",
+                "date": "2026-06-01T12:00:00+00:00",
+                "body": "Refund issued. $10.00 and $20.00 were adjusted on your order.",
+            },
+        ],
+    }
+    _env_from_meta({"HEARTH_NB_MAIL_READ_ENABLED": "1"}, monkeypatch)
+    reply = _turn("What did I spend on Amazon this year?", meta, data_dir=tmp_path)
+    assert reply is not None
+    assert "couldn't read amounts" in reply
+
+
+def test_distinct_order_ids_same_amount_both_count(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    meta = {
+        "mail_eval_messages": [
+            {
+                "message_id": "o1",
+                "sender": "Amazon.com <order-update@amazon.example>",
+                "subject": "Your Amazon.com order",
+                "date": "2026-06-10T12:00:00+00:00",
+                "body": "Order confirmation. Order #AMZ-20001. Order total $25.00.",
+            },
+            {
+                "message_id": "o2",
+                "sender": "Amazon.com <order-update@amazon.example>",
+                "subject": "Your Amazon.com order",
+                "date": "2026-06-11T12:00:00+00:00",
+                "body": "Order confirmation. Order number AMZ-20002. Order total $25.00.",
+            },
+        ],
+    }
+    _env_from_meta({"HEARTH_NB_MAIL_READ_ENABLED": "1"}, monkeypatch)
+    reply = _turn("What did I spend on Amazon this year?", meta, data_dir=tmp_path)
+    assert reply is not None
+    assert "$50.00" in reply
+    assert "2 receipt" in reply
 
 
 def test_dedupe_same_order_prefers_confirmation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -230,6 +284,34 @@ def test_non_finite_amount_skipped(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     reply = _turn("What did I spend on Amazon this year?", meta, data_dir=tmp_path)
     assert reply is not None
     assert "couldn't read amounts" in reply
+
+
+def test_non_finite_counts_in_skipped_when_other_receipts_parse(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    meta = {
+        "mail_eval_messages": [
+            {
+                "message_id": "n1",
+                "sender": "Amazon.com <order-update@amazon.example>",
+                "subject": "Your Amazon.com order",
+                "date": "2026-06-01T12:00:00+00:00",
+                "body": "Order total $NaN.",
+            },
+            {
+                "message_id": "g1",
+                "sender": "Amazon.com <order-update@amazon.example>",
+                "subject": "Your Amazon.com order",
+                "date": "2026-07-01T12:00:00+00:00",
+                "body": "Order total $8.00.",
+            },
+        ],
+    }
+    _env_from_meta({"HEARTH_NB_MAIL_READ_ENABLED": "1"}, monkeypatch)
+    reply = _turn("What did I spend on Amazon this year?", meta, data_dir=tmp_path)
+    assert reply is not None
+    assert "$8.00" in reply
+    assert "couldn't parse" in reply
 
 
 def test_unparsed_amounts_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

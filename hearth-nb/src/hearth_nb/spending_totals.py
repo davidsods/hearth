@@ -57,6 +57,7 @@ _CHARGE_LABEL = re.compile(
     r"[:\s]*\$?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2})?)",
 )
 _ANY_AMOUNT = re.compile(r"\$\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2})?)")
+_NONFINITE_AMOUNT = re.compile(r"(?i)\$\s*(NaN|Infinity|-Infinity|sNaN)\b")
 _ORDER_ID = re.compile(
     r"(?i)\b(?:order\s*(?:#|number|no\.?)\s*|order:\s*)([A-Z0-9][A-Z0-9\-]{5,})",
 )
@@ -229,20 +230,47 @@ def _charge_labeled_amounts(blob: str) -> list[Decimal]:
     return found
 
 
-def extract_amount_line_items(subject: str, body: str) -> list[Decimal]:
-    """Parse charge and refund labeled amounts; never infer refund from footer boilerplate."""
+def _nonfinite_labeled_hits(blob: str) -> int:
+    hits = len(_NONFINITE_AMOUNT.findall(blob))
+    for pattern in (_REFUND_LABEL, _CHARGE_LABEL):
+        for match in pattern.finditer(blob):
+            token = (match.group(1) or "").strip()
+            if token and _money_from_match(token) is None:
+                hits += 1
+    return hits
+
+
+def _unique_unlabeled_amounts(blob: str) -> list[Decimal]:
+    seen: set[Decimal] = set()
+    ordered: list[Decimal] = []
+    for match in _ANY_AMOUNT.finditer(blob):
+        amount = _money_from_match(match.group(1))
+        if amount is None or amount in seen:
+            continue
+        seen.add(amount)
+        ordered.append(amount)
+    return ordered
+
+
+def extract_amount_line_items(subject: str, body: str) -> tuple[list[Decimal] | None, int]:
+    """Parse charge/refund amounts. ``None`` means an ambiguous refund notice; second value is bad-token skips."""
     blob = f"{subject}\n{body}"
+    nonfinite_skips = _nonfinite_labeled_hits(blob)
     items = _refund_labeled_amounts(blob)
     items.extend(_charge_labeled_amounts(blob))
     if items:
-        return items
+        return items, nonfinite_skips
     if _is_refund_notice(subject, body):
-        return []
-    amounts = [_money_from_match(m.group(1)) for m in _ANY_AMOUNT.finditer(blob)]
-    amounts = [a for a in amounts if a is not None]
-    if not amounts:
-        return []
-    return [amounts[0]]
+        unlabeled = _unique_unlabeled_amounts(blob)
+        if len(unlabeled) == 1:
+            return [-abs(unlabeled[0])], nonfinite_skips
+        if len(unlabeled) > 1:
+            return None, nonfinite_skips
+        return [], nonfinite_skips
+    unlabeled = _unique_unlabeled_amounts(blob)
+    if not unlabeled:
+        return [], nonfinite_skips
+    return [unlabeled[0]], nonfinite_skips
 
 
 def _order_id_from_blob(subject: str, body: str) -> str | None:
@@ -313,13 +341,14 @@ def _dedupe_mail_candidates(rows: list[_MailLineCandidate]) -> tuple[list[Parsed
                 ParsedReceipt(amount=amount, on_date=canonical.on_date, source=canonical.source, label=label)
             )
 
+    without_order_receipts: list[ParsedReceipt] = []
     for row in without_order:
         for amount in row.amounts:
-            parsed.append(
+            without_order_receipts.append(
                 ParsedReceipt(amount=amount, on_date=row.on_date, source=row.source, label=row.label)
             )
 
-    parsed = _dedupe_fallback_by_amount_date(parsed)
+    parsed.extend(_dedupe_fallback_by_amount_date(without_order_receipts))
     return parsed, skipped
 
 
@@ -401,6 +430,7 @@ async def _aggregate_from_mail(request: SpendingRequest, window: tuple[date | No
 
     candidates: list[_MailLineCandidate] = []
     matched_unreadable = 0
+    skipped_nonfinite = 0
     for row in mail_result.messages:
         header_blob = f"{row.sender}\n{row.subject}\n{row.snippet}"
         if not _merchant_matches(request.merchant, header_blob):
@@ -424,9 +454,14 @@ async def _aggregate_from_mail(request: SpendingRequest, window: tuple[date | No
         if source is None:
             matched_unreadable += 1
             continue
-        amounts = extract_amount_line_items(full.subject, full.body)
-        if not amounts:
+        amounts, bad_tokens = extract_amount_line_items(full.subject, full.body)
+        skipped_nonfinite += bad_tokens
+        if amounts is None:
             matched_unreadable += 1
+            continue
+        if not amounts:
+            if bad_tokens == 0:
+                matched_unreadable += 1
             continue
         label = _safe_line(full.subject, limit=80) or "Receipt"
         candidates.append(
@@ -450,7 +485,7 @@ async def _aggregate_from_mail(request: SpendingRequest, window: tuple[date | No
         end=end,
         total=total,
         receipts=tuple(parsed),
-        skipped_unparsed=skipped,
+        skipped_unparsed=skipped + skipped_nonfinite,
         matched_unreadable=matched_unreadable,
         source_kind="mail",
     )
@@ -525,9 +560,13 @@ def _aggregate_from_table(
         on_date = _parse_table_date(row[date_col]) if date_col is not None and date_col < len(row) else None
         if not _date_in_range(on_date, start, end):
             continue
-        amount = _money_from_match(row[amount_col].replace("$", "").strip())
+        raw_amount = row[amount_col].replace("$", "").strip()
+        amount = _money_from_match(raw_amount)
         if amount is None:
-            matched_unreadable += 1
+            if raw_amount:
+                skipped += 1
+            else:
+                matched_unreadable += 1
             continue
         label = _safe_line(merchant_cell, limit=80) or "Row"
         parsed.append(
@@ -577,10 +616,11 @@ def _format_money(value: Decimal) -> str:
 def format_spending_reply(agg: SpendingAggregate) -> str:
     merchant = _safe_line(agg.merchant, limit=60) or "that merchant"
     if not agg.receipts:
-        if agg.matched_unreadable > 0:
+        unreadable = agg.matched_unreadable + agg.skipped_unparsed
+        if unreadable > 0:
             noun = "row(s)" if agg.source_kind == "csv" else "receipt(s)"
             return (
-                f"I found {agg.matched_unreadable} matching {noun} from {merchant} for {agg.period_label}, "
+                f"I found {unreadable} matching {noun} from {merchant} for {agg.period_label}, "
                 "but couldn't read amounts from them."
             )
         return f"I didn't find any receipts from {merchant} for {agg.period_label}."
