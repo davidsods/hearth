@@ -35,7 +35,7 @@ _MSG_PERMISSION = (
     "then Reminders, and allow Hearth."
 )
 _MSG_UNAVAILABLE = (
-    "Reminders aren't available right now. Turn on Hearth reminders or Apple Reminders in settings."
+    "I can't set reminders right now. Turn on Hearth reminders or Apple Reminders in settings."
 )
 _MSG_ASK_BACKEND = (
     "Do you want this in Hearth's reminders or the Apple Reminders app? "
