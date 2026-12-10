@@ -55,10 +55,15 @@ def apply_apple_reminders_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     _clear_gate_cache()
     if meta.get("apple_reminders_eval_flag_off"):
         os.environ.pop("HEARTH_NB_APPLE_REMINDERS_ENABLED", None)
-    for key in ("HEARTH_NB_REMINDERS_ENABLED",):
+    for key in ("HEARTH_NB_REMINDERS_ENABLED", "HEARTH_NB_DENIED_REPLY_ENABLED"):
         if key in meta:
             _ENV_BACKUP[key] = os.environ.get(key)
             os.environ[key] = str(meta[key])
+    if "HEARTH_NB_DENIED_REPLY_ENABLED" not in _ENV_BACKUP:
+        _ENV_BACKUP["HEARTH_NB_DENIED_REPLY_ENABLED"] = os.environ.get(
+            "HEARTH_NB_DENIED_REPLY_ENABLED"
+        )
+        os.environ["HEARTH_NB_DENIED_REPLY_ENABLED"] = "0"
     perm = str(meta.get("apple_reminders_eval_permission") or "granted")
     _RUNNER = FakeAppleRemindersBackend(permission=perm)
     set_apple_reminders_backend_for_tests(_RUNNER)

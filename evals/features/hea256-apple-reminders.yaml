@@ -148,6 +148,7 @@ cases:
     inputs: {prompt: remind me to call mom}
     metadata:
       HEARTH_NB_REMINDERS_ENABLED: "0"
+      apple_reminders_eval_flag_off: true
       apple_reminders_eval_fixture: true
       mock_call_tools: []
       mock_reply: ok
