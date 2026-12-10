@@ -1,0 +1,40 @@
+# HEA-57 voice note conversion + immediate Telegram replies (nb full-agent hermetic).
+# Twin: hearth-nb/tests/test_hea57_voice_convert.py
+name: hea57-voice-convert
+cases:
+  - name: voice-setup-reply
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_eval_scenario: no_transcriber
+      voice_path: evals/fixtures/voice/silence.ogg
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [setup-voice-whisper]
+          forbid_substrings: [couldn't read that voice note]
+  - name: voice-unreadable-reply
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_eval_scenario: conversion_failed
+      voice_path: evals/fixtures/voice/silence.ogg
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["couldn't read that voice note"]
+          forbid_substrings: [setup-voice-whisper]
+  - name: voice-whisper-failed-reply
+    inputs: {prompt: "(ignored voice eval)"}
+    metadata:
+      flag: HEARTH_NB_VOICE_ENABLED
+      voice_eval_fixture: true
+      voice_eval_scenario: whisper_failed
+      voice_path: evals/fixtures/voice/silence.ogg
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [whisper-cli]
+          forbid_substrings: [could not make out any speech]

@@ -13,7 +13,10 @@ from hearth_nb.voice.transcribe import (
     MAX_VOICE_BYTES,
     MAX_VOICE_DURATION_SEC,
     TranscriptionResult,
+    VoiceConversionFailed,
+    VoiceConversionUnavailable,
     VoiceTranscriber,
+    WhisperTranscriptionFailed,
     is_low_confidence,
     resolve_voice_transcriber,
 )
@@ -39,6 +42,9 @@ VOICE_EMPTY_TRANSCRIPT_REPLY = (
 )
 VOICE_TRANSCRIBE_FAILED_REPLY = (
     "Local transcription failed. Check whisper-cli and HEARTH_NB_WHISPER_MODEL, then try again."
+)
+VOICE_UNREADABLE_REPLY = (
+    "I couldn't read that voice note. Try again or type your message."
 )
 
 
@@ -67,6 +73,15 @@ async def prepare_voice_turn(
         return None, {}, VOICE_SETUP_REPLY
     try:
         result: TranscriptionResult = await engine.transcribe_file(download_path)
+    except VoiceConversionUnavailable:
+        logger.warning("Telegram voice conversion unavailable")
+        return None, {}, VOICE_SETUP_REPLY
+    except VoiceConversionFailed:
+        logger.warning("Telegram voice conversion failed for file")
+        return None, {}, VOICE_UNREADABLE_REPLY
+    except WhisperTranscriptionFailed:
+        logger.warning("Telegram voice whisper-cli failed")
+        return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
     except Exception:
         logger.warning("Telegram voice transcription failed", exc_info=True)
         return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
