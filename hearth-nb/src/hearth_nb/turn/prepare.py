@@ -49,6 +49,9 @@ async def prepare_turn_context(
     provider: Any | None = None,
 ) -> tuple[TurnContext, str | None, bool, str | None]:
     """Return context and an optional approval-pending reply (handled outside main trace)."""
+    from hearth_nb.turn.handlers.list_read import set_turn_document_or_file_context
+
+    set_turn_document_or_file_context(False)  # early returns below have no document/file context
     from hearth_nb.skills import loader as skill_loader
 
     history = (
@@ -345,6 +348,7 @@ async def prepare_turn_context(
         if nb_reminders_enabled()
         else source_message_id
     )
+    set_turn_document_or_file_context(doc_view is not None or bool(file_context))
     set_reminder_turn_context(
         ReminderTurnContext(
             chat_id=chat_id,

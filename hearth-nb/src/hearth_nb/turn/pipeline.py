@@ -18,6 +18,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "watch_early",
         "meal_early",
         "list_add_early",
+        "list_read_early",
         "mail_draft_early",
         "package_tracking_early",
         "organize_files_early",
@@ -110,6 +111,11 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         list_add_handler = by_name["list_add_early"]
         early = await _run_matched_handler(ctx, list_add_handler)
+        if early is not None:
+            return early
+
+        list_read_handler = by_name["list_read_early"]
+        early = await _run_matched_handler(ctx, list_read_handler)
         if early is not None:
             return early
 

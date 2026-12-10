@@ -126,6 +126,13 @@ _LIST_WRITE_CLAIM = re.compile(
     r")",
     re.IGNORECASE | re.DOTALL,
 )
+_LIST_READ_CLAIM = re.compile(
+    r"\blist\b.{0,80}\b(?:has|have|contains?|includes?|is\s+(?:currently\s+)?empty)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_LIST_WRITE_VERB = re.compile(
+    r"\b(?:add|added|remove|removed|delete|deleted|clear|cleared|put)\b", re.IGNORECASE
+)
 _BARE_DONE = re.compile(r"\s*(?:all\s+)?done[.!]?\s*", re.IGNORECASE)
 
 _NEGATIVE_RESULT = (
@@ -590,6 +597,26 @@ def reply_claims_list_write(reply: str) -> bool:
     return _claim_present(reply, _LIST_WRITE_CLAIM)
 
 
+def reply_claims_list_read(reply: str) -> bool:
+    return _claim_present(reply, _LIST_READ_CLAIM)
+
+
+def _actual_list_read_reply(user_text: str) -> str | None:
+    """Return the stored named-list content for an unbacked read claim."""
+    from hearth_nb.turn.handlers.list_read import list_name_from_read_request, read_list_reply
+
+    list_name = list_name_from_read_request(user_text)
+    if not list_name:
+        return None
+    try:
+        from hearth_nb.tools.lists import _cid
+
+        return read_list_reply(chat_id=_cid(), list_name=list_name)
+    except Exception:
+        logger.debug("could not read named list for verification", exc_info=True)
+        return None
+
+
 def _bare_done(reply: str) -> bool:
     return bool(_BARE_DONE.fullmatch(reply or ""))
 
@@ -963,6 +990,10 @@ def verify_claimed_actions(
         rec.name in _LIST_WRITE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
     )
+    list_read_ok = any(
+        rec.name == "read_list" and rec.status == "ok" and _catalog_real(rec.name)
+        for rec in tool_results
+    )
     lookups = [rec for rec in _lookup_records(tool_results) if not _negative_result(rec.content)]
     lookup_ok = bool(lookups)
     page_ok = any(_has_page_text(rec.content) for rec in lookups)
@@ -987,6 +1018,35 @@ def verify_claimed_actions(
     )
     if list_claimed and not list_write_ok and not _honest(text, "list"):
         corrections.append(("list", _unbacked_list_message(), "no_successful_list_write"))
+
+    from hearth_nb.turn.handlers.list_read import (
+        list_name_from_read_request,
+        mentions_other_domain,
+        turn_has_document_or_file_context,
+    )
+
+    invoked_names = {rec.name for rec in tool_results}
+    list_read_requested = (
+        list_name_from_read_request(user_text) is not None
+        and not _LIST_WRITE_VERB.search(user_text or "")
+        and not mentions_other_domain(user_text)
+        and not turn_has_document_or_file_context()
+        and not (invoked_names - LIST_TOOL_NAMES)
+    )
+    if (
+        list_read_requested
+        and reply_claims_list_read(text)
+        and not list_read_ok
+        and _catalog_real("read_list")
+    ):
+        actual = _actual_list_read_reply(user_text)
+        corrections.append(
+            (
+                "list_read",
+                actual or "I couldn't read that list.",
+                "no_successful_list_read" if actual else "list_read_unresolved",
+            )
+        )
 
     delete_claimed = reply_claims_delete_action(text) or (
         _bare_done(text) and _user_wants_delete_action(user_text)
@@ -1092,6 +1152,7 @@ def verify_claimed_actions(
     order = {
         "send": 0,
         "list": 0,
+        "list_read": 0,
         "delete": 0,
         "reminder_complete": 0,
         "reminder_update": 0,
