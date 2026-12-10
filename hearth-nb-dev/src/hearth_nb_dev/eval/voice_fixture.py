@@ -44,6 +44,11 @@ def _make_run_handler(scenario: str):
     return _run
 
 
+def _start(patcher: Any) -> None:
+    patcher.start()
+    _PATCHERS.append(patcher)
+
+
 def apply_voice_eval_fixture(meta: Mapping[str, Any] | None, *, work_dir: Path | None = None) -> bool:
     if not meta or not meta.get("voice_eval_fixture"):
         return False
@@ -53,23 +58,20 @@ def apply_voice_eval_fixture(meta: Mapping[str, Any] | None, *, work_dir: Path |
     clear_voice_eval_fixture()
     root = work_dir or Path("/tmp/hearth-voice-eval")
     if scenario == "no_transcriber":
-        _PATCHERS.append(
-            patch("hearth_nb.voice.telegram_voice.resolve_voice_transcriber", return_value=None).start()
-        )
+        _start(patch("hearth_nb.voice.telegram_voice.resolve_voice_transcriber", return_value=None))
         return True
     cli, model = _stash_tools(root)
     transcriber = WhisperCliTranscriber(cli, model)
-    _PATCHERS.append(
-        patch("hearth_nb.voice.telegram_voice.resolve_voice_transcriber", return_value=transcriber).start()
-    )
-    _PATCHERS.append(patch("hearth_nb.voice.transcribe.afconvert_available", return_value=True).start())
+    _start(patch("hearth_nb.voice.telegram_voice.resolve_voice_transcriber", return_value=transcriber))
+    _start(patch("hearth_nb.voice.transcribe.afconvert_available", return_value=True))
     if scenario == "conversion_failed":
-        _PATCHERS.append(
-            patch("hearth_nb.voice.transcribe.shutil.which", side_effect=lambda n: "/bin/ffmpeg" if n == "ffmpeg" else None).start()
+        _start(
+            patch(
+                "hearth_nb.voice.transcribe.shutil.which",
+                side_effect=lambda n: "/bin/ffmpeg" if n == "ffmpeg" else None,
+            )
         )
-    _PATCHERS.append(
-        patch("hearth_nb.voice.transcribe.subprocess.run", side_effect=_make_run_handler(scenario)).start()
-    )
+    _start(patch("hearth_nb.voice.transcribe.subprocess.run", side_effect=_make_run_handler(scenario)))
     return True
 
 
