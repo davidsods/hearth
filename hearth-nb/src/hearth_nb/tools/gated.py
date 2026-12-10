@@ -204,6 +204,17 @@ class ApprovalGatedTool(Tool):
             if blocked is not None:
                 return ToolResult(blocked)
         stored = dict(kwargs)
+        if self._inner.name == "update_reminder":
+            # The turn text is gone by the time of "yes": bind the due time now.
+            from hearth_nb.reminders.runtime import default_user_timezone, resolve_due_time
+
+            due = resolve_due_time(
+                user_text=str(stored.get("_hearth_user_turn_text") or ""),
+                due_iso=stored.get("due_iso"),
+                tz_name=default_user_timezone(),
+            )
+            if not isinstance(due, str):
+                stored["due_iso"] = due.due_at_utc.isoformat()
         if self._inner.name == _ORGANIZE_TOOL_NAME:
             from hearth_nb.file_organize import attach_bound_plan_to_payload
             from hearth_nb.file_organize_errors import FileOrganizeValidationError

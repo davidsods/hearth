@@ -20,7 +20,10 @@ from hearth_nb.apple_reminders_idempotency import (
     finish_apple_reminder_write,
 )
 from hearth_nb.flags import flag_env_value
-from hearth_nb.reminders.routing import user_message_requests_reminder_action
+from hearth_nb.reminders.routing import (
+    user_message_requests_reminder_action,
+    user_message_requests_reminder_create,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +97,9 @@ def classify_reminder_backend_route(text: str) -> str:
     apple = nb_apple_reminders_enabled()
     if not hearth and not apple:
         return "unavailable"
+    # List/cancel/complete/update use hearth SQLite tools only (HEA-256 adds via EventKit).
+    if not user_message_requests_reminder_create(text):
+        return "hearth" if hearth else "unavailable"
     if hearth and apple:
         if mentions_apple_reminders(text):
             return "apple"

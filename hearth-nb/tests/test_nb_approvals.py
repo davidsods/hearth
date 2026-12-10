@@ -27,6 +27,8 @@ GATED = [
     ("send_outbound_message", {"recipient": "Sam", "body": "hi"}),
     ("run_shortcut", {"name": "Hearth Test"}),
     ("cancel_reminder", {"text_match": "dentist"}),
+    ("update_reminder", {"text_match": "dentist", "new_title": "orthodontist"}),
+    ("complete_reminder", {"text_match": "dentist"}),
     ("clear_list", {"list_name": "groceries"}),
 ]
 
