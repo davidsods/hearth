@@ -459,7 +459,6 @@ class EventKitAppleRemindersBackend:
             return _MSG_PERMISSION
         try:
             import EventKit  # type: ignore[import-not-found]
-            from Foundation import NSDate  # type: ignore[import-not-found]
         except ImportError:
             return "EventKit bindings missing (pyobjc-framework-EventKit, MIT)."
         store = EventKit.EKEventStore.alloc().init()
