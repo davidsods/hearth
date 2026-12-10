@@ -78,6 +78,7 @@ def test_handler_order_pinned() -> None:
         "mail_draft_early",
         "meeting_prep_early",
         "package_tracking_early",
+        "spending_totals_early",
         "organize_files_early",
         "directions_early",
         "apple_reminders_early",
@@ -123,6 +124,14 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
         monkeypatch.setattr("hearth_nb.package_tracking.handle_package_turn", _package_reply)
         ctx.user_text = "where's my package? 1Z999AA10123456784"
+    if handler_name == "spending_totals_early":
+        monkeypatch.setenv("HEARTH_NB_SPENDING_TOTALS_ENABLED", "1")
+
+        async def _spending_reply(*_a, **_k):
+            return "Spending on Amazon for calendar year 2026: $10.00 across 1 receipt(s)."
+
+        monkeypatch.setattr("hearth_nb.spending_totals.handle_spending_totals_turn", _spending_reply)
+        ctx.user_text = "What did I spend on Amazon this year?"
     if handler_name == "organize_files_early":
         monkeypatch.setenv("HEARTH_NB_ORGANIZE_FILES_ENABLED", "1")
         monkeypatch.setattr(
@@ -225,6 +234,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         "mail_draft_early",
         "meeting_prep_early",
         "package_tracking_early",
+        "spending_totals_early",
         "organize_files_early",
         "directions_early",
         "notebook_early",

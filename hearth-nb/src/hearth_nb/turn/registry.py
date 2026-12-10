@@ -19,6 +19,7 @@ from hearth_nb.turn.handlers.meal import MealHandler
 from hearth_nb.turn.handlers.meeting_prep import MeetingPrepHandler
 from hearth_nb.turn.handlers.organize_files import OrganizeFilesHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
+from hearth_nb.turn.handlers.spending_totals import SpendingTotalsHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
 from hearth_nb.turn.handlers.research import ResearchHandler
@@ -44,6 +45,7 @@ _HANDLERS: tuple[Handler, ...] = (
     MailDraftHandler(),
     MeetingPrepHandler(),
     PackageTrackingHandler(),
+    SpendingTotalsHandler(),
     OrganizeFilesHandler(),
     DirectionsHandler(),
     AppleRemindersEarlyHandler(),

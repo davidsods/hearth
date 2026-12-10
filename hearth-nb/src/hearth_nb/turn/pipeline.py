@@ -22,6 +22,7 @@ _BEFORE_FETCH_HANDLER_NAMES = frozenset(
         "reminder_early",
         "mail_draft_early",
         "package_tracking_early",
+        "spending_totals_early",
         "organize_files_early",
     }
 )
@@ -132,6 +133,11 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
 
         package_handler = by_name["package_tracking_early"]
         early = await _run_matched_handler(ctx, package_handler)
+        if early is not None:
+            return early
+
+        spending_handler = by_name["spending_totals_early"]
+        early = await _run_matched_handler(ctx, spending_handler)
         if early is not None:
             return early
 

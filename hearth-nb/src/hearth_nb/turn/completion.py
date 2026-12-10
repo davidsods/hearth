@@ -141,6 +141,14 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
 
             mark_send_trace_user_message_redacted(ctx.traced)
             traced_final = redact_send_trace_final_reply(final, is_send_turn=True)
+        elif hook is not None:
+            from hearth_nb.spending_totals_privacy import (
+                redact_spending_totals_trace_final_reply,
+                spending_totals_tools_invoked,
+            )
+
+            if spending_totals_tools_invoked(hook.tools_invoked):
+                traced_final = redact_spending_totals_trace_final_reply(final)
         ctx.traced.final_reply = traced_final
         if result.tools_invoked is not None:
             ctx.traced.tools_invoked = list(result.tools_invoked)

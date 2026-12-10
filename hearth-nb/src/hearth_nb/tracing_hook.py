@@ -334,9 +334,12 @@ class TracingHook(AgentHook):
         if text_len is not None:
             attrs["text_len"] = int(text_len)
         if result:
-            attrs["result"] = redact_send_tool_trace_text(
+            redacted = redact_send_tool_trace_text(
                 traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
             )
+            from hearth_nb.spending_totals_privacy import redact_spending_totals_tool_trace_text
+
+            attrs["result"] = redact_spending_totals_tool_trace_text(traced, redacted)
         self._insert_span(
             name="running tool",
             kind="tool",
