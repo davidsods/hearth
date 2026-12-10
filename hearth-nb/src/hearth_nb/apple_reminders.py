@@ -324,24 +324,18 @@ def build_ns_date_components_for_due_at(due_at: datetime, tz: ZoneInfo) -> objec
     """Build Foundation NSDateComponents for EventKit (macOS only)."""
     if sys.platform != "darwin":
         raise RuntimeError("NSDateComponents require macOS")
-    from Foundation import NSCalendar, NSDate  # type: ignore[import-not-found]
+    from Foundation import NSDateComponents, NSTimeZone  # type: ignore[import-not-found]
 
-    local = due_at.astimezone(tz)
-    ns_date = NSDate.dateWithTimeIntervalSince1970_(local.timestamp())
-    calendar = NSCalendar.currentCalendar()
-    try:
-        calendar.setTimeZone_(str(tz))
-    except Exception:
-        pass
-    units = (
-        getattr(NSCalendar, "NSCalendarUnitYear", 1 << 1)
-        | getattr(NSCalendar, "NSCalendarUnitMonth", 1 << 2)
-        | getattr(NSCalendar, "NSCalendarUnitDay", 1 << 3)
-        | getattr(NSCalendar, "NSCalendarUnitHour", 1 << 4)
-        | getattr(NSCalendar, "NSCalendarUnitMinute", 1 << 5)
-        | getattr(NSCalendar, "NSCalendarUnitSecond", 1 << 6)
-    )
-    return calendar.componentsFromDate_(units, ns_date)
+    fields = due_at_to_component_fields(due_at, tz)
+    comps = NSDateComponents.alloc().init()
+    comps.setYear_(fields.year)
+    comps.setMonth_(fields.month)
+    comps.setDay_(fields.day)
+    comps.setHour_(fields.hour)
+    comps.setMinute_(fields.minute)
+    comps.setSecond_(fields.second)
+    comps.setTimeZone_(NSTimeZone.timeZoneWithName_(str(tz)))
+    return comps
 
 
 class AppleRemindersBackend(Protocol):
