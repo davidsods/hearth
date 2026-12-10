@@ -799,6 +799,23 @@ def _user_wants_send(text: str) -> bool:
     return "message to" in low
 
 
+def _reminder_verify_turn(user_text: str, invoked_names: set[str]) -> bool:
+    """True when a false reminder set/cancel claim should be corrected (HEA-179)."""
+    from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES, user_message_requests_reminder_action
+    from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
+
+    if turn_has_document_or_file_context():
+        return False
+    if not user_message_requests_reminder_action(user_text):
+        return False
+    low = (user_text or "").lower()
+    if re.search(r"\bcalendar\b", low) and "remind" not in low:
+        return False
+    if invoked_names - REMINDER_TOOL_NAMES:
+        return False
+    return _catalog_real("add_reminder") or _catalog_real("cancel_reminder")
+
+
 def _user_wants_reminder(text: str) -> bool:
     low = (text or "").lower()
     if "remind" not in low:
@@ -1026,6 +1043,7 @@ def verify_claimed_actions(
     )
 
     invoked_names = {rec.name for rec in tool_results}
+    reminder_verify_turn = _reminder_verify_turn(user_text, invoked_names)
     list_read_requested = (
         list_name_from_read_request(user_text) is not None
         and not _LIST_WRITE_VERB.search(user_text or "")
@@ -1058,7 +1076,8 @@ def verify_claimed_actions(
         and not (list_claimed and _user_wants_list_write(user_text))
     ):
         honest_kind = _delete_honest_kind(user_text, text)
-        if not _honest(text, honest_kind):
+        scoped = honest_kind != "reminder_cancel" or reminder_verify_turn
+        if scoped and not _honest(text, honest_kind):
             msg, cause = _unbacked_delete_reply(user_text, text)
             corrections.append(("delete", msg, cause))
 
@@ -1081,7 +1100,12 @@ def verify_claimed_actions(
     reminder_claimed = reply_claims_reminder_set(text) or (
         _bare_done(text) and _user_wants_reminder(user_text)
     )
-    if reminder_claimed and not reminder_set_ok and not _honest(text, "reminder"):
+    if (
+        reminder_verify_turn
+        and reminder_claimed
+        and not reminder_set_ok
+        and not _honest(text, "reminder")
+    ):
         corrections.append(("reminder", _unbacked_reminder_message(), "no_successful_reminder"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (

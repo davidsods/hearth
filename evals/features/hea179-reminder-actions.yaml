@@ -1,0 +1,52 @@
+# HEA-179: deterministic reminder create/list/cancel and honest claim verification.
+name: hea179-reminder-actions
+cases:
+  - name: create-calls-add-reminder-once
+    inputs: {prompt: "Remind me at 9 about the dentist"}
+    metadata:
+      source: HEA-179
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      mock_call_tools: [list_reminders]
+      mock_reply: "Reminder is set for tomorrow."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [add_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Reminder set"]
+
+  - name: list-my-reminders
+    inputs: {prompt: "list my reminders"}
+    metadata:
+      source: HEA-179
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      mock_call_tools: [add_reminder]
+      mock_reply: "You have no reminders."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_reminders], forbidden_tools: [add_reminder]}
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["No open reminders"]}
+
+  - name: false-create-claim-corrected
+    inputs: {prompt: "remind me at 9 about the dentist and also tell me a joke"}
+    metadata:
+      source: HEA-179
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: [list_reminders]
+      mock_reply: "Reminder is set for tomorrow."
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [add_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["didn't set a reminder"]
+
+  - name: flag-off-unchanged-stub
+    inputs: {prompt: "Remind me at 9 about the dentist"}
+    metadata:
+      source: HEA-179
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "Reminder is set."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["can't set reminders yet"]

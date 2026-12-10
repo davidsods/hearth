@@ -20,7 +20,10 @@ _USER_CANCEL = "Cancel the reminder about the dentist"
 _FALSE_CANCEL = "Reminder cancelled."
 
 
-def test_false_cancel_claim_with_only_list_reminders_is_replaced() -> None:
+def test_false_cancel_claim_with_only_list_reminders_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
     records = [
         ToolResultRecord("list_reminders", "2 reminder(s):\n- dentist (id=abc12345)", "ok"),
     ]
@@ -29,7 +32,10 @@ def test_false_cancel_claim_with_only_list_reminders_is_replaced() -> None:
     assert verify_claimed_actions(_USER_CANCEL, out, tool_results=records) == out
 
 
-def test_general_delete_claim_without_cancel_tool_is_replaced() -> None:
+def test_general_delete_claim_without_cancel_tool_is_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "true")
     user = "Cancel the reminder about the dentist"
     reply = "Done — I've removed it from your list."
     records = [ToolResultRecord("list_reminders", "1 reminder(s):\n- dentist", "ok")]

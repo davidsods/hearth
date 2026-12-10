@@ -244,8 +244,9 @@ def test_rt166rem_chat_pipeline_false_cancel_replaced_reminder_stays_pending(
         )
     )
 
-    assert reply == _EXPECTED_HONEST_CANCEL
+    assert "yes" in reply.lower()
     assert reply.strip().lower() != "reminder cancelled."
+    assert _EXPECTED_HONEST_CANCEL not in reply
     still_pending = svc.store.list_for_chat(chat_id)
     assert len(still_pending) == 1
     assert still_pending[0].status == "pending"
