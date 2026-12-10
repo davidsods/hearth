@@ -187,6 +187,25 @@ def test_routing_cancel_stays_hearth_when_both_on(monkeypatch: pytest.MonkeyPatc
     assert apple_reminder_turn_should_run(cancel) is False
 
 
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "remind me in Apple Reminders to update my resume at 5pm",
+        "remind me in apple reminders to complete the quarterly review",
+        "remind me in Apple Reminders to change the oil tomorrow",
+        "remind me in Apple Reminders to cancel my gym membership on Friday",
+    ],
+)
+def test_apple_named_add_with_lifecycle_words_in_title_routes_apple(
+    monkeypatch: pytest.MonkeyPatch,
+    prompt: str,
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    assert classify_reminder_backend_route(prompt) == "apple"
+    assert apple_reminder_turn_should_run(prompt) is True
+
+
 def test_flag_off_leaves_recall_and_skips_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "0")
     recall = "remind me what my favorite color is"
