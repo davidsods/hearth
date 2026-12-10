@@ -56,7 +56,7 @@ def apply_apple_reminders_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     _flag = "HEARTH_NB_APPLE_REMINDERS_ENABLED"
     if meta.get("apple_reminders_eval_flag_off"):
         os.environ.pop(_flag, None)
-    elif meta.get("flag") == _flag or meta.get("apple_reminders_eval_fixture"):
+    elif meta.get("flag") == _flag:
         _ENV_BACKUP.setdefault(_flag, os.environ.get(_flag))
         os.environ[_flag] = "1"
     for key in ("HEARTH_NB_REMINDERS_ENABLED", "HEARTH_NB_DENIED_REPLY_ENABLED"):
