@@ -61,8 +61,13 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
             return reply
 
         file_read = ctx.handler_notes.get("file_read_turn")
+        searched = getattr(file_read, "searched", False)
         if file_read is not None and getattr(file_read, "reply", None) is not None:
             from hearth_nb.turn.protocol import HandlerResult
+
+            if searched:
+                update_turn(tools_invoked=["search_local_files"])
+                trace_db.update_turn(tools_invoked=["search_local_files"])
 
             return await complete_handler_path(
                 ctx,
@@ -94,6 +99,8 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
             return early
 
         await bind_trace_hooks(ctx)
+        if searched:
+            ctx.tracing_hook.record_deterministic_tool("search_local_files", status="ok")
 
         meal_handler = by_name["meal_early"]
         early = await _run_matched_handler(ctx, meal_handler)

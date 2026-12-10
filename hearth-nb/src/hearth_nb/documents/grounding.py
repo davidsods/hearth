@@ -339,6 +339,10 @@ def enforce_document_answer_grounding(
     allow_retry: bool = True,
 ) -> tuple[str, bool]:
     """Strip invented strings; return (reply, needs_model_retry)."""
+    # gpt-oss retypes "-" as U+2010/U+2011, so identifiers copied from the file stop matching it.
+    for dash in ("\u2010", "\u2011"):
+        if dash not in document_excerpt:
+            reply = (reply or "").replace(dash, "-")
     if reply_is_dangling_claim(reply):
         if allow_retry:
             return (reply or "").strip(), True
