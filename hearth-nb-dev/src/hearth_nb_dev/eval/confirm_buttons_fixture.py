@@ -58,6 +58,20 @@ def _mark_delivered_with_buttons(chat_id: str, meta: Mapping[str, Any]) -> None:
     )
 
 
+def _reset_confirm_delivered(gate: Any, pending: Any) -> None:
+    """Clear delivery markers so gate checks are not affected by the preturn path."""
+    row = gate._approval_row_by_id(pending.action_id)  # noqa: SLF001
+    if row is None:
+        return
+    store = gate._approval_store_for(pending.action_type) or gate._organize_store  # noqa: SLF001
+    if store is None:
+        return
+    extra = dict(row.extra)
+    extra.pop("confirm_delivered_at", None)
+    extra["confirm_shown"] = False
+    store.update_extra(pending.action_id, extra)
+
+
 def _expire_pending(chat_id: str) -> None:
     gate = _eval_gate()
     pending = gate.get_pending(str(chat_id))
@@ -97,6 +111,8 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
         pending = gate.get_pending(str(chat_id))
         if pending is None or not pending.action_id:
             return HearthEvalOutput(reply="no_pending", tools_invoked=[])
+        _reset_confirm_delivered(gate, pending)
+        pending = gate.get_pending(str(chat_id)) or pending
         boilerplate = (
             f"I need your approval before I do this ({pending.impact.value}):\n"
             f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."

@@ -135,6 +135,15 @@ def test_eval_yaml(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         )
         reply = f"{first}\n---\n{second}"
     elif prompt == "__check_delivered_after_preturn__":
+        row = gate._approval_row_by_id(approval_id)  # noqa: SLF001
+        if row is not None:
+            store = gate._approval_store_for(pending.action_type) or gate._organize_store  # noqa: SLF001
+            if store is not None:
+                extra = dict(row.extra)
+                extra.pop("confirm_delivered_at", None)
+                extra["confirm_shown"] = False
+                store.update_extra(approval_id, extra)
+        pending = gate.get_pending("eval") or pending
         boilerplate = (
             f"I need your approval before I do this ({pending.impact.value}):\n"
             f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
