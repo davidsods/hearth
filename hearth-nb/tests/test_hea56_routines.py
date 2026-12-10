@@ -46,9 +46,7 @@ def _gate(tmp_path: Path, routines: Routines) -> ApprovalGate:
 
 def _say(routines: Routines, gate: ApprovalGate, text: str, message_id: str = "1") -> str | None:
     if gate.has_pending("c"):
-        from approval_test_helpers import handle_user_reply_with_delivery
-
-        return handle_user_reply_with_delivery(gate, "c", text)
+        return gate.handle_user_reply("c", text)
     return routines.reply(text, chat_id="c", gate=gate, message_id=message_id)
 
 
@@ -66,10 +64,8 @@ def test_eval_cases_through_chat(case: dict, tmp_path: Path) -> None:
         data_dir=tmp_path / "data",
     )
     gate = _gate(tmp_path, Routines(settings.data_dir))
-    from approval_test_helpers import simulate_confirm_delivered_before_user_reply
 
     for i, turn in enumerate(case["turns"]):
-        simulate_confirm_delivered_before_user_reply(gate, "c", turn["say"])
         reply = asyncio.run(
             chat(turn["say"], settings=settings, approval_gate=gate, chat_id="c", source_message_id=str(i))
         )
@@ -122,12 +118,10 @@ def test_hea56_management_is_private_to_owning_chat(tmp_path: Path) -> None:
     def say(text: str, chat_id: str = "c") -> str | None:
         return routines.reply(text, chat_id=chat_id, gate=gate, message_id="10")
 
-    from approval_test_helpers import handle_user_reply_with_delivery
-
     say("when I say gym, log it")
-    handle_user_reply_with_delivery(gate, "c", "yes")
+    gate.handle_user_reply("c", "yes")
     say("when I say swim, log it", "other")
-    handle_user_reply_with_delivery(gate, "other", "yes")
+    gate.handle_user_reply("other", "yes")
     skill = routines.skills.create_draft(
         name="Playbook", description="A plain skill",
         instructions_md=RoutineSpec(chat_id="c", tool="add_to_list", phrase="playbook").model_dump_json(),

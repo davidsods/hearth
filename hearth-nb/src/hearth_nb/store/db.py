@@ -127,6 +127,9 @@ def reset_hearth_db_cache_for_tests() -> None:
         for handle in _HANDLES.values():
             handle.close()
         _HANDLES.clear()
+    from hearth_nb.document_memory import reset_document_memory_stores_for_tests
+
+    reset_document_memory_stores_for_tests()
 
 
 __all__ = [

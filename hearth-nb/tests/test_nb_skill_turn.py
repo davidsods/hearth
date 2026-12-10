@@ -285,9 +285,6 @@ def test_hermetic_propose_approve_invoke_flow(
         )
         assert "approval" in propose.lower()
         assert gate.has_pending("roundtrip")
-        from approval_test_helpers import simulate_confirm_delivered_before_user_reply
-
-        simulate_confirm_delivered_before_user_reply(gate, "roundtrip", "yes")
         approved = asyncio.run(
             chat("yes", settings=settings, approval_gate=gate, chat_id="roundtrip")
         )
