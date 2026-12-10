@@ -1,0 +1,44 @@
+# HEA-253 review follow-ups: spreadsheet column disambiguation and document + directions.
+name: hea253-review-followups
+cases:
+  - name: sheets-ambiguous-sales-column
+    inputs:
+      prompt: What is the total of Sales?
+      pre_document:
+        filename: sales.csv
+        kind: csv
+        caption: Sales spreadsheet
+        text: |
+          Month,Gross Sales,Net Sales
+          Jan,10,8
+          Feb,20,16
+    metadata:
+      flag: HEARTH_NB_SHEETS_ENABLED
+      HEARTH_NB_DOCUMENT_QA_ENABLED: "1"
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "Which column"
+            - "Gross Sales"
+            - "Net Sales"
+  - name: attached-pdf-travel-question-keeps-doc
+    inputs:
+      prompt: Using the attached PDF, how long does the document say the drive to Yosemite takes?
+      pre_document:
+        filename: outing.txt
+        kind: text
+        caption: Trip plan
+        text: Plan to drive to Yosemite via highway 120; allow about four hours.
+    metadata:
+      flag: HEARTH_NB_DIRECTIONS_ENABLED
+      HEARTH_NB_DOCUMENT_QA_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_reply: The document says the drive takes about four hours via highway 120.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - highway 120
+            - four hours

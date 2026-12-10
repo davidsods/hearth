@@ -429,18 +429,118 @@ def spreadsheet_prompt_has_cell_values(text: str, table: TableData) -> bool:
     return False
 
 
+def _normalize_column_header(name: str) -> str:
+    return re.sub(r"\s+", " ", (name or "").strip()).lower()
+
+
+_COLUMN_LETTER_STOP = frozenset(
+    {
+        "a",
+        "an",
+        "as",
+        "at",
+        "be",
+        "by",
+        "if",
+        "in",
+        "is",
+        "it",
+        "no",
+        "of",
+        "on",
+        "or",
+        "so",
+        "to",
+        "up",
+    }
+)
+
+
+def _column_letter_token_valid(token: str) -> bool:
+    text = (token or "").strip()
+    if not text or not text.isalpha() or len(text) > 3:
+        return False
+    if len(text) == 1:
+        return column_letter_to_index(text) is not None
+    if text.lower() in _COLUMN_LETTER_STOP:
+        return False
+    return column_letter_to_index(text) is not None
+
+
 def resolve_column_index(table: TableData, token: str) -> int | None:
     text = (token or "").strip()
     if not text:
         return None
-    letter = column_letter_to_index(text)
-    if letter is not None and letter < table.column_count:
-        return letter
-    target = text.lower()
+    if _column_letter_token_valid(text):
+        letter = column_letter_to_index(text)
+        assert letter is not None
+        if letter < table.column_count:
+            return letter
+    target = _normalize_column_header(text)
     for index, header in enumerate(table.headers):
-        if header.lower() == target:
+        if _normalize_column_header(header) == target:
             return index
     return None
+
+
+def _partial_header_matches(table: TableData, token: str) -> list[int]:
+    norm = _normalize_column_header(token)
+    if not norm:
+        return []
+    matches: list[int] = []
+    for index, header in enumerate(table.headers):
+        header_norm = _normalize_column_header(header)
+        if not header_norm or header_norm == norm:
+            continue
+        if norm in header_norm or header_norm in norm:
+            matches.append(index)
+    return matches
+
+
+def _extract_aggregate_column_token(text: str, table: TableData) -> str:
+    letter_match = _COL_LETTER.search(text)
+    if letter_match:
+        token = letter_match.group(1)
+        if _column_letter_token_valid(token):
+            return token
+    quoted = _QUOTED.search(text)
+    if quoted:
+        return (quoted.group(1) or quoted.group(2) or "").strip()
+    of_column = re.search(
+        r"\bof\s+(?:(?:the|my)\s+)?([\w ]+?)\s+column\b",
+        text,
+        re.IGNORECASE,
+    )
+    if of_column:
+        return of_column.group(1).strip()
+    aggregate_of = re.search(
+        r"\b(?:total|sum|mean|average|avg|min|minimum|max|maximum)\s+of\s+(?:the\s+)?(.+?)\s*\??\s*$",
+        text,
+        re.IGNORECASE,
+    )
+    if aggregate_of:
+        return aggregate_of.group(1).strip()
+    for header in table.headers:
+        if header and re.search(rf"\b{re.escape(header)}\b", text, re.IGNORECASE):
+            return header
+    return ""
+
+
+def column_clarification_reply(user_text: str, table: TableData) -> str | None:
+    """Ask which column to use when the request only partially matches headers."""
+    text = (user_text or "").strip()
+    if not text or not user_message_requests_sheet_aggregate(text):
+        return None
+    token = _extract_aggregate_column_token(text, table)
+    if not token:
+        return None
+    if resolve_column_index(table, token) is not None:
+        return None
+    partial = _partial_header_matches(table, token)
+    if not partial:
+        return None
+    names = ", ".join(f'"{table.headers[i]}"' for i in partial)
+    return f"Which column should I use for that — {names}?"
 
 
 def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
@@ -465,37 +565,12 @@ def infer_sheet_query(user_text: str, table: TableData) -> SheetQuery | None:
         op = "max"
     else:
         return None
-    col_token = ""
-    letter_match = _COL_LETTER.search(text)
-    if letter_match:
-        col_token = letter_match.group(1)
-    else:
-        quoted = _QUOTED.search(text)
-        if quoted:
-            col_token = quoted.group(1) or quoted.group(2) or ""
-        else:
-            col_phrase = re.search(r"\b([A-Za-z][\w ]*?)\s+column\b", text, re.IGNORECASE)
-            if col_phrase:
-                col_token = col_phrase.group(1).strip()
-            for header in table.headers:
-                if re.search(rf"\b{re.escape(header)}\b", text, re.IGNORECASE):
-                    col_token = header
-                    break
+    col_token = _extract_aggregate_column_token(text, table)
     if not col_token:
         return None
     index = resolve_column_index(table, col_token)
     if index is not None:
         return SheetQuery(op=op, column_index=index)
-    if letter_match:
-        # In "sales column in this CSV", "in" looks like a column letter.
-        # Recover the header immediately before "column" when the token is invalid.
-        prefix = text[:letter_match.start()].rstrip()
-        by_header_length = sorted(
-            enumerate(table.headers), key=lambda col: len(col[1]), reverse=True
-        )
-        for index, header in by_header_length:
-            if header and re.search(rf"(?<!\w){re.escape(header)}$", prefix, re.IGNORECASE):
-                return SheetQuery(op=op, column_index=index)
     return None
 
 

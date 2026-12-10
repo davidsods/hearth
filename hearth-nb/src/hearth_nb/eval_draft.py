@@ -570,11 +570,15 @@ def telegram_badreply_reply(settings: Any, chat_id: int, arg_text: str) -> str |
             if trace is None:
                 return f"No trace matching {trace_arg!r}."
         else:
+            from hearth_nb.why_command import WHY_TURN_LABEL
+
             refs = [
                 tracing.chat_ref(f"telegram:{chat_id}"),
                 tracing.chat_ref(f"chat:{chat_id}"),
             ]
-            turn = store.latest_for_chat(refs)
+            turn = store.latest_for_chat(
+                refs, require_reply=True, exclude_label=WHY_TURN_LABEL
+            )
             if turn is None:
                 return "No turn to capture yet."
             trace = store.full_trace(str(turn["trace_id"]))

@@ -11,6 +11,7 @@ from hearth_nb.document_memory import document_memory_store
 from hearth_nb.documents.sheets import (
     SheetComputeResult,
     TableData,
+    column_clarification_reply,
     execute_sheet_query,
     infer_sheet_query,
     is_tabular_document_kind,
@@ -58,6 +59,9 @@ def try_resolve_stored_spreadsheet_aggregate(
     table = getattr(stored, "table", None)
     if not isinstance(table, TableData):
         return None
+    clarify = column_clarification_reply(user_text, table)
+    if clarify:
+        return clarify
     query = infer_sheet_query(user_text, table)
     if query is None:
         return None

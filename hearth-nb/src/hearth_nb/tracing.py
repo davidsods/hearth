@@ -788,7 +788,10 @@ class TracingRuntime:
             if tt.enabled:
                 try:
                     self.store.upsert_turn(tt.to_row())
-                    self.store.prune(max_turns=self.max_turns, max_bytes=self.max_bytes)
+                    # Telegram /why records an auxiliary turn; pruning it must not
+                    # compete with real reply traces (HEA-253 / HEA-111).
+                    if (tt.label or "") != "why":
+                        self.store.prune(max_turns=self.max_turns, max_bytes=self.max_bytes)
                 except Exception:
                     logger.warning("Tracing failed to save a turn", exc_info=True)
 
