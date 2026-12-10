@@ -164,13 +164,27 @@ async def run_nb_full_agent_turn(
             meta = injection_case_metadata() or {}
             eval_channel = str(meta.get("channel") or "").strip().lower()
             prior = _prior_messages_from_eval_memory(runtime, chat_id)
-            photo_path = meta.get("photo_path")
+            voice_path = meta.get("voice_path")
             if (
                 inbound_document is None
-                and isinstance(photo_path, str)
-                and photo_path.strip()
+                and meta.get("voice_eval_fixture")
+                and isinstance(voice_path, str)
+                and voice_path.strip()
+            ):
+                from hearth_nb.voice import voice_notes_enabled
+
+                if not voice_notes_enabled():
+                    return unsupported_eval_output("VOICE is off for a voice eval case")
+                from hearth_nb_dev.eval.voice_eval import deliver_eval_voice_turn
+
+                turn_call = deliver_eval_voice_turn(nb_settings, voice_path.strip())
+            elif (
+                inbound_document is None
+                and isinstance(meta.get("photo_path"), str)
+                and str(meta.get("photo_path")).strip()
                 and eval_channel != "telegram"
             ):
+                photo_path = str(meta.get("photo_path"))
                 from hearth_nb.photos import photos_enabled
 
                 if not photos_enabled():
@@ -181,7 +195,7 @@ async def run_nb_full_agent_turn(
                     nb_settings,
                     chat_id,
                     prompt,
-                    photo_path.strip(),
+                    photo_path,
                     approval_gate=gate,
                 )
             elif eval_channel == "telegram":
