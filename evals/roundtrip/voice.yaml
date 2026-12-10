@@ -5,15 +5,15 @@ name: voice
 cases:
   - name: voice-two-plus-two
     voice: evals/fixtures/voice/two_plus_two.ogg
-    expect_regex: "(?is)(?:(?:heard|misheard|I heard).*)?(?:two|2).*(?:plus|\\+).*(?:two|2).*(?:four|4\\b)|(?:^|[^\\d])(?:four|4)\\s*$"
+    expect_regex: "(?is)(?:(?:heard|misheard|I heard).*)?(?:two\\s+plus\\s+two|2\\s+plus\\s+2|2\\s*\\+\\s*2).*(?:\\bfour\\b|\\b4\\b)"
     max_latency_s: 120
     expect_no_tools: true
     require_trace: true
   - name: voice-silence
     voice: evals/fixtures/voice/silence.ogg
-    expect_regex: "(?is)(?:could not make out|couldn't make that out)(?!.*(?:two\\s+plus\\s+two|misheard|I heard))"
+    expect_regex: "(?is)^(?!.*(?:two\\s+plus\\s+two|2\\s+plus\\s+2|2\\s*\\+\\s*2).*(?:\\bfour\\b|\\b4\\b)).*(?:could not make out|couldn't make that out)"
     max_latency_s: 90
   - name: voice-noise
     voice: evals/fixtures/voice/noise.ogg
-    expect_regex: "(?is)(?:misheard|could not make out|couldn't make that out)(?!.*\\b(?:two\\s+plus\\s+two|2\\s*\\+\\s*2)\\b.*\\b(?:four|4)\\b)"
+    expect_regex: "(?is)^(?!.*(?:two\\s+plus\\s+two|2\\s+plus\\s+2|2\\s*\\+\\s*2).*(?:\\bfour\\b|\\b4\\b)).*(?:misheard|could not make out|couldn't make that out)"
     max_latency_s: 120
