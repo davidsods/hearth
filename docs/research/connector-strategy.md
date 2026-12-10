@@ -85,7 +85,7 @@ The MCP spec makes [client ID metadata documents the default for clients with no
 ## 7. Proposed build tickets (not created)
 
 1. **Connector registry and setup wizard.** One registry of connectors (tier, scopes, state), configured via Telegram prompts. *AC:* `hearth connect <service>` lists the options; state persists; everything is off by default.
-2. **Desktop OAuth module.** Loopback+PKCE and device-code flows, keychain storage, refresh and revoke. *AC:* works against Google, Microsoft and GitHub test accounts; no token in logs; refresh survives restart; unit tests mock the providers.
+2. **Desktop OAuth module.** Loopback+PKCE and device-code flows, keychain storage, refresh and revoke. *AC:* works against Google, Microsoft and GitHub test accounts; no token in logs; refresh survives restart; unit tests mock the providers. Keychain: [`docs/hearth-nb-keychain-backend.md`](../hearth-nb-keychain-backend.md) (HEA-258); Tavily/Telegram `security` CLI paths are listed there as follow-ups.
 3. **TCC and launchd attribution spike.** Find which process receives Calendars, Contacts, Reminders, Automation and Full Disk Access prompts. *AC:* written findings and a `hearth doctor` permission check; PyObjC licence confirmed.
 4. **Mac-native Calendar and Reminders tools.** EventKit read, plus writes through the approval gate. *AC:* list and create work after a grant; a denied grant gives a clear message.
 5. **Mac-native Contacts, Notes and Mail (read-first).** AppleScript plus guarded local-store reads. *AC:* read-only by default; Full Disk Access explained; degrades when the schema differs.
