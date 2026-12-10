@@ -73,12 +73,12 @@ def test_document_roundtrip(monkeypatch, tmp_path, prompt, fmt, needle):
     asyncio.run(turn(prompt, 2))
     assert len(uploads) == 2  # a new message with the same text is a new request
     path, data, caption = uploads[-1]
-    assert path.name.endswith(f"-v1.{fmt}") and "(v1)" in caption
+    assert path.name.endswith(f"-v1.{fmt}") and path.name in caption
     assert path.read_bytes() == data and needle in read_file(path, data)
     if fmt == "pdf" and needle == "Maple Library":
         asyncio.run(turn("Add a section titled Risk review. Keep the original plan.", 3))
         path2, data2, caption2 = uploads[-1]
-        assert path2.name.endswith("-v2.pdf") and "(v2)" in caption2
+        assert path2.name.endswith("-v2.pdf") and path2.name in caption2
         revised = read_file(path2, data2)
         assert revised.startswith(read_file(path, data).strip()) and "Risk review" in revised
         assert path.read_bytes() == data
@@ -213,6 +213,24 @@ def test_hea90_redelivery_distinguishes_missing_artifact_from_failed_upload(harn
     harness.upload.assert_awaited_once()
 
 
+@pytest.mark.parametrize("fmt", ["docx", "md"])
+def test_hea90_creation_caption_names_saved_file(harness, tmp_path, fmt):
+    decision = DraftDecision.model_validate({
+        "action": "create",
+        "document": {"title": "Maple Library / Opening plan", "format": fmt,
+                     "content_markdown": "First milestone."},
+    })
+
+    assert harness.send("Write an opening plan for Maple Library", decision) == ""
+
+    [path] = tmp_path.glob(f"Hearth/Documents/*/*.{fmt}")
+    assert path.name == f"Maple-Library-Opening-plan-v1.{fmt}"
+    harness.upload.assert_awaited_once()
+    upload = harness.upload.await_args.kwargs
+    assert Path(upload["document"].name) == path
+    assert upload["caption"] == f"Created {path.name}."
+
+
 def test_hea90_pdf_with_non_winansi_text_is_delivered_as_markdown(harness, tmp_path):
     content = "# 図書館\n\nالافتتاح يوم الاثنين。"
     decision = DraftDecision.model_validate({
@@ -228,7 +246,7 @@ def test_hea90_pdf_with_non_winansi_text_is_delivered_as_markdown(harness, tmp_p
     assert harness.send("write a PDF about the library", decision) == ""
     [(path, uploaded, caption)] = uploads
     assert path.suffix == ".md" and uploaded == path.read_text(encoding="utf-8") == content + "\n"
-    assert "I saved it as Markdown." in caption
+    assert path.name in caption and "I saved it as Markdown." in caption
     assert not list(tmp_path.glob("Hearth/Documents/*/*.pdf"))
     harness.number -= 1
     assert harness.send("write a PDF about the library") == ""
@@ -249,7 +267,7 @@ def test_repeated_follow_up_with_the_same_quote_is_not_dropped(harness):
     for _ in range(2):
         assert harness.send("make it shorter", decide("revise"), source="Quoted.") == ""
     assert [call.kwargs["caption"] for call in harness.upload.await_args_list] == [
-        f"Document ready (v{version})." for version in (1, 2, 3)]
+        f"Created Plan-v{version}.md." for version in (1, 2, 3)]
 
 
 @pytest.mark.parametrize("action", ["revise", "append"])
