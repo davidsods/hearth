@@ -71,6 +71,7 @@ _BOUND_CONFIRMATION_PERSISTED = re.compile(
 )
 
 _EXPIRED_MESSAGE = "That approval has expired. I did not run the action."
+_TELEGRAM_EXPIRED_MESSAGE = "That request expired, ask me again."
 _FORGED_MESSAGE = "That confirmation does not match a pending approval. I did not run anything."
 _IN_FLIGHT_MESSAGE = "That action is already running."
 
@@ -252,6 +253,15 @@ def _approval_prompt_text(
             f"(it was: {replaced_summary}). I will not run it.\n\n"
         )
     yes = f"yes:{approval_id}" if approval_id else "yes"
+    no = f"no:{approval_id}" if approval_id else "no"
+    from hearth_nb.channels.telegram_confirm import nb_confirm_buttons_enabled
+
+    if nb_confirm_buttons_enabled() and approval_id:
+        return (
+            f"{lead}"
+            f"I need your approval before I do this ({impact.value}):\n{summary}\n\n"
+            f"Tap **Do it** or **Cancel**, or reply **{yes}** to proceed, or **{no}** to cancel."
+        )
     return (
         f"{lead}"
         f"I need your approval before I do this ({impact.value}):\n{summary}\n\n"
@@ -528,6 +538,106 @@ class ApprovalGate:
             return _shortcut_confirm_reply(pending)
         return None
 
+    def store_confirm_message_id(
+        self,
+        approval_id: str,
+        *,
+        chat_id: str,
+        message_id: int | str,
+    ) -> None:
+        """Persist the Telegram message id that carries the confirm prompt (best effort)."""
+        if not approval_id:
+            return
+        mid = str(message_id).strip()
+        if not mid:
+            return
+        for store in (self._organize_store, self._store if self._persisted else None):
+            if store is None:
+                continue
+            row = store.get_by_id(str(approval_id))
+            if row is None or str(row.chat_id) != str(chat_id):
+                continue
+            extra = dict(row.extra)
+            extra["confirm_message_id"] = mid
+            store.update_extra(str(approval_id), extra)
+            return
+
+    def _approval_row_by_id(self, approval_id: str) -> ApprovalRow | None:
+        for store in (self._organize_store, self._store if self._persisted else None):
+            if store is None:
+                continue
+            row = store.get_by_id(str(approval_id))
+            if row is not None:
+                return row
+        return None
+
+    def handle_approval_callback(
+        self,
+        *,
+        chat_id: str,
+        user_id: str,
+        approved: bool,
+        approval_id: str,
+        message_id: int | None,
+    ) -> str:
+        """Claim a pending approval from a Telegram inline button (never routes to the model)."""
+        uid = str(user_id or current_approval_user_id(chat_id))
+        row = self._approval_row_by_id(str(approval_id))
+        if row is None:
+            return _FORGED_MESSAGE
+        if str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
+            return _FORGED_MESSAGE
+        pending = self._pending_from_row(row)
+        stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
+        if stored_mid and (message_id is None or str(message_id) != stored_mid):
+            return _FORGED_MESSAGE
+        if stored_mid and message_id is not None and str(message_id) == stored_mid:
+            self.mark_confirm_delivered(
+                str(approval_id),
+                chat_id=str(chat_id),
+                user_id=uid,
+            )
+            pending = self._pending_from_row(row)
+        store = self._approval_store_for(pending.action_type) or self._organize_store
+        if store is None and self._persisted:
+            store = self._store
+
+        def _finish() -> str:
+            current = self._approval_row_by_id(str(approval_id))
+            if current is None:
+                return _FORGED_MESSAGE
+            subject = self._pending_from_row(current)
+            if not approved:
+                if current.status == ApprovalStatus.EXECUTED.value:
+                    return current.outcome_message or _FORGED_MESSAGE
+                if current.status == ApprovalStatus.DENIED.value:
+                    return self._denied_copy(subject)
+                if current.status == ApprovalStatus.EXPIRED.value:
+                    return _TELEGRAM_EXPIRED_MESSAGE
+                if current.status == ApprovalStatus.PENDING.value:
+                    return self._deny_row(current, user_id=uid)
+                return _FORGED_MESSAGE
+            bound = f"yes:{approval_id}"
+            outcome = self._handle_direct_bound_id(
+                str(chat_id),
+                bound,
+                approved=True,
+                approval_id=str(approval_id),
+                user_id=uid,
+            )
+            if outcome in {_EXPIRED_MESSAGE}:
+                return _TELEGRAM_EXPIRED_MESSAGE
+            return outcome
+
+        if store is not None and (not self._persisted or self._store is not store):
+            wrapped = self._with_persisted_store(store, _finish)
+            return wrapped if wrapped is not None else _FORGED_MESSAGE
+        if not self._persisted and store is None:
+            text = f"{'yes' if approved else 'no'}:{approval_id}"
+            legacy = self._legacy_handle_user_reply(str(chat_id), text, user_id=uid)
+            return legacy or _FORGED_MESSAGE
+        return _finish()
+
     def mark_confirm_delivered(
         self,
         approval_id: str,
@@ -710,6 +820,7 @@ class ApprovalGate:
             prompt = _approval_prompt_text(
                 impact, summary, replaced_summary=replaced_send
             )
+            body["confirm_prompt"] = prompt
         else:
             if action_type in {"update_event", "apply_file_organize_plan"}:
                 body["action_id"] = secrets.token_hex(8)
@@ -728,6 +839,8 @@ class ApprovalGate:
                 impact, summary, replaced_summary=None,
                 approval_id=body.get("action_id") if _organize_binding(action_type) else None,
             )
+            if requires_confirm_delivery(action_type):
+                body["confirm_prompt"] = prompt
         self._memory.save_pending_approval(chat_id, action_type, body)
         if action_type == "update_event":
             from hearth_nb.calendar_write import reserve_calendar_update_approval
