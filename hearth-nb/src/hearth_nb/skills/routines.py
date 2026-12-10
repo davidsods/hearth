@@ -140,9 +140,6 @@ class Routines:
             summary=f"turn on the routine '{name}'. {plain}",
             payload={"skill_id": sid, "name": name},
         )
-        from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
-
-        mark_confirm_delivered_for_outbound_reply(gate, spec.chat_id, prompt)
         return prompt
 
     def remove(self, sid: str) -> None:

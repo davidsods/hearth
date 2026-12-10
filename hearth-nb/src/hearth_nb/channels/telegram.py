@@ -951,14 +951,18 @@ async def _deliver_turn_body(
             confirm_approval_id = (
                 str(pending_for_confirm.action_id) if pending_for_confirm else ""
             )
-            await channel.send(
-                OutboundMessage(
-                    channel="telegram",
-                    chat_id=chat_id,
-                    content=decision,
-                    buttons=approval_reply_buttons(gate, chat_id),
+            try:
+                await channel.send(
+                    OutboundMessage(
+                        channel="telegram",
+                        chat_id=chat_id,
+                        content=decision,
+                        buttons=approval_reply_buttons(gate, chat_id),
+                    )
                 )
-            )
+            except Exception:
+                logger.exception("telegram approval reply send failed")
+                return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
             mark_confirm_delivered_after_send(
@@ -1048,14 +1052,18 @@ async def _deliver_turn_body(
 
         reply = low_confidence_prefix(heard) + reply
     # ``chat`` returns only after HearthIntegrityHook.finalize_content.
-    await channel.send(
-        OutboundMessage(
-            channel="telegram",
-            chat_id=chat_id,
-            content=reply,
-            buttons=approval_reply_buttons(gate, chat_id),
+    try:
+        await channel.send(
+            OutboundMessage(
+                channel="telegram",
+                chat_id=chat_id,
+                content=reply,
+                buttons=approval_reply_buttons(gate, chat_id),
+            )
         )
-    )
+    except Exception:
+        logger.exception("telegram turn reply send failed")
+        return
     mark_confirm_delivered_after_send(
         gate,
         chat_id,

@@ -357,6 +357,74 @@ async def _deliver_telegram_yes(
     )
 
 
+def test_telegram_send_raises_leaves_confirm_undelivered_yes_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    runs: list[str] = []
+    gate.register_executor(
+        "send_email",
+        lambda _payload: runs.append("ran") or "Email sent (stub).",
+    )
+    gate.request(
+        str(ALLOWED),
+        action_type="send_email",
+        impact=ImpactTag.OUTBOUND,
+        summary="Send email to Ada",
+        payload={},
+    )
+    pending = gate.get_pending(str(ALLOWED))
+    assert pending is not None
+    assert not pending_confirm_delivered(pending)
+
+    async def _send_fail(_msg: OutboundMessage) -> None:
+        raise OSError("telegram send failed")
+
+    channel.send = _send_fail  # type: ignore[method-assign]
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    assert runs == []
+    assert gate.has_pending(str(ALLOWED))
+    pending_after = gate.get_pending(str(ALLOWED))
+    assert pending_after is not None and not pending_confirm_delivered(pending_after)
+
+
+def test_routine_proposal_telegram_send_raises_yes_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _home_with_token(tmp_path, monkeypatch)
+    settings = _settings(tmp_path, "http://127.0.0.1:11434/v1")
+    channel = build_telegram_channel(settings, TOKEN)
+    gate = tg_mod.approval_gate_for(settings)
+    from hearth_nb.skills.enable import make_skill_enable_executor
+    from hearth_nb.skills.routines import Routines
+
+    routines = Routines(settings.data_dir)
+    gate.register_executor("skill_enable", make_skill_enable_executor(routines.skills))
+    gate.request(
+        str(ALLOWED),
+        action_type="skill_enable",
+        impact=ImpactTag.BEHAVIOR,
+        summary="turn on the routine 'gym log'. when I say gym, log it",
+        payload={"skill_id": "gym-log", "name": "gym log"},
+    )
+    pending = gate.get_pending(str(ALLOWED))
+    assert pending is not None
+    assert not pending_confirm_delivered(pending)
+
+    async def _send_fail(_msg: OutboundMessage) -> None:
+        raise OSError("telegram send failed")
+
+    channel.send = _send_fail  # type: ignore[method-assign]
+    asyncio.run(_deliver_telegram_yes(channel, settings, TOKEN))
+    rec = routines.skills.get("gym-log")
+    assert rec is None or rec.status.value != "enabled"
+    pending_after = gate.get_pending(str(ALLOWED))
+    assert pending_after is not None and not pending_confirm_delivered(pending_after)
+
+
 def test_telegram_confirm_gate_undelivered_yes_refuses_then_delivered_yes_executes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

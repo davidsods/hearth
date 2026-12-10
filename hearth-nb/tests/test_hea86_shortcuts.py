@@ -1321,15 +1321,13 @@ def test_failed_telegram_send_does_not_show_shortcut_confirm(
             ),
         )
 
-    with pytest.raises(RuntimeError, match="telegram down"):
-        asyncio.run(_turn("run my Hearth Test shortcut"))
+    asyncio.run(_turn("run my Hearth Test shortcut"))
     live = approval_gate_for(settings)
     pending = live.get_pending(chat)
     assert pending is not None and pending.confirm_shown is False
     assert ran == []
 
-    with pytest.raises(RuntimeError, match="telegram down"):
-        asyncio.run(_turn("yes"))
+    asyncio.run(_turn("yes"))
     pending = live.get_pending(chat)
     assert pending is not None and pending.confirm_shown is False
     assert ran == []
