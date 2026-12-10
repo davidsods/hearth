@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -111,8 +112,7 @@ def test_routing_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     assert classify_reminder_backend_route("remind me in apple reminders to x") == "apple"
 
 
-@pytest.mark.asyncio
-async def test_routing_both_on_asks_via_chat(
+def test_routing_both_on_asks_via_chat(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_backend: FakeAppleRemindersBackend
 ) -> None:
     del fake_backend
@@ -123,12 +123,17 @@ async def test_routing_both_on_asks_via_chat(
 
     settings, _ = bootstrap_hearth_nb()
     settings = replace(settings, data_dir=tmp_path)
-    reply = await chat(
-        "remind me to water plants at 5pm",
-        settings=settings,
-        chat_id="both-on",
-        registry=__import__("nanobot.agent.tools.registry", fromlist=["ToolRegistry"]).ToolRegistry(),
-    )
+    async def _run() -> str:
+        return await chat(
+            "remind me to water plants at 5pm",
+            settings=settings,
+            chat_id="both-on",
+            registry=__import__(
+                "nanobot.agent.tools.registry", fromlist=["ToolRegistry"]
+            ).ToolRegistry(),
+        )
+
+    reply = asyncio.run(_run())
     assert "Hearth's reminders or the Apple Reminders app" in reply
 
 
