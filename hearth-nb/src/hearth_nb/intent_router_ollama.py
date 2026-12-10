@@ -71,7 +71,7 @@ async def classify_turn_intent_ollama(
         ],
         "stream": False,
         "format": schema,
-        "options": {"num_ctx": min(settings.ollama_num_ctx, 4096)},
+        "options": {"num_ctx": settings.ollama_num_ctx},
     }
     url = f"{_ollama_native_base(settings)}/api/chat"
     owns_client = client is None
