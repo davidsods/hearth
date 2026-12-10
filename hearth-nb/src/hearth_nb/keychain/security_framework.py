@@ -2,20 +2,41 @@
 
 from __future__ import annotations
 
+import os
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from hearth_nb.keychain.types import KeychainError
-
-if TYPE_CHECKING:
-    from hearth_nb.keychain.memory import KeychainBackend
 
 _ERR_SEC_SUCCESS = 0
 _ERR_SEC_ITEM_NOT_FOUND = -25300
 _ERR_SEC_DUPLICATE_ITEM = -25299
 
 
-def _security_bindings() -> Any:
+def resolve_trusted_executable_path(explicit: str | None = None) -> str:
+    """Real path to the one trusted app allowed to read items we store."""
+    raw = (explicit or sys.executable).strip()
+    if not raw:
+        raise KeychainError(
+            operation="trusted_app",
+            service="",
+            account="",
+            detail="trusted executable path is empty",
+        )
+    resolved = os.path.realpath(raw)
+    if not os.path.isfile(resolved):
+        raise KeychainError(
+            operation="trusted_app",
+            service="",
+            account="",
+            detail="trusted executable path is not a file",
+        )
+    return resolved
+
+
+def _security_bindings(security_module: Any | None = None) -> Any:
+    if security_module is not None:
+        return security_module
     if sys.platform != "darwin":
         raise KeychainError(
             operation="bind",
@@ -35,35 +56,34 @@ def _security_bindings() -> Any:
     return Security
 
 
-def _access_control(Security: Any) -> Any:
-    """Item-level protection without ``security add-generic-password -A``.
-
-    ``SecAccessControlCreateWithFlags`` with ``kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly``
-    and no ``kSecAccessControlPrivateKeyUsage`` / device-passcode flags. macOS records the
-    **code identity of the creating process** on the item ACL (trusted application list).
-
-    **Limit (non-sandboxed Python):** the trusted identity is the interpreter binary that
-    called ``SecItemAdd`` (e.g. ``venv-nb/bin/python3``), not ``Hearth.app``. Reads from
-    another binary, venv, or unsigned copy prompt or fail. LaunchAgent must use the same
-    interpreter path that stored the secret. Sandboxed ``Hearth.app`` with a shared
-    ``keychain-access-groups`` entitlement is follow-up work (HEA-258).
-    """
-    control, error = Security.SecAccessControlCreateWithFlags(
-        None,
-        Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        0,
-        None,
-    )
-    if control is None:
+def create_trusted_app_access(Security: Any, executable_path: str) -> Any:
+    """``SecAccessCreate`` ACL with exactly one ``SecTrustedApplicationCreateFromPath`` entry."""
+    trusted, error = Security.SecTrustedApplicationCreateFromPath(executable_path, None)
+    if trusted is None:
         status = int(error.code()) if error is not None else None
         raise KeychainError(
-            operation="access_control",
+            operation="trusted_app",
             service="",
             account="",
             status=status,
-            detail="SecAccessControlCreateWithFlags failed",
+            detail="SecTrustedApplicationCreateFromPath failed",
         )
-    return control
+    trusted_list = [trusted]
+    access, error = Security.SecAccessCreate(
+        trusted_list,
+        Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        None,
+    )
+    if access is None:
+        status = int(error.code()) if error is not None else None
+        raise KeychainError(
+            operation="access",
+            service="",
+            account="",
+            status=status,
+            detail="SecAccessCreate failed",
+        )
+    return access, trusted_list
 
 
 def _base_query(Security: Any, service: str, account: str) -> dict[Any, Any]:
@@ -78,12 +98,28 @@ def _base_query(Security: Any, service: str, account: str) -> dict[Any, Any]:
 class SecurityFrameworkBackend:
     """``SecItem*`` generic password backend (no subprocess)."""
 
+    __slots__ = ("_security_module", "_trusted_executable_path")
+
+    def __init__(
+        self,
+        *,
+        trusted_executable_path: str | None = None,
+        security_module: Any | None = None,
+    ) -> None:
+        self._trusted_executable_path = trusted_executable_path
+        self._security_module = security_module
+
+    def _security(self) -> Any:
+        return _security_bindings(self._security_module)
+
+    def _trusted_path(self) -> str:
+        return resolve_trusted_executable_path(self._trusted_executable_path)
+
     def get(self, service: str, account: str) -> bytes | None:
-        Security = _security_bindings()
+        Security = self._security()
         query = _base_query(Security, service, account)
         query[Security.kSecReturnData] = True
         query[Security.kSecMatchLimit] = Security.kSecMatchLimitOne
-        # Non-interactive reads for launchd: fail instead of prompting.
         if hasattr(Security, "kSecUseAuthenticationUIFail"):
             query[Security.kSecUseAuthenticationUI] = Security.kSecUseAuthenticationUIFail
 
@@ -106,11 +142,13 @@ class SecurityFrameworkBackend:
         )
 
     def set(self, service: str, account: str, value: bytes) -> None:
-        Security = _security_bindings()
-        access = _access_control(Security)
+        Security = self._security()
+        trusted_path = self._trusted_path()
+        access, _trusted_list = create_trusted_app_access(Security, trusted_path)
         attrs: dict[Any, Any] = _base_query(Security, service, account)
         attrs[Security.kSecValueData] = value
-        attrs[Security.kSecAttrAccessControl] = access
+        attrs[Security.kSecAttrAccessible] = Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        attrs[Security.kSecAttrAccess] = access
         attrs[Security.kSecAttrLabel] = f"hearth:{service}"
 
         status = Security.SecItemAdd(attrs, None)
@@ -122,7 +160,7 @@ class SecurityFrameworkBackend:
             raise KeychainError(operation="set", service=service, account=account, status=status)
 
     def delete(self, service: str, account: str) -> bool:
-        Security = _security_bindings()
+        Security = self._security()
         query = _base_query(Security, service, account)
         status = Security.SecItemDelete(query)
         if status == _ERR_SEC_ITEM_NOT_FOUND:

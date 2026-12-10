@@ -17,16 +17,15 @@ Only these service names are accepted by the API allowlist.
 
 | Setting | Value |
 |---------|--------|
-| Accessibility | `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` |
+| Accessibility | `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on add |
 | iCloud sync | `kSecAttrSynchronizable` = false |
-| Mechanism | `SecAccessControlCreateWithFlags` with **no** `kSecAccessControlPrivateKeyUsage` / device-passcode flags, attached as `kSecAttrAccessControl` on add |
+| App restriction | `kSecAttrAccess` from `SecAccessCreate`, trusted list = **one** `SecTrustedApplicationCreateFromPath` entry |
 
-macOS attaches the **code identity of the process that called `SecItemAdd`** to the item’s trusted-application ACL. That is **not** the same as locking to `Hearth.app` when hearth-nb runs as a non-sandboxed Python interpreter:
+The trusted path defaults to `os.path.realpath(sys.executable)`. Callers may pass a different path to `SecurityFrameworkBackend(trusted_executable_path=…)` (e.g. the `Hearth.app` helper binary once Google connect wires it). There is no `-A`-style “any application” ACL. If trusted-app or `SecAccessCreate` fails, `set` raises `KeychainError` and **does not** call `SecItemAdd`.
 
-- **Dev / LaunchAgent:** trusted identity is the **venv Python binary** (e.g. `…/venv-nb/bin/python3`) that stored the secret. `com.hearth.nb` must run the **same** interpreter path for silent reads.
+- **LaunchAgent:** use the same interpreter (or app binary) path at store and read time.
 - **Reads** use `kSecUseAuthenticationUIFail` so launchd does not hang on a Keychain prompt.
-- **Other apps** (including another Python build or venv) do not get the legacy `-A` “any app” behavior; they should prompt or fail.
-- **Follow-up:** a signed app helper or `keychain-access-groups` in `Hearth.app` can narrow trust further; not in this PR.
+- **Live keychain tests** are opt-in: `HEARTH_KEYCHAIN_LIVE=1` (see `hearth-nb/tests/test_hearth_nb_keychain_live.py`); CI uses the in-memory backend and fake Security tests only.
 
 ## API (never logs values)
 
