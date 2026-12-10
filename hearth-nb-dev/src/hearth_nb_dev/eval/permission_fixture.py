@@ -14,7 +14,7 @@ from hearth_nb.permission_check.probe import (
 )
 
 _VALID: frozenset[PermissionState] = frozenset(
-    {"granted", "denied", "not_determined", "unavailable"}
+    {"granted", "denied", "not_determined", "unavailable", "app_not_running", "support_not_installed"}
 )
 
 
