@@ -20,6 +20,8 @@ import socket
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hearth_daemon.eval.models import HearthEvalOutput
@@ -75,6 +77,20 @@ def _refuse_public(address: Any) -> None:
         host = address[0]
         if isinstance(host, str) and not _host_is_loopback(host):
             raise OSError(f"nb eval blocked non-loopback connect to {host}")
+
+
+def _seed_meeting_prep_eval_notebook(data_dir: Path, meta: Mapping[str, Any]) -> None:
+    notes = meta.get("meeting_prep_eval_notes")
+    people = meta.get("meeting_prep_eval_people")
+    if not notes and not people:
+        return
+    from hearth_nb.meeting_prep import seed_meeting_prep_eval_fixtures
+
+    seed_meeting_prep_eval_fixtures(
+        data_dir=data_dir,
+        notes=[str(note) for note in notes] if isinstance(notes, list) else None,
+        people=[row for row in people if isinstance(row, dict)] if isinstance(people, list) else None,
+    )
 
 
 def _prior_messages_from_eval_memory(runtime: EvalRuntime, chat_id: str) -> list[tuple[str, str]]:
@@ -157,11 +173,15 @@ async def run_nb_full_agent_turn(
             from hearth_nb.settings import reload_settings
 
             reload_settings()
+            nb_settings = load_settings()
+            if nb_settings.thread_history_enabled:
+                nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
             bind_eval_web_fixtures(runtime)
             gate = approval_gate_for(nb_settings)
             from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
             meta = injection_case_metadata() or {}
+            _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
             eval_channel = str(meta.get("channel") or "").strip().lower()
             prior = _prior_messages_from_eval_memory(runtime, chat_id)
             voice_path = meta.get("voice_path")
