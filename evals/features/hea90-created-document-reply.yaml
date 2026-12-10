@@ -1,0 +1,32 @@
+# HEA-90: the reply after creating a document names the saved file. Synthetic data only.
+# Document creation runs in the Telegram channel, outside the eval agent loop, so these rows
+# replay the recorded caption. The twin drives the real draft turn with the same rows:
+# hearth-nb/tests/test_hea90_created_document_reply_eval.py
+name: hea90-created-document-reply
+cases:
+  - name: created-markdown-reply-names-file
+    inputs: {prompt: Write an opening plan for Maple Library}
+    metadata:
+      flag: HEARTH_NB_CREATE_DOCUMENT_ENABLED
+      document_title: Maple Library opening plan
+      document_format: md
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: Created Maple-Library-opening-plan-v1.md.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Maple-Library-opening-plan-v1.md]
+  - name: created-docx-reply-names-file
+    inputs: {prompt: Draft a volunteer schedule report for Cedar Garden}
+    metadata:
+      flag: HEARTH_NB_CREATE_DOCUMENT_ENABLED
+      document_title: Cedar Garden volunteer schedule
+      document_format: docx
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: Created Cedar-Garden-volunteer-schedule-v1.docx.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Cedar-Garden-volunteer-schedule-v1.docx]
