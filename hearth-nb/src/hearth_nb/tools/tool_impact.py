@@ -12,6 +12,7 @@ TOOL_IMPACT_BY_NAME: dict[str, str] = {
     "create_event": "outbound",
     "update_event": "outbound",
     "run_shortcut": "outbound",
+    "apple_reminders_add": "outbound",
     "propose_skill": "behavior",
     "cancel_reminder": "destructive",
     # search_web / research_web_page are not OUTBOUND-gated (HEA-201).

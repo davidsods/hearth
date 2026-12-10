@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hearth_nb.turn.handlers.briefing_setup import BriefingSetupHandler
 from hearth_nb.turn.handlers.directions import DirectionsHandler
+from hearth_nb.turn.handlers.apple_reminders import AppleRemindersEarlyHandler
 from hearth_nb.turn.handlers.shortcuts import ShortcutsRunHandler
 from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from hearth_nb.turn.handlers.everyday import EverydayHandler
@@ -41,6 +42,7 @@ _HANDLERS: tuple[Handler, ...] = (
     PackageTrackingHandler(),
     OrganizeFilesHandler(),
     DirectionsHandler(),
+    AppleRemindersEarlyHandler(),
     ShortcutsRunHandler(),
     NotebookHandler(),
     WeatherHandler(),

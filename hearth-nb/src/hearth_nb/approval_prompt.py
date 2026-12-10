@@ -140,6 +140,10 @@ def approval_summary_for_gated_tool(tool_name: str, kwargs: dict[str, Any]) -> s
             return format_organize_approval_summary(kwargs)
         except FileOrganizeValidationError as exc:
             return exc.user_message
+    if tool_name == "apple_reminders_add":
+        from hearth_nb.tools.apple_reminders import approval_summary_for_apple_reminder
+
+        return approval_summary_for_apple_reminder(kwargs)
     if tool_name == "run_shortcut":
         name = str(kwargs.get("name") or "").strip()
         rendered = render_shortcut_input_for_confirm(kwargs.get("input_text"))

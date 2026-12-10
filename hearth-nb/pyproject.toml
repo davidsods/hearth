@@ -54,6 +54,9 @@ browser = [
 # MIT ocrmac (Apple Vision). Install only on macOS: pip install -e "hearth-nb[macos]"
 macos = [
     "ocrmac==1.0.1",
+    "pyobjc-core==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-Cocoa==13.1; sys_platform == 'darwin'",
+    "pyobjc-framework-EventKit==13.1; sys_platform == 'darwin'",
 ]
 
 [tool.hatch.build.targets.wheel]

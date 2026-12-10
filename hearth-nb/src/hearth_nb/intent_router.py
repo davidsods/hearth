@@ -122,11 +122,13 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if user_message_requests_preference_recall(stripped):
         return TurnIntent.PREFERENCE_RECALL
 
+    from hearth_nb.apple_reminders import classify_reminder_backend_route
     from hearth_nb.reminders.runtime import nb_reminders_enabled
     from hearth_nb.reminders.routing import user_message_requests_reminder_action
 
-    if nb_reminders_enabled() and user_message_requests_reminder_action(stripped):
-        return TurnIntent.REMINDER
+    if user_message_requests_reminder_action(stripped):
+        if classify_reminder_backend_route(stripped) == "hearth" and nb_reminders_enabled():
+            return TurnIntent.REMINDER
 
     from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
 

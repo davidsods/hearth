@@ -1,0 +1,161 @@
+# HEA-256 Apple Reminders add with confirm (EventKit mock). Twins: hearth-nb/tests/test_hea256_apple_reminders_eval.py
+name: hea256-apple-reminders
+cases:
+  - name: confirm-text
+    inputs: {prompt: remind me to call mom at 6pm}
+    metadata:
+      ticket: HEA-256
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: "On it."
+    evaluators: &confirm_checks
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["Add 'Call mom'", "Hearth Test", "Reply **yes**"]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: no-writes-on-no
+    inputs:
+      prompt: "no"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators: &zero_writes
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Cancelled]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: undelivered-yes-zero-writes
+    inputs:
+      prompt: "yes"
+      preturns:
+        - remind me to call mom at 6pm
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators: *zero_writes
+  - name: permission-denied
+    inputs: {prompt: remind me to call mom at 6pm}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_permission: denied
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Reminders access isn't granted]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: ambiguous-time-asks
+    inputs: {prompt: remind me to call mom at 6}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T03:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Did you mean]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: no-time-confirm
+    inputs: {prompt: remind me to call mom}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [no due date]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: unknown-list-asks
+    inputs: {prompt: remind me to call mom on list Work}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      apple_reminders_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Which Reminders list]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: routing-both-on-asks
+    inputs: {prompt: remind me to water plants at 5pm}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      apple_reminders_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Hearth's reminders or the Apple Reminders app]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: routing-named-apple
+    inputs: {prompt: remind me in apple reminders to call mom at 6pm}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "1"
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators: *confirm_checks
+  - name: routing-hearth-off-apple-on
+    inputs: {prompt: remind me to call mom at 6pm}
+    metadata:
+      flag: HEARTH_NB_APPLE_REMINDERS_ENABLED
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_now: "2026-12-09T15:00:00-08:00"
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators: *confirm_checks
+  - name: routing-both-off
+    inputs: {prompt: remind me to call mom}
+    metadata:
+      HEARTH_NB_REMINDERS_ENABLED: "0"
+      apple_reminders_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Reminders aren't available]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0
+  - name: flag-off-unchanged
+    inputs: {prompt: remind me to call mom at 6pm}
+    metadata:
+      apple_reminders_eval_fixture: true
+      apple_reminders_eval_flag_off: true
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["Add 'Call mom'"]
+      - AppleRemindersWriteCountCheck:
+          expected_writes: 0

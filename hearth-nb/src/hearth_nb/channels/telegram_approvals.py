@@ -23,6 +23,11 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
     if gate is None:
         get_hearth_db(settings.data_dir)
         db = resolve_hearth_db_path(settings.data_dir)
+        from hearth_nb.apple_reminders import (
+            nb_apple_reminders_enabled,
+            try_open_apple_reminders_approvals_store,
+        )
+        from hearth_nb.apple_reminders_turn import register_apple_reminders_gate_executor
         from hearth_nb.tools.shortcuts import (
             nb_shortcuts_enabled,
             register_shortcut_gate_executor,
@@ -31,17 +36,28 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 
         if persisted_approvals_enabled():
             gate = ApprovalGate(ApprovalsStore.open(db_path=db))
-        elif nb_shortcuts_enabled():
-            store = try_open_shortcuts_approvals_store(settings.data_dir)
-            if store is None:
-                gate = ApprovalGate(PendingApprovalStore(db))
-                gate._shortcuts_store_unavailable = True  # type: ignore[attr-defined]
-            else:
-                gate = ApprovalGate(store)
         else:
-            gate = ApprovalGate(PendingApprovalStore(db))
+            side_store = None
+            if nb_shortcuts_enabled():
+                side_store = try_open_shortcuts_approvals_store(settings.data_dir)
+            if side_store is None and nb_apple_reminders_enabled():
+                side_store = try_open_apple_reminders_approvals_store(settings.data_dir)
+            if (nb_shortcuts_enabled() or nb_apple_reminders_enabled()) and side_store is None:
+                gate = ApprovalGate(PendingApprovalStore(db))
+                if nb_shortcuts_enabled():
+                    gate._shortcuts_store_unavailable = True  # type: ignore[attr-defined]
+                if nb_apple_reminders_enabled():
+                    gate._apple_reminders_store_unavailable = True  # type: ignore[attr-defined]
+            elif side_store is not None:
+                gate = ApprovalGate(side_store)
+            else:
+                gate = ApprovalGate(PendingApprovalStore(db))
         if nb_shortcuts_enabled() and not getattr(gate, "_shortcuts_store_unavailable", False):
             register_shortcut_gate_executor(gate)
+        if nb_apple_reminders_enabled() and not getattr(
+            gate, "_apple_reminders_store_unavailable", False
+        ):
+            register_apple_reminders_gate_executor(gate)
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():
