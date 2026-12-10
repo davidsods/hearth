@@ -138,7 +138,6 @@ def test_store_unavailable_refuses(
 ) -> None:
     del fake_backend
     monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
-    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "0")
     monkeypatch.setattr(
         "hearth_nb.apple_reminders_turn.try_open_apple_reminders_approvals_store",
         lambda _d: None,

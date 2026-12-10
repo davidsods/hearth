@@ -14,6 +14,10 @@ class AppleRemindersEarlyHandler:
     def match(self, ctx: TurnContext) -> bool:
         if ctx.model_user_text is not None or ctx.doc_view is not None or ctx.file_context:
             return False
+        from hearth_nb.document_memory import document_memory_store
+
+        if document_memory_store(ctx.settings.data_dir).get_thread_document(ctx.chat_id):
+            return False
         return apple_reminder_turn_should_run(ctx.user_text)
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
