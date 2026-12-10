@@ -151,6 +151,8 @@ def install_nb_engine_gap_overrides() -> None:
             return True
         if label == "pre_turns" and meta.get("shortcuts_eval_fixture") and parsed.pre_turns:
             return True
+        if label == "pre_turns" and meta.get("goals_eval_fixture") and parsed.pre_turns:
+            return True
         if label == "pre_turns" and meta.get("apple_reminders_eval_fixture") and parsed.pre_turns:
             return True
         return _orig_allowed(meta, parsed, label)

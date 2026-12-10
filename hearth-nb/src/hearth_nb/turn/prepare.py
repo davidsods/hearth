@@ -225,22 +225,13 @@ async def prepare_turn_context(
         and inbound_document_view is None
         and not uploaded_file_context
     ):
-        from hearth_nb.goals import goal_reply
-        from hearth_nb.reply_sanitize import sanitize_assistant_reply
+        from hearth_nb.goals import GoalSaveTool, parse_goal_request, run_goal_request
 
-        goal = goal_reply(
-            settings.data_dir,
-            chat_id,
-            user_text,
-            source_message_id,
-            reply_target_text,
-            can_schedule=trace_channel == "telegram",
+        request = parse_goal_request(user_text, reply_target_text)
+        save_tool = None if request else GoalSaveTool.for_request(
+            settings.data_dir, chat_id, user_text, source_message_id,
         )
-        if goal is not None:
-            from hearth_nb.app import _remember_turn
-
-            sanitized = sanitize_assistant_reply(goal)
-            _remember_turn(history, user_text, sanitized)
+        if request is not None or save_tool is not None:
             ctx = TurnContext(
                 user_text=user_text,
                 settings=settings,
@@ -248,9 +239,9 @@ async def prepare_turn_context(
                 chat_id=chat_id,
                 trace_channel=trace_channel,
                 history=history,
-                turn_route=turn_route or TurnRoute(),
+                turn_route=TurnRoute(tool_profile="none"),
                 provider=provider,
-                registry=registry or ToolRegistry(),
+                registry=ToolRegistry(),
                 approval_gate=approval_gate,
                 state=integrity_state or TurnIntegrityState(user_text=user_text),
                 prior_messages=prior_messages,
@@ -263,7 +254,35 @@ async def prepare_turn_context(
                 reply_target_text=reply_target_text,
                 user_id=user_id,
             )
-            return ctx, None, False, sanitized
+            if save_tool is not None:
+                ctx.registry.register(save_tool)
+                ctx.handler_notes["goal_save_tool"] = save_tool
+                return ctx, None, False, None
+
+            from hearth_nb.reply_sanitize import sanitize_assistant_reply
+            from hearth_nb.secret_redaction import redact_secrets
+            from hearth_nb.turn.completion import complete_handler_path
+            from hearth_nb.turn.protocol import HandlerResult
+            from hearth_nb.turn.trace_scope import trace_chat_turn
+            from hearth_nb.turn_trace import start_turn
+
+            start_turn()
+            with trace_chat_turn(ctx) as traced:
+                result = run_goal_request(
+                    settings.data_dir, chat_id, request, source_message_id,
+                    can_schedule=trace_channel == "telegram",
+                )
+                if result.is_error:
+                    traced.status = "error"
+                reply = await complete_handler_path(
+                    ctx,
+                    HandlerResult(
+                        reply=redact_secrets(sanitize_assistant_reply(str(result))),
+                        remember_history_plain=True,
+                        close_provider=False,
+                    ),
+                )
+            return ctx, None, False, reply
 
     from hearth_nb import app as hearth_app
     from hearth_nb.meal_planning import meal_request

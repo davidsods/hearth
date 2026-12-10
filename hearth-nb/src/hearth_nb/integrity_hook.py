@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.reply_sanitize import sanitize_assistant_reply
 from hearth_nb.research_url_policy import normalize_research_url
+from hearth_nb.secret_redaction import redact_secrets
 from hearth_nb.turn_trace import update_turn
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.tools.registry import offered_tool_names
+
+
+if TYPE_CHECKING:
+    from hearth_nb.goals import GoalSaveTool
 
 
 def _research_url_for_tool(name: str, params: Any) -> str:
@@ -53,12 +59,14 @@ class HearthIntegrityHook(AgentHook):
         *,
         channel_deliveries: list[str] | None = None,
         system_prompt: str | None = None,
+        goal_save_tool: GoalSaveTool | None = None,
     ) -> None:
         super().__init__()
         self._registry = registry
         self._state = state
         self._channel_deliveries = channel_deliveries
         self._system_prompt = system_prompt
+        self._goal_save_tool = goal_save_tool
 
     def wants_streaming(self) -> bool:
         # Keep the provider on the non-streaming path; nothing reaches a channel
@@ -131,20 +139,27 @@ class HearthIntegrityHook(AgentHook):
         response = getattr(context, "response", None)
         if response is not None and getattr(response, "should_execute_tools", False):
             return content
-        if not content:
-            if not any(rec.status == "approval_required" for rec in self._state.tool_results):
-                return content
-            content = ""
-        finalized = finalize_turn_reply(
-            self._state.user_text,
-            content,
-            tool_results=self._state.tool_results,
-            memory=self._state.memory,
-            pattern_saved=self._state.pattern_saved,
-            system_prompt=self._system_prompt,
-        )
+        if self._goal_save_tool is not None:
+            finalized = self.goal_save_reply()
+        else:
+            if not content:
+                if not any(rec.status == "approval_required" for rec in self._state.tool_results):
+                    return content
+                content = ""
+            finalized = finalize_turn_reply(
+                self._state.user_text,
+                content,
+                tool_results=self._state.tool_results,
+                memory=self._state.memory,
+                pattern_saved=self._state.pattern_saved,
+                system_prompt=self._system_prompt,
+            )
         self._state.finalized = True
         if self._channel_deliveries is not None:
             self._channel_deliveries.append(finalized)
         return finalized
 
+
+    def goal_save_reply(self) -> str:
+        assert self._goal_save_tool is not None
+        return redact_secrets(sanitize_assistant_reply(str(self._goal_save_tool.result)))
