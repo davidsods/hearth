@@ -295,23 +295,33 @@ def install_stub_flag_lifecycle() -> None:
                         self.case.inputs["prompt"] = prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)
             set_injection_case_metadata(meta)
             self._nb_recorded_reply_token = None
+            self._nb_in_process_recorded_reply_token = None
             if meta.get("nb_recorded_reply"):
                 from hearth_nb_dev.eval.nb_mock_replay import set_nb_recorded_reply_case
 
                 self._nb_recorded_reply_token = set_nb_recorded_reply_case(True)
             raw_reply = meta.get("mock_reply")
             if meta.get("nb_recorded_reply") and raw_reply is not None:
-                from hearth_nb_dev.eval.nb_mock_replay import push_fake_ollama_recorded_reply
+                from hearth_nb_dev.eval.nb_mock_replay import (
+                    arm_in_process_recorded_reply,
+                    push_fake_ollama_recorded_reply,
+                )
 
+                self._nb_in_process_recorded_reply_token = arm_in_process_recorded_reply(meta)
                 push_fake_ollama_recorded_reply(str(raw_reply))
 
         async def teardown(self, result: object = None) -> None:
             from hearth_nb_dev.eval.nb_mock_replay import (
                 clear_fake_ollama_recorded_reply,
+                reset_in_process_recorded_reply,
                 reset_nb_recorded_reply_case,
             )
 
             clear_fake_ollama_recorded_reply()
+            reset_in_process_recorded_reply(
+                getattr(self, "_nb_in_process_recorded_reply_token", None)
+            )
+            self._nb_in_process_recorded_reply_token = None
             token = getattr(self, "_nb_recorded_reply_token", None)
             if token is not None:
                 reset_nb_recorded_reply_case(token)

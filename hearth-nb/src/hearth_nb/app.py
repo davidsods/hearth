@@ -400,6 +400,71 @@ class HearthOllamaProvider(OpenAICompatProvider):
         maybe_dump_provider_request(kwargs)
         return kwargs
 
+    async def chat(  # type: ignore[no-untyped-def]
+        self,
+        messages,
+        tools=None,
+        model=None,
+        max_tokens=4096,
+        temperature=0.7,
+        reasoning_effort=None,
+        tool_choice=None,
+        provider_context=None,
+    ):
+        from hearth_nb.eval_recorded_reply import next_eval_llm_response
+
+        replay = next_eval_llm_response()
+        if replay is not None:
+            return replay
+        return await super().chat(
+            messages,
+            tools=tools,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            reasoning_effort=reasoning_effort,
+            tool_choice=tool_choice,
+            provider_context=provider_context,
+        )
+
+    async def chat_stream(  # type: ignore[no-untyped-def]
+        self,
+        messages,
+        tools=None,
+        model=None,
+        max_tokens=4096,
+        temperature=0.7,
+        reasoning_effort=None,
+        tool_choice=None,
+        on_content_delta=None,
+        on_thinking_delta=None,
+        on_tool_call_delta=None,
+        provider_context=None,
+    ):
+        from hearth_nb.eval_recorded_reply import next_eval_llm_response
+
+        replay = next_eval_llm_response()
+        if replay is not None:
+            if replay.content and on_content_delta is not None:
+                await on_content_delta(replay.content)
+            if replay.tool_calls and on_tool_call_delta is not None:
+                for call in replay.tool_calls:
+                    await on_tool_call_delta(call.to_openai_tool_call())
+            return replay
+        return await super().chat_stream(
+            messages,
+            tools=tools,
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            reasoning_effort=reasoning_effort,
+            tool_choice=tool_choice,
+            on_content_delta=on_content_delta,
+            on_thinking_delta=on_thinking_delta,
+            on_tool_call_delta=on_tool_call_delta,
+            provider_context=provider_context,
+        )
+
 
 def _forbidden_modules_loaded_since(before: frozenset[str]) -> list[str]:
     import sys
