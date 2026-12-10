@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -108,6 +109,27 @@ def test_routing_matrix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
     assert classify_reminder_backend_route("remind me to x") == "ask"
     assert classify_reminder_backend_route("remind me in apple reminders to x") == "apple"
+
+
+@pytest.mark.asyncio
+async def test_routing_both_on_asks_via_chat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fake_backend: FakeAppleRemindersBackend
+) -> None:
+    del fake_backend
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    from hearth_nb.app import bootstrap_hearth_nb, chat
+
+    settings, _ = bootstrap_hearth_nb()
+    settings = replace(settings, data_dir=tmp_path)
+    reply = await chat(
+        "remind me to water plants at 5pm",
+        settings=settings,
+        chat_id="both-on",
+        registry=__import__("nanobot.agent.tools.registry", fromlist=["ToolRegistry"]).ToolRegistry(),
+    )
+    assert "Hearth's reminders or the Apple Reminders app" in reply
 
 
 def test_yes_after_delivery_writes_once(

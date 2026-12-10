@@ -53,8 +53,12 @@ def apply_apple_reminders_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     _LAST_APPROVAL_ID = ""
     _ENV_BACKUP = {}
     _clear_gate_cache()
+    _flag = "HEARTH_NB_APPLE_REMINDERS_ENABLED"
     if meta.get("apple_reminders_eval_flag_off"):
-        os.environ.pop("HEARTH_NB_APPLE_REMINDERS_ENABLED", None)
+        os.environ.pop(_flag, None)
+    elif meta.get("flag") == _flag or meta.get("apple_reminders_eval_fixture"):
+        _ENV_BACKUP.setdefault(_flag, os.environ.get(_flag))
+        os.environ[_flag] = "1"
     for key in ("HEARTH_NB_REMINDERS_ENABLED", "HEARTH_NB_DENIED_REPLY_ENABLED"):
         if key in meta:
             _ENV_BACKUP[key] = os.environ.get(key)
