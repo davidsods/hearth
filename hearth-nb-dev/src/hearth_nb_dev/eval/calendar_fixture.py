@@ -54,7 +54,9 @@ def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
 
     tz = ZoneInfo(default_user_timezone())
     events = [_parse_event(item, tz=tz) for item in raw_events if isinstance(item, dict)]
-    set_calendar_backend_for_tests(FakeCalendarBackend(events))
+    raw_perm = str(meta.get("calendar_eval_permission") or "granted")
+    permission = raw_perm if raw_perm in {"granted", "denied", "unavailable"} else "granted"  # type: ignore[assignment]
+    set_calendar_backend_for_tests(FakeCalendarBackend(events, permission=permission))
     return True
 
 

@@ -53,6 +53,19 @@ def test_false_create_claim_corrected_when_only_list_reminders(
     assert out == MSG_REMINDER
 
 
+def test_false_create_claim_corrected_when_list_plus_non_reminder_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live nb eval turns may record reminder plus extra tools; set claims still verify."""
+    monkeypatch.setenv(_FLAG, "1")
+    records = [
+        ToolResultRecord("list_reminders", "No open reminders.", "ok"),
+        ToolResultRecord("search_web", "No search results", "ok"),
+    ]
+    out = verify_claimed_actions(_FALSE_CREATE_PROMPT, _FALSE_CREATE_REPLY, tool_results=records)
+    assert out == MSG_REMINDER
+
+
 def test_false_create_claim_eval_prompt_defers_to_model_list_tools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

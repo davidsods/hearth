@@ -801,17 +801,16 @@ def _user_wants_send(text: str) -> bool:
 
 def _reminder_verify_turn(user_text: str, invoked_names: set[str]) -> bool:
     """True when a false reminder-set claim should be corrected (HEA-179)."""
-    from hearth_nb.reminders.routing import REMINDER_TOOL_NAMES, user_message_requests_reminder_action
+    from hearth_nb.reminders.routing import user_message_requests_reminder_action
     from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
 
+    _ = invoked_names  # cancel path scopes on tools; set claims scope on user intent
     if turn_has_document_or_file_context():
         return False
     if not user_message_requests_reminder_action(user_text):
         return False
     low = (user_text or "").lower()
     if re.search(r"\bcalendar\b", low) and "remind" not in low:
-        return False
-    if invoked_names - REMINDER_TOOL_NAMES:
         return False
     return _catalog_real("add_reminder") or _catalog_real("cancel_reminder")
 

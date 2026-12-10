@@ -16,6 +16,7 @@ from hearth_nb.turn.handlers.list_read import ListReadHandler
 from hearth_nb.turn.handlers.reminder_early import ReminderEarlyHandler
 from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
 from hearth_nb.turn.handlers.meal import MealHandler
+from hearth_nb.turn.handlers.meeting_prep import MeetingPrepHandler
 from hearth_nb.turn.handlers.organize_files import OrganizeFilesHandler
 from hearth_nb.turn.handlers.money_admin import MoneyAdminHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
@@ -42,6 +43,7 @@ _HANDLERS: tuple[Handler, ...] = (
     ListReadHandler(),
     ReminderEarlyHandler(),
     MailDraftHandler(),
+    MeetingPrepHandler(),
     PackageTrackingHandler(),
     MoneyAdminHandler(),
     OrganizeFilesHandler(),
