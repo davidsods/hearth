@@ -74,6 +74,7 @@ def test_handler_order_pinned() -> None:
         "list_add_early",
         "mail_draft_early",
         "package_tracking_early",
+        "organize_files_early",
         "directions_early",
         "shortcuts_run_early",
         "notebook_early",
@@ -111,6 +112,13 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
         monkeypatch.setattr("hearth_nb.package_tracking.handle_package_turn", _package_reply)
         ctx.user_text = "where's my package? 1Z999AA10123456784"
+    if handler_name == "organize_files_early":
+        monkeypatch.setenv("HEARTH_NB_ORGANIZE_FILES_ENABLED", "1")
+        monkeypatch.setattr(
+            "hearth_nb.organize_turn.handle_organize_turn",
+            lambda *_a, **_k: "Organize 1 item(s)",
+        )
+        ctx.user_text = "move all PDFs into Taxes 2026"
     if handler_name == "directions_early":
         monkeypatch.setenv("HEARTH_NB_DIRECTIONS_ENABLED", "1")
         monkeypatch.setattr(
@@ -198,6 +206,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     elif handler_name in {
         "mail_draft_early",
         "package_tracking_early",
+        "organize_files_early",
         "directions_early",
         "notebook_early",
         "weather_early",

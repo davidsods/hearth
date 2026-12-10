@@ -39,6 +39,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_MESSAGE_BATCHING_ENABLED` | on | HEA-55 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_MODEL_BAKEOFF_ENABLED` | off | HEA-46 |  |
 | `HEARTH_NB_NOTES_ENABLED` | off | HEA-149 |  |
+| `HEARTH_NB_ORGANIZE_FILES_ENABLED` | off | HEA-91 |  |
 | `HEARTH_NB_OS_EGRESS_ENFORCE` | off | HEA-176 |  |
 | `HEARTH_NB_OS_EGRESS_SANDBOX_ACTIVE` | off | HEA-176 |  |
 | `HEARTH_NB_PACKAGE_TRACKING_ENABLED` | off | HEA-100 |  |

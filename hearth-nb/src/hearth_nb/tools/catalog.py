@@ -64,6 +64,7 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
         "real",
         "Bounded walk search when HEARTH_NB_FILE_SEARCH_ENABLED.",
     ),
+    ToolCatalogEntry("apply_file_organize_plan", "disabled", "Approval-gated local file changes."),
     ToolCatalogEntry("search_web", "real", "Public web search when HEARTH_WEB_RESEARCH_ENABLED."),
     ToolCatalogEntry("research_web_page", "real", "Fetch public https pages when web research on."),
     ToolCatalogEntry(
@@ -258,6 +259,10 @@ def tool_name_offered_to_model(tool_name: str) -> bool:
     if entry is None:
         # Unknown tools default to hidden until catalogued (fail-safe).
         return False
+    if entry.name == "apply_file_organize_plan":
+        from hearth_nb.file_organize_config import organize_files_enabled
+
+        return organize_files_enabled()
     if entry.name in _REMINDER_TOOLS:
         return nb_reminders_enabled()
     if entry.name in _CALENDAR_READ_TOOLS:
