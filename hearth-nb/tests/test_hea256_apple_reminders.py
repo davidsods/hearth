@@ -18,7 +18,7 @@ from hearth_nb.apple_reminders_idempotency import reset_apple_reminders_idempote
 from hearth_nb.apple_reminders_turn import handle_apple_reminder_turn, register_apple_reminders_gate_executor
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb.approvals_store import ApprovalsStore
-from tests.approval_test_helpers import handle_user_reply_with_delivery
+from approval_test_helpers import handle_user_reply_with_delivery
 
 
 @pytest.fixture(autouse=True)
