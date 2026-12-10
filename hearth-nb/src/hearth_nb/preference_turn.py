@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -138,6 +139,20 @@ def _preference_key_in_turn(key: str, user_turn_text: str | None) -> bool:
     return cleaned in hay_us or label in hay
 
 
+_PREFERENCE_KEY_FILLER = frozenset(
+    {"preferred", "preference", "preferences", "pref", "my", "user", "default", "setting"}
+)
+
+
+def _preference_key_subject_in_turn(key: str, user_turn_text: str) -> str | None:
+    """"preferred_units" -> "units" when every non-filler word is one the user typed."""
+    words = [w for w in key.split("_") if w and w not in _PREFERENCE_KEY_FILLER]
+    typed = set(re.findall(r"[a-z0-9]+", user_turn_text.lower()))
+    if not words or not typed.issuperset(words):
+        return None
+    return "_".join(words)
+
+
 def _preference_value_in_turn(
     value: str,
     *,
@@ -189,12 +204,14 @@ def save_preference_tool_result(
         else None
     )
     if ut:
-        key_in_user_turn = _preference_key_in_turn(cleaned_key, ut)
-        if doc_excerpt and not key_in_user_turn:
-            return (
-                "TOOL_ERROR: preference key must match what the user asked to remember. "
-                "Do not claim the preference was saved."
-            )
+        if doc_excerpt and not _preference_key_in_turn(cleaned_key, ut):
+            subject = _preference_key_subject_in_turn(cleaned_key, ut)
+            if subject is None:
+                return (
+                    "TOOL_ERROR: preference key must match what the user asked to remember. "
+                    "Do not claim the preference was saved."
+                )
+            key = cleaned_key = subject
         if not _preference_value_in_turn(
             cleaned_value,
             user_turn_text=ut,

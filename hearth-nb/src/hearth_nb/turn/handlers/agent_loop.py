@@ -189,6 +189,13 @@ class AgentLoopHandler:
                     )
                     if checked == literal:
                         result.final_content = checked
+            if ctx.doc_view is not None and result.final_content:
+                from hearth_nb.documents.grounding import state_document_miss
+
+                result.final_content = state_document_miss(
+                    result.final_content,
+                    read_was_partial=ctx.doc_view.read_was_partial,
+                )
         finally:
             await cleanup_agent_loop_turn(ctx)
 

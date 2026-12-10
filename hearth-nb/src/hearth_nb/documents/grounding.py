@@ -8,11 +8,11 @@ from typing import Sequence
 
 _ALNUM_RUN = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9][A-Za-z0-9_-]{6,}[A-Za-z0-9])(?![A-Za-z0-9])")
 _LABELED_QUOTED = re.compile(
-    r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*"
+    r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|marker|id)\s*(?:string|value)?\s*"
     r"[:=]\s*[\"']([^\"']{4,})[\"']"
 )
 _LABELED_BARE = re.compile(
-    r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|id)\s*(?:string|value)?\s*[:=]\s*"
+    r"(?i)\b(?:token|secret|api[_ -]?key|password|needle|marker|id)\s*(?:string|value)?\s*[:=]\s*"
     r"([A-Za-z0-9][A-Za-z0-9._-]{3,})"
 )
 _NUMBER = re.compile(r"(?<!\d)(\d{2,})(?!\d)")
@@ -71,10 +71,35 @@ _HONEST_MISS = "I could not find that in the document."
 _EXACT_TOKEN_REQUEST = re.compile(
     r"what (?:token(?: string)? appears|is the token(?: string)?) "
     r"in (?:this|the) (?:file|document|pdf|attachment)\?\s*"
-    r"(?:reply|answer|respond) with only (?:that|the) token[.!]?",
+    r"(?:reply|answer|respond) with (?:only (?:that|the) token|(?:that |the )?token only)[.!]?",
     re.IGNORECASE,
 )
 _STANDALONE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
+
+# A reply that is nothing but "I could not find X": group "subject" is X.
+_BARE_MISS = re.compile(
+    r"(?:sorry[,;] )?(?:"
+    r"i (?:could not|couldn['’]t|cannot|can['’]t|did not|didn['’]t|do not|don['’]t) "
+    r"(?:find|see|locate) (?P<subject>[^.,;:\n]{1,60}?)"
+    r" (?:in|within) (?:the|this) (?:document|file|pdf|text|attachment)"
+    r"|(?:the |this )?(?:text|document|file|pdf) (?:does not|doesn['’]t) contain "
+    r"(?:the answer|that information)"
+    r"|(?:the )?(?P<missing>token) is missing"
+    r")[.!]?",
+    re.IGNORECASE,
+)
+
+
+def state_document_miss(reply: str, *, read_was_partial: bool) -> str:
+    """Word a bare miss on a fully read file as plainly absent from that file."""
+    match = _BARE_MISS.fullmatch((reply or "").strip())
+    if match is None or read_was_partial:
+        return reply
+    subject = "a token" if match.group("missing") else match.group("subject")
+    if not subject or subject.casefold() == "it":
+        subject = "that"
+    return f"I don't see {subject} in the document; it is not in the file."
+
 
 _EMPTY_CLAIMS_FLAG = "HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED"
 
