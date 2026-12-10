@@ -68,6 +68,7 @@ def test_handler_order_pinned() -> None:
     assert HANDLER_ORDER == (
         "briefing_setup",
         "capabilities_help",
+        "permission_check",
         "greeting",
         "watch_early",
         "meal_early",
@@ -101,6 +102,12 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
     if handler_name == "capabilities_help":
         ctx.user_text = "help"
+    if handler_name == "permission_check":
+        monkeypatch.setenv("HEARTH_NB_PERMISSION_CHECK_ENABLED", "1")
+        from hearth_nb.permission_check.probe import FakePermissionProbeBackend, set_permission_probe_backend_for_tests
+
+        set_permission_probe_backend_for_tests(FakePermissionProbeBackend({"calendars": "granted"}))
+        ctx.user_text = "check permissions"
     if handler_name == "greeting":
         ctx.user_text = "Hello"
     if handler_name == "package_tracking_early":

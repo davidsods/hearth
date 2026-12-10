@@ -23,6 +23,12 @@ MSG_DENIED = (
     "Contacts access isn't granted yet. Open System Settings → Privacy & Security → "
     "Contacts and allow Hearth, then ask again."
 )
+
+
+def _contacts_denied_copy() -> str:
+    from hearth_nb.permission_check.messages import tool_denied_message
+
+    return tool_denied_message("contacts", legacy=MSG_DENIED)
 MSG_NO_MATCH = "I didn't find anyone in Contacts matching that."
 MSG_AMBIGUOUS = (
     "I found more than one match in Contacts. Tell me which person you mean "
@@ -249,7 +255,7 @@ class FakeContactsBackend:
 
     def find_contacts(self, query: str) -> ContactLookupResult:
         if self.permission == "denied":
-            return ContactLookupResult((), "denied", MSG_DENIED)
+            return ContactLookupResult((), "denied", _contacts_denied_copy())
         if self.permission == "unavailable":
             return ContactLookupResult((), "unavailable", "Contacts read requires macOS.")
         matches = tuple(c for c in self._contacts if _card_matches_query(c, query))
@@ -275,7 +281,7 @@ class CNContactStoreBackend:
             entity = Contacts.CNEntityTypeContacts
             status = int(Contacts.CNContactStore.authorizationStatusForEntityType_(entity))
             if int(status) not in {3, 4}:
-                return ContactLookupResult((), "denied", MSG_DENIED)
+                return ContactLookupResult((), "denied", _contacts_denied_copy())
             keys = self._keys_to_fetch(Contacts)
             predicate = Contacts.CNContact.predicateForContactsMatchingName_(query)
             error = None
@@ -462,7 +468,7 @@ def format_contact_lookup_reply(
     fields: tuple[ContactField, ...],
 ) -> str:
     if result.permission == "denied":
-        return result.detail or MSG_DENIED
+        return result.detail or _contacts_denied_copy()
     if result.permission == "unavailable":
         return result.detail or "I can't read Contacts on this machine."
     if not result.matches:

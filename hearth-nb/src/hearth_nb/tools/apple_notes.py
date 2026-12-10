@@ -21,6 +21,12 @@ DENIED = (
     "Apple Notes access was denied. Open System Settings → Privacy & Security → "
     "Automation and allow Hearth (or the app running it) to control Notes. Then try again."
 )
+
+
+def _notes_denied_copy() -> str:
+    from hearth_nb.permission_check.messages import tool_denied_message
+
+    return tool_denied_message("automation_notes", legacy=DENIED)
 _SEARCH = re.compile(
     r"(?:please\s+)?(?:(?:find|look up)\s+(?:(?:my|a|the)\s+)?"
     r"(?:apple\s+)?note\s+(?:about|containing|for)|"
@@ -125,7 +131,7 @@ def _invoke(arguments: dict[str, Any]) -> Any:
         )
         if proc.returncode:
             if re.search(r"\bnot authorized to send apple events\b|\(-1743\)", proc.stderr, re.I):
-                raise NotesError(DENIED)
+                raise NotesError(_notes_denied_copy())
             raise NotesError(UNAVAILABLE)
         return json.loads(proc.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError):
