@@ -759,6 +759,7 @@ def user_messages_for_document_view(view: DocumentView) -> list[str]:
         task = (
             f"{_UNTRUSTED_PREAMBLE}\n"
             f"Answer the user's message using only that file block.\n"
+            "If the answer is a travel time, include the route it applies to when the file states it.\n"
             f"{_GROUNDING_ANSWER_RULE}\n"
             f"{miss}\n\n"
             f"User's message: {view.user_text}"
