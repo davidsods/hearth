@@ -173,3 +173,54 @@ def mark_confirm_delivered_after_send(
         chat_id=str(chat_id),
         user_id=user_id,
     )
+
+
+def outbound_reply_shows_pending_confirm(gate: Any, chat_id: str, reply: str) -> bool:
+    """True when outbound text includes the pending approval confirm for this chat."""
+    from hearth_nb.approval_prompt import format_gate_approval_prompt
+    from hearth_nb.approvals import requires_confirm_delivery
+
+    pending = gate.get_pending(str(chat_id))
+    if pending is None or not requires_confirm_delivery(pending.action_type):
+        return False
+    body = reply or ""
+    if not body.strip():
+        return False
+    stored = str(pending.payload.get("confirm_prompt") or "").strip()
+    if stored and stored in body:
+        return True
+    canonical = stored or format_gate_approval_prompt(pending)
+    if canonical and canonical in body:
+        return True
+    lowered = body.lower()
+    if "i need your approval before i do this" in lowered:
+        return True
+    if "i still need an explicit yes or no" in lowered:
+        return True
+    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    if prompt and pending.action_type == "run_shortcut" and "? yes/no" in body:
+        return True
+    return False
+
+
+def mark_confirm_delivered_for_outbound_reply(
+    gate: Any,
+    chat_id: str,
+    reply: str,
+    *,
+    user_id: str | None = None,
+) -> None:
+    """Record confirm delivery after approval copy is handed to the caller or channel."""
+    from hearth_nb.approvals import current_approval_user_id
+
+    if gate is None or not outbound_reply_shows_pending_confirm(gate, chat_id, reply):
+        return
+    pending = gate.get_pending(str(chat_id))
+    if pending is None or not pending.action_id:
+        return
+    mark_confirm_delivered_after_send(
+        gate,
+        chat_id,
+        pending.action_id,
+        user_id=user_id or pending.user_id or current_approval_user_id(chat_id),
+    )

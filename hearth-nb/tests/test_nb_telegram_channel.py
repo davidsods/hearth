@@ -11,6 +11,7 @@ import pytest
 
 from hearth_nb.app import HearthSettings
 from hearth_nb.approvals import ImpactTag
+from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
 from hearth_nb.capabilities_help import build_capabilities_help_reply
 from hearth_nb.channels import telegram as tg_mod
 from hearth_nb.channels.telegram import (
@@ -380,14 +381,14 @@ def test_approval_yes_no_text_and_buttons(
     assert "did **not** run" in outbound[0].content
     assert outbound[0].buttons == []
 
-    gate.request(
+    prompt = gate.request(
         str(ALLOWED),
         action_type="send_email",
         impact=ImpactTag.OUTBOUND,
         summary=summary,
         payload={},
     )
-    gate.mark_confirm_shown(str(ALLOWED))
+    mark_confirm_delivered_for_outbound_reply(gate, str(ALLOWED), prompt)
 
     async def _approve() -> None:
         await deliver_turn(
@@ -407,14 +408,14 @@ def test_approval_yes_no_text_and_buttons(
     assert len(outbound) == 1
     assert "Email sent" in outbound[0].content
 
-    gate.request(
+    prompt2 = gate.request(
         str(ALLOWED),
         action_type="send_email",
         impact=ImpactTag.OUTBOUND,
         summary=summary,
         payload={},
     )
-    gate.mark_confirm_shown(str(ALLOWED))
+    mark_confirm_delivered_for_outbound_reply(gate, str(ALLOWED), prompt2)
 
     async def _button_yes() -> None:
         await deliver_turn(
@@ -487,14 +488,14 @@ def test_callback_query_routes_button_label(
     channel = build_telegram_channel(settings, TOKEN)
     gate = tg_mod.approval_gate_for(settings)
     gate.register_executor("send_email", lambda _p: "Email sent (stub).")
-    gate.request(
+    prompt = gate.request(
         str(ALLOWED),
         action_type="send_email",
         impact=ImpactTag.OUTBOUND,
         summary="Send email",
         payload={},
     )
-    gate.mark_confirm_shown(str(ALLOWED))
+    mark_confirm_delivered_for_outbound_reply(gate, str(ALLOWED), prompt)
 
     class _Query:
         def __init__(self) -> None:

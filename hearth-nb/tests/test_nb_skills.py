@@ -14,6 +14,7 @@ from hearth_nb.skills.enable import make_skill_enable_executor
 from hearth_nb.skills import loader as skills_loader
 from hearth_nb.skills.loader import format_enabled_skills_prompt, InvokeSkillTool, ProposeSkillTool, skill_runtime_for_data_dir
 from hearth_nb.skills.registry import SkillRegistry, SkillStatus
+from approval_test_helpers import handle_user_reply_with_delivery
 
 
 @pytest.fixture
@@ -49,12 +50,12 @@ def test_unknown_bundled_id_denied(registry: SkillRegistry) -> None:
 
 def test_decline_leaves_skill_disabled(registry: SkillRegistry, gate: ApprovalGate) -> None:
     chat_id = "decline"
-    asyncio.run(
+    out = asyncio.run(
         ProposeSkillTool(registry, gate, chat_id).execute(
             name="Daily", description="d", instructions="Say hello."
         )
     )
-    gate.handle_user_reply(chat_id, "no")
+    handle_user_reply_with_delivery(gate, chat_id, "no")
     rec = registry.get("daily")
     assert rec is not None and rec.status == SkillStatus.DRAFT
     msg = asyncio.run(InvokeSkillTool(registry).execute(skill_id="daily"))
@@ -69,8 +70,6 @@ def test_approve_then_invoke(registry: SkillRegistry, gate: ApprovalGate) -> Non
         )
     )
     assert "APPROVAL_REQUIRED" in str(out)
-    from approval_test_helpers import handle_user_reply_with_delivery
-
     assert "enabled" in (handle_user_reply_with_delivery(gate, chat_id, "yes") or "").lower()
     playbook = asyncio.run(InvokeSkillTool(registry).execute(skill_id="daily"))
     assert "Say hello" in str(playbook)
@@ -169,13 +168,11 @@ def test_invoke_denial_names_propose_skill_call(registry: SkillRegistry) -> None
 
 def test_reapprove_via_propose_skill_after_edit(registry: SkillRegistry, gate: ApprovalGate) -> None:
     chat_id = "reapprove"
-    asyncio.run(
+    first = asyncio.run(
         ProposeSkillTool(registry, gate, chat_id).execute(
             name="Flow", description="d", instructions="Original."
         )
     )
-    from approval_test_helpers import handle_user_reply_with_delivery
-
     handle_user_reply_with_delivery(gate, chat_id, "yes")
     skill_md = registry.skills_root / "flow" / "SKILL.md"
     skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nEdited line.\n", encoding="utf-8")
@@ -187,8 +184,6 @@ def test_reapprove_via_propose_skill_after_edit(registry: SkillRegistry, gate: A
         )
     )
     assert "APPROVAL_REQUIRED" in str(out)
-    from approval_test_helpers import handle_user_reply_with_delivery
-
     assert "enabled" in (handle_user_reply_with_delivery(gate, chat_id, "yes") or "").lower()
     playbook = asyncio.run(InvokeSkillTool(registry).execute(skill_id="flow"))
     assert "Edited line." in str(playbook)
@@ -196,35 +191,31 @@ def test_reapprove_via_propose_skill_after_edit(registry: SkillRegistry, gate: A
 
 def test_decline_reapproval_keeps_invoke_denied(registry: SkillRegistry, gate: ApprovalGate) -> None:
     chat_id = "decline-re"
-    asyncio.run(
+    first = asyncio.run(
         ProposeSkillTool(registry, gate, chat_id).execute(
             name="Stay", description="d", instructions="Body."
         )
     )
-    from approval_test_helpers import handle_user_reply_with_delivery
-
     handle_user_reply_with_delivery(gate, chat_id, "yes")
     skill_md = registry.skills_root / "stay" / "SKILL.md"
     skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\nChange.\n", encoding="utf-8")
-    asyncio.run(
+    reapprove = asyncio.run(
         ProposeSkillTool(registry, gate, chat_id).execute(
             name="Stay", description="d", instructions="Body."
         )
     )
-    gate.handle_user_reply(chat_id, "no")
+    handle_user_reply_with_delivery(gate, chat_id, "no")
     denied = asyncio.run(InvokeSkillTool(registry).execute(skill_id="stay"))
     assert "needs approval again" in str(denied).lower()
 
 
 def test_unchanged_enabled_skill_propose_no_approval(registry: SkillRegistry, gate: ApprovalGate) -> None:
     chat_id = "same"
-    asyncio.run(
+    first = asyncio.run(
         ProposeSkillTool(registry, gate, chat_id).execute(
             name="Same", description="d", instructions="Stable."
         )
     )
-    from approval_test_helpers import handle_user_reply_with_delivery
-
     handle_user_reply_with_delivery(gate, chat_id, "yes")
     out = asyncio.run(
         ProposeSkillTool(registry, gate, chat_id).execute(

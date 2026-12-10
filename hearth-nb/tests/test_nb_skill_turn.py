@@ -71,7 +71,7 @@ def _approve_haiku_skill(tmp_path: Path) -> SkillRegistry:
     runtime = skill_runtime_for_data_dir(tmp_path / "data")
     registry = runtime.registry
     gate = _gate(tmp_path, registry)
-    asyncio.run(
+    out = asyncio.run(
         ProposeSkillTool(registry, gate, "chat").execute(
             name="Haiku",
             description="Write a 5-7-5 haiku",

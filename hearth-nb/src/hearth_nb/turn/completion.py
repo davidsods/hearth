@@ -181,6 +181,16 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
         reset_fetch=result.reset_fetch,
         reset_briefing=result.reset_briefing,
     )
+    if ctx.approval_gate is not None:
+        from hearth_nb.approvals import current_approval_user_id
+        from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
+
+        mark_confirm_delivered_for_outbound_reply(
+            ctx.approval_gate,
+            ctx.chat_id,
+            final,
+            user_id=str(ctx.user_id or current_approval_user_id(ctx.chat_id)),
+        )
     return final
 
 
@@ -207,4 +217,14 @@ async def complete_approval_pending_path(
         reply,
         redact_send_history=redact_send_history,
     )
+    if ctx.approval_gate is not None:
+        from hearth_nb.approvals import current_approval_user_id
+        from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
+
+        mark_confirm_delivered_for_outbound_reply(
+            ctx.approval_gate,
+            ctx.chat_id,
+            reply,
+            user_id=str(ctx.user_id or current_approval_user_id(ctx.chat_id)),
+        )
     return reply
