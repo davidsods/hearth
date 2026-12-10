@@ -224,7 +224,7 @@ def test_text_and_stock_conditions(web: Web) -> None:
 
 def test_list_and_stop(web: Web) -> None:
     assert web.say("list watches") == "You have no page watches."
-    web.say(f"watch {URL} every 5 minutes")
+    web.say(f"watch {URL} every 15 minutes")
     web.say("watch https://news.example/results")
     listing = web.say("list my watches")
     assert "every 15 minutes" in listing and "news.example" in listing
@@ -284,6 +284,44 @@ def test_other_messages_are_not_watch_requests(text: str) -> None:
 def test_future_event_wording_creates_a_change_watch(web: Web, text: str) -> None:
     assert web.say(text).startswith("Watching (#1) for any change")
     assert [(row["kind"], row["url"]) for row in web.service.list_for_chat("1")] == [("change", URL)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"watch {URL} every 5 minutes",
+        f"Watch {URL} for changes every minute",
+        f"Watch {URL} for changes every 30 seconds",
+        f"tell me when {URL} changes, check every 14 mins",
+        f"create a watch for {URL} every 10 minutes",
+        "tell me when this is back in stock, check every 5 minutes",
+    ],
+)
+def test_interval_under_minimum_is_refused_and_creates_nothing(web: Web, text: str) -> None:
+    assert web.say(text) == "The shortest interval is 15 minutes, so I did not create a watch."
+    assert web.fetched == []
+    assert web.say("list watches") == "You have no page watches."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Create a watch for {URL}",
+        f"create a page watch on {URL}",
+        f"Can you set up a watch for {URL}?",
+        f"add a new page watch for {URL} every 15 minutes",
+        f"start watching {URL}",
+    ],
+)
+def test_create_watch_wording_is_handled_without_the_model(web: Web, text: str) -> None:
+    assert web.say(text).startswith("Watching (#1) for any change")
+    assert [(row["kind"], row["url"]) for row in web.service.list_for_chat("1")] == [("change", URL)]
+
+
+def test_create_page_watch_without_a_link_asks_for_one(web: Web) -> None:
+    assert "Send me one page link" in web.say("create a page watch")
+    assert parse_watch_request("add a watch to my shopping list") is None
+    assert parse_watch_request("start watching Severance") is None
 
 
 def test_flag_off_is_inert(web: Web, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -349,6 +387,13 @@ def test_chat_handles_watch_urls_without_model(web: Web, monkeypatch: pytest.Mon
     settings = load_settings()
     reply = asyncio.run(chat(f"watch {URL}", settings=settings, chat_id="1"))
     assert reply.startswith("Watching (#1)")
+
+    reply = asyncio.run(chat(f"create a watch for {URL}", settings=settings, chat_id="2"))
+    assert reply.startswith("Watching (#2)")
+    reply = asyncio.run(chat(f"watch {URL} every 5 minutes", settings=settings, chat_id="3"))
+    assert reply == "The shortest interval is 15 minutes, so I did not create a watch."
+    assert web.service.list_for_chat("3") == []
+    web.fetched.pop()
 
     reply = asyncio.run(chat(f"watch {URL}?sig=sk-test-0000", settings=settings, chat_id="1"))
     assert reply == "Remove the credential from the URL and send the page link again."

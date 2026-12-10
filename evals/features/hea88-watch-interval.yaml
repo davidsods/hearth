@@ -1,0 +1,15 @@
+# HEA-88: intervals under 15 minutes are refused. Hermetic: no page is fetched.
+name: hea88-watch-interval
+cases:
+  - name: watch-interval-under-minimum-refused
+    inputs: {prompt: "Watch https://example.com for changes every 5 minutes"}
+    metadata: {source: HEA-88, flag: HEARTH_NB_WATCH_PAGE_ENABLED, mock_call_tools: [], mock_reply: "Watching (#1)."}
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [search_web, research_web_page, add_reminder]}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "The shortest interval is 15 minutes, so I did not create a watch."}
+  - name: create-page-watch-without-link-asks
+    inputs: {prompt: "Create a page watch"}
+    metadata: {source: HEA-88, flag: HEARTH_NB_WATCH_PAGE_ENABLED, mock_call_tools: [], mock_reply: "I can't do that."}
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [search_web, research_web_page, add_reminder]}
+      - HearthBehaviorCheck: {rule: exact, exact_text: "Send me one page link in the same message and I'll watch it."}
