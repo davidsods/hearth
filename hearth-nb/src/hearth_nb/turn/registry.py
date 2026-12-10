@@ -17,6 +17,7 @@ from hearth_nb.turn.handlers.reminder_early import ReminderEarlyHandler
 from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
 from hearth_nb.turn.handlers.meal import MealHandler
 from hearth_nb.turn.handlers.organize_files import OrganizeFilesHandler
+from hearth_nb.turn.handlers.money_admin import MoneyAdminHandler
 from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
 from hearth_nb.turn.handlers.notebook import NotebookHandler
 from hearth_nb.turn.handlers.preference import PreferenceEarlyHandler, PreferenceSetupHandler
@@ -42,6 +43,7 @@ _HANDLERS: tuple[Handler, ...] = (
     ReminderEarlyHandler(),
     MailDraftHandler(),
     PackageTrackingHandler(),
+    MoneyAdminHandler(),
     OrganizeFilesHandler(),
     DirectionsHandler(),
     AppleRemindersEarlyHandler(),

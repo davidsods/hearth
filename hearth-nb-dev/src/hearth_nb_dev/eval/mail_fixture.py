@@ -32,7 +32,9 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta:
         return False
     raw = meta.get("mail_eval_messages")
-    if not raw:
+    if raw is None:
+        return False
+    if not isinstance(raw, list):
         return False
     rows = [_parse_row(item) for item in raw if isinstance(item, dict)]
     raw_perm = str(meta.get("mail_eval_permission") or "granted")
