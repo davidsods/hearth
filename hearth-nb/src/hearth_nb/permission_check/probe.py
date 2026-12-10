@@ -71,11 +71,15 @@ def _contacts_status() -> PermissionState:
     try:
         import Contacts  # type: ignore[import-not-found]
     except ImportError:
-        return "unavailable"
+        return "support_not_installed"
     try:
         return _ek_map(int(Contacts.CNContactStore.authorizationStatusForEntityType_(Contacts.CNEntityTypeContacts)))
     except Exception:
         return "unavailable"
+
+
+_TYPE_APPLICATION_BUNDLE_ID = 0x62756E64  # 'bund' (typeApplicationBundleID)
+_ASK_USER_IF_NEEDED = 0  # never prompt from a read-only check
 
 
 class _AEDesc(ctypes.Structure):
@@ -108,12 +112,12 @@ def automation_status_from_osstatus(err: int) -> PermissionState:
         return "denied"
     if err == -1744:
         return "not_determined"
-    if err == -600:
-        return "unknown"
+    if err == -600:  # procNotFound: target app isn't running; we never launch it.
+        return "app_not_running"
     return "unknown"
 
 
-def _automation(bundle_id: str) -> PermissionState:
+def _automation_direct(bundle_id: str) -> PermissionState:
     if sys.platform != "darwin":
         return "unavailable"
     try:
@@ -128,9 +132,10 @@ def _automation(bundle_id: str) -> PermissionState:
     encoded = bundle_id.encode("utf-8")
     buf = ctypes.create_string_buffer(encoded)
     try:
-        if int(create(0x626E646C, ctypes.cast(buf, ctypes.c_void_p), len(encoded), ctypes.byref(desc))) != 0:
+        buf_ptr = ctypes.cast(buf, ctypes.c_void_p)
+        if int(create(_TYPE_APPLICATION_BUNDLE_ID, buf_ptr, len(encoded), ctypes.byref(desc))) != 0:
             return "unknown"
-        err = int(determine(ctypes.byref(desc), 0x2A2A2A2A, 0x2A2A2A2A, 0))
+        err = int(determine(ctypes.byref(desc), 0x2A2A2A2A, 0x2A2A2A2A, _ASK_USER_IF_NEEDED))
     except (OSError, ctypes.ArgumentError, ValueError):
         return "unknown"
     finally:
@@ -139,6 +144,44 @@ def _automation(bundle_id: str) -> PermissionState:
         except (OSError, ctypes.ArgumentError):
             pass
     return automation_status_from_osstatus(err)
+
+
+
+_AUTOMATION_TIMEOUT_S = 3.0
+_AUTOMATION_CHILD = (
+    "import sys\n"
+    "from hearth_nb.permission_check.probe import _automation_direct\n"
+    "sys.stdout.write(_automation_direct(sys.argv[1]))\n"
+)
+_AUTOMATION_STATES = frozenset(
+    {"granted", "denied", "not_determined", "unavailable", "unknown", "app_not_running"}
+)
+
+
+def _automation(bundle_id: str) -> PermissionState:
+    """Automation permission for bundle_id; read-only and bounded in time.
+
+    Live on the Mac, AEDeterminePermissionToAutomateTarget with a 'bund' target can block
+    indefinitely for Notes (it waits on consent UI and never returns). Run the call in a
+    child process and give up after a few seconds, reporting "unknown" instead of hanging
+    doctor. askUserIfNeeded stays 0 in the child.
+    """
+    if sys.platform != "darwin":
+        return "unavailable"
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _AUTOMATION_CHILD, bundle_id],
+            capture_output=True,
+            text=True,
+            timeout=_AUTOMATION_TIMEOUT_S,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return "unknown"
+    state = proc.stdout.strip()
+    return state if state in _AUTOMATION_STATES else "unknown"  # type: ignore[return-value]
 
 
 def _full_disk() -> PermissionState:
@@ -189,9 +232,10 @@ def probe_permissions(*, identity: ProcessIdentity | None = None) -> PermissionR
     process = identity or current_process_identity()
     label = process_label(process)
     raw = (_TEST_BACKEND or DarwinPermissionProbeBackend()).probe()
+    states = {k: raw.get(k, "unavailable") for k in _ALL_KINDS}
     entries = tuple(
-        PermissionEntry(k, raw.get(k, "unavailable"), None if raw.get(k) == "granted" else fix_step(k, label=label))
-        for k in _ALL_KINDS
+        PermissionEntry(k, s, None if s == "granted" else fix_step(k, label=label, state=s))
+        for k, s in states.items()
     )
     return PermissionReport(process, entries)
 

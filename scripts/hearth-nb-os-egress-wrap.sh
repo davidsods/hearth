@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Wrap hearth-nb under sandbox-exec when HEARTH_NB_OS_EGRESS_ENFORCE is on (HEA-242).
 set -euo pipefail
 

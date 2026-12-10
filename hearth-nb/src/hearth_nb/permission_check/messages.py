@@ -8,11 +8,15 @@ from dataclasses import dataclass
 from typing import Literal
 
 from hearth_nb.permission_check.flags import nb_permission_check_enabled
+from hearth_nb.permission_check.responsible import display_path, responsible_binary
 
 PermissionKind = Literal[
     "calendars", "reminders", "contacts", "automation_mail", "automation_notes", "full_disk_access",
 ]
-PermissionState = Literal["granted", "denied", "not_determined", "unavailable", "unknown"]
+PermissionState = Literal[
+    "granted", "denied", "not_determined", "unavailable", "unknown",
+    "app_not_running", "support_not_installed",
+]
 ProcessKind = Literal["launchd agent", "terminal", "app"]
 _ALL_KINDS: tuple[PermissionKind, ...] = (
     "calendars", "reminders", "contacts", "automation_mail", "automation_notes", "full_disk_access",
@@ -30,6 +34,8 @@ _SETTINGS = {
     "automation_notes": "System Settings → Privacy & Security → Automation",
     "full_disk_access": "System Settings → Privacy & Security → Full Disk Access",
 }
+# Optional extras in hearth-nb/pyproject.toml that provide a probe's framework.
+_INSTALL_HINT = {"contacts": "pip install 'hearth-nb[contacts]'"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +43,7 @@ class ProcessIdentity:
     executable_basename: str
     bundle_identifier: str | None
     process_kind: ProcessKind
+    responsible_binary: str | None = None
 
 
 def _bundle_identifier() -> str | None:
@@ -65,18 +72,24 @@ def _process_kind(bundle: str | None) -> ProcessKind:
 def current_process_identity() -> ProcessIdentity:
     base = os.path.basename(os.path.realpath(sys.executable)) or "python"
     bundle = _bundle_identifier()
-    return ProcessIdentity(base, bundle, _process_kind(bundle))
+    try:
+        responsible: str | None = display_path(responsible_binary())
+    except Exception:
+        responsible = None
+    return ProcessIdentity(base, bundle, _process_kind(bundle), responsible)
 
 
 def process_label(identity: ProcessIdentity | None = None) -> str:
     ident = identity or current_process_identity()
-    return ident.bundle_identifier or ident.executable_basename or "this process"
+    return ident.responsible_binary or ident.bundle_identifier or ident.executable_basename or "this process"
 
 
 def process_context_lines(identity: ProcessIdentity) -> list[str]:
     lines = ["Process asking for access:", f"  process kind: {identity.process_kind}"]
     if identity.bundle_identifier:
         lines.insert(1, f"  bundle id: {identity.bundle_identifier}")
+    if identity.responsible_binary:
+        lines.append(f"  responsible binary (grant this): {identity.responsible_binary}")
     return lines
 
 
@@ -85,16 +98,27 @@ def process_context_for_doctor(identity: ProcessIdentity) -> dict[str, str | Non
         "executable": identity.executable_basename,
         "bundle_id": identity.bundle_identifier,
         "process_kind": identity.process_kind,
+        "responsible_binary": identity.responsible_binary,
     }
 
 
-def fix_step(kind: PermissionKind, *, label: str | None = None) -> str:
+def _app_name(kind: PermissionKind) -> str:
+    return "Mail" if kind == "automation_mail" else "Notes"
+
+
+def fix_step(kind: PermissionKind, *, label: str | None = None, state: PermissionState | None = None) -> str:
+    if state == "app_not_running" and kind.startswith("automation_"):
+        return f"App not running — open {_app_name(kind)} yourself and re-check (Hearth never launches it)."
+    if state == "support_not_installed" and kind in _INSTALL_HINT:
+        return (
+            f"{_DISPLAY[kind]} support isn't installed in the hearth-nb venv. "
+            f"Run {_INSTALL_HINT[kind]} in that venv, restart hearth-nb, then re-check."
+        )
     who = label or process_label()
     pane = _SETTINGS[kind]
-    if kind in {"automation_mail", "automation_notes"}:
-        app = "Mail" if kind == "automation_mail" else "Notes"
-        return f"Open {pane}, enable {who} for {app}, then try again."
-    return f"Open {pane} and turn on {who}, then try again."
+    if kind.startswith("automation_"):
+        return f"Open {pane}, find {who} and enable {_app_name(kind)}, then try again."
+    return f"Add {who} in {pane} and turn it on, then try again."
 
 
 def denied_user_message(kind: PermissionKind, *, label: str | None = None) -> str:
@@ -102,7 +126,7 @@ def denied_user_message(kind: PermissionKind, *, label: str | None = None) -> st
     if kind == "full_disk_access":
         return f"{_DISPLAY[kind]} isn't granted for {who}. {fix_step(kind, label=who)}"
     if kind.startswith("automation_"):
-        app = "Mail" if kind == "automation_mail" else "Notes"
+        app = _app_name(kind)
         return f"{app} automation isn't allowed for {who} yet. {fix_step(kind, label=who)}"
     return f"{_DISPLAY[kind]} access isn't granted for {who} yet. {fix_step(kind, label=who)}"
 

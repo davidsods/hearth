@@ -1,0 +1,40 @@
+# HEA-255 follow-up: doctor Automation probe, app-not-running, Contacts, responsible process (PR #360).
+# Uses the same fake-probe fixture as evals/features/hea255-permission-check.yaml.
+name: hea255-doctor-fixes
+cases:
+  - name: automation-app-not-running
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: granted, reminders: granted, contacts: granted, automation_mail: granted, automation_notes: app_not_running, full_disk_access: granted}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Automation (Notes): app not running", "open Notes yourself and re-check", "never launches"], forbid_substrings: ["Automation (Notes): unknown"]}
+  - name: contacts-support-not-installed
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: granted, reminders: granted, contacts: support_not_installed, automation_mail: granted, automation_notes: granted, full_disk_access: granted}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Contacts: support not installed", "pip install 'hearth-nb[contacts]'"], forbid_substrings: ["Contacts: unavailable"]}
+  - name: fix-step-names-responsible-binary
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: denied, reminders: granted, contacts: granted, automation_mail: granted, automation_notes: granted, full_disk_access: granted}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["responsible binary (grant this):", "Fix: Add ", "in System Settings"], forbid_substrings: ["turn on org.python.python"]}
+  - name: automation-probe-timeout-unknown
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: granted, reminders: granted, contacts: granted, automation_mail: granted, automation_notes: unknown, full_disk_access: granted}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Automation (Notes): unknown"]}
