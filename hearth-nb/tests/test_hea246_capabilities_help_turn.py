@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 
 from hearth_nb.app import chat, load_settings
-from hearth_nb.capabilities_help import build_capabilities_help_reply
+from hearth_nb.capabilities_help import (
+    build_capabilities_help_reply,
+    user_message_requests_capabilities_help,
+)
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.types import InboundDocument
 from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
@@ -48,7 +51,15 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, base_url: str) -> None
     monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
 
 
-@pytest.mark.parametrize("user_text", ["What can you do?", "help"])
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "What can you do?",
+        "help",
+        "what are you able to help me with?",
+        "What can you help me with?",
+    ],
+)
 def test_help_turn_replies_as_hearth_without_model(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -66,6 +77,18 @@ def test_help_turn_replies_as_hearth_without_model(
     for name in ("llama", "ollama", "gpt", "qwen", "nanobot", "openai", "meta "):
         assert name not in lower
     assert fake_ollama.state.chat_requests == []
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "what are you able to help me with on my taxes?",
+        "What can you help me with for dinner tonight?",
+        "can you help me with this email?",
+    ],
+)
+def test_task_help_is_not_a_capabilities_turn(user_text: str) -> None:
+    assert not user_message_requests_capabilities_help(user_text)
 
 
 def test_help_turn_with_web_research_off(

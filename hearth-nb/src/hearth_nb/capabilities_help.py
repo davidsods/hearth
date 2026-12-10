@@ -67,6 +67,7 @@ _CAPABILITIES_HELP = re.compile(
     r"what\s+can\s+you\s+do(?:\s+for\s+me)?"
     r"|what\s+do\s+you\s+do"
     r"|what\s+are\s+you\s+(?:able|capable)\s+to\s+do"
+    r"|what\s+(?:can\s+you|are\s+you\s+(?:able|capable)\s+to)\s+help(?:\s+me)?\s+with"
     r"|what\s+are\s+your\s+capabilities"
     r"|list\s+(?:your\s+)?capabilities"
     r"|what\s+(?:features|capabilities)\s+do\s+you\s+have"
