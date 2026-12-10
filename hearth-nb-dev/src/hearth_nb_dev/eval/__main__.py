@@ -232,6 +232,7 @@ def install_stub_flag_lifecycle() -> None:
         clear_shortcuts_eval_fixture,
     )
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
+    from hearth_nb_dev.eval.notes_fixture import apply_notes_eval_fixture, clear_notes_eval_fixture
     from hearth_nb_dev.eval.meeting_prep_fixture import (
         apply_meeting_prep_eval_fixture,
         clear_meeting_prep_eval_fixture,
@@ -262,6 +263,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_calendar_fixture: bool = False
         _nb_contacts_fixture: bool = False
         _nb_mail_fixture: bool = False
+        _nb_notes_fixture: bool = False
         _nb_browser_fixture: bool = False
         _nb_directions_fixture: bool = False
         _nb_shortcuts_fixture: bool = False
@@ -278,6 +280,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_calendar_fixture = apply_calendar_eval_fixture(meta)
             self._nb_contacts_fixture = apply_contacts_eval_fixture(meta)
             self._nb_mail_fixture = apply_mail_eval_fixture(meta)
+            self._nb_notes_fixture = apply_notes_eval_fixture(meta)
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
@@ -329,6 +332,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_mail_fixture:
                 clear_mail_eval_fixture()
                 self._nb_mail_fixture = False
+            if self._nb_notes_fixture:
+                clear_notes_eval_fixture()
+                self._nb_notes_fixture = False
             if self._nb_directions_fixture:
                 clear_directions_eval_fixture()
                 self._nb_directions_fixture = False

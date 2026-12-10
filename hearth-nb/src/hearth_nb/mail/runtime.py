@@ -259,12 +259,29 @@ class FakeMailBackend:
             return rows
         return rows
 
+    @staticmethod
+    def _list_header_row(row: MailMessageRow) -> MailMessageRow:
+        """List endpoints return metadata only; bodies come from ``read_message``."""
+        snippet = row.snippet.strip()
+        if not snippet and row.body.strip():
+            compact = " ".join(row.body.split())
+            snippet = compact[:240] + ("…" if len(compact) > 240 else "")
+        return MailMessageRow(
+            row.message_id,
+            row.sender,
+            row.subject,
+            row.date,
+            row.read,
+            snippet,
+            body="",
+        )
+
     def list_recent(self, *, limit: int, mailbox: str, since_hours: int) -> MailListResult:
         del mailbox
         if self.permission != "granted":
             return MailListResult((), self.permission, _mail_denied_copy())
         rows = self._filter_since(self._rows(), since_hours)[: max(1, limit)]
-        return MailListResult(rows, "granted")
+        return MailListResult(tuple(self._list_header_row(r) for r in rows), "granted")
 
     def read_message(self, *, message_id: str) -> MailListResult:
         if self.permission != "granted":
@@ -299,7 +316,7 @@ class FakeMailBackend:
                 continue
             if query_l and query_l not in hay_sender and query_l not in hay_subject:
                 continue
-            hits.append(row)
+            hits.append(self._list_header_row(row))
             if len(hits) >= max(1, limit):
                 break
         return MailListResult(tuple(hits), "granted")

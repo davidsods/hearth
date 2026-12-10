@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 from abc import abstractmethod
-from typing import Any
+from typing import Any, Literal
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
@@ -121,7 +121,109 @@ class NotesError(Exception):
     """A plain, user-facing bridge failure."""
 
 
+NotesPermission = Literal["granted", "denied"]
+
+_TEST_NOTES_ROWS: tuple[dict[str, str], ...] | None = None
+_TEST_NOTES_PERMISSION: NotesPermission = "granted"
+
+
+def apple_notes_enabled() -> bool:
+    return flag_env_value(FLAG)
+
+
+def set_apple_notes_fixture_for_tests(
+    rows: tuple[dict[str, str], ...] | None,
+    *,
+    permission: NotesPermission = "granted",
+) -> None:
+    global _TEST_NOTES_ROWS, _TEST_NOTES_PERMISSION
+    _TEST_NOTES_ROWS = rows
+    _TEST_NOTES_PERMISSION = permission
+
+
+def reset_apple_notes_fixture_for_tests() -> None:
+    set_apple_notes_fixture_for_tests(None)
+
+
+def _fixture_search(arguments: dict[str, Any]) -> dict[str, Any]:
+    if _TEST_NOTES_PERMISSION != "granted":
+        raise NotesError(_notes_denied_copy())
+    query = str(arguments.get("query") or "").lower()
+    limit = max(1, int(arguments.get("limit") or 5))
+    hits: list[dict[str, str]] = []
+    locked = 0
+    for row in _TEST_NOTES_ROWS or ():
+        title = str(row.get("title") or "")
+        body = str(row.get("body") or "")
+        hay = f"{title}\n{body}".lower()
+        if query and query not in hay:
+            continue
+        stored_body = str(row.get("body") or body)
+        snippet = str(row.get("snippet") or stored_body[:180])
+        hits.append(
+            {
+                "id": str(row.get("id") or f"note-{len(hits) + 1}"),
+                "title": title,
+                "folder": str(row.get("folder") or "Notes"),
+                "modified_date": str(row.get("modified_date") or "2026-12-08T12:00:00+00:00"),
+                "snippet": snippet,
+            }
+        )
+        if len(hits) >= limit:
+            break
+    return {"rows": hits, "locked": locked}
+
+
+def read_apple_note_text(note_id: str) -> dict[str, Any]:
+    if not apple_notes_enabled():
+        return {"error": "Apple Notes access is disabled."}
+    note_id = str(note_id or "").strip()
+    if not note_id:
+        return {"error": UNAVAILABLE}
+    args = {"id": note_id}
+    if _TEST_NOTES_ROWS is not None:
+        try:
+            payload = _invoke(args)
+            if isinstance(payload, dict) and payload.get("locked") is False:
+                return {"error": "I couldn't find an Apple note with that ID."}
+            return {"text": str(payload.get("text") or "")}
+        except NotesError as exc:
+            return {"error": str(exc)}
+    try:
+        payload = _invoke(args)
+        if isinstance(payload, dict) and payload.get("locked") is False:
+            return {"error": "I couldn't find an Apple note with that ID."}
+        return {"text": str(payload.get("text") or "")}
+    except NotesError as exc:
+        return {"error": str(exc)}
+
+
+def scan_apple_notes(query: str, *, limit: int = 10) -> dict[str, Any]:
+    if not apple_notes_enabled():
+        return {"rows": [], "error": "Apple Notes access is disabled."}
+    args = {"query": query.strip(), "limit": int(limit)}
+    if _TEST_NOTES_ROWS is not None:
+        try:
+            return _fixture_search(args)
+        except NotesError as exc:
+            return {"rows": [], "error": str(exc)}
+    if "id" in args:
+        raise ValueError("scan_apple_notes only supports search")
+    try:
+        return _invoke(args)
+    except NotesError as exc:
+        return {"rows": [], "error": str(exc)}
+
+
 def _invoke(arguments: dict[str, Any]) -> Any:
+    if _TEST_NOTES_ROWS is not None:
+        if "id" in arguments:
+            note_id = str(arguments.get("id") or "")
+            for row in _TEST_NOTES_ROWS:
+                if str(row.get("id") or "") == note_id:
+                    return {"text": str(row.get("body") or ""), "truncated": False}
+            return {"locked": False}
+        return _fixture_search(arguments)
     if sys.platform != "darwin":
         raise NotesError("Apple Notes access requires macOS.")
     try:

@@ -78,6 +78,7 @@ def test_handler_order_pinned() -> None:
         "mail_draft_early",
         "meeting_prep_early",
         "package_tracking_early",
+        "money_admin_early",
         "organize_files_early",
         "directions_early",
         "apple_reminders_early",
@@ -137,6 +138,14 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
             lambda *_a, **_k: ("About 28 minutes to SFO. Open in Maps: https://maps.apple.com/", "travel_time"),
         )
         ctx.user_text = "how long to drive to SFO?"
+    if handler_name == "money_admin_early":
+        monkeypatch.setenv("HEARTH_NB_MONEY_ADMIN_ENABLED", "1")
+
+        async def _money_reply(*_a, **_k):
+            return "Recurring subscriptions I found in Mail (read-only):\n- Example — $1.00/month"
+
+        monkeypatch.setattr("hearth_nb.money_admin.handle_money_admin_turn", _money_reply)
+        ctx.user_text = "Find every subscription I'm paying for"
     if handler_name == "mail_draft_early":
         monkeypatch.setenv("HEARTH_NB_MAIL_DRAFT_ENABLED", "1")
         monkeypatch.setattr(
@@ -225,6 +234,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         "mail_draft_early",
         "meeting_prep_early",
         "package_tracking_early",
+        "money_admin_early",
         "organize_files_early",
         "directions_early",
         "notebook_early",

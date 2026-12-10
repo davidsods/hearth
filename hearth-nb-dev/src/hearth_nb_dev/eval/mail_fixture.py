@@ -17,14 +17,19 @@ from hearth_nb.mail.runtime import (
 def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
     read_raw = item.get("read")
     read_val = bool(read_raw) if isinstance(read_raw, bool) else None
+    body = str(item.get("body") or item.get("snippet") or "")
+    snippet = str(item.get("snippet") or "")
+    if not snippet and body:
+        compact = " ".join(body.split())
+        snippet = compact[:240] + ("…" if len(compact) > 240 else "")
     return MailMessageRow(
         str(item.get("message_id") or item.get("id") or "1"),
         str(item.get("sender") or "someone@example.com"),
         str(item.get("subject") or "Hello"),
         str(item.get("date") or "2026-12-08T12:00:00+00:00"),
         read_val,
-        str(item.get("snippet") or ""),
-        str(item.get("body") or item.get("snippet") or ""),
+        snippet,
+        body,
     )
 
 
@@ -32,7 +37,7 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta:
         return False
     raw = meta.get("mail_eval_messages")
-    if not raw:
+    if raw is None:
         raw_perm = meta.get("mail_eval_permission")
         if raw_perm:
             permission = (
@@ -42,6 +47,8 @@ def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
             )
             set_mail_backend_for_tests(FakeMailBackend((), permission=permission))  # type: ignore[arg-type]
             return True
+        return False
+    if not isinstance(raw, list):
         return False
     rows = [_parse_row(item) for item in raw if isinstance(item, dict)]
     raw_perm = str(meta.get("mail_eval_permission") or "granted")
