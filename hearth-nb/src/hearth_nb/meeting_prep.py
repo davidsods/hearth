@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, time as dt_time, timedelta
+from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
@@ -32,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 FLAG = "HEARTH_NB_MEETING_PREP_ENABLED"
 TOOL_NAME = "meeting_prep_brief"
-_WORD_CAP = 250
+WORD_LIMIT = 250
+_CLOCK_IN_TEXT = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?\b", re.IGNORECASE)
 
 _PREP_CUE = re.compile(
     r"\b(?:prep(?:are)?(?:\s+me)?\s+for|brief\s+me\s+for|meeting\s+prep(?:\s+for)?)\b",
@@ -70,7 +71,9 @@ def user_message_requests_meeting_prep(text: str) -> bool:
         return False
     if _FORBIDDEN_WRITE.search(stripped) and not _PREP_CUE.search(stripped):
         return False
-    return bool(_PREP_CUE.search(stripped) or _NEXT_MEETING.search(stripped))
+    if _PREP_CUE.search(stripped) or _NEXT_MEETING.search(stripped):
+        return True
+    return _NAMED_MEETING.search(stripped) is not None
 
 
 def _parse_target(text: str) -> _PrepTarget:
@@ -98,6 +101,31 @@ def _format_short_date(raw: str) -> str:
 def _note_title(body: str) -> str:
     line = body.split("\n", 1)[0].strip()
     return (line[:60] + "…") if len(line) > 60 else (line or "note")
+
+
+def _parse_mail_date(raw: str) -> datetime:
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _sender_matches_name(sender: str, name: str) -> bool:
+    tokens = [part.casefold() for part in name.split() if part.strip()]
+    if not tokens:
+        return False
+    hay = sender.casefold()
+    return all(token in hay for token in tokens)
+
+
+def _mail_rows_for_attendee(name: str, result: MailListResult) -> tuple[MailMessageRow, ...]:
+    if result.permission != "granted":
+        return ()
+    if result.permission != "granted":
+        return ()
+    hits = [row for row in result.messages if _sender_matches_name(row.sender, name)]
+    hits.sort(key=lambda row: _parse_mail_date(row.date), reverse=True)
+    return tuple(hits)
 
 
 def _open_thread_from_mail(rows: tuple[MailMessageRow, ...]) -> str | None:
@@ -191,8 +219,27 @@ def _attendee_names(event: CalendarEvent) -> list[str]:
 
 
 def _mail_for_name(name: str) -> MailListResult:
-    first = name.split()[0] if name.split() else name
-    return search_mail(query=first, limit=5)
+    token = name.split()[-1] if name.split() else name
+    return search_mail(query=token, limit=20)
+
+
+def _no_meeting_line(user_text: str, target: _PrepTarget) -> str:
+    clock = _CLOCK_IN_TEXT.search(user_text or "")
+    if clock is not None:
+        hour = int(clock.group(1))
+        minute = clock.group(2)
+        meridian = clock.group(3).upper()
+        when = f"{hour}" + (f":{minute}" if minute else "") + f" {meridian}M"
+        return f"I don't see a meeting at {when}."
+    if target.kind == "next":
+        return "I don't see an upcoming meeting on your calendar."
+    if target.kind == "title" and target.title_hint:
+        return f"I don't see a meeting called {target.title_hint!r}."
+    return f"I don't see a meeting at {target.label}."
+
+
+def word_count(text: str) -> int:
+    return len(text.split())
 
 
 def _permission_lines(calendar: CalendarListResultView, mail: MailListResult) -> list[str]:
@@ -223,6 +270,11 @@ def build_meeting_prep_brief(
     target = _parse_target(user_text)
     event, nearest, cal_view = _pick_event(text=user_text, target=target, ref=ref, tz=tz)
 
+    if cal_view.permission != "granted" and cal_view.detail:
+        if event is None:
+            lines = [cal_view.detail.strip(), "I couldn't read Calendar to prep that meeting."]
+            return _cap_words("\n".join(lines))
+
     preamble = _permission_lines(cal_view, MailListResult((), "granted"))
     if event is None:
         nearest_when = ""
@@ -231,7 +283,7 @@ def build_meeting_prep_brief(
                 f" Nearest on your calendar: {nearest.title!r} at "
                 f"{nearest.start_local.strftime('%I:%M %p').lstrip('0')} (source: calendar)."
             )
-        body = f"I don't see a meeting at {target.label}.{nearest_when}"
+        body = _no_meeting_line(user_text, target) + nearest_when
         if preamble:
             body = "\n".join(preamble + [body])
         return _cap_words(body)
@@ -258,29 +310,22 @@ def build_meeting_prep_brief(
             preamble_line = mail_result.detail
             if preamble_line and preamble_line not in lines:
                 lines.insert(0, preamble_line)
-        hits = [r for r in mail_result.messages if name.split()[0].casefold() in r.sender.casefold()
-                or name.casefold() in r.sender.casefold()]
-        if not hits and mail_result.messages:
-            hits = list(mail_result.messages[:1])
+        hits = _mail_rows_for_attendee(name, mail_result) if mail_result.permission == "granted" else ()
+        notes = search_notes(notebook, name, limit=3) if notebook is not None else []
+        has_mail = bool(hits)
+        has_notes = bool(notes)
         if hits:
             row = hits[0]
             subj = sanitize_document_text(row.subject) or row.subject
             section.append(f"- Last email: {_format_short_date(row.date)} — {subj!r} (source: email)")
-            thread = _open_thread_from_mail(tuple(hits))
-            if thread:
-                section.append(f"- Open thread: {thread}")
-        else:
+        if notes:
+            section.append(f"- Note: {_note_title(notes[0].body)} (source: note)")
+        thread = _open_thread_from_mail(hits) or _open_thread_from_notes(notes)
+        if thread:
+            section.append(f"- Open thread: {thread}")
+        if not has_mail and not has_notes:
             section.append("- no recent contact found")
-
         if notebook is not None:
-            notes = search_notes(notebook, name, limit=3)
-            if notes:
-                section.append(
-                    f"- Note: {_note_title(notes[0].body)} (source: note)"
-                )
-                note_thread = _open_thread_from_notes(notes)
-                if note_thread and (not hits or "Open thread" not in "\n".join(section)):
-                    section.append(f"- Open thread: {note_thread}")
             person = get_person_by_name(notebook, name)
             if person is not None and person.how_you_know:
                 rel = sanitize_document_text(person.how_you_know)
@@ -298,9 +343,9 @@ def build_meeting_prep_brief(
 
 def _cap_words(text: str) -> str:
     words = text.split()
-    if len(words) <= _WORD_CAP:
+    if len(words) <= WORD_LIMIT:
         return text.strip()
-    return " ".join(words[:_WORD_CAP]).rstrip() + "…"
+    return " ".join(words[:WORD_LIMIT]).rstrip() + "…"
 
 
 def handle_meeting_prep_turn(

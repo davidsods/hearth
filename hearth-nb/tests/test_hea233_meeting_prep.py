@@ -1,4 +1,4 @@
-"""HEA-233: meeting prep brief (deterministic handler + eval fixtures)."""
+"""HEA-233: meeting prep brief — acceptance criteria coverage."""
 
 from __future__ import annotations
 
@@ -25,10 +25,13 @@ from hearth_nb.mail.runtime import (
 from hearth_nb.meeting_prep import (
     FLAG,
     TOOL_NAME,
+    WORD_LIMIT,
     build_meeting_prep_brief,
     handle_meeting_prep_turn,
     user_message_requests_meeting_prep,
+    word_count,
 )
+from hearth_nb.permission_check.messages import tool_denied_message
 from hearth_nb.reminders.runtime import default_user_timezone
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -75,8 +78,9 @@ def _freeze_calendar_meta(meta: dict) -> dict:
 def _install_case_meta(meta: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     meta = _freeze_calendar_meta(meta)
     monkeypatch.setenv(FLAG, "1")
-    if meta.get("HEARTH_NB_NOTES_ENABLED"):
-        monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "1")
+    for key, value in meta.items():
+        if isinstance(key, str) and key.startswith("HEARTH_NB_"):
+            monkeypatch.setenv(key, str(value))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
     from hearth_nb_dev.eval.calendar_fixture import apply_calendar_eval_fixture
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture
@@ -100,6 +104,8 @@ def test_tool_name_constant() -> None:
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c["name"])
 def test_eval_yaml_cases(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     meta = case["metadata"]
+    if meta.get("HEARTH_NB_PERMISSION_CHECK_ENABLED"):
+        monkeypatch.setenv("HEARTH_NB_PERMISSION_CHECK_ENABLED", "1")
     _install_case_meta(meta, tmp_path, monkeypatch)
     prompt = case["inputs"]["prompt"]
     reply = handle_meeting_prep_turn(prompt, data_dir=tmp_path, reference_utc=_REF)
@@ -115,52 +121,75 @@ def test_eval_yaml_cases(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: 
         if "ExpectedToolsCheck" in e
     )
     assert expected_tools == ["meeting_prep_brief"]
-    assert len(reply.split()) <= 260
+    assert word_count(reply) <= WORD_LIMIT
 
 
-def test_happy_path_open_thread_and_no_contact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac1_two_attendees_recent_mail_and_open_thread(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = next(c for c in _CASES if c["name"] == "prep-2pm-happy-path")
+    _install_case_meta(case["metadata"], tmp_path, monkeypatch)
+    reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
+    assert "Person Alpha" in reply and "Person Beta" in reply
+    assert "Q4 planning" in reply and "Budget follow-up" in reply
+    assert "Open thread" in reply
+    assert "source: email" in reply
+    assert "source: note" in reply
+
+
+def test_ac3_plain_no_meeting_at_2pm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = next(c for c in _CASES if c["name"] == "no-meeting-at-2pm")
+    _install_case_meta(case["metadata"], tmp_path, monkeypatch)
+    reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
+    assert "I don't see a meeting at 2 PM" in reply
+    assert "Meeting prep:" not in reply
+
+
+def test_ac4_no_recent_contact_not_invented(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = next(c for c in _CASES if c["name"] == "attendee-no-contact")
+    _install_case_meta(case["metadata"], tmp_path, monkeypatch)
+    reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
+    assert "Person Gamma" in reply
+    assert "no recent contact found" in reply
+    assert "gamma@example.com" not in reply.lower()
+
+
+def test_ac5_mail_permission_uses_he255_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_PERMISSION_CHECK_ENABLED", "1")
+    case = next(c for c in _CASES if c["name"] == "mail-permission-missing")
+    _install_case_meta(case["metadata"], tmp_path, monkeypatch)
+    expected = tool_denied_message("automation_mail", legacy="legacy")
+    reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
+    assert expected.split(".")[0] in reply
+    assert "Sprint review" in reply
+
+
+def test_ac5_calendar_permission_still_honest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_PERMISSION_CHECK_ENABLED", "1")
+    case = next(c for c in _CASES if c["name"] == "calendar-permission-missing")
+    _install_case_meta(case["metadata"], tmp_path, monkeypatch)
+    expected = tool_denied_message("calendars", legacy="legacy")
+    reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
+    assert expected.split(".")[0] in reply
+    assert "couldn't read Calendar" in reply
+
+
+def test_named_meeting_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(FLAG, "1")
-    monkeypatch.setenv("HEARTH_NB_NOTES_ENABLED", "1")
-    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
-    event = CalendarEvent(
-        "Partner sync",
-        datetime(2026, 12, 10, 14, 0, tzinfo=_TZ),
-        datetime(2026, 12, 10, 15, 0, tzinfo=_TZ),
-        attendees=("Known Friend", "Unknown Colleague"),
-    )
-    set_calendar_backend_for_tests(FakeCalendarBackend([event]))
-    set_mail_backend_for_tests(
-        FakeMailBackend(
-            (
-                MailMessageRow(
-                    "1",
-                    "Known Friend <friend@example.com>",
-                    "Re: Contract follow-up",
-                    "2026-12-09T10:00:00+00:00",
-                    snippet="action item pending",
-                ),
-            )
-        )
-    )
-    from hearth_nb.meeting_prep import seed_meeting_prep_eval_fixtures
-
-    seed_meeting_prep_eval_fixtures(
-        data_dir=tmp_path,
-        notes=["Known Friend — open thread on pricing"],
-        people=None,
-    )
+    assert user_message_requests_meeting_prep("Prep me for my sprint review meeting")
+    case = next(c for c in _CASES if c["name"] == "prep-named-meeting")
+    _install_case_meta(case["metadata"], tmp_path, monkeypatch)
     reply = build_meeting_prep_brief(
-        "Prep me for my 2 PM",
+        "Prep me for my sprint review meeting",
         data_dir=tmp_path,
         reference_utc=_REF,
     )
-    assert "Known Friend" in reply
-    assert "Contract follow-up" in reply or "follow-up" in reply
-    assert "Unknown Colleague" in reply
-    assert "no recent contact found" in reply
+    assert "Sprint review" in reply
 
 
-def test_no_email_addresses_logged_in_reply(caplog: pytest.LogCaptureFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac7_no_email_bodies_or_addresses_in_logs(
+    caplog: pytest.LogCaptureFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv(FLAG, "1")
     event = CalendarEvent(
         "Check-in",
@@ -182,7 +211,8 @@ def test_no_email_addresses_logged_in_reply(caplog: pytest.LogCaptureFixture, tm
             )
         )
     )
-    reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
+    with caplog.at_level("INFO"):
+        reply = build_meeting_prep_brief("Prep me for my 2 PM", data_dir=tmp_path, reference_utc=_REF)
     assert "alpha@example.com" not in reply
     assert "secret body" not in reply
     for record in caplog.records:
