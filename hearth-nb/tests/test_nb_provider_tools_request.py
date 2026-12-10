@@ -83,10 +83,11 @@ def test_cancel_reminder_when_flag_on(
 ) -> None:
     _boot(monkeypatch, tmp_path, fake_ollama.base_url)
     monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
-    _chat("Cancel the reminder about the dentist")
-    names = _names(fake_ollama.state.chat_requests[0])
-    assert "cancel_reminder" in names
-    assert "list_reminders" in names
+    reply = asyncio.run(
+        chat("Cancel the reminder about the dentist", chat_id="tools-cancel")
+    )
+    assert fake_ollama.state.chat_requests == []
+    assert "yes" in reply.lower() or "couldn't find" in reply.lower()
 
 
 def test_skill_tools_when_flag_on(

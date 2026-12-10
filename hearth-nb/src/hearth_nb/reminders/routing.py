@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 REMINDER_TOOL_NAMES = frozenset(
     {"add_reminder", "list_reminders", "update_reminder", "cancel_reminder", "complete_reminder"}
 )
@@ -24,7 +26,12 @@ def user_message_requests_reminder_action(text: str) -> bool:
 
 def reminder_tool_allowlist(user_text: str) -> frozenset[str]:
     low = user_text.lower()
-    if "what reminders" in low or "list reminders" in low:
+    if (
+        "what reminders" in low
+        or "list reminders" in low
+        or "list my reminders" in low
+        or re.search(r"\b(?:show|list)(?:\s+me)?\s+my\s+reminders\b", low)
+    ):
         return frozenset({"list_reminders"})
     if "complete" in low or ("mark" in low and "reminder" in low):
         return frozenset({"complete_reminder", "list_reminders"})
