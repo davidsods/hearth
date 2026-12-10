@@ -24,6 +24,11 @@ def user_message_requests_reminder_action(text: str) -> bool:
     )
 
 
+def user_message_requests_reminder_create(text: str) -> bool:
+    """True when the turn is add/create, not list/cancel/complete/update."""
+    return "add_reminder" in reminder_tool_allowlist(text)
+
+
 def reminder_tool_allowlist(user_text: str) -> frozenset[str]:
     low = user_text.lower()
     if (

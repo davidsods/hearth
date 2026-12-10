@@ -20,7 +20,10 @@ from hearth_nb.apple_reminders import (
     try_open_apple_reminders_approvals_store,
 )
 from hearth_nb.approvals import ImpactTag, current_approval_user_id
-from hearth_nb.reminders.routing import user_message_requests_reminder_action
+from hearth_nb.reminders.routing import (
+    user_message_requests_reminder_action,
+    user_message_requests_reminder_create,
+)
 from hearth_nb.reminders.runtime import nb_reminders_enabled
 
 if TYPE_CHECKING:
@@ -31,6 +34,8 @@ def _needs_backend_choice(user_text: str) -> bool:
     if not nb_apple_reminders_enabled() or not nb_reminders_enabled():
         return False
     if not user_message_requests_reminder_action(user_text):
+        return False
+    if not user_message_requests_reminder_create(user_text):
         return False
     if _RECALL_REMIND_ME.match((user_text or "").strip()):
         return False

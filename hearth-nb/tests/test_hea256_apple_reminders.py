@@ -178,6 +178,15 @@ def test_routing_hearth_named_when_both_on(monkeypatch: pytest.MonkeyPatch) -> N
     assert apple_reminder_turn_should_run(msg) is False
 
 
+def test_routing_cancel_stays_hearth_when_both_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """HEA-256 must not steal cancel/list turns into the backend-choice prompt."""
+    monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+    cancel = "Cancel the reminder about the dentist"
+    assert classify_reminder_backend_route(cancel) == "hearth"
+    assert apple_reminder_turn_should_run(cancel) is False
+
+
 def test_flag_off_leaves_recall_and_skips_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "0")
     recall = "remind me what my favorite color is"
