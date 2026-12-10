@@ -60,12 +60,14 @@ async def prepare_turn_context(
         else None
     )
     if approval_gate is None:
+        from hearth_nb.apple_reminders import nb_apple_reminders_enabled
         from hearth_nb.approvals import persisted_approvals_enabled
         from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
         if (
             skill_loader.skills_enabled_from_env()
             or nb_shortcuts_enabled()
+            or nb_apple_reminders_enabled()
             or persisted_approvals_enabled()
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
