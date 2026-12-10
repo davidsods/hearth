@@ -23,6 +23,32 @@ def reset_nb_recorded_reply_case(token: contextvars.Token[bool]) -> None:
     _nb_recorded_reply_case.reset(token)
 
 
+def arm_in_process_recorded_reply(meta: dict) -> Any | None:
+    """Script hearth-nb provider turns when loopback Ollama has no hermetic endpoint."""
+    if not meta.get("nb_recorded_reply"):
+        return None
+    from hearth_nb.eval_recorded_reply import arm_eval_script, steps_from_eval_metadata
+
+    steps = steps_from_eval_metadata(
+        mock_reply=meta.get("mock_reply"),
+        mock_call_tools=list(meta.get("mock_call_tools") or []),
+    )
+    if not steps:
+        return None
+    return arm_eval_script(steps)
+
+
+def reset_in_process_recorded_reply(token: Any | None) -> None:
+    if token is None:
+        from hearth_nb.eval_recorded_reply import clear_eval_script
+
+        clear_eval_script()
+        return
+    from hearth_nb.eval_recorded_reply import reset_eval_script
+
+    reset_eval_script(token)
+
+
 def push_fake_ollama_recorded_reply(content: str) -> None:
     """Point the loopback fake Ollama server at one recorded assistant body (cross-process)."""
     if not content.strip():
