@@ -1,0 +1,20 @@
+# HEA-246: plain-text capability questions get the deterministic Hearth reply.
+# The mock reply never names Hearth, so a case fails if the turn reaches the model.
+name: hea246-help-identity
+cases:
+  - name: able-to-help-me-with
+    inputs: {prompt: "what are you able to help me with?"}
+    metadata: &meta
+      mock_call_tools: []
+      mock_reply: "I can help you with files, preferences, web lookup."
+    evaluators: &checks
+      - ExpectedToolsCheck:
+          require_tools: []
+          forbidden_tools: [save_preference, search_web, research_web_page]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Hearth]
+  - name: can-you-help-me-with
+    inputs: {prompt: "What can you help me with?"}
+    metadata: *meta
+    evaluators: *checks
