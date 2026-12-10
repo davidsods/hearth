@@ -45,12 +45,22 @@ _RECEIPT_HINT = re.compile(
     r"(?i)\b(?:order|receipt|confirmation|purchase|invoice|shipped|delivered|"
     r"amount charged|your .{0,20} order|refund)\b",
 )
-_REFUND = re.compile(r"(?i)\brefund(?:ed| issued)?\b")
-_LABELED_AMOUNT = re.compile(
-    r"(?i)(?:order total|total(?: due)?|amount charged|charged|subtotal|refund(?: amount)?)"
+_REFUND_SUBJECT = re.compile(
+    r"(?i)\b(?:your refund|refund (?:issued|from|confirmation)|we refunded)\b",
+)
+_REFUND_LABEL = re.compile(
+    r"(?i)(?:refund(?:\s+amount)?|amount refunded|refunded)"
+    r"[:\s]*\$?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2})?)",
+)
+_CHARGE_LABEL = re.compile(
+    r"(?i)(?:order total|total(?: due)?|amount charged|charged|subtotal)"
     r"[:\s]*\$?\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2})?)",
 )
 _ANY_AMOUNT = re.compile(r"\$\s*(\d{1,6}(?:,\d{3})*(?:\.\d{2})?)")
+_ORDER_ID = re.compile(
+    r"(?i)\b(?:order\s*(?:#|number|no\.?)\s*|order:\s*)([A-Z0-9][A-Z0-9\-]{5,})",
+)
+MAIL_INBOX_SCAN_LIMIT = 120
 _MERCHANT_COL = frozenset({"merchant", "vendor", "store", "payee", "seller", "description"})
 _AMOUNT_COL = frozenset({"amount", "total", "price", "spend", "cost", "payment"})
 _DATE_COL = frozenset({"date", "transaction date", "posted", "when"})
@@ -80,6 +90,7 @@ class SpendingAggregate:
     total: Decimal
     receipts: tuple[ParsedReceipt, ...]
     skipped_unparsed: int
+    matched_unreadable: int
     source_kind: Literal["mail", "csv"]
 
 
@@ -186,27 +197,147 @@ def _parse_iso_date(raw: str) -> date | None:
 def _money_from_match(token: str) -> Decimal | None:
     try:
         normalized = token.replace(",", "")
-        return Decimal(normalized)
+        value = Decimal(normalized)
     except (InvalidOperation, ValueError):
         return None
+    if not value.is_finite():
+        return None
+    return value
 
 
-def _extract_amount(blob: str) -> Decimal | None:
-    labeled = list(_LABELED_AMOUNT.finditer(blob))
-    if labeled:
-        amount = _money_from_match(labeled[-1].group(1))
+def _refund_labeled_amounts(blob: str) -> list[Decimal]:
+    found: list[Decimal] = []
+    for match in _REFUND_LABEL.finditer(blob):
+        amount = _money_from_match(match.group(1))
         if amount is not None:
-            if _REFUND.search(blob):
-                return -abs(amount)
-            return amount
+            found.append(-abs(amount))
+    return found
+
+
+def _is_refund_notice(subject: str, body: str) -> bool:
+    if _REFUND_SUBJECT.search(subject or ""):
+        return True
+    return bool(_REFUND_LABEL.search(body or ""))
+
+
+def _charge_labeled_amounts(blob: str) -> list[Decimal]:
+    found: list[Decimal] = []
+    for match in _CHARGE_LABEL.finditer(blob):
+        amount = _money_from_match(match.group(1))
+        if amount is not None:
+            found.append(amount)
+    return found
+
+
+def extract_amount_line_items(subject: str, body: str) -> list[Decimal]:
+    """Parse charge and refund labeled amounts; never infer refund from footer boilerplate."""
+    blob = f"{subject}\n{body}"
+    items = _refund_labeled_amounts(blob)
+    items.extend(_charge_labeled_amounts(blob))
+    if items:
+        return items
+    if _is_refund_notice(subject, body):
+        return []
     amounts = [_money_from_match(m.group(1)) for m in _ANY_AMOUNT.finditer(blob)]
     amounts = [a for a in amounts if a is not None]
     if not amounts:
+        return []
+    return [amounts[0]]
+
+
+def _order_id_from_blob(subject: str, body: str) -> str | None:
+    blob = f"{subject}\n{body}"
+    match = _ORDER_ID.search(blob)
+    if not match:
         return None
-    chosen = amounts[0]
-    if _REFUND.search(blob):
-        return -abs(chosen)
-    return chosen
+    return match.group(1).strip().upper()
+
+
+def _mail_subject_priority(subject: str) -> int:
+    lowered = (subject or "").casefold()
+    if "confirmation" in lowered or "receipt" in lowered:
+        return 4
+    if "your order" in lowered and "shipped" not in lowered and "delivered" not in lowered:
+        return 3
+    if "refund" in lowered:
+        return 3
+    if "shipped" in lowered or "delivered" in lowered:
+        return 1
+    return 2
+
+
+@dataclass(frozen=True, slots=True)
+class _MailLineCandidate:
+    on_date: date | None
+    amounts: tuple[Decimal, ...]
+    order_id: str | None
+    priority: int
+    source: str
+    label: str
+    message_id: str
+
+
+def _dedupe_mail_candidates(rows: list[_MailLineCandidate]) -> tuple[list[ParsedReceipt], int]:
+    """Collapse duplicate order emails; fallback dedupe on amount+date within 3 days."""
+    skipped = 0
+    with_order: dict[str, list[_MailLineCandidate]] = {}
+    without_order: list[_MailLineCandidate] = []
+    for row in rows:
+        if not row.amounts:
+            skipped += 1
+            continue
+        if row.order_id:
+            with_order.setdefault(row.order_id, []).append(row)
+        else:
+            without_order.append(row)
+
+    parsed: list[ParsedReceipt] = []
+    for group in with_order.values():
+        group_sorted = sorted(group, key=lambda r: r.priority, reverse=True)
+        canonical = group_sorted[0]
+        refunds = [amt for row in group for amt in row.amounts if amt < 0]
+        charges = [amt for amt in canonical.amounts if amt > 0]
+        if not charges:
+            for row in group_sorted[1:]:
+                charges = [amt for amt in row.amounts if amt > 0]
+                if charges:
+                    canonical = row
+                    break
+        for amount in charges:
+            parsed.append(
+                ParsedReceipt(amount=amount, on_date=canonical.on_date, source=canonical.source, label=canonical.label)
+            )
+        for amount in refunds:
+            label = canonical.label if amount in canonical.amounts else "Refund"
+            parsed.append(
+                ParsedReceipt(amount=amount, on_date=canonical.on_date, source=canonical.source, label=label)
+            )
+
+    for row in without_order:
+        for amount in row.amounts:
+            parsed.append(
+                ParsedReceipt(amount=amount, on_date=row.on_date, source=row.source, label=row.label)
+            )
+
+    parsed = _dedupe_fallback_by_amount_date(parsed)
+    return parsed, skipped
+
+
+def _dedupe_fallback_by_amount_date(receipts: list[ParsedReceipt]) -> list[ParsedReceipt]:
+    kept: list[ParsedReceipt] = []
+    for receipt in receipts:
+        duplicate = False
+        for prior in kept:
+            if prior.amount != receipt.amount:
+                continue
+            if prior.on_date is None or receipt.on_date is None:
+                continue
+            if abs((prior.on_date - receipt.on_date).days) <= 3:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(receipt)
+    return kept
 
 
 def _merchant_matches(merchant: str, blob: str) -> bool:
@@ -256,7 +387,9 @@ def _date_in_range(on_date: date | None, start: date | None, end: date | None) -
 async def _aggregate_from_mail(request: SpendingRequest, window: tuple[date | None, date | None, str]) -> SpendingAggregate:
     start, end, period_label = window
     started = time.perf_counter()
-    mail_result = await to_thread_with_context(list_recent_mail, limit=120, mailbox="INBOX", since_hours=0)
+    mail_result = await to_thread_with_context(
+        list_recent_mail, limit=MAIL_INBOX_SCAN_LIMIT, mailbox="INBOX", since_hours=0
+    )
     logger.info(
         "spending_totals tool=mail_list_recent status=%s count=%d duration_ms=%d",
         mail_result.permission,
@@ -266,32 +399,49 @@ async def _aggregate_from_mail(request: SpendingRequest, window: tuple[date | No
     if mail_result.permission != "granted":
         raise PermissionError(mail_result.detail or "Mail permission missing.")
 
-    parsed: list[ParsedReceipt] = []
-    skipped = 0
+    candidates: list[_MailLineCandidate] = []
+    matched_unreadable = 0
     for row in mail_result.messages:
         header_blob = f"{row.sender}\n{row.subject}\n{row.snippet}"
         if not _merchant_matches(request.merchant, header_blob):
             continue
         if not _looks_like_receipt(header_blob):
             continue
+        on_date_header = _parse_iso_date(row.date)
+        if not _date_in_range(on_date_header, start, end):
+            continue
         full = await _read_mail_body(row)
         if full is None:
-            skipped += 1
+            matched_unreadable += 1
             continue
         body_blob = f"{full.subject}\n{full.body}"
         if not _merchant_matches(request.merchant, f"{header_blob}\n{body_blob}"):
             continue
-        on_date = _parse_iso_date(full.date)
+        on_date = _parse_iso_date(full.date) or on_date_header
         if not _date_in_range(on_date, start, end):
             continue
-        amount = _extract_amount(body_blob)
         source = _mail_source_label(full)
-        if amount is None or source is None:
-            skipped += 1
+        if source is None:
+            matched_unreadable += 1
+            continue
+        amounts = extract_amount_line_items(full.subject, full.body)
+        if not amounts:
+            matched_unreadable += 1
             continue
         label = _safe_line(full.subject, limit=80) or "Receipt"
-        parsed.append(ParsedReceipt(amount=amount, on_date=on_date, source=source, label=label))
+        candidates.append(
+            _MailLineCandidate(
+                on_date=on_date,
+                amounts=tuple(amounts),
+                order_id=_order_id_from_blob(full.subject, full.body),
+                priority=_mail_subject_priority(full.subject),
+                source=source,
+                label=label,
+                message_id=full.message_id,
+            )
+        )
 
+    parsed, skipped = _dedupe_mail_candidates(candidates)
     total = sum((r.amount for r in parsed), start=Decimal("0"))
     return SpendingAggregate(
         merchant=request.merchant,
@@ -301,6 +451,7 @@ async def _aggregate_from_mail(request: SpendingRequest, window: tuple[date | No
         total=total,
         receipts=tuple(parsed),
         skipped_unparsed=skipped,
+        matched_unreadable=matched_unreadable,
         source_kind="mail",
     )
 
@@ -351,8 +502,21 @@ def _aggregate_from_table(
     date_col = _find_column(table.headers, _DATE_COL)
     parsed: list[ParsedReceipt] = []
     skipped = 0
+    matched_unreadable = 0
+    if merchant_col is None or amount_col is None:
+        return SpendingAggregate(
+            merchant=request.merchant,
+            period_label=period_label,
+            start=start,
+            end=end,
+            total=Decimal("0"),
+            receipts=(),
+            skipped_unparsed=0,
+            matched_unreadable=max(1, len(table.rows)),
+            source_kind="csv",
+        )
     for row in table.rows:
-        if merchant_col is None or amount_col is None or merchant_col >= len(row) or amount_col >= len(row):
+        if merchant_col >= len(row) or amount_col >= len(row):
             skipped += 1
             continue
         merchant_cell = row[merchant_col]
@@ -363,7 +527,7 @@ def _aggregate_from_table(
             continue
         amount = _money_from_match(row[amount_col].replace("$", "").strip())
         if amount is None:
-            skipped += 1
+            matched_unreadable += 1
             continue
         label = _safe_line(merchant_cell, limit=80) or "Row"
         parsed.append(
@@ -383,6 +547,7 @@ def _aggregate_from_table(
         total=total,
         receipts=tuple(parsed),
         skipped_unparsed=skipped,
+        matched_unreadable=matched_unreadable,
         source_kind="csv",
     )
 
@@ -412,6 +577,12 @@ def _format_money(value: Decimal) -> str:
 def format_spending_reply(agg: SpendingAggregate) -> str:
     merchant = _safe_line(agg.merchant, limit=60) or "that merchant"
     if not agg.receipts:
+        if agg.matched_unreadable > 0:
+            noun = "row(s)" if agg.source_kind == "csv" else "receipt(s)"
+            return (
+                f"I found {agg.matched_unreadable} matching {noun} from {merchant} for {agg.period_label}, "
+                "but couldn't read amounts from them."
+            )
         return f"I didn't find any receipts from {merchant} for {agg.period_label}."
 
     count = len(agg.receipts)
@@ -444,6 +615,10 @@ def format_spending_reply(agg: SpendingAggregate) -> str:
         lines.append(
             f"{agg.skipped_unparsed} receipt(s) matched but had amounts I couldn't parse; "
             "those are not included in the total."
+        )
+    if agg.source_kind == "mail":
+        lines.append(
+            f"Note: I only checked the most recent {MAIL_INBOX_SCAN_LIMIT} inbox messages."
         )
     return "\n".join(lines)
 
