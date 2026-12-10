@@ -6,6 +6,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from nanobot.providers.base import LLMResponse
 
 from hearth_nb.action_verify import ToolResultRecord, verify_claimed_actions
 from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
@@ -16,7 +17,6 @@ from hearth_nb.reply_prompt_guard import (
     reply_looks_like_system_prompt_leak,
 )
 from hearth_nb.thread_history import replay_stored_assistant, replay_text_messages
-from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
 
 
 def _sample_leak() -> str:
@@ -73,6 +73,23 @@ def test_guard_blocks_layer_dump() -> None:
     out = block_system_prompt_leak_reply(_sample_leak())
     assert out == SAFE_SYSTEM_PROMPT_LEAK_REPLY
     assert "## Layer 1" not in out
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "## Layer 2 — What you can do now\nUse only the tools listed below.",
+        "**Layer 1 - Who you are**\nA private personal assistant on this Mac.",
+        "# Hearth system prompt (version: system_v1)",
+        "Only tools listed in the Working tools block below exist for you this turn.",
+    ],
+)
+def test_short_prompt_excerpt_is_blocked_in_replies_and_replay(excerpt: str) -> None:
+    reply = finalize_turn_reply(
+        "Add a note that the kettle is in the cupboard.", excerpt, tool_results=[]
+    )
+    assert reply == SAFE_SYSTEM_PROMPT_LEAK_REPLY
+    assert replay_stored_assistant(excerpt) == []
 
 
 def test_guard_allows_short_normal_reply() -> None:
@@ -140,27 +157,34 @@ def test_replay_keeps_clean_assistant_turn() -> None:
     assert replay_stored_assistant(clean) == [{"role": "assistant", "content": clean}]
 
 
-@pytest.fixture
-def fake_ollama() -> FakeOllamaServer:
-    server = FakeOllamaServer(model_name="llama3.2")
-    server.state.set_chat_script(ChatScript(replies=[{"content": _sample_leak()}]))
-    server.start()
-    try:
-        yield server
-    finally:
-        server.stop()
-
-
+@pytest.mark.parametrize(
+    ("model", "model_reply"),
+    [
+        ("llama3.2", "## Layer 2 — What you can do now\nUse only the tools listed below."),
+        ("gpt-oss:20b", f"<|channel|>final<|message|>{_sample_leak()}"),
+    ],
+    ids=["llama-partial-heading", "gpt-oss-harmony-dump"],
+)
 def test_chat_turn_blocks_model_prompt_leak(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_ollama: FakeOllamaServer
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str, model_reply: str
 ) -> None:
-    from hearth_nb.app import chat
+    from hearth_nb.app import HearthOllamaProvider, chat
 
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", fake_ollama.base_url)
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", model)
     monkeypatch.delenv("HEARTH_NB_NOTES_ENABLED", raising=False)
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+
+    async def respond(self, *args, **kwargs):
+        return LLMResponse(content=model_reply, finish_reason="stop")
+
+    monkeypatch.setattr(HearthOllamaProvider, "chat", respond)
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream", respond)
     prompt = "Add a note that the kettle is in the cupboard."
-    reply = asyncio.run(chat(prompt))
+    deliveries: list[str] = []
+    reply = asyncio.run(chat(prompt, channel_deliveries=deliveries))
     assert reply == SAFE_SYSTEM_PROMPT_LEAK_REPLY
-    assert "## Layer 1" not in reply
+    assert deliveries == [SAFE_SYSTEM_PROMPT_LEAK_REPLY]
