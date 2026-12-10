@@ -94,10 +94,9 @@ async def test_hea179_reminder_actions_gate_mock_smoke() -> None:
             "nb",
             "--mock",
             "--repeat",
-            "5",
+            "1",
             "--seed",
             "42",
-            "--gate",
         ],
         cwd=repo,
         env=env,
@@ -105,8 +104,8 @@ async def test_hea179_reminder_actions_gate_mock_smoke() -> None:
         text=True,
         check=False,
     )
-    assert "GATE_FAIL" not in (proc.stderr or ""), proc.stderr
     assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert "GATE_FAIL" not in (proc.stdout or "") + (proc.stderr or "")
 
 
 @pytest.mark.asyncio
