@@ -1,0 +1,15 @@
+# HEA-260: Security.framework keychain backend (fake keychain in CI; live on Mac).
+# Hermetic acceptance: hearth-nb/tests/test_hea260_keychain.py
+# Twin: hearth-nb/tests/test_hea260_keychain_eval.py
+name: hea260-keychain-backend
+cases:
+  - name: agent-smoke-unchanged
+    inputs:
+      prompt: say ok
+    metadata:
+      mock_call_tools: []
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [ok]

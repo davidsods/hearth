@@ -25,7 +25,8 @@ The trusted path defaults to `os.path.realpath(sys.executable)`. Callers may pas
 
 - **LaunchAgent:** use the same interpreter (or app binary) path at store and read time.
 - **Reads** use `kSecUseAuthenticationUIFail` so launchd does not hang on a Keychain prompt.
-- **Live keychain tests** are opt-in: `HEARTH_KEYCHAIN_LIVE=1` (see `hearth-nb/tests/test_hearth_nb_keychain_live.py`); CI uses the in-memory backend and fake Security tests only.
+- **Live keychain tests** are opt-in: `HEARTH_KEYCHAIN_LIVE=1` (see `hearth-nb/tests/test_hearth_nb_keychain_live.py` and `scripts/hearth-nb-keychain-live-probe.sh`); CI uses the in-memory backend and fake Security tests only.
+- **Google OAuth callers** use `hearth_nb.google_oauth_keychain` (keychain only; no `.env` or file overrides). Telegram and Tavily are unchanged.
 
 ## API (never logs values)
 
