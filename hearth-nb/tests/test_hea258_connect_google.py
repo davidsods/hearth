@@ -16,6 +16,7 @@ from hearth_nb.google.gmail_turn import handle_google_mail_turn
 from hearth_nb.google.oauth_flow import is_google_connected
 from hearth_nb.google.oauth_storage import KeychainGoogleTokenStorage
 from hearth_nb.keychain import memory_keychain_backend, set_backend_for_tests
+from hearth_nb_dev.eval.agent_entry import block_non_loopback_connects
 from hearth_nb_dev.eval.google_fixture import apply_google_eval_fixture, clear_google_eval_fixture
 
 _YAML = Path(__file__).resolve().parents[2] / "evals/features/hea258-connect-google.yaml"
@@ -26,7 +27,8 @@ _SYNTHETIC_REFRESH = "1//synthetic-eval-refresh-token-value"
 @pytest.fixture(autouse=True)
 def _hermetic_keychain() -> None:
     set_backend_for_tests(memory_keychain_backend())
-    yield
+    with block_non_loopback_connects():
+        yield
     clear_google_eval_fixture()
     set_backend_for_tests(None)
 
@@ -76,6 +78,19 @@ def test_eval_case_handlers(case: dict, monkeypatch: pytest.MonkeyPatch) -> None
         assert needle.lower() not in reply.lower(), reply
 
 
+def test_scope_mismatch_does_not_connect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = next(c for c in _CASES if c["name"] == "scope-mismatch-refused")
+    meta = dict(case["metadata"])
+    _env(meta, monkeypatch)
+    apply_google_eval_fixture(meta)
+    reply = handle_google_connect_turn(case["inputs"]["prompt"])
+    assert reply is not None
+    assert "unexpected permissions" in reply.lower()
+    assert not is_google_connected()
+
+
 def test_connect_stores_token_only_in_keychain(
     monkeypatch: pytest.MonkeyPatch,
     case_name: str = "fixture-connect-keychain-only",
@@ -114,6 +129,7 @@ def test_egress_hosts_allowlist_only_google(monkeypatch: pytest.MonkeyPatch) -> 
     hosts = static_connect_allowlist_hosts()
     for host in GOOGLE_CONNECT_HOSTS:
         assert host in hosts
+    assert "accounts.google.com" not in hosts
     assert "evil.example" not in hosts
 
 

@@ -1,28 +1,39 @@
-"""Google OAuth connect, refresh, revoke (oauth-cli-kit PKCE + keychain)."""
+"""Google OAuth connect, refresh, revoke (PKCE loopback + keychain)."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
+import time
 import urllib.parse
 import webbrowser
 from typing import Callable
 
 import httpx
-from oauth_cli_kit.flow import _refresh_token
-from oauth_cli_kit.models import OAuthProviderConfig, OAuthToken
-from oauth_cli_kit.pkce import _create_state, _generate_pkce, _parse_authorization_input
-from oauth_cli_kit.server import _start_local_server
 
-from hearth_nb.egress_hosts import GOOGLE_CONNECT_HOSTS  # noqa: F401 — re-export for tests
+from hearth_nb.egress_hosts import GOOGLE_OAUTH_EGRESS_HOSTS
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.google.client_config import GoogleClientConfig, load_client_config
 from hearth_nb.google.constants import (
-    GOOGLE_OAUTH_SCOPES,
     RECONNECT_MSG,
+    SETUP_STEPS,
     google_authorize_url,
     google_revoke_url,
     google_token_url,
+)
+from hearth_nb.google.loopback_server import LoopbackOAuthError, run_loopback_server
+from hearth_nb.google.models import GoogleOAuthToken
+from hearth_nb.google.pkce import (
+    generate_oauth_state,
+    generate_pkce_pair,
+    parse_authorization_input,
+    state_matches,
+)
+from hearth_nb.google.scopes import (
+    GOOGLE_OAUTH_SCOPE_PARAM,
+    REQUESTED_SCOPES,
+    SCOPE_MISMATCH_MSG,
+    normalize_granted_scopes,
+    scopes_match_requested,
 )
 from hearth_nb.google.oauth_storage import KeychainGoogleTokenStorage, token_is_fresh
 
@@ -32,26 +43,48 @@ _OAUTH_TOOL = "google_oauth"
 _STORAGE = KeychainGoogleTokenStorage()
 
 
-def _provider(client: GoogleClientConfig, redirect_uri: str) -> OAuthProviderConfig:
-    return OAuthProviderConfig(
-        client_id=client.client_id,
-        authorize_url=google_authorize_url(),
-        token_url=google_token_url(),
-        redirect_uri=redirect_uri,
-        scope=GOOGLE_OAUTH_SCOPES,
-        token_filename="hearth-google.json",
+def is_google_connected() -> bool:
+    return _STORAGE.load() is not None
+
+
+def _token_from_payload(payload: dict, *, prior_refresh: str | None = None) -> GoogleOAuthToken:
+    granted = normalize_granted_scopes(payload.get("scope"))
+    if not scopes_match_requested(granted):
+        raise RuntimeError("scope_mismatch")
+    access = payload.get("access_token")
+    refresh = payload.get("refresh_token") or prior_refresh
+    expires_in = payload.get("expires_in")
+    if not access or not refresh or not isinstance(expires_in, int):
+        raise RuntimeError("token_response_incomplete")
+    return GoogleOAuthToken(
+        access=str(access),
+        refresh=str(refresh),
+        expires=int(time.time() * 1000 + expires_in * 1000),
+        scopes=REQUESTED_SCOPES,
     )
 
 
-def is_google_connected() -> bool:
-    return _STORAGE.load() is not None
+def _post_token_endpoint(data: dict[str, str]) -> dict:
+    with user_egress_tool(_OAUTH_TOOL, declared_hosts=GOOGLE_OAUTH_EGRESS_HOSTS):
+        with httpx.Client(timeout=30.0) as http:
+            response = http.post(
+                google_token_url(),
+                data=data,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+    if response.status_code != 200:
+        raise RuntimeError(f"token_http_{response.status_code}")
+    body = response.json()
+    if not isinstance(body, dict):
+        raise RuntimeError("token_bad_json")
+    return body
 
 
 def disconnect_google() -> str:
     token = _STORAGE.load()
     if token is None:
         return "Google is not connected."
-    with user_egress_tool(_OAUTH_TOOL, declared_hosts=GOOGLE_CONNECT_HOSTS):
+    with user_egress_tool(_OAUTH_TOOL, declared_hosts=GOOGLE_OAUTH_EGRESS_HOSTS):
         try:
             with httpx.Client(timeout=30.0) as client:
                 client.post(
@@ -78,18 +111,26 @@ def get_google_access_token(*, min_ttl_seconds: int = 60) -> str:
         raise RuntimeError("not_connected")
     if token_is_fresh(token, min_ttl_seconds=min_ttl_seconds):
         return token.access
-    with user_egress_tool(_OAUTH_TOOL, declared_hosts=GOOGLE_CONNECT_HOSTS):
-        try:
-            refreshed = _refresh_token(token.refresh, _provider(client, "http://127.0.0.1"))
-            _STORAGE.save(refreshed)
-            return refreshed.access
-        except Exception as exc:
-            logger.info("google token refresh failed: %s", type(exc).__name__)
+    try:
+        payload = _post_token_endpoint(
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": token.refresh,
+                "client_id": client.client_id,
+            }
+        )
+        refreshed = _token_from_payload(payload, prior_refresh=token.refresh)
+        _STORAGE.save(refreshed)
+        return refreshed.access
+    except RuntimeError as exc:
+        if str(exc) == "scope_mismatch":
+            _STORAGE.clear()
             raise RuntimeError("reconnect") from exc
+        logger.info("google token refresh failed: %s", exc)
+        raise RuntimeError("reconnect") from exc
 
 
 def access_token_or_reconnect_message() -> str | None:
-    """Return access token, or a user-visible reconnect string, or None if no client."""
     try:
         return get_google_access_token()
     except RuntimeError as exc:
@@ -105,35 +146,17 @@ def _exchange_code_sync(
     verifier: str,
     client: GoogleClientConfig,
     redirect_uri: str,
-) -> OAuthToken:
-    import time
-
-    from oauth_cli_kit.pkce import _parse_token_payload
-
-    data = {
-        "grant_type": "authorization_code",
-        "client_id": client.client_id,
-        "code": code,
-        "code_verifier": verifier,
-        "redirect_uri": redirect_uri,
-    }
-    with user_egress_tool(_OAUTH_TOOL, declared_hosts=GOOGLE_CONNECT_HOSTS):
-        with httpx.Client(timeout=30.0) as http:
-            response = http.post(
-                google_token_url(),
-                data=data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-    if response.status_code != 200:
-        raise RuntimeError(f"token_exchange_failed:{response.status_code}")
-    payload = response.json()
-    access, refresh, expires_in = _parse_token_payload(payload, "token response missing fields")
-    return OAuthToken(
-        access=access,
-        refresh=refresh,
-        expires=int(time.time() * 1000 + expires_in * 1000),
-        account_id=None,
+) -> GoogleOAuthToken:
+    payload = _post_token_endpoint(
+        {
+            "grant_type": "authorization_code",
+            "client_id": client.client_id,
+            "code": code,
+            "code_verifier": verifier,
+            "redirect_uri": redirect_uri,
+        }
     )
+    return _token_from_payload(payload)
 
 
 def complete_connect_from_callback(
@@ -143,18 +166,34 @@ def complete_connect_from_callback(
     state: str,
     redirect_uri: str,
     client: GoogleClientConfig | None = None,
-) -> OAuthToken:
+) -> GoogleOAuthToken:
     cfg = client or load_client_config()
     if cfg is None:
         raise RuntimeError("missing_client")
-    parsed_code, parsed_state = _parse_authorization_input(callback)
+    parsed_code, parsed_state = parse_authorization_input(callback)
     if not parsed_code:
         raise RuntimeError("missing_code")
-    if parsed_state and parsed_state != state:
+    if not state_matches(state, parsed_state):
         raise RuntimeError("state_mismatch")
-    token = _exchange_code_sync(parsed_code, verifier, cfg, redirect_uri)
+    try:
+        return _exchange_code_sync(parsed_code, verifier, cfg, redirect_uri)
+    except RuntimeError as exc:
+        if str(exc) == "scope_mismatch":
+            _STORAGE.clear()
+            raise
+        raise
+
+
+def save_token_after_validation(token: GoogleOAuthToken) -> None:
+    if not scopes_match_requested(token.scopes):
+        _STORAGE.clear()
+        raise RuntimeError("scope_mismatch")
     _STORAGE.save(token)
-    return token
+
+
+def connect_scope_mismatch_message() -> str:
+    _STORAGE.clear()
+    return SCOPE_MISMATCH_MSG
 
 
 def connect_google_interactive(
@@ -164,74 +203,47 @@ def connect_google_interactive(
 ) -> str:
     client = load_client_config()
     if client is None:
-        from hearth_nb.google.constants import SETUP_STEPS
-
         return SETUP_STEPS
     if print_fn is None:
         print_fn = lambda msg: None  # noqa: E731
 
-    verifier, challenge = _generate_pkce()
-    state = _create_state()
-    redirect_uri = "http://127.0.0.1:1455/auth/callback"
-    params = {
-        "response_type": "code",
-        "client_id": client.client_id,
-        "redirect_uri": redirect_uri,
-        "scope": GOOGLE_OAUTH_SCOPES,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-        "state": state,
-        "access_type": "offline",
-        "prompt": "consent",
-    }
-    url = f"{google_authorize_url()}?{urllib.parse.urlencode(params)}"
-
-    code_future: asyncio.Future[str] = asyncio.get_event_loop().create_future()
-
-    def _on_code(code_value: str) -> None:
-        if not code_future.done():
-            code_future.set_result(code_value)
-
-    server, server_error = _start_local_server(state, on_code=_on_code)
-    if server_error:
-        print_fn(
-            "Could not start the local callback server. Paste the full redirect URL after you approve in the browser."
-        )
-    print_fn("Open this URL in your browser to connect Google (read-only):")
-    print_fn(url)
-    if open_browser:
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
-
-    code: str | None = None
+    verifier, challenge = generate_pkce_pair()
+    state = generate_oauth_state()
+    server = run_loopback_server(state)
+    redirect_uri = server.redirect_uri
     try:
-        if server and open_browser:
+        params = {
+            "response_type": "code",
+            "client_id": client.client_id,
+            "redirect_uri": redirect_uri,
+            "scope": GOOGLE_OAUTH_SCOPE_PARAM,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+            "access_type": "offline",
+            "prompt": "consent",
+        }
+        url = f"{google_authorize_url()}?{urllib.parse.urlencode(params)}"
+        print_fn("Open this URL in your browser to connect Google (read-only):")
+        print_fn(url)
+        if open_browser:
             try:
-                code = asyncio.get_event_loop().run_until_complete(
-                    asyncio.wait_for(code_future, timeout=120)
-                )
-            except asyncio.TimeoutError:
-                server.shutdown()
-                server.server_close()
-                server = None
-        if not code:
-            raw = input("Paste the callback URL or authorization code: ").strip()
-            parsed_code, parsed_state = _parse_authorization_input(raw)
-            if parsed_state and parsed_state != state:
-                return "Connect failed: state did not match."
-            code = parsed_code
-        if not code:
-            return "Connect failed: no authorization code."
+                webbrowser.open(url)
+            except Exception:
+                pass
+        code = server.wait_for_code()
         token = _exchange_code_sync(code, verifier, client, redirect_uri)
-        _STORAGE.save(token)
+        save_token_after_validation(token)
         return "Google is connected (read-only Gmail and Calendar)."
+    except RuntimeError as exc:
+        if str(exc) == "scope_mismatch":
+            return connect_scope_mismatch_message()
+        return "Connect failed. Check the client JSON and try again."
+    except LoopbackOAuthError:
+        return "Connect failed or timed out. Try \"connect Google\" again."
     except Exception:
         logger.exception("google connect failed")
         return "Connect failed. Check the client JSON and try again."
     finally:
-        if server:
-            server.shutdown()
-            server.server_close()
-
+        server.shutdown()
+        server.server_close()

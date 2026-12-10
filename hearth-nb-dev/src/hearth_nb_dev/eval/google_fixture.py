@@ -19,6 +19,9 @@ from hearth_nb.google.api import (
     set_google_gmail_backend_for_tests,
 )
 from hearth_nb.google.client_config import store_client_config_json
+from hearth_nb.google.models import GoogleOAuthToken
+from hearth_nb.google.oauth_storage import KeychainGoogleTokenStorage
+from hearth_nb.google.scopes import GOOGLE_OAUTH_SCOPE_PARAM, REQUESTED_SCOPES
 from hearth_nb.keychain import memory_keychain_backend, set_backend_for_tests
 
 _LOCAL: "_GoogleMockServer | None" = None
@@ -55,8 +58,10 @@ def _start_mock(meta: Mapping[str, Any]) -> _GoogleMockServer:
         )
     set_google_gmail_backend_for_tests(FakeGmailBackend(tuple(rows)))
 
-    from hearth_nb.calendar_read import CalendarEvent
     from datetime import datetime
+
+    from hearth_nb.calendar_read import CalendarEvent
+    from hearth_nb.google.calendar_sanitize import wrap_untrusted_calendar_text
 
     events: list[CalendarEvent] = []
     for item in cal_events:
@@ -64,22 +69,22 @@ def _start_mock(meta: Mapping[str, Any]) -> _GoogleMockServer:
             continue
         st = datetime.fromisoformat(str(item["start"]))
         en = datetime.fromisoformat(str(item["end"]))
-        events.append(
-            CalendarEvent(
-                str(item.get("title") or "Event"),
-                st,
-                en,
-                str(item.get("location") or "") or None,
-            )
-        )
+        title = str(item.get("title") or "Event")
+        loc_raw = str(item.get("location") or "") or None
+        notes_raw = str(item.get("description") or item.get("notes") or "") or None
+        loc = wrap_untrusted_calendar_text(loc_raw) if loc_raw else None
+        notes = wrap_untrusted_calendar_text(notes_raw) if notes_raw else None
+        events.append(CalendarEvent(title, st, en, loc, notes=notes))
     set_google_calendar_backend_for_tests(FakeGoogleCalendarBackend(tuple(events)))
 
+    scope_value = str(oauth.get("scope") or GOOGLE_OAUTH_SCOPE_PARAM)
     token_body = json.dumps(
         {
             "access_token": str(oauth.get("access_token") or "ya29.synthetic-eval-access-token"),
             "refresh_token": str(oauth.get("refresh_token") or "1//synthetic-eval-refresh-token-value"),
             "expires_in": int(oauth.get("expires_in") or 3600),
             "token_type": "Bearer",
+            "scope": scope_value,
         }
     ).encode("utf-8")
 
@@ -140,21 +145,22 @@ def apply_google_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
         os.environ["HEARTH_GOOGLE_EVAL_CONNECT_CALLBACK"] = cb
         os.environ["HEARTH_GOOGLE_EVAL_CODE_VERIFIER"] = str(connect.get("code_verifier") or "verifier")
         os.environ["HEARTH_GOOGLE_EVAL_OAUTH_STATE"] = str(connect.get("state") or "state")
+        if cb:
+            parsed = urlparse(cb)
+            path = parsed.path or "/"
+            redirect = f"{parsed.scheme}://{parsed.netloc}{path}"
+            os.environ["HEARTH_GOOGLE_EVAL_CONNECT_REDIRECT_URI"] = redirect
     revoked = meta.get("google_eval_revoked")
     if revoked:
         os.environ["HEARTH_GOOGLE_EVAL_REVOKED"] = "1"
     stored = meta.get("google_eval_stored_token")
     if isinstance(stored, dict):
-        from oauth_cli_kit.models import OAuthToken
-
-        from hearth_nb.google.oauth_storage import KeychainGoogleTokenStorage
-
         KeychainGoogleTokenStorage().save(
-            OAuthToken(
+            GoogleOAuthToken(
                 access=str(stored.get("access") or "ya29.synthetic-stored-access"),
                 refresh=str(stored.get("refresh") or "1//synthetic-stored-refresh-token-abc"),
                 expires=int(stored.get("expires") or 1),
-                account_id=None,
+                scopes=REQUESTED_SCOPES,
             )
         )
     _LOCAL = _start_mock(meta)
@@ -170,6 +176,7 @@ def clear_google_eval_fixture() -> None:
         "HEARTH_GOOGLE_OAUTH_REVOKE_URL",
         "HEARTH_GOOGLE_OAUTH_AUTHORIZE_URL",
         "HEARTH_GOOGLE_EVAL_CONNECT_CALLBACK",
+        "HEARTH_GOOGLE_EVAL_CONNECT_REDIRECT_URI",
         "HEARTH_GOOGLE_EVAL_CODE_VERIFIER",
         "HEARTH_GOOGLE_EVAL_OAUTH_STATE",
         "HEARTH_GOOGLE_EVAL_REVOKED",

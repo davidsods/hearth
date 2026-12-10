@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import os
 
-GOOGLE_OAUTH_SCOPES = (
-    "https://www.googleapis.com/auth/gmail.readonly "
-    "https://www.googleapis.com/auth/calendar.readonly"
-)
+from hearth_nb.google.scopes import GOOGLE_OAUTH_SCOPE_PARAM
+
+GOOGLE_OAUTH_SCOPES = GOOGLE_OAUTH_SCOPE_PARAM
 
 _OAUTH_ACCOUNT = "default"
 _CLIENT_ACCOUNT = "desktop"
@@ -48,9 +47,10 @@ RECONNECT_MSG = (
 
 SETUP_STEPS = (
     "To connect Gmail and Google Calendar read-only:\n"
-    "1. In Google Cloud Console, create a Desktop OAuth client (Personal mode).\n"
+    "1. In Google Cloud Console, create a Desktop OAuth client in Personal "
+    "(production) mode — not Testing (Testing refresh tokens expire after 7 days).\n"
     "2. Enable Gmail API and Google Calendar API for that project.\n"
-    "3. Download the client JSON and save it as:\n"
-    "   ~/Library/Application Support/Hearth/google-oauth-client.json\n"
-    '4. Say "connect Google" again to open the consent page.'
+    "3. Download the client JSON and import it into Hearth (stored in the Mac keychain only).\n"
+    '4. Say "connect Google" again — consent opens in your browser; Hearth uses a local loopback callback.\n'
+    "Scopes requested: read-only Gmail and Calendar events only."
 )

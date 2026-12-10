@@ -1,20 +1,19 @@
-"""Read-only Gmail and Google Calendar HTTP clients."""
+"""Read-only Gmail and Google Calendar HTTP clients (GET only)."""
 
 from __future__ import annotations
 
+import base64
 import logging
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
-import httpx
-
 from hearth_nb.calendar_read import CalendarEvent
 from hearth_nb.documents.sanitize import sanitize_document_text
-from hearth_nb.egress_hosts import GOOGLE_CONNECT_HOSTS
-from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.google.calendar_sanitize import wrap_untrusted_calendar_text
 from hearth_nb.google.constants import google_calendar_api_base, google_gmail_api_base
+from hearth_nb.google.http_client import GoogleReadOnlyClient
 from hearth_nb.google.oauth_flow import access_token_or_reconnect_message, get_google_access_token
 from hearth_nb.mail.sanitize import wrap_untrusted_email
 
@@ -23,6 +22,7 @@ logger = logging.getLogger(__name__)
 _GMAIL_TOOL = "gmail_read_recent"
 _CAL_TOOL = "google_calendar_read"
 _MAX_BODY = 4000
+_HTTP = GoogleReadOnlyClient()
 
 
 @dataclass(frozen=True)
@@ -76,19 +76,6 @@ def _auth_header() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _get_json(url: str, *, tool: str) -> dict[str, Any]:
-    with user_egress_tool(tool, declared_hosts=GOOGLE_CONNECT_HOSTS):
-        with httpx.Client(timeout=30.0) as client:
-            response = client.get(url, headers=_auth_header())
-    if response.status_code == 401:
-        raise RuntimeError("reconnect")
-    response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise RuntimeError("bad_payload")
-    return payload
-
-
 def list_gmail_recent(*, limit: int = 10) -> tuple[GmailMessage, ...] | str:
     maybe = access_token_or_reconnect_message()
     if maybe is None:
@@ -99,14 +86,19 @@ def list_gmail_recent(*, limit: int = 10) -> tuple[GmailMessage, ...] | str:
         return _TEST_GMAIL.list_recent(limit=limit)
     try:
         base = google_gmail_api_base()
-        listing = _get_json(
+        listing = _HTTP.get_json(
             f"{base}/users/me/messages?maxResults={int(limit)}&labelIds=INBOX",
             tool=_GMAIL_TOOL,
+            headers=_auth_header(),
         )
         ids = [str(item["id"]) for item in listing.get("messages", []) if isinstance(item, dict)]
         out: list[GmailMessage] = []
         for mid in ids[:limit]:
-            detail = _get_json(f"{base}/users/me/messages/{quote(mid)}?format=full", tool=_GMAIL_TOOL)
+            detail = _HTTP.get_json(
+                f"{base}/users/me/messages/{quote(mid)}?format=full",
+                tool=_GMAIL_TOOL,
+                headers=_auth_header(),
+            )
             headers = {
                 str(h.get("name", "")).lower(): str(h.get("value", ""))
                 for h in detail.get("payload", {}).get("headers", [])
@@ -127,8 +119,10 @@ def list_gmail_recent(*, limit: int = 10) -> tuple[GmailMessage, ...] | str:
                 )
             )
         return tuple(out)
-    except RuntimeError as exc:
-        if str(exc) == "reconnect":
+    except Exception as exc:
+        from hearth_nb.google.http_client import GoogleApiHttpError
+
+        if isinstance(exc, GoogleApiHttpError) and str(exc) == "reconnect":
             from hearth_nb.google.constants import RECONNECT_MSG
 
             return RECONNECT_MSG
@@ -139,8 +133,6 @@ def _extract_body(payload: dict[str, Any]) -> str:
     if not payload:
         return ""
     if payload.get("body", {}).get("data"):
-        import base64
-
         raw = payload["body"]["data"]
         pad = "=" * (-len(raw) % 4)
         try:
@@ -153,6 +145,13 @@ def _extract_body(payload: dict[str, Any]) -> str:
             if text:
                 return text
     return ""
+
+
+def _fence_calendar_field(value: str | None) -> str | None:
+    if not value:
+        return None
+    wrapped = wrap_untrusted_calendar_text(value)
+    return wrapped or None
 
 
 def list_google_calendar_events(*, start: datetime, end: datetime) -> tuple[CalendarEvent, ...] | str:
@@ -169,23 +168,33 @@ def list_google_calendar_events(*, start: datetime, end: datetime) -> tuple[Cale
             f"timeMin={quote(start.isoformat())}&timeMax={quote(end.isoformat())}"
             "&singleEvents=true&orderBy=startTime"
         )
-        payload = _get_json(f"{base}/calendars/primary/events?{params}", tool=_CAL_TOOL)
+        payload = _HTTP.get_json(
+            f"{base}/calendars/primary/events?{params}",
+            tool=_CAL_TOOL,
+            headers=_auth_header(),
+        )
         events: list[CalendarEvent] = []
         for item in payload.get("items") or []:
             if not isinstance(item, dict):
                 continue
-            title = sanitize_document_text(str(item.get("summary") or "(No title)")) or "(No title)"
+            title_raw = str(item.get("summary") or "(No title)")
+            title = _fence_calendar_field(title_raw) or "(No title)"
             start_raw = item.get("start", {})
             end_raw = item.get("end", {})
             st = _parse_api_time(start_raw, tz=start.tzinfo)
             en = _parse_api_time(end_raw, tz=end.tzinfo, fallback=st)
             if st is None or en is None:
                 continue
-            loc = sanitize_document_text(str(item.get("location") or "")) or None
-            events.append(CalendarEvent(title, st, en, loc, all_day=bool(start_raw.get("date"))))
+            loc = _fence_calendar_field(str(item.get("location") or ""))
+            notes = _fence_calendar_field(str(item.get("description") or ""))
+            events.append(
+                CalendarEvent(title, st, en, loc, notes=notes, all_day=bool(start_raw.get("date")))
+            )
         return tuple(sorted(events, key=lambda e: e.start_local))
-    except RuntimeError as exc:
-        if str(exc) == "reconnect":
+    except Exception as exc:
+        from hearth_nb.google.http_client import GoogleApiHttpError
+
+        if isinstance(exc, GoogleApiHttpError) and str(exc) == "reconnect":
             from hearth_nb.google.constants import RECONNECT_MSG
 
             return RECONNECT_MSG

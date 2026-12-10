@@ -119,6 +119,13 @@ def _sanitize_calendar_field(text: str | None) -> str | None:
     return cleaned or None
 
 
+def _calendar_field_visible_in_reply(text: str | None) -> str | None:
+    """Omit fenced Google Calendar fields from short list replies (HEA-258)."""
+    if not text or "HEARTH_UNTRUSTED_CALENDAR_START" in text:
+        return None
+    return _sanitize_calendar_field(text)
+
+
 def _sanitize_calendar_fields(event: CalendarEvent) -> CalendarEvent:
     attendees = tuple(
         part
@@ -592,12 +599,13 @@ def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> s
             f"{ev.start_local.strftime('%I:%M %p').lstrip('0')} – "
             f"{ev.end_local.strftime('%I:%M %p').lstrip('0')}"
         )
-        loc = f" @ {ev.location}" if ev.location else ""
+        loc_value = _calendar_field_visible_in_reply(ev.location)
+        loc = f" @ {loc_value}" if loc_value else ""
         lines.append(f"- {ev.title!r}: {when}{loc}")
         for label, value in (
-            ("notes", ev.notes),
-            ("organizer", ev.organizer),
-            ("url", ev.url),
+            ("notes", _calendar_field_visible_in_reply(ev.notes)),
+            ("organizer", _calendar_field_visible_in_reply(ev.organizer)),
+            ("url", _calendar_field_visible_in_reply(ev.url)),
         ):
             if value:
                 lines.append(f"  {label}: {value}")

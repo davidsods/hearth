@@ -33,13 +33,13 @@ SEARCH_WEB_DDGS_BACKEND_HOSTS: dict[str, frozenset[str]] = {
 
 TAVILY_SEARCH_HOSTS: frozenset[str] = frozenset({"api.tavily.com"})
 
-# Google read-only OAuth + APIs (HEA-258; only when HEARTH_NB_GOOGLE_CONNECT_ENABLED).
-GOOGLE_CONNECT_HOSTS: frozenset[str] = frozenset({
-    "accounts.google.com",
-    "oauth2.googleapis.com",
+# Google daemon egress (HEA-258; flag-gated). Consent UI runs in the user's browser — not the daemon.
+GOOGLE_OAUTH_EGRESS_HOSTS: frozenset[str] = frozenset({"oauth2.googleapis.com"})
+GOOGLE_API_EGRESS_HOSTS: frozenset[str] = frozenset({
     "gmail.googleapis.com",
     "www.googleapis.com",
 })
+GOOGLE_CONNECT_HOSTS: frozenset[str] = GOOGLE_OAUTH_EGRESS_HOSTS | GOOGLE_API_EGRESS_HOSTS
 
 SEARCH_WEB_BACKEND_HOSTS: frozenset[str] = frozenset(
     host for hosts in SEARCH_WEB_DDGS_BACKEND_HOSTS.values() for host in hosts

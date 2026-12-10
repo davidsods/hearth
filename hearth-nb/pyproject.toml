@@ -34,8 +34,6 @@ dependencies = [
     "dateparser==1.5.1",
   # HEA-240: typed settings (MIT; already pinned transitively in requirements.hashes.lock).
     "pydantic-settings==2.16.4",
-    # HEA-258 Google Desktop OAuth (MIT): PKCE loopback helpers for read-only connect.
-    "oauth-cli-kit==0.1.6",
 ]
 
 [project.optional-dependencies]

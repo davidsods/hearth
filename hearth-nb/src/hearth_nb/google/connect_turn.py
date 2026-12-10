@@ -49,13 +49,26 @@ def handle_google_connect_turn(user_text: str) -> str | None:
             from hearth_nb.google.oauth_flow import complete_connect_from_callback
 
             try:
-                complete_connect_from_callback(
+                redirect_uri = (os.environ.get("HEARTH_GOOGLE_EVAL_CONNECT_REDIRECT_URI") or "").strip()
+                if not redirect_uri:
+                    from urllib.parse import urlparse
+
+                    parsed = urlparse(callback)
+                    redirect_uri = f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"
+                token = complete_connect_from_callback(
                     callback,
                     verifier=verifier,
                     state=state,
-                    redirect_uri="http://127.0.0.1:1455/auth/callback",
+                    redirect_uri=redirect_uri,
                 )
+                from hearth_nb.google.oauth_flow import save_token_after_validation
+
+                save_token_after_validation(token)
                 return "Google is connected (read-only Gmail and Calendar)."
             except RuntimeError as exc:
+                if str(exc) == "scope_mismatch":
+                    from hearth_nb.google.oauth_flow import connect_scope_mismatch_message
+
+                    return connect_scope_mismatch_message()
                 return f"Connect failed ({exc})."
     return connect_google_interactive(open_browser=False)
