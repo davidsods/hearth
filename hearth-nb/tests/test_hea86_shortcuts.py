@@ -550,7 +550,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     from hearth_nb.channels.telegram_approvals import approval_reply_buttons
     from hearth_nb.shortcut_reply import (
         deliver_pending_shortcut_confirm,
-        mark_shortcut_confirm_shown_after_send,
+        mark_confirm_delivered_after_send,
     )
 
     ran: list[str] = []
@@ -581,7 +581,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "model said yes only" in delivered
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None and pending_shown.confirm_shown is False
-    mark_shortcut_confirm_shown_after_send(gate, "shown", delivered)
+    mark_confirm_delivered_after_send(gate, "shown", delivered)
     gate.mark_confirm_shown("shown")
     pending_shown = gate.get_pending("shown")
     assert pending_shown is not None
@@ -623,7 +623,7 @@ def test_replaced_shortcut_approval_is_bound_to_action_id(
     assert "Run 'Evil'" in early and "payload" in early
     assert gate.get_pending("stale") is not None
     assert gate.get_pending("stale").confirm_shown is False
-    mark_shortcut_confirm_shown_after_send(gate, "stale", early)
+    mark_confirm_delivered_after_send(gate, "stale", early)
     assert gate.get_pending("stale").confirm_shown is True
     stale_yes = gate.handle_user_reply("stale", f"yes:{first.action_id}")
     assert ran == ["Evil"]
@@ -1041,7 +1041,7 @@ def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
     fake = _FakeShortcutsRunner()
     set_shortcuts_runner_for_tests(fake)
 
-    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+    from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
     async def _run() -> str:
         token = bind_agent_event_loop(asyncio.get_running_loop())
@@ -1054,7 +1054,7 @@ def test_shortcut_yes_before_confirm_is_delivered_does_not_run(
         again = gate.handle_user_reply("early", "yes") or ""
         assert fake.runs == []
         assert "I need your approval" in again
-        mark_shortcut_confirm_shown_after_send(gate, "early", reply)
+        mark_confirm_delivered_after_send(gate, "early", reply)
         assert gate.get_pending("early").confirm_shown is True
         ran = await asyncio.to_thread(gate.handle_user_reply, "early", "yes")
         assert ran is not None and "finished" in ran

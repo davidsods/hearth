@@ -309,7 +309,7 @@ def test_organize_yes_id_lifecycle_requires_confirm_delivery_before_execute(
     env: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hearth_nb.approvals import pending_confirm_delivered
-    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+    from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
     monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "confirm-guard.db"))
@@ -352,7 +352,7 @@ def test_organize_yes_id_lifecycle_requires_confirm_delivery_before_execute(
     assert not (dst_dir / "lifecycle.txt").exists()
 
     sent = f"{prompt}\n\norganize preview sent"
-    mark_shortcut_confirm_shown_after_send(gate, "chat-life", sent)
+    mark_confirm_delivered_after_send(gate, "chat-life", sent)
     pending_after = gate.get_pending("chat-life")
     assert pending_after is not None
     assert pending_confirm_delivered(pending_after)

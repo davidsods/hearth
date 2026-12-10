@@ -955,9 +955,9 @@ async def _deliver_turn_body(
                     buttons=approval_reply_buttons(gate, chat_id),
                 )
             )
-            from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+            from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            mark_shortcut_confirm_shown_after_send(gate, chat_id, decision)
+            mark_confirm_delivered_after_send(gate, chat_id, decision)
             remember_channel_turn(settings, chat_id, message.content, decision)
         return
     deliveries: list[str] = []
@@ -1024,7 +1024,7 @@ async def _deliver_turn_body(
         if progress is not None:
             await progress.finish()
     from hearth_nb.approval_prompt import deliver_pending_gate_confirm
-    from hearth_nb.shortcut_reply import mark_shortcut_confirm_shown_after_send
+    from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
     reply = deliver_pending_gate_confirm(gate, chat_id, reply or "")
     if not reply:
@@ -1043,7 +1043,7 @@ async def _deliver_turn_body(
             buttons=approval_reply_buttons(gate, chat_id),
         )
     )
-    mark_shortcut_confirm_shown_after_send(gate, chat_id, reply)
+    mark_confirm_delivered_after_send(gate, chat_id, reply)
 
 
 async def dispatch_inbound_once(

@@ -158,13 +158,10 @@ def deliver_pending_shortcut_confirm(gate: Any, chat_id: str, reply: str) -> str
     return text
 
 
-def mark_shortcut_confirm_shown_after_send(gate: Any, chat_id: str, sent_text: str) -> None:
-    """Mark the pending gate confirm shown only after send has succeeded."""
+def mark_confirm_delivered_after_send(gate: Any, chat_id: str, sent_text: str) -> None:
+    """Record confirm delivery only after the outbound confirm send succeeded."""
     pending = gate.get_pending(str(chat_id))
-    if pending is None or pending.action_type not in {
-        "run_shortcut",
-        "apply_file_organize_plan",
-    }:
+    if pending is None:
         return
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
     if prompt and prompt in (sent_text or ""):
