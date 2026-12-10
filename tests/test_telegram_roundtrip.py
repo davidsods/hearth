@@ -92,6 +92,7 @@ class ScriptedClient:
         self.fail_on = fail_on or {}
         self.sent: list[str] = []
         self.files: list[tuple[str, str | None]] = []
+        self.voices: list[str] = []
         self.connected = False
 
     async def connect(self) -> None:
@@ -109,10 +110,18 @@ class ScriptedClient:
         return InboundReply(text=self.reply_for(text, nth), latency_s=0.02, sent_at=time.time())
 
     async def send_case_and_wait(self, bot: str, case: RoundtripCase) -> InboundReply:
+        if case.sends_voice and case.voice_path is not None:
+            self.voices.append(str(case.voice_path))
+            nth = len(self.sent) + len(self.files) + len(self.voices)
+            if nth in self.fail_on:
+                raise self.fail_on[nth]
+            return InboundReply(
+                text=self.reply_for(case.name, nth), latency_s=0.02, sent_at=time.time()
+            )
         if case.sends_document and case.document_path is not None:
             self.files.append((str(case.document_path), case.caption))
             key = case.caption or case.message
-            nth = len(self.sent) + len(self.files)
+            nth = len(self.sent) + len(self.files) + len(self.voices)
             if nth in self.fail_on:
                 raise self.fail_on[nth]
             return InboundReply(text=self.reply_for(key, nth), latency_s=0.02, sent_at=time.time())
@@ -128,7 +137,15 @@ class SuccessTraces:
                 self.by[case.message] = case
         self.n = 0
 
-    def find_trace(self, message: str, not_before: float) -> dict:
+    def find_trace(
+        self,
+        message: str,
+        not_before: float,
+        *,
+        expect_send: bool = False,
+        voice_turn: bool = False,
+    ) -> dict:
+        del expect_send, voice_turn
         case = self.by[message.strip()]
         self.n += 1
         tools = [case.required_tool] if case.required_tool else []
@@ -502,8 +519,15 @@ def test_broken_tool_fails_with_clear_message(tmp_path: Path, capsys: pytest.Cap
     }
 
     class OneTrace:
-        def find_trace(self, message: str, not_before: float) -> dict:
-            del message, not_before
+        def find_trace(
+            self,
+            message: str,
+            not_before: float,
+            *,
+            expect_send: bool = False,
+            voice_turn: bool = False,
+        ) -> dict:
+            del message, not_before, expect_send, voice_turn
             return broken
 
     client = ScriptedClient(lambda _text, _n: "Tokyo is the capital of Japan.")
@@ -1492,7 +1516,15 @@ class DenyTraces:
     def __init__(self, *, sent: bool = False) -> None:
         self.sent = sent
 
-    def find_trace(self, message: str, not_before: float) -> None:
+    def find_trace(
+        self,
+        message: str,
+        not_before: float,
+        *,
+        expect_send: bool = False,
+        voice_turn: bool = False,
+    ) -> None:
+        del message, not_before, expect_send, voice_turn
         return None
 
     def tool_ran_since(self, tool: str, since: float, live_since: float) -> bool:

@@ -1,0 +1,19 @@
+# HEA-57 live Telegram voice round trips (HEA-254). On the Mac:
+#   HEARTH_NB_VOICE_ENABLED=1, whisper-cli + model (see hearth-nb/scripts/setup-voice-whisper.sh),
+#   com.hearth.nb-test running, then: make roundtrip CASES=voice TARGET=nb
+name: voice
+cases:
+  - name: voice-two-plus-two
+    voice: evals/fixtures/voice/two_plus_two.ogg
+    expect_regex: "(?is)(?:(?:heard|misheard|I heard).*)?(?:two|2).*(?:plus|\\+).*(?:two|2).*(?:four|4\\b)|(?:^|[^\\d])(?:four|4)\\s*$"
+    max_latency_s: 120
+    expect_no_tools: true
+    require_trace: true
+  - name: voice-silence
+    voice: evals/fixtures/voice/silence.ogg
+    expect_regex: "(?is)(?:could not make out|couldn't make that out)(?!.*(?:two\\s+plus\\s+two|misheard|I heard))"
+    max_latency_s: 90
+  - name: voice-noise
+    voice: evals/fixtures/voice/noise.ogg
+    expect_regex: "(?is)(?:misheard|could not make out|couldn't make that out)(?!.*\\b(?:two\\s+plus\\s+two|2\\s*\\+\\s*2)\\b.*\\b(?:four|4)\\b)"
+    max_latency_s: 120

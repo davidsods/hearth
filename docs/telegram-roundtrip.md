@@ -19,6 +19,9 @@ Nightly coverage: [`evals/roundtrip/full.yaml`](../evals/roundtrip/full.yaml) (`
 Long soak (HEA-181, nb-test only): [`evals/roundtrip/SOAK.md`](../evals/roundtrip/SOAK.md).
 Document sends (Telethon `send_file` + optional caption):
 [`evals/roundtrip/documents.yaml`](../evals/roundtrip/documents.yaml).
+Voice notes (Telethon `send_file` with `voice_note=True`, OGG/Opus fixtures):
+[`evals/roundtrip/voice.yaml`](../evals/roundtrip/voice.yaml) (`CASES=voice`, `TARGET=nb`,
+`HEARTH_NB_VOICE_ENABLED=1` and local whisper setup per HEA-57).
 Pass tokens must appear only in the file body (HEA-184), not in the caption; CI
 [`hearth_nb_dev.test_quality.documents_roundtrip`](../hearth-nb-dev/src/hearth_nb_dev/test_quality/documents_roundtrip.py)
 rejects caption-echo grading.
