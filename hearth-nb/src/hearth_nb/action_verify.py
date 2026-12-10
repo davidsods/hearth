@@ -26,12 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
-from hearth_nb.lists.runtime import (
-    LIST_TOOL_NAMES,
-    user_message_requests_list_action,
-    user_message_requests_list_read_only,
-    user_message_whats_on_list_object,
-)
+from hearth_nb.lists.runtime import LIST_TOOL_NAMES, user_message_requests_list_action
 from hearth_nb.preference_reply import format_preference_saved_reply
 from hearth_nb.turn_policy import (
     user_message_needs_mac_tools,
@@ -132,9 +127,11 @@ _LIST_WRITE_CLAIM = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _LIST_READ_CLAIM = re.compile(
-    r"\blist\b.{0,80}\b(?:has|is\s+(?:currently\s+)?empty)\b|"
-    r"\b(?:currently\s+)?empty\b",
+    r"\blist\b.{0,80}\b(?:has|have|contains?|includes?|is\s+(?:currently\s+)?empty)\b",
     re.IGNORECASE | re.DOTALL,
+)
+_LIST_WRITE_VERB = re.compile(
+    r"\b(?:add|added|remove|removed|delete|deleted|clear|cleared|put)\b", re.IGNORECASE
 )
 _BARE_DONE = re.compile(r"\s*(?:all\s+)?done[.!]?\s*", re.IGNORECASE)
 
@@ -612,11 +609,9 @@ def _actual_list_read_reply(user_text: str) -> str | None:
     if not list_name:
         return None
     try:
-        from hearth_nb.reminders.runtime import get_reminder_turn_context
+        from hearth_nb.tools.lists import _cid
 
-        turn = get_reminder_turn_context()
-        chat_id = str(turn.chat_id) if turn is not None else "hearth-nb"
-        return read_list_reply(chat_id=chat_id, list_name=list_name)
+        return read_list_reply(chat_id=_cid(), list_name=list_name)
     except Exception:
         logger.debug("could not read named list for verification", exc_info=True)
         return None
@@ -1024,8 +1019,19 @@ def verify_claimed_actions(
     if list_claimed and not list_write_ok and not _honest(text, "list"):
         corrections.append(("list", _unbacked_list_message(), "no_successful_list_write"))
 
-    list_read_requested = user_message_requests_list_read_only(user_text) or (
-        user_message_whats_on_list_object(user_text) and user_message_requests_list_action(user_text)
+    from hearth_nb.turn.handlers.list_read import (
+        list_name_from_read_request,
+        mentions_other_domain,
+        turn_has_document_or_file_context,
+    )
+
+    invoked_names = {rec.name for rec in tool_results}
+    list_read_requested = (
+        list_name_from_read_request(user_text) is not None
+        and not _LIST_WRITE_VERB.search(user_text or "")
+        and not mentions_other_domain(user_text)
+        and not turn_has_document_or_file_context()
+        and not (invoked_names - LIST_TOOL_NAMES)
     )
     if (
         list_read_requested
