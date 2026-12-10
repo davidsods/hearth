@@ -135,13 +135,22 @@ def test_eval_yaml(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         )
         reply = f"{first}\n---\n{second}"
     elif prompt == "__check_delivered_after_preturn__":
-        reply = f"confirm_delivered={pending_confirm_delivered(pending)}"
-        _deliver_confirm()
-        pending_after = gate.get_pending("eval") or pending
-        reply = (
-            f"confirm_delivered={pending_confirm_delivered(pending)};"
-            f"after_buttons={pending_confirm_delivered(pending_after)}"
+        boilerplate = (
+            f"I need your approval before I do this ({pending.impact.value}):\n"
+            f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
         )
+        mark_confirm_delivered_after_send(
+            gate,
+            "eval",
+            approval_id,
+            user_id="eval-user",
+            sent_text=boilerplate,
+            buttons=[],
+        )
+        after_boilerplate = pending_confirm_delivered(gate.get_pending("eval") or pending)
+        _deliver_confirm()
+        after_buttons = pending_confirm_delivered(gate.get_pending("eval") or pending)
+        reply = f"after_boilerplate={after_boilerplate};after_buttons={after_buttons}"
     elif prompt.startswith("yes:"):
         if meta.get("confirm_buttons_eval_mark_delivered"):
             _deliver_confirm()
@@ -152,8 +161,5 @@ def test_eval_yaml(case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     behavior = case["evaluators"][0]["HearthBehaviorCheck"]
     expected_writes = case["evaluators"][1]["AppleRemindersWriteCountCheck"]["expected_writes"]
     for needle in behavior.get("require_substrings", []):
-        if needle == "confirm_delivered":
-            assert "confirm_delivered=True" in reply or "after_buttons=True" in reply
-        else:
-            assert needle in reply
+        assert needle in reply
     assert len(backend.writes) == expected_writes

@@ -95,12 +95,27 @@ def _try_special_prompt(chat_id: str, prompt: str, meta: Mapping[str, Any]) -> A
         from hearth_nb.approvals import pending_confirm_delivered
 
         pending = gate.get_pending(str(chat_id))
-        before = pending_confirm_delivered(pending) if pending is not None else False
+        if pending is None or not pending.action_id:
+            return HearthEvalOutput(reply="no_pending", tools_invoked=[])
+        boilerplate = (
+            f"I need your approval before I do this ({pending.impact.value}):\n"
+            f"{pending.summary}\n\nReply **yes** to proceed, or **no** to cancel."
+        )
+        mark_confirm_delivered_after_send(
+            gate,
+            str(chat_id),
+            pending.action_id,
+            user_id=str(pending.user_id or chat_id),
+            sent_text=boilerplate,
+            buttons=[],
+        )
+        subject = gate.get_pending(str(chat_id)) or pending
+        after_boilerplate = pending_confirm_delivered(subject)
         _mark_delivered_with_buttons(str(chat_id), meta)
-        refreshed = gate.get_pending(str(chat_id)) or pending
-        after = pending_confirm_delivered(refreshed) if refreshed is not None else False
+        refreshed = gate.get_pending(str(chat_id)) or subject
+        after_buttons = pending_confirm_delivered(refreshed)
         return HearthEvalOutput(
-            reply=f"confirm_delivered={before};after_buttons={after}",
+            reply=f"after_boilerplate={after_boilerplate};after_buttons={after_buttons}",
             tools_invoked=[],
         )
     if body == "__callback_yes__":
