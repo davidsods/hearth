@@ -465,6 +465,12 @@ class CalendarReadBackend(Protocol):
     def list_events(self, *, start: datetime, end: datetime) -> CalendarListResult: ...
 
 
+def _calendar_denied_copy() -> str:
+    from hearth_nb.permission_check.messages import tool_denied_message
+
+    return tool_denied_message("calendars", legacy=_MSG_DENIED)
+
+
 class FakeCalendarBackend:
     def __init__(self, events: list[CalendarEvent] | None = None, *, permission: PermissionState = "granted") -> None:
         self._events = tuple(events or [])
@@ -472,7 +478,7 @@ class FakeCalendarBackend:
 
     def list_events(self, *, start: datetime, end: datetime) -> CalendarListResult:
         if self.permission != "granted":
-            return CalendarListResult((), self.permission, _MSG_DENIED)
+            return CalendarListResult((), self.permission, _calendar_denied_copy())
         hits = [e for e in self._events if e.start_local < end and e.end_local > start]
         return CalendarListResult(tuple(sorted(hits, key=lambda e: e.start_local)), "granted")
 
@@ -491,7 +497,7 @@ class EventKitCalendarBackend:
         try:
             store = EventKit.EKEventStore.alloc().init()
             if int(EventKit.EKEventStore.authorizationStatusForEntityType_(0)) not in {3, 4}:
-                return CalendarListResult((), "denied", _MSG_DENIED)
+                return CalendarListResult((), "denied", _calendar_denied_copy())
             pred = store.predicateForEventsWithStartDate_endDate_calendars_(
                 NSDate.dateWithTimeIntervalSince1970_(start.timestamp()),
                 NSDate.dateWithTimeIntervalSince1970_(end.timestamp()),
@@ -550,7 +556,7 @@ def list_events_for_query(query: CalendarQuery) -> CalendarListResult:
 
 def format_calendar_reply(query: CalendarQuery, result: CalendarListResult) -> str:
     if result.permission == "denied":
-        return result.detail or _MSG_DENIED
+        return result.detail or _calendar_denied_copy()
     if result.permission == "unavailable":
         return result.detail or "I can't read Calendar on this machine."
     window = query.label or "that time"

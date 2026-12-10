@@ -62,6 +62,7 @@ class TurnIntent(str, Enum):
     PREFERENCE_RECALL = "preference_recall"
     STUB_CAPABILITY = "stub_capability"
     CAPABILITIES_HELP = "capabilities_help"
+    PERMISSION_CHECK = "permission_check"
     REMINDER = "reminder"
     CALENDAR_READ = "calendar_read"
     CONTACT_LOOKUP = "contact_lookup"
@@ -94,6 +95,12 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if user_message_requests_capabilities_help(stripped):
         return TurnIntent.CAPABILITIES_HELP
+
+    from hearth_nb.permission_check.flags import nb_permission_check_enabled
+    from hearth_nb.permission_check.turn import user_message_requests_permission_check
+
+    if nb_permission_check_enabled() and user_message_requests_permission_check(stripped):
+        return TurnIntent.PERMISSION_CHECK
 
     from hearth_nb.undo_turn import undo_turn_enabled, user_message_requests_undo
 
@@ -242,6 +249,7 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
         TurnIntent.IDENTITY,
         TurnIntent.GREETING,
         TurnIntent.CAPABILITIES_HELP,
+        TurnIntent.PERMISSION_CHECK,
         TurnIntent.QUESTION_NO_TOOLS,
         TurnIntent.CHITCHAT_NO_TOOLS,
         TurnIntent.UNDO,

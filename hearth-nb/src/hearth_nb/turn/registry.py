@@ -9,6 +9,7 @@ from hearth_nb.turn.handlers.agent_loop import AgentLoopHandler
 from hearth_nb.turn.handlers.everyday import EverydayHandler
 from hearth_nb.turn.handlers.greeting import GreetingHandler
 from hearth_nb.turn.handlers.help import HelpHandler
+from hearth_nb.turn.handlers.permission_check import PermissionCheckHandler
 from hearth_nb.turn.handlers.list_add import ListAddHandler
 from hearth_nb.turn.handlers.mail_draft import MailDraftHandler
 from hearth_nb.turn.handlers.meal import MealHandler
@@ -29,6 +30,7 @@ from hearth_nb.turn.protocol import Handler
 _HANDLERS: tuple[Handler, ...] = (
     BriefingSetupHandler(),
     HelpHandler(),
+    PermissionCheckHandler(),
     GreetingHandler(),
     WatchHandler(),
     MealHandler(),

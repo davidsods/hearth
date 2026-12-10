@@ -1,0 +1,39 @@
+# HEA-255 permission probe. Twin: hearth-nb/tests/test_hea255_permission_check.py
+name: hea255-permission-check
+cases:
+  - name: all-granted
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: granted, reminders: granted, contacts: granted, automation_mail: granted, automation_notes: granted, full_disk_access: granted}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Mac permissions", "Calendars: granted", "Full Disk Access: granted"], forbid_substrings: ["Fix:"]}
+  - name: all-denied
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: denied, reminders: denied, contacts: denied, automation_mail: denied, automation_notes: denied, full_disk_access: denied}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Calendars: denied", "Fix:", "System Settings"]}
+  - name: not-determined-calendars
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: not_determined, reminders: granted, contacts: granted, automation_mail: granted, automation_notes: granted, full_disk_access: granted}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Calendars: not determined"]}
+  - name: fda-denied-automation-granted
+    inputs: {prompt: check permissions}
+    metadata:
+      flag: HEARTH_NB_PERMISSION_CHECK_ENABLED
+      permission_eval_fixture: true
+      permission_eval_states: {calendars: granted, reminders: granted, contacts: granted, automation_mail: granted, automation_notes: granted, full_disk_access: denied}
+      mock_reply: ok
+    evaluators:
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["Automation (Mail): granted", "Full Disk Access: denied"]}

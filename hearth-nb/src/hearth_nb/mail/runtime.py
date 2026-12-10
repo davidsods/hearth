@@ -52,6 +52,12 @@ _MSG_DENIED = (
     "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → "
     "Automation and allow Hearth to control Mail, then ask again."
 )
+
+
+def _mail_denied_copy() -> str:
+    from hearth_nb.permission_check.messages import tool_denied_message
+
+    return tool_denied_message("automation_mail", legacy=_MSG_DENIED)
 _MSG_UNAVAILABLE = (
     "I can't read Mail on this machine right now. Make sure Mail is set up, then try again."
 )
@@ -174,7 +180,7 @@ def _format_row(row: MailMessageRow, *, include_body: bool = False) -> str:
 
 def format_list_result(result: MailListResult) -> str:
     if result.permission == "denied":
-        return result.detail or _MSG_DENIED
+        return result.detail or _mail_denied_copy()
     if result.permission == "unavailable":
         return result.detail or _MSG_UNAVAILABLE
     if not result.messages:
@@ -187,7 +193,7 @@ def format_list_result(result: MailListResult) -> str:
 
 def format_read_result(result: MailListResult, *, message_id: str) -> str:
     if result.permission == "denied":
-        return result.detail or _MSG_DENIED
+        return result.detail or _mail_denied_copy()
     if result.permission == "unavailable":
         return result.detail or _MSG_UNAVAILABLE
     if not result.messages:
@@ -256,13 +262,13 @@ class FakeMailBackend:
     def list_recent(self, *, limit: int, mailbox: str, since_hours: int) -> MailListResult:
         del mailbox
         if self.permission != "granted":
-            return MailListResult((), self.permission, _MSG_DENIED)
+            return MailListResult((), self.permission, _mail_denied_copy())
         rows = self._filter_since(self._rows(), since_hours)[: max(1, limit)]
         return MailListResult(rows, "granted")
 
     def read_message(self, *, message_id: str) -> MailListResult:
         if self.permission != "granted":
-            return MailListResult((), self.permission, _MSG_DENIED)
+            return MailListResult((), self.permission, _mail_denied_copy())
         for row in self._rows():
             if row.message_id == message_id:
                 return MailListResult((row,), "granted")
@@ -279,7 +285,7 @@ class FakeMailBackend:
     ) -> MailListResult:
         del since_hours
         if self.permission != "granted":
-            return MailListResult((), self.permission, _MSG_DENIED)
+            return MailListResult((), self.permission, _mail_denied_copy())
         hits: list[MailMessageRow] = []
         sender_l = sender.lower()
         subject_l = subject.lower()
@@ -334,7 +340,7 @@ class OsascriptMailBackend:
                 tool,
                 duration_ms,
             )
-            return MailListResult((), "denied", _MSG_DENIED)
+            return MailListResult((), "denied", _mail_denied_copy())
         try:
             parsed = json.loads((proc.stdout or "").strip() or "{}")
         except json.JSONDecodeError:

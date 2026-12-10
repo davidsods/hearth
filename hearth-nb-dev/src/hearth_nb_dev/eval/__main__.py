@@ -228,6 +228,10 @@ def install_stub_flag_lifecycle() -> None:
         clear_shortcuts_eval_fixture,
     )
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
+    from hearth_nb_dev.eval.permission_fixture import (
+        apply_permission_eval_fixture,
+        clear_permission_eval_fixture,
+    )
     from hearth_nb_dev.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb_dev.test_quality.case_flags import (
         apply_nb_case_feature_flags,
@@ -252,6 +256,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_browser_fixture: bool = False
         _nb_directions_fixture: bool = False
         _nb_shortcuts_fixture: bool = False
+        _nb_permission_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
@@ -264,6 +269,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_browser_fixture = apply_browser_eval_fixture(meta)
             self._nb_directions_fixture = apply_directions_eval_fixture(meta)
             self._nb_shortcuts_fixture = apply_shortcuts_eval_fixture(meta)
+            self._nb_permission_fixture = apply_permission_eval_fixture(meta)
             if self._nb_browser_fixture:
                 from hearth_nb_dev.eval.browser_fixture import browser_eval_prompt_base_url
 
@@ -314,6 +320,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_shortcuts_fixture:
                 clear_shortcuts_eval_fixture()
                 self._nb_shortcuts_fixture = False
+            if self._nb_permission_fixture:
+                clear_permission_eval_fixture()
+                self._nb_permission_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)

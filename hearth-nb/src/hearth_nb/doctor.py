@@ -146,6 +146,30 @@ def _check_local_backup() -> CheckResult:
     )
 
 
+def _check_mac_permissions() -> CheckResult:
+    from hearth_nb.permission_check.flags import nb_permission_check_enabled
+    from hearth_nb.permission_check.probe import format_permission_report
+    from hearth_nb.permission_check.probe import probe_permissions
+
+    if not nb_permission_check_enabled():
+        return CheckResult(
+            name="mac_permissions",
+            ok=True,
+            detail="Permission check is off (HEARTH_NB_PERMISSION_CHECK_ENABLED).",
+        )
+    report = probe_permissions()
+    body = format_permission_report(report)
+    if sys.platform != "darwin":
+        blocking = [e for e in report.entries if e.state in {"denied", "not_determined"}]
+    else:
+        blocking = [e for e in report.entries if e.state != "granted"]
+    return CheckResult(
+        name="mac_permissions",
+        ok=not blocking,
+        detail=body,
+    )
+
+
 def _check_ollama_loopback() -> CheckResult:
     from hearth_nb.app import load_settings
     from hearth_nb.status_cli import _loopback_ollama_root
@@ -181,6 +205,7 @@ def run_doctor(
 ) -> int:
     """Run pre-cutover health checks. Output JSON on stdout; failures go to stderr."""
     ver = tuple(version) if version is not None else tuple(sys.version_info[:3])
+    from hearth_nb.permission_check.flags import nb_permission_check_enabled
     from hearth_nb.store.backup import nb_backup_enabled
 
     default_checks: list[Callable[[], CheckResult]] = [
@@ -189,6 +214,8 @@ def run_doctor(
         _check_telegram_token_source,
         _check_data_dir_writable,
     ]
+    if nb_permission_check_enabled():
+        default_checks.append(_check_mac_permissions)
     if nb_backup_enabled():
         default_checks.append(_check_local_backup)
     default_checks.append(_check_ollama_loopback)
@@ -199,6 +226,16 @@ def run_doctor(
         "ok": ok,
         "checks": [{"name": item.name, "ok": item.ok, "detail": item.detail} for item in results],
     }
+    if nb_permission_check_enabled():
+        from hearth_nb.permission_check.probe import probe_permissions
+
+        from hearth_nb.permission_check.messages import process_context_for_doctor
+
+        report = probe_permissions()
+        payload["permissions"] = {
+            "process": process_context_for_doctor(report.process),
+            "items": [{"kind": e.kind, "state": e.state, "fix": e.fix} for e in report.entries],
+        }
     json.dump(payload, sys.stdout, indent=2)
     sys.stdout.write("\n")
     if not ok:
