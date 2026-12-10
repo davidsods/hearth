@@ -204,11 +204,16 @@ class AgentLoopHandler:
         update_turn(tools_invoked=list(tracing_hook.tools_invoked))
         if ctx.doc_view is not None and result.final_content is not None:
             from hearth_nb.documents.prompt import compose_document_reply
+            from hearth_nb.documents.travel_route import restore_travel_route
 
             result.final_content = compose_document_reply(
                 filename=ctx.doc_view.filename,
                 part_label_text=ctx.doc_view.part_label,
-                model_reply=result.final_content,
+                model_reply=restore_travel_route(
+                    result.final_content,
+                    user_text=ctx.user_text,
+                    excerpt=ctx.doc_view.excerpt,
+                ),
                 kept=False,
                 at_end=ctx.doc_view.at_end,
             )
