@@ -328,6 +328,12 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         False,
         "HEA-86",
     ),
+    FlagSpec(
+        "HEARTH_NB_SPENDING_TOTALS_ENABLED",
+        FlagKind.OPT_IN_EMPTY_STRIP,
+        False,
+        "HEA-257",
+    ),
     FlagSpec("HEARTH_NB_SEARCH_MY_FILES", FlagKind.OPT_IN_STRICT, False, "HEA-96"),
     FlagSpec(
         "HEARTH_NB_SHEETS_ENABLED",

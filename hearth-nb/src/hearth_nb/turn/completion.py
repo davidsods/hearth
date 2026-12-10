@@ -146,8 +146,14 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
                 money_admin_tools_invoked,
                 redact_money_admin_trace_final_reply,
             )
+            from hearth_nb.spending_totals_privacy import (
+                redact_spending_totals_trace_final_reply,
+                spending_totals_tools_invoked,
+            )
 
-            if money_admin_tools_invoked(hook.tools_invoked):
+            if spending_totals_tools_invoked(hook.tools_invoked):
+                traced_final = redact_spending_totals_trace_final_reply(final)
+            elif money_admin_tools_invoked(hook.tools_invoked):
                 traced_final = redact_money_admin_trace_final_reply(final)
         ctx.traced.final_reply = traced_final
         if result.tools_invoked is not None:
