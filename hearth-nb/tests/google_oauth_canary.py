@@ -5,12 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-import threading
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Iterable, Sequence
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
 
@@ -230,75 +226,28 @@ def _oauth_flow_canaries() -> tuple[str, ...]:
     )
 
 
-class _FakeGoogleOAuthServer:
-    """Loopback OAuth authorize + token endpoints (no egress)."""
+def _fake_authorize_redirect(*, redirect_uri: str, state: str = CANARY_OAUTH_STATE) -> str:
+    """In-process authorize step (no HTTP; avoids egress guards in CI)."""
+    return (
+        f"{redirect_uri}?code={urllib.parse.quote(CANARY_OAUTH_CODE, safe='')}"
+        f"&state={urllib.parse.quote(state, safe='')}"
+    )
 
-    def __init__(self) -> None:
-        self._server: ThreadingHTTPServer | None = None
-        self._thread: threading.Thread | None = None
 
-    def start(self) -> str:
-        handler = self
-
-        class _Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args: object) -> None:
-                return
-
-            def do_GET(handler_self) -> None:  # noqa: N805
-                handler._handle_authorize(handler_self)
-
-            def do_POST(handler_self) -> None:  # noqa: N805
-                handler._handle_token(handler_self)
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
-        self._thread.start()
-        host, port = self._server.server_address
-        return f"http://{host}:{port}"
-
-    def stop(self) -> None:
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-        if self._thread is not None:
-            self._thread.join(timeout=2.0)
-            self._thread = None
-
-    def _handle_authorize(self, handler: BaseHTTPRequestHandler) -> None:
-        query = urllib.parse.urlparse(handler.path).query
-        params = urllib.parse.parse_qs(query)
-        redirect_uri = (params.get("redirect_uri") or [""])[0]
-        state = (params.get("state") or [CANARY_OAUTH_STATE])[0]
-        if not redirect_uri:
-            handler.send_response(400)
-            handler.end_headers()
-            return
-        location = (
-            f"{redirect_uri}?code={urllib.parse.quote(CANARY_OAUTH_CODE, safe='')}"
-            f"&state={urllib.parse.quote(state, safe='')}"
-        )
-        handler.send_response(302)
-        handler.send_header("Location", location)
-        handler.end_headers()
-
-    def _handle_token(self, handler: BaseHTTPRequestHandler) -> None:
-        length = int(handler.headers.get("Content-Length") or 0)
-        body = handler.rfile.read(length).decode("utf-8") if length else ""
-        handler.send_response(200)
-        handler.send_header("Content-Type", "application/json")
-        handler.end_headers()
-        payload = {
+def _fake_token_exchange_response(token_body: str) -> str:
+    """In-process token endpoint JSON (no HTTP)."""
+    return json.dumps(
+        {
             "access_token": CANARY_GOOGLE_ACCESS,
             "refresh_token": CANARY_GOOGLE_REFRESH,
             "client_secret": CANARY_GOOGLE_CLIENT_SECRET,
             "token_type": "Bearer",
             "expires_in": 3600,
             "scope": "openid email",
-            "code_verifier_seen": CANARY_CODE_VERIFIER in body,
-            "code_seen": CANARY_OAUTH_CODE in body,
+            "code_verifier_seen": CANARY_CODE_VERIFIER in token_body,
+            "code_seen": CANARY_OAUTH_CODE in token_body,
         }
-        handler.wfile.write(json.dumps(payload).encode("utf-8"))
+    )
 
 
 def collect_mocked_oauth_flow_sinks(
@@ -308,13 +257,12 @@ def collect_mocked_oauth_flow_sinks(
     chat_id: str = "1122334455",
 ) -> list[str]:
     """Simulate authorize redirect + token exchange; return log/trace sinks to scan."""
-    oauth = _FakeGoogleOAuthServer()
     sinks: list[str] = []
     try:
-        base = oauth.start()
-        redirect_uri = f"{base}/callback"
+        fake_base = "https://accounts.fake-google.test/oauth2"
+        redirect_uri = "http://127.0.0.1/oauth/callback"
         authorize_url = (
-            f"{base}/authorize?"
+            f"{fake_base}/authorize?"
             + urllib.parse.urlencode(
                 {
                     "client_id": "fake-client-id",
@@ -331,17 +279,7 @@ def collect_mocked_oauth_flow_sinks(
         )
         sinks.append(callback_log)
 
-        class _NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, *_args: object) -> None:
-                return None
-
-        opener = urllib.request.build_opener(_NoRedirect)
-        try:
-            opener.open(authorize_url, timeout=2)
-        except urllib.error.HTTPError as exc:
-            callback = exc.headers.get("Location") or ""
-        else:
-            raise AssertionError("authorize step should redirect")
+        callback = _fake_authorize_redirect(redirect_uri=redirect_uri)
         sinks.append(_emit_through_log_pipeline(f"oauth callback {callback}"))
 
         token_body = urllib.parse.urlencode(
@@ -354,14 +292,7 @@ def collect_mocked_oauth_flow_sinks(
                 "code_verifier": CANARY_CODE_VERIFIER,
             }
         )
-        req = urllib.request.Request(
-            f"{base}/token",
-            data=token_body.encode("utf-8"),
-            method="POST",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        with urllib.request.urlopen(req, timeout=2) as response:
-            token_json = response.read().decode("utf-8")
+        token_json = _fake_token_exchange_response(token_body)
         sinks.append(_emit_through_log_pipeline(f"token response {token_json}"))
 
         data = json.loads(token_json)
@@ -397,9 +328,6 @@ def collect_mocked_oauth_flow_sinks(
         with sqlite3.connect(db_path) as conn:
             sinks.append("\n".join(conn.iterdump()))
         return sinks
-    except urllib.error.URLError as exc:
-        raise AssertionError(f"mock OAuth server unreachable: {exc}") from exc
     finally:
-        oauth.stop()
         for canary in _oauth_flow_canaries():
             unregister_exact_secret(canary)
