@@ -16,8 +16,10 @@ cases:
         - find_contact
       mock_reply: Sam Miller's number is 555-0101.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
       - ExpectedToolsCheck:
           require_tools:
             - find_contact
@@ -32,8 +34,10 @@ cases:
         - find_contact
       mock_reply: Sam Johnson's number is 555-0102.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-mom-phone
     inputs:
       prompt: What's Mom's number?
@@ -45,8 +49,10 @@ cases:
         - find_contact
       mock_reply: Mom's number is 555-0200.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-alex-email
     inputs:
       prompt: email for Alex Chen
@@ -58,8 +64,10 @@ cases:
         - find_contact
       mock_reply: Alex Chen's email is alex.chen@example.com.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-alex-address
     inputs:
       prompt: address for Alex Chen
@@ -71,8 +79,10 @@ cases:
         - find_contact
       mock_reply: Alex Chen lives in Seattle.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-mom-birthday
     inputs:
       prompt: When is Mom's birthday?
@@ -84,8 +94,10 @@ cases:
         - find_contact
       mock_reply: Mom's birthday is November 2.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-jordan-phone
     inputs:
       prompt: What's Jordan Lee's number?
@@ -97,8 +109,10 @@ cases:
         - find_contact
       mock_reply: Jordan Lee's number is 555-0303.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-riley-birthday
     inputs:
       prompt: When is Riley Wong's birthday?
@@ -110,8 +124,10 @@ cases:
         - find_contact
       mock_reply: Riley Wong's birthday is July 19.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-harbor-address
     inputs:
       prompt: address for Harbor Co
@@ -123,8 +139,10 @@ cases:
         - find_contact
       mock_reply: Harbor Co is on Harbor Way in Boston.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-ambiguous-sam
     inputs:
       prompt: What's Sam's number?
@@ -136,8 +154,10 @@ cases:
         - find_contact
       mock_reply: I found more than one Sam — which one do you mean?
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
   - name: contacts-no-match
     inputs:
       prompt: What's Zogblatt's number?
@@ -149,5 +169,7 @@ cases:
         - find_contact
       mock_reply: I didn't find anyone in Contacts matching that.
     evaluators:
-      - IntentRoutingExpectation:
+      - NbIntentRoutingExpectation:
           expected_intent: contact_lookup
+          require_route_tools:
+            - find_contact
