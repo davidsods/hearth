@@ -27,6 +27,14 @@ _TEMPLATE_MARKERS: tuple[str, ...] = _LAYER_HEADER_MARKERS + (
 
 _LEAK_FILE_PREFIX = re.compile(r"(?i)^here is the updated file:\s*")
 
+# A standalone prompt heading or a distinctive instruction can leak on its own.
+# Keep inline mentions of headings subject to the existing overlap checks.
+_SHORT_PROMPT_EXCERPTS = (
+    "You are Hearth, a private personal assistant running only on this Mac.",
+    "Only tools listed in the Working tools block below exist for you this turn.",
+)
+_HEADING_DASHES = str.maketrans({"–": "-", "—": "-"})
+
 # Minimum verbatim overlap with the static template body (not dynamic blocks).
 _MIN_OVERLAP_CHARS = 96
 # One exact layer header plus a short stretch of template text still counts as a leak.
@@ -40,6 +48,15 @@ SAFE_SYSTEM_PROMPT_LEAK_REPLY = (
 
 def _normalized(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip())
+
+
+def _normalized_heading(line: str) -> str:
+    return _normalized(line.strip(" \t#>*_`")).translate(_HEADING_DASHES).casefold()
+
+
+_PROMPT_HEADINGS = frozenset(
+    _normalized_heading(heading) for heading in (*_LAYER_HEADER_MARKERS, _PROMPT_VERSION)
+)
 
 
 def _longest_shared_substring(haystack: str, needle: str, *, min_len: int) -> int:
@@ -98,12 +115,16 @@ def reply_looks_like_system_prompt_leak(
         return False
     if _LEAK_FILE_PREFIX.match(text):
         return True
+    if any(_normalized_heading(line) in _PROMPT_HEADINGS for line in text.splitlines()):
+        return True
     header_hits = _marker_hits(text, _LAYER_HEADER_MARKERS)
     non_header_hits = _marker_hits(text, _TEMPLATE_MARKERS) - header_hits
     if header_hits + non_header_hits >= 2:
         return True
 
     norm_reply = _normalized(text)
+    if _marker_hits(norm_reply, _SHORT_PROMPT_EXCERPTS):
+        return True
     if header_hits >= 1 and _template_overlap(
         norm_reply, system_prompt=system_prompt, min_len=_MIN_HEADER_OVERLAP_CHARS
     ):
