@@ -24,9 +24,10 @@ _LIST = re.compile(
 )
 _STOP = re.compile(r"(?:please )?(?:stop (?:watching|monitoring)|unwatch)\s+(.+?)[ .!?]*", re.I)
 _LEAD = re.compile(
-    r"(?:(?:hey|ok|please|can you|could you),? )*"
-    r"(?:(?P<watch>watch|monitor|keep an eye on|start (?:watching|monitoring)"
+    r"(?:(?:hey|ok|please|can you|could you|would you),? )*"
+    r"(?:(?P<watch>watch|monitor|keep an eye on|keep tabs on|start (?:watching|monitoring)"
     r"|(?:create|set up|add|start)(?: me)?(?: a)?(?: new)?(?P<page> (?:web ?)?page)? watch(?: on| for)?)\b"
+    r"|(?P<check>check(?: on)?)\b"
     r"|(?:(?P<ask>tell me|let me know)|(?:alert|notify|message|ping) me)\b)",
     re.I,
 )
@@ -53,7 +54,11 @@ _STOCK = re.compile(r"\b(?:in stock|restock(?:s|ed)?|(?:is|becomes) available)\b
 _CHANGE = re.compile(r"\b(?:chang\w*|updat\w*|(?:is|are|gets?) (?:posted|published))\b", re.I)
 _GONE = re.compile(r"\b(?:disappears?|is gone|goes away|removed|no longer|vanishes)\b", re.I)
 _SHOWS = re.compile(r"\b(?:appears?|shows? up|says|mentions|contains|is (?:listed|added|posted))\b", re.I)
-_FILLER = re.compile(r"\b(?:url|this|the|that|page|site|link|for|me|at|on|and|please)\b|\W", re.I)
+_PERIODIC_NOTICE = re.compile(
+    r"\band (?:tell me|let me know|notify me|alert me) (?:if|when) (?:it|anything|something) (?:changes|updates)\b",
+    re.I,
+)
+_FILLER = re.compile(r"\b(?:url|this|the|that|page|website|site|link|for|me|at|on|and|please)\b|\W", re.I)
 
 
 def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
@@ -65,11 +70,17 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
     urls = [u.rstrip(".,);]!?") for u in PAGE_URL.findall(text)]
     rest = PAGE_URL.sub(" URL ", text[lead.end() :])
     seconds = 3600
-    if every := _EVERY.search(rest):
+    every = _EVERY.search(rest)
+    if every:
         count, unit, word = every.groups()
         unit = (unit or {"hourly": "hour", "daily": "day"}[word.lower()]).lower()
         seconds = int(count or 1) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit[0]]
         rest = rest[: every.start()] + rest[every.end() :]
+    if lead["check"]:
+        # A one-off page check belongs to web research. Require an explicit cadence
+        # and allow only a bare link or an explicit change notification after it.
+        if not every or not urls or _FILLER.sub("", _PERIODIC_NOTICE.sub("", rest)):
+            return None
     quoted = re.search(r'"([^"]+)"', rest)
     bare = re.sub(r'"[^"]*"', " ", rest)
     if lead["ask"]:
@@ -90,7 +101,7 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
         args.update(kind="below" if low else "above", value=limit[3].replace(",", ""), number_is_price=price)
     elif _STOCK.search(bare):
         args["kind"] = "in_stock"
-    elif _CHANGE.search(bare) or (lead["watch"] and not _FILLER.sub("", bare)):
+    elif lead["check"] or _CHANGE.search(bare) or (lead["watch"] and not _FILLER.sub("", bare)):
         args["kind"] = "change"
     else:
         return None
@@ -104,7 +115,7 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
         args["kind"] == "in_stock"
         or args.get("number_is_price")
         or lead["page"]
-        or re.search(r"\bthis (?:page|site|link)\b", bare, re.I)
+        or re.search(r"\bthis (?:page|website|site|link)\b", bare, re.I)
     )
     if not about_a_page:
         return None
@@ -141,7 +152,7 @@ def user_message_might_be_watch_turn(user_text: str) -> bool:
     text = user_text.strip()
     if _LIST.fullmatch(text):
         return True
-    if _STOP.match(text):
+    if _STOP.fullmatch(text):
         return True
     return parse_watch_request(text) is not None
 
