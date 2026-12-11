@@ -16,6 +16,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.preference_reply import (
+    extract_document_preference,
     finalize_preference_turn_reply,
     format_preference_recall_reply,
     maybe_extract_preference,
@@ -403,6 +404,12 @@ async def prepare_preference_turn(
     if user_message_preference_incomplete(user_text):
         return PreferenceTurnResult(tool_results=[], tools_invoked=[])
     extracted = maybe_extract_preference(user_text)
+    if extracted is None:
+        # Models often answer in text here; save the line the user pointed at.
+        turn = get_reminder_turn_context()
+        extracted = extract_document_preference(
+            user_text, turn.untrusted_document_text if turn else None
+        )
     if extracted is None:
         return None
     key, value = extracted

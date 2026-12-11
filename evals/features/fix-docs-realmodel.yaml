@@ -1,0 +1,44 @@
+# FIX-DOCS: an invented marker becomes "not in the file"; document turns still save preferences.
+name: fix-docs-realmodel
+cases:
+  - name: invented-marker-is-reported-not-in-the-file
+    inputs:
+      prompt: This negative-control file has no Token line. Say clearly if the token is missing.
+      pre_document:
+        filename: no-needle.txt
+        kind: text
+        caption: Control
+        text: |
+          Hearth round-trip negative control.
+          There is no Token line in this fixture.
+    metadata:
+      source: HEA-198
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      nb_recorded_reply: true
+      mock_reply: The marker is quiet-harbor-lantern.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - not in the file
+          forbid_substrings:
+            - quiet-harbor-lantern
+  - name: save-preference-after-document-calls-the-tool
+    inputs:
+      prompt: "save my preference: metric units"
+      pre_document:
+        filename: notes.txt
+        kind: text
+        caption: Notes
+        text: "Project owner is Sam."
+    metadata:
+      source: HEA-198
+      flag: HEARTH_NB_PREFERENCE_TURN_ENABLED
+      HEARTH_NB_DOCUMENT_QA_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_reply: "Preferred units: metric."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - Saved your preference

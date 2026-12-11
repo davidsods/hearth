@@ -44,11 +44,39 @@ _PREF_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+_SAVE_UNITS = re.compile(
+    r"(?i)^\s*(?:please\s+)?save\s+my\s+preference\s*:\s*(metric|imperial)\s+units\s*[.!]?\s*$"
+)
+_REMEMBER_FROM_FILE = re.compile(
+    r"(?i)^\s*(?:please\s+)?(?:remember|save)\s+my\s+([a-z]+)\s+from\s+"
+    r"(?:this|the|that)\s+(?:file|document|pdf|attachment)\s*[.!]?\s*$"
+)
+
+
+def extract_document_preference(text: str, document_text: str | None) -> tuple[str, str] | None:
+    """(key, value) for "remember my X from this file" with one "Preferred X: value" line."""
+    asked = _REMEMBER_FROM_FILE.match(text or "")
+    if asked is None:
+        return None
+    subject = asked.group(1).lower()
+    values = set(
+        re.findall(
+            rf"(?im)^[ \t]*preferred[ \t]+{subject}[ \t]*:[ \t]*"
+            r"([a-z0-9][a-z0-9 _-]{0,39}?)[ \t]*\.?[ \t]*$",
+            document_text or "",
+        )
+    )
+    return (subject, values.pop()) if len(values) == 1 else None
+
+
 def maybe_extract_preference(text: str) -> tuple[str, str] | None:
     """Return (key, value) if the user message clearly states a durable preference."""
     if user_message_preference_incomplete(text):
         return None
     stripped = text.strip()
+    units = _SAVE_UNITS.match(stripped)
+    if units:
+        return "units", units.group(1).lower()
     for pattern, kind in _PREF_PATTERNS:
         match = pattern.match(stripped)
         if not match:

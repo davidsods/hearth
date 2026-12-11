@@ -74,6 +74,9 @@ _EXACT_TOKEN_REQUEST = re.compile(
     r"(?:reply|answer|respond) with (?:only (?:that|the) token|(?:that |the )?token only)[.!]?",
     re.IGNORECASE,
 )
+_ASKS_FOR_IDENTIFIER = re.compile(r"(?i)\b(?:token|marker|needle)\b")
+# Three or more joined parts, e.g. an invented "alpha-beta-gamma" marker without digits.
+_COMPOUND_IDENTIFIER = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+){2,}(?![\w-])")
 _STANDALONE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
 
 # A reply that is nothing but "I could not find X": group "subject" is X.
@@ -84,7 +87,7 @@ _BARE_MISS = re.compile(
     r" (?:in|within) (?:the|this) (?:document|file|pdf|text|attachment)"
     r"|(?:the |this )?(?:text|document|file|pdf) (?:does not|doesn['’]t) contain "
     r"(?:the answer|that information)"
-    r"|(?:the )?(?P<missing>token) is missing"
+    r"|(?:the )?(?P<missing>token) is missing(?: (?:from|in) (?:the|this) (?:document|file))?"
     r")[.!]?",
     re.IGNORECASE,
 )
@@ -368,6 +371,12 @@ def enforce_document_answer_grounding(
     for dash in ("\u2010", "\u2011"):
         if dash not in document_excerpt:
             reply = (reply or "").replace(dash, "-")
+    if _ASKS_FOR_IDENTIFIER.search(user_text or "") and any(
+        not _in_corpus(name, _corpus(document_excerpt, user_text))
+        for name in _COMPOUND_IDENTIFIER.findall(reply or "")
+    ):
+        # Stripping would leave "The marker is ." behind, so state the miss instead.
+        return _HONEST_MISS, False
     if reply_is_dangling_claim(reply):
         if allow_retry:
             return (reply or "").strip(), True
