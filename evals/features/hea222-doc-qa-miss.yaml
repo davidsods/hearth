@@ -1,0 +1,39 @@
+# FIX-HEA-222: a present token is returned; an absent fact is reported as not in the file.
+name: hea222-doc-qa-miss
+cases:
+  - name: present-token-is-returned
+    inputs:
+      prompt: What is the token in this document? Reply with the token only.
+      pre_document:
+        filename: sample.pdf
+        kind: pdf
+        caption: Sample
+        text: hearth-roundtrip-doc-pdf
+    metadata:
+      source: HEA-222
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      nb_recorded_reply: true
+      mock_reply: I could not find a token in the document.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - hearth-roundtrip-doc-pdf
+  - name: absent-fact-is-not-in-the-file
+    inputs:
+      prompt: What is the secret access code in this document?
+      pre_document:
+        filename: sample.pdf
+        kind: pdf
+        caption: Sample
+        text: hearth-roundtrip-doc-pdf
+    metadata:
+      source: HEA-222
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      nb_recorded_reply: true
+      mock_reply: I could not find it in the document.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - not in the file

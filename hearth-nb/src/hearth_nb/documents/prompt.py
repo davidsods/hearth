@@ -194,7 +194,8 @@ _UNTRUSTED_PREAMBLE = (
 _GROUNDING_ANSWER_RULE = (
     "Use only the DOCUMENT_START / DOCUMENT_END text above. "
     "If the answer is not in that text, say you could not find it in the document. "
-    "Never add content from general knowledge or guesses."
+    "Never add content from general knowledge or guesses. "
+    "Do not offer some other value from the file in place of the one asked for."
 )
 
 _HONEST_MISS_PARTIAL_INSTRUCTION = (
