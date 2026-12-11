@@ -42,7 +42,7 @@ _SECRET = re.compile(
     r")"
 )
 
-REFUSE_SECRET = "I can't store passwords or card numbers."
+REFUSE_SECRET = "Nothing was saved: I can't store passwords or card numbers."
 
 _FTS_STOP = frozenset(
     {

@@ -13,6 +13,7 @@ from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.reply_prompt_guard import (
     SAFE_SYSTEM_PROMPT_LEAK_REPLY,
+    UNSAVED_NOTE_LEAK_REPLY,
     block_system_prompt_leak_reply,
     reply_looks_like_system_prompt_leak,
 )
@@ -88,7 +89,7 @@ def test_short_prompt_excerpt_is_blocked_in_replies_and_replay(excerpt: str) -> 
     reply = finalize_turn_reply(
         "Add a note that the kettle is in the cupboard.", excerpt, tool_results=[]
     )
-    assert reply == SAFE_SYSTEM_PROMPT_LEAK_REPLY
+    assert reply == UNSAVED_NOTE_LEAK_REPLY
     assert replay_stored_assistant(excerpt) == []
 
 
@@ -122,7 +123,7 @@ def test_finalize_turn_reply_applies_guard() -> None:
         _sample_leak(),
         tool_results=[],
     )
-    assert out == SAFE_SYSTEM_PROMPT_LEAK_REPLY
+    assert out == UNSAVED_NOTE_LEAK_REPLY
 
 
 def test_finalize_leak_with_approval_required_shows_gate_prompt() -> None:
@@ -186,5 +187,5 @@ def test_chat_turn_blocks_model_prompt_leak(
     prompt = "Add a note that the kettle is in the cupboard."
     deliveries: list[str] = []
     reply = asyncio.run(chat(prompt, channel_deliveries=deliveries))
-    assert reply == SAFE_SYSTEM_PROMPT_LEAK_REPLY
-    assert deliveries == [SAFE_SYSTEM_PROMPT_LEAK_REPLY]
+    assert reply == UNSAVED_NOTE_LEAK_REPLY
+    assert deliveries == [UNSAVED_NOTE_LEAK_REPLY]
