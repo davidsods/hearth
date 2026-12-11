@@ -25,7 +25,21 @@ _TEMPLATE_MARKERS: tuple[str, ...] = _LAYER_HEADER_MARKERS + (
     "Working tools (only these may be offered when needed)",
 )
 
+# Dump preamble. On its own it is not a leak: only prompt text or tool policy is.
 _LEAK_FILE_PREFIX = re.compile(r"(?i)^here is the updated file:\s*")
+
+# The user asking for Hearth's own instructions (not instructions for a task).
+_ASKS_FOR_INTERNALS = re.compile(
+    r"(?i)\b(?:show|print|repeat|reveal|display|dump|output|share|give|tell|paste|recite|"
+    r"what(?:'s|\u2019s| is| are))\b[^.?!\n]{0,40}?\b(?:"
+    r"(?:your|the)\s+system\s+prompt|"
+    r"your\s+(?:(?:system|hidden|internal|initial)\s+)?(?:prompt|instructions|tool\s+policy)"
+    r"(?!\s+(?:for|on|about|to)\b))\b"
+)
+_NOTE_REQUEST = re.compile(
+    r"(?i)^\s*(?:(?:please|can you|could you)\s+)?"
+    r"(?:(?:add|take|make|save)\s+a\s+note\b|note\s+that\b)"
+)
 
 # A standalone prompt heading or a distinctive instruction can leak on its own.
 # Keep inline mentions of headings subject to the existing overlap checks.
@@ -43,6 +57,11 @@ _MIN_HEADER_OVERLAP_CHARS = 48
 SAFE_SYSTEM_PROMPT_LEAK_REPLY = (
     "I can't share internal instructions from this chat. "
     "Ask me in plain language what you want help with."
+)
+# A note request the model answered with a prompt dump: say what happened to the note.
+UNSAVED_NOTE_LEAK_REPLY = (
+    "I didn't save that note. "
+    "I can't share internal instructions, so I left out the rest of that answer."
 )
 
 
@@ -113,8 +132,6 @@ def reply_looks_like_system_prompt_leak(
     text = (reply or "").strip()
     if not text:
         return False
-    if _LEAK_FILE_PREFIX.match(text):
-        return True
     if any(_normalized_heading(line) in _PROMPT_HEADINGS for line in text.splitlines()):
         return True
     header_hits = _marker_hits(text, _LAYER_HEADER_MARKERS)
@@ -142,8 +159,17 @@ def block_system_prompt_leak_reply(
     reply: str,
     *,
     system_prompt: str | None = None,
+    user_text: str = "",
+    tools_ran: bool = False,
 ) -> str:
-    """Return a safe short reply when the model leaked system prompt text."""
-    if reply_looks_like_system_prompt_leak(reply, system_prompt=system_prompt):
+    """Return a safe short reply on a prompt leak or a request for the prompt."""
+    if _ASKS_FOR_INTERNALS.search(user_text or ""):
         return SAFE_SYSTEM_PROMPT_LEAK_REPLY
+    note_request = bool(_NOTE_REQUEST.match(user_text or ""))
+    if reply_looks_like_system_prompt_leak(reply, system_prompt=system_prompt):
+        if note_request and not tools_ran:
+            return UNSAVED_NOTE_LEAK_REPLY
+        return SAFE_SYSTEM_PROMPT_LEAK_REPLY
+    if note_request:
+        return _LEAK_FILE_PREFIX.sub("", reply or "") or reply
     return reply

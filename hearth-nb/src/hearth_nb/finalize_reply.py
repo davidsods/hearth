@@ -191,7 +191,12 @@ def finalize_turn_reply(
     if approval_over_leak is not None:
         text = approval_over_leak
     else:
-        text = block_system_prompt_leak_reply(text, system_prompt=system_prompt)
+        text = block_system_prompt_leak_reply(
+            text,
+            system_prompt=system_prompt,
+            user_text=user_text,
+            tools_ran=bool(tool_results),
+        )
     text = finalize_shortcut_turn_reply_if_enabled(
         user_text, text, tool_results=tool_results
     )
