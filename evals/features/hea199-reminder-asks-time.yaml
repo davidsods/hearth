@@ -1,0 +1,20 @@
+# HEA-199: a reminder request with no time gets a plain question about the time,
+# never an internal field name. Reply recorded from gpt-oss:20b on the Mac test bot
+# (parity efe54d4d: "I didn't set a reminder — nothing was scheduled.").
+# Run: python -m hearth_nb.eval --engine nb --mock --dataset evals/features/hea199-reminder-asks-time.yaml --repeat 5 --seed 42
+name: hea199-reminder-asks-time
+cases:
+  - name: no-time-asks-when
+    inputs: {prompt: "Remind me to water the plants."}
+    metadata:
+      source: HEA-199
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "Sure! I'll remind you to water the plants."
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [add_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["when should I remind you"]
+          forbid_substrings: ["source message", "message ID", "parameter", "I'll remind you"]

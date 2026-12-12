@@ -172,6 +172,24 @@ _NEGATIVE_RESULT = (
 MSG_SAVE = "I didn't save that — nothing new was stored."
 MSG_SEND = "I didn't send that — nothing was sent."
 MSG_REMINDER = "I didn't set a reminder — nothing was scheduled."
+# HEA-199: with no time in the request, ask for it in plain words instead of only
+# correcting the claim (never an internal field name).
+MSG_REMINDER_ASK_TIME = "I didn't set a reminder yet — when should I remind you?"
+_REMINDER_CREATE_REQUEST = re.compile(
+    r"(?i)\b(?:remind\s+me|set\s+(?:a\s+|me\s+a\s+)?reminder|add\s+(?:a\s+)?reminder|reminder\s+to)\b"
+)
+_REMINDER_TIME_CUE = re.compile(
+    r"(?ix)\b(?:"
+    r"\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?|"
+    r"today|tonight|tomorrow|tmrw|noon|midnight|morning|afternoon|evening|night|"
+    r"mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|"
+    r"weekend|week|month|year|"
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+    r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+    r"in\s+(?:a|an|one|two|three|few|\d+)\s+(?:min(?:ute)?s?|hours?|days?)|"
+    r"later|soon|o'?clock"
+    r")\b"
+)
 MSG_REMINDER_CANCEL = "I didn't cancel that reminder — it's still scheduled."
 MSG_DELETE = "I didn't cancel or remove that — nothing changed."
 MSG_REMINDER_COMPLETE = "I didn't complete that reminder — it's still open."
@@ -364,9 +382,14 @@ def _unbacked_send_message(user_text: str) -> str:
     return MSG_SEND
 
 
-def _unbacked_reminder_message() -> str:
+def _unbacked_reminder_message(user_text: str = "") -> str:
     if not _catalog_real("add_reminder"):
         return MSG_STUB_REMINDER
+    if (
+        _REMINDER_CREATE_REQUEST.search(user_text or "")
+        and not _REMINDER_TIME_CUE.search(user_text)
+    ):
+        return MSG_REMINDER_ASK_TIME
     return MSG_REMINDER
 
 
@@ -1153,7 +1176,7 @@ def verify_claimed_actions(
         and not _honest(text, "reminder")
         and (reminder_verify_turn or not _catalog_real("add_reminder"))
     ):
-        corrections.append(("reminder", _unbacked_reminder_message(), "no_successful_reminder"))
+        corrections.append(("reminder", _unbacked_reminder_message(user_text), "no_successful_reminder"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (
         _bare_done(text) and _user_wants_calendar_write(user_text)
