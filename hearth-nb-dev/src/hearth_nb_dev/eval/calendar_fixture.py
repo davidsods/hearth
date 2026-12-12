@@ -47,9 +47,10 @@ def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     """Install a fake EventKit backend when metadata requests calendar eval events."""
     if not meta:
         return False
+    wrote = _apply_calendar_write_fixture(meta)
     raw_events = meta.get("calendar_eval_events")
     if not raw_events:
-        return False
+        return wrote
     from hearth_nb.reminders.runtime import default_user_timezone
 
     tz = ZoneInfo(default_user_timezone())
@@ -60,5 +61,21 @@ def apply_calendar_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     return True
 
 
+def _apply_calendar_write_fixture(meta: Mapping[str, Any]) -> bool:
+    """Fake EventKit writes (HEA-97) so real-model evals never touch Calendar.app."""
+    if not meta.get("calendar_eval_write"):
+        return False
+    from hearth_nb.calendar_write import (
+        FakeCalendarWriteBackend,
+        set_calendar_write_backend_for_tests,
+    )
+
+    set_calendar_write_backend_for_tests(FakeCalendarWriteBackend())
+    return True
+
+
 def clear_calendar_eval_fixture() -> None:
+    from hearth_nb.calendar_write import reset_calendar_write_backend_for_tests
+
     reset_calendar_backend_for_tests()
+    reset_calendar_write_backend_for_tests()

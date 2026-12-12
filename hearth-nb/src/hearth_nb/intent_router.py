@@ -65,6 +65,7 @@ class TurnIntent(str, Enum):
     PERMISSION_CHECK = "permission_check"
     REMINDER = "reminder"
     CALENDAR_READ = "calendar_read"
+    CALENDAR_WRITE = "calendar_write"
     CONTACT_LOOKUP = "contact_lookup"
     TRAVEL_DIRECTIONS = "travel_directions"
     MAIL_READ = "mail_read"
@@ -129,6 +130,14 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if user_message_requests_reminder_action(stripped):
         if classify_reminder_backend_route(stripped) == "hearth" and nb_reminders_enabled():
             return TurnIntent.REMINDER
+
+    from hearth_nb.calendar_write import nb_calendar_write_enabled
+    from hearth_nb.calendar_write_routing import user_message_requests_calendar_write
+
+    # Before calendar_read: "Put dentist Tuesday 3pm on my calendar" also matches
+    # the read cues, and a read-only route lets the model claim a booking (HEA-97).
+    if nb_calendar_write_enabled() and user_message_requests_calendar_write(stripped):
+        return TurnIntent.CALENDAR_WRITE
 
     from hearth_nb.calendar_read import nb_calendar_read_enabled, user_message_requests_calendar_read
 
@@ -347,6 +356,16 @@ def build_turn_route(user_text: str, intent: TurnIntent) -> TurnRoute:
             tool_profile="no_web",
             omit_model_history=False,
             tool_allowlist=CALENDAR_READ_TOOL_NAMES,
+            turn_intent=intent,
+        )
+
+    if intent == TurnIntent.CALENDAR_WRITE:
+        from hearth_nb.calendar_write_routing import calendar_write_tool_allowlist
+
+        return TurnRoute(
+            tool_profile="no_web",
+            omit_model_history=False,
+            tool_allowlist=calendar_write_tool_allowlist(stripped),
             turn_intent=intent,
         )
 

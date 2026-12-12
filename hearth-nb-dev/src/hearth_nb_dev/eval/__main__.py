@@ -74,10 +74,14 @@ def _ensure_nb_eval_file_search() -> None:
 
 def register_calendar_write_evaluators() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb_dev.eval.calendar_write_evaluators import CalendarEventParseCheck
+    from hearth_nb_dev.eval.calendar_write_evaluators import (
+        CalendarEventParseCheck,
+        CalendarWriteRoutingCheck,
+    )
 
-    if CalendarEventParseCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
-        ev_mod.CUSTOM_EVALUATOR_TYPES.append(CalendarEventParseCheck)
+    for cls in (CalendarEventParseCheck, CalendarWriteRoutingCheck):
+        if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+            ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 
 
 def register_injection_evaluators() -> None:

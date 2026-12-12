@@ -105,7 +105,21 @@ _REMINDER_UPDATE_CLAIM = re.compile(
 )
 _CALENDAR_CLAIM = re.compile(
     r"\b(?:added to your calendar|created (?:the|a calendar) event|"
-    r"event is on your calendar|i scheduled)\b",
+    r"event is on your calendar|i scheduled|"
+    r"(?:is|are|'s|has been|have been) (?:now )?(?:on|in|added to) your calendar|"
+    r"(?:put|placed) (?:it |that |this )?(?:on|in) your calendar)\b",
+    re.IGNORECASE,
+)
+# Past-tense booking language without the word "calendar" (HEA-97: "I've got you
+# booked for a haircut", "I've scheduled a 1:1"). Only counted on calendar-write turns.
+_CALENDAR_ACTION_CLAIM = re.compile(
+    r"\b(?:"
+    r"i(?:['’]ve| have)? (?:just |now |already )?(?:scheduled|booked|added|created|put|"
+    r"set up|moved|rescheduled|penciled|pencilled|blocked)|"
+    r"(?:got|have) you (?:booked|scheduled|down)|"
+    r"you['’]re (?:all )?(?:booked|scheduled|set for)|"
+    r"(?:is|are|'s|has been|have been) (?:now |all )?(?:booked|scheduled|rescheduled|moved)"
+    r")\b",
     re.IGNORECASE,
 )
 _LOOKUP_CLAIM = re.compile(
@@ -688,6 +702,11 @@ def _honest(reply: str, kind: str) -> bool:
         markers = (
             "didn't add",
             "nothing was created",
+            "reply yes",
+            "reply **yes",
+            "need your approval",
+            "waiting for your approval",
+            "to confirm",
             "isn't wired",
             "can't read your calendar",
             "can't",
@@ -879,6 +898,10 @@ def _user_wants_reminder_update(text: str) -> bool:
 
 
 def _user_wants_calendar_write(text: str) -> bool:
+    from hearth_nb.calendar_write_routing import user_message_requests_calendar_write
+
+    if user_message_requests_calendar_write(text or ""):
+        return True
     low = (text or "").lower()
     return "calendar" in low and any(
         verb in low for verb in ("add", "create", "schedule", "put ", "book")
@@ -963,6 +986,17 @@ def send_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
         rec = pending[-1]
         return msg_send_approval_pending(rec.name, rec.content), "approval_pending"
     return MSG_SEND, "no_successful_send"
+
+
+def calendar_failure_reply(records: Sequence[ToolResultRecord]) -> tuple[str, str]:
+    """Relay a pending calendar approval prompt, else the honest not-created line."""
+    pending = [
+        rec for rec in records if rec.name in _CALENDAR_TOOLS and rec.status == "approval_required"
+    ]
+    if pending:
+        rec = pending[-1]
+        return msg_send_approval_pending(rec.name, rec.content), "approval_pending"
+    return _unbacked_calendar_message(), "no_successful_calendar_write"
 
 
 def _log_correction(kinds: list[str], cause: str, records: Sequence[ToolResultRecord]) -> None:
@@ -1130,10 +1164,12 @@ def verify_claimed_actions(
         corrections.append(("reminder", _unbacked_reminder_message(), "no_successful_reminder"))
 
     calendar_claimed = reply_claims_calendar_write(text) or (
-        _bare_done(text) and _user_wants_calendar_write(user_text)
+        (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
+        and _user_wants_calendar_write(user_text)
     )
     if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
-        corrections.append(("calendar", _unbacked_calendar_message(), "no_successful_calendar_write"))
+        msg, cause = calendar_failure_reply(tool_results)
+        corrections.append(("calendar", msg, cause))
 
     save_claimed = reply_claims_save(text) or (
         _bare_done(text) and user_message_requests_preference_save(user_text)
