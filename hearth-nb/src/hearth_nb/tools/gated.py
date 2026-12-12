@@ -198,8 +198,14 @@ class ApprovalGatedTool(Tool):
         if impact is None:
             return ToolResult(await self._run_inner(**kwargs))
         if self._inner.name in {"create_event", "update_event"}:
-            from hearth_nb.calendar_write import calendar_gated_preapproval
+            from hearth_nb.calendar_write import (
+                calendar_gated_preapproval,
+                ground_create_event_kwargs_from_turn,
+            )
 
+            if self._inner.name == "create_event":
+                # The model has no clock: bind start/title to the user's words (HEA-97).
+                kwargs = ground_create_event_kwargs_from_turn(kwargs)
             blocked = calendar_gated_preapproval(self._inner.name, kwargs)
             if blocked is not None:
                 return ToolResult(blocked)

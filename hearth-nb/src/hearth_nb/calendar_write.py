@@ -621,6 +621,91 @@ def _extract_location_from_phrase(prepared: str) -> str | None:
     return None
 
 
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+_TITLE_WHEN = re.compile(
+    r"\b(?:today|tonight|tomorrow|noon|midnight|"
+    + "|".join(sorted(_WD, key=len, reverse=True))
+    + r")\b",
+    re.I,
+)
+
+
+def _model_title_is_raw_request(title: str) -> bool:
+    """True when the model pasted the request ("Book haircut Saturday 11am") as the title."""
+    low = title.strip().lower()
+    if not low:
+        return True
+    if _SCHEDULE_VERBS.match(low):
+        return True
+    return bool(_TITLE_WHEN.search(low) or _RE_CLOCK_BARE.search(low) or _RE_CLOCK_AT.search(low))
+
+
+def ground_create_event_kwargs(
+    kwargs: dict,
+    *,
+    user_text: str,
+    tz_name: str,
+    reference_utc: datetime | None = None,
+) -> dict:
+    """Take the start (and a raw-request title) from the user's words (HEA-97).
+
+    The model has no reliable clock: on the Mac llama3.2 sent 2023 dates for
+    "Saturday 11am". When the user's message parses to one start time, that
+    time wins and the model's duration is kept. Anything unparseable is left
+    for the tool's own validation and clarifying questions.
+    """
+    try:
+        parsed = parse_schedule_phrase(
+            user_text, tz_name=tz_name, reference_utc=reference_utc or _now_utc()
+        )
+    except (CalendarWriteClarify, CalendarWriteValidationError):
+        return kwargs
+    tz = _default_tz(tz_name)
+    out = dict(kwargs)
+    model_start: datetime | None = None
+    try:
+        model_start = _parse_iso_local(str(kwargs.get("start") or ""), tz=tz)
+    except (CalendarWriteClarify, CalendarWriteValidationError, ValueError):
+        model_start = None
+    if model_start != parsed.start:
+        length = parsed.end - parsed.start
+        raw_end = str(kwargs.get("end") or "")
+        if raw_end and model_start is not None:
+            try:
+                model_length = _parse_iso_local(raw_end, tz=tz) - model_start
+            except (CalendarWriteClarify, CalendarWriteValidationError, ValueError):
+                model_length = timedelta(0)
+            if timedelta(0) < model_length <= timedelta(hours=24):
+                length = model_length
+        out["start"] = parsed.start.isoformat()
+        if kwargs.get("duration_minutes") and not raw_end:
+            out.pop("end", None)
+        else:
+            out["end"] = (parsed.start + length).isoformat()
+    if parsed.title != "Event" and _model_title_is_raw_request(str(kwargs.get("title") or "")):
+        out["title"] = parsed.title
+    if parsed.location and not kwargs.get("location"):
+        out["location"] = parsed.location
+    return out
+
+
+def ground_create_event_kwargs_from_turn(kwargs: dict) -> dict:
+    """``ground_create_event_kwargs`` with the current turn's text and time zone."""
+    from hearth_nb.reminders import runtime as reminders_runtime
+
+    ctx = reminders_runtime.get_reminder_turn_context()
+    if ctx is None or not (ctx.user_turn_text or "").strip():
+        return kwargs
+    return ground_create_event_kwargs(
+        kwargs,
+        user_text=ctx.user_turn_text,
+        tz_name=reminders_runtime.default_user_timezone(),
+    )
+
+
 class FakeCalendarWriteBackend:
     def __init__(
         self,
