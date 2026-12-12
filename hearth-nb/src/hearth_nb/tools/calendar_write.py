@@ -42,9 +42,10 @@ class CreateEventTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Create a calendar event after the user confirms. "
-            "Provide title, start, and end or duration_minutes. "
-            "Optional calendar name and location. Does not write until the user says yes."
+            "Create a calendar event. Call it as soon as the user asks to add, book or "
+            "schedule something; Hearth then asks the user to confirm and writes nothing "
+            "until they say yes, so do not ask for confirmation yourself first. "
+            "Provide title, start, and end or duration_minutes. Optional calendar name and location."
         )
 
     @property
@@ -103,8 +104,9 @@ class UpdateEventTool(Tool):
     @property
     def description(self) -> str:
         return (
-            "Move or update an existing calendar event after the user confirms. "
-            "Requires event_id from a prior create. Does not write until the user says yes."
+            "Move or update an existing calendar event. Call it as soon as the user asks; "
+            "Hearth then asks the user to confirm and writes nothing until they say yes, so do "
+            "not ask for confirmation yourself first. Requires event_id from a prior create."
         )
 
     @property
