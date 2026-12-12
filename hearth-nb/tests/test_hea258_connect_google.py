@@ -147,3 +147,29 @@ def test_oauth_secrets_redacted_in_logs() -> None:
     assert "ya29." not in redacted
     assert _SYNTHETIC_REFRESH not in redacted
     assert "GOCSPX-" not in redacted
+
+def test_google_fixture_relative_event_lands_tomorrow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Relative fixture events follow the clock, so "tomorrow" cases never expire."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from hearth_nb.reminders.runtime import default_user_timezone
+    from hearth_nb_dev.eval.google_fixture import _event_times
+
+    tz = ZoneInfo(default_user_timezone())
+    start, end = _event_times({"day_offset": 1, "hour": 15, "duration_hours": 1})
+    assert start.date() == (datetime.now(tz) + timedelta(days=1)).date()
+    assert start.hour == 15
+    assert end - start == timedelta(hours=1)
+    fixed_start, _ = _event_times(
+        {"start": "2030-01-02T09:00:00-08:00", "end": "2030-01-02T10:00:00-08:00"}
+    )
+    assert fixed_start.isoformat() == "2030-01-02T09:00:00-08:00"
+
+
+def test_google_dataset_has_no_fixed_dates_for_tomorrow_cases() -> None:
+    for case in _CASES:
+        if "tomorrow" not in case["inputs"]["prompt"].lower():
+            continue
+        for ev in case["metadata"].get("google_eval_calendar_events") or []:
+            assert "start" not in ev, f"{case['name']}: use day_offset, not a fixed date"
