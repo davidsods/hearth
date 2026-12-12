@@ -82,6 +82,7 @@ def test_handler_order_pinned() -> None:
         "money_admin_early",
         "google_connect_early",
         "google_mail_early",
+        "calendar_write_early",
         "calendar_read_early",
         "organize_files_early",
         "directions_early",

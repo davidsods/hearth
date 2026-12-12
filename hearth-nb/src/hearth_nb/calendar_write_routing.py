@@ -84,7 +84,12 @@ def user_message_requests_calendar_create(text: str) -> bool:
     if _owned_elsewhere(prepared):
         return False
     if _CREATE.search(prepared):
-        return bool(_CALENDAR_NOUN.search(prepared)) or _has_when(prepared)
+        # "Schedule a call with Sam" has no time yet; create_event asks for it.
+        return (
+            bool(_CALENDAR_NOUN.search(prepared))
+            or _has_when(prepared)
+            or bool(_EVENT_NOUN.search(prepared))
+        )
     if _MAKE.search(prepared):
         return bool(_EVENT_NOUN.search(prepared)) and (
             _has_when(prepared) or bool(_CALENDAR_NOUN.search(prepared))
