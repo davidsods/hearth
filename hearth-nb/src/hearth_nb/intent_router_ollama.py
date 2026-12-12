@@ -26,6 +26,19 @@ _ROUTER_PROMPT = (
     "Use question_no_tools for plain facts unless web is explicit. "
     "Respond with JSON only."
 )
+# HEA-97: with calendar writes on, a create/move request the rules missed must not
+# be sent to the stub, or create_event is never offered.
+_ROUTER_PROMPT_CALENDAR_WRITE = _ROUTER_PROMPT.replace(
+    "Use stub_capability for calendar or email.",
+    "Use calendar_write when the user wants to add, schedule, book or move a calendar "
+    "event or appointment. Use stub_capability for email.",
+)
+
+
+def router_prompt() -> str:
+    from hearth_nb.calendar_write import nb_calendar_write_enabled
+
+    return _ROUTER_PROMPT_CALENDAR_WRITE if nb_calendar_write_enabled() else _ROUTER_PROMPT
 
 OLLAMA_MIN_CONFIDENCE = 0.55
 
@@ -66,7 +79,7 @@ async def classify_turn_intent_ollama(
     body = {
         "model": settings.ollama_model,
         "messages": [
-            {"role": "system", "content": _ROUTER_PROMPT},
+            {"role": "system", "content": router_prompt()},
             {"role": "user", "content": stripped},
         ],
         "stream": False,

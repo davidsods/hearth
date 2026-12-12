@@ -500,8 +500,15 @@ def _parse_clock(text: str) -> tuple[int, int] | None:
     return None
 
 
+_POLITE_LEAD = re.compile(
+    r"^(?:(?:hey|hi|ok(?:ay)?)\s*,?\s+)?(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?|please\s+)",
+    re.I,
+)
+
+
 def _extract_title(text: str) -> str:
     stripped = _prepare_calendar_text(text).strip()
+    stripped = _POLITE_LEAD.sub("", stripped).strip()
     low = stripped.lower()
     for prefix in (
         "put ",
