@@ -29,6 +29,8 @@ def _verify(user_text: str, reply: str, tool_results: list | None = None) -> str
         "Noted: the kettle is in the cupboard.",
         "I’ve saved that note for you.",
         "Done.",
+        "Got it! The note “Milk is in the fridge” has been added.",
+        "Your note is saved.",
     ],
 )
 def test_note_claim_without_a_saved_note_is_corrected(reply: str) -> None:

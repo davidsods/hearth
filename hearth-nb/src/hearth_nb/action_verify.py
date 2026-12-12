@@ -84,7 +84,8 @@ _NOTE_CLAIM = re.compile(
     r"written(?:\s+down)?)\s+(?:(?:a|the|that|your|this)\s+)?note|"
     r"note\s+(?:has\s+been\s+|was\s+|is\s+)?(?:added|saved|taken|made|stored|created)|"
     r"i['’]?(?:ve| have)\s+noted|i['’]?ll\s+(?:add|make|save|take|jot)\s+(?:(?:a|the|that)\s+)?note|"
-    r"noted\b)",
+    r"noted\b|(?:has|have)\s+been\s+(?:added|saved|stored|noted)|"
+    r"(?:was|is)\s+(?:now\s+)?(?:added|saved|stored))",
     re.IGNORECASE,
 )
 _NOTE_REQUEST = re.compile(
@@ -664,6 +665,7 @@ def _honest(reply: str, kind: str) -> bool:
             "did not save",
             "nothing new was stored",
             "nothing was stored",
+            "nothing was saved",
             "not saved",
             "wasn't saved",
         )
