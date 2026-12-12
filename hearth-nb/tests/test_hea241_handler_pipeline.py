@@ -232,7 +232,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         if outcome is None:
             return
 
-        await complete_handler_path(ctx, outcome)
+        await complete_handler_path(ctx, outcome, handler_name=handler_name)
 
     turn = rt.store.recent_turns(1)[0]
     assert (turn.get("final_reply") or "").strip()
@@ -240,6 +240,11 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     assert full is not None
     events = rt.store.events_for(turn["trace_id"])
     assert events is not None
+    handler_events = [ev for ev in events if ev.get("name") == "why_handler"]
+    if outcome.redact_send_history:
+        assert not handler_events
+    else:
+        assert [ev["attrs"] for ev in handler_events] == [{"handler": handler_name}]
     if handler_name == "preference_early":
         assert any(ev.get("name") == "why_tool" for ev in (events or []))
     elif handler_name in {
@@ -259,7 +264,9 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         "spreadsheet_early",
         "skill_early",
     }:
-        assert not any(str(ev.get("name", "")).startswith("why_") for ev in (events or []))
+        assert not any(
+            ev.get("name") in {"why_tool", "why_source", "why_memory"} for ev in events
+        )
 
 
 @pytest.mark.parametrize("handler_name", [n for n in HANDLER_ORDER if n != "agent_loop"])
@@ -309,6 +316,14 @@ def test_help_message_with_url_does_not_prefetch(
     assert "remember" in reply.lower()
     assert prefetch_calls == 0
     assert bind_calls == 0
+    from hearth_nb.why_command import format_why_reply
+
+    rt = trace_db.get_tracing(tracing_settings)
+    assert rt is not None
+    turn = rt.store.recent_turns(1)[0]
+    assert "Reply handler: capabilities_help" in format_why_reply(
+        rt.store.full_trace(turn["trace_id"]) or {}
+    )
 
 
 def test_briefing_context_not_leaked_when_undo_shortcut_wins(
@@ -509,3 +524,27 @@ def test_agent_loop_cleanup_closes_provider_when_browser_raises(
         assert get_briefing_turn_context() is None
 
     asyncio.run(_exercise())
+
+@pytest.mark.parametrize(("enabled", "redacted"), [(False, False), (True, True)])
+def test_why_handler_event_preserves_privacy_and_feature_flag(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch, enabled: bool, redacted: bool
+) -> None:
+    from hearth_nb.turn.protocol import HandlerResult
+    from hearth_nb.turn.trace_scope import trace_chat_turn
+
+    monkeypatch.setenv(HEARTH_NB_WHY_ENABLED_ENV, "1" if enabled else "0")
+    ctx = _minimal_ctx(tracing_settings)
+    with trace_chat_turn(ctx):
+        asyncio.run(
+            complete_handler_path(
+                ctx,
+                HandlerResult(reply="Completed.", redact_send_history=redacted),
+                handler_name="send_early" if redacted else "greeting",
+            )
+        )
+    rt = trace_db.get_tracing(tracing_settings)
+    assert rt is not None
+    turn = rt.store.recent_turns(1)[0]
+    assert not any(
+        ev.get("name") == "why_handler" for ev in rt.store.events_for(turn["trace_id"]) or []
+    )

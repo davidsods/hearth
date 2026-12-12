@@ -21,7 +21,7 @@ from hearth_nb.turn.completion import cleanup_agent_loop_turn
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 from hearth_nb.turn_trace import update_turn
-from hearth_nb.why_command import record_why_for_completed_turn
+from hearth_nb.why_command import record_why_for_completed_turn, record_why_handler
 
 
 async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> str | None:
@@ -242,6 +242,8 @@ class AgentLoopHandler:
                 ctx.traced.final_reply = result.final_content
             ctx.traced.tools_invoked = list(tracing_hook.tools_invoked)
         if not send_history_redact:
+            if final.strip():
+                record_why_handler(self.name)
             pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
             record_why_for_completed_turn(
                 user_text=ctx.user_text,

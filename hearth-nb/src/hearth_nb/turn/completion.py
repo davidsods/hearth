@@ -12,7 +12,7 @@ from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.preference_turn import reset_preference_turn_memory
 from hearth_nb.reminders.runtime import set_reminder_turn_context
 from hearth_nb.turn_trace import update_turn
-from hearth_nb.why_command import record_why_for_completed_turn
+from hearth_nb.why_command import record_why_for_completed_turn, record_why_handler
 
 if TYPE_CHECKING:
     from hearth_nb.turn.context import TurnContext
@@ -103,7 +103,9 @@ async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
     )
 
 
-async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
+async def complete_handler_path(
+    ctx: TurnContext, result: HandlerResult, *, handler_name: str | None = None
+) -> str:
     from hearth_nb.app import _remember_turn
 
     reply = result.reply
@@ -161,6 +163,9 @@ async def complete_handler_path(ctx: TurnContext, result: HandlerResult) -> str:
         elif hook is not None:
             ctx.traced.tools_invoked = list(hook.tools_invoked)
         update_turn(tools_invoked=list(ctx.traced.tools_invoked or []))
+
+    if handler_name and not send_redact and (final or "").strip():
+        record_why_handler(handler_name)
 
     if result.record_why and not send_redact:
         pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
