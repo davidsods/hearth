@@ -135,3 +135,42 @@ def test_untimed_event_requests_still_route_to_calendar_write(text: str) -> None
 @pytest.mark.parametrize("text", ["Book a flight to Denver", "Add eggs to the grocery list", "Make dinner"])
 def test_non_event_requests_do_not_route_to_calendar_write(text: str) -> None:
     assert route_from_intent(text).turn_intent != TurnIntent.CALENDAR_WRITE
+
+
+def test_named_calendar_and_called_title_from_roundtrip_case() -> None:
+    args = parse_calendar_create_request(
+        "Add an event called Hearth Test Write 2 tomorrow at 4pm to my Hearth Test calendar.",
+        tz_name=TZ,
+    )
+    assert args is not None
+    assert args["title"] == "Hearth Test Write 2"
+    assert args["calendar"] == "Hearth Test"
+
+
+def test_plain_my_calendar_names_no_calendar() -> None:
+    args = parse_calendar_create_request(
+        "Add an event called Hearth Test Write tomorrow at 3pm to my calendar.", tz_name=TZ
+    )
+    assert args is not None
+    assert args["title"] == "Hearth Test Write"
+    assert "calendar" not in args
+
+
+def test_unknown_named_calendar_asks_and_writes_nothing(
+    tmp_path: Path, _env: FakeCalendarWriteBackend
+) -> None:
+    ctx = _ctx("Book haircut Saturday 11am on my Gym calendar", tmp_path)
+    handler = CalendarWriteEarlyHandler()
+    assert handler.match(ctx)
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None
+    assert "Which calendar" in result.reply
+    assert "yes" not in result.reply.lower()
+    assert not _env.events
+
+
+def test_named_calendar_reaches_approval(tmp_path: Path, _env: FakeCalendarWriteBackend) -> None:
+    ctx = _ctx("Book haircut Saturday 11am on my Home calendar", tmp_path)
+    result = asyncio.run(CalendarWriteEarlyHandler().handle(ctx))
+    assert result is not None
+    assert "Calendar: Home" in result.reply

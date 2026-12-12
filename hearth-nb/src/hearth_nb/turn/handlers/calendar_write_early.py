@@ -19,6 +19,17 @@ _BLOCKED = re.compile(
     re.IGNORECASE,
 )
 
+# "to my Hearth Test calendar" names the calendar; it must reach create_event so
+# the write lands there (unknown names make the tool ask), never the default.
+_NAMED_CALENDAR = re.compile(
+    r"\s*\b(?:to|on|in|into)\s+(?:my|the)\s+(?P<name>[\w'&.\- ]{1,40}?)\s+calendar\b",
+    re.IGNORECASE,
+)
+_CALLED = re.compile(
+    r"^(?:an?\s+|the\s+)?(?:new\s+)?(?:event|appointment|meeting|entry)?\s*(?:called|named|titled)\s+",
+    re.IGNORECASE,
+)
+
 
 def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | None:
     """Return create_event arguments for a one-event create request, else ``None``."""
@@ -36,17 +47,24 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | None:
         return None
     if not user_message_requests_calendar_create(text) or user_message_requests_calendar_move(text):
         return None
+    calendar: str | None = None
+    if (named := _NAMED_CALENDAR.search(text)) is not None:
+        calendar = named.group("name").strip()
+        text = (text[: named.start()] + text[named.end() :]).strip()
     try:
         parsed = parse_schedule_phrase(text, tz_name=tz_name)
     except (CalendarWriteClarify, CalendarWriteValidationError):
         return None
-    if parsed.title == "Event":
+    title = _CALLED.sub("", parsed.title).strip() or parsed.title
+    if title == "Event":
         return None
     args: dict = {
-        "title": parsed.title,
+        "title": title,
         "start": parsed.start.isoformat(),
         "end": parsed.end.isoformat(),
     }
+    if calendar:
+        args["calendar"] = calendar
     if parsed.location:
         args["location"] = parsed.location
     return args
