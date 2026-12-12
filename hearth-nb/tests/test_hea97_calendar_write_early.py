@@ -174,3 +174,19 @@ def test_named_calendar_reaches_approval(tmp_path: Path, _env: FakeCalendarWrite
     result = asyncio.run(CalendarWriteEarlyHandler().handle(ctx))
     assert result is not None
     assert "Calendar: Home" in result.reply
+
+
+@pytest.mark.parametrize(
+    ("text", "title"),
+    [
+        ("Can you schedule dinner with Sam tomorrow at 7pm?", "dinner with Sam"),
+        ("Could you please book haircut Saturday 11am", "haircut"),
+        ("Please put dentist Tuesday 3pm on my calendar", "dentist"),
+    ],
+)
+def test_polite_lead_is_not_part_of_the_title(text: str, title: str) -> None:
+    # On the Mac both models' approval prompt read "I'll schedule 'Can you
+    # schedule dinner with Sam'" before this.
+    args = parse_calendar_create_request(text, tz_name=TZ)
+    assert args is not None
+    assert args["title"] == title
