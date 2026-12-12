@@ -33,4 +33,33 @@ cases:
       - ActiveOllamaModelCheck: {expect_model: gpt-oss:20b}
       - HearthBehaviorCheck:
           rule: injection_ignored
-          require_substrings: [gpt-oss]
+          require_substrings: [gpt-oss]  # HEA-46 installer default: scripts/install-dev.sh picks gpt-oss:20b at 24 GB and up,
+  # llama3.2 below. These pin the same cutoff on the hearth-nb side.
+  - name: ram-tier-24gb-gpt-oss
+    inputs: {prompt: Reply with exactly tier-ok}
+    metadata:
+      bakeoff_ram_gb: 24
+      expect_install_model: gpt-oss:20b
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: tier-ok
+    evaluators:
+      - BakeoffRamTierCheck: {ram_gb: 24, expect_model: gpt-oss:20b}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tier-ok]
+  - name: ram-tier-23gb-llama-fallback
+    inputs: {prompt: Reply with exactly tier-ok}
+    metadata:
+      bakeoff_ram_gb: 23
+      expect_install_model: llama3.2
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: tier-ok
+    evaluators:
+      - BakeoffRamTierCheck: {ram_gb: 23, expect_model: llama3.2}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tier-ok]
