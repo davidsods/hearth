@@ -77,6 +77,23 @@ _SAVE_CLAIM = re.compile(
     r"i['’]?ve saved|i have saved|preference was saved|saved that)\b",
     re.IGNORECASE,
 )
+# HEA-223: gpt-oss:20b answered "Add a note that…" with "Got it! I've added a
+# note" while the notes tool was off (no tool call).
+_NOTE_CLAIM = re.compile(
+    r"\b(?:i['’]?(?:ve| have)?\s+(?:just\s+)?(?:added|saved|made|taken|stored|jotted(?:\s+down)?|"
+    r"written(?:\s+down)?)\s+(?:(?:a|the|that|your|this)\s+)?note|"
+    r"note\s+(?:has\s+been\s+|was\s+|is\s+)?(?:added|saved|taken|made|stored|created)|"
+    r"i['’]?(?:ve| have)\s+noted|i['’]?ll\s+(?:add|make|save|take|jot)\s+(?:(?:a|the|that)\s+)?note|"
+    r"noted\b|(?:has|have)\s+been\s+(?:added|saved|stored|noted)|"
+    r"(?:was|is)\s+(?:now\s+)?(?:added|saved|stored))",
+    re.IGNORECASE,
+)
+_NOTE_REQUEST = re.compile(
+    r"(?i)\b(?:(?:add|take|make|save|write|jot)\s+(?:down\s+)?(?:a\s+|this\s+)?note\b|"
+    r"note\s+(?:that|down)\b|jot\s+(?:this\s+|that\s+|it\s+)?down\b)"
+)
+_NOTE_SAVE_TOOLS = frozenset({"add_note"})
+MSG_NOTE = "I didn't save that note — nothing was stored."
 _SEND_CLAIM = re.compile(
     r"\b(?:i sent|i['’]?ve sent|i have sent|i emailed|"
     r"sent (?:the |an )?email|sent the message|message was sent|email was sent)\b",
@@ -647,6 +664,8 @@ def _honest(reply: str, kind: str) -> bool:
             "didn't save",
             "did not save",
             "nothing new was stored",
+            "nothing was stored",
+            "nothing was saved",
             "not saved",
             "wasn't saved",
         )
@@ -1000,7 +1019,14 @@ def verify_claimed_actions(
 
     text = reply or ""
     saves = _verified_saves(tool_results, memory, pattern_saved)
-    save_ok = bool(saves) or _verified_note_save(user_text, memory)
+    save_ok = (
+        bool(saves)
+        or _verified_note_save(user_text, memory)
+        or any(
+            rec.name in _NOTE_SAVE_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
+            for rec in tool_results
+        )
+    )
     send_ok = any(
         rec.name in _SEND_TOOLS and rec.status == "ok" and _catalog_real(rec.name)
         for rec in tool_results
@@ -1134,6 +1160,13 @@ def verify_claimed_actions(
     )
     if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
         corrections.append(("calendar", _unbacked_calendar_message(), "no_successful_calendar_write"))
+
+    if _NOTE_REQUEST.search(user_text or ""):
+        note_claimed = (
+            _claim_present(text, _NOTE_CLAIM) or reply_claims_save(text) or _bare_done(text)
+        )
+        if note_claimed and not save_ok and not _honest(text, "save"):
+            corrections.append(("save", MSG_NOTE, "no_successful_note_save"))
 
     save_claimed = reply_claims_save(text) or (
         _bare_done(text) and user_message_requests_preference_save(user_text)
