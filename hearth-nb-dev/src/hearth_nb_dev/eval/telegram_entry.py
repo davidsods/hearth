@@ -104,7 +104,9 @@ async def run_eval_telegram_turn(
 
                 class _Message:
                     message_id = 1
-                    chat_id = chat_id
+                    # Module constant, not the local: a class body can't read
+                    # an enclosing function's local it also assigns (HEA-221).
+                    chat_id = _EVAL_TG_CHAT_ID
                     chat = _Chat()
                     text = prompt
 

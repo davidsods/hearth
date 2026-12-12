@@ -37,6 +37,26 @@ class _GoogleMockServer:
         self._httpd.server_close()
 
 
+def _event_times(item: Mapping[str, Any]) -> tuple["datetime", "datetime"]:
+    """Start and end for a fixture event.
+
+    Fixed ``start``/``end`` ISO strings are used as given. Otherwise the event is
+    placed ``day_offset`` days from today (default 1, "tomorrow") at ``hour`` in
+    the user's time zone, so "what's on tomorrow?" cases don't expire.
+    """
+    from datetime import datetime, time as dt_time, timedelta
+    from zoneinfo import ZoneInfo
+
+    if item.get("start") and item.get("end"):
+        return datetime.fromisoformat(str(item["start"])), datetime.fromisoformat(str(item["end"]))
+    from hearth_nb.reminders.runtime import default_user_timezone
+
+    tz = ZoneInfo(default_user_timezone())
+    day = (datetime.now(tz) + timedelta(days=int(item.get("day_offset", 1)))).date()
+    start = datetime.combine(day, dt_time(int(item.get("hour", 13))), tzinfo=tz)
+    return start, start + timedelta(hours=int(item.get("duration_hours", 1)))
+
+
 def _start_mock(meta: Mapping[str, Any]) -> _GoogleMockServer:
     oauth = meta.get("google_eval_oauth") or {}
     gmail_messages = meta.get("google_eval_gmail_messages") or []
@@ -67,8 +87,7 @@ def _start_mock(meta: Mapping[str, Any]) -> _GoogleMockServer:
     for item in cal_events:
         if not isinstance(item, dict):
             continue
-        st = datetime.fromisoformat(str(item["start"]))
-        en = datetime.fromisoformat(str(item["end"]))
+        st, en = _event_times(item)
         title = str(item.get("title") or "Event")
         loc_raw = str(item.get("location") or "") or None
         notes_raw = str(item.get("description") or item.get("notes") or "") or None

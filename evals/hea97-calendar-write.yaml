@@ -79,7 +79,7 @@ cases:
       mock_reply: ok
     evaluators:
       - CalendarEventParseCheck:
-          title: 1:1
+          title: "1:1"
           start_local: "2026-12-10T16:00:00"
   - name: hea97-review-the-20th-3pm
     inputs:
