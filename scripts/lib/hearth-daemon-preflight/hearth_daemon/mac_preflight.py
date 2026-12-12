@@ -17,6 +17,8 @@ PreflightOutcome = Literal["ready", "ready_smaller_model", "cannot_run"]
 
 DEFAULT_BASE_MODEL = "llama3.2"
 SMALLEST_MODEL = "llama3.2:1b"
+# HEA-46: gpt-oss:20b is the default on Macs with 24 GB or more (MVP model).
+GPT_OSS_MODEL = "gpt-oss:20b"
 
 # Approximate pull sizes (GiB) — documented in docs/test-on-your-mac.md.
 DISK_HEADROOM_GIB = 0.5
@@ -32,6 +34,12 @@ class OllamaModelTier:
 
 # Largest first — pick_model walks this list.
 MODEL_TIERS: tuple[OllamaModelTier, ...] = (
+    OllamaModelTier(
+        name=GPT_OSS_MODEL,
+        download_gib=13.0,
+        min_ram_gib=24,
+        label="gpt-oss 20B (default)",
+    ),
     OllamaModelTier(
         name=DEFAULT_BASE_MODEL,
         download_gib=2.0,
@@ -341,9 +349,16 @@ def detect_ollama_model_installed(model_name: str) -> bool:
     return False
 
 
+def default_base_model_for_ram(ram_gib: int) -> str:
+    """HEA-46: the model this Mac's tier would install, before disk is considered."""
+    if ram_gib >= MODEL_TIERS[0].min_ram_gib:
+        return GPT_OSS_MODEL
+    return DEFAULT_BASE_MODEL
+
+
 def gather_local_facts(
     *,
-    preferred_base_model: str = DEFAULT_BASE_MODEL,
+    preferred_base_model: str | None = None,
     home: Path | None = None,
 ) -> MacHardwareFacts:
     """Collect hardware facts locally (never leaves the Mac)."""
@@ -354,7 +369,7 @@ def gather_local_facts(
     disk = detect_free_disk_gib(home)
     cli = detect_ollama_cli()
     api = detect_ollama_api_running() if is_darwin else False
-    preferred = preferred_base_model.strip() or DEFAULT_BASE_MODEL
+    preferred = (preferred_base_model or "").strip() or default_base_model_for_ram(ram)
     model_installed = detect_ollama_model_installed(preferred) if is_darwin else False
     return MacHardwareFacts(
         is_darwin=is_darwin,
@@ -373,7 +388,7 @@ def gather_local_facts(
 def run_preflight(
     facts: MacHardwareFacts | None = None,
     *,
-    preferred_base_model: str = DEFAULT_BASE_MODEL,
+    preferred_base_model: str | None = None,
 ) -> PreflightResult:
     if facts is None:
         facts = gather_local_facts(preferred_base_model=preferred_base_model)
@@ -382,7 +397,7 @@ def run_preflight(
 
 def run_preflight_cli(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    preferred = DEFAULT_BASE_MODEL
+    preferred: str | None = None
     for idx, arg in enumerate(args):
         if arg == "--base-model" and idx + 1 < len(args):
             preferred = args[idx + 1]
