@@ -113,7 +113,22 @@ def ddgs_rotation_backends(configured: tuple[str, ...] | None = None) -> tuple[s
 
 
 def _free_engine_search_sync(query: str, *, max_results: int) -> list[str]:
-    """No-account DDGS rotation with bounded wall time and per-backend retry."""
+    """No-account DDGS rotation; sockets close before the call returns (HEA-172)."""
+    from hearth_nb.http_egress import egress_http_proxy_url
+
+    if egress_http_proxy_url() is not None:
+        # OS-sandbox mode keeps its existing path; the egress proxy owns upstream sockets.
+        return _ddgs_rotation(query, max_results=max_results, proxy=None)
+    from hearth_nb.egress_hosts import SEARCH_WEB_DDGS_BACKEND_HOSTS
+    from hearth_nb.search_tunnel import SearchTunnel
+
+    hosts = {h for names in SEARCH_WEB_DDGS_BACKEND_HOSTS.values() for h in names}
+    with SearchTunnel(hosts) as tunnel:
+        return _ddgs_rotation(query, max_results=max_results, proxy=tunnel.url)
+
+
+def _ddgs_rotation(query: str, *, max_results: int, proxy: str | None) -> list[str]:
+    """DDGS rotation with bounded wall time and per-backend retry."""
     from ddgs import DDGS
 
     deadline = time.monotonic() + _MAX_WALL_SECONDS
@@ -129,9 +144,8 @@ def _free_engine_search_sync(query: str, *, max_results: int) -> list[str]:
             if time.monotonic() >= deadline:
                 break
             try:
-                # DDGS has no close() (its primp client does not expose one); __exit__ is
-                # still mandatory so future DDGS releases cannot outlive this tool span.
-                with DDGS(timeout=5) as client:
+                # DDGS/primp have no close(); the SearchTunnel above closes the sockets.
+                with DDGS(timeout=5, proxy=proxy) as client:
                     rows = client.text(query, max_results=max_results, backend=backend) or []
             except Exception as exc:  # DDGS exposes backend HTTP status only in some failures.
                 status = _http_status(exc)

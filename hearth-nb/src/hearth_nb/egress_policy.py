@@ -956,6 +956,41 @@ def _connect_row_is_old_engine(
     return isinstance(pid, int) and pid in old_engine_pids
 
 
+def _load_loopback_tunnels(rows: Iterable[dict[str, object]]) -> frozenset[tuple[int, int]]:
+    """``(pid, port)`` of each search tunnel listener (HEA-172)."""
+    tunnels: set[tuple[int, int]] = set()
+    for row in rows:
+        if row.get("kind") != "loopback_tunnel":
+            continue
+        pid, port = row.get("pid"), row.get("port")
+        if isinstance(pid, int) and isinstance(port, int) and port > 0:
+            tunnels.add((pid, port))
+    return frozenset(tunnels)
+
+
+def _is_search_tunnel_socket(
+    row: dict[str, object],
+    loopback_tunnels: frozenset[tuple[int, int]],
+) -> bool:
+    """Sampler row for a socket to or from this process's own search tunnel port.
+
+    Both ends must be loopback, so the socket never leaves the machine.
+    """
+    if not loopback_tunnels or str(row.get("source") or "") != "sampler":
+        return False
+    pid = row.get("pid")
+    host = str(row.get("host", ""))
+    local = row.get("local_endpoint")
+    if not isinstance(pid, int) or not isinstance(local, str) or not _is_loopback_label(host):
+        return False
+    local_host, _, local_port_raw = local.strip().rpartition(":")
+    local_host = local_host.strip("[]")
+    if not local_host or not _is_loopback_label(local_host) or not local_port_raw.isdigit():
+        return False
+    port = int(row.get("port", 0) or 0)
+    return (pid, port) in loopback_tunnels or (pid, int(local_port_raw)) in loopback_tunnels
+
+
 def _classify(
     row: dict[str, object],
     spans: dict[str, _ToolCallSpan],
@@ -964,11 +999,14 @@ def _classify(
     sampler_sockets: dict[int, str],
     sampler_first_sight: dict[tuple[int, str, str | None, str, int], datetime],
     ip_cache: dict[str, frozenset[str]],
+    loopback_tunnels: frozenset[tuple[int, int]] = frozenset(),
 ) -> tuple[bool, str]:
     host = str(row.get("host", ""))
     port = int(row.get("port", 0) or 0)
     if (host, port) in _ALLOWED_OLLAMA:
         return True, "ollama"
+    if _is_search_tunnel_socket(row, loopback_tunnels):
+        return True, "search-tunnel-loopback"
     for key in ("host", "resolved"):
         value = row.get(key)
         if isinstance(value, str) and is_model_provider_host(value):
@@ -1046,6 +1084,7 @@ class _SummarizeState:
     sampler_first_sight: dict[tuple[int, str, str | None, str, int], datetime]
     ip_cache: dict[str, frozenset[str]]
     old_engine_pids: frozenset[int]
+    loopback_tunnels: frozenset[tuple[int, int]] = frozenset()
 
 
 def _read_egress_jsonl_rows(log_path: Path | str) -> list[dict[str, object]]:
@@ -1077,6 +1116,7 @@ def _summarize_state(rows: list[dict[str, object]]) -> _SummarizeState:
         sampler_first_sight=_build_sampler_first_sight_index(rows),
         ip_cache=ip_cache,
         old_engine_pids=_load_old_engine_pids(rows),
+        loopback_tunnels=_load_loopback_tunnels(rows),
     )
 
 
@@ -1084,7 +1124,8 @@ def _summarize_connect_rows(rows: list[dict[str, object]]) -> list[dict[str, obj
     return [
         row
         for row in rows
-        if row.get("kind") not in {"tool", "channel", "egress_scope", "egress_blocked"}
+        if row.get("kind")
+        not in {"tool", "channel", "egress_scope", "egress_blocked", "loopback_tunnel"}
     ]
 
 
@@ -1103,6 +1144,7 @@ def _classify_connect_verdict(row: dict[str, object], state: _SummarizeState) ->
         state.sampler_sockets,
         state.sampler_first_sight,
         state.ip_cache,
+        state.loopback_tunnels,
     )
     return ("pass" if ok else "fail"), why
 

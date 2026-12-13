@@ -14,7 +14,7 @@ class _DDGS:
     outcomes: dict[str, object] = {}
     closed: list[str] = []
 
-    def __init__(self, *, timeout: int) -> None:
+    def __init__(self, *, timeout: int, proxy: str | None = None) -> None:
         assert timeout == 5
         self.backend = ""
 

@@ -36,7 +36,7 @@ class _DDGS:
     calls: list[str] = []
     outcomes: dict[str, object] = {}
 
-    def __init__(self, *, timeout: int) -> None:
+    def __init__(self, *, timeout: int, proxy: str | None = None) -> None:
         self.backend = ""
 
     def __enter__(self) -> _DDGS:
