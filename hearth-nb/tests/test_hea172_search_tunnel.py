@@ -207,3 +207,79 @@ def test_sandbox_proxy_mode_keeps_existing_path(monkeypatch: pytest.MonkeyPatch)
     runtime._SESSION_BLOCKED_BACKENDS.clear()
     assert runtime.search_web_sync("hello") == "Search results:\nhttps://ok.test"
     assert seen["proxy"] is None
+
+
+def _write_rows(path, rows) -> None:
+    import json
+
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def test_tunnel_logs_its_loopback_port(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import os
+
+    from hearth_nb import egress_logger
+
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setattr(egress_logger, "_log_path", None)
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    with SearchTunnel({"example.com"}) as tunnel:
+        port = int(tunnel.url.rsplit(":", 1)[1])
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert {"kind": "loopback_tunnel", "pid": os.getpid(), "port": port}.items() <= rows[0].items()
+
+
+def _span_rows(pid: int) -> list[dict]:
+    return [
+        {"kind": "tool", "phase": "start", "tool": "search_web", "tool_call_id": "c1",
+         "pid": pid, "ts": "2026-12-13T04:08:00Z", "engine": "nb",
+         "egress_hosts": ["duckduckgo.com"], "egress_resolved_ips": ["52.250.42.157"]},
+        {"kind": "tool", "phase": "end", "tool": "search_web", "tool_call_id": "c1",
+         "pid": pid, "ts": "2026-12-13T04:08:05Z", "engine": "nb"},
+    ]
+
+
+def _sampler(pid: int, host: str, port: int, local: str, ts: str) -> dict:
+    return {"ts": ts, "host": host, "port": port, "resolved": host, "pid": pid,
+            "source": "sampler", "engine": "nb", "local_endpoint": local}
+
+
+def test_leftover_client_socket_to_closed_tunnel_passes(tmp_path) -> None:
+    """Live Dec 12: primp's CLOSE_WAIT socket to the tunnel was sampled for 6 minutes."""
+    from hearth_nb.egress_policy import summarize
+
+    log = tmp_path / "egress.jsonl"
+    _write_rows(log, [
+        {"kind": "loopback_tunnel", "pid": 7, "port": 60767, "ts": "2026-12-13T04:08:00Z"},
+        *_span_rows(7),
+        _sampler(7, "127.0.0.1", 60767, "127.0.0.1:60778", "2026-12-13T04:08:02Z"),
+        _sampler(7, "127.0.0.1", 60768, "127.0.0.1:60767", "2026-12-13T04:08:02Z"),
+        _sampler(7, "127.0.0.1", 60767, "127.0.0.1:60778", "2026-12-13T04:14:05Z"),
+    ])
+    assert summarize(log) == 0
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        # Real search socket still open after the span: must still FAIL.
+        _sampler(7, "52.250.42.157", 443, "192.168.68.101:60769", "2026-12-13T04:14:05Z"),
+        # Loopback, but not the tunnel's port.
+        _sampler(7, "127.0.0.1", 9999, "127.0.0.1:60778", "2026-12-13T04:14:05Z"),
+        # Tunnel port, but another process.
+        _sampler(8, "127.0.0.1", 60767, "127.0.0.1:60778", "2026-12-13T04:14:05Z"),
+        # Tunnel port as local end, but the peer is outside.
+        _sampler(7, "52.250.42.157", 443, "127.0.0.1:60767", "2026-12-13T04:14:05Z"),
+    ],
+)
+def test_only_loopback_sockets_of_the_tunnel_are_excused(tmp_path, row) -> None:
+    from hearth_nb.egress_policy import summarize
+
+    log = tmp_path / "egress.jsonl"
+    _write_rows(log, [
+        {"kind": "loopback_tunnel", "pid": 7, "port": 60767, "ts": "2026-12-13T04:08:00Z"},
+        *_span_rows(7),
+        row,
+    ])
+    assert summarize(log) == 1

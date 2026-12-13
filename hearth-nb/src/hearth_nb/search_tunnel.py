@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import os
 import socket
 import threading
 from collections.abc import Iterable
@@ -23,6 +24,21 @@ logger = logging.getLogger(__name__)
 _MAX_HEAD_BYTES = 8192
 _CONNECT_TIMEOUT_S = 10.0
 _PUMP_CHUNK = 65536
+
+
+def _log_tunnel_port(port: int) -> None:
+    """Record this tunnel's loopback port so egress summarize can tell its sockets apart.
+
+    primp keeps its client socket to the tunnel in CLOSE_WAIT after the tunnel closes
+    (measured live, Dec 12). That socket is loopback-only and carries nothing, but the
+    sampler still sees it after the span ends.
+    """
+    try:
+        from hearth_nb.egress_logger import append_egress_record
+
+        append_egress_record({"kind": "loopback_tunnel", "pid": os.getpid(), "port": int(port)})
+    except Exception:  # noqa: BLE001 - logging must never break a search
+        logger.debug("search tunnel port not logged", exc_info=True)
 
 
 class SearchTunnel:
@@ -62,6 +78,7 @@ class SearchTunnel:
         listener.bind(("127.0.0.1", 0))
         listener.listen(16)
         self._listener = listener
+        _log_tunnel_port(listener.getsockname()[1])
         self._start(self._accept_loop)
         return self
 
