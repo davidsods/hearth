@@ -1,0 +1,43 @@
+# HEA-249: "do I have anything / am I busy / what do I have" + a day reaches calendar_read.
+# On the Mac (gpt-oss:20b) these routed to plain chat with no tools and the model said
+# "I don't see any events…" without reading the calendar. Fails on base: the route offers no calendar tool.
+# Run: python -m hearth_nb.eval --engine nb --mock --dataset evals/features/hea249-what-do-i-have.yaml --repeat 5 --seed 42
+name: hea249-what-do-i-have
+cases:
+  - name: anything-tomorrow-afternoon
+    inputs: {prompt: "Do I have anything tomorrow afternoon?"}
+    metadata:
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: [list_calendar_events]
+      mock_reply: "Tomorrow afternoon you have Piano lesson at 2:00 PM."
+      calendar_eval_events:
+        - title: Piano lesson
+          day_offset: 1
+          hour: 14
+          duration_hours: 1
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [list_calendar_events]
+          forbidden_tools: [create_event, update_event]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Piano lesson]
+  - name: am-i-busy-tomorrow
+    inputs: {prompt: "Am I busy tomorrow?"}
+    metadata:
+      HEARTH_NB_CALENDAR_READ_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: [list_calendar_events]
+      mock_reply: "Tomorrow you have Dentist at 10:00 AM."
+      calendar_eval_events:
+        - title: Dentist
+          day_offset: 1
+          hour: 10
+          duration_hours: 1
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [list_calendar_events]
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Dentist]

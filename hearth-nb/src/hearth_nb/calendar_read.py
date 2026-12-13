@@ -38,6 +38,13 @@ _CUE = (
     r"august|september|october|november|december)(?:\.?\s+\d{1,2})?)"
 )
 _READ = re.compile(rf"what(?:'s|s| is)\s+on\b.*?\b{_CUE}\b", re.I)
+# HEA-249: "What do I have on the 15th?" / "Do I have anything Friday at noon?" / "Am I busy on
+# Dec 12?" named a date but never reached calendar_read, so the model answered with no tool.
+_HAVE = re.compile(
+    rf"\b(?:what\s+(?:do|did)\s+i\s+have|do\s+i\s+have\s+(?:anything|any\s+\w+|plans|meetings?|events?)|"
+    rf"am\s+i\s+(?:busy|booked))\b.*?\b{_CUE}\b",
+    re.I,
+)
 _WHATS_ON = re.compile(r"\bwhat(?:'s|s| is)\s+on\b", re.I)
 _AGENDA = re.compile(rf"\b{_CUE}\b", re.I)
 _AT_TIME = re.compile(
@@ -243,7 +250,7 @@ def _sentence_requests_calendar_read(text: str) -> bool:
     low = text.lower()
     if _sentence_is_list_request(text):
         return False
-    calendar_hit = any(p.search(text) for p in (_FREE, _READ, _AT_TIME))
+    calendar_hit = any(p.search(text) for p in (_FREE, _READ, _HAVE, _AT_TIME))
     if calendar_hit or user_message_requests_meeting_list(text):
         return True
     if "tomorrow" in low and any(c in low for c in ("calendar", "what", "on my")):
