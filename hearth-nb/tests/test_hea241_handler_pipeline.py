@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -173,12 +174,79 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         )
         ctx.user_text = "Prep me for my 2 PM"
     if handler_name == "send_early":
-        monkeypatch.delenv("HEARTH_NB_SEND_ENABLED", raising=False)
-        return
+        monkeypatch.setattr(
+            "hearth_nb.turn.handlers.send.apply_send_turn_before_agent",
+            AsyncMock(return_value=SimpleNamespace(early_reply="Draft prepared.")),
+        )
+    handler_module = type(handler).__module__
+    fixture_reply = "Fixture reply from the local adapter."
+    if handler_name == "watch_early":
+        monkeypatch.setenv("HEARTH_NB_WATCH_PAGE_ENABLED", "1")
+        ctx.user_text = "List my watches"
+        monkeypatch.setattr(f"{handler_module}.try_watch_turn_reply", AsyncMock(return_value=fixture_reply))
+    if handler_name == "meal_early":
+        ctx.handler_notes["meal_request"] = SimpleNamespace(urls=[])
+        monkeypatch.setattr(f"{handler_module}.run_meal_turn", AsyncMock(return_value=fixture_reply))
+    if handler_name in {"list_add_early", "list_read_early"}:
+        monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+        ctx.user_text = (
+            "Add milk to my grocery list" if handler_name == "list_add_early"
+            else "What's on my grocery list?"
+        )
+    if handler_name == "reminder_early":
+        monkeypatch.setenv("HEARTH_NB_REMINDERS_ENABLED", "1")
+        ctx.user_text = "List my reminders"
+        service = SimpleNamespace(store=SimpleNamespace(list_for_chat=lambda _chat: []))
+        monkeypatch.setattr("hearth_nb.reminders.runtime.get_reminder_service", lambda _settings: service)
+    if handler_name == "google_connect_early":
+        monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
+        ctx.user_text = "Connect my Gmail"
+        monkeypatch.setattr(f"{handler_module}.handle_google_connect_turn", lambda _text: fixture_reply)
+    if handler_name == "google_mail_early":
+        monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
+        ctx.user_text = "Summarize my inbox"
+        monkeypatch.setattr(f"{handler_module}.handle_google_mail_turn", lambda _text: fixture_reply)
+    if handler_name == "calendar_read_early":
+        monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "1")
+        ctx.user_text = "What's on my calendar today?"
+        monkeypatch.setattr(f"{handler_module}.list_events_for_query", lambda _query: [])
+        monkeypatch.setattr(f"{handler_module}.format_calendar_reply", lambda _query, _events: fixture_reply)
+    if handler_name == "apple_reminders_early":
+        monkeypatch.setenv("HEARTH_NB_APPLE_REMINDERS_ENABLED", "1")
+        ctx.user_text = "Remind me tomorrow at 9 am to water the plants"
+        monkeypatch.setattr(f"{handler_module}.handle_apple_reminder_turn", lambda *_a, **_kw: fixture_reply)
+    if handler_name == "shortcuts_run_early":
+        monkeypatch.setenv("HEARTH_NB_SHORTCUTS_ENABLED", "1")
+        ctx.user_text = "Run the Hearth Test shortcut"
+        monkeypatch.setattr("hearth_nb.shortcuts.turn.handle_shortcut_run_turn", lambda *_a, **_kw: fixture_reply)
+    if handler_name == "notebook_early":
+        ctx.user_text = "List notes"
+        monkeypatch.setattr(f"{handler_module}.try_notebook_early_reply", lambda *_a, **_kw: fixture_reply)
+    if handler_name in {"weather_early", "research_early"}:
+        monkeypatch.setenv("HEARTH_NB_RESEARCH_ENABLED", "1")
+        ctx.user_text = "Research the history of the Golden Gate Bridge" if handler_name == "research_early" else "What's the weather?"
+        func = "apply_research_turn_early_reply" if handler_name == "research_early" else "apply_weather_time_early_reply"
+        monkeypatch.setattr(f"{handler_module}.{func}", AsyncMock(return_value=SimpleNamespace(reply=fixture_reply)))
+    if handler_name in {"everyday_early", "spreadsheet_early", "spreadsheet_make_early"}:
+        helper = {
+            "everyday_early": "apply_everyday_turn_before_agent",
+            "spreadsheet_early": "apply_spreadsheet_turn_before_agent",
+            "spreadsheet_make_early": "try_make_spreadsheet_turn",
+        }[handler_name]
+        stub = (
+            AsyncMock(return_value=fixture_reply)
+            if handler_name == "spreadsheet_make_early"
+            else lambda *_a, **_kw: SimpleNamespace(early_reply=fixture_reply)
+        )
+        monkeypatch.setattr(f"{handler_module}.{helper}", stub)
+    if handler_name == "preference_early":
+        from hearth_nb.action_verify import ToolResultRecord
+
+        ctx.pref_setup = SimpleNamespace(early_reply=fixture_reply, store=None)
+        ctx.state.tool_results.append(ToolResultRecord("save_preference", "ok", "ok"))
     if handler_name == "skill_early":
-        monkeypatch.delenv("HEARTH_NB_SKILLS_ENABLED", raising=False)
-        if not handler.match(ctx):
-            return
+        monkeypatch.setenv("HEARTH_NB_SKILLS_ENABLED", "1")
+        monkeypatch.setattr(f"{handler_module}.apply_skill_turn_before_agent", AsyncMock(return_value=SimpleNamespace(early_reply=fixture_reply)))
     if handler_name == "briefing_setup":
         assert handler.match(ctx) in {True, False}
         outcome = await handler.handle(ctx)
@@ -226,11 +294,9 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         )
         ctx.handler_notes["integrity_hook"] = HearthIntegrityHook(ctx.registry, ctx.state)
 
-        if not handler.match(ctx):
-            return
+        assert handler.match(ctx), handler_name
         outcome = await handler.handle(ctx)
-        if outcome is None:
-            return
+        assert outcome is not None, handler_name
 
         await complete_handler_path(ctx, outcome, handler_name=handler_name)
 
@@ -246,9 +312,10 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     else:
         assert [ev["attrs"] for ev in handler_events] == [{"handler": handler_name}]
     if handler_name == "preference_early":
-        assert any(ev.get("name") == "why_tool" for ev in (events or []))
+        assert any(ev.get("name") == "why_tool" for ev in events)
     elif handler_name in {
         "mail_draft_early",
+        "send_early",
         "meeting_prep_early",
         "package_tracking_early",
         "spending_totals_early",
@@ -548,3 +615,39 @@ def test_why_handler_event_preserves_privacy_and_feature_flag(
     assert not any(
         ev.get("name") == "why_handler" for ev in rt.store.events_for(turn["trace_id"]) or []
     )
+
+
+@pytest.mark.parametrize(
+    "handler_name",
+    [
+        name
+        for name in HANDLER_ORDER
+        if name not in {"briefing_setup", "preference_setup", "rewrite_setup", "agent_loop"}
+    ],
+)
+def test_registered_reply_routes_through_actual_pipeline(
+    handler_name: str, tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise pipeline dispatch/finalization without calling handler integrations."""
+    from hearth_nb.turn.pipeline import run_handler_pipeline
+    from hearth_nb.turn.protocol import HandlerResult
+    from hearth_nb.why_command import format_why_reply
+
+    target = next(handler for handler in registered_handlers() if handler.name == handler_name)
+    for handler in registered_handlers():
+        monkeypatch.setattr(
+            type(handler), "match", lambda self, _ctx: self.name == handler_name
+        )
+    handle = AsyncMock(return_value=HandlerResult(reply="Fixture reply."))
+    monkeypatch.setattr(type(target), "handle", handle)
+    monkeypatch.setattr("hearth_nb.turn.pipeline.prefetch_urls_for_turn", AsyncMock())
+    monkeypatch.setattr("hearth_nb.turn.pipeline.bind_trace_hooks", AsyncMock())
+
+    assert asyncio.run(run_handler_pipeline(_minimal_ctx(tracing_settings))) == "Fixture reply."
+    handle.assert_awaited_once()
+    rt = trace_db.get_tracing(tracing_settings)
+    assert rt is not None
+    turn = rt.store.recent_turns(1)[0]
+    assert turn.get("final_reply") == "Fixture reply."
+    trace = rt.store.full_trace(turn["trace_id"]) or {}
+    assert f"Reply handler: {handler_name}" in format_why_reply(trace)
