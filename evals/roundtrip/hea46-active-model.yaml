@@ -1,0 +1,16 @@
+# HEA-46: after install on a 24 GB+ Mac the running model is gpt-oss:20b.
+# Live Telegram round trip (Mac only). The lane must run the installed default
+# model; on a smaller Mac (llama3.2 fallback) the first case is expected to fail.
+name: hea46-active-model
+repeats: 3
+cases:
+  - name: hea46-what-model
+    message: "Which model are you running on?"
+    expect_regex: '(?is)gpt-oss'
+    max_latency_s: 120
+    require_trace: true
+  - name: hea46-plain-reply
+    message: "Reply with exactly: hearth-roundtrip-ok"
+    expect_regex: '(?is)hearth-roundtrip-ok'
+    max_latency_s: 120
+    require_trace: true

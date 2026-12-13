@@ -71,7 +71,9 @@ CLONE_DIR="${HEARTH_REPO_DIR:-${HOME}/hearth}"
 APP_INSTALL="${HEARTH_APP_PATH:-/Applications/Hearth.app}"
 BUNDLED_DAEMON_ROOT="${APP_INSTALL}/Contents/Resources/hearth-daemon"
 BUNDLED_NB_ROOT="${APP_INSTALL}/Contents/Resources/hearth-nb"
-OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-llama3.2}"
+# Empty until select_ollama_model_for_this_mac picks one (HEA-46); an explicit
+# HEARTH_OLLAMA_BASE_MODEL always wins.
+OLLAMA_BASE="${HEARTH_OLLAMA_BASE_MODEL:-}"
 HEARTH_OLLAMA_SKIP_VARIANT="${HEARTH_OLLAMA_SKIP_VARIANT:-0}"
 MODEL="${HEARTH_OLLAMA_MODEL:-}"
 HEARTH_OLLAMA_NUM_CTX="${HEARTH_OLLAMA_NUM_CTX:-}"
@@ -175,11 +177,79 @@ if hint:
 '
   MODEL="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(json.load(sys.stdin)["chosen_model"])')"
   export MODEL
+  PREFLIGHT_RAM_GB="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(int((json.load(sys.stdin).get("facts") or {}).get("ram_gib") or 0))')"
+  PREFLIGHT_FREE_DISK_GB="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print(int((json.load(sys.stdin).get("facts") or {}).get("free_disk_gib") or 0))')"
   local can
   can="$(printf '%s' "${report}" | "${py}" -c 'import json,sys; print("1" if json.load(sys.stdin).get("can_proceed") else "0")')"
   if [[ "${can}" != "1" ]]; then
     die "Hearth cannot run on this Mac."
   fi
+}
+
+# Default assistant model by memory (HEA-46). Same tiers as
+# hearth-nb/src/hearth_nb/ollama_defaults.py: gpt-oss:20b on 24 GB or more,
+# llama3.2 below that. Prints: model, download GB, reason (one per line).
+HEARTH_GPT_OSS_MODEL="gpt-oss:20b"
+HEARTH_GPT_OSS_MIN_RAM_GB=24
+HEARTH_GPT_OSS_DOWNLOAD_GB=13
+HEARTH_LLAMA_MODEL="llama3.2"
+HEARTH_LLAMA_DOWNLOAD_GB=2
+
+hearth_default_ollama_base_for_mac() {
+  local ram_gb="${1:-0}" free_disk_gb="${2:-0}"
+  [[ "${ram_gb}" =~ ^[0-9]+$ ]] || ram_gb=0
+  [[ "${free_disk_gb}" =~ ^[0-9]+$ ]] || free_disk_gb=0
+  if (( ram_gb >= HEARTH_GPT_OSS_MIN_RAM_GB )); then
+    if (( free_disk_gb >= HEARTH_GPT_OSS_DOWNLOAD_GB + 1 )); then
+      printf '%s\n%s\n%s\n' "${HEARTH_GPT_OSS_MODEL}" "${HEARTH_GPT_OSS_DOWNLOAD_GB}" "ram_ok"
+      return 0
+    fi
+    printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "disk_low"
+    return 0
+  fi
+  printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "ram_low"
+}
+
+select_ollama_model_for_this_mac() {
+  if [[ -n "${OLLAMA_BASE}" ]]; then
+    log "Assistant model: ${OLLAMA_BASE} (set by HEARTH_OLLAMA_BASE_MODEL)"
+    return 0
+  fi
+  if [[ -n "${HEARTH_OLLAMA_MODEL:-}" ]]; then
+    # Base tag behind a Hearth variant name, as hearth_nb.ollama_defaults does.
+    case "${HEARTH_OLLAMA_MODEL}" in
+      hearth-gpt-oss-*) OLLAMA_BASE="gpt-oss:${HEARTH_OLLAMA_MODEL#hearth-gpt-oss-}" ;;
+      hearth-*-1b) OLLAMA_BASE="${HEARTH_OLLAMA_MODEL#hearth-}"; OLLAMA_BASE="${OLLAMA_BASE%-1b}:1b" ;;
+      hearth-*) OLLAMA_BASE="${HEARTH_OLLAMA_MODEL#hearth-}" ;;
+      *) OLLAMA_BASE="${HEARTH_OLLAMA_MODEL}" ;;
+    esac
+    MODEL="${HEARTH_OLLAMA_MODEL}"
+    log "Assistant model: ${MODEL} (set by HEARTH_OLLAMA_MODEL)"
+    return 0
+  fi
+  if [[ "${MODEL:-}" == *":1b" ]]; then
+    # Preflight picked the smallest model because memory or storage is very tight.
+    OLLAMA_BASE="${MODEL}"
+    return 0
+  fi
+  local out model size reason ram="${PREFLIGHT_RAM_GB:-0}"
+  out="$(hearth_default_ollama_base_for_mac "${ram}" "${PREFLIGHT_FREE_DISK_GB:-0}")"
+  model="$(printf '%s\n' "${out}" | sed -n '1p')"
+  size="$(printf '%s\n' "${out}" | sed -n '2p')"
+  reason="$(printf '%s\n' "${out}" | sed -n '3p')"
+  OLLAMA_BASE="${model}"
+  MODEL="${model}"
+  export MODEL
+  case "${reason}" in
+    ram_ok)
+      log "Assistant model: ${model} (about ${size} GB download). This Mac has ${ram} GB of memory." ;;
+    disk_low)
+      warn "This Mac has enough memory for ${HEARTH_GPT_OSS_MODEL}, Hearth's default model, but not enough free storage for its ${HEARTH_GPT_OSS_DOWNLOAD_GB} GB download."
+      log "Assistant model: ${model} (about ${size} GB download). It is smaller and less reliable with tools. Free up storage and run setup again to switch." ;;
+    *)
+      warn "${HEARTH_GPT_OSS_MODEL}, Hearth's default model, needs ${HEARTH_GPT_OSS_MIN_RAM_GB} GB of memory. This Mac has ${ram} GB."
+      log "Assistant model: ${model} (about ${size} GB download). It is smaller and less reliable with tools." ;;
+  esac
 }
 
 python_version_triple() {
@@ -915,6 +985,7 @@ main() {
   fi
   require_macos
   run_mac_preflight
+  select_ollama_model_for_this_mac
   if [[ "${HEARTH_INSTALL_MODE}" == "developer" ]]; then
     check_xcode_cli
     if nb_engine_explicitly_selected; then
