@@ -382,6 +382,11 @@ def _unbacked_send_message(user_text: str) -> str:
     return MSG_SEND
 
 
+def reminder_text_has_time(text: str) -> bool:
+    """True when a reminder request names a time or date (HEA-199)."""
+    return _REMINDER_TIME_CUE.search(text or "") is not None
+
+
 def _unbacked_reminder_message(user_text: str = "") -> str:
     if not _catalog_real("add_reminder"):
         return MSG_STUB_REMINDER

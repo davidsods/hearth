@@ -57,6 +57,27 @@ def parse_create_reminder(text: str) -> str | None:
     return None
 
 
+_CREATE_NO_TIME = re.compile(
+    r"^\s*(?:please\s+)?remind\s+me\s+to\s+(?P<task>.+?)\s*[.!?]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def parse_create_reminder_missing_time(text: str) -> str | None:
+    """HEA-199: task of a single-clause "remind me to X" that names no time, else ``None``."""
+    from hearth_nb.action_verify import reminder_text_has_time
+
+    if _BLOCKED.search(text or "") or parse_create_reminder(text) is not None:
+        return None
+    match = _CREATE_NO_TIME.match(text or "")
+    if match is None or reminder_text_has_time(text):
+        return None
+    task = (match.group("task") or "").strip(" .")
+    if not task or len(task) > 200:
+        return None
+    return re.sub(r"(?i)\bmy\b", "your", task)
+
+
 def parse_list_reminder_request(text: str) -> bool:
     return _LIST_ONLY.match(text or "") is not None
 
@@ -153,6 +174,8 @@ class ReminderEarlyHandler:
             return allow == frozenset({"cancel_reminder", "list_reminders"}) and bool(needle)
         if parse_create_reminder(text) is not None:
             return allow == frozenset({"add_reminder", "list_reminders"})
+        if parse_create_reminder_missing_time(text) is not None:
+            return allow == frozenset({"add_reminder", "list_reminders"})
         return False
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
@@ -184,7 +207,11 @@ class ReminderEarlyHandler:
 
         title = parse_create_reminder(text)
         if title is None:
-            return None
+            task = parse_create_reminder_missing_time(text)
+            if task is None:
+                return None
+            # HEA-199: ask for the time in plain words; nothing is stored yet.
+            return HandlerResult(reply=f"When should I remind you to {task}?", run_finalize_reply=True)
         reply = await _add_reminder(ctx, title=title)
         _record_tool(ctx, "add_reminder", reply)
         return HandlerResult(reply=reply, run_finalize_reply=True)
