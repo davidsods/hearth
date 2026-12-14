@@ -1,0 +1,15 @@
+# HEA-241: preserve the ordinary shortcut response with /why enabled.
+# The trace event itself is asserted in test_hea241_handler_pipeline.py and in the live lane suite.
+name: hea241-why-handler
+cases:
+  - name: capability-help-completes-without-the-model
+    inputs: {prompt: "What can you help me with?"}
+    metadata:
+      flag: HEARTH_NB_WHY_ENABLED
+      mock_call_tools: []
+      mock_reply: "generic model response"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Hearth]
+          forbid_substrings: ["generic model response"]

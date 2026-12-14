@@ -39,7 +39,7 @@ async def _run_matched_handler(ctx: TurnContext, handler) -> str | None:
         return None
     if outcome.skip_turn_completion:
         return outcome.reply
-    return await complete_handler_path(ctx, outcome)
+    return await complete_handler_path(ctx, outcome, handler_name=handler.name)
 
 
 async def run_handler_pipeline(ctx: TurnContext) -> str:
@@ -82,6 +82,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
                     reset_briefing=True,
                     remember_history_plain=True,
                 ),
+                handler_name="file_read",
             )
 
         help_handler = by_name["capabilities_help"]
@@ -180,7 +181,7 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
                 continue
             if outcome.skip_turn_completion:
                 return outcome.reply
-            return await complete_handler_path(ctx, outcome)
+            return await complete_handler_path(ctx, outcome, handler_name=handler.name)
     return ""
 
 

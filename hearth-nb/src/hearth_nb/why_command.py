@@ -14,6 +14,7 @@ from hearth_nb.web_turn_context import web_turn_context_from_tool_results
 
 HEARTH_NB_WHY_ENABLED_ENV = "HEARTH_NB_WHY_ENABLED"
 WHY_TURN_LABEL = "why"
+WHY_HANDLER_EVENT = "why_handler"
 WHY_TOOL_EVENT, WHY_SOURCE_EVENT, WHY_MEMORY_EVENT = "why_tool", "why_source", "why_memory"
 _TELEGRAM_MAX = 3900
 _HEARTH_HOME = re.compile(r"(?:~|/Users/[^/\s]+)/\.hearth(?:/[^\s]*)?", re.IGNORECASE)
@@ -50,6 +51,14 @@ def _label(text: str, *, limit: int = 160) -> str:
 def _outcome(status: ToolStatus | str, *, cause: str = "") -> str:
     key = str(status or "ok")
     return "denied" if key == "skipped" and cause == "denied" else _OUTCOME.get(key, key)
+
+
+def record_why_handler(handler_name: str) -> None:
+    """Record a code-defined reply path, never content or tool arguments."""
+    if why_enabled():
+        from hearth_nb import tracing
+
+        tracing.trace_event(WHY_HANDLER_EVENT, handler=handler_name)
 
 
 def record_why_for_completed_turn(
@@ -170,6 +179,12 @@ def format_why_reply(trace: dict[str, Any]) -> str:
         "",
         "Tools:",
     ]
+    handlers = [
+        (ev.get("attrs") or {}).get("handler")
+        for ev in events if ev.get("name") == WHY_HANDLER_EVENT
+    ]
+    if handlers and handlers[-1]:
+        lines.insert(5, f"Reply handler: {_label(str(handlers[-1]), limit=80)}")
     tools = _tools_from_trace(trace)
     if tools:
         lines.extend(f"- {n} ({o})" for n, o in tools)

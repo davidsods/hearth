@@ -1,0 +1,15 @@
+# HEA-241: run only on a dedicated test lane with tracing and /why enabled.
+name: hea241-why-handler-live
+repeats: 3
+cases:
+  - name: completed-help-reply
+    message: "What can you help me with?"
+    expect_regex: 'Hearth'
+    max_latency_s: 45
+    expect_no_tools: true
+    require_trace: true
+  - name: why-identifies-the-last-handler
+    message: "/why"
+    expect_regex: 'Reply handler: capabilities_help'
+    max_latency_s: 45
+    expect_no_tools: true

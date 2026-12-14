@@ -281,6 +281,7 @@ async def prepare_turn_context(
                         remember_history_plain=True,
                         close_provider=False,
                     ),
+                    handler_name="goal_request",
                 )
             return ctx, None, False, reply
 
