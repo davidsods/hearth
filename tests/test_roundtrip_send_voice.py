@@ -45,7 +45,8 @@ def test_voice_suite_loads_and_fixtures_exist() -> None:
         assert case.sends_voice and case.voice_path is not None
         assert case.voice_path.is_file()
     clear = next(c for c in suite.cases if c.name == "voice-two-plus-two")
-    assert clear.require_trace and clear.expect_no_tools
+    # everyday math helper may answer; tools are allowed, trace still required
+    assert clear.require_trace and not clear.expect_no_tools
 
 
 def test_case_map_links_voice_cases_to_hea57() -> None:
