@@ -1,4 +1,4 @@
-# HEA-299: synthetic mailbox for test lanes. Hermetic wiring: hearth-nb/tests/test_hea299_mail_fixture.py
+# HEA-299: synthetic mailbox for test lanes (fixture prod-dir hardening in hearth-nb/tests/test_hea299_mail_fixture.py).
 name: hea299-mail-fixture
 cases:
   - name: draft-with-synthetic-mailbox-rows
