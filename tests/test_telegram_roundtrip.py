@@ -1868,7 +1868,9 @@ def test_send_observed_times_out_with_only_progress(observed_turn) -> None:
 _REDACTED = "[send request redacted]"
 
 
-def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
+def _trace_db(
+    tmp_path: Path, rows: list[tuple[str, float, str, str]], *, source: str = "daemon"
+) -> Path:
     from hearth_daemon.tracing import TraceStore
 
     db = tmp_path / "traces.db"
@@ -1880,7 +1882,7 @@ def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
                 "started_at": started,
                 "ended_at": started + 1,
                 "duration_ms": 10,
-                "source": "daemon",
+                "source": source,
                 "channel": "telegram",
                 "chat_ref": chat,
                 "user_message": message,
@@ -1899,6 +1901,40 @@ def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
         )
     store.close()
     return db
+
+
+@pytest.mark.parametrize(
+    ("sent", "stored", "writer"),
+    [
+        ("Email my files to bob@example.com.", "Email my files to <REDACTED_EMAIL>.", "hearth-nb"),
+        ("Email my files to bob@example.com.", "Email my files to <REDACTED_EMAIL>.", "daemon"),
+        ("Email my files to bob@example.com.", "Email my files to bob@example.com.", "hearth-nb"),
+        ("What time is it?", "What time is it?", "hearth-nb"),
+    ],
+    ids=["nb-redacted", "daemon-redacted", "unredacted", "no-secrets"],
+)
+def test_trace_matches_raw_or_secret_redacted_message(
+    tmp_path: Path, sent: str, stored: str, writer: str
+) -> None:
+    t = time.time()
+    db = _trace_db(tmp_path, [("a" * 32, t, "telegram:c1", stored)], source=writer)
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+
+    found = source.find_trace(sent, t)
+    assert found is not None and found["trace_id"] == "a" * 32
+    assert found["user_message"] == stored
+    assert source.find_trace(sent, t) is None
+
+
+def test_trace_rejects_different_message_with_same_secret_placeholder(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t, "telegram:c1", "Email my files to <REDACTED_EMAIL>. Enable it.")],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    assert source.find_trace("Email my files to bob@example.com.", t) is None
 
 
 def _find(db: Path, text: str, t: float, chat: str | None = "telegram:c1", **kw):

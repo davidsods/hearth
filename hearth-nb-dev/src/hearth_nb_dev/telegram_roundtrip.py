@@ -1187,6 +1187,7 @@ class SqliteTraceSource:
         voice_turn: bool = False,
     ) -> dict[str, Any] | None:
         from hearth_daemon.tracing import open_store_readonly
+        from hearth_nb.secret_redaction import redact_secrets as redact_nb_secrets
 
         store = open_store_readonly(self.path)
         if store is None:
@@ -1222,11 +1223,18 @@ class SqliteTraceSource:
                 and not expect_send
                 and bool(_SEND_REQUEST_WORD.search(want))
             )
+            want_redacted = redact_secrets(want).strip()
+            want_nb_redacted = redact_nb_secrets(want).strip()
             matches: list[tuple[bool, float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
-                exact = stored == want or (
-                    voice_turn and stored.casefold() == want_cmp
+                redacted = (
+                    want_nb_redacted if turn.get("source") == "hearth-nb" else want_redacted
+                )
+                exact = (
+                    stored == want
+                    or stored == redacted
+                    or (voice_turn and stored.casefold() == want_cmp)
                 )
                 if exact:
                     pass
