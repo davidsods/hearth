@@ -1,6 +1,14 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+for extra in (REPO / "hearth-nb" / "src", REPO / "hearth-nb-dev" / "src"):
+    if str(extra) not in sys.path:
+        sys.path.insert(0, str(extra))
 
 from hearth_nb import test_bot_token as nb_tokens
 from hearth_nb_dev import test_bot_allowlist as allow
