@@ -23,7 +23,11 @@ from hearth_nb.mail.runtime import (
     reset_mail_backend_for_tests,
     set_mail_backend_for_tests,
 )
-from hearth_nb.send.backend import RecordingSendBackend, resolve_send_backend
+from hearth_nb.send.backend import (
+    MailAppSendBackend,
+    RecordingSendBackend,
+    resolve_send_backend,
+)
 from hearth_nb.send.delivery import deliver_outbound
 from hearth_nb.send.schema import parse_send_request
 from hearth_nb.settings import reload_settings
@@ -65,7 +69,7 @@ def test_fixture_backend_refused_without_lane_marker(
         _backend()
 
 
-def test_fixture_backend_has_no_send_method(fixture_env: Path) -> None:
+def test_fixture_backend_has_no_send_surface(fixture_env: Path) -> None:
     backend = _backend()
     assert isinstance(backend, FixtureMailBackend)
     assert fixture_backend_has_no_send_surface(backend)
@@ -193,6 +197,29 @@ def test_fixture_deliver_outbound_never_calls_osascript(
     finally:
         reset_send_delivery_mint_scope(scope_token)
     assert outcome.ok
+    assert "Fixture mode: recorded, not sent." in outcome.message
+
+
+def test_mail_app_send_refuses_when_fixture_active(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("osascript subprocess must not run in fixture mode")
+
+    monkeypatch.setattr("hearth_nb.send.backend.subprocess.run", boom)
+    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX))
+    monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    reload_settings()
+    req = parse_send_request(
+        recipient="sam@example.com",
+        channel="email",
+        text="hello",
+        subject="Hi",
+    )
+    outcome = MailAppSendBackend().send(req, idempotency_key="direct")
+    assert not outcome.ok
+    assert "disabled" in outcome.message.lower()
 
 
 def test_two_lanes_keep_separate_outboxes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -224,6 +251,49 @@ def test_fixture_refuses_production_data_dir(
     prod_data = home / "Library" / "Application Support" / "Hearth" / "data"
     prod_data.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX))
+    monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(prod_data))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    reload_settings()
+    with pytest.raises(ValueError, match="production Application Support"):
+        load_settings()
+    with pytest.raises(ValueError, match="production Application Support"):
+        _backend()
+
+
+def test_fixture_refuses_production_data_dir_lowercase_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    prod_data = home / "library" / "application support" / "hearth" / "lane"
+    prod_data.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX))
+    monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(prod_data))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    with pytest.raises(ValueError, match="production Application Support"):
+        load_settings()
+
+
+def test_fixture_refuses_production_data_dir_when_home_differs_from_passwd(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fake_home = tmp_path / "fake-home"
+    fake_home.mkdir()
+    real_home = tmp_path / "real-home"
+    prod_data = real_home / "Library" / "Application Support" / "Hearth" / "data"
+    prod_data.mkdir(parents=True)
+
+    class _Passwd:
+        pw_dir = str(real_home)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(
+        "hearth_nb.mail.fixture.pwd.getpwuid",
+        lambda _uid: _Passwd(),
+    )
     monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX))
     monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(prod_data))

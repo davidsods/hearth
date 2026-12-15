@@ -84,6 +84,12 @@ class RecordingSendBackend:
             hash_recipient(request.recipient),
         )
         if request.channel == "email":
+            from hearth_nb.mail.fixture import mail_fixture_active
+
+            if mail_fixture_active():
+                return SendDeliveryResult(
+                    ok=True, message="Fixture mode: recorded, not sent."
+                )
             return SendDeliveryResult(ok=True, message="Email sent.")
         return SendDeliveryResult(ok=True, message="Message sent.")
 
