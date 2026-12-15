@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,16 @@ VOICE_UNREADABLE_REPLY = (
     "I couldn't read that voice note. Try again or type your message."
 )
 
+_WHISPER_ANNOTATION = re.compile(r"\[[^\[\]]+\]|\([^()]+\)|[♩♪♫♬🎵🎶][\ufe0e\ufe0f]?")
+_WHISPER_SILENCE_HALLUCINATION = re.compile(r"[\W_]*(?:you|thank\s+you)[\W_]*", re.IGNORECASE)
+
+
+def _has_no_speech(transcript: str) -> bool:
+    if not transcript or _WHISPER_SILENCE_HALLUCINATION.fullmatch(transcript):
+        return True
+    remainder, annotation_count = _WHISPER_ANNOTATION.subn("", transcript)
+    return annotation_count > 0 and re.fullmatch(r"[\W_]*", remainder) is not None
+
 
 def low_confidence_prefix(heard: str) -> str:
     snippet = heard.strip().replace("\n", " ")
@@ -86,7 +97,7 @@ async def prepare_voice_turn(
         logger.warning("Telegram voice transcription failed", exc_info=True)
         return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
     transcript = sanitize_document_text(result.text)
-    if not transcript:
+    if _has_no_speech(transcript):
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
     if result.confidence is None:

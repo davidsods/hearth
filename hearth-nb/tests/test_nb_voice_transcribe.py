@@ -25,6 +25,7 @@ from hearth_nb.voice.transcribe import (
     WhisperTranscriptionFailed,
     _ffmpeg_convert_cmd,
     convert_to_whisper_wav,
+    resolve_whisper_model,
 )
 
 
@@ -45,6 +46,33 @@ def _settings(tmp_path: Path) -> HearthSettings:
 
 def _patch_run(monkeypatch: pytest.MonkeyPatch, handler) -> None:
     monkeypatch.setattr("hearth_nb.voice.transcribe.subprocess.run", lambda cmd, **kw: handler(cmd, **kw))
+
+
+@pytest.mark.parametrize(
+    ("available", "override", "expected"),
+    [
+        (("ggml-base.en.bin", "ggml-small.en.bin"), "", "ggml-small.en.bin"),
+        (("ggml-base.en.bin",), "", "ggml-base.en.bin"),
+        ((), "", None),
+        (("ggml-small.en.bin", "custom.bin"), "~/.hearth/models/custom.bin", "custom.bin"),
+        (("ggml-small.en.bin",), "~/.hearth/models/missing.bin", None),
+    ],
+)
+def test_resolve_whisper_model(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    available: tuple[str, ...],
+    override: str,
+    expected: str | None,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_NB_WHISPER_MODEL", override)
+    models = tmp_path / ".hearth" / "models"
+    models.mkdir(parents=True)
+    for name in available:
+        (models / name).touch()
+
+    assert resolve_whisper_model() == (models / expected if expected else None)
 
 
 def test_convert_ogg_afconvert_wav_skip_and_ffmpeg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
