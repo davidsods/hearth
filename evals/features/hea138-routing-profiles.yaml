@@ -44,6 +44,8 @@ cases:
           max_tool_count: 7
           allowed_offered_tools: [search_web, research_web_page]
       - OllamaProviderRequestCheck: {allowed_tools: [search_web, research_web_page], min_tools: 1, max_tools: 7}
+  # The seven-tool cap boundary is uncovered here. The file_local route allows
+  # only search_local_files, plus apply_file_organize_plan for organize prompts.
   - name: file-question-is-capped
     inputs: {prompt: "Find my budget spreadsheet on this Mac"}
     metadata:

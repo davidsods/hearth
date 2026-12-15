@@ -5,14 +5,19 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from pydantic_evals.evaluators import EvaluationReason
 
 from hearth_daemon.eval.loader import load_dataset
 
 from hearth_nb import tracing
+from hearth_nb.reminders.runtime import Reminder, SQLiteReminderStore
 from hearth_nb_dev.eval.capture import load_draft_from_store, write_draft
+from hearth_nb_dev.eval.reminder_evaluators import NbReminderStatusCheck
 
 REPO = Path(__file__).resolve().parents[2]
 REGRESSION_CASES: tuple[tuple[str, str], ...] = (
@@ -79,6 +84,43 @@ def test_regression_case_names_in_shared_yaml() -> None:
         ds = load_dataset(REPO / dataset_rel)
         names = {c.name for c in ds.cases if c.name}
         assert case_name in names, f"{case_name} missing from {dataset_rel}"
+
+
+def test_reminder_status_check_requires_canceled_seed_for_current_attempt(tmp_path: Path) -> None:
+    db_path = tmp_path / "eval-hearth.db"
+    check = NbReminderStatusCheck(text="dentist", expected_status="canceled")
+    ctx = SimpleNamespace(
+        attributes={
+            "memory": SimpleNamespace(path=db_path),
+            "chat_id": "eval:approve-cancel",
+            "nb_reminder_source_message_id": "current-seed",
+        }
+    )
+    seed = Reminder(
+        id="current-reminder",
+        source_message_id="current-seed",
+        chat_id="eval:approve-cancel",
+        text="dentist",
+        due_at_utc="2030-01-01T09:00:00+00:00",
+        tz="UTC",
+        status="pending",
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+    store = SQLiteReminderStore(db_path)
+    try:
+        store.upsert(replace(seed, id="older-reminder", source_message_id="older-seed", status="canceled"))
+        missing = check.evaluate(ctx)
+        assert isinstance(missing, EvaluationReason) and not missing.value
+
+        store.upsert(seed)
+        pending = check.evaluate(ctx)
+        assert isinstance(pending, EvaluationReason) and not pending.value
+        assert "got 'pending'" in pending.reason
+
+        store.set_status(seed.id, "canceled")
+        assert check.evaluate(ctx) is True
+    finally:
+        store.close()
 
 
 @pytest.mark.parametrize("module", ["hearth_daemon.eval", "hearth_nb.eval"])

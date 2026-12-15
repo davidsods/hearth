@@ -465,6 +465,7 @@ def install_nb_eval_runtime() -> None:
         DocumentTextInProviderPromptCheck,
         OllamaProviderRequestCheck,
     )
+    from hearth_nb_dev.eval.reminder_evaluators import NbReminderStatusCheck
     from hearth_nb_dev.eval.shortcuts_evaluators import ShortcutRunCountCheck
     from hearth_nb_dev.eval.send_evaluators import OutboundSendCountCheck
 
@@ -474,7 +475,11 @@ def install_nb_eval_runtime() -> None:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(AppleRemindersWriteCountCheck)
     if OutboundSendCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(OutboundSendCountCheck)
-    for cls in (DocumentTextInProviderPromptCheck, OllamaProviderRequestCheck):
+    for cls in (
+        DocumentTextInProviderPromptCheck,
+        OllamaProviderRequestCheck,
+        NbReminderStatusCheck,
+    ):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
     try:
