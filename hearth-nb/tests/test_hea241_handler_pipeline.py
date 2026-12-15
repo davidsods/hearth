@@ -96,6 +96,7 @@ def test_handler_order_pinned() -> None:
         "spreadsheet_make_early",
         "spreadsheet_early",
         "send_early",
+        "mail_write_refusal_early",
         "preference_early",
         "rewrite_setup",
         "skill_early",
@@ -178,6 +179,9 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
             "hearth_nb.turn.handlers.send.apply_send_turn_before_agent",
             AsyncMock(return_value=SimpleNamespace(early_reply="Draft prepared.")),
         )
+    if handler_name == "mail_write_refusal_early":
+        monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
+        ctx.user_text = "delete my latest email"
     handler_module = type(handler).__module__
     fixture_reply = "Fixture reply from the local adapter."
     if handler_name == "watch_early":
@@ -316,6 +320,7 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
     elif handler_name in {
         "mail_draft_early",
         "send_early",
+        "mail_write_refusal_early",
         "meeting_prep_early",
         "package_tracking_early",
         "spending_totals_early",
