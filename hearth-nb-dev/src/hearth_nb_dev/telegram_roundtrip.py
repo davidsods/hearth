@@ -1135,7 +1135,10 @@ class MergedCredentialStore:
 # HEA-53 stores this placeholder instead of the user line for outbound send turns.
 _SEND_PLACEHOLDER = "[send request redacted]"  # mirrors hearth_nb.send.privacy
 _SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
-_HTTP_STATUS_ASSIGNMENT = re.compile(r"(?:^|[?&\s])code=[1-5][0-9]{2}\b", re.IGNORECASE)
+_TRACE_REDACTION_PLACEHOLDER = re.compile(
+    r"<(?:REDACTED(?:_EMAIL|_PHONE)?|CHAT_ID)>|\[REDACTED\]|\[send request redacted\]",
+    re.IGNORECASE,
+)
 
 
 def _is_send_placeholder(turn: dict[str, Any]) -> bool:
@@ -1205,6 +1208,7 @@ class SqliteTraceSource:
             want = user_message.strip()
             if want == _SEND_PLACEHOLDER:
                 return None
+            literal_placeholder = bool(_TRACE_REDACTION_PLACEHOLDER.search(want))
             turns = store.recent_turns(80)
             want_cmp = want.casefold() if voice_turn and want else ""
             if voice_turn and not want:
@@ -1230,6 +1234,7 @@ class SqliteTraceSource:
             allow_redacted_loop = (
                 self.chat_ref is None
                 and not expect_send
+                and not literal_placeholder
                 and bool(_SEND_REQUEST_WORD.search(want))
             )
             # Use pattern redaction alongside the exact values known to the harness.
@@ -1239,12 +1244,10 @@ class SqliteTraceSource:
             if self._chat_id is not None:
                 daemon_redactor.add_chat_id(self._chat_id)
                 nb_redactor.add_chat_id(self._chat_id)
-            # Compare whole messages. A writer-truncated prefix can't establish equality.
+            # Compare whole messages, including all text the writer leaves unmasked.
+            # NB also masks OAuth-style assignments such as code=404.
             want_redacted = daemon_redactor.text(user_message, limit=0).strip()
             want_nb_redacted = nb_redactor.text(user_message, limit=0).strip()
-            # The NB OAuth redactor erases plain HTTP status assignments like code=404.
-            if _HTTP_STATUS_ASSIGNMENT.search(want):
-                want_nb_redacted = want
             matches: list[tuple[bool, float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
@@ -1252,11 +1255,15 @@ class SqliteTraceSource:
                     want_nb_redacted if turn.get("source") == "hearth-nb" else want_redacted
                 )
                 exact = stored == want or (voice_turn and stored.casefold() == want_cmp)
-                row_chat_ref = turn.get("chat_ref")
+                same_chat = bool(self.chat_ref and turn.get("chat_ref") == self.chat_ref)
+                # A typed marker can equal a writer-redacted row from another chat.
+                if literal_placeholder and not same_chat:
+                    continue
                 redacted_match = (
-                    redacted != want
+                    same_chat
+                    and not literal_placeholder
+                    and redacted != want
                     and stored == redacted
-                    and (not self.chat_ref or not row_chat_ref or row_chat_ref == self.chat_ref)
                 )
                 placeholder_match = allow_redacted_loop and _is_send_placeholder(turn)
                 if not (exact or redacted_match or placeholder_match):
@@ -1271,7 +1278,7 @@ class SqliteTraceSource:
                 if not trace_id or trace_id in self._used:
                     continue
                 matches.append((not exact, started, trace_id))
-            if not matches and expect_send:
+            if not matches and expect_send and not literal_placeholder:
                 fallback = self._redacted_fallback(turns, not_before)
                 if fallback is not None:
                     matches.append(
@@ -1283,7 +1290,11 @@ class SqliteTraceSource:
                     )
             if not matches:
                 return None
-            _, _, chosen = min(matches, key=lambda match: match[:2])
+            # Exact text wins. If pattern redaction erased the only differences,
+            # choose the earliest unused row. This ambiguity is bounded by the same
+            # chat and strict send window. The gate still checks the selected trace
+            # for the evidence required by the case.
+            _, _, chosen = min(matches)
             self._used.add(chosen)
             return store.full_trace(chosen)
         finally:
