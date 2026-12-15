@@ -181,7 +181,7 @@ async def run_nb_full_agent_turn(
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
-            bind_eval_web_fixtures(runtime)
+            bind_eval_web_fixtures(runtime, search_urls_only=bool(meta.get("nb_search_urls_only")))
             gate = approval_gate_for(nb_settings)
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
             eval_channel = str(meta.get("channel") or "").strip().lower()
@@ -309,13 +309,15 @@ async def run_nb_full_agent_turn(
     )
 
 
-def bind_eval_web_fixtures(runtime: Any) -> None:
+def bind_eval_web_fixtures(runtime: Any, *, search_urls_only: bool = False) -> None:
     """Always install fail-closed search/fetch. No ddgs or httpx from these hooks."""
     from hearth_nb.web_search_runtime import install_eval_web_transport
 
     async def search(query: str, *, max_results: int = 5) -> str:
         with block_non_loopback_connects():
-            return await _search_fixture(runtime, query, max_results=max_results)
+            return await _search_fixture(
+                runtime, query, max_results=max_results, urls_only=search_urls_only
+            )
 
     async def fetch(url: str) -> str:
         with block_non_loopback_connects():
@@ -335,7 +337,9 @@ def _stub_cell(fn: Any, name: str) -> Any:
     return None
 
 
-async def _search_fixture(runtime: Any, query: str, *, max_results: int) -> str:
+async def _search_fixture(
+    runtime: Any, query: str, *, max_results: int, urls_only: bool = False
+) -> str:
     import hearth_daemon.tools.web_search as web_search
 
     fn = web_search.search_web_urls
@@ -346,6 +350,8 @@ async def _search_fixture(runtime: Any, query: str, *, max_results: int) -> str:
     if not urls:
         return "Search returned no URLs."
     chunks = ["Search results:", *urls[:max_results]]
+    if urls_only:
+        return "\n".join(chunks)
     for url in urls[:max_results]:
         page = _fetch_fixture(runtime, url)
         if not _is_fetch_failure(page):

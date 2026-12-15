@@ -36,6 +36,12 @@ def arm_in_process_recorded_reply(meta: dict) -> Any | None:
     )
     if not steps:
         return None
+    arguments = meta.get("nb_mock_tool_arguments") or {}
+    steps = [
+        replace(step, tool_arguments=arguments[step.tool_name])
+        if step.tool_name in arguments else step
+        for step in steps
+    ]
     return arm_eval_script(steps)
 
 

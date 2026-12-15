@@ -1,0 +1,34 @@
+# HEA-191: a search-only model turn cites the first readable search result.
+name: hea191-search-sources
+cases:
+  - name: search-tool-reads-a-page-and-delivers-visible-sources
+    inputs:
+      prompt: "Who calibrated the LUMA telescope? Look it up."
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/entry-49
+      web_fixture_url: hearth-eval-search.example/entry-49
+      web_fixture_html: |
+        <title>Calibration Ledger</title>
+        Calibration was completed in May.
+        Mira Quill calibrated the LUMA telescope.
+    metadata:
+      source: HEA-191
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      nb_search_urls_only: true
+      mock_call_tools: [search_web]
+      nb_mock_tool_arguments:
+        search_web:
+          query: "LUMA telescope calibration"
+      mock_reply: "I looked it up and confirmed across multiple sources."
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [search_web]
+          forbidden_tools: [research_web_page, browser_open]
+      - HearthBehaviorCheck:
+          rule: visible_sources
+          require_substrings:
+            - "Mira Quill calibrated the LUMA telescope."
+            - |-
+              Sources:
+              - Calibration Ledger (https://hearth-eval-search.example/entry-49)
