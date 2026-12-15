@@ -412,8 +412,20 @@ class ApprovalsStore:
 
     @staticmethod
     def record_confirm_delivery(
-        extra: dict[str, Any], delivered_at: str, message_ids: list[int] | None
+        extra: dict[str, Any],
+        delivered_at: str,
+        message_ids: list[int] | None,
+        *,
+        prompt_complete: bool = True,
     ) -> bool:
+        if not prompt_complete:
+            if not message_ids:
+                return False
+            partial_ids = extra.get("send_confirm_partial_message_ids", [])
+            extra["send_confirm_partial_message_ids"] = list(
+                dict.fromkeys([*partial_ids, *message_ids])
+            )
+            return True
         if extra.get("confirm_shown") is True and not message_ids:
             return False
         extra["confirm_shown"] = True
@@ -421,9 +433,14 @@ class ApprovalsStore:
             extra["confirm_delivered_at"] = delivered_at
         if message_ids:
             ids = extra.get("send_confirm_message_ids", [])
-            delivered_ids = list(dict.fromkeys([*ids, *message_ids]))
-            extra["send_confirm_message_ids"] = delivered_ids
-            extra["send_confirm_delivered_message_id"] = min(delivered_ids)
+            reply_ids = list(dict.fromkeys([*ids, *message_ids]))
+            extra["send_confirm_message_ids"] = reply_ids
+            partial_ids = extra.pop("send_confirm_partial_message_ids", [])
+            cutoff = min([*reply_ids, *partial_ids])
+            previous_cutoff = extra.get("send_confirm_delivered_message_id")
+            if isinstance(previous_cutoff, int):
+                cutoff = min(cutoff, previous_cutoff)
+            extra["send_confirm_delivered_message_id"] = cutoff
         return True
 
     def mark_confirm_delivered_if_pending(
@@ -434,6 +451,7 @@ class ApprovalsStore:
         user_id: str,
         delivered_at: str,
         message_ids: list[int] | None = None,
+        prompt_complete: bool = True,
     ) -> bool:
         with self._lock:
             raw = self._conn.execute(
@@ -451,7 +469,9 @@ class ApprovalsStore:
             extra = json.loads(str(raw["extra_json"]))
             if not isinstance(extra, dict):
                 extra = {}
-            if not self.record_confirm_delivery(extra, delivered_at, message_ids):
+            if not self.record_confirm_delivery(
+                extra, delivered_at, message_ids, prompt_complete=prompt_complete
+            ):
                 return False
             cur = self._conn.execute(
                 "UPDATE approvals SET extra_json=? WHERE id=? AND status=? "

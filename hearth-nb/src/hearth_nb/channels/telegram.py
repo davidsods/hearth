@@ -201,25 +201,24 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
 
 @dataclass
 class _SendConfirmDelivery:
-    """Track the prompt's position as Nanobot emits chunks from the full reply."""
+    """Track complete prompt occurrences as Nanobot emits chunks from the full reply."""
 
     approval_id: str
     user_id: str | None
     remaining: str
-    prompt_start: int
-    prompt_end: int
-    message_ids: list[int]
+    prompt_spans: list[tuple[int, int]]
+    buttons: list[list[str]]
+    offset: int = 0
     reopened_fence: str | None = None
 
-    def includes_prompt(self, chunk: str) -> bool:
-        if self.prompt_end <= 0:
-            return False
+    def prompt_chunk(self, chunk: str) -> tuple[bool, bool]:
+        """Return whether this chunk contains part of a prompt and whether it ends one."""
+        if not self.prompt_spans:
+            return False, False
         if self.reopened_fence is not None and not self.remaining.startswith(chunk):
             if self.reopened_fence.startswith(chunk) or chunk.startswith(self.reopened_fence):
-                added = len(self.reopened_fence) - len(self.remaining)
+                self.offset -= len(self.reopened_fence) - len(self.remaining)
                 self.remaining = self.reopened_fence
-                self.prompt_start += added
-                self.prompt_end += added
         self.reopened_fence = None
 
         # Nanobot can add a closing fence even when the source already ends
@@ -238,13 +237,18 @@ class _SendConfirmDelivery:
             size = len(source)
             rest = fenced_rest
         else:
-            return False
-        includes_prompt = size > self.prompt_start
-        consumed = len(self.remaining) - len(rest)
+            # Stop binding if we lose alignment with the reply being sent.
+            self.prompt_spans.clear()
+            return False, False
+        end = self.offset + size
+        includes_prompt = any(
+            start < end and stop > self.offset for start, stop in self.prompt_spans
+        )
+        finishes_prompt = any(self.offset < stop <= end for _, stop in self.prompt_spans)
+        self.prompt_spans = [(start, stop) for start, stop in self.prompt_spans if stop > end]
+        self.offset += len(self.remaining) - len(rest)
         self.remaining = rest
-        self.prompt_start -= consumed
-        self.prompt_end = 0 if size >= self.prompt_end else self.prompt_end - consumed
-        return includes_prompt
+        return includes_prompt, finishes_prompt
 
 
 _SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = contextvars.ContextVar(
@@ -292,16 +296,20 @@ class HearthTelegramChannel(TelegramChannel):
             content
         ) or telegram_outbound_is_literal_shortcut_confirm(content)
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
-        prompt_start = content.find(prompt) if prompt else -1
         delivery = None
         if approval_id:
+            prompt_spans = []
+            start = content.find(prompt) if prompt else -1
+            while start >= 0:
+                end = start + len(prompt)
+                prompt_spans.append((start, end))
+                start = content.find(prompt, end)
             delivery = _SendConfirmDelivery(
                 approval_id,
                 msg.metadata.get("send_confirm_user_id"),
                 content,
-                prompt_start,
-                prompt_start + len(prompt) if prompt_start >= 0 else 0,
-                [],
+                prompt_spans,
+                msg.buttons or [],
             )
         delivery_token = _SEND_CONFIRM_DELIVERY.set(delivery)
         try:
@@ -309,13 +317,6 @@ class HearthTelegramChannel(TelegramChannel):
         finally:
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
             _SEND_CONFIRM_DELIVERY.reset(delivery_token)
-        if delivery is not None and delivery.message_ids and gate is not None:
-            gate.mark_confirm_delivered(
-                delivery.approval_id,
-                chat_id=msg.chat_id,
-                user_id=delivery.user_id,
-                message_ids=delivery.message_ids,
-            )
 
     async def send_goal_checkin(self, chat_id: str, body: str) -> None:
         from hearth_nb.goals import GoalDeliveryUnconfirmed
@@ -343,10 +344,15 @@ class HearthTelegramChannel(TelegramChannel):
         reply_markup: object = None,
     ) -> None:
         send_confirm = _SEND_CONFIRM_DELIVERY.get()
-        is_prompt_chunk = send_confirm is not None and send_confirm.includes_prompt(text)
-        if send_confirm is not None and not is_prompt_chunk:
-            # Nanobot attaches the keyboard to the last chunk by default.
-            reply_markup = None
+        is_prompt_chunk = finishes_prompt = False
+        if send_confirm is not None:
+            is_prompt_chunk, finishes_prompt = send_confirm.prompt_chunk(text)
+            # Move Nanobot's single keyboard to the first complete prompt's closing chunk.
+            if finishes_prompt and send_confirm.buttons:
+                reply_markup = reply_markup or self._build_keyboard(send_confirm.buttons)
+                send_confirm.buttons = []
+            else:
+                reply_markup = None
         if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
             app = self._require_app()
             sent = await self._call_with_retry(
@@ -363,12 +369,12 @@ class HearthTelegramChannel(TelegramChannel):
                 is_prompt_chunk and send_confirm is not None
                 and gate is not None and message_id is not None
             ):
-                send_confirm.message_ids.append(int(message_id))
                 gate.mark_confirm_delivered(
                     send_confirm.approval_id,
                     chat_id=str(chat_id),
                     user_id=send_confirm.user_id,
                     message_ids=[int(message_id)],
+                    prompt_complete=finishes_prompt,
                 )
             self._store_confirm_message_from_send(
                 chat_id=chat_id, message_id=message_id, reply_markup=reply_markup
