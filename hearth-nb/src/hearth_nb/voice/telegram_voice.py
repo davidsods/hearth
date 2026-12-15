@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,26 @@ VOICE_UNREADABLE_REPLY = (
     "I couldn't read that voice note. Try again or type your message."
 )
 
+_WHISPER_ANNOTATION = re.compile(
+    r"\[\s*(?:blank_audio|silence|music|noise|inaudible)\s*\]"
+    r"|\(\s*(?:water\s+splashing|music|silence|noise|wind\s+blowing|static|"
+    r"inaudible|background\s+noise)\s*\)"
+    r"|[♩♪♫♬🎵🎶][\ufe0e\ufe0f]?",
+    re.IGNORECASE,
+)
+_WHISPER_SILENCE_HALLUCINATION = re.compile(r"you[.!?]*", re.IGNORECASE)
+
+
+def _has_no_speech(transcript: str, result: TranscriptionResult) -> bool:
+    if not transcript:
+        return True
+    if _WHISPER_SILENCE_HALLUCINATION.fullmatch(transcript) and (
+        result.confidence is None or is_low_confidence(result)
+    ):
+        return True
+    remainder, annotation_count = _WHISPER_ANNOTATION.subn("", transcript)
+    return annotation_count > 0 and re.fullmatch(r"[\W_]*", remainder) is not None
+
 
 def low_confidence_prefix(heard: str) -> str:
     snippet = heard.strip().replace("\n", " ")
@@ -86,7 +107,7 @@ async def prepare_voice_turn(
         logger.warning("Telegram voice transcription failed", exc_info=True)
         return None, {}, VOICE_TRANSCRIBE_FAILED_REPLY
     transcript = sanitize_document_text(result.text)
-    if not transcript:
+    if _has_no_speech(transcript, result):
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
     if result.confidence is None:

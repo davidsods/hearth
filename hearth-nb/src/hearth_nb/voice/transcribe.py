@@ -230,8 +230,15 @@ def resolve_whisper_model() -> Path | None:
     from hearth_nb.settings import get_settings
 
     raw = get_settings().whisper_model.strip()
-    path = Path(raw).expanduser() if raw else Path.home() / ".hearth" / "models" / "ggml-base.en.bin"
-    return path if path.is_file() else None
+    if raw:
+        path = Path(raw).expanduser()
+        return path if path.is_file() else None
+    models = Path.home() / ".hearth" / "models"
+    for name in ("ggml-small.en.bin", "ggml-base.en.bin"):
+        path = models / name
+        if path.is_file():
+            return path
+    return None
 
 
 def resolve_voice_transcriber() -> WhisperCliTranscriber | None:
