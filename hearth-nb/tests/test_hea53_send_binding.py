@@ -12,7 +12,9 @@ import pytest
 from hearth_nb.app import HearthSettings, chat
 from hearth_nb.approvals import (
     PERSISTED_APPROVALS_FLAG,
+    ApprovalGate,
     ImpactTag,
+    PendingApprovalStore,
     bind_approval_user_id,
     uses_bound_approval_id,
 )
@@ -33,8 +35,9 @@ OWNER_ID = "222"
 @pytest.fixture(params=["legacy", "persisted"])
 def send_setup(request, monkeypatch, tmp_path: Path):
     data_dir = tmp_path / "data"
+    mode = request.param.removeprefix("memory-")
     monkeypatch.setenv("HEARTH_DATA_DIR", str(data_dir))
-    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1" if request.param == "persisted" else "0")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1" if mode == "persisted" else "0")
     monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
     monkeypatch.setenv("HEARTH_NB_VOICE_ENABLED", "1")
@@ -51,7 +54,12 @@ def send_setup(request, monkeypatch, tmp_path: Path):
         thread_history_enabled=True,
         tracing_enabled=False,
     )
-    gate = approval_gate_for(settings)
+    if request.param.startswith("memory-"):
+        (data_dir / "nb").mkdir(parents=True)
+        gate = ApprovalGate(PendingApprovalStore())
+        monkeypatch.setattr(telegram, "approval_gate_for", lambda _settings: gate)
+    else:
+        gate = approval_gate_for(settings)
     tool = wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id=CHAT_ID, impact=ImpactTag.OUTBOUND)
 
     async def draft(body: str = "draft body", **kwargs):
@@ -106,7 +114,7 @@ def telegram_turn(send_setup, monkeypatch):
         *,
         reply_to=None,
         voice: bool = False,
-        confidence: float = 0.95,
+        confidence: float | None = 0.95,
         chat_type: str = "private",
         callback=None,
         on_answer=None,
@@ -200,7 +208,11 @@ def test_yes_to_unknown_reply_target_reshows(send_setup, telegram_turn, voice, u
 
 @pytest.mark.parametrize("chat_type", ["private", "group"])
 @pytest.mark.parametrize("answer", ["yes", "no", "yes:{id}", "no:{id}"])
-def test_low_confidence_voice_confirmation_reshows(send_setup, telegram_turn, monkeypatch, chat_type, answer):
+@pytest.mark.parametrize("confidence", [0.1, None], ids=["low", "unscored"])
+@pytest.mark.parametrize("send_setup", ["memory-legacy", "memory-persisted"], indirect=True)
+def test_low_confidence_voice_confirmation_reshows(
+    send_setup, telegram_turn, monkeypatch, chat_type, answer, confidence
+):
     _, gate, draft = send_setup
     turn, sent = telegram_turn
 
@@ -214,7 +226,7 @@ def test_low_confidence_voice_confirmation_reshows(send_setup, telegram_turn, mo
         monkeypatch.setattr(gate, "handle_user_reply", handle_reply)
 
         await turn(
-            101, answer.format(id=pending.action_id), voice=True, confidence=0.1,
+            101, answer.format(id=pending.action_id), voice=True, confidence=confidence,
             reply_to=prompt if ":" in answer else None, chat_type=chat_type,
         )
         handle_reply.assert_not_called()
@@ -443,9 +455,15 @@ def test_prompt_delivery_survives_later_chunk_failure(send_setup, telegram_turn,
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("approve", ["bare", "reply_final"])
-def test_yes_between_prompt_chunks_reshows(send_setup, telegram_turn, approve):
-    """Review issue 1: a bare yes sent before the closing chunk never approves."""
+@pytest.mark.parametrize("approve", ["no_reply", "reply_final"])
+@pytest.mark.parametrize(
+    ("send_setup", "bound"),
+    [("memory-legacy", False), ("memory-persisted", False), ("memory-persisted", True)],
+    indirect=["send_setup"],
+    ids=["legacy-bare", "persisted-bare", "persisted-bound"],
+)
+def test_yes_between_prompt_chunks_reshows(send_setup, telegram_turn, approve, bound):
+    """A yes without a reply target must follow the closing chunk, even with an ID."""
     _, gate, draft = send_setup
     turn, sent = telegram_turn
 
@@ -461,13 +479,18 @@ def test_yes_between_prompt_chunks_reshows(send_setup, telegram_turn, approve):
         assert payload["send_confirm_delivered_message_id"] == 120
 
         # Telegram finished the preview before Hearth processed the queued yes.
-        await turn(105)
+        answer = f"yes:{pending.action_id}" if bound else "yes"
+        await turn(105, answer)
         executor.assert_not_called()
+        assert len(sent) > 3
         assert sent[-1].text.endswith(final.text)
         assert gate.get_pending(CHAT_ID).action_id == pending.action_id
         assert gate.get_pending(CHAT_ID).payload["send_confirm_delivered_message_id"] == 120
 
-        await turn(121, reply_to=final if approve == "reply_final" else None)
+        if approve == "reply_final":
+            await turn(121, reply_to=final)
+        else:
+            await turn(121, answer)
         executor.assert_called_once()
         assert gate.get_pending(CHAT_ID) is None
 
@@ -788,6 +811,60 @@ def test_checked_calendar_approval_cannot_claim_replacement_send(send_setup, mon
     assert current is not None and current.action_id == replacement[0]
     assert current.action_type == "send_outbound_message"
     assert not current.confirm_shown
+
+
+@pytest.mark.parametrize("send_setup", ["memory-legacy"], indirect=True)
+@pytest.mark.parametrize("replacement_owner", [OWNER_ID, "333"], ids=["owner", "other-member"])
+def test_legacy_calendar_yes_cannot_claim_replacement_send(
+    send_setup, telegram_turn, monkeypatch, replacement_owner
+):
+    _, gate, _ = send_setup
+    turn, sent = telegram_turn
+    calendar_executor = Mock(return_value="Event created.")
+    send_executor = Mock(return_value="Sent.")
+    gate.register_executor("create_event", calendar_executor)
+    gate.register_executor("send_outbound_message", send_executor)
+    gate.request(
+        CHAT_ID,
+        action_type="create_event",
+        impact=ImpactTag.OUTBOUND,
+        summary="Create event: Synthetic standup",
+        payload={"title": "Synthetic standup"},
+        user_id=OWNER_ID,
+    )
+    calendar = gate.get_pending(CHAT_ID)
+    assert calendar is not None
+    assert gate.mark_confirm_delivered(calendar.action_id, chat_id=CHAT_ID, user_id=OWNER_ID)
+    execute = gate.execute_approved
+    replacement = None
+
+    def replace_before_execute(*args, **kwargs):
+        nonlocal replacement
+        gate.request(
+            CHAT_ID,
+            action_type="send_outbound_message",
+            impact=ImpactTag.OUTBOUND,
+            summary="Replacement draft",
+            payload={"channel": "email", "recipient": "penpal@example.com", "text": "replacement"},
+            user_id=replacement_owner,
+        )
+        replacement = gate.get_pending(CHAT_ID)
+        assert replacement is not None
+        if replacement_owner == OWNER_ID:
+            assert gate.mark_confirm_delivered(
+                replacement.action_id, chat_id=CHAT_ID, user_id=replacement_owner, message_ids=[100]
+            )
+            replacement = gate.get_pending(CHAT_ID)
+        return execute(*args, **kwargs)
+
+    monkeypatch.setattr(gate, "execute_approved", replace_before_execute)
+    asyncio.run(turn(101, chat_type="group"))
+
+    calendar_executor.assert_not_called()
+    send_executor.assert_not_called()
+    assert replacement is not None and replacement.user_id == replacement_owner
+    assert gate.get_pending(CHAT_ID) == replacement
+    assert "Replacement draft" not in sent[-1].text
 
 
 @pytest.mark.parametrize("send_setup", ["legacy"], indirect=True)

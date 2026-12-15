@@ -89,7 +89,10 @@ async def prepare_voice_turn(
     if not transcript:
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
-    if is_low_confidence(result):
+    if result.confidence is None:
+        # Treat unscored transcripts as low confidence for approval checks only.
+        meta["voice_low_confidence"] = True
+    elif is_low_confidence(result):
         meta["voice_low_confidence"] = True
         meta["voice_heard_for_note"] = transcript
     return transcript, meta, None

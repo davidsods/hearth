@@ -1078,13 +1078,13 @@ class ApprovalGate:
         return self._run_executor(claimed)
 
     def execute_approved(
-        self, chat_id: str, *, user_id: str | None = None, expected_send_id: str | None = None
+        self, chat_id: str, *, user_id: str | None = None, expected_approval_id: str | None = None
     ) -> str:
         pending = self.get_pending(chat_id)
-        if expected_send_id is not None and (
-            pending is None or pending.action_id != expected_send_id
+        if expected_approval_id is not None and (
+            pending is None or pending.action_id != expected_approval_id
         ):
-            return _shortcut_confirm_reply(pending) if pending else _FORGED_MESSAGE
+            return _FORGED_MESSAGE
         uid = str(user_id or current_approval_user_id(chat_id))
         if pending is not None:
             blocked = self._confirm_delivery_block_reply(
@@ -1109,11 +1109,13 @@ class ApprovalGate:
                 raise RuntimeError("No pending approval to execute")
             assert self._memory is not None
             # Compare-and-claim: only the approval that passed the checks above may run.
-            # A replacement written since then stays pending and is re-shown.
+            # A replacement written since then stays pending.
             claimed = self._memory.claim_pending_approval(
                 chat_id, pending.action_type, pending.payload
             )
             if claimed is None:
+                if expected_approval_id is not None and pending.action_type != "send_outbound_message":
+                    return _FORGED_MESSAGE
                 current = self.get_pending(chat_id)
                 return _shortcut_confirm_reply(current) if current else _FORGED_MESSAGE
             action_type, payload = claimed
@@ -1281,7 +1283,7 @@ class ApprovalGate:
             if send and not acting_user_may_change_pending_send(pending, user_id):
                 return MSG_SEND_APPROVAL_OWNER_ONLY
             return self.execute_approved(
-                chat_id, user_id=user_id, expected_send_id=pending.action_id if send else None
+                chat_id, user_id=user_id, expected_approval_id=pending.action_id
             )
         if decision is False:
             return self._legacy_deny_pending(chat_id, pending)
