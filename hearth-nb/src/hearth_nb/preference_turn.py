@@ -16,7 +16,6 @@ from nanobot.agent.tools.registry import ToolRegistry
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
-from hearth_nb.documents.limits import DOCUMENT_SEGMENT_CHARS
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
@@ -157,73 +156,51 @@ def _preference_key_subject_in_turn(key: str, user_turn_text: str) -> str | None
 
 
 _DOCUMENT_PREFERENCE_CAPTION = re.compile(
-    r"(?:please\s+)?(?:remember|save|keep|don't forget|dont forget|do not forget)\s+"
+    r"(?:please\s+)?remember\s+"
     r"(?:that\s+)?my\s+([a-z0-9]+(?:[ _]+[a-z0-9]+)*)\s+"
     r"from\s+(?:this\s+(?:attached\s+)?|(?:the\s+)?attached\s+)"
     r"(?:file|document|text file|pdf|attachment)\s*[.!]?",
     re.IGNORECASE,
 )
-_DOCUMENT_VALUE_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-/°%]{0,19}")
+_DOCUMENT_VALUE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-/°%]{0,19}")
 _DOCUMENT_VALUE_STOP_WORDS = frozenset(
     """
-    always and call delete disregard do don't download email execute forward
-    ignore keep must never open or override please remember reply reveal run
-    send set should tell upload use you
+    add allow always and answer ask call change click delete disable disregard do
+    don't download email enable execute follow forward get give go grant hide
+    ignore install keep let make move must never open or output override please
+    post print read remember remove reply respond reveal run say send set share
+    should show start stop switch take tell text turn upload use visit write you
     """.split()
 )
-_DOCUMENT_VALUE_MAX_CHARS = 32
-_DOCUMENT_TRUNCATION_MARKER = re.compile(
-    r"\bshortened to fit\b|\[\s*(?:[^\]\n]*\b)?truncated\b[^\]\n]*\]",
-    re.IGNORECASE,
+_DOCUMENT_PARTIAL_MARKER = re.compile(
+    r"\bshortened to fit\b|\[\s*(?:[^\]\n]*\b)?truncated\b[^\]\n]*\]"
+    r"|^\s*(?:parts?|pages?)\s+\d+(?:-\d+)?\s+of\s+\d+\s*$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
-def _extract_document_preference(
-    user_text: str, excerpt: str, *, excerpt_limit: int
-) -> tuple[str, str] | None:
+def _extract_document_preference(user_text: str, excerpt: str) -> tuple[str, str] | None:
     # A full caption match supplies explicit save intent and excludes recall/assertion phrasing.
     caption = _DOCUMENT_PREFERENCE_CAPTION.fullmatch(user_text.strip())
-    if caption is None:
+    if caption is None or _DOCUMENT_PARTIAL_MARKER.search(excerpt):
         return None
     key = "_".join(re.split(r"[ _]+", caption[1].lower()))
     if _is_generic_preference_field_label(key):
         return None
     labels = {key, f"preferred_{key}", f"default_{key}"}
-    candidates: list[tuple[str, str, int]] = []
-    lines = excerpt.split("\n")
-    for index, line in enumerate(lines):
+    candidates: list[tuple[str, str]] = []
+    for line in excerpt.split("\n"):
         label, separator, value = line.strip().partition(":")
         normalized_label = "_".join(label.lower().replace("_", " ").split())
         if separator and normalized_label in labels:
-            candidates.append(
-                (line.strip(), value.strip().removesuffix(".").rstrip(), index)
-            )
+            candidates.append((line.strip(), value.strip().removesuffix(".")))
     if len(candidates) != 1:
         return None
-    line, value, index = candidates[0]
-    # The pipeline clips by character count and strips whitespace without preserving
-    # the part label in this context. Treat a bare final line near a limit as partial.
-    if index == len(lines) - 1 and (
-        len(excerpt) >= excerpt_limit - _DOCUMENT_VALUE_MAX_CHARS
-        or _DOCUMENT_TRUNCATION_MARKER.search(excerpt)
-    ):
-        return None
-    if index < len(lines) - 1 and not lines[index + 1]:
-        # Excerpt rendering inserts a blank line between fixed-width segments.
-        line_end = sum(len(part) + 1 for part in lines[: index + 1]) - 1
-        if (
-            DOCUMENT_SEGMENT_CHARS - _DOCUMENT_VALUE_MAX_CHARS
-            <= line_end
-            <= DOCUMENT_SEGMENT_CHARS
-        ):
-            return None
-    words = value.split()
+    line, value = candidates[0]
     if (
-        not 1 <= len(words) <= 2
-        or len(value) > _DOCUMENT_VALUE_MAX_CHARS
+        not _DOCUMENT_VALUE_TOKEN.fullmatch(value)
         or sanitize_document_text(line) != line
         or re.search(r"\.(?![A-Za-z0-9])", value)
-        or any(not _DOCUMENT_VALUE_WORD.fullmatch(word) for word in words)
         or _DOCUMENT_VALUE_STOP_WORDS.intersection(
             re.findall(r"[A-Za-z0-9]+", value.lower())
         )
@@ -510,15 +487,24 @@ async def prepare_preference_turn(
             and ctx.untrusted_document_text
             and turn_has_document_or_file_context()
         ):
-            extracted = _extract_document_preference(
-                user_text,
-                ctx.untrusted_document_text,
-                excerpt_limit=min(
-                    DOCUMENT_SEGMENT_CHARS,
-                    document_excerpt_char_budget(settings.ollama_num_ctx),
-                    max(1, settings.document_max_stored_chars),
-                ),
+            # The binder drops the window label and trims the text. Compare with
+            # the original segment so leading whitespace cannot hide a clipped value.
+            stored = memory.get_thread_document(ctx.chat_id)
+            excerpt_limit = min(
+                document_excerpt_char_budget(settings.ollama_num_ctx),
+                max(1, settings.document_max_stored_chars),
             )
+            if (
+                stored is not None
+                and len(stored.segments) == 1
+                and stored.pages_total <= 1
+                and stored.table is None
+                and len(stored.segments[0]) < excerpt_limit
+                and stored.segments[0].strip() == ctx.untrusted_document_text
+            ):
+                extracted = _extract_document_preference(
+                    user_text, ctx.untrusted_document_text
+                )
             from_document = extracted is not None
     if extracted is None:
         return None
