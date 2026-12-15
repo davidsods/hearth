@@ -44,6 +44,7 @@ def test_reload_settings_picks_up_env(monkeypatch: pytest.MonkeyPatch) -> None:
         ("HEARTH_NB_MESSAGE_BATCHING_ENABLED", True),
         ("HEARTH_NB_LISTS_ENABLED", True),
         ("HEARTH_NB_REMINDERS_ENABLED", False),
+        ("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", False),
     ],
 )
 def test_flag_default_when_unset(

@@ -63,7 +63,7 @@ use_cases:
 
   - id: web-search
     description: Web question with Sources. Not in the nb tool pool yet, so this stays a gap.
-    flag: HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED
+    flag: HEARTH_NB_SEARCH_READS_PAGE_ENABLED
     engine: hearth-nb
     engine_supported: false
     ticket: HEA-191

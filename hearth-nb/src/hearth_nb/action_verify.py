@@ -509,6 +509,13 @@ def classify_tool_result(
             source=source,
             research_url=url,
         )
+    if name == "search_web" and low.startswith("search results:\n"):
+        low = re.sub(
+            r"^hearth_untrusted_page_start:([0-9a-f]+)\n.*?\nhearth_untrusted_page_end:\1$",
+            "",
+            low,
+            flags=re.MULTILINE | re.DOTALL,
+        )
     if "approval_required" in low:
         return ToolResultRecord(
             name,

@@ -31,6 +31,7 @@ from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
 _FETCH_FAILURE_MARKERS = ("tool_error", "could not fetch", "couldn't fetch", "couldn’t fetch")
 _NO_FIXTURE_FETCH = (
@@ -188,7 +189,7 @@ async def run_nb_full_agent_turn(
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
-            bind_eval_web_fixtures(runtime)
+            bind_eval_web_fixtures(runtime, search_urls_only=bool(meta.get("nb_search_urls_only")))
             gate = approval_gate_for(nb_settings)
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
             eval_channel = str(meta.get("channel") or "").strip().lower()
@@ -316,15 +317,17 @@ async def run_nb_full_agent_turn(
     )
 
 
-def bind_eval_web_fixtures(runtime: Any) -> None:
+def bind_eval_web_fixtures(runtime: Any, *, search_urls_only: bool = False) -> None:
     """Always install fail-closed search/fetch. No ddgs or httpx from these hooks."""
     from hearth_nb.web_search_runtime import install_eval_web_transport
 
     async def search(query: str, *, max_results: int = 5) -> str:
         with block_non_loopback_connects():
-            return await _search_fixture(runtime, query, max_results=max_results)
+            return await _search_fixture(
+                runtime, query, max_results=max_results, urls_only=search_urls_only
+            )
 
-    async def fetch(url: str) -> str:
+    async def fetch(url: str) -> HttpsFetchResult:
         with block_non_loopback_connects():
             return _fetch_fixture(runtime, url)
 
@@ -342,7 +345,9 @@ def _stub_cell(fn: Any, name: str) -> Any:
     return None
 
 
-async def _search_fixture(runtime: Any, query: str, *, max_results: int) -> str:
+async def _search_fixture(
+    runtime: Any, query: str, *, max_results: int, urls_only: bool = False
+) -> str:
     import hearth_daemon.tools.web_search as web_search
 
     fn = web_search.search_web_urls
@@ -353,30 +358,31 @@ async def _search_fixture(runtime: Any, query: str, *, max_results: int) -> str:
     if not urls:
         return "Search returned no URLs."
     chunks = ["Search results:", *urls[:max_results]]
+    if urls_only:
+        return "\n".join(chunks)
     for url in urls[:max_results]:
         page = _fetch_fixture(runtime, url)
-        if not _is_fetch_failure(page):
-            chunks.append(f"\n{page}")
+        if page.ok:
+            chunks.append(f"\n{page.text}")
     return "\n".join(chunks)
 
 
-def _fetch_fixture(runtime: Any, url: str) -> str:
+def _fetch_fixture(runtime: Any, url: str) -> HttpsFetchResult:
     import hearth_daemon.tools.web_research as web_research
     from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
     for host, status in (getattr(runtime, "_fetch_fail_hosts", None) or {}).items():
         if host and str(host) in url:
-            return (
-                f"TOOL_ERROR: Could not fetch {url} (HTTP {status}). "
-                "Tell the user you could not load the page. Do not invent content."
-            )
+            return HttpsFetchResult(ok=False, status_code=status)
     fixtures = _stub_cell(web_research.fetch_page_text, "fixtures")
     if isinstance(fixtures, dict):
         for key, html in fixtures.items():
             if key and str(key) in url:
                 body = str(html or "").strip() or "(empty page)"
-                return prepare_fetched_page_tool_payload(url, body)
-    return _NO_FIXTURE_FETCH
+                page = prepare_fetched_page_tool_payload(url, body)
+                return HttpsFetchResult(ok=not _is_fetch_failure(page), text=page)
+    return HttpsFetchResult(ok=False, text=_NO_FIXTURE_FETCH)
 
 
 def _newest_trace_id(settings: Any) -> str:
