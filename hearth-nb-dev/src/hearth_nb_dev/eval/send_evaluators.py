@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-from hearth_daemon.eval.evaluators import Evaluator
-from hearth_daemon.eval.models import HearthEvalOutput
+from dataclasses import dataclass
+
+from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
 
+@dataclass
 class OutboundSendCountCheck(Evaluator):
+    """Assert how many sends the recording backend delivered."""
+
     expected_sends: int = 0
 
-    def evaluate(self, output: HearthEvalOutput, ctx: object) -> tuple[bool, str]:
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        del ctx
         from hearth_nb.send.backend import recording_backend
 
-        count = len(recording_backend().sent_by_key)
-        if count != self.expected_sends:
-            return False, f"expected {self.expected_sends} outbound send(s), got {count}"
-        return True, ""
+        actual = len(recording_backend().sent_by_key)
+        if actual == self.expected_sends:
+            return True
+        return EvaluationReason(
+            value=False,
+            reason=f"expected {self.expected_sends} outbound send(s), saw {actual}",
+        )
