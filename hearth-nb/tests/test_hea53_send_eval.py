@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,7 @@ _CASES = yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"]
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda c: c["name"])
-@pytest.mark.asyncio
-async def test_eval_case_send_on_yes(
+def test_eval_case_send_on_yes(
     case: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from hearth_nb.approvals import ApprovalGate, PERSISTED_APPROVALS_FLAG, PendingApprovalStore
@@ -46,31 +46,34 @@ async def test_eval_case_send_on_yes(
         gate = ApprovalGate(PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data")))
         chat_id = f"hea53-eval-{case['name']}"
 
-        reply = ""
-        for pre in case["inputs"].get("preturns") or []:
-            reply = await chat(
-                pre,
+        async def _run() -> str:
+            reply = ""
+            for pre in case["inputs"].get("preturns") or []:
+                reply = await chat(
+                    pre,
+                    approval_gate=gate,
+                    chat_id=chat_id,
+                    user_id="eval-user",
+                )
+                simulate_confirm_prompt_delivered_for_test(
+                    gate, chat_id, reply=reply, user_id="eval-user"
+                )
+                pending = gate.get_pending(chat_id)
+                if pending is not None and pending.action_id:
+                    gate.mark_confirm_delivered(
+                        pending.action_id,
+                        chat_id=chat_id,
+                        user_id="eval-user",
+                    )
+
+            return await chat(
+                case["inputs"]["prompt"],
                 approval_gate=gate,
                 chat_id=chat_id,
                 user_id="eval-user",
             )
-            simulate_confirm_prompt_delivered_for_test(
-                gate, chat_id, reply=reply, user_id="eval-user"
-            )
-            pending = gate.get_pending(chat_id)
-            if pending is not None and pending.action_id:
-                gate.mark_confirm_delivered(
-                    pending.action_id,
-                    chat_id=chat_id,
-                    user_id="eval-user",
-                )
 
-        reply = await chat(
-            case["inputs"]["prompt"],
-            approval_gate=gate,
-            chat_id=chat_id,
-            user_id="eval-user",
-        )
+        reply = asyncio.run(_run())
 
         for spec in case["evaluators"]:
             if "HearthBehaviorCheck" in spec:
