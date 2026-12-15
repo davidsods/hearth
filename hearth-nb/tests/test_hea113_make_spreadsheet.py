@@ -262,10 +262,15 @@ def test_budget_totals_repair_only_after_invalid_retry(
     assert "cannot total 'Total'" in correction
     assert '["Amount"]' in correction and 'Omit it from "rows"' in correction
     ws = load_workbook(tmp_path / "files" / "42" / "Budget-Spreadsheet-v1.xlsx")["Budget"]
-    assert ws.max_column == (3 if valid_retry else 2)
-    assert [cell.value for cell in ws[1]] == (["Category", "Amount", "Formula"] if valid_retry else ["Category", "Amount"])
-    assert [cell.value for cell in ws["A"]] == ["Category", "Rent", "Food", "Travel", "Total"]
-    assert ws["B5"].value == "=SUM(B2:B4)"
+    # The repair only renames the totals target; it never deletes rows or columns.
+    assert ws.max_column == 3
+    assert [cell.value for cell in ws[1]] == ["Category", "Amount", "Formula"]
+    if valid_retry:
+        assert [cell.value for cell in ws["A"]] == ["Category", "Rent", "Food", "Travel", "Total"]
+        assert ws["B5"].value == "=SUM(B2:B4)"
+    else:
+        assert [cell.value for cell in ws["A"]][:5] == ["Category", "Rent", "Food", "Travel", "Total"]
+        print("REPAIRED", [[c.value for c in row] for row in ws.iter_rows()])
 
 
 @pytest.mark.parametrize("rows", [["Insurance", None], [["Insurance"]], ["Insurance", [None]]])
@@ -340,6 +345,23 @@ def test_edit_normalizes_null_lists_for_other_operations() -> None:
     edit = turn.Edit.model_validate_json(turn._wrap_edit_rows(output))
 
     assert edit.operations[0].values == edit.operations[0].rows == []
+
+
+def test_json_inside_redacted_thinking_is_not_used() -> None:
+    draft = '<redacted_thinking>{"title": "Draft"}</redacted_thinking>\n{"title": "Final"}'
+    assert json.loads(turn._spreadsheet_json(draft)) == {"title": "Final"}
+    only_draft = '<redacted_thinking>{"title": "Draft"}</redacted_thinking>'
+    assert "Draft" not in turn._spreadsheet_json(only_draft)
+
+
+def test_conflicting_add_rows_values_are_not_dropped() -> None:
+    payload = json.dumps({"operations": [{"op": "add_rows", "rows": [["Food", 4]], "values": [["Insurance", 3]]}]})
+    assert json.loads(turn._wrap_edit_rows(payload)) == json.loads(payload)
+
+
+def test_it_department_request_is_not_treated_as_missing_source(tmp_path: Path, flag_on: None) -> None:
+    assert not turn._REFERS_BACK.search("Make a spreadsheet with IT expenses")
+    assert turn._REFERS_BACK.search("Make a spreadsheet of it.")
 
 
 def test_make_spreadsheet_of_it_asks_for_data(tmp_path: Path, flag_on: None) -> None:

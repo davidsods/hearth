@@ -60,8 +60,7 @@ _TOTAL_COLUMN = re.compile(
     _LEAD + r"add (?:a |the )?(?:totals? column|column (?:for|with) (?:the )?totals?)[.!]?\s*$", re.IGNORECASE
 )
 _REFERS_BACK = re.compile(
-    r"\b(?:this|these|that|those)\b|\b(?:of|from|with|about|turn|convert|put)\s+it\b",
-    re.IGNORECASE,
+    r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|with|about|turn|convert|put)\s+it\b"
 )
 
 _PROMPT = (
@@ -86,8 +85,10 @@ _EDIT_CORRECTION = (
 
 def _spreadsheet_json(content: str) -> str:
     """Unwrap model output and preserve the JSON object's original text."""
+    # Drop leading reasoning blocks only (including <redacted_thinking>) so a draft inside them is never used,
+    # while markup inside a JSON string is preserved.
     content = re.sub(
-        r"\A(?:\s*(?:<think>.*?</think>|```(?:json)?))+",
+        r"\A(?:\s*(?:<\s*(?:think|redacted_thinking)\s*>.*?</\s*(?:think|redacted_thinking)\s*>|```(?:json)?))+",
         "",
         content,
         flags=re.IGNORECASE | re.DOTALL,
@@ -132,7 +133,10 @@ def _wrap_edit_rows(content: str) -> str:
         if isinstance(values, list) and any(isinstance(cell, (list, dict)) for cell in values):
             if rows == [] and all(isinstance(row, list) for row in values):
                 op["rows"] = values
-            if "rows" in op:
+                op["values"] = []
+                changed = True
+            elif "rows" in op and values == rows:
+                # Drop the duplicate only when it repeats rows; conflicting data stays and fails validation.
                 op["values"] = []
                 changed = True
         if isinstance(rows, list) and rows and all(
@@ -164,22 +168,10 @@ def _repair_spec_totals(content: str) -> str | None:
         numeric = [col for col in columns if col.get("type") in ("number", "currency") or col.get("formula")]
         if len(numeric) != 1 or not isinstance(numeric[0].get("name"), str):
             continue
+        # Only rename the totals target. Do not delete rows or columns: a blank
+        # trailing Total row or Formula column may be something the user asked for.
         sheet["totals"] = [numeric[0]["name"]]
         changed = True
-
-        rows = sheet.get("rows", [])
-        if not isinstance(rows, list) or not all(isinstance(row, list) and len(row) == len(columns) for row in rows):
-            continue
-        # Strip only empty placeholders, preserving any populated cells.
-        if rows and isinstance(rows[-1][0], str) and rows[-1][0].lower() in ("total", "totals"):
-            if all(cell is None for cell in rows[-1][1:]):
-                rows.pop()
-        if columns[-1] == {"name": "Formula", "type": "text", "formula": None} and all(
-            row[-1] is None for row in rows
-        ):
-            columns.pop()
-            for row in rows:
-                row.pop()
     return json.dumps(data) if changed else None
 
 
