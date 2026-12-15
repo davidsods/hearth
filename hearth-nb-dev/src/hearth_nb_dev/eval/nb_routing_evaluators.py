@@ -31,10 +31,17 @@ def _case_flag_on(meta: dict[str, Any]) -> Iterator[None]:
 
 @dataclass
 class NbIntentRoutingExpectation(Evaluator):
-    """Assert the nb router's intent and, optionally, the tools its route allows."""
+    """Assert the nb router's intent and, optionally, the tools its route allows.
+
+    A route without an allowlist has an unknown offered set unless its profile
+    is "none". Unknown sets skip the maximum check and fail exact/subset checks.
+    """
 
     expected_intent: str = ""
     require_route_tools: list[str] = field(default_factory=list)
+    require_tool_count: int | None = None
+    max_tool_count: int | None = None
+    allowed_offered_tools: list[str] | None = None
 
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
         from hearth_nb.intent_router import TurnIntent, build_turn_route, classify_turn_intent
@@ -65,5 +72,25 @@ class NbIntentRoutingExpectation(Evaluator):
             if missing:
                 return EvaluationReason(
                     value=False, reason=f"route does not allow required tools {missing}"
+                )
+        offered = frozenset() if route.tool_profile == "none" else route.tool_allowlist
+        count = None if offered is None else len(offered)
+        if self.require_tool_count is not None and count != self.require_tool_count:
+            return EvaluationReason(
+                value=False,
+                reason=f"expected {self.require_tool_count} offered tools, got {count}",
+            )
+        if self.max_tool_count is not None and count is not None and count > self.max_tool_count:
+            return EvaluationReason(
+                value=False,
+                reason=f"expected at most {self.max_tool_count} offered tools, got {count}",
+            )
+        if self.allowed_offered_tools is not None:
+            if offered is None:
+                return EvaluationReason(value=False, reason="route's offered tools are unknown")
+            unexpected = sorted(set(offered).difference(self.allowed_offered_tools))
+            if unexpected:
+                return EvaluationReason(
+                    value=False, reason=f"route offers unexpected tools {unexpected}"
                 )
         return True

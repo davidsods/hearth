@@ -1,12 +1,11 @@
-# HEA-46: after install on a 24 GB+ Mac the running model is gpt-oss:20b.
-# Live Telegram round trip (Mac only). The lane must run the installed default
-# model; on a smaller Mac (llama3.2 fallback) the first case is expected to fail.
+# HEA-46: the installed default model is the one answering (Nanbeige4.3-3B; PR #404, no RAM tiers).
+# Live Telegram round trip (Mac only). gpt-oss:20b is only the HEARTH_OLLAMA_MODEL rollback.
 name: hea46-active-model
 repeats: 3
 cases:
   - name: hea46-what-model
     message: "Which model are you running on?"
-    expect_regex: '(?is)gpt-oss'
+    expect_regex: '(?is)nanbeige'
     max_latency_s: 120
     require_trace: true
   - name: hea46-plain-reply

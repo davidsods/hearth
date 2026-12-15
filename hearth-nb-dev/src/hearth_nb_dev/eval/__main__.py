@@ -256,6 +256,11 @@ def install_stub_flag_lifecycle() -> None:
         clear_permission_eval_fixture,
     )
     from hearth_nb_dev.eval.voice_fixture import apply_voice_eval_fixture, clear_voice_eval_fixture
+    from hearth_nb_dev.eval.document_evaluators import (
+        DocumentTextInProviderPromptCheck,
+        OllamaProviderRequestCheck,
+        capture_document_provider_requests,
+    )
     from hearth_nb_dev.eval.injection_scoring import set_injection_case_metadata
     from hearth_nb_dev.test_quality.case_flags import (
         apply_nb_case_feature_flags,
@@ -291,6 +296,13 @@ def install_stub_flag_lifecycle() -> None:
 
         async def setup(self) -> None:
             await super().setup()
+            self._nb_provider_capture = None
+            if any(
+                isinstance(ev, (DocumentTextInProviderPromptCheck, OllamaProviderRequestCheck))
+                for ev in self.case.evaluators
+            ):
+                self._nb_provider_capture = capture_document_provider_requests()
+                self._nb_provider_capture.__enter__()
             meta = self.case.metadata if isinstance(self.case.metadata, dict) else {}
             self._nb_stub_flag_backup = apply_nb_stub_capability_flags(meta, self.case.name or "")
             self._nb_feature_flag_backup = apply_nb_case_feature_flags(meta)
@@ -319,6 +331,7 @@ def install_stub_flag_lifecycle() -> None:
             set_injection_case_metadata(meta)
             self._nb_recorded_reply_token = None
             self._nb_in_process_recorded_reply_token = None
+            self._nb_fake_reply_configured = False
             if meta.get("nb_recorded_reply"):
                 from hearth_nb_dev.eval.nb_mock_replay import set_nb_recorded_reply_case
 
@@ -330,8 +343,16 @@ def install_stub_flag_lifecycle() -> None:
                     push_fake_ollama_recorded_reply,
                 )
 
-                self._nb_in_process_recorded_reply_token = arm_in_process_recorded_reply(meta)
+                # The in-process replay bypasses request construction.
+                if self._nb_provider_capture is None:
+                    self._nb_in_process_recorded_reply_token = arm_in_process_recorded_reply(meta)
                 push_fake_ollama_recorded_reply(str(raw_reply))
+                self._nb_fake_reply_configured = True
+            elif meta.get("nb_mock_quote_document"):
+                from hearth_nb_dev.eval.nb_mock_replay import push_fake_ollama_recorded_reply
+
+                push_fake_ollama_recorded_reply(None, quote_document=True)
+                self._nb_fake_reply_configured = True
 
         async def teardown(self, result: object = None) -> None:
             from hearth_nb_dev.eval.nb_mock_replay import (
@@ -340,7 +361,11 @@ def install_stub_flag_lifecycle() -> None:
                 reset_nb_recorded_reply_case,
             )
 
-            clear_fake_ollama_recorded_reply()
+            capture = getattr(self, "_nb_provider_capture", None)
+            if capture is not None:
+                capture.__exit__(None, None, None)
+            if getattr(self, "_nb_fake_reply_configured", False):
+                clear_fake_ollama_recorded_reply()
             reset_in_process_recorded_reply(
                 getattr(self, "_nb_in_process_recorded_reply_token", None)
             )
@@ -436,6 +461,11 @@ def install_nb_eval_runtime() -> None:
         pass
     from hearth_daemon.eval import evaluators as ev_mod
     from hearth_nb_dev.eval.apple_reminders_evaluators import AppleRemindersWriteCountCheck
+    from hearth_nb_dev.eval.document_evaluators import (
+        DocumentTextInProviderPromptCheck,
+        OllamaProviderRequestCheck,
+    )
+    from hearth_nb_dev.eval.reminder_evaluators import NbReminderStatusCheck
     from hearth_nb_dev.eval.shortcuts_evaluators import ShortcutRunCountCheck
     from hearth_nb_dev.eval.send_evaluators import OutboundSendCountCheck
 
@@ -445,6 +475,13 @@ def install_nb_eval_runtime() -> None:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(AppleRemindersWriteCountCheck)
     if OutboundSendCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(OutboundSendCountCheck)
+    for cls in (
+        DocumentTextInProviderPromptCheck,
+        OllamaProviderRequestCheck,
+        NbReminderStatusCheck,
+    ):
+        if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+            ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
     try:
         from hearth_nb_dev.eval.hea46_evaluators import BakeoffRamTierCheck
 

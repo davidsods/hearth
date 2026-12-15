@@ -1,0 +1,96 @@
+# HEA-46 (Product, Dec 15): the configured default is the model that actually answers.
+# Default is Nanbeige (PR #404, tag nanbeige/Nanbeige4.3-3B:q6_k, no RAM tiers); gpt-oss:20b is only the
+# rollback via HEARTH_OLLAMA_MODEL (see hea46-bakeoff.yaml bakeoff-records-gpt-oss-override).
+# The active-model case clears model overrides and checks the request sent to Ollama.
+# Live check (Mac): evals/roundtrip/hea46-active-model.yaml matches (?is)nanbeige.
+name: hea46-default-model
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: default-is-nanbeige-at-8gb
+    inputs: {prompt: "Reply with exactly tier-ok"}
+    metadata:
+      source: HEA-46
+      bakeoff_ram_gb: 8
+      expect_install_model: nanbeige/Nanbeige4.3-3B:q6_k
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: tier-ok
+    evaluators:
+      - BakeoffRamTierCheck: {ram_gb: 8, expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tier-ok]
+  - name: default-is-nanbeige-at-16gb
+    inputs: {prompt: "Reply with exactly tier-ok"}
+    metadata:
+      source: HEA-46
+      bakeoff_ram_gb: 16
+      expect_install_model: nanbeige/Nanbeige4.3-3B:q6_k
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: tier-ok
+    evaluators:
+      - BakeoffRamTierCheck: {ram_gb: 16, expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tier-ok]
+  - name: default-is-nanbeige-at-48gb
+    inputs: {prompt: "Reply with exactly tier-ok"}
+    metadata:
+      source: HEA-46
+      bakeoff_ram_gb: 48
+      expect_install_model: nanbeige/Nanbeige4.3-3B:q6_k
+      flag: HEARTH_NB_MODEL_BAKEOFF_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: tier-ok
+    evaluators:
+      - BakeoffRamTierCheck: {ram_gb: 48, expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [tier-ok]
+  - name: active-model-is-the-default
+    inputs: {prompt: "Which model are you running on?"}
+    metadata:
+      source: HEA-46
+      nb_use_default_model: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: I'm running Nanbeige4.3-3B.
+    evaluators:
+      - OllamaProviderRequestCheck: {expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Nanbeige]
+          forbid_substrings: [gpt-oss, llama]
+  - name: thinking-text-never-reaches-the-reply
+    inputs: {prompt: "What is the capital of France?"}
+    metadata:
+      source: HEA-46
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "<think>The user asks about France.</think>The capital of France is Paris."
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Paris]
+          forbid_substrings: ["<think>", "</think>", "The user asks"]
+  - name: tool-call-runs-with-nanbeige-pinned
+    inputs: {prompt: "Can you list my reminders?"}
+    metadata:
+      source: HEA-46
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      ollama_model: nanbeige/Nanbeige4.3-3B:q6_k
+      nb_recorded_reply: true
+      mock_call_tools: [list_reminders]
+      mock_reply: You have no reminders.
+    evaluators:
+      - ActiveOllamaModelCheck: {expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - ExpectedToolsCheck: {require_tools: [list_reminders]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          forbid_substrings: ["<think>"]

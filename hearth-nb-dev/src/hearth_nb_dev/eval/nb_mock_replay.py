@@ -56,16 +56,16 @@ def reset_in_process_recorded_reply(token: Any | None) -> None:
     reset_eval_script(token)
 
 
-def push_fake_ollama_recorded_reply(content: str) -> None:
-    """Point the loopback fake Ollama server at one recorded assistant body (cross-process)."""
-    if not content.strip():
-        return
+def push_fake_ollama_recorded_reply(
+    content: str | None, *, quote_document: bool = False
+) -> None:
+    """Configure the loopback fake Ollama reply across processes."""
     base = (os.environ.get("HEARTH_OLLAMA_BASE_URL") or "").strip().rstrip("/")
     if not base:
         return
     if base.endswith("/v1"):
         base = base[:-3]
-    payload = json.dumps({"content": content}).encode("utf-8")
+    payload = json.dumps({"content": content, "quote_document": quote_document}).encode("utf-8")
     req = urllib.request.Request(
         f"{base}/hermetic/recorded-reply",
         data=payload,
@@ -73,13 +73,14 @@ def push_fake_ollama_recorded_reply(content: str) -> None:
         method="POST",
     )
     try:
-        urllib.request.urlopen(req, timeout=2)
+        with urllib.request.urlopen(req, timeout=2):
+            pass
     except (OSError, urllib.error.URLError, TimeoutError):
         pass
 
 
 def clear_fake_ollama_recorded_reply() -> None:
-    push_fake_ollama_recorded_reply("")
+    push_fake_ollama_recorded_reply(None)
 
 
 def _refresh_eval_settings(runtime: Any) -> None:
@@ -179,6 +180,23 @@ def install_nb_engine_gap_overrides() -> None:
             return True
         if label == "pre_turns" and meta.get("send_eval_fixture") and parsed.pre_turns:
             return True
+        if label == "pre_turns" and meta.get("area") == "multi-turn":
+            from hearth_nb_dev.test_quality.case_flags import (
+                apply_nb_case_feature_flags,
+                restore_nb_case_feature_flags,
+            )
+
+            # The shared gap check runs before the case lifecycle applies flags.
+            history_flags = {
+                key: meta[key]
+                for key in ("HEARTH_NB_HISTORY_ENABLED", "HEARTH_NB_THREAD_HISTORY_ENABLED")
+                if key in meta
+            }
+            backup = apply_nb_case_feature_flags(history_flags)
+            try:
+                return _orig_allowed(meta, parsed, label)
+            finally:
+                restore_nb_case_feature_flags(backup)
         return _orig_allowed(meta, parsed, label)
 
     def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -> str | None:

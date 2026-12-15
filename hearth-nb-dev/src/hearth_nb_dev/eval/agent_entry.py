@@ -144,6 +144,9 @@ async def run_nb_full_agent_turn(
         or os.environ.get("HEARTH_OLLAMA_BASE_URL"),
         "HEARTH_OLLAMA_MODEL": daemon_settings.ollama_model,
     }
+    if meta.get("nb_use_default_model"):
+        env_keys["HEARTH_OLLAMA_MODEL"] = None
+        env_keys["HEARTH_OLLAMA_BASE_MODEL"] = None
     # Let nb resolve its RAM tier when the daemon context size was left at its default.
     fields_set = getattr(daemon_settings, "model_fields_set", None)
     num_ctx = getattr(daemon_settings, "ollama_num_ctx", None)
@@ -156,13 +159,15 @@ async def run_nb_full_agent_turn(
         env_keys["HEARTH_NB_GOALS_ENABLED"] = "1"
         env_keys["HEARTH_DATA_DIR"] = str(runtime.db_path.parent / "nb-goals")
     for key, value in env_keys.items():
-        if value is None:
-            continue
         prev[key] = os.environ.get(key)
-        os.environ[key] = str(value)
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = str(value)
     nb_settings: Any = None
     gate: Any = None
     previous_trace_id = ""
+    source_message_id = None
     hearth_db_prev = os.environ.get("HEARTH_HEARTH_DB")
     from hearth_nb_dev.test_quality.stub_flags import (
         apply_nb_stub_capability_flags,
@@ -251,13 +256,14 @@ async def run_nb_full_agent_turn(
                     prior_messages=prior or None,
                 )
             elif inbound_document is None:
+                source_message_id = f"eval:{chat_id}:{uuid.uuid4()}"
                 turn_call = chat(
                     prompt,
                     settings=nb_settings,
                     approval_gate=gate,
                     chat_id=chat_id,
                     prior_messages=prior,
-                    source_message_id=f"eval:{chat_id}:{uuid.uuid4()}",
+                    source_message_id=source_message_id,
                 )
             elif not nb_settings.document_qa_enabled:
                 # The flag-off stub reply must never be graded.
@@ -297,6 +303,10 @@ async def run_nb_full_agent_turn(
 
     turn = _turn_for_prompt(nb_settings, prompt, previous_trace_id)
     tools = _tool_list(turn.get("tools_invoked") if turn else None)
+    if source_message_id is not None and "add_reminder" in tools:
+        from pydantic_evals import set_eval_attribute
+
+        set_eval_attribute("nb_reminder_source_message_id", source_message_id)
     trace_id = str(turn.get("trace_id") or "") if turn else ""
     reply = reply or ""
     if trace_ctx is not None:
