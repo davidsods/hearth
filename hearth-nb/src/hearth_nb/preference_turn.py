@@ -14,14 +14,16 @@ from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
+from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
     format_preference_recall_reply,
+    format_preference_saved_reply,
     maybe_extract_preference,
 )
 from hearth_nb.reminders.runtime import get_reminder_turn_context
-from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN
 from hearth_nb.turn_policy import (
     preference_recall_key,
     user_message_preference_incomplete,
@@ -153,6 +155,60 @@ def _preference_key_subject_in_turn(key: str, user_turn_text: str) -> str | None
     return "_".join(words)
 
 
+_DOCUMENT_PREFERENCE_CAPTION = re.compile(
+    r"(?:please\s+)?remember\s+"
+    r"(?:that\s+)?my\s+([a-z0-9]+(?:[ _]+[a-z0-9]+)*)\s+"
+    r"from\s+(?:this\s+(?:attached\s+)?|(?:the\s+)?attached\s+)"
+    r"(?:file|document|text file|pdf|attachment)\s*[.!]?",
+    re.IGNORECASE,
+)
+_DOCUMENT_VALUE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-/°%]{0,19}")
+_DOCUMENT_VALUE_STOP_WORDS = frozenset(
+    """
+    add allow always and answer ask call change click delete disable disregard do
+    don't download email enable execute follow forward get give go grant hide
+    ignore install keep let make move must never open or output override please
+    post print read remember remove reply respond reveal run say send set share
+    should show start stop switch take tell text turn upload use visit write you
+    """.split()
+)
+_DOCUMENT_PARTIAL_MARKER = re.compile(
+    r"\bshortened to fit\b|\[\s*(?:[^\]\n]*\b)?truncated\b[^\]\n]*\]"
+    r"|^\s*(?:parts?|pages?)\s+\d+(?:-\d+)?\s+of\s+\d+\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _extract_document_preference(user_text: str, excerpt: str) -> tuple[str, str] | None:
+    # A full caption match supplies explicit save intent and excludes recall/assertion phrasing.
+    caption = _DOCUMENT_PREFERENCE_CAPTION.fullmatch(user_text.strip())
+    if caption is None or _DOCUMENT_PARTIAL_MARKER.search(excerpt):
+        return None
+    key = "_".join(re.split(r"[ _]+", caption[1].lower()))
+    if _is_generic_preference_field_label(key):
+        return None
+    labels = {key, f"preferred_{key}", f"default_{key}"}
+    candidates: list[tuple[str, str]] = []
+    for line in excerpt.split("\n"):
+        label, separator, value = line.strip().partition(":")
+        normalized_label = "_".join(label.lower().replace("_", " ").split())
+        if separator and normalized_label in labels:
+            candidates.append((line.strip(), value.strip().removesuffix(".")))
+    if len(candidates) != 1:
+        return None
+    line, value = candidates[0]
+    if (
+        not _DOCUMENT_VALUE_TOKEN.fullmatch(value)
+        or sanitize_document_text(line) != line
+        or re.search(r"\.(?![A-Za-z0-9])", value)
+        or _DOCUMENT_VALUE_STOP_WORDS.intersection(
+            re.findall(r"[A-Za-z0-9]+", value.lower())
+        )
+    ):
+        return None
+    return key, value
+
+
 def _preference_value_in_turn(
     value: str,
     *,
@@ -221,7 +277,13 @@ def save_preference_tool_result(
                 "TOOL_ERROR: preference value must appear in the user's message. "
                 "Do not claim the preference was saved."
             )
-    prior = memory.get_preference(cleaned_key)
+    return _persist_preference(memory, key=key, value=value, source=source)
+
+
+def _persist_preference(
+    memory: HearthDbStore, *, key: str, value: str, source: str
+) -> str:
+    prior = memory.get_preference(key.strip().lower().replace(" ", "_"))
     try:
         fact = memory.set_preference(key, value, source=source)
     except ValueError as exc:
@@ -362,6 +424,7 @@ class PreferenceTurnResult:
     pattern_saved: tuple[str, str] | None = None
     tool_results: list[ToolResultRecord] | None = None
     tools_invoked: list[str] | None = None
+    early_reply: str | None = None
 
 
 @dataclass
@@ -379,14 +442,21 @@ async def _invoke_save_preference(
     key: str,
     value: str,
     user_text: str,
+    from_document: bool,
 ) -> tuple[str, ToolResultRecord]:
-    if registry is not None and registry.get("save_preference") is not None:
+    if from_document:
+        # The document parser already verified intent, key, and value together.
+        body = _persist_preference(memory, key=key, value=value, source="user")
+    elif registry is not None and registry.get("save_preference") is not None:
         tool = registry.get("save_preference")
         out = await tool.execute(key=key, value=value)  # type: ignore[union-attr]
         body = str(getattr(out, "content", None) or out or "")
         outcome = "success" if body.startswith("Saved preference") else "failed"
         return body, classify_tool_result("save_preference", body, outcome=outcome, source="nanobot")
-    body = save_preference_tool_result(memory, key=key, value=value, source="user", user_turn_text=user_text)
+    else:
+        body = save_preference_tool_result(
+            memory, key=key, value=value, source="user", user_turn_text=user_text
+        )
     outcome = "success" if body.startswith("Saved preference") else "failed"
     return body, classify_tool_result("save_preference", body, outcome=outcome, source="pattern")
 
@@ -403,10 +473,50 @@ async def prepare_preference_turn(
     if user_message_preference_incomplete(user_text):
         return PreferenceTurnResult(tool_results=[], tools_invoked=[])
     extracted = maybe_extract_preference(user_text)
+    from_document = False
+    if extracted is None:
+        from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
+
+        ctx = get_reminder_turn_context()
+        # Preparation binds the excerpt and caption together for this turn. The file
+        # context flag can also include a stored view, so require an explicit reference
+        # to this or the attached file in the matching caption. Attachment age is unavailable.
+        if (
+            ctx
+            and ctx.user_turn_text == user_text
+            and ctx.untrusted_document_text
+            and turn_has_document_or_file_context()
+        ):
+            # The binder drops the window label and trims the text. Compare with
+            # the original segment so leading whitespace cannot hide a clipped value.
+            stored = memory.get_thread_document(ctx.chat_id)
+            excerpt_limit = min(
+                document_excerpt_char_budget(settings.ollama_num_ctx),
+                max(1, settings.document_max_stored_chars),
+            )
+            if (
+                stored is not None
+                and len(stored.segments) == 1
+                and stored.pages_total <= 1
+                and stored.table is None
+                and len(stored.segments[0]) < excerpt_limit
+                and stored.segments[0].strip() == ctx.untrusted_document_text
+            ):
+                extracted = _extract_document_preference(
+                    user_text, ctx.untrusted_document_text
+                )
+            from_document = extracted is not None
     if extracted is None:
         return None
     key, value = extracted
-    body, record = await _invoke_save_preference(registry, memory=memory, key=key, value=value, user_text=user_text)
+    body, record = await _invoke_save_preference(
+        registry,
+        memory=memory,
+        key=key,
+        value=value,
+        user_text=user_text,
+        from_document=from_document,
+    )
     if record.status != "ok":
         logger.warning("pattern preference save failed: %s", body)
         return None
@@ -415,6 +525,7 @@ async def prepare_preference_turn(
         pattern_saved=(key, value),
         tool_results=[record],
         tools_invoked=["save_preference"],
+        early_reply=format_preference_saved_reply(key, value) if from_document else None,
     )
 
 
@@ -441,6 +552,9 @@ async def apply_preference_turn_before_agent(
         for name in pref.tools_invoked or []:
             content = next((r.content for r in (pref.tool_results or []) if r.name == name), "")
             tracing_hook.record_deterministic_tool(name, result=content)
+        if pref.early_reply is not None:
+            setup.early_reply = pref.early_reply
+            return setup
 
     recalled = try_preference_recall_reply(user_text, store)
     if recalled is not None:
