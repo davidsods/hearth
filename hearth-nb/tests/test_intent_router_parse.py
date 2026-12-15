@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+
 from hearth_nb.intent_router import TurnIntent
 from hearth_nb.intent_router_models import turn_intent_from_router
-from hearth_nb.intent_router_ollama import parse_intent_router_output
+from hearth_nb.intent_router_ollama import classify_turn_intent_ollama, parse_intent_router_output
 
 _THINK_OPEN = "<" + "think" + ">"
 _THINK_CLOSE = "</" + "think" + ">"
@@ -36,3 +42,50 @@ def test_parse_json_with_trailing_reasoning_prose() -> None:
 def test_parse_garbage_returns_none() -> None:
     assert parse_intent_router_output("not json at all") is None
     assert parse_intent_router_output('{"intent":"reminder","confidence":0.9}') is None
+
+
+def test_parse_json_array_with_prose_returns_none() -> None:
+    raw = '[{"intent":"web_research","confidence":0.9}] trailing text'
+    assert parse_intent_router_output(raw) is None
+
+
+def test_parse_skips_decoy_brace_in_leading_prose() -> None:
+    raw = (
+        'Note: ignore {"intent":"reminder","confidence":0.99} '
+        '{"intent":"web_research","confidence":0.88}'
+    )
+    assert _turn_intent_from_router_text(raw) == TurnIntent.WEB_RESEARCH
+
+
+def test_classify_low_confidence_returns_none() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": json.dumps(
+                        {"intent": "web_research", "confidence": 0.2}
+                    )
+                }
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    settings = SimpleNamespace(
+        ollama_model="nanbeige/Nanbeige4.3-3B:q6_k",
+        ollama_num_ctx=8192,
+        ollama_base_url="http://127.0.0.1:11434/v1",
+    )
+
+    async def _run() -> TurnIntent | None:
+        try:
+            return await classify_turn_intent_ollama(
+                "search the web",
+                settings,
+                client=client,
+            )
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(_run()) is None

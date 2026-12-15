@@ -97,51 +97,54 @@ def _strip_code_fences(text: str) -> str:
     return stripped
 
 
-def _first_balanced_json_object(text: str) -> str | None:
-    start = text.find("{")
-    if start < 0:
-        return None
-    depth = 0
-    in_string = False
-    escape = False
-    quote = ""
-    for index in range(start, len(text)):
-        char = text[index]
-        if in_string:
-            if escape:
-                escape = False
-            elif char == "\\":
-                escape = True
-            elif char == quote:
-                in_string = False
-            continue
-        if char in {'"', "'"}:
-            in_string = True
-            quote = char
-            continue
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : index + 1]
+def _first_non_whitespace_char(text: str) -> str | None:
+    for char in text:
+        if not char.isspace():
+            return char
     return None
 
 
-def _json_payload_from_router_text(text: str) -> Any | None:
+def _validated_dict_from_router_text(text: str) -> dict[str, Any] | None:
     cleaned = _strip_code_fences(strip_redacted_thinking(text.strip()))
     if not cleaned:
         return None
-    try:
-        return json.loads(cleaned)
-    except json.JSONDecodeError:
-        fragment = _first_balanced_json_object(cleaned)
-        if fragment is None:
+    lead = _first_non_whitespace_char(cleaned)
+    if lead == "[":
+        return None
+    decoder = json.JSONDecoder()
+
+    def _accept(payload: Any) -> dict[str, Any] | None:
+        if not isinstance(payload, dict):
             return None
         try:
-            return json.loads(fragment)
-        except json.JSONDecodeError:
+            IntentRouterOutput.model_validate(payload)
+        except Exception:
             return None
+        return payload
+
+    if lead == "{":
+        try:
+            accepted = _accept(json.loads(cleaned))
+            if accepted is not None:
+                return accepted
+        except json.JSONDecodeError:
+            pass
+
+    index = 0
+    while index < len(cleaned):
+        brace = cleaned.find("{", index)
+        if brace < 0:
+            break
+        try:
+            payload, _end = decoder.raw_decode(cleaned, brace)
+        except json.JSONDecodeError:
+            index = brace + 1
+            continue
+        accepted = _accept(payload)
+        if accepted is not None:
+            return accepted
+        index = brace + 1
+    return None
 
 
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
@@ -149,7 +152,7 @@ def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
     if raw is None:
         return None
     if isinstance(raw, str):
-        payload = _json_payload_from_router_text(raw)
+        payload = _validated_dict_from_router_text(raw)
         if payload is None:
             return None
         raw = payload
