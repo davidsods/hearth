@@ -123,3 +123,9 @@ def test_env_config_channel_flags():
     content = env.read_text(encoding="utf-8")
     assert "HEARTH_CHANNEL_TELEGRAM_ENABLED" in content
     assert "HEARTH_CHANNEL_WHATSAPP_ENABLED" in content
+
+
+def test_env_config_strips_mail_fixture_lane_keys():
+    env = REPO_ROOT / "HearthApp/Hearth/EnvConfigStore.swift"
+    content = env.read_text(encoding="utf-8")
+    assert '"HEARTH_NB_TEST_DAEMON" || key == "HEARTH_NB_MAIL_FIXTURE"' in content

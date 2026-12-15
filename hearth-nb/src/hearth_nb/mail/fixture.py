@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import tempfile
 from pathlib import Path
@@ -46,7 +47,77 @@ def fixture_without_lane_message() -> str:
 
 
 def prod_hearth_app_support_dir() -> Path:
-    return Path.home() / "Library" / "Application Support" / "Hearth"
+    dirs = prod_hearth_app_support_dirs()
+    return dirs[0]
+
+
+def prod_hearth_app_support_dirs() -> tuple[Path, ...]:
+    """Canonical macOS Application Support Hearth dir from every home resolution."""
+    homes: list[Path] = [Path.home()]
+    try:
+        homes.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    except (KeyError, OSError):
+        pass
+    out: list[Path] = []
+    seen: set[str] = set()
+    for home in homes:
+        candidate = home / "Library" / "Application Support" / "Hearth"
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        key = _path_key_insensitive(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(resolved)
+    return tuple(out)
+
+
+def _path_key_insensitive(path: Path) -> str:
+    return str(path).replace("\\", "/").lower()
+
+
+def _existing_path_chain(path: Path) -> tuple[Path, ...]:
+    chain: list[Path] = []
+    current = path
+    while True:
+        if current.exists():
+            chain.append(current)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return tuple(chain)
+
+
+def _path_under_prod_case_insensitive(resolved: Path, prod: Path) -> bool:
+    res_key = _path_key_insensitive(resolved)
+    prod_key = _path_key_insensitive(prod)
+    if res_key == prod_key:
+        return True
+    prefix = prod_key.rstrip("/") + "/"
+    return res_key.startswith(prefix)
+
+
+def _samefile_as_prod(link: Path, prod: Path) -> bool:
+    if not link.exists() or not prod.exists():
+        return False
+    try:
+        if os.path.samefile(link, prod):
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def _fixture_data_dir_hits_prod(resolved: Path, prod: Path) -> bool:
+    if _path_under_prod_case_insensitive(resolved, prod):
+        return True
+    for existing in _existing_path_chain(resolved):
+        if _samefile_as_prod(existing, prod):
+            return True
+    return False
 
 
 def assert_fixture_data_dir_not_prod(data_dir: Path) -> None:
@@ -54,16 +125,16 @@ def assert_fixture_data_dir_not_prod(data_dir: Path) -> None:
         return
     try:
         resolved = Path(data_dir).expanduser().resolve()
-        prod = prod_hearth_app_support_dir().resolve()
     except OSError as exc:
         raise ValueError(
             f"cannot resolve HEARTH_DATA_DIR for fixture mail: {data_dir}"
         ) from exc
-    if resolved == prod or prod in resolved.parents:
-        raise ValueError(
-            "HEARTH_NB_MAIL_FIXTURE cannot use production Application Support "
-            f"Hearth data ({prod}); set HEARTH_DATA_DIR to a per-lane test path."
-        )
+    for prod in prod_hearth_app_support_dirs():
+        if _fixture_data_dir_hits_prod(resolved, prod):
+            raise ValueError(
+                "HEARTH_NB_MAIL_FIXTURE cannot use production Application Support "
+                f"Hearth data ({prod}); set HEARTH_DATA_DIR to a per-lane test path."
+            )
 
 
 def validate_mail_fixture_env(*, data_dir: Path | None = None) -> None:
