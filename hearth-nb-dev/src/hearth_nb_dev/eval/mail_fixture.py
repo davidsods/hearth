@@ -33,9 +33,22 @@ def _parse_row(item: Mapping[str, Any]) -> MailMessageRow:
     )
 
 
+def _activate_mail_fixture_lane() -> bool:
+    from hearth_nb.mail.fixture import mail_fixture_active, validate_mail_fixture_env
+    from hearth_nb.settings import get_settings, reload_settings
+
+    reset_mail_backend_for_tests()
+    reload_settings()
+    if mail_fixture_active():
+        validate_mail_fixture_env(data_dir=get_settings().data_dir)
+    return True
+
+
 def apply_mail_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     if not meta:
         return False
+    if meta.get("mail_fixture_lane"):
+        return _activate_mail_fixture_lane()
     raw = meta.get("mail_eval_messages")
     if raw is None:
         raw_perm = meta.get("mail_eval_permission")
