@@ -72,6 +72,8 @@ def test_nb_launch_wrapper_reads_env_without_sourcing_it() -> None:
     assert "literal KEY=value" in section
     assert "unset HEARTH_NB_CUTOVER" in section
     assert "unset HEARTH_NB_TEST_DAEMON" in section
+    assert "unset HEARTH_NB_MAIL_FIXTURE" in section
+    assert "HEARTH_NB_MAIL_FIXTURE" in section
     assert section.index('"${SUP}/.env"') < section.index("unset HEARTH_NB_CUTOVER")
     assert section.index("unset HEARTH_NB_CUTOVER") < section.index(
         'exec "${SUP}/venv-nb/bin/python"'
@@ -243,6 +245,7 @@ def test_nb_status_env_drops_dotenv_overrides() -> None:
         "HOME",
         "PYTHONPATH",
         "HEARTH_NB_TEST_DAEMON",
+        "HEARTH_NB_MAIL_FIXTURE",
         "HEARTH_NB_PRODUCTION_TOKEN",
         "HEARTH_LAUNCH_AGENT_LABEL",
         "HEARTH_ALLOWED_TEST_BOT_IDS",

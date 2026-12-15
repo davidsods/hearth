@@ -1,4 +1,5 @@
 # Telegram round trips for draft_reply (HEA-99). Mac + Mail automation + an email from Sam required.
+# Fixture lane (no shared Mail.app): HEARTH_NB_TEST_DAEMON=1 and HEARTH_NB_MAIL_FIXTURE=<abs path to evals/fixtures/mail/hea99-mailbox.json>.
 # After the run, check Mail > Drafts holds exactly one draft with the edited text.
 name: mail_draft
 repeats: 1
