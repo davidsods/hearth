@@ -21,6 +21,9 @@ def nb_lists_enabled() -> bool:
     return flag_env_value(HEARTH_NB_LISTS_ENABLED_ENV)
 
 
+_GROCERY_LIST_KEYS = ("groceries", "grocery", "grocery shopping")
+
+
 def _list_key(name: str) -> str:
     return name.strip().lower()
 
@@ -133,13 +136,19 @@ class SQLiteNamedListsStore:
             self._c.commit()
         return removed, label
 
-    def items_for_list(self, *, chat_id: str, list_name: str) -> tuple[list[str], str]:
+    def items_for_list(
+        self, *, chat_id: str, list_name: str, exact: bool = False
+    ) -> tuple[list[str], str]:
+        """Read a named list, including its grocery aliases by default."""
         key = _list_key(list_name)
+        keys = (key, None, None)
+        if not exact and key in _GROCERY_LIST_KEYS:
+            keys = _GROCERY_LIST_KEYS
         with self._lock:
             rows = self._c.execute(
-                "SELECT item_text, list_label FROM list_items WHERE chat_id=? AND list_key=? "
+                "SELECT item_text, list_label FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) "
                 "ORDER BY id",
-                (str(chat_id), key),
+                (str(chat_id), *keys),
             ).fetchall()
         if not rows:
             return [], list_name.strip() or key
@@ -150,7 +159,7 @@ class SQLiteNamedListsStore:
         key = _list_key(list_name)
         with self._lock:
             row = self._c.execute(
-                "SELECT list_label FROM list_items WHERE chat_id=? AND list_key=? LIMIT 1",
+                "SELECT list_label FROM list_items WHERE chat_id=? AND list_key=? ORDER BY id LIMIT 1",
                 (str(chat_id), key),
             ).fetchone()
             label = str(row["list_label"]) if row else (list_name.strip() or key)

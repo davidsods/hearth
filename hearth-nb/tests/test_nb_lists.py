@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,36 @@ def test_store_and_sanitize(tmp_path: Path) -> None:
     store.remove_items(chat_id="9", list_name="groceries", items=["eggs"])
     cleared, _ = store.clear_list(chat_id="9", list_name="groceries")
     assert cleared == 1
+
+
+def test_grocery_list_reads_include_all_aliases(tmp_path: Path) -> None:
+    with closing(SQLiteNamedListsStore(tmp_path / "lists.db")) as store:
+        store.add_items(chat_id="9", list_name="grocery", items=["milk"])
+        store.add_items(chat_id="9", list_name="groceries", items=["eggs"])
+        store.add_items(chat_id="9", list_name="grocery shopping", items=["flour"])
+
+        for name in ("grocery", "groceries", "grocery shopping"):
+            assert store.items_for_list(chat_id="9", list_name=name)[0] == ["milk", "eggs", "flour"]
+
+
+def test_clear_grocery_list_preserves_separate_groceries_list(tmp_path: Path) -> None:
+    with closing(SQLiteNamedListsStore(tmp_path / "lists.db")) as store:
+        store.add_items(chat_id="9", list_name="groceries", items=["eggs"])
+        store.add_items(chat_id="9", list_name="grocery", items=["milk"])
+
+        assert store.clear_list(chat_id="9", list_name="grocery") == (1, "grocery")
+        assert store.clear_list(chat_id="9", list_name="grocery") == (0, "grocery")
+        assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["eggs"]
+
+
+def test_remove_from_grocery_list_preserves_same_item_in_groceries(tmp_path: Path) -> None:
+    with closing(SQLiteNamedListsStore(tmp_path / "lists.db")) as store:
+        store.add_items(chat_id="9", list_name="groceries", items=["Milk"])
+        assert store.add_items(chat_id="9", list_name="grocery", items=["milk"])[0] == 1
+
+        assert store.remove_items(chat_id="9", list_name="grocery", items=["milk"])[0] == 1
+        assert store.remove_items(chat_id="9", list_name="grocery", items=["milk"])[0] == 0
+        assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["Milk"]
 
 
 def test_flag_default_on_env_off(monkeypatch: pytest.MonkeyPatch) -> None:

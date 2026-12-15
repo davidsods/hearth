@@ -20,7 +20,7 @@ from hearth_nb.action_journal import (
 )
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
 from hearth_nb.intent_router import TurnIntent, classify_turn_intent
-from hearth_nb.lists.runtime import reset_lists_store_for_tests
+from hearth_nb.lists.runtime import get_lists_store, reset_lists_store_for_tests
 from hearth_nb.preference_turn import forget_preference_tool_result, save_preference_tool_result
 from hearth_nb.reminders.runtime import (
     ParsedDue,
@@ -152,6 +152,65 @@ def test_list_add_remove_clear_undo(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     asyncio.run(clear.execute(list_name="groceries"))
     undo_clear = undo_newest_action(chat_id="9", data_dir=tmp_path / "data")
     assert "restored" in undo_clear.lower() and "groceries" in undo_clear.lower()
+
+
+def test_undo_grocery_list_add_preserves_same_item_in_groceries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    store = get_lists_store()
+    store.add_items(chat_id="9", list_name="groceries", items=["Milk"])
+    set_reminder_turn_context(
+        ReminderTurnContext(chat_id="9", user_turn_text="", source_message_id="l-add-grocery")
+    )
+    add = next(t for t in named_list_tools() if t.name == "add_to_list")
+    assert "Added 1" in str(asyncio.run(add.execute(list_name="grocery", items=["milk"])))
+
+    undo = undo_newest_action(chat_id="9", data_dir=tmp_path / "data")
+
+    assert "removed 1 item(s) from grocery" in undo.lower()
+    assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["Milk"]
+
+
+@pytest.mark.parametrize("list_name, other_name", [("grocery", "groceries"), ("groceries", "grocery")])
+@pytest.mark.parametrize(
+    "tool_name, arguments, expected_undo",
+    [
+        ("remove_from_list", {"items": ["milk", "Eggs"]}, "put back"),
+        ("clear_list", {}, "restored"),
+    ],
+)
+def test_undo_grocery_list_mutation_preserves_alias_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    list_name: str,
+    other_name: str,
+    tool_name: str,
+    arguments: dict[str, list[str]],
+    expected_undo: str,
+) -> None:
+    _env(monkeypatch, tmp_path)
+    monkeypatch.setenv("HEARTH_NB_UNDO_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    store = get_lists_store()
+    store.add_items(chat_id="9", list_name=other_name, items=["Eggs"])
+    store.add_items(chat_id="9", list_name=list_name, items=["Milk"])
+    set_reminder_turn_context(
+        ReminderTurnContext(chat_id="9", user_turn_text="", source_message_id="l-mutate-grocery")
+    )
+    tool = next(t for t in named_list_tools() if t.name == tool_name)
+    assert "1 item(s)" in str(asyncio.run(tool.execute(list_name=list_name, **arguments)))
+    assert store.items_for_list(chat_id="9", list_name=list_name)[0] == ["Eggs"]
+
+    undo = undo_newest_action(chat_id="9", data_dir=tmp_path / "data")
+
+    assert f"{expected_undo} 1 item(s)" in undo.lower()
+    assert undo.endswith(f"{list_name}.")
+    assert store.items_for_list(chat_id="9", list_name=list_name, exact=True)[0] == ["Milk"]
+    assert store.items_for_list(chat_id="9", list_name=other_name, exact=True)[0] == ["Eggs"]
+    assert store.items_for_list(chat_id="9", list_name=list_name)[0] == ["Eggs", "Milk"]
 
 
 def test_double_undo_and_nothing_left(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
