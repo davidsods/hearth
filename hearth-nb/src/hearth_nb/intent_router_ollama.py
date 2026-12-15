@@ -15,6 +15,8 @@ from hearth_nb.intent_router_models import (
     intent_router_json_schema,
     turn_intent_from_router,
 )
+from hearth_nb.ollama_defaults import is_nanbeige_model
+from hearth_nb.reply_sanitize import strip_redacted_thinking
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,49 @@ def _ollama_native_base(settings: Any) -> str:
     return f"http://{host}:{port}"
 
 
+def _router_system_prompt(*, schema: dict[str, Any], use_format: bool) -> str:
+    if use_format:
+        return _ROUTER_PROMPT
+    return (
+        f"{_ROUTER_PROMPT}\n\n"
+        "JSON schema (respond with JSON only, no markdown):\n"
+        f"{json.dumps(schema, separators=(',', ':'))}"
+    )
+
+
+def _chat_request_body(
+    settings: Any,
+    user_text: str,
+    schema: dict[str, Any],
+    *,
+    use_format: bool,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "model": settings.ollama_model,
+        "messages": [
+            {
+                "role": "system",
+                "content": _router_system_prompt(schema=schema, use_format=use_format),
+            },
+            {"role": "user", "content": user_text},
+        ],
+        "stream": False,
+        "options": {"num_ctx": settings.ollama_num_ctx},
+    }
+    if use_format:
+        body["format"] = schema
+    else:
+        body["think"] = False
+    return body
+
+
+def _format_schema_request_failed(resp: httpx.Response) -> bool:
+    if resp.status_code != 400:
+        return False
+    text = (resp.text or "").lower()
+    return "sampler" in text or "failed to initialize" in text
+
+
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
     """Validate router JSON; return None on malformed output."""
     if raw is None:
@@ -52,6 +97,11 @@ def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
         return None
 
 
+def _content_from_chat_response(data: dict[str, Any]) -> str:
+    content = (data.get("message") or {}).get("content", "")
+    return strip_redacted_thinking(str(content))
+
+
 async def classify_turn_intent_ollama(
     user_text: str,
     settings: Any,
@@ -63,27 +113,32 @@ async def classify_turn_intent_ollama(
     if not stripped:
         return None
     schema = intent_router_json_schema()
-    body = {
-        "model": settings.ollama_model,
-        "messages": [
-            {"role": "system", "content": _ROUTER_PROMPT},
-            {"role": "user", "content": stripped},
-        ],
-        "stream": False,
-        "format": schema,
-        "options": {"num_ctx": settings.ollama_num_ctx},
-    }
     url = f"{_ollama_native_base(settings)}/api/chat"
+    use_prompt_json = is_nanbeige_model(settings.ollama_model)
     owns_client = client is None
     if client is None:
         from hearth_nb.http_egress import httpx_client_extra_kwargs
 
         client = httpx.AsyncClient(timeout=30.0, **httpx_client_extra_kwargs(loopback=True))
     try:
-        resp = await client.post(url, json=body)
+        if use_prompt_json:
+            resp = await client.post(
+                url,
+                json=_chat_request_body(settings, stripped, schema, use_format=False),
+            )
+        else:
+            resp = await client.post(
+                url,
+                json=_chat_request_body(settings, stripped, schema, use_format=True),
+            )
+            if _format_schema_request_failed(resp):
+                resp = await client.post(
+                    url,
+                    json=_chat_request_body(settings, stripped, schema, use_format=False),
+                )
         resp.raise_for_status()
         data = resp.json()
-        content = (data.get("message") or {}).get("content", "")
+        content = _content_from_chat_response(data)
         parsed = parse_intent_router_output(content)
         if parsed is None:
             logger.warning("Ollama intent router returned invalid JSON")
