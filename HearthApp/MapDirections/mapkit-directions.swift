@@ -141,17 +141,25 @@ struct MapDirectionsCLI {
         var matches: [(placemark: MKPlacemark, location: CLLocation)] = []
 
         for item in items {
-            guard let name = item.name, let location = item.placemark.location else { continue }
+            let placemark = item.placemark
+            guard let name = item.name, let location = placemark.location else { continue }
             let nameWords = placeWords(name)
             guard !nameWords.isEmpty else { continue }
             if nameWords == queryWords || nameWords == airportName {
-                return item.placemark
+                return placemark
             }
-            let namePhrase = " " + nameWords.joined(separator: " ") + " "
-            if queryWordSet.isSubset(of: Set(nameWords)) ||
-                (nameWords.count > 1 && queryPhrase.contains(namePhrase)) {
-                matches.append((item.placemark, location))
+            let leftoverWords = queryWordSet.subtracting(nameWords)
+            if !leftoverWords.isEmpty {
+                let namePhrase = " " + nameWords.joined(separator: " ") + " "
+                guard nameWords.count > 1, queryPhrase.contains(namePhrase) else { continue }
+                let placemarkFields = [
+                    placemark.locality, placemark.subLocality, placemark.administrativeArea,
+                    placemark.subAdministrativeArea, placemark.country, placemark.name,
+                ]
+                let placemarkWords = Set(placemarkFields.compactMap { $0 }.flatMap(placeWords))
+                guard leftoverWords.isSubset(of: placemarkWords) else { continue }
             }
+            matches.append((placemark, location))
         }
 
         for (index, match) in matches.enumerated() {
