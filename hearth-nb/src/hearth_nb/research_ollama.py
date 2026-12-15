@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, TypeVar
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from hearth_nb.app import require_loopback_ollama_url
 
@@ -25,6 +26,48 @@ def _ollama_native_base(settings: Any) -> str:
     return f"http://{host}:{port}"
 
 
+def _format_schema_request_failed(resp: httpx.Response) -> bool:
+    """Nanbeige rejects JSON-schema formats with HTTP 400 'Failed to initialize samplers'."""
+    if resp.status_code != 400:
+        return False
+    text = (resp.text or "").lower()
+    return "sampler" in text or "failed to initialize" in text
+
+
+def _research_json_object(content: str, model_cls: type[T]) -> T:
+    """Validate the first usable JSON object after the last reasoning tag."""
+    start = 0
+    open_tags: list[str] = []
+    for tag in re.finditer(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", content, re.IGNORECASE):
+        closing, name = tag.group(1), tag.group(2).lower()
+        if closing:
+            start = tag.end()
+            if open_tags and open_tags[-1] == name:
+                open_tags.pop()
+        else:
+            open_tags.append(name)
+    if open_tags:
+        raise ValueError("unclosed research reasoning tag")
+
+    decoder = json.JSONDecoder()
+    json_start = re.compile(r"[{\[]")
+    while match := json_start.search(content, start):
+        if match.group() == "[":
+            raise ValueError("expected a research JSON object, got an array")
+        try:
+            candidate, start = decoder.raw_decode(content, match.start())
+        except json.JSONDecodeError:
+            start = match.end()
+            continue
+        if "$defs" in candidate or ("properties" in candidate and candidate.get("type") == "object"):
+            continue
+        try:
+            return model_cls.model_validate(candidate)
+        except ValidationError:
+            continue
+    raise ValueError("no valid research JSON object")
+
+
 async def ollama_json_chat(
     settings: Any,
     *,
@@ -36,16 +79,15 @@ async def ollama_json_chat(
     max_ctx: int = 4096,
     timeout_seconds: float = 60.0,
 ) -> T | None:
+    """Use the configured Ollama context, keeping max_ctx for call compatibility."""
     require_loopback_ollama_url(settings.ollama_base_url)
+    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     body = {
         "model": settings.ollama_model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
+        "messages": messages,
         "stream": False,
         "format": schema,
-        "options": {"num_ctx": min(settings.ollama_num_ctx, max_ctx)},
+        "options": {"num_ctx": settings.ollama_num_ctx},
     }
     url = f"{_ollama_native_base(settings)}/api/chat"
     owns = client is None
@@ -54,11 +96,19 @@ async def ollama_json_chat(
         client = httpx.AsyncClient(timeout=timeout)
     try:
         resp = await client.post(url, json=body, timeout=timeout)
+        if _format_schema_request_failed(resp):
+            del body["format"]
+            body["think"] = False
+            messages[0]["content"] = (
+                f"{system}\n\nJSON schema (respond with JSON only): {json.dumps(schema)}"
+            )
+            resp = await client.post(url, json=body, timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
         content = (data.get("message") or {}).get("content", "")
-        parsed = json.loads(content) if isinstance(content, str) else content
-        return model_cls.model_validate(parsed)
+        if isinstance(content, str):
+            return _research_json_object(content, model_cls)
+        return model_cls.model_validate(content)
     except Exception:
         logger.warning("research ollama JSON chat failed", exc_info=True)
         return None
