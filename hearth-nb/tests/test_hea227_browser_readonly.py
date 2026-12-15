@@ -709,6 +709,9 @@ def test_open_page_cue_flag_on_offers_browser_without_url(browser_flag_on: None)
         "Use your browser: open https://example.com, find the link on the page, "
         "open it, and tell me the title of the page you end up on.",
         "Use your browser to go to https://example.com",
+        "Use your browser and tell me the title",
+        "Find the page using your browser",
+        "Check https://example.com using the browser",
         "Open it in the browser and tell me the title",
         "Please go to example.com in your browser",
         "Browse to example.com in the browser",
@@ -740,6 +743,15 @@ def test_natural_browser_cue_offers_read_tools(browser_flag_on: None, text: str)
         "Try without using your browser",
         "Why is text blurry in the browser?",
         "What happens when I open it in the browser?",
+        "How do I use the browser?",
+        "how to use the browser",
+        "can I use the browser",
+        "Avoid using your browser to open https://example.com",
+        "Open this page while avoiding the browser",
+        "Open this page, but skip the browser",
+        "Open this page by fetching it rather than using your browser",
+        "Open this page with a fetch instead of the browser",
+        "Open this page with no browser",
     ],
 )
 def test_browser_mentions_do_not_select_browser_tools(browser_flag_on: None, text: str) -> None:

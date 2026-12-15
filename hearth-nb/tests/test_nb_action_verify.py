@@ -105,13 +105,15 @@ _BROWSER_PAGE_CLAIM = 'The page says "Documentation example domain".'
 
 
 @pytest.mark.parametrize("flag_enabled", [True, False])
+@pytest.mark.parametrize("body", ["Documentation example domain", "Hearth Tool Events\ntool_skipped"])
 def test_browser_open_page_text_backs_claim_when_enabled(
-    monkeypatch: pytest.MonkeyPatch, flag_enabled: bool
+    monkeypatch: pytest.MonkeyPatch, flag_enabled: bool, body: str
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1" if flag_enabled else "0")
-    page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
+    page = wrap_browser_page_for_tool(_BROWSER_URL, body)
     record = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
 
+    assert record.status == ("ok" if flag_enabled else "skipped")
     expected = _BROWSER_PAGE_CLAIM if flag_enabled else MSG_WEB
     assert finalize_turn_reply(
         _BROWSER_USER_TEXT, _BROWSER_PAGE_CLAIM, tool_results=[record]
@@ -144,14 +146,23 @@ def test_url_less_browser_failure_corrects_fabricated_title(
     ) == MSG_WEB
 
 
-@pytest.mark.parametrize("last_failed_tool", ["browser_find_links", "browser_read", "browser_open"])
+@pytest.mark.parametrize(
+    ("last_tool", "result", "status"),
+    [
+        ("browser_find_links", "TOOL_ERROR: Page unavailable.", "error"),
+        ("browser_read", "TOOL_ERROR: Page unavailable.", "error"),
+        ("browser_open", "TOOL_ERROR: Page unavailable.", "error"),
+        ("browser_find_links", "No links found on the page.", "ok"),
+    ],
+)
 def test_last_browser_failure_overrides_earlier_open_success(
-    monkeypatch: pytest.MonkeyPatch, last_failed_tool: str
+    monkeypatch: pytest.MonkeyPatch, last_tool: str, result: str, status: str
 ) -> None:
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
     opened = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
-    failed = classify_tool_result(last_failed_tool, "TOOL_ERROR: Page unavailable.")
+    failed = classify_tool_result(last_tool, result)
+    assert failed.status == status
     prompt = f"Open {_BROWSER_URL}, follow the link, and tell me the title"
     assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == MSG_WEB
     assert (

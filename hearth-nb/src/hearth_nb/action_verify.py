@@ -501,7 +501,11 @@ def classify_tool_result(
             cause="stub_or_disabled",
             research_url=url,
         )
-    if _wrapped_research_page(text):
+    if _wrapped_research_page(text) or (
+        name == "browser_open"
+        and low.startswith("opened ")
+        and _wrapped_research_page(text.partition("\n\n")[2])
+    ):
         return ToolResultRecord(
             name,
             text,
@@ -959,7 +963,14 @@ def _user_wants_files(text: str) -> bool:
 
 def _lookup_result_failed(record: ToolResultRecord) -> bool:
     return record.status in {"error", "skipped"} or (
-        record.status == "ok" and _negative_result(record.content)
+        record.status == "ok"
+        and (
+            _negative_result(record.content)
+            or (
+                record.name == "browser_find_links"
+                and record.content == "No links found on the page."
+            )
+        )
     )
 
 

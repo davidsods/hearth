@@ -19,3 +19,16 @@ cases:
       - NbIntentRoutingExpectation:
           expected_intent: web_research
           require_route_tools: [browser_open, browser_find_links]
+  - name: hea227-browser-how-to-question
+    inputs:
+      prompt: "How do I use the browser?"
+    metadata:
+      source: HEA-227
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ask me to open a page and tell me what you want to find."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools
