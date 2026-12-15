@@ -288,6 +288,7 @@ _IMPLICIT_WEB_SEARCH_VERB = re.compile(
     r"search\s+for"
     r"|google"
     r"|look\s+(?:for|into)"
+    r"|look\s+(?:it|that|this|them)\s+up\b"
     r"|find\s+out"
     r"|find\s+(?:me\s+)?(?:the|a|an|some|any|info|information|details|news|latest|current"
     r"|today'?s|tonight'?s|yesterday'?s|who|what|when|where|how|which|reviews?|prices?)\b"

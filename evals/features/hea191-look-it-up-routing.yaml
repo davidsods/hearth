@@ -1,0 +1,20 @@
+# HEA-191: a pronoun between "look" and "up" still requests web research.
+name: hea191-look-it-up-routing
+cases:
+  - name: look-it-up-routes-to-web-search
+    inputs:
+      prompt: "Who wrote Pride and Prejudice? Look it up."
+      hermetic_search_urls:
+        - https://hearth-eval-search.example/pride-and-prejudice
+      web_fixture_url: hearth-eval-search.example/pride-and-prejudice
+      web_fixture_html: "<main><p>Jane Austen wrote Pride and Prejudice.</p></main>"
+    metadata:
+      source: HEA-191
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Jane Austen wrote Pride and Prejudice."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [search_web]

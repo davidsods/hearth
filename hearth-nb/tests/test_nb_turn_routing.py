@@ -29,6 +29,28 @@ def test_classify_turn_intent_samples(text: str, intent: TurnIntent) -> None:
     assert classify_turn_intent(text) == intent
 
 
+@pytest.mark.parametrize(
+    ("text", "intent"),
+    [
+        ("Who wrote Pride and Prejudice? Look it up.", TurnIntent.WEB_RESEARCH),
+        ("look that up", TurnIntent.WEB_RESEARCH),
+        ("Can you look this up for me?", TurnIntent.WEB_RESEARCH),
+        ("look them up", TurnIntent.WEB_RESEARCH),
+        ("google it", TurnIntent.WEB_RESEARCH),
+        ("search for the capital of France", TurnIntent.WEB_RESEARCH),
+        ("Look at this photo", TurnIntent.QUESTION_NO_TOOLS),
+        ("I took a look at the report", TurnIntent.QUESTION_NO_TOOLS),
+        ("Let me look it over", TurnIntent.QUESTION_NO_TOOLS),
+        ("look it up in my files", TurnIntent.QUESTION_NO_TOOLS),
+        ("look it up in the folder on my Mac", TurnIntent.FILE_LOCAL),
+        ("She looks it up and down", TurnIntent.QUESTION_NO_TOOLS),
+        ("Who wrote Pride and Prejudice?", TurnIntent.QUESTION_NO_TOOLS),
+    ],
+)
+def test_classify_turn_intent_lookup_phrasing(text: str, intent: TurnIntent) -> None:
+    assert classify_turn_intent(text) == intent
+
+
 def test_exact_reply_route_uses_tool_profile_none() -> None:
     route = route_turn("Reply with exactly: hello")
     assert route.tool_profile == "none"
