@@ -32,14 +32,19 @@ ROUTINE = "routine"
 _MAX_DELIVERY_ATTEMPTS = 3
 _TOOLS: dict[str, Callable[[], bool]] = {"list_reminders": nb_reminders_enabled, "add_to_list": nb_lists_enabled}
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_PROPOSAL_PREFIX = re.compile(r"^(?:teach (?:yourself|hearth) a routine|make a routine|new routine): *", re.I)
+_PROPOSAL_SUFFIX = re.compile(r"(?:\. (?:make (?:that|it|this) a routine|enable it|turn it on|save it))+\Z", re.I)
 _SCHEDULE = re.compile(
     rf"every (?P<day>day|{'|'.join(_DAYS)})(?: at (?P<h>\d{{1,2}})(?::(?P<m>\d\d))? ?(?P<ap>am|pm)?)?,? (?P<action>.+)",
     re.I,
 )
 _TRIGGER = re.compile(r"when(?:ever)? i say [\"'“‘]?(?P<phrase>\w[\w \-]{0,39}?)[\"'”’]?,? (?P<action>(?:log|send|email|text|message|post|delete|clear|remove|run|buy|order|call|search|open)\b.*)", re.I)
 _SUMMARY = re.compile(r"(?:summari[sz]e|list|show me|send me|give me) (?:my |the )?(?:(?:this )?week'?s )?reminders(?: for the week)?", re.I)
-_LOG = re.compile(r"log (?:it|that)", re.I)
 _BLOCKED = re.compile(r"(?:send|email|text|message|post|delete|clear|remove|run|buy|order|call|search|open|log)\b", re.I)
+_LOG = re.compile(
+    rf"log (?:it|that)(?: as (?:a|an|my)(?: (?!(?:and|or|then) {_BLOCKED.pattern})\w+(?:-\w+)*){{1,4}})?",
+    re.I,
+)
 _LIST = re.compile(r"(?:(?:list|show)(?: me)? my|what are my) routines|what routines do i have", re.I)
 _HISTORY = re.compile(r"(?:show )?(?:my )?routine (?:log|history|runs)|what did my routines do", re.I)
 _MANAGE = re.compile(
@@ -213,7 +218,8 @@ class Routines:
             return self._manage(
                 m["verb"].lower(), m["name"], noun=m["noun"].lower(), chat_id=chat_id, message_id=message_id
             )
-        scheduled, trigger = _SCHEDULE.fullmatch(msg), _TRIGGER.fullmatch(msg)
+        proposal = _PROPOSAL_SUFFIX.sub("", _PROPOSAL_PREFIX.sub("", msg))
+        scheduled, trigger = _SCHEDULE.fullmatch(proposal), _TRIGGER.fullmatch(proposal)
         match = scheduled or trigger
         if match is None:
             return None

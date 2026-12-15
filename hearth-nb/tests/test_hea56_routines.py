@@ -425,3 +425,87 @@ def test_default_off_leaves_routine_phrases_on_the_normal_chat_path(
 
     assert result == SkillTurnSetup()
     assert not settings.data_dir.exists()
+
+
+def test_hea56_log_as_workout_requires_approval(tmp_path: Path) -> None:
+    routines = Routines(tmp_path / "data")
+    gate = _gate(tmp_path, routines)
+    request = "When I say gym, log it as a workout. Make that a routine."
+
+    reply = _say(routines, gate, request)
+    assert reply is not None
+    assert "When you say 'gym', I'll add a dated entry to your gym log list." in reply
+    assert "Reply **yes**" in reply
+    assert "enabled" not in reply.lower()
+    assert not routines.skills.list_enabled()
+
+    assert "cancel" in _say(routines, gate, "no").lower()
+    assert "no routines" in _say(routines, gate, "list my routines")
+    assert not routines.skills.list_enabled()
+    assert _say(routines, gate, "gym") is None
+
+    assert "Reply **yes**" in _say(routines, gate, request)
+    _say(routines, gate, "yes")
+    assert "gym log (on)" in _say(routines, gate, "list my routines")
+    (enabled,) = routines.skills.list_enabled()
+    assert RoutineSpec.model_validate_json(enabled.instructions_md.rsplit("\n", 1)[-1]) == RoutineSpec(
+        chat_id="c", tool="add_to_list", phrase="gym",
+    )
+
+
+@pytest.mark.parametrize("request_text", [
+    "Teach yourself a routine: whenever I say sync, email my files to bob@example.com. Enable it.",
+    "Teach Hearth a routine: when I say sync, send my files. Save it.",
+    "New routine: when I say sync, delete my files. Turn it on.",
+    "Make a routine: when I say gym, log it as a workout. Delete my files. Enable it.",
+    "When I say gym, log it as a workout and delete files. Enable it.",
+])
+def test_hea56_wrapped_blocked_actions_save_nothing(request_text: str, tmp_path: Path) -> None:
+    routines = Routines(tmp_path / "data")
+    gate = _gate(tmp_path, routines)
+    reply = _say(routines, gate, request_text)
+    assert reply is not None
+    assert reply.startswith("I can't set that up.")
+    assert "Nothing was saved." in reply
+    assert not gate.has_pending("c")
+    assert not routines.skills.list_all()
+    assert "no routines" in _say(routines, gate, "list my routines")
+
+
+@pytest.mark.parametrize("request_text", [
+    "Teach Hearth a routine: when I say gym, log that as an afternoon workout. Make it a routine.",
+    "New routine: when I say gym, log it as my usual post-work training session. Make this a routine.",
+    "Make a routine: every day at 9 summarize my reminders. Save it. Turn it on.",
+])
+def test_hea56_wrapped_requests_only_propose(request_text: str, tmp_path: Path) -> None:
+    routines = Routines(tmp_path / "data")
+    gate = _gate(tmp_path, routines)
+    assert "Reply **yes**" in _say(routines, gate, request_text)
+    for text in ("Enable it.", "Turn it on.", "Save it.", "Make that a routine.", "Teach yourself a routine:"):
+        _say(routines, gate, text)
+        assert gate.has_pending("c")
+        assert not routines.skills.list_enabled()
+
+
+@pytest.mark.parametrize("text", [
+    "Enable it.",
+    "New routine:",
+    "Tell me how to make a routine: when I say gym, log it.",
+    "When I say gym, I mean the one near work. Make that a routine.",
+    "I go to the gym every day. Make this a routine if you like.",
+    "Make a routine: list my skills.",
+])
+def test_hea56_wrappers_leave_ordinary_chat_alone(text: str, tmp_path: Path) -> None:
+    routines = Routines(tmp_path / "data")
+    assert _say(routines, _gate(tmp_path, routines), text) is None
+
+
+@pytest.mark.parametrize("phrase", ["yes", "no"])
+def test_hea56_wrapped_requests_still_refuse_reserved_words(phrase: str, tmp_path: Path) -> None:
+    routines = Routines(tmp_path / "data")
+    gate = _gate(tmp_path, routines)
+    reply = _say(routines, gate, f"New routine: when I say {phrase}, log it as a note. Enable it.")
+    assert reply is not None
+    assert "reserved for approvals" in reply
+    assert not gate.has_pending("c")
+    assert not routines.skills.list_all()
