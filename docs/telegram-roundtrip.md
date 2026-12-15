@@ -130,8 +130,8 @@ calls `run_lanes`:
 HEARTH_ALLOWED_TEST_BOT_IDS="<id>:hearth_test_davidsods_bot,<id>:hearth_test_1_davidsods_bot,<id>:hearth_test_2_davidsods_bot"
 ```
 
-Or fill in `ALLOWED_TEST_BOTS` in `hearth_daemon/roundtrip_daemon.py`; the env var cannot change an
-id set there. The single-bot `run` CLI still only checks the `@username` allowlist (it holds no bot
+Or fill in `ALLOWED_TEST_BOTS` in `hearth_nb/test_bot_token.py` (the harness reads that table; the frozen
+`hearth_daemon` copy no longer controls it); the env var cannot change an id set there. The single-bot `run` CLI still only checks the `@username` allowlist (it holds no bot
 token).
 
 ## Exit codes

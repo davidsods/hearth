@@ -12,7 +12,7 @@ import os
 import re
 
 from hearth_daemon.roundtrip_daemon import ALLOWED_IDS_ENV_VAR, ALLOWED_TEST_BOT_USERNAME, normalize_bot_username
-from hearth_nb.test_bot_token import ALLOWED_TEST_BOTS
+from hearth_nb import test_bot_token as _nb
 
 
 def assert_allowed_roundtrip_bot(bot: str) -> str:
@@ -21,15 +21,15 @@ def assert_allowed_roundtrip_bot(bot: str) -> str:
     if not cleaned:
         return f"@{ALLOWED_TEST_BOT_USERNAME}"
     name = normalize_bot_username(cleaned)
-    if name not in ALLOWED_TEST_BOTS:
-        allowed = ", ".join(f"@{item}" for item in ALLOWED_TEST_BOTS)
+    if name not in _nb.ALLOWED_TEST_BOTS:
+        allowed = ", ".join(f"@{item}" for item in _nb.ALLOWED_TEST_BOTS)
         raise ValueError(f"Round-trip harness only allows {allowed}; refusing to send messages to another bot.")
     return f"@{name}"
 
 
 def allowed_test_bot_ids() -> dict[int, str]:
     """Configured numeric id -> username. The env var fills gaps; it cannot change a set id."""
-    ids = dict(ALLOWED_TEST_BOTS)
+    ids = dict(_nb.ALLOWED_TEST_BOTS)
     bad = False
     for entry in os.environ.get(ALLOWED_IDS_ENV_VAR, "").split(","):
         if not entry.strip():

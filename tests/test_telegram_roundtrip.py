@@ -1197,7 +1197,7 @@ def test_lanes_fail_closed_without_configured_ids(
 ) -> None:
     monkeypatch.delenv("HEARTH_ALLOWED_TEST_BOT_IDS", raising=False)
     monkeypatch.setattr(
-        "hearth_daemon.roundtrip_daemon.ALLOWED_TEST_BOTS",
+        "hearth_nb.test_bot_token.ALLOWED_TEST_BOTS",
         dict.fromkeys(name.lstrip("@") for name in LANE_IDS.values()),
     )
     raw = LaneRaw([111])
