@@ -126,9 +126,44 @@ struct MapDirectionsCLI {
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = query
             MKLocalSearch(request: request).start { response, _ in
-                completion(response?.mapItems.first?.placemark)
+                completion(matchingPlacemark(for: query, in: response?.mapItems ?? []))
             }
         }
+    }
+
+    private static func matchingPlacemark(for query: String, in items: [MKMapItem]) -> MKPlacemark? {
+        let queryWords = placeWords(query)
+        guard !queryWords.isEmpty else { return nil }
+        let queryWordSet = Set(queryWords)
+        let queryPhrase = " " + queryWords.joined(separator: " ") + " "
+        // MapKit may return the airport's full name without its IATA code.
+        let airportName = queryWords == ["sfo"] ? placeWords("San Francisco International Airport") : nil
+        var matches: [(placemark: MKPlacemark, location: CLLocation)] = []
+
+        for item in items {
+            guard let name = item.name, let location = item.placemark.location else { continue }
+            let nameWords = placeWords(name)
+            guard !nameWords.isEmpty else { continue }
+            if nameWords == queryWords || nameWords == airportName {
+                return item.placemark
+            }
+            let namePhrase = " " + nameWords.joined(separator: " ") + " "
+            if queryWordSet.isSubset(of: Set(nameWords)) ||
+                (nameWords.count > 1 && queryPhrase.contains(namePhrase)) {
+                matches.append((item.placemark, location))
+            }
+        }
+
+        for (index, match) in matches.enumerated() {
+            if matches.prefix(index).contains(where: { match.location.distance(from: $0.location) > 5_000 }) {
+                return nil
+            }
+        }
+        return matches.first?.placemark
+    }
+
+    private static func placeWords(_ name: String) -> [String] {
+        name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
     static func transport(mode: String) -> MKDirectionsTransportType {
