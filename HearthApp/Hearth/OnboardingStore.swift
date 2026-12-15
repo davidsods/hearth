@@ -21,7 +21,7 @@ struct OnboardingStore {
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("hearth")
         var store = OnboardingStore(
             repoRootURL: defaultRepo,
-            ollamaModel: "hearth-llama3.2",
+            ollamaModel: "hearth-nanbeige-Nanbeige4.3-3B-q6_k",
             telegramToken: "",
             allowedChatIds: "",
             allowUnrestricted: devTest,

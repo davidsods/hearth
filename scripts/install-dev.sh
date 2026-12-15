@@ -186,12 +186,12 @@ if hint:
   fi
 }
 
-# Default assistant model by memory (HEA-46). Same tiers as
-# hearth-nb/src/hearth_nb/ollama_defaults.py: gpt-oss:20b on 24 GB or more,
-# llama3.2 below that. Prints: model, download GB, reason (one per line).
-HEARTH_GPT_OSS_MODEL="gpt-oss:20b"
-HEARTH_GPT_OSS_MIN_RAM_GB=24
-HEARTH_GPT_OSS_DOWNLOAD_GB=13
+# Default assistant model (matches hearth-nb/src/hearth_nb/ollama_defaults.py).
+# Nanbeige on every Mac; llama3.2 only when storage is too tight for the download.
+# Roll back: HEARTH_OLLAMA_BASE_MODEL=gpt-oss:20b or HEARTH_OLLAMA_MODEL=...
+# Prints: model, download GB, reason (one per line).
+HEARTH_DEFAULT_MODEL="nanbeige/Nanbeige4.3-3B:q6_k"
+HEARTH_DEFAULT_DOWNLOAD_GB=4
 HEARTH_LLAMA_MODEL="llama3.2"
 HEARTH_LLAMA_DOWNLOAD_GB=2
 
@@ -199,15 +199,11 @@ hearth_default_ollama_base_for_mac() {
   local ram_gb="${1:-0}" free_disk_gb="${2:-0}"
   [[ "${ram_gb}" =~ ^[0-9]+$ ]] || ram_gb=0
   [[ "${free_disk_gb}" =~ ^[0-9]+$ ]] || free_disk_gb=0
-  if (( ram_gb >= HEARTH_GPT_OSS_MIN_RAM_GB )); then
-    if (( free_disk_gb >= HEARTH_GPT_OSS_DOWNLOAD_GB + 1 )); then
-      printf '%s\n%s\n%s\n' "${HEARTH_GPT_OSS_MODEL}" "${HEARTH_GPT_OSS_DOWNLOAD_GB}" "ram_ok"
-      return 0
-    fi
-    printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "disk_low"
+  if (( free_disk_gb >= HEARTH_DEFAULT_DOWNLOAD_GB + 1 )); then
+    printf '%s\n%s\n%s\n' "${HEARTH_DEFAULT_MODEL}" "${HEARTH_DEFAULT_DOWNLOAD_GB}" "ok"
     return 0
   fi
-  printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "ram_low"
+  printf '%s\n%s\n%s\n' "${HEARTH_LLAMA_MODEL}" "${HEARTH_LLAMA_DOWNLOAD_GB}" "disk_low"
 }
 
 select_ollama_model_for_this_mac() {
@@ -219,6 +215,10 @@ select_ollama_model_for_this_mac() {
     # Base tag behind a Hearth variant name, as hearth_nb.ollama_defaults does.
     case "${HEARTH_OLLAMA_MODEL}" in
       hearth-gpt-oss-*) OLLAMA_BASE="gpt-oss:${HEARTH_OLLAMA_MODEL#hearth-gpt-oss-}" ;;
+      hearth-nanbeige-*-q6_k)
+        OLLAMA_BASE="nanbeige/${HEARTH_OLLAMA_MODEL#hearth-nanbeige-}"
+        OLLAMA_BASE="${OLLAMA_BASE%-q6_k}:q6_k"
+        ;;
       hearth-*-1b) OLLAMA_BASE="${HEARTH_OLLAMA_MODEL#hearth-}"; OLLAMA_BASE="${OLLAMA_BASE%-1b}:1b" ;;
       hearth-*) OLLAMA_BASE="${HEARTH_OLLAMA_MODEL#hearth-}" ;;
       *) OLLAMA_BASE="${HEARTH_OLLAMA_MODEL}" ;;
@@ -241,14 +241,13 @@ select_ollama_model_for_this_mac() {
   MODEL="${model}"
   export MODEL
   case "${reason}" in
-    ram_ok)
+    ok)
       log "Assistant model: ${model} (about ${size} GB download). This Mac has ${ram} GB of memory." ;;
     disk_low)
-      warn "This Mac has enough memory for ${HEARTH_GPT_OSS_MODEL}, Hearth's default model, but not enough free storage for its ${HEARTH_GPT_OSS_DOWNLOAD_GB} GB download."
+      warn "Hearth's default model (${HEARTH_DEFAULT_MODEL}) needs about ${HEARTH_DEFAULT_DOWNLOAD_GB} GB free to download; storage is tight on this Mac."
       log "Assistant model: ${model} (about ${size} GB download). It is smaller and less reliable with tools. Free up storage and run setup again to switch." ;;
     *)
-      warn "${HEARTH_GPT_OSS_MODEL}, Hearth's default model, needs ${HEARTH_GPT_OSS_MIN_RAM_GB} GB of memory. This Mac has ${ram} GB."
-      log "Assistant model: ${model} (about ${size} GB download). It is smaller and less reliable with tools." ;;
+      log "Assistant model: ${model} (about ${size} GB download)." ;;
   esac
 }
 

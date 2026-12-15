@@ -15,9 +15,10 @@ from urllib.request import urlopen
 
 PreflightOutcome = Literal["ready", "ready_smaller_model", "cannot_run"]
 
-DEFAULT_BASE_MODEL = "llama3.2"
+NANBEIGE_MODEL = "nanbeige/Nanbeige4.3-3B:q6_k"
+DEFAULT_BASE_MODEL = NANBEIGE_MODEL
 SMALLEST_MODEL = "llama3.2:1b"
-# HEA-46: gpt-oss:20b is the default on Macs with 24 GB or more (MVP model).
+# Roll back via HEARTH_OLLAMA_MODEL or HEARTH_OLLAMA_BASE_MODEL (e.g. gpt-oss:20b).
 GPT_OSS_MODEL = "gpt-oss:20b"
 
 # Approximate pull sizes (GiB) — documented in docs/test-on-your-mac.md.
@@ -35,13 +36,13 @@ class OllamaModelTier:
 # Largest first — pick_model walks this list.
 MODEL_TIERS: tuple[OllamaModelTier, ...] = (
     OllamaModelTier(
-        name=GPT_OSS_MODEL,
-        download_gib=13.0,
-        min_ram_gib=24,
-        label="gpt-oss 20B (default)",
+        name=NANBEIGE_MODEL,
+        download_gib=3.7,
+        min_ram_gib=8,
+        label="Nanbeige 4.3 3B (default)",
     ),
     OllamaModelTier(
-        name=DEFAULT_BASE_MODEL,
+        name="llama3.2",
         download_gib=2.0,
         min_ram_gib=12,
         label="Llama 3.2 (standard)",
@@ -350,9 +351,8 @@ def detect_ollama_model_installed(model_name: str) -> bool:
 
 
 def default_base_model_for_ram(ram_gib: int) -> str:
-    """HEA-46: the model this Mac's tier would install, before disk is considered."""
-    if ram_gib >= MODEL_TIERS[0].min_ram_gib:
-        return GPT_OSS_MODEL
+    """Default assistant base model before disk and RAM caps are applied."""
+    del ram_gib
     return DEFAULT_BASE_MODEL
 
 
