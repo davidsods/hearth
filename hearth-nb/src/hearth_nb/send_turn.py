@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -10,6 +13,7 @@ from hearth_nb.intent_router import TurnIntent
 if TYPE_CHECKING:
     from nanobot.agent.tools.registry import ToolRegistry
 
+    from hearth_nb.approvals import PendingAction
     from hearth_nb.integrity_hook import TurnIntegrityState
     from hearth_nb.tracing_hook import TracingHook
 
@@ -35,6 +39,68 @@ MSG_SEND_APPROVAL_OWNER_ONLY = (
     "Only the person who started this send can approve it. "
     "I did not send anything."
 )
+
+
+_MEDIA_CAPTION_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hearth_nb_media_caption_turn", default=False
+)
+
+
+@contextlib.contextmanager
+def media_caption_turn() -> Iterator[None]:
+    """Mark a document/photo caption turn: captions never approve an outbound send."""
+    token = _MEDIA_CAPTION_TURN.set(True)
+    try:
+        yield
+    finally:
+        _MEDIA_CAPTION_TURN.reset(token)
+
+
+def in_media_caption_turn() -> bool:
+    return _MEDIA_CAPTION_TURN.get()
+
+
+def parse_send_outbound_confirmation(text: str) -> bool | None:
+    """Reject tentative confirmations for outbound sends."""
+    if text.rstrip().endswith("?"):
+        return None
+    from hearth_nb.approvals import parse_confirmation
+
+    return parse_confirmation(text)
+
+
+def stale_send_confirm_reask(
+    *,
+    user_text: str,
+    pending: PendingAction,
+    message_id: int | None = None,
+    reply_to_message_id: int | None = None,
+    is_callback: bool = False,
+) -> str | None:
+    """Require Telegram approval to follow delivery and target the current draft."""
+    from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
+
+    bound = parse_bound_confirmation(user_text)
+    if bound is None:
+        return None
+    approved, bound_id = bound
+    if bound_id is None and parse_send_outbound_confirmation(user_text) is None:
+        return _shortcut_confirm_reply(pending)
+    if not approved:
+        return None
+    if reply_to_message_id is not None:
+        if reply_to_message_id not in pending.payload.get("send_confirm_message_ids", ()):
+            return _shortcut_confirm_reply(pending)
+        if is_callback:
+            return None
+    delivered_id = pending.payload.get("send_confirm_delivered_message_id")
+    if (
+        not isinstance(message_id, int)
+        or not isinstance(delivered_id, int)
+        or message_id <= delivered_id
+    ):
+        return _shortcut_confirm_reply(pending)
+    return None
 
 
 async def redraft_pending_send_from_edit(

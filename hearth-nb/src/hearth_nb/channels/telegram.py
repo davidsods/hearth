@@ -30,6 +30,7 @@ import shutil
 import signal
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -49,7 +50,7 @@ from hearth_nb.app import (
 )
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
-from hearth_nb.approvals import ApprovalGate
+from hearth_nb.approvals import ApprovalGate, pending_approval_owner_user_id
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_confirm import (
     LEGACY_CALLBACK_ANSWER,
@@ -100,6 +101,36 @@ def telegram_chat_allowed(
     if allowed:
         return chat_id in allowed
     return unrestricted
+
+
+def _reply_to_message_id(message: object, chat_id: int) -> int | None:
+    """Return 0 for an unknown reply target and None for a message without a reply."""
+    if getattr(message, "external_reply", None) is not None:
+        return 0
+    reply_to = getattr(message, "reply_to_message", None)
+    if reply_to is not None:
+        if getattr(reply_to, "chat_id", None) == chat_id:
+            return getattr(reply_to, "message_id", None) or 0
+        return 0
+    if any(
+        getattr(message, field, None) is not None
+        for field in ("quote", "reply_to_story", "reply_to_checklist_task_id")
+    ):
+        return 0
+    return None
+
+
+def _is_forwarded_message(message: object) -> bool:
+    return bool(getattr(message, "is_automatic_forward", False)) or any(
+        getattr(message, field, None) is not None
+        for field in (
+            "forward_origin",
+            "forward_from",
+            "forward_from_chat",
+            "forward_date",
+            "forward_sender_name",
+        )
+    )
 
 
 def _scrub(text: str, secrets: Sequence[str]) -> str:
@@ -179,6 +210,59 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
     "hearth_telegram_delivery_gate",
     default=None,
 )
+
+
+@dataclass
+class _SendConfirmDelivery:
+    """Find the Telegram chunk(s) that close a send-confirm prompt.
+
+    The closing line is the prompt's last line (its "Reply yes / Tap Do it"
+    instruction). Only the occurrences of that line that end an exact copy of
+    the stored prompt are approvable; other occurrences (e.g. the send handler's
+    own preview) are not. Chunks are counted in send order, so ``seen`` tracks
+    how many closing lines have gone out. ``closing`` is None when the line
+    can't identify the end of a complete prompt copy, so nothing is approvable.
+    """
+
+    approval_id: str
+    user_id: str | None
+    closing: str | None
+    buttons: list[list[str]]
+    prompt_ends: frozenset[int] = frozenset()
+    seen: int = 0
+
+    @classmethod
+    def for_content(
+        cls, approval_id: str, user_id: str | None, content: str, prompt: str,
+        buttons: list[list[str]],
+    ) -> _SendConfirmDelivery:
+        lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+        closing = lines[-1] if lines else None
+        # A draft that quotes the closing line makes the line ambiguous.
+        if closing is None or prompt.count(closing) != 1 or not prompt.endswith(closing):
+            return cls(approval_id, user_id, None, buttons)
+        ends: set[int] = set()
+        ordinal, start = 0, 0
+        while (idx := content.find(closing, start)) >= 0:
+            end = idx + len(closing)
+            if content[:end].endswith(prompt):
+                ends.add(ordinal)
+            ordinal, start = ordinal + 1, end
+        if not ends:
+            return cls(approval_id, user_id, None, buttons)
+        return cls(approval_id, user_id, closing, buttons, frozenset(ends))
+
+    def closes_prompt(self, chunk: str) -> bool:
+        if self.closing is None:
+            return False
+        count = chunk.count(self.closing)
+        first, self.seen = self.seen, self.seen + count
+        return any(i in self.prompt_ends for i in range(first, first + count))
+
+
+_SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = contextvars.ContextVar(
+    "hearth_send_confirm_delivery", default=None
+)
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 
 
@@ -208,15 +292,37 @@ class HearthTelegramChannel(TelegramChannel):
         from hearth_nb.approval_prompt import telegram_outbound_is_literal_approval_confirm
         from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
 
-        content = msg.content or ""
+        content = (msg.content or "").lstrip()
+        gate = _TELEGRAM_DELIVERY_GATE.get()
+        approval_id = msg.metadata.get("send_confirm_approval_id")
+        pending = gate.get_pending(msg.chat_id) if gate is not None and approval_id else None
+        prompt = (
+            str(pending.payload.get("confirm_prompt") or "").strip()
+            if pending is not None and pending.action_id == approval_id
+            else ""
+        )
         literal = telegram_outbound_is_literal_approval_confirm(
             content
         ) or telegram_outbound_is_literal_shortcut_confirm(content)
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
+        delivery = None
+        if approval_id:
+            # Record delivery under the draft owner, even when another member's
+            # message caused this reprint in a group chat.
+            owner = pending_approval_owner_user_id(pending) if prompt and pending else ""
+            delivery = _SendConfirmDelivery.for_content(
+                approval_id,
+                owner or msg.metadata.get("send_confirm_user_id"),
+                content,
+                prompt,
+                msg.buttons or [],
+            )
+        delivery_token = _SEND_CONFIRM_DELIVERY.set(delivery)
         try:
             await super().send(msg)
         finally:
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
+            _SEND_CONFIRM_DELIVERY.reset(delivery_token)
 
     async def send_goal_checkin(self, chat_id: str, body: str) -> None:
         from hearth_nb.goals import GoalDeliveryUnconfirmed
@@ -243,6 +349,16 @@ class HearthTelegramChannel(TelegramChannel):
         render_as_blockquote: bool = False,
         reply_markup: object = None,
     ) -> None:
+        send_confirm = _SEND_CONFIRM_DELIVERY.get()
+        closes_prompt = False
+        if send_confirm is not None:
+            closes_prompt = send_confirm.closes_prompt(text)
+            # Move Nanobot's single keyboard to the first closing chunk.
+            if closes_prompt and send_confirm.buttons:
+                reply_markup = reply_markup or self._build_keyboard(send_confirm.buttons)
+                send_confirm.buttons = []
+            else:
+                reply_markup = None
         if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
             app = self._require_app()
             sent = await self._call_with_retry(
@@ -253,10 +369,21 @@ class HearthTelegramChannel(TelegramChannel):
                 reply_markup=reply_markup,
                 **(thread_kwargs or {}),
             )
+            message_id = getattr(sent, "message_id", None)
+            gate = _TELEGRAM_DELIVERY_GATE.get()
+            # Only a closing chunk is a reply target and completes delivery.
+            if (
+                closes_prompt and send_confirm is not None
+                and gate is not None and message_id is not None
+            ):
+                gate.mark_confirm_delivered(
+                    send_confirm.approval_id,
+                    chat_id=str(chat_id),
+                    user_id=send_confirm.user_id,
+                    message_ids=[int(message_id)],
+                )
             self._store_confirm_message_from_send(
-                chat_id=chat_id,
-                message_id=getattr(sent, "message_id", None),
-                reply_markup=reply_markup,
+                chat_id=chat_id, message_id=message_id, reply_markup=reply_markup
             )
             return
         await super()._send_text(
@@ -391,6 +518,7 @@ class HearthTelegramChannel(TelegramChannel):
             return
         label = str(query.data or "")
         tapping_user = str(getattr(user, "id", chat_id))
+        forwarded = _is_forwarded_message(message)
         if nb_confirm_buttons_enabled():
             parsed = parse_approval_callback_data(label)
             if parsed is not None:
@@ -402,11 +530,25 @@ class HearthTelegramChannel(TelegramChannel):
                     approved=approved,
                     approval_id=approval_id,
                     message_id=getattr(message, "message_id", None),
+                    telegram_forwarded=forwarded,
                 )
+                pending = gate.get_pending(str(chat_id))
+                meta = {}
+                if pending is not None and pending.action_type == "send_outbound_message":
+                    meta = {
+                        "send_confirm_approval_id": pending.action_id,
+                        "send_confirm_user_id": tapping_user,
+                    }
                 await query.answer()
-                await self.send(
-                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
-                )
+                gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
+                try:
+                    await self.send(
+                        OutboundMessage(
+                            channel="telegram", chat_id=str(chat_id), content=reply, metadata=meta
+                        )
+                    )
+                finally:
+                    _TELEGRAM_DELIVERY_GATE.reset(gate_token)
                 with contextlib.suppress(BadRequest):
                     await query.edit_message_reply_markup(reply_markup=None)
                 return
@@ -419,7 +561,9 @@ class HearthTelegramChannel(TelegramChannel):
             content=label,
             metadata={
                 "is_callback": True,
+                "telegram_forwarded": forwarded,
                 "button_label": label,
+                "reply_to_message_id": getattr(message, "message_id", 0),
                 "user_id": getattr(user, "id", None),
             },
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
@@ -596,8 +740,9 @@ class HearthTelegramChannel(TelegramChannel):
         if not text or text.startswith("/"):
             return
         reply_target_text: str | None = None
-        reply_to = getattr(message, "reply_to_message", None)
-        if reply_to is not None:
+        reply_to_id = _reply_to_message_id(message, int(chat_id))
+        if reply_to_id:
+            reply_to = getattr(message, "reply_to_message", None)
             reply_target_text = str(
                 getattr(reply_to, "text", None) or getattr(reply_to, "caption", None) or ""
             ).strip() or None
@@ -606,6 +751,10 @@ class HearthTelegramChannel(TelegramChannel):
             "message_id": getattr(message, "message_id", None),
             "user_id": getattr(user, "id", None),
         }
+        if _is_forwarded_message(message):
+            meta["telegram_forwarded"] = True
+        if reply_to_id is not None:
+            meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
             meta["message_thread_id"] = topic
         if reply_target_text:
@@ -660,6 +809,11 @@ class HearthTelegramChannel(TelegramChannel):
                 return
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
             meta["message_id"] = getattr(message, "message_id", None)
+            meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
+            if _is_forwarded_message(message):
+                meta["telegram_forwarded"] = True
+            if (reply_to_id := _reply_to_message_id(message, chat_id)) is not None:
+                meta["reply_to_message_id"] = reply_to_id
             await self._handle_message(
                 sender_id=str(chat_id),
                 chat_id=str(chat_id),
@@ -1004,7 +1158,15 @@ async def _deliver_turn_body(
     integrity_out: list | None,
     prior_messages: list[tuple[str, str]] | None,
 ) -> None:
-    if gate.has_pending(chat_id):
+    from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
+
+    confirmation = parse_bound_confirmation(message.content)
+    uncertain_confirmation = meta.get("voice_low_confidence") and confirmation is not None
+    forwarded_approval = (
+        meta.get("telegram_forwarded") and confirmation is not None and confirmation[0]
+    )
+    # chat() checks approvals again, even if there is no pending approval here.
+    if gate.has_pending(chat_id) or forwarded_approval:
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1015,10 +1177,42 @@ async def _deliver_turn_body(
             )
         )
         pending_before = gate.get_pending(chat_id)
+        send_pending = (
+            pending_before is not None
+            and pending_before.action_type == "send_outbound_message"
+        )
+        decision: str | None = None
         try:
-            decision = gate.handle_user_reply(
-                chat_id, message.content, user_id=approval_user_id
-            )
+            if forwarded_approval:
+                if pending_before is not None:
+                    decision = _shortcut_confirm_reply(pending_before)
+            elif send_pending and pending_before is not None:
+                from hearth_nb.send_turn import redraft_pending_send_from_edit
+
+                if uncertain_confirmation:
+                    decision = _shortcut_confirm_reply(pending_before)
+                else:
+                    decision = await redraft_pending_send_from_edit(
+                        message.content,
+                        pending=pending_before,
+                        approval_gate=gate,
+                        chat_id=chat_id,
+                        acting_user_id=approval_user_id,
+                    )
+            if not send_pending and not forwarded_approval and (
+                pending_before is not None or not uncertain_confirmation
+            ):
+                decision = gate.handle_user_reply(chat_id, message.content, user_id=approval_user_id)
+            elif (
+                send_pending and decision is None and confirmation is not None
+            ):
+                decision = gate.handle_user_reply(
+                    chat_id,
+                    message.content,
+                    user_id=approval_user_id,
+                    telegram_message_ids=(meta.get("message_id"), meta.get("reply_to_message_id")),
+                    telegram_callback=bool(meta.get("is_callback")),
+                )
         finally:
             set_reminder_turn_context(None)
         if decision:
@@ -1030,6 +1224,10 @@ async def _deliver_turn_body(
             confirm_approval_id = (
                 str(pending_for_confirm.action_id) if pending_for_confirm else ""
             )
+            send_confirm = (
+                pending_for_confirm is not None
+                and pending_for_confirm.action_type == "send_outbound_message"
+            )
             try:
                 await channel.send(
                     OutboundMessage(
@@ -1037,6 +1235,8 @@ async def _deliver_turn_body(
                         chat_id=chat_id,
                         content=decision,
                         buttons=approval_reply_buttons(gate, chat_id),
+                        metadata={"send_confirm_approval_id": confirm_approval_id}
+                        if send_confirm else {},
                     )
                 )
             except Exception:
@@ -1044,16 +1244,31 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            sent_buttons = approval_reply_buttons(gate, chat_id)
-            mark_confirm_delivered_after_send(
-                gate,
+            if not send_confirm:
+                mark_confirm_delivered_after_send(
+                    gate,
+                    chat_id,
+                    confirm_approval_id,
+                    user_id=approval_user_id,
+                    sent_text=decision,
+                    buttons=approval_reply_buttons(gate, chat_id),
+                )
+            remember_channel_turn(
+                settings,
                 chat_id,
-                confirm_approval_id,
-                user_id=approval_user_id,
-                sent_text=decision,
-                buttons=sent_buttons,
+                message.content,
+                decision,
+                redact_send_history=send_pending,
             )
-            remember_channel_turn(settings, chat_id, message.content, decision)
+            return
+        if not send_pending:
+            return
+    if uncertain_confirmation:
+        # chat() checks approvals again. A draft could have arrived in the meantime.
+        await channel.send(OutboundMessage(
+            channel="telegram", chat_id=chat_id,
+            content="I might have misheard. Please try again or type your reply.",
+        ))
         return
     deliveries: list[str] = []
     progress: TelegramTurnProgress | None = None
@@ -1128,6 +1343,10 @@ async def _deliver_turn_body(
     confirm_approval_id = (
         str(pending_for_confirm.action_id) if pending_for_confirm else ""
     )
+    send_confirm = (
+        pending_for_confirm is not None
+        and pending_for_confirm.action_type == "send_outbound_message"
+    )
     heard = (meta or {}).get("voice_heard_for_note")
     if isinstance(heard, str) and heard.strip():
         from hearth_nb.voice.telegram_voice import low_confidence_prefix
@@ -1141,20 +1360,22 @@ async def _deliver_turn_body(
                 chat_id=chat_id,
                 content=reply,
                 buttons=approval_reply_buttons(gate, chat_id),
+                metadata={"send_confirm_approval_id": confirm_approval_id}
+                if send_confirm else {},
             )
         )
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
-    outbound_buttons = approval_reply_buttons(gate, chat_id)
-    mark_confirm_delivered_after_send(
-        gate,
-        chat_id,
-        confirm_approval_id,
-        user_id=approval_user_id,
-        sent_text=reply,
-        buttons=outbound_buttons,
-    )
+    if not send_confirm:
+        mark_confirm_delivered_after_send(
+            gate,
+            chat_id,
+            confirm_approval_id,
+            user_id=approval_user_id,
+            sent_text=reply,
+            buttons=approval_reply_buttons(gate, chat_id),
+        )
 
 
 async def dispatch_inbound_once(

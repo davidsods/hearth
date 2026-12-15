@@ -243,6 +243,7 @@ def install_stub_flag_lifecycle() -> None:
         apply_shortcuts_eval_fixture,
         clear_shortcuts_eval_fixture,
     )
+    from hearth_nb_dev.eval.send_fixture import apply_send_eval_fixture, clear_send_eval_fixture
     from hearth_nb_dev.eval.google_fixture import apply_google_eval_fixture, clear_google_eval_fixture
     from hearth_nb_dev.eval.mail_fixture import apply_mail_eval_fixture, clear_mail_eval_fixture
     from hearth_nb_dev.eval.notes_fixture import apply_notes_eval_fixture, clear_notes_eval_fixture
@@ -286,6 +287,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_voice_fixture: bool = False
         _nb_meeting_prep_fixture: bool = False
         _nb_google_fixture: bool = False
+        _nb_send_fixture: bool = False
 
         async def setup(self) -> None:
             await super().setup()
@@ -305,6 +307,7 @@ def install_stub_flag_lifecycle() -> None:
             self._nb_voice_fixture = apply_voice_eval_fixture(meta)
             self._nb_meeting_prep_fixture = apply_meeting_prep_eval_fixture(meta)
             self._nb_google_fixture = apply_google_eval_fixture(meta)
+            self._nb_send_fixture = apply_send_eval_fixture(meta)
             if self._nb_browser_fixture:
                 from hearth_nb_dev.eval.browser_fixture import browser_eval_prompt_base_url
 
@@ -386,6 +389,9 @@ def install_stub_flag_lifecycle() -> None:
             if self._nb_google_fixture:
                 clear_google_eval_fixture()
                 self._nb_google_fixture = False
+            if self._nb_send_fixture:
+                clear_send_eval_fixture()
+                self._nb_send_fixture = False
             restore_nb_case_feature_flags(self._nb_feature_flag_backup)
             self._nb_feature_flag_backup = None
             restore_nb_stub_capability_flags(self._nb_stub_flag_backup)
@@ -431,11 +437,14 @@ def install_nb_eval_runtime() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
     from hearth_nb_dev.eval.apple_reminders_evaluators import AppleRemindersWriteCountCheck
     from hearth_nb_dev.eval.shortcuts_evaluators import ShortcutRunCountCheck
+    from hearth_nb_dev.eval.send_evaluators import OutboundSendCountCheck
 
     if ShortcutRunCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(ShortcutRunCountCheck)
     if AppleRemindersWriteCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(AppleRemindersWriteCountCheck)
+    if OutboundSendCountCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+        ev_mod.CUSTOM_EVALUATOR_TYPES.append(OutboundSendCountCheck)
     try:
         from hearth_nb_dev.eval.hea46_evaluators import BakeoffRamTierCheck
 

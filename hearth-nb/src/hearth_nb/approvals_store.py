@@ -410,6 +410,28 @@ class ApprovalsStore:
             )
             self._conn.commit()
 
+    @staticmethod
+    def record_confirm_delivery(
+        extra: dict[str, Any],
+        delivered_at: str,
+        message_ids: list[int] | None,
+    ) -> bool:
+        """Mark the prompt delivered; ``message_ids`` are Telegram closing chunks.
+
+        The earliest closing chunk id is the bare-yes cutoff.
+        """
+        if extra.get("confirm_shown") is True and not message_ids:
+            return False
+        extra["confirm_shown"] = True
+        if not extra.get("confirm_delivered_at"):
+            extra["confirm_delivered_at"] = delivered_at
+        if message_ids:
+            ids = extra.get("send_confirm_message_ids", [])
+            reply_ids = list(dict.fromkeys([*ids, *message_ids]))
+            extra["send_confirm_message_ids"] = reply_ids
+            extra["send_confirm_delivered_message_id"] = min(reply_ids)
+        return True
+
     def mark_confirm_delivered_if_pending(
         self,
         approval_id: str,
@@ -417,6 +439,7 @@ class ApprovalsStore:
         chat_id: str,
         user_id: str,
         delivered_at: str,
+        message_ids: list[int] | None = None,
     ) -> bool:
         with self._lock:
             raw = self._conn.execute(
@@ -434,10 +457,8 @@ class ApprovalsStore:
             extra = json.loads(str(raw["extra_json"]))
             if not isinstance(extra, dict):
                 extra = {}
-            if extra.get("confirm_shown") is True:
+            if not self.record_confirm_delivery(extra, delivered_at, message_ids):
                 return False
-            extra["confirm_shown"] = True
-            extra["confirm_delivered_at"] = delivered_at
             cur = self._conn.execute(
                 "UPDATE approvals SET extra_json=? WHERE id=? AND status=? "
                 "AND chat_id=? AND user_id=?",

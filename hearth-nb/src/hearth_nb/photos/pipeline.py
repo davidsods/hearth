@@ -164,18 +164,21 @@ async def deliver_inbound_photo_turn(
     base_route = route_turn(user_text)
     turn_route = document_turn_route(base_route, user_text)
     task_message = user_messages_for_image_turn(image_block=block, user_text=user_text)[1]
+    from hearth_nb.send_turn import media_caption_turn
+
     try:
-        return await chat(
-            user_text,
-            settings=settings,
-            uploaded_file_context=block,
-            model_user_text=task_message,
-            turn_route=turn_route,
-            chat_id=chat_id,
-            trace_channel="telegram",
-            approval_gate=approval_gate,
-            source_message_id=msg_id,
-        )
+        with media_caption_turn():
+            return await chat(
+                user_text,
+                settings=settings,
+                uploaded_file_context=block,
+                model_user_text=task_message,
+                turn_route=turn_route,
+                chat_id=chat_id,
+                trace_channel="telegram",
+                approval_gate=approval_gate,
+                source_message_id=msg_id,
+            )
     except Exception:
         logger.exception("photo chat failed")
         return _PHOTO_TURN_FAILURE

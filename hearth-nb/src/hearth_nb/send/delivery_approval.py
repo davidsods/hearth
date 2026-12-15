@@ -159,19 +159,30 @@ def _approval_claim_allows_delivery(approval_id: str, payload_hash: str) -> bool
 
 
 def _persisted_approval_allows_delivery(approval_id: str, payload_hash: str) -> bool:
-    from hearth_nb.approvals_store import ApprovalStatus, ApprovalsStore
+    from hearth_nb.approvals_store import ApprovalStatus
 
     try:
-        store = ApprovalsStore.open()
+        data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+        from hearth_nb.store.db import get_hearth_db
+
+        handle = get_hearth_db(data_dir)
+        raw = handle.conn.execute(
+            "SELECT status, args_json FROM approvals WHERE id=?",
+            (str(approval_id),),
+        ).fetchone()
     except Exception:
         return False
-    row = store.get_by_id(str(approval_id))
-    if row is None:
+    if raw is None:
         return False
-    if row.status not in {ApprovalStatus.APPROVED.value, ApprovalStatus.EXECUTED.value}:
+    if str(raw[0]) not in {ApprovalStatus.APPROVED.value, ApprovalStatus.EXECUTED.value}:
         return False
     try:
-        expected = payload_hash_for_tool_args(dict(row.args))
+        import json
+
+        args = json.loads(str(raw[1]))
+        if not isinstance(args, dict):
+            return False
+        expected = payload_hash_for_tool_args(args)
     except Exception:
         return False
     return expected == payload_hash

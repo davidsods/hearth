@@ -53,6 +53,9 @@ _PAYLOAD_META_KEYS = frozenset({
     "supersedes_action_id",
     "confirm_shown",
     "confirm_delivered_at",
+    "confirm_message_id",
+    "send_confirm_delivered_message_id",
+    "send_confirm_message_ids",
     "confirm_prompt",
     "_hearth_shortcut_approved",
     "_hearth_send_delivery_token",
@@ -407,6 +410,35 @@ class _LegacyPendingApprovalStore:
             self._conn.execute("DELETE FROM pending_approvals WHERE chat_id=?", (str(chat_id),))
             self._conn.commit()
 
+    def claim_pending_approval(
+        self, chat_id: str, action_type: str, expected: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Atomically pop the pending row only if it is still the expected approval.
+
+        Matches on ``action_id`` when present, otherwise on the full payload. A
+        replacement written by another writer is left in place and ``None`` is returned.
+        """
+        expected_id = str(expected.get("action_id") or "")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=?",
+                (str(chat_id),),
+            ).fetchone()
+            if not row or str(row["action_type"]) != action_type:
+                return None
+            payload = json.loads(str(row["payload_json"]))
+            if not isinstance(payload, dict):
+                return None
+            current_id = str(payload.get("action_id") or "")
+            if expected_id:
+                if current_id != expected_id:
+                    return None
+            elif current_id or payload != expected:
+                return None
+            self._conn.execute("DELETE FROM pending_approvals WHERE chat_id=?", (str(chat_id),))
+            self._conn.commit()
+        return str(row["action_type"]), payload
+
 
 class PendingApprovalStore:
     """Legacy pending-approvals table when the flag is off; persisted store when on."""
@@ -579,6 +611,7 @@ class ApprovalGate:
         approved: bool,
         approval_id: str,
         message_id: int | None,
+        telegram_forwarded: bool = False,
     ) -> str:
         """Claim a pending approval from a Telegram inline button (never routes to the model)."""
         uid = str(user_id or current_approval_user_id(chat_id))
@@ -588,16 +621,27 @@ class ApprovalGate:
         if str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
             return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
-        stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
-        if stored_mid and (message_id is None or str(message_id) != stored_mid):
-            return _FORGED_MESSAGE
-        if stored_mid and message_id is not None and str(message_id) == stored_mid:
-            self.mark_confirm_delivered(
-                str(approval_id),
-                chat_id=str(chat_id),
-                user_id=uid,
+        send = pending.action_type == "send_outbound_message"
+        # Send delivery is recorded when Telegram receives the closing chunk.
+        if (approved and telegram_forwarded) or (
+            send and (
+                message_id is None
+                or message_id not in pending.payload.get("send_confirm_message_ids", ())
             )
-            pending = self._pending_from_row(row)
+        ):
+            current = self.get_pending(chat_id)
+            return _shortcut_confirm_reply(current) if current is not None else _FORGED_MESSAGE
+        if not send:
+            stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
+            if stored_mid and (message_id is None or str(message_id) != stored_mid):
+                return _FORGED_MESSAGE
+            if stored_mid and message_id is not None and str(message_id) == stored_mid:
+                self.mark_confirm_delivered(
+                    str(approval_id),
+                    chat_id=str(chat_id),
+                    user_id=uid,
+                )
+                pending = self._pending_from_row(row)
         store = self._approval_store_for(pending.action_type) or self._organize_store
         if store is None and self._persisted:
             store = self._store
@@ -644,8 +688,9 @@ class ApprovalGate:
         *,
         chat_id: str,
         user_id: str | None = None,
+        message_ids: list[int] | None = None,
     ) -> bool:
-        """Record delivery for one pending row (after a successful channel send)."""
+        """Record successful delivery of a confirmation (Telegram: its closing chunk ids)."""
         if not approval_id:
             return False
         delivered_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -659,6 +704,7 @@ class ApprovalGate:
                 chat_id=str(chat_id),
                 user_id=uid,
                 delivered_at=delivered_at,
+                message_ids=message_ids,
             )
 
         if _try_store(self._organize_store):
@@ -668,21 +714,19 @@ class ApprovalGate:
                 return True
         if not self._persisted:
             assert self._memory is not None
-            raw = self._memory.get_pending_approval(chat_id)
-            if raw is None:
-                return False
-            action_type, payload = raw
-            if str(payload.get("action_id") or "") != str(approval_id):
-                return False
-            if str(payload.get("_hearth_approval_user_id") or uid) != uid:
-                return False
-            if payload.get("confirm_shown") is True:
-                return False
-            updated = dict(payload)
-            updated["confirm_shown"] = True
-            updated["confirm_delivered_at"] = delivered_at
-            self._memory.save_pending_approval(chat_id, action_type, updated)
-            return True
+            with self._memory._lock:
+                raw = self._memory.get_pending_approval(chat_id)
+                if raw is None:
+                    return False
+                action_type, payload = raw
+                if str(payload.get("action_id") or "") != str(approval_id):
+                    return False
+                if str(payload.get("_hearth_approval_user_id") or uid) != uid:
+                    return False
+                if not ApprovalsStore.record_confirm_delivery(payload, delivered_at, message_ids):
+                    return False
+                self._memory.save_pending_approval(chat_id, action_type, payload)
+                return True
         return False
 
     def mark_confirm_shown(self, chat_id: str) -> None:
@@ -803,6 +847,10 @@ class ApprovalGate:
             from hearth_nb.send.schema import SendValidationError
 
             body["action_id"] = secrets.token_hex(8)
+            body["confirm_shown"] = False
+            body.pop("confirm_delivered_at", None)
+            body.pop("send_confirm_delivered_message_id", None)
+            body.pop("send_confirm_message_ids", None)
             replaced_send: str | None = None
             existing_send = self.get_pending(chat_id)
             if (
@@ -1041,8 +1089,14 @@ class ApprovalGate:
             raise RuntimeError("execute_approved_row called without a claimable row")
         return self._run_executor(claimed)
 
-    def execute_approved(self, chat_id: str, *, user_id: str | None = None) -> str:
+    def execute_approved(
+        self, chat_id: str, *, user_id: str | None = None, expected_approval_id: str | None = None
+    ) -> str:
         pending = self.get_pending(chat_id)
+        if expected_approval_id is not None and (
+            pending is None or pending.action_id != expected_approval_id
+        ):
+            return _FORGED_MESSAGE
         uid = str(user_id or current_approval_user_id(chat_id))
         if pending is not None:
             blocked = self._confirm_delivery_block_reply(
@@ -1055,39 +1109,45 @@ class ApprovalGate:
             if store is None:
                 raise RuntimeError("side-store approval store is not available")
 
+            checked = pending
+
             def _run() -> str:
                 uid = str(user_id or current_approval_user_id(chat_id))
-                kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-                    chat_id=str(chat_id),
-                    user_id=uid,
-                )
-                return self._handle_claim_execute(kind, row)
+                return self._claim_pending(chat_id, checked, user_id=uid)
 
             return self._with_persisted_store(store, _run)
         if not self._persisted:
             if pending is None:
                 raise RuntimeError("No pending approval to execute")
-            ex = self._executors.get(pending.action_type)
+            assert self._memory is not None
+            # Compare-and-claim: only the approval that passed the checks above may run.
+            # A replacement written since then stays pending.
+            claimed = self._memory.claim_pending_approval(
+                chat_id, pending.action_type, pending.payload
+            )
+            if claimed is None:
+                if expected_approval_id is not None and pending.action_type != "send_outbound_message":
+                    return _FORGED_MESSAGE
+                current = self.get_pending(chat_id)
+                return _shortcut_confirm_reply(current) if current else _FORGED_MESSAGE
+            action_type, payload = claimed
+            ex = self._executors.get(action_type)
             if ex is None:
-                self.clear(chat_id)
-                raise RuntimeError(f"No executor for {pending.action_type!r}")
+                raise RuntimeError(f"No executor for {action_type!r}")
             mint_token = _enter_send_delivery_mint_for_tool(
-                pending.action_type,
-                pending.payload,
+                action_type,
+                payload,
                 chat_id=chat_id,
                 approval_id=pending.action_id or chat_id,
             )
             try:
-                return ex(pending.payload)
+                return ex(payload)
             finally:
                 _reset_send_delivery_mint(mint_token)
-                self.clear(chat_id)
+        if pending is None:
+            return self._handle_claim_execute("gone", None)
         uid = str(user_id or current_approval_user_id(chat_id))
-        kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-            chat_id=str(chat_id),
-            user_id=uid,
-        )
-        return self._handle_claim_execute(kind, row)
+        return self._claim_pending(chat_id, pending, user_id=uid)
 
     def _handle_claim_execute(self, kind: ClaimKind, row: ApprovalRow | None) -> str:
         if kind == "expired":
@@ -1135,8 +1195,35 @@ class ApprovalGate:
         text: str,
         *,
         user_id: str | None = None,
+        telegram_message_ids: tuple[int | None, int | None] | None = None,
+        telegram_callback: bool = False,
     ) -> str | None:
         pending = self.get_pending(chat_id)
+        if (
+            telegram_message_ids is not None
+            and pending is not None
+            and pending.action_type == "send_outbound_message"
+        ):
+            from hearth_nb.send_turn import (
+                parse_send_outbound_confirmation,
+                stale_send_confirm_reask,
+            )
+
+            message_id, reply_to_message_id = telegram_message_ids
+            reask = stale_send_confirm_reask(
+                user_text=text,
+                pending=pending,
+                message_id=message_id,
+                reply_to_message_id=reply_to_message_id,
+                is_callback=telegram_callback,
+            )
+            if reask is not None:
+                return reask
+            if parse_send_outbound_confirmation(text) is True:
+                uid = str(user_id or current_approval_user_id(chat_id))
+                if not self._persisted:
+                    return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
+                return self._handle_bound_reply(chat_id, pending, text, user_id=uid)
         if pending is not None and _side_store_binding(pending.action_type):
             store = self._approval_store_for(pending.action_type)
             if store is None:
@@ -1197,16 +1284,19 @@ class ApprovalGate:
     def _legacy_handle_plain_reply(
         self, chat_id: str, pending: PendingAction, text: str, *, user_id: str
     ) -> str:
-        from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
+        from hearth_nb.send_turn import (
+            MSG_SEND_APPROVAL_OWNER_ONLY,
+            parse_send_outbound_confirmation,
+        )
 
-        decision = parse_confirmation(text)
+        send = pending.action_type == "send_outbound_message"
+        decision = parse_send_outbound_confirmation(text) if send else parse_confirmation(text)
         if decision is True:
-            if (
-                pending.action_type == "send_outbound_message"
-                and not acting_user_may_change_pending_send(pending, user_id)
-            ):
+            if send and not acting_user_may_change_pending_send(pending, user_id):
                 return MSG_SEND_APPROVAL_OWNER_ONLY
-            return self.execute_approved(chat_id, user_id=user_id)
+            return self.execute_approved(
+                chat_id, user_id=user_id, expected_approval_id=pending.action_id
+            )
         if decision is False:
             return self._legacy_deny_pending(chat_id, pending)
         return (
@@ -1313,6 +1403,13 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
+        if pending.action_type == "send_outbound_message":
+            from hearth_nb.send_turn import parse_send_outbound_confirmation
+
+            if parse_send_outbound_confirmation(text) is None and parse_confirmation(text) is not None:
+                from hearth_nb.approval_prompt import format_gate_approval_prompt
+
+                return format_gate_approval_prompt(pending)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
             return (
@@ -1378,10 +1475,17 @@ class ApprovalGate:
         )
         if blocked is not None:
             return blocked
-        kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-            chat_id=str(chat_id),
-            user_id=user_id,
+        return self._claim_pending(chat_id, pending, user_id=user_id)
+
+    def _claim_pending(self, chat_id: str, pending: PendingAction, *, user_id: str) -> str:
+        """Claim exactly the approval that passed the delivery check, never the latest row."""
+        kind, row = self._store.claim_for_execution(  # type: ignore[union-attr]
+            pending.action_id, chat_id=str(chat_id), user_id=user_id
         )
+        if kind == "gone":
+            current = self.get_pending(chat_id)
+            if current is not None:
+                return _shortcut_confirm_reply(current)
         return self._handle_claim_execute(kind, row)
 
     def _handle_plain_reply(
@@ -1394,7 +1498,12 @@ class ApprovalGate:
     ) -> str:
         from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
 
-        decision = parse_confirmation(text)
+        if pending.action_type == "send_outbound_message":
+            from hearth_nb.send_turn import parse_send_outbound_confirmation
+
+            decision = parse_send_outbound_confirmation(text)
+        else:
+            decision = parse_confirmation(text)
         if decision is True:
             if (
                 pending.action_type == "send_outbound_message"
@@ -1406,11 +1515,7 @@ class ApprovalGate:
             )
             if blocked is not None:
                 return blocked
-            kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-                chat_id=str(chat_id),
-                user_id=user_id,
-            )
-            return self._handle_claim_execute(kind, row)
+            return self._claim_pending(chat_id, pending, user_id=user_id)
         if decision is False:
             return self._deny_pending(chat_id, pending, user_id=user_id)
         return (
