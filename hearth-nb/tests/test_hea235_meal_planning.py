@@ -53,7 +53,9 @@ def test_flag_and_command_boundary(monkeypatch):
     "Pancakes. 2 cups flour, 2 eggs, 1 cup milk.",
     "Pancakes. 2 cups flour; 2 eggs; 1 cup milk.",
     "Pancakes\n2 cups flour\n2 eggs\n1 cup milk",
-], ids=["commas", "semicolons", "multiline"])
+    "Serves 2\n2 cups flour, 2 eggs, 1 cup milk",
+    "Serves 2\n2 cups flour, 2 eggs\n1 cup milk",
+], ids=["commas", "semicolons", "multiline", "serving-count", "mixed-lines"])
 def test_recipe_ingredients_are_saved_to_grocery_list(model, recipe):
     model.chat.return_value = _output([], [["2", "cups", "flour"], ["2", "", "eggs"], ["1", "cup", "milk"]])
 
@@ -63,6 +65,32 @@ def test_recipe_ingredients_are_saved_to_grocery_list(model, recipe):
     assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [
         "2 cups flour", "2 eggs", "1 cup milk",
     ]
+
+
+@pytest.mark.parametrize("descriptor", ["diced", "chopped", "to taste"])
+def test_inline_recipe_keeps_ingredient_descriptors(model, descriptor):
+    name = f"tomatoes, {descriptor}"
+    model.chat.return_value = _output([], [["1", "cup", name]])
+
+    reply = _chat(f"Turn this recipe into a grocery list: 1 cup {name}")
+
+    assert "Added 1" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [f"1 cup {name}"]
+
+
+def test_inline_recipe_does_not_save_a_partial_thousands_quantity(model):
+    model.chat.side_effect = [
+        _output([], [["500", "g", "sugar"]]),
+        _output([], [["2", "", "eggs"]]),
+    ]
+
+    reply = _chat("Turn this recipe into a grocery list: 1,500 g sugar")
+
+    assert "couldn't read" in reply
+    reply = _chat("Turn this recipe into a grocery list: 1,500 g sugar, 2 eggs")
+
+    assert "Added 1" in reply and "Not added" in reply and "1,500 g sugar" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == ["2 eggs"]
 
 
 def test_inline_recipe_keeps_commas_inside_parentheses(model):
