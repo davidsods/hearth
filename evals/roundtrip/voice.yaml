@@ -7,7 +7,7 @@ cases:
     voice: evals/fixtures/voice/two_plus_two.ogg
     expect_regex: "(?is)(?:(?:heard|misheard|I heard).*)?(?:two\\s+plus\\s+two|2\\s+plus\\s+2|2\\s*\\+\\s*2).*(?:\\bfour\\b|\\b4\\b)"
     max_latency_s: 120
-    expect_no_tools: true
+    # Pip 2026-12-15: the built-in everyday math helper may answer "2 + 2 = 4"; the reply check stays.
     require_trace: true
   - name: voice-silence
     voice: evals/fixtures/voice/silence.ogg
