@@ -50,7 +50,7 @@ from hearth_nb.app import (
 )
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
-from hearth_nb.approvals import ApprovalGate
+from hearth_nb.approvals import ApprovalGate, pending_approval_owner_user_id
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
 from hearth_nb.channels.telegram_confirm import (
     LEGACY_CALLBACK_ANSWER,
@@ -201,54 +201,34 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
 
 @dataclass
 class _SendConfirmDelivery:
-    """Track complete prompt occurrences as Nanobot emits chunks from the full reply."""
+    """Find the Telegram chunk(s) that close a send-confirm prompt.
+
+    A chunk closes the prompt when it contains the prompt's last line (its
+    "Reply yes / Tap Do it" instruction). ``closing`` is None when that line
+    can't identify the end of a complete prompt copy, so nothing is approvable.
+    """
 
     approval_id: str
     user_id: str | None
-    remaining: str
-    prompt_spans: list[tuple[int, int]]
+    closing: str | None
     buttons: list[list[str]]
-    offset: int = 0
-    reopened_fence: str | None = None
 
-    def prompt_chunk(self, chunk: str) -> tuple[bool, bool]:
-        """Return whether this chunk contains part of a prompt and whether it ends one."""
-        if not self.prompt_spans:
-            return False, False
-        if self.reopened_fence is not None and not self.remaining.startswith(chunk):
-            if self.reopened_fence.startswith(chunk) or chunk.startswith(self.reopened_fence):
-                self.offset -= len(self.reopened_fence) - len(self.remaining)
-                self.remaining = self.reopened_fence
-        self.reopened_fence = None
+    @classmethod
+    def for_content(
+        cls, approval_id: str, user_id: str | None, content: str, prompt: str,
+        buttons: list[list[str]],
+    ) -> _SendConfirmDelivery:
+        lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+        closing = lines[-1] if lines else None
+        # Every occurrence of the closing line must end a complete prompt copy.
+        if closing is not None and (
+            prompt.count(closing) != 1 or content.count(closing) != content.count(prompt)
+        ):
+            closing = None
+        return cls(approval_id, user_id, closing, buttons)
 
-        # Nanobot can add a closing fence even when the source already ends
-        # the block at that boundary. The next chunk disambiguates that case.
-        source, _, closing = chunk.rpartition("\n")
-        fenced_rest = None
-        if source and re.fullmatch(r"`{3,}|~{3,}", closing) and self.remaining.startswith(source):
-            tail = self.remaining[len(source):].removeprefix("\n")
-            fenced_rest = source.partition("\n")[0] + "\n" + tail
-
-        if self.remaining.startswith(chunk) or chunk.startswith(self.remaining):
-            size = min(len(chunk), len(self.remaining))
-            rest = self.remaining[size:].lstrip()
-            self.reopened_fence = fenced_rest
-        elif fenced_rest is not None:
-            size = len(source)
-            rest = fenced_rest
-        else:
-            # Stop binding if we lose alignment with the reply being sent.
-            self.prompt_spans.clear()
-            return False, False
-        end = self.offset + size
-        includes_prompt = any(
-            start < end and stop > self.offset for start, stop in self.prompt_spans
-        )
-        finishes_prompt = any(self.offset < stop <= end for _, stop in self.prompt_spans)
-        self.prompt_spans = [(start, stop) for start, stop in self.prompt_spans if stop > end]
-        self.offset += len(self.remaining) - len(rest)
-        self.remaining = rest
-        return includes_prompt, finishes_prompt
+    def closes_prompt(self, chunk: str) -> bool:
+        return self.closing is not None and self.closing in chunk
 
 
 _SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = contextvars.ContextVar(
@@ -298,17 +278,14 @@ class HearthTelegramChannel(TelegramChannel):
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
         delivery = None
         if approval_id:
-            prompt_spans = []
-            start = content.find(prompt) if prompt else -1
-            while start >= 0:
-                end = start + len(prompt)
-                prompt_spans.append((start, end))
-                start = content.find(prompt, end)
-            delivery = _SendConfirmDelivery(
+            # Record delivery under the draft owner, even when another member's
+            # message caused this reprint in a group chat.
+            owner = pending_approval_owner_user_id(pending) if prompt and pending else ""
+            delivery = _SendConfirmDelivery.for_content(
                 approval_id,
-                msg.metadata.get("send_confirm_user_id"),
+                owner or msg.metadata.get("send_confirm_user_id"),
                 content,
-                prompt_spans,
+                prompt,
                 msg.buttons or [],
             )
         delivery_token = _SEND_CONFIRM_DELIVERY.set(delivery)
@@ -344,11 +321,11 @@ class HearthTelegramChannel(TelegramChannel):
         reply_markup: object = None,
     ) -> None:
         send_confirm = _SEND_CONFIRM_DELIVERY.get()
-        is_prompt_chunk = finishes_prompt = False
+        closes_prompt = False
         if send_confirm is not None:
-            is_prompt_chunk, finishes_prompt = send_confirm.prompt_chunk(text)
-            # Move Nanobot's single keyboard to the first complete prompt's closing chunk.
-            if finishes_prompt and send_confirm.buttons:
+            closes_prompt = send_confirm.closes_prompt(text)
+            # Move Nanobot's single keyboard to the first closing chunk.
+            if closes_prompt and send_confirm.buttons:
                 reply_markup = reply_markup or self._build_keyboard(send_confirm.buttons)
                 send_confirm.buttons = []
             else:
@@ -365,8 +342,9 @@ class HearthTelegramChannel(TelegramChannel):
             )
             message_id = getattr(sent, "message_id", None)
             gate = _TELEGRAM_DELIVERY_GATE.get()
+            # Only a closing chunk is a reply target and completes delivery.
             if (
-                is_prompt_chunk and send_confirm is not None
+                closes_prompt and send_confirm is not None
                 and gate is not None and message_id is not None
             ):
                 gate.mark_confirm_delivered(
@@ -374,7 +352,6 @@ class HearthTelegramChannel(TelegramChannel):
                     chat_id=str(chat_id),
                     user_id=send_confirm.user_id,
                     message_ids=[int(message_id)],
-                    prompt_complete=finishes_prompt,
                 )
             self._store_confirm_message_from_send(
                 chat_id=chat_id, message_id=message_id, reply_markup=reply_markup

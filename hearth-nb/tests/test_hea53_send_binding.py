@@ -110,9 +110,10 @@ def telegram_turn(send_setup, monkeypatch):
         chat_type: str = "private",
         callback=None,
         on_answer=None,
+        from_id: str = OWNER_ID,
         **reply_context,
     ):
-        user = SimpleNamespace(id=int(OWNER_ID))
+        user = SimpleNamespace(id=int(from_id))
         if callback is not None:
             query = SimpleNamespace(
                 data=callback,
@@ -294,7 +295,7 @@ def test_long_send_prompt_binds_only_final_chunk(send_setup, telegram_turn, targ
         assert prompt_chunks[-1].reply_markup is not None
         payload = gate.get_pending(CHAT_ID).payload
         assert payload["send_confirm_message_ids"] == [prompt_chunks[-1].message_id]
-        assert payload["send_confirm_delivered_message_id"] == prompt_chunks[0].message_id
+        assert payload["send_confirm_delivered_message_id"] == prompt_chunks[-1].message_id
 
         target = None if target_index is None else prompt_chunks[target_index]
         await turn(141, reply_to=target)
@@ -337,7 +338,6 @@ def test_incomplete_prompt_reshows_without_sending(send_setup, telegram_turn, mo
         assert not incomplete.payload.get("confirm_delivered_at")
         assert "send_confirm_delivered_message_id" not in incomplete.payload
         assert not incomplete.payload.get("send_confirm_message_ids")
-        assert incomplete.payload["send_confirm_partial_message_ids"] == [first_chunk.message_id]
 
         await turn(101, reply_to=first_chunk if reply else None)
         executor.assert_not_called()
@@ -345,8 +345,8 @@ def test_incomplete_prompt_reshows_without_sending(send_setup, telegram_turn, mo
         delivered = gate.get_pending(CHAT_ID)
         assert delivered.confirm_shown
         assert delivered.action_id == pending.action_id
-        assert delivered.payload["send_confirm_delivered_message_id"] == first_chunk.message_id
-        assert "send_confirm_partial_message_ids" not in delivered.payload
+        assert delivered.payload["send_confirm_message_ids"] == [sent[-1].message_id]
+        assert delivered.payload["send_confirm_delivered_message_id"] == sent[-1].message_id
 
     asyncio.run(run())
 
@@ -434,7 +434,7 @@ def test_prompt_delivery_survives_later_chunk_failure(send_setup, telegram_turn,
         assert delivered.confirm_shown
         assert delivered.payload["confirm_delivered_at"]
         assert delivered.payload["send_confirm_message_ids"] == [prompt_chunk.message_id]
-        assert delivered.payload["send_confirm_delivered_message_id"] == sent[0].message_id
+        assert delivered.payload["send_confirm_delivered_message_id"] == prompt_chunk.message_id
         assert prompt_chunk.reply_markup is not None
 
         await turn(131, reply_to=prompt_chunk)
@@ -443,33 +443,101 @@ def test_prompt_delivery_survives_later_chunk_failure(send_setup, telegram_turn,
     asyncio.run(run())
 
 
-def test_out_of_order_prompt_delivery_keeps_earliest_cutoff(send_setup, telegram_turn, monkeypatch):
+@pytest.mark.parametrize("approve", ["bare", "reply_final"])
+def test_yes_between_prompt_chunks_reshows(send_setup, telegram_turn, approve):
+    """Review issue 1: a bare yes sent before the closing chunk never approves."""
     _, gate, draft = send_setup
     turn, sent = telegram_turn
-    send_with_retry = telegram.HearthTelegramChannel._call_with_retry
-
-    async def send_out_of_order(channel, fn, *args, **kwargs):
-        message = await send_with_retry(channel, fn, *args, **kwargs)
-        if 1 <= len(sent) <= 3:
-            message.message_id = (103, 100, 109)[len(sent) - 1]
-        return message
-
-    monkeypatch.setattr(telegram.HearthTelegramChannel, "_call_with_retry", send_out_of_order)
 
     async def run():
         pending = await draft("x" * 4100)
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
         await turn(1, "show draft")
-        assert [chunk.message_id for chunk in sent] == [103, 100, 109]
+        first, middle, final = sent
+        assert (first.message_id, middle.message_id, final.message_id) == (100, 110, 120)
         payload = gate.get_pending(CHAT_ID).payload
-        assert payload["send_confirm_message_ids"] == [109]
-        assert payload["send_confirm_delivered_message_id"] == 100
-        assert gate.handle_user_reply(
-            CHAT_ID, "yes", user_id=OWNER_ID, telegram_message_ids=(100, None)
-        ) == pending.payload["confirm_prompt"]
-        assert not recording_backend().attempts
+        assert payload["send_confirm_message_ids"] == [120]
+        assert payload["send_confirm_delivered_message_id"] == 120
 
-        await turn(101)
-        assert len(recording_backend().attempts) == 1
+        # Telegram finished the preview before Hearth processed the queued yes.
+        await turn(105)
+        executor.assert_not_called()
+        assert sent[-1].text.endswith(final.text)
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_delivered_message_id"] == 120
+
+        await turn(121, reply_to=final if approve == "reply_final" else None)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("target", ["first_copy", "second_copy", "non_closing"])
+def test_two_fenced_copies_at_chunk_limit_bind_each_closing_chunk(send_setup, telegram_turn, target):
+    """Review issue C: both copies of a long fenced draft stay reply targets."""
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        body = "```\n" + "x" * 3992 + "\n```\n" + "y" * 99
+        pending = await draft(body)
+        prompt = pending.payload["confirm_prompt"]
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        telegram.chat.return_value = f"{prompt}\n\n{prompt}"
+        await turn(1, "show draft")
+        assert all(len(chunk.text) <= 4000 for chunk in sent)
+        closing = [chunk for chunk in sent if "Reply **yes**" in chunk.text]
+        assert len(closing) == 2
+        payload = gate.get_pending(CHAT_ID).payload
+        assert payload["send_confirm_message_ids"] == [chunk.message_id for chunk in closing]
+        assert payload["send_confirm_delivered_message_id"] == closing[0].message_id
+        assert closing[0].reply_markup is not None
+        assert all(chunk.reply_markup is None for chunk in sent if chunk is not closing[0])
+        non_closing = [chunk for chunk in sent if chunk not in closing]
+        assert non_closing
+
+        replies = {"first_copy": closing[0], "second_copy": closing[1], "non_closing": non_closing[-1]}
+        await turn(1000, reply_to=replies[target])
+        if target == "non_closing":
+            executor.assert_not_called()
+            assert "Reply **yes**" in sent[-1].text
+            assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+        else:
+            executor.assert_called_once()
+            assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+def test_group_reprint_by_other_member_binds_for_owner(send_setup, telegram_turn):
+    """Review issue 3: a reprint another member triggers is recorded under the draft owner."""
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        pending = await draft()
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        await turn(1, "show draft", chat_type="group")
+        original = sent[-1]
+        await turn(
+            101, from_id="333", chat_type="group",
+            reply_to=SimpleNamespace(chat_id=999, message_id=original.message_id),
+        )
+        executor.assert_not_called()
+        reprint = sent[-1]
+        assert reprint is not original
+        assert reprint.text == pending.payload["confirm_prompt"]
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [
+            original.message_id, reprint.message_id
+        ]
+
+        await turn(121, chat_type="group", reply_to=reprint)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
 
     asyncio.run(run())
 

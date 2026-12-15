@@ -56,7 +56,6 @@ _PAYLOAD_META_KEYS = frozenset({
     "confirm_message_id",
     "send_confirm_delivered_message_id",
     "send_confirm_message_ids",
-    "send_confirm_partial_message_ids",
     "confirm_prompt",
     "_hearth_shortcut_approved",
     "_hearth_send_delivery_token",
@@ -649,9 +648,8 @@ class ApprovalGate:
         chat_id: str,
         user_id: str | None = None,
         message_ids: list[int] | None = None,
-        prompt_complete: bool = True,
     ) -> bool:
-        """Record successful delivery of a confirmation or a partial Telegram preview."""
+        """Record successful delivery of a confirmation (Telegram: its closing chunk ids)."""
         if not approval_id:
             return False
         delivered_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -666,7 +664,6 @@ class ApprovalGate:
                 user_id=uid,
                 delivered_at=delivered_at,
                 message_ids=message_ids,
-                prompt_complete=prompt_complete,
             )
 
         if _try_store(self._organize_store):
@@ -685,9 +682,7 @@ class ApprovalGate:
                     return False
                 if str(payload.get("_hearth_approval_user_id") or uid) != uid:
                     return False
-                if not ApprovalsStore.record_confirm_delivery(
-                    payload, delivered_at, message_ids, prompt_complete=prompt_complete
-                ):
+                if not ApprovalsStore.record_confirm_delivery(payload, delivered_at, message_ids):
                     return False
                 self._memory.save_pending_approval(chat_id, action_type, payload)
                 return True
@@ -815,7 +810,6 @@ class ApprovalGate:
             body.pop("confirm_delivered_at", None)
             body.pop("send_confirm_delivered_message_id", None)
             body.pop("send_confirm_message_ids", None)
-            body.pop("send_confirm_partial_message_ids", None)
             replaced_send: str | None = None
             existing_send = self.get_pending(chat_id)
             if (
