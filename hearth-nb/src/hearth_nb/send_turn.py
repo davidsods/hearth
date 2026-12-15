@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +39,25 @@ MSG_SEND_APPROVAL_OWNER_ONLY = (
     "Only the person who started this send can approve it. "
     "I did not send anything."
 )
+
+
+_MEDIA_CAPTION_TURN: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "hearth_nb_media_caption_turn", default=False
+)
+
+
+@contextlib.contextmanager
+def media_caption_turn() -> Iterator[None]:
+    """Mark a document/photo caption turn: captions never approve an outbound send."""
+    token = _MEDIA_CAPTION_TURN.set(True)
+    try:
+        yield
+    finally:
+        _MEDIA_CAPTION_TURN.reset(token)
+
+
+def in_media_caption_turn() -> bool:
+    return _MEDIA_CAPTION_TURN.get()
 
 
 def parse_send_outbound_confirmation(text: str) -> bool | None:

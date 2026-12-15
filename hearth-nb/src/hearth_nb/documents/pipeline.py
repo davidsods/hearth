@@ -146,6 +146,22 @@ async def deliver_inbound_document_turn(
     approval_gate: ApprovalGate | None = None,
 ) -> str:
     """Extract text from a validated local file and answer from the excerpt."""
+    from hearth_nb.send_turn import media_caption_turn
+
+    with media_caption_turn():
+        return await _deliver_inbound_document_turn(
+            settings, chat_id, caption, document, approval_gate=approval_gate
+        )
+
+
+async def _deliver_inbound_document_turn(
+    settings: HearthSettings,
+    chat_id: str,
+    caption: str,
+    document: InboundDocument,
+    *,
+    approval_gate: ApprovalGate | None = None,
+) -> str:
     preset = immediate_document_reply(settings, document)
     if preset is not None:
         return preset

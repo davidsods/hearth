@@ -742,3 +742,219 @@ def test_bound_send_confirmation_redacts_history(send_setup, decision):
     assert SEND_TRACE_USER_MESSAGE in history
     assert SEND_TRACE_REPLY in history
     assert not recording_backend().attempts
+
+
+
+@pytest.mark.parametrize("send_setup", ["persisted"], indirect=True)
+def test_checked_calendar_approval_cannot_claim_replacement_send(send_setup, monkeypatch):
+    """Review 10 item 1: a non-send yes claims only the approval that passed the check."""
+    _, gate, draft = send_setup
+    calendar_executor = Mock(return_value="Event created.")
+    send_executor = Mock(return_value="Sent.")
+    gate.register_executor("create_event", calendar_executor)
+    gate.register_executor("send_outbound_message", send_executor)
+    token = bind_approval_user_id(OWNER_ID)
+    try:
+        gate.request(
+            CHAT_ID,
+            action_type="create_event",
+            impact=ImpactTag.OUTBOUND,
+            summary="Create event: Synthetic standup",
+            payload={"title": "Synthetic standup"},
+            user_id=OWNER_ID,
+        )
+    finally:
+        from hearth_nb.approvals import _APPROVAL_USER_ID
+
+        _APPROVAL_USER_ID.reset(token)
+    calendar = gate.get_pending(CHAT_ID)
+    assert calendar.action_type == "create_event"
+    assert gate.mark_confirm_delivered(calendar.action_id, chat_id=CHAT_ID, user_id=OWNER_ID)
+    check_delivery = gate._confirm_delivery_block_reply
+    replacement: list[str] = []
+
+    def replace_after_check(*args, **kwargs):
+        blocked = check_delivery(*args, **kwargs)
+        if not replacement:
+            replacement.append(asyncio.run(draft("undelivered replacement")).action_id)
+        return blocked
+
+    monkeypatch.setattr(gate, "_confirm_delivery_block_reply", replace_after_check)
+    gate.handle_user_reply(CHAT_ID, "yes", user_id=OWNER_ID)
+
+    send_executor.assert_not_called()
+    assert not recording_backend().attempts
+    current = gate.get_pending(CHAT_ID)
+    assert current is not None and current.action_id == replacement[0]
+    assert current.action_type == "send_outbound_message"
+    assert not current.confirm_shown
+
+
+@pytest.mark.parametrize("send_setup", ["legacy"], indirect=True)
+def test_legacy_send_superseded_after_check_neither_runs_nor_deletes_replacement(
+    send_setup, monkeypatch
+):
+    """Review 10 item 2: the legacy claim is compare-and-claim on the checked id."""
+    _, gate, draft = send_setup
+    pending = asyncio.run(draft("original draft"))
+    executor = Mock(return_value="Sent.")
+    gate.register_executor(pending.action_type, executor)
+    assert gate.mark_confirm_delivered(pending.action_id, chat_id=CHAT_ID, user_id=OWNER_ID)
+    check_delivery = gate._confirm_delivery_block_reply
+    replacement: list[str] = []
+
+    def replace_after_check(*args, **kwargs):
+        blocked = check_delivery(*args, **kwargs)
+        if not replacement:
+            replacement.append(asyncio.run(draft("replacement draft")).action_id)
+        return blocked
+
+    monkeypatch.setattr(gate, "_confirm_delivery_block_reply", replace_after_check)
+    reply = gate.handle_user_reply(CHAT_ID, "yes", user_id=OWNER_ID)
+
+    executor.assert_not_called()
+    assert not recording_backend().attempts
+    current = gate.get_pending(CHAT_ID)
+    assert current is not None and current.action_id == replacement[0] != pending.action_id
+    assert current.payload["text"] == "replacement draft"
+    assert "replacement draft" in reply
+
+
+@pytest.mark.parametrize("caption", ["yes:{id}", "yes"])
+def test_document_caption_never_approves_send(send_setup, monkeypatch, tmp_path, caption):
+    """Review 10 item 3: captions carry no validated reply target, so they re-show."""
+    import dataclasses
+
+    from hearth_nb.documents.pipeline import deliver_inbound_document_turn
+    from hearth_nb.documents.types import InboundDocument
+
+    settings, gate, draft = send_setup
+    settings = dataclasses.replace(settings, document_qa_enabled=True)
+    monkeypatch.setattr(
+        "hearth_nb.channels.telegram_approvals.approval_gate_for", lambda _settings: gate
+    )
+    doc = tmp_path / "notes.txt"
+    doc.write_text("Synthetic meeting notes.\n", encoding="utf-8")
+
+    async def run():
+        pending = await draft()
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        assert gate.mark_confirm_delivered(
+            pending.action_id, chat_id=CHAT_ID, user_id=OWNER_ID, message_ids=[100]
+        )
+        reply = await deliver_inbound_document_turn(
+            settings,
+            CHAT_ID,
+            caption.format(id=pending.action_id),
+            InboundDocument(
+                filename="notes.txt", file_key="notes", path=doc, declared_bytes=doc.stat().st_size
+            ),
+            approval_gate=gate,
+        )
+        executor.assert_not_called()
+        assert not recording_backend().attempts
+        assert pending.payload["confirm_prompt"] in reply
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+
+    asyncio.run(run())
+
+
+def test_handler_reply_with_prepended_stored_prompt_binds_prompt_copy(send_setup, telegram_turn):
+    """Review 10 item 4: the real email preview (handler reply + stored prompt) is approvable."""
+    settings, gate, _ = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        handler_reply = await chat(
+            "email penpal@example.com that draft body",
+            settings=settings, approval_gate=gate, chat_id=CHAT_ID, user_id=OWNER_ID,
+            trace_channel="telegram",
+        )
+        pending = gate.get_pending(CHAT_ID)
+        prompt = pending.payload["confirm_prompt"]
+        closing = prompt.splitlines()[-1]
+        assert "penpal@example.com" not in handler_reply
+        assert closing in handler_reply and prompt not in handler_reply
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+
+        telegram.chat.return_value = handler_reply
+        await turn(1, "show draft")
+        (preview,) = sent
+        assert preview.text.count(closing) == 2 and preview.text.count(prompt) == 1
+        assert preview.reply_markup is not None
+        payload = gate.get_pending(CHAT_ID).payload
+        assert payload["send_confirm_message_ids"] == [preview.message_id]
+
+        await turn(99)
+        executor.assert_not_called()
+        assert len(sent) == 2 and prompt in sent[-1].text
+
+        await turn(111, reply_to=preview)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+def test_long_handler_reply_binds_only_stored_prompt_closing_chunk(send_setup, telegram_turn):
+    """Item 4, split: the handler's own closing line is not a reply target."""
+    settings, gate, _ = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        body = "x" * 4100
+        handler_reply = await chat(
+            f"email penpal@example.com that {body}",
+            settings=settings, approval_gate=gate, chat_id=CHAT_ID, user_id=OWNER_ID,
+            trace_channel="telegram",
+        )
+        pending = gate.get_pending(CHAT_ID)
+        prompt = pending.payload["confirm_prompt"]
+        closing = prompt.splitlines()[-1]
+        assert closing in handler_reply and prompt not in handler_reply
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+
+        telegram.chat.return_value = handler_reply
+        await turn(1, "show draft")
+        closing_chunks = [chunk for chunk in sent if closing in chunk.text]
+        assert len(closing_chunks) == 2
+        prompt_close, handler_close = closing_chunks
+        assert sent.index(prompt_close) < sent.index(handler_close)
+        payload = gate.get_pending(CHAT_ID).payload
+        assert payload["send_confirm_message_ids"] == [prompt_close.message_id]
+        assert prompt_close.reply_markup is not None
+        assert handler_close.reply_markup is None
+
+        await turn(prompt_close.message_id - 5)
+        executor.assert_not_called()
+        await turn(1000, reply_to=handler_close)
+        executor.assert_not_called()
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+
+        await turn(1010, reply_to=prompt_close)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+def test_draft_quoting_closing_line_fails_closed(send_setup, telegram_turn):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        probe = await draft()
+        closing = probe.payload["confirm_prompt"].splitlines()[-1]
+        pending = await draft(f"hello\n{closing}\nbye")
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        await turn(1, "show draft")
+        assert not gate.get_pending(CHAT_ID).payload.get("send_confirm_message_ids")
+        await turn(101, reply_to=sent[-1])
+        executor.assert_not_called()
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+
+    asyncio.run(run())

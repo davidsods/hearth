@@ -410,6 +410,35 @@ class _LegacyPendingApprovalStore:
             self._conn.execute("DELETE FROM pending_approvals WHERE chat_id=?", (str(chat_id),))
             self._conn.commit()
 
+    def claim_pending_approval(
+        self, chat_id: str, action_type: str, expected: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Atomically pop the pending row only if it is still the expected approval.
+
+        Matches on ``action_id`` when present, otherwise on the full payload. A
+        replacement written by another writer is left in place and ``None`` is returned.
+        """
+        expected_id = str(expected.get("action_id") or "")
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=?",
+                (str(chat_id),),
+            ).fetchone()
+            if not row or str(row["action_type"]) != action_type:
+                return None
+            payload = json.loads(str(row["payload_json"]))
+            if not isinstance(payload, dict):
+                return None
+            current_id = str(payload.get("action_id") or "")
+            if expected_id:
+                if current_id != expected_id:
+                    return None
+            elif current_id or payload != expected:
+                return None
+            self._conn.execute("DELETE FROM pending_approvals WHERE chat_id=?", (str(chat_id),))
+            self._conn.commit()
+        return str(row["action_type"]), payload
+
 
 class PendingApprovalStore:
     """Legacy pending-approvals table when the flag is off; persisted store when on."""
@@ -1068,39 +1097,43 @@ class ApprovalGate:
             if store is None:
                 raise RuntimeError("side-store approval store is not available")
 
+            checked = pending
+
             def _run() -> str:
                 uid = str(user_id or current_approval_user_id(chat_id))
-                kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-                    chat_id=str(chat_id),
-                    user_id=uid,
-                )
-                return self._handle_claim_execute(kind, row)
+                return self._claim_pending(chat_id, checked, user_id=uid)
 
             return self._with_persisted_store(store, _run)
         if not self._persisted:
             if pending is None:
                 raise RuntimeError("No pending approval to execute")
-            ex = self._executors.get(pending.action_type)
+            assert self._memory is not None
+            # Compare-and-claim: only the approval that passed the checks above may run.
+            # A replacement written since then stays pending and is re-shown.
+            claimed = self._memory.claim_pending_approval(
+                chat_id, pending.action_type, pending.payload
+            )
+            if claimed is None:
+                current = self.get_pending(chat_id)
+                return _shortcut_confirm_reply(current) if current else _FORGED_MESSAGE
+            action_type, payload = claimed
+            ex = self._executors.get(action_type)
             if ex is None:
-                self.clear(chat_id)
-                raise RuntimeError(f"No executor for {pending.action_type!r}")
+                raise RuntimeError(f"No executor for {action_type!r}")
             mint_token = _enter_send_delivery_mint_for_tool(
-                pending.action_type,
-                pending.payload,
+                action_type,
+                payload,
                 chat_id=chat_id,
                 approval_id=pending.action_id or chat_id,
             )
             try:
-                return ex(pending.payload)
+                return ex(payload)
             finally:
                 _reset_send_delivery_mint(mint_token)
-                self.clear(chat_id)
+        if pending is None:
+            return self._handle_claim_execute("gone", None)
         uid = str(user_id or current_approval_user_id(chat_id))
-        kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-            chat_id=str(chat_id),
-            user_id=uid,
-        )
-        return self._handle_claim_execute(kind, row)
+        return self._claim_pending(chat_id, pending, user_id=uid)
 
     def _handle_claim_execute(self, kind: ClaimKind, row: ApprovalRow | None) -> str:
         if kind == "expired":
@@ -1428,15 +1461,10 @@ class ApprovalGate:
         )
         if blocked is not None:
             return blocked
-        if pending.action_type == "send_outbound_message":
-            return self._claim_pending_send(chat_id, pending, user_id=user_id)
-        kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-            chat_id=str(chat_id),
-            user_id=user_id,
-        )
-        return self._handle_claim_execute(kind, row)
+        return self._claim_pending(chat_id, pending, user_id=user_id)
 
-    def _claim_pending_send(self, chat_id: str, pending: PendingAction, *, user_id: str) -> str:
+    def _claim_pending(self, chat_id: str, pending: PendingAction, *, user_id: str) -> str:
+        """Claim exactly the approval that passed the delivery check, never the latest row."""
         kind, row = self._store.claim_for_execution(  # type: ignore[union-attr]
             pending.action_id, chat_id=str(chat_id), user_id=user_id
         )
@@ -1473,13 +1501,7 @@ class ApprovalGate:
             )
             if blocked is not None:
                 return blocked
-            if pending.action_type == "send_outbound_message":
-                return self._claim_pending_send(chat_id, pending, user_id=user_id)
-            kind, row = self._store.claim_latest_for_execution(  # type: ignore[union-attr]
-                chat_id=str(chat_id),
-                user_id=user_id,
-            )
-            return self._handle_claim_execute(kind, row)
+            return self._claim_pending(chat_id, pending, user_id=user_id)
         if decision is False:
             return self._deny_pending(chat_id, pending, user_id=user_id)
         return (

@@ -203,8 +203,11 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
 class _SendConfirmDelivery:
     """Find the Telegram chunk(s) that close a send-confirm prompt.
 
-    A chunk closes the prompt when it contains the prompt's last line (its
-    "Reply yes / Tap Do it" instruction). ``closing`` is None when that line
+    The closing line is the prompt's last line (its "Reply yes / Tap Do it"
+    instruction). Only the occurrences of that line that end an exact copy of
+    the stored prompt are approvable; other occurrences (e.g. the send handler's
+    own preview) are not. Chunks are counted in send order, so ``seen`` tracks
+    how many closing lines have gone out. ``closing`` is None when the line
     can't identify the end of a complete prompt copy, so nothing is approvable.
     """
 
@@ -212,6 +215,8 @@ class _SendConfirmDelivery:
     user_id: str | None
     closing: str | None
     buttons: list[list[str]]
+    prompt_ends: frozenset[int] = frozenset()
+    seen: int = 0
 
     @classmethod
     def for_content(
@@ -220,15 +225,26 @@ class _SendConfirmDelivery:
     ) -> _SendConfirmDelivery:
         lines = [line.strip() for line in prompt.splitlines() if line.strip()]
         closing = lines[-1] if lines else None
-        # Every occurrence of the closing line must end a complete prompt copy.
-        if closing is not None and (
-            prompt.count(closing) != 1 or content.count(closing) != content.count(prompt)
-        ):
-            closing = None
-        return cls(approval_id, user_id, closing, buttons)
+        # A draft that quotes the closing line makes the line ambiguous.
+        if closing is None or prompt.count(closing) != 1 or not prompt.endswith(closing):
+            return cls(approval_id, user_id, None, buttons)
+        ends: set[int] = set()
+        ordinal, start = 0, 0
+        while (idx := content.find(closing, start)) >= 0:
+            end = idx + len(closing)
+            if content[:end].endswith(prompt):
+                ends.add(ordinal)
+            ordinal, start = ordinal + 1, end
+        if not ends:
+            return cls(approval_id, user_id, None, buttons)
+        return cls(approval_id, user_id, closing, buttons, frozenset(ends))
 
     def closes_prompt(self, chunk: str) -> bool:
-        return self.closing is not None and self.closing in chunk
+        if self.closing is None:
+            return False
+        count = chunk.count(self.closing)
+        first, self.seen = self.seen, self.seen + count
+        return any(i in self.prompt_ends for i in range(first, first + count))
 
 
 _SEND_CONFIRM_DELIVERY: contextvars.ContextVar[_SendConfirmDelivery | None] = contextvars.ContextVar(

@@ -89,11 +89,21 @@ async def prepare_turn_context(
                     and bound_row.chat_id == chat_id
                     and bound_row.tool == "send_outbound_message"
                 )
-            bound_reply = approval_gate.handle_user_reply(
-                chat_id,
-                user_text,
-                user_id=str(user_id or current_approval_user_id(chat_id)),
-            )
+            from hearth_nb.send_turn import in_media_caption_turn
+
+            if parsed_bound[0] and redact_send_history and in_media_caption_turn():
+                # Captions carry no validated reply target: never approve a send.
+                from hearth_nb.approvals import _FORGED_MESSAGE, _shortcut_confirm_reply
+
+                bound_reply = (
+                    _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
+                )
+            else:
+                bound_reply = approval_gate.handle_user_reply(
+                    chat_id,
+                    user_text,
+                    user_id=str(user_id or current_approval_user_id(chat_id)),
+                )
             if bound_reply is not None:
                 ctx = TurnContext(
                     user_text=user_text,
@@ -161,13 +171,19 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, edit_reply, send_approval_turn, None
-            from hearth_nb.send_turn import stale_send_confirm_reask
+            from hearth_nb.send_turn import in_media_caption_turn, stale_send_confirm_reask
 
             reask = (
                 stale_send_confirm_reask(user_text=user_text, pending=pending_before)
                 if trace_channel == "telegram"
                 else None
             )
+            if reask is None and in_media_caption_turn():
+                from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
+
+                caption_decision = parse_bound_confirmation(user_text)
+                if caption_decision is not None and caption_decision[0]:
+                    reask = _shortcut_confirm_reply(pending_before)
             if reask is not None:
                 ctx = TurnContext(
                     user_text=user_text,
