@@ -1,0 +1,32 @@
+[
+  {
+    "message_id": "1",
+    "sender": "Sam Chen <sam@example.com>",
+    "subject": "Q4 deck review",
+    "date": "2026-12-08T09:00:00+00:00"
+  },
+  {
+    "message_id": "2",
+    "sender": "Sam Chen <sam@example.com>",
+    "subject": "Lunch plans",
+    "date": "2026-12-05T09:00:00+00:00"
+  },
+  {
+    "message_id": "3",
+    "sender": "Samantha Lee <samantha@example.com>",
+    "subject": "Offsite",
+    "date": "2026-12-08T11:00:00+00:00"
+  },
+  {
+    "message_id": "4",
+    "sender": "Priya Rao <priya@example.com>",
+    "subject": "Invoice 88",
+    "date": "2026-12-07T09:00:00+00:00"
+  },
+  {
+    "message_id": "5",
+    "sender": "Alex Kim <alex@example.com>",
+    "subject": "Dinner Friday",
+    "date": "2026-12-06T09:00:00+00:00"
+  }
+]

@@ -13,6 +13,7 @@ hearth-nb/src/hearth_nb/egress_policy.py
 hearth-nb/src/hearth_nb/eval_draft.py
 hearth-nb/src/hearth_nb/flags.py
 hearth-nb/src/hearth_nb/lists/runtime.py
+hearth-nb/src/hearth_nb/mail/fixture.py
 hearth-nb/src/hearth_nb/mail/runtime.py
 hearth-nb/src/hearth_nb/mcp/client.py
 hearth-nb/src/hearth_nb/notebook/runtime.py

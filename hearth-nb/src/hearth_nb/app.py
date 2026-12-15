@@ -201,6 +201,9 @@ class HearthSettings:
 
 
 def load_settings() -> HearthSettings:
+    from hearth_nb.mail.fixture import validate_mail_fixture_env
+
+    validate_mail_fixture_env()
     raw_base_url = os.environ.get("HEARTH_OLLAMA_BASE_URL")
     if raw_base_url is None or not raw_base_url.strip():
         raise ValueError(
