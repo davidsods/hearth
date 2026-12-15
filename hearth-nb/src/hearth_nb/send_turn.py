@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -11,6 +10,7 @@ from hearth_nb.intent_router import TurnIntent
 if TYPE_CHECKING:
     from nanobot.agent.tools.registry import ToolRegistry
 
+    from hearth_nb.approvals import PendingAction
     from hearth_nb.integrity_hook import TurnIntegrityState
     from hearth_nb.tracing_hook import TracingHook
 
@@ -37,12 +37,10 @@ MSG_SEND_APPROVAL_OWNER_ONLY = (
     "I did not send anything."
 )
 
-_SEND_TENTATIVE_YES = re.compile(r"^\s*yes\s*\?\s*$", re.IGNORECASE)
-
 
 def parse_send_outbound_confirmation(text: str) -> bool | None:
-    """Outbound send only: tentative ``yes?`` is not an approval."""
-    if _SEND_TENTATIVE_YES.match(text.strip()):
+    """Reject tentative confirmations for outbound sends."""
+    if text.rstrip().endswith("?"):
         return None
     from hearth_nb.approvals import parse_confirmation
 
@@ -50,29 +48,36 @@ def parse_send_outbound_confirmation(text: str) -> bool | None:
 
 
 def stale_send_confirm_reask(
-    gate: Any,
     *,
-    chat_id: str,
     user_text: str,
-    reply_target_text: str | None,
-    pending: Any,
+    pending: PendingAction,
+    message_id: int | None = None,
+    reply_to_message_id: int | None = None,
+    is_callback: bool = False,
 ) -> str | None:
-    """When a confirm targets a superseded prompt, return the current confirm copy."""
-    from hearth_nb.approval_prompt import format_gate_approval_prompt
-    from hearth_nb.approvals import parse_bound_confirmation
-    from hearth_nb.shortcut_reply import outbound_reply_shows_pending_confirm
+    """Require Telegram approval to follow delivery and target the current draft."""
+    from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
 
-    if _SEND_TENTATIVE_YES.match(user_text.strip()):
-        return format_gate_approval_prompt(pending)
     bound = parse_bound_confirmation(user_text)
-    if bound is not None and bound[1] is not None:
+    if bound is None:
         return None
-    if parse_send_outbound_confirmation(user_text) is None:
+    approved, bound_id = bound
+    if bound_id is None and parse_send_outbound_confirmation(user_text) is None:
+        return _shortcut_confirm_reply(pending)
+    if not approved or (bound_id is not None and reply_to_message_id is None):
         return None
-    if reply_target_text and not outbound_reply_shows_pending_confirm(
-        gate, str(chat_id), reply_target_text
+    if reply_to_message_id is not None:
+        if reply_to_message_id not in pending.payload.get("send_confirm_message_ids", ()):
+            return _shortcut_confirm_reply(pending)
+        if is_callback:
+            return None
+    delivered_id = pending.payload.get("send_confirm_delivered_message_id")
+    if (
+        not isinstance(message_id, int)
+        or not isinstance(delivered_id, int)
+        or message_id <= delivered_id
     ):
-        return format_gate_approval_prompt(pending)
+        return _shortcut_confirm_reply(pending)
     return None
 
 

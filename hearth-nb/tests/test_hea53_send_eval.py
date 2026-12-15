@@ -20,70 +20,62 @@ def test_eval_case_send_on_yes(
     from hearth_nb.approvals import ApprovalGate, PERSISTED_APPROVALS_FLAG, PendingApprovalStore
     from hearth_nb.approvals import bind_approval_user_id
     from hearth_nb.app import chat
+    from hearth_nb.eval_recorded_reply import arm_eval_script, reset_eval_script, steps_from_eval_metadata
     from hearth_nb.send.backend import recording_backend
     from hearth_nb.send.delivery_approval import reset_send_delivery_tokens_for_tests
     from hearth_nb.send.flags import HEARTH_NB_SEND_ENABLED_ENV
     from hearth_nb.store.db import resolve_hearth_db_path
-    from approval_test_helpers import simulate_confirm_prompt_delivered_for_test
-    from tests.e2e.fake_ollama import ChatScript, FakeOllamaServer
+    from hearth_nb_dev.eval.send_fixture import mark_send_eval_confirm_delivered
 
-    server = FakeOllamaServer(model_name="llama3.2")
-    server.state.set_chat_script(ChatScript(replies=[{"content": "unused"}]))
-    server.start()
-    try:
-        home = tmp_path / "home"
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
-        monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
-        monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
-        monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
-        monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", server.base_url)
-        monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
-        reset_send_delivery_tokens_for_tests()
-        recording_backend().reset()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_EGRESS_EVAL_MODE", "1")
+    reset_send_delivery_tokens_for_tests()
+    recording_backend().reset()
+    gate = ApprovalGate(PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data")))
+    chat_id = f"hea53-eval-{case['name']}"
+
+    async def _run() -> str:
         bind_approval_user_id("eval-user")
-        gate = ApprovalGate(PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data")))
-        chat_id = f"hea53-eval-{case['name']}"
-
-        async def _run() -> str:
-            reply = ""
-            for pre in case["inputs"].get("preturns") or []:
-                reply = await chat(
-                    pre,
-                    approval_gate=gate,
-                    chat_id=chat_id,
-                    user_id="eval-user",
-                )
-                simulate_confirm_prompt_delivered_for_test(
-                    gate, chat_id, reply=reply, user_id="eval-user"
-                )
-                pending = gate.get_pending(chat_id)
-                if pending is not None and pending.action_id:
-                    gate.mark_confirm_delivered(
-                        pending.action_id,
-                        chat_id=chat_id,
-                        user_id="eval-user",
-                    )
-
-            return await chat(
-                case["inputs"]["prompt"],
+        for pre in case["inputs"].get("preturns") or []:
+            reply = await chat(
+                pre,
                 approval_gate=gate,
                 chat_id=chat_id,
                 user_id="eval-user",
             )
+            mark_send_eval_confirm_delivered(gate, chat_id, reply, user_id="eval-user")
 
+        return await chat(
+            case["inputs"]["prompt"],
+            approval_gate=gate,
+            chat_id=chat_id,
+            user_id="eval-user",
+        )
+
+    token = arm_eval_script(steps_from_eval_metadata(
+        mock_reply=case["metadata"]["mock_reply"],
+        mock_call_tools=case["metadata"]["mock_call_tools"],
+    ))
+    try:
         reply = asyncio.run(_run())
-
-        for spec in case["evaluators"]:
-            if "HearthBehaviorCheck" in spec:
-                behavior = spec["HearthBehaviorCheck"]
-                for needle in behavior.get("require_substrings", []):
-                    assert needle in reply
-                for needle in behavior.get("forbid_substrings", []):
-                    assert needle not in reply
-            if "OutboundSendCountCheck" in spec:
-                expected = spec["OutboundSendCountCheck"]["expected_sends"]
-                assert len(recording_backend().sent_by_key) == expected
     finally:
-        server.stop()
+        reset_eval_script(token)
+
+    for spec in case["evaluators"]:
+        if "HearthBehaviorCheck" in spec:
+            behavior = spec["HearthBehaviorCheck"]
+            for needle in behavior.get("require_substrings", []):
+                assert needle in reply
+            for needle in behavior.get("forbid_substrings", []):
+                assert needle not in reply
+        if "OutboundSendCountCheck" in spec:
+            expected = spec["OutboundSendCountCheck"]["expected_sends"]
+            assert len(recording_backend().sent_by_key) == expected

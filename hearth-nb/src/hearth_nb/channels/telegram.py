@@ -179,6 +179,9 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
     "hearth_telegram_delivery_gate",
     default=None,
 )
+_SEND_CONFIRM_MESSAGE_IDS: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
+    "hearth_send_confirm_message_ids", default=None
+)
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 
 
@@ -209,14 +212,32 @@ class HearthTelegramChannel(TelegramChannel):
         from hearth_nb.shortcut_reply import telegram_outbound_is_literal_shortcut_confirm
 
         content = msg.content or ""
+        gate = _TELEGRAM_DELIVERY_GATE.get()
+        approval_id = msg.metadata.get("send_confirm_approval_id")
+        pending = gate.get_pending(msg.chat_id) if gate is not None and approval_id else None
+        prompt = (
+            str(pending.payload.get("confirm_prompt") or "").strip()
+            if pending is not None and pending.action_id == approval_id
+            else ""
+        )
+        message_ids: list[int] | None = [] if prompt and prompt in content else None
         literal = telegram_outbound_is_literal_approval_confirm(
             content
         ) or telegram_outbound_is_literal_shortcut_confirm(content)
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
+        ids_token = _SEND_CONFIRM_MESSAGE_IDS.set(message_ids)
         try:
             await super().send(msg)
         finally:
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
+            _SEND_CONFIRM_MESSAGE_IDS.reset(ids_token)
+        if message_ids and gate is not None and pending is not None:
+            gate.mark_confirm_delivered(
+                pending.action_id,
+                chat_id=msg.chat_id,
+                user_id=msg.metadata.get("send_confirm_user_id"),
+                message_ids=message_ids,
+            )
 
     async def send_goal_checkin(self, chat_id: str, body: str) -> None:
         from hearth_nb.goals import GoalDeliveryUnconfirmed
@@ -253,10 +274,12 @@ class HearthTelegramChannel(TelegramChannel):
                 reply_markup=reply_markup,
                 **(thread_kwargs or {}),
             )
+            message_id = getattr(sent, "message_id", None)
+            send_confirm_ids = _SEND_CONFIRM_MESSAGE_IDS.get()
+            if send_confirm_ids is not None and message_id is not None:
+                send_confirm_ids.append(int(message_id))
             self._store_confirm_message_from_send(
-                chat_id=chat_id,
-                message_id=getattr(sent, "message_id", None),
-                reply_markup=reply_markup,
+                chat_id=chat_id, message_id=message_id, reply_markup=reply_markup
             )
             return
         await super()._send_text(
@@ -404,9 +427,22 @@ class HearthTelegramChannel(TelegramChannel):
                     message_id=getattr(message, "message_id", None),
                 )
                 await query.answer()
-                await self.send(
-                    OutboundMessage(channel="telegram", chat_id=str(chat_id), content=reply)
-                )
+                pending = gate.get_pending(str(chat_id))
+                meta = {}
+                if pending is not None and pending.action_type == "send_outbound_message":
+                    meta = {
+                        "send_confirm_approval_id": pending.action_id,
+                        "send_confirm_user_id": tapping_user,
+                    }
+                gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
+                try:
+                    await self.send(
+                        OutboundMessage(
+                            channel="telegram", chat_id=str(chat_id), content=reply, metadata=meta
+                        )
+                    )
+                finally:
+                    _TELEGRAM_DELIVERY_GATE.reset(gate_token)
                 with contextlib.suppress(BadRequest):
                     await query.edit_message_reply_markup(reply_markup=None)
                 return
@@ -420,6 +456,7 @@ class HearthTelegramChannel(TelegramChannel):
             metadata={
                 "is_callback": True,
                 "button_label": label,
+                "reply_to_message_id": getattr(message, "message_id", 0),
                 "user_id": getattr(user, "id", None),
             },
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
@@ -606,6 +643,8 @@ class HearthTelegramChannel(TelegramChannel):
             "message_id": getattr(message, "message_id", None),
             "user_id": getattr(user, "id", None),
         }
+        if reply_to is not None:
+            meta["reply_to_message_id"] = getattr(reply_to, "message_id", 0)
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
             meta["message_thread_id"] = topic
         if reply_target_text:
@@ -660,6 +699,9 @@ class HearthTelegramChannel(TelegramChannel):
                 return
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
             meta["message_id"] = getattr(message, "message_id", None)
+            meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
+            if (reply_to := getattr(message, "reply_to_message", None)) is not None:
+                meta["reply_to_message_id"] = getattr(reply_to, "message_id", 0)
             await self._handle_message(
                 sender_id=str(chat_id),
                 chat_id=str(chat_id),
@@ -1005,7 +1047,7 @@ async def _deliver_turn_body(
     prior_messages: list[tuple[str, str]] | None,
 ) -> None:
     if gate.has_pending(chat_id):
-        from hearth_nb.approvals import parse_bound_confirmation, parse_confirmation
+        from hearth_nb.approvals import parse_bound_confirmation
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1020,20 +1062,10 @@ async def _deliver_turn_body(
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
         )
-        raw_reply_target = meta.get("reply_target_text")
-        reply_target_text = (
-            str(raw_reply_target).strip()
-            if raw_reply_target is not None and str(raw_reply_target).strip()
-            else None
-        )
         decision: str | None = None
         try:
             if send_pending and pending_before is not None:
-                from hearth_nb.send_turn import (
-                    parse_send_outbound_confirmation,
-                    redraft_pending_send_from_edit,
-                    stale_send_confirm_reask,
-                )
+                from hearth_nb.send_turn import redraft_pending_send_from_edit
 
                 decision = await redraft_pending_send_from_edit(
                     message.content,
@@ -1042,28 +1074,16 @@ async def _deliver_turn_body(
                     chat_id=chat_id,
                     acting_user_id=approval_user_id,
                 )
-                if decision is None:
-                    decision = stale_send_confirm_reask(
-                        gate,
-                        chat_id=chat_id,
-                        user_text=message.content,
-                        reply_target_text=reply_target_text,
-                        pending=pending_before,
-                    )
-            if decision is None:
-                is_confirm_reply = parse_bound_confirmation(message.content) is not None
-                if not is_confirm_reply and not send_pending:
-                    is_confirm_reply = parse_confirmation(message.content) is not None
-                elif (
-                    not is_confirm_reply
-                    and send_pending
-                    and parse_send_outbound_confirmation(message.content) is not None
-                ):
-                    is_confirm_reply = True
-                if is_confirm_reply or not send_pending:
-                    decision = gate.handle_user_reply(
-                        chat_id, message.content, user_id=approval_user_id
-                    )
+            if not send_pending:
+                decision = gate.handle_user_reply(chat_id, message.content, user_id=approval_user_id)
+            elif decision is None and parse_bound_confirmation(message.content) is not None:
+                decision = gate.handle_user_reply(
+                    chat_id,
+                    message.content,
+                    user_id=approval_user_id,
+                    telegram_message_ids=(meta.get("message_id"), meta.get("reply_to_message_id")),
+                    telegram_callback=bool(meta.get("is_callback")),
+                )
         finally:
             set_reminder_turn_context(None)
         if decision:
@@ -1075,6 +1095,10 @@ async def _deliver_turn_body(
             confirm_approval_id = (
                 str(pending_for_confirm.action_id) if pending_for_confirm else ""
             )
+            send_confirm = (
+                pending_for_confirm is not None
+                and pending_for_confirm.action_type == "send_outbound_message"
+            )
             try:
                 await channel.send(
                     OutboundMessage(
@@ -1082,6 +1106,8 @@ async def _deliver_turn_body(
                         chat_id=chat_id,
                         content=decision,
                         buttons=approval_reply_buttons(gate, chat_id),
+                        metadata={"send_confirm_approval_id": confirm_approval_id}
+                        if send_confirm else {},
                     )
                 )
             except Exception:
@@ -1089,15 +1115,15 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            sent_buttons = approval_reply_buttons(gate, chat_id)
-            mark_confirm_delivered_after_send(
-                gate,
-                chat_id,
-                confirm_approval_id,
-                user_id=approval_user_id,
-                sent_text=decision,
-                buttons=sent_buttons,
-            )
+            if not send_confirm:
+                mark_confirm_delivered_after_send(
+                    gate,
+                    chat_id,
+                    confirm_approval_id,
+                    user_id=approval_user_id,
+                    sent_text=decision,
+                    buttons=approval_reply_buttons(gate, chat_id),
+                )
             remember_channel_turn(
                 settings,
                 chat_id,
@@ -1181,6 +1207,10 @@ async def _deliver_turn_body(
     confirm_approval_id = (
         str(pending_for_confirm.action_id) if pending_for_confirm else ""
     )
+    send_confirm = (
+        pending_for_confirm is not None
+        and pending_for_confirm.action_type == "send_outbound_message"
+    )
     heard = (meta or {}).get("voice_heard_for_note")
     if isinstance(heard, str) and heard.strip():
         from hearth_nb.voice.telegram_voice import low_confidence_prefix
@@ -1194,20 +1224,22 @@ async def _deliver_turn_body(
                 chat_id=chat_id,
                 content=reply,
                 buttons=approval_reply_buttons(gate, chat_id),
+                metadata={"send_confirm_approval_id": confirm_approval_id}
+                if send_confirm else {},
             )
         )
     except Exception:
         logger.exception("telegram turn reply send failed")
         return
-    outbound_buttons = approval_reply_buttons(gate, chat_id)
-    mark_confirm_delivered_after_send(
-        gate,
-        chat_id,
-        confirm_approval_id,
-        user_id=approval_user_id,
-        sent_text=reply,
-        buttons=outbound_buttons,
-    )
+    if not send_confirm:
+        mark_confirm_delivered_after_send(
+            gate,
+            chat_id,
+            confirm_approval_id,
+            user_id=approval_user_id,
+            sent_text=reply,
+            buttons=approval_reply_buttons(gate, chat_id),
+        )
 
 
 async def dispatch_inbound_once(

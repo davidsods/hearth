@@ -7,8 +7,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
 
-_HOOK_INSTALLED = False
-_MULTITURN_PATCHED = False
+_original_run_turn = None
 
 
 def _clear_approval_gate_cache() -> None:
@@ -50,61 +49,26 @@ def _eval_approval_gate(runtime: Any) -> Any:
     return approval_gate_for(nb_settings)
 
 
-def _force_mark_send_confirm_delivered(
-    runtime: Any, chat_id: str, reply: str = ""
+def mark_send_eval_confirm_delivered(
+    gate: Any, chat_id: str, reply: str, *, user_id: str | None = None
 ) -> None:
-    """Simulate Telegram confirm delivery after each preturn (eval is fail-closed on yes)."""
-    with _hearth_db_for_runtime(runtime):
-        db_path = str(getattr(runtime, "db_path", "") or "")
-        if not db_path:
-            return
-        gate = _eval_approval_gate(runtime)
-        pending = gate.get_pending(str(chat_id))
-        if pending is None or pending.action_type != "send_outbound_message":
-            return
-        from hearth_nb.approvals import current_approval_user_id
-        from hearth_nb.shortcut_reply import mark_confirm_delivered_for_outbound_reply
+    """Simulate delivery only when the eval output includes the draft's confirm prompt."""
+    from hearth_nb.secret_redaction import redact_secrets
 
-        body = (reply or "").strip() or str(pending.payload.get("confirm_prompt") or "")
-        uid = pending.user_id or current_approval_user_id(str(chat_id))
-        mark_confirm_delivered_for_outbound_reply(
-            gate,
-            str(chat_id),
-            body,
-            user_id=uid,
-        )
-        pending = gate.get_pending(str(chat_id))
-        if pending is not None and pending.action_id:
-            gate.mark_confirm_delivered(
-                pending.action_id,
-                chat_id=str(chat_id),
-                user_id=uid,
-            )
-
-
-def ensure_send_eval_multiturn_allowed() -> None:
-    global _MULTITURN_PATCHED
-    if _MULTITURN_PATCHED:
+    pending = gate.get_pending(chat_id)
+    if pending is None or pending.action_type != "send_outbound_message":
         return
-    import hearth_daemon.eval.nb_engine_support as support
-
-    _orig = support._nb_multiturn_setup_allowed
-
-    def _wrapped(meta: dict, parsed: object, label: str) -> bool:
-        from hearth_daemon.eval.models import HearthEvalInputs
-
-        assert isinstance(parsed, HearthEvalInputs)
-        if label == "pre_turns" and meta.get("send_eval_fixture") and parsed.pre_turns:
-            return True
-        return _orig(meta, parsed, label)
-
-    support._nb_multiturn_setup_allowed = _wrapped
-    _MULTITURN_PATCHED = True
+    prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    # Finalized eval replies can redact contact details in otherwise intact prompts.
+    if prompt and (prompt in reply or redact_secrets(prompt) in reply):
+        gate.mark_confirm_delivered(
+            pending.action_id, chat_id=chat_id, user_id=user_id or pending.user_id
+        )
 
 
 def install_send_eval_run_turn_hook() -> None:
-    global _HOOK_INSTALLED
-    if _HOOK_INSTALLED:
+    global _original_run_turn
+    if _original_run_turn is not None:
         return
     import hearth_daemon.eval.runner as runner
 
@@ -114,13 +78,15 @@ def install_send_eval_run_turn_hook() -> None:
         self, chat_id: str, prompt: str, *, inbound_document: Any | None = None
     ):
         out = await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
-        reply = getattr(out, "reply", str(out))
-        _force_mark_send_confirm_delivered(self, str(chat_id), reply)
+        with _hearth_db_for_runtime(self) as db_path:
+            if db_path:
+                mark_send_eval_confirm_delivered(
+                    _eval_approval_gate(self), str(chat_id), out.reply
+                )
         return out
 
     runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]
-    runner.EvalRuntime._hearth_send_eval_wrap = True  # type: ignore[attr-defined]
-    _HOOK_INSTALLED = True
+    _original_run_turn = _orig_run_turn
 
 
 def apply_send_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
@@ -134,12 +100,18 @@ def apply_send_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     reset_sent_keys_for_tests()
     recording_backend().reset()
     _clear_approval_gate_cache()
-    ensure_send_eval_multiturn_allowed()
     install_send_eval_run_turn_hook()
     return True
 
 
 def clear_send_eval_fixture() -> None:
+    global _original_run_turn
+    if _original_run_turn is not None:
+        from hearth_daemon.eval.runner import EvalRuntime
+
+        EvalRuntime.run_turn = _original_run_turn  # type: ignore[method-assign]
+        _original_run_turn = None
+
     from hearth_nb.send.backend import recording_backend
     from hearth_nb.send.delivery_approval import reset_send_delivery_tokens_for_tests
     from hearth_nb.send.sent_keys import reset_sent_keys_for_tests

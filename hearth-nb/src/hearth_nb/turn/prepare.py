@@ -78,6 +78,17 @@ async def prepare_turn_context(
 
         parsed_bound = parse_bound_confirmation(user_text)
         if parsed_bound is not None and parsed_bound[1] is not None:
+            pending = approval_gate.get_pending(chat_id)
+            redact_send_history = (
+                pending is not None and pending.action_type == "send_outbound_message"
+            )
+            if not redact_send_history:
+                bound_row = approval_gate._approval_row_by_id(parsed_bound[1])
+                redact_send_history = (
+                    bound_row is not None
+                    and bound_row.chat_id == chat_id
+                    and bound_row.tool == "send_outbound_message"
+                )
             bound_reply = approval_gate.handle_user_reply(
                 chat_id,
                 user_text,
@@ -106,7 +117,7 @@ async def prepare_turn_context(
                     reply_target_text=reply_target_text,
                     user_id=user_id,
                 )
-                return ctx, bound_reply, False, None
+                return ctx, bound_reply, redact_send_history, None
     if approval_gate is not None and approval_gate.has_pending(chat_id):
         from hearth_nb.approvals import current_approval_user_id
 
@@ -152,12 +163,10 @@ async def prepare_turn_context(
                 return ctx, edit_reply, send_approval_turn, None
             from hearth_nb.send_turn import stale_send_confirm_reask
 
-            reask = stale_send_confirm_reask(
-                approval_gate,
-                chat_id=chat_id,
-                user_text=user_text,
-                reply_target_text=reply_target_text,
-                pending=pending_before,
+            reask = (
+                stale_send_confirm_reask(user_text=user_text, pending=pending_before)
+                if trace_channel == "telegram" or reply_target_text
+                else None
             )
             if reask is not None:
                 ctx = TurnContext(
