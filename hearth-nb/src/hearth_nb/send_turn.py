@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +36,44 @@ MSG_SEND_APPROVAL_OWNER_ONLY = (
     "Only the person who started this send can approve it. "
     "I did not send anything."
 )
+
+_SEND_TENTATIVE_YES = re.compile(r"^\s*yes\s*\?\s*$", re.IGNORECASE)
+
+
+def parse_send_outbound_confirmation(text: str) -> bool | None:
+    """Outbound send only: tentative ``yes?`` is not an approval."""
+    if _SEND_TENTATIVE_YES.match(text.strip()):
+        return None
+    from hearth_nb.approvals import parse_confirmation
+
+    return parse_confirmation(text)
+
+
+def stale_send_confirm_reask(
+    gate: Any,
+    *,
+    chat_id: str,
+    user_text: str,
+    reply_target_text: str | None,
+    pending: Any,
+) -> str | None:
+    """When a confirm targets a superseded prompt, return the current confirm copy."""
+    from hearth_nb.approval_prompt import format_gate_approval_prompt
+    from hearth_nb.approvals import parse_bound_confirmation
+    from hearth_nb.shortcut_reply import outbound_reply_shows_pending_confirm
+
+    if _SEND_TENTATIVE_YES.match(user_text.strip()):
+        return format_gate_approval_prompt(pending)
+    bound = parse_bound_confirmation(user_text)
+    if bound is not None and bound[1] is not None:
+        return None
+    if parse_send_outbound_confirmation(user_text) is None:
+        return None
+    if reply_target_text and not outbound_reply_shows_pending_confirm(
+        gate, str(chat_id), reply_target_text
+    ):
+        return format_gate_approval_prompt(pending)
+    return None
 
 
 async def redraft_pending_send_from_edit(

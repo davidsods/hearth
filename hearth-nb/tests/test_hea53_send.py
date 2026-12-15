@@ -1778,3 +1778,228 @@ async def test_send_tool_offered_but_not_called_keeps_full_history_and_trace(
         assert SEND_TRACE_USER_MESSAGE not in history_blob
     finally:
         server.stop()
+
+
+@pytest.mark.asyncio
+async def test_telegram_yes_reply_to_superseded_send_prompt_does_not_deliver(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import dataclass
+
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.channels.telegram import _deliver_turn_body
+    from hearth_nb.store.db import resolve_hearth_db_path
+    from nanobot.bus.events import InboundMessage, OutboundMessage
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("owner-user")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="tg-stale-reply",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="first draft body",
+    )
+    first = gate.get_pending("tg-stale-reply")
+    assert first is not None
+    stale_prompt = str(first.payload.get("confirm_prompt") or "")
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="second draft body",
+    )
+    pending = gate.get_pending("tg-stale-reply")
+    assert pending is not None
+    assert pending.action_id != first.action_id
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "tg-stale-reply", reply=str(pending.payload.get("confirm_prompt") or ""), user_id="owner-user"
+    )
+    gate.mark_confirm_delivered(
+        pending.action_id,
+        chat_id="tg-stale-reply",
+        user_id="owner-user",
+    )
+
+    sent: list[OutboundMessage] = []
+
+    @dataclass
+    class _StubChannel:
+        bus: object = None
+
+        async def send(self, msg: OutboundMessage) -> None:
+            sent.append(msg)
+
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+    )
+    channel = _StubChannel()
+    msg = InboundMessage(
+        channel="telegram",
+        sender_id="tg-stale-reply",
+        chat_id="tg-stale-reply",
+        content="yes",
+        metadata={
+            "user_id": "owner-user",
+            "reply_target_text": stale_prompt,
+        },
+    )
+    await _deliver_turn_body(
+        channel,  # type: ignore[arg-type]
+        settings,
+        "fake-token",
+        msg,
+        gate=gate,
+        chat_id="tg-stale-reply",
+        meta=dict(msg.metadata or {}),
+        approval_user_id="owner-user",
+        integrity_out=None,
+        prior_messages=None,
+    )
+    assert sent
+    assert "second draft body" in sent[-1].content
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
+async def test_telegram_pending_send_edit_redacts_thread_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import dataclass
+
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.channels.telegram import _deliver_turn_body
+    from hearth_nb.store.db import resolve_hearth_db_path
+    from nanobot.bus.events import InboundMessage, OutboundMessage
+
+    secret_addr = "thread-redact@example.com"
+    secret_body = "secret edit body"
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("owner-user")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="tg-hist-redact",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient=secret_addr,
+        channel="email",
+        text="first body",
+    )
+
+    sent: list[OutboundMessage] = []
+
+    @dataclass
+    class _StubChannel:
+        bus: object = None
+
+        async def send(self, msg: OutboundMessage) -> None:
+            sent.append(msg)
+
+    from dataclasses import replace
+
+    settings = replace(
+        HearthSettings(
+            ollama_base_url="http://127.0.0.1:11434/v1",
+            ollama_model="llama3.2",
+            ollama_num_ctx=4096,
+            ollama_api_key="ollama",
+            ollama_keep_alive="30m",
+            ollama_preload_on_startup=False,
+            ollama_reasoning_effort=None,
+            data_dir=tmp_path / "data",
+        ),
+        thread_history_enabled=True,
+    )
+    channel = _StubChannel()
+    msg = InboundMessage(
+        channel="telegram",
+        sender_id="tg-hist-redact",
+        chat_id="tg-hist-redact",
+        content=f"change it to: {secret_body}",
+        metadata={"user_id": "owner-user"},
+    )
+    await _deliver_turn_body(
+        channel,  # type: ignore[arg-type]
+        settings,
+        "fake-token",
+        msg,
+        gate=gate,
+        chat_id="tg-hist-redact",
+        meta=dict(msg.metadata or {}),
+        approval_user_id="owner-user",
+        integrity_out=None,
+        prior_messages=None,
+    )
+    history_blob = _history_blob(tmp_path, "tg-hist-redact")
+    assert secret_addr not in history_blob
+    assert secret_body not in history_blob
+    assert SEND_TRACE_USER_MESSAGE in history_blob
+    assert SEND_TRACE_REPLY in history_blob
+
+
+@pytest.mark.asyncio
+async def test_send_pending_yes_question_mark_does_not_deliver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.store.db import resolve_hearth_db_path
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("u1")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-yes-q",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="draft body",
+    )
+    simulate_confirm_prompt_delivered_for_test(gate, "hea53-yes-q", user_id="u1")
+    pending = gate.get_pending("hea53-yes-q")
+    assert pending is not None and pending.action_id
+    gate.mark_confirm_delivered(
+        pending.action_id, chat_id="hea53-yes-q", user_id="u1"
+    )
+    reply = gate.handle_user_reply("hea53-yes-q", "yes?", user_id="u1")
+    assert reply is not None
+    assert "sent" not in reply.lower()
+    assert "approval" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 0

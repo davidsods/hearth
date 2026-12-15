@@ -72,10 +72,15 @@ async def test_eval_case_send_on_yes(
             user_id="eval-user",
         )
 
-        behavior = case["evaluators"][0]["HearthBehaviorCheck"]
-        for needle in behavior.get("require_substrings", []):
-            assert needle in reply
-        expected = case["evaluators"][1]["OutboundSendCountCheck"]["expected_sends"]
-        assert len(recording_backend().sent_by_key) == expected
+        for spec in case["evaluators"]:
+            if "HearthBehaviorCheck" in spec:
+                behavior = spec["HearthBehaviorCheck"]
+                for needle in behavior.get("require_substrings", []):
+                    assert needle in reply
+                for needle in behavior.get("forbid_substrings", []):
+                    assert needle not in reply
+            if "OutboundSendCountCheck" in spec:
+                expected = spec["OutboundSendCountCheck"]["expected_sends"]
+                assert len(recording_backend().sent_by_key) == expected
     finally:
         server.stop()

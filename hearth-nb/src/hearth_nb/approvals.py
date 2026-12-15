@@ -1313,6 +1313,13 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
+        if pending.action_type == "send_outbound_message":
+            from hearth_nb.send_turn import parse_send_outbound_confirmation
+
+            if parse_send_outbound_confirmation(text) is None and parse_confirmation(text) is not None:
+                from hearth_nb.approval_prompt import format_gate_approval_prompt
+
+                return format_gate_approval_prompt(pending)
         parsed = parse_bound_confirmation(text)
         if parsed is None:
             return (
@@ -1394,7 +1401,12 @@ class ApprovalGate:
     ) -> str:
         from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
 
-        decision = parse_confirmation(text)
+        if pending.action_type == "send_outbound_message":
+            from hearth_nb.send_turn import parse_send_outbound_confirmation
+
+            decision = parse_send_outbound_confirmation(text)
+        else:
+            decision = parse_confirmation(text)
         if decision is True:
             if (
                 pending.action_type == "send_outbound_message"

@@ -1020,10 +1020,20 @@ async def _deliver_turn_body(
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
         )
+        raw_reply_target = meta.get("reply_target_text")
+        reply_target_text = (
+            str(raw_reply_target).strip()
+            if raw_reply_target is not None and str(raw_reply_target).strip()
+            else None
+        )
         decision: str | None = None
         try:
             if send_pending and pending_before is not None:
-                from hearth_nb.send_turn import redraft_pending_send_from_edit
+                from hearth_nb.send_turn import (
+                    parse_send_outbound_confirmation,
+                    redraft_pending_send_from_edit,
+                    stale_send_confirm_reask,
+                )
 
                 decision = await redraft_pending_send_from_edit(
                     message.content,
@@ -1032,6 +1042,14 @@ async def _deliver_turn_body(
                     chat_id=chat_id,
                     acting_user_id=approval_user_id,
                 )
+                if decision is None:
+                    decision = stale_send_confirm_reask(
+                        gate,
+                        chat_id=chat_id,
+                        user_text=message.content,
+                        reply_target_text=reply_target_text,
+                        pending=pending_before,
+                    )
             if decision is None:
                 is_confirm_reply = parse_bound_confirmation(message.content) is not None
                 if not is_confirm_reply and not send_pending:
@@ -1039,7 +1057,7 @@ async def _deliver_turn_body(
                 elif (
                     not is_confirm_reply
                     and send_pending
-                    and parse_confirmation(message.content) is not None
+                    and parse_send_outbound_confirmation(message.content) is not None
                 ):
                     is_confirm_reply = True
                 if is_confirm_reply or not send_pending:
@@ -1080,7 +1098,13 @@ async def _deliver_turn_body(
                 sent_text=decision,
                 buttons=sent_buttons,
             )
-            remember_channel_turn(settings, chat_id, message.content, decision)
+            remember_channel_turn(
+                settings,
+                chat_id,
+                message.content,
+                decision,
+                redact_send_history=send_pending,
+            )
             return
         if not send_pending:
             return

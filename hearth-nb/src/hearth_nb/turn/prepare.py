@@ -150,6 +150,39 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, edit_reply, send_approval_turn, None
+            from hearth_nb.send_turn import stale_send_confirm_reask
+
+            reask = stale_send_confirm_reask(
+                approval_gate,
+                chat_id=chat_id,
+                user_text=user_text,
+                reply_target_text=reply_target_text,
+                pending=pending_before,
+            )
+            if reask is not None:
+                ctx = TurnContext(
+                    user_text=user_text,
+                    settings=settings,
+                    config=config,
+                    chat_id=chat_id,
+                    trace_channel=trace_channel,
+                    history=history,
+                    turn_route=turn_route or TurnRoute(),
+                    provider=provider,
+                    registry=registry or ToolRegistry(),
+                    approval_gate=approval_gate,
+                    state=integrity_state or TurnIntegrityState(user_text=user_text),
+                    prior_messages=prior_messages,
+                    channel_deliveries=channel_deliveries,
+                    system_prompt=system_prompt,
+                    model_user_text=model_user_text,
+                    doc_view=None,
+                    file_context=None,
+                    source_message_id=source_message_id,
+                    reply_target_text=reply_target_text,
+                    user_id=user_id,
+                )
+                return ctx, reask, send_approval_turn, None
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=approval_user
         )

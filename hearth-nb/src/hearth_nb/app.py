@@ -680,12 +680,29 @@ def _log_redacted_send_approval_turn(
             traced.final_reply = redact_send_trace_final_reply(reply, is_send_turn=True)
 
 
-def remember_channel_turn(settings: HearthSettings, chat_id: str, user_text: str, reply: str) -> None:
+def remember_channel_turn(
+    settings: HearthSettings,
+    chat_id: str,
+    user_text: str,
+    reply: str,
+    *,
+    redact_send_history: bool = False,
+) -> None:
     """Store a completed turn that never entered ``chat`` (approval, help)."""
     if not settings.thread_history_enabled or not (reply or "").strip():
         return
+    stored_user = user_text
+    stored_reply = reply
+    if redact_send_history:
+        from hearth_nb.send.privacy import (
+            redact_send_trace_final_reply,
+            redact_send_trace_user_message,
+        )
+
+        stored_user = redact_send_trace_user_message(user_text, is_send_turn=True)
+        stored_reply = redact_send_trace_final_reply(reply, is_send_turn=True)
     ThreadHistory(settings.data_dir / "nb", str(chat_id), settings.ollama_num_ctx).append(
-        user_text, reply
+        stored_user, stored_reply
     )
 
 
