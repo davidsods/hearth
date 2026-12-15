@@ -221,7 +221,9 @@ def test_send_that_reply_pending_send_not_readonly_refusal(
 
     monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
     monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
-    bind_approval_user_id("u1")
+    from hearth_nb.approvals import _APPROVAL_USER_ID
+
+    owner_token = bind_approval_user_id("u1")
     gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
     wrapped = wrap_tool(
         SendOutboundMessageTool(),
@@ -309,9 +311,12 @@ def test_send_that_reply_pending_send_not_readonly_refusal(
         pipe_reply = await run_handler_pipeline(ctx)
         return approval_reply, pipe_reply
 
-    approval_reply, pipe_reply = asyncio.run(_setup_and_run())
-    assert approval_reply is not None
-    assert "yes" in approval_reply.lower()
-    assert "read-only" not in approval_reply.lower()
-    assert MAIL_ACCESS_READ_ONLY_REPLY not in pipe_reply
-    assert "read-only" not in (pipe_reply or "").lower()
+    try:
+        approval_reply, pipe_reply = asyncio.run(_setup_and_run())
+        assert approval_reply is not None
+        assert "yes" in approval_reply.lower()
+        assert "read-only" not in approval_reply.lower()
+        assert MAIL_ACCESS_READ_ONLY_REPLY not in pipe_reply
+        assert "read-only" not in (pipe_reply or "").lower()
+    finally:
+        _APPROVAL_USER_ID.reset(owner_token)
