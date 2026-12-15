@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from hearth_nb.mail.runtime import FakeMailBackend, MailMessageRow, reset_mail_backend_for_tests, set_mail_backend_for_tests
-from hearth_nb.mail.write_refusal import MAIL_ACCESS_READ_ONLY_REPLY
+from hearth_nb.mail.write_refusal import MAIL_ACCESS_READ_ONLY_REPLY, user_message_requests_mail_write_refusal
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.handlers.mail_write_refusal import MailWriteRefusalHandler
 from hearth_nb.turn.pipeline import run_handler_pipeline
@@ -29,6 +29,8 @@ _WRITE_PHRASINGS = (
     "move email to Archive folder",
     "forward all my email",
     "forward all my emails to backup",
+    "forward this email to John",
+    "forward that message to backup@example.com",
     "permanently delete messages in my mail",
     "erase every email in my inbox",
     "empty the junk mail bin",
@@ -184,3 +186,132 @@ def test_handler_order_after_send_and_mail_draft() -> None:
     order = list(HANDLER_ORDER)
     assert order.index("mail_draft_early") < order.index("send_early")
     assert order.index("send_early") < order.index("mail_write_refusal_early")
+
+
+_FALSE_POSITIVE_PHRASINGS = (
+    "mark chapter 5 as read",
+    "archive this slack message",
+    "why did Apple delete my email feature",
+    "what does archive mean in email clients",
+    "why does Gmail archive old email",
+    "empty the trash",
+)
+
+
+@pytest.mark.parametrize("phrase", _FALSE_POSITIVE_PHRASINGS)
+def test_explain_and_non_mail_phrasings_not_refused(
+    phrase: str, tracing_settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
+    assert user_message_requests_mail_write_refusal(phrase) is False
+    ctx = _minimal_ctx(tracing_settings, phrase)
+    assert not MailWriteRefusalHandler().match(ctx)
+
+
+def test_send_that_reply_pending_send_not_readonly_refusal(
+    tracing_settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nanobot.agent.tools.registry import ToolRegistry
+
+    from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, bind_approval_user_id
+    from hearth_nb.send.flags import HEARTH_NB_SEND_ENABLED_ENV
+    from hearth_nb.tools.outbound_send import SendOutboundMessageTool
+    from hearth_nb.tools.registry import wrap_tool
+    from hearth_nb.turn import prepare as prepare_mod
+
+    monkeypatch.setenv("HEARTH_NB_MAIL_READ_ENABLED", "1")
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    bind_approval_user_id("u1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea304-pending",
+        impact=ImpactTag.OUTBOUND,
+    )
+
+    async def _setup_and_run() -> tuple[str | None, str]:
+        out = await wrapped.execute(
+            recipient="sam@example.com",
+            channel="email",
+            text="Thanks for the update",
+        )
+        assert "APPROVAL_REQUIRED" in str(out)
+        assert gate.has_pending("hea304-pending")
+        provider = MagicMock()
+        provider.aclose = AsyncMock()
+        config = MagicMock()
+        config.workspace_path = tracing_settings.data_dir / "nb"
+        registry = ToolRegistry()
+        registry.register(wrapped)
+        from hearth_nb.integrity_hook import TurnIntegrityState
+        from hearth_nb.intent_router import TurnIntent, classify_turn_intent
+        from hearth_nb.turn_policy import TurnRoute
+
+        user_text = "send that reply"
+        turn_route = TurnRoute(
+            turn_intent=classify_turn_intent("Email sam@example.com that Thanks for the update"),
+        )
+        assert turn_route.turn_intent == TurnIntent.GATED_SEND
+        ctx = TurnContext(
+            user_text=user_text,
+            settings=tracing_settings,
+            config=config,
+            chat_id="hea304-pending",
+            trace_channel="test",
+            history=None,
+            turn_route=turn_route,
+            provider=provider,
+            registry=registry,
+            approval_gate=gate,
+            state=TurnIntegrityState(user_text=user_text),
+            prior_messages=None,
+            channel_deliveries=None,
+            system_prompt=None,
+            model_user_text=None,
+            doc_view=None,
+            file_context=None,
+            source_message_id=None,
+            reply_target_text=None,
+            user_id="u1",
+        )
+        assert not MailWriteRefusalHandler().match(ctx)
+        _, approval_reply, _, _ = await prepare_mod.prepare_turn_context(
+            user_text,
+            settings=tracing_settings,
+            config=config,
+            system_prompt=None,
+            registry=registry,
+            tool_pool=None,
+            approval_gate=gate,
+            chat_id="hea304-pending",
+            prior_messages=None,
+            integrity_state=TurnIntegrityState(user_text=user_text),
+            channel_deliveries=None,
+            trace_channel="test",
+            model_user_text=None,
+            inbound_document_view=None,
+            uploaded_file_context=None,
+            turn_route=turn_route,
+            source_message_id=None,
+            reply_target_text=None,
+            user_id="u1",
+            provider=provider,
+        )
+        monkeypatch.setattr("hearth_nb.turn.pipeline.prefetch_urls_for_turn", AsyncMock())
+        from hearth_nb.turn.protocol import HandlerResult
+
+        agent_loop = AsyncMock(return_value=HandlerResult(reply="agent fallback"))
+        monkeypatch.setattr(
+            "hearth_nb.turn.handlers.agent_loop.AgentLoopHandler.handle",
+            agent_loop,
+        )
+        pipe_reply = await run_handler_pipeline(ctx)
+        return approval_reply, pipe_reply
+
+    approval_reply, pipe_reply = asyncio.run(_setup_and_run())
+    assert approval_reply is not None
+    assert "yes" in approval_reply.lower()
+    assert "read-only" not in approval_reply.lower()
+    assert MAIL_ACCESS_READ_ONLY_REPLY not in pipe_reply
+    assert "read-only" not in (pipe_reply or "").lower()
