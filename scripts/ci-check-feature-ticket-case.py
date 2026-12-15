@@ -231,6 +231,7 @@ def run_nb_fake_ollama_eval(dataset: Path) -> tuple[int, str]:
     try:
         env = _pythonpath_env(os.environ.copy())
         env.setdefault("HEARTH_INTENT_ROUTER", "deterministic")
+        env["HEARTH_EVAL_HERMETIC_ONLY"] = "1"
         env["HEARTH_OLLAMA_BASE_URL"] = v1_url
         env["HEARTH_OLLAMA_MODEL"] = "llama3.2"
         env.pop("HEARTH_OLLAMA_NUM_CTX", None)
