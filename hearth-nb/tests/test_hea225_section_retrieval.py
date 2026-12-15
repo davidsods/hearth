@@ -19,6 +19,7 @@ from hearth_nb.documents.prompt import (
     DocumentView,
     excerpt_from_rendered_document,
     select_relevant_excerpt,
+    select_window,
 )
 from hearth_nb.documents.types import InboundDocument
 from hearth_nb.turn_policy import route_turn
@@ -192,3 +193,113 @@ def test_document_section_that_fits_is_preserved_in_full(long_handbook: tuple[st
         doc_followup_enabled=True,
     )
     assert excerpt == "Section 1: Membership\nAnnual dues are $25."
+
+
+@pytest.mark.parametrize(
+    "intervening_line",
+    [
+        "Section 2.1: Access",
+        "Section 3 describes the weekly sign-up process.",
+        "Section 3: Facilities ........ 14",
+        "Section 3: Facilities 14",
+        "Section 3: Facilities . . .",
+    ],
+)
+def test_document_section_keeps_answer_after_non_heading(intervening_line: str) -> None:
+    answer = "Marker word: PELICAN-7731"
+    section = f"Section 2: Gardening\n{intervening_line}\n{answer}"
+    document = section + "\nSection 3: Facilities\n" + "Routine notes.\n" * 30
+    excerpt, *_ = select_relevant_excerpt(
+        tuple(split_segments(document, size=100)),
+        "What is the marker word in section 2?",
+        max_chars=150,
+        kind="text",
+        pages_total=0,
+        doc_followup_enabled=True,
+    )
+
+    assert excerpt == section
+
+
+def test_document_section_preserves_main_match_after_apparent_heading() -> None:
+    document = (
+        "Section 2: Gardening\n"
+        "Section 3: Facilities\n"
+        "Marker word:\nPELICAN-7731\n"
+        + "Routine notes.\n" * 30
+    )
+    excerpt, *_ = select_relevant_excerpt(
+        tuple(split_segments(document, size=100)),
+        "What is the marker word in section 2?",
+        max_chars=150,
+        kind="text",
+        pages_total=0,
+        doc_followup_enabled=True,
+    )
+
+    assert excerpt == document[:150].rstrip()
+
+
+def test_compacted_document_section_keeps_main_match_near_cutoff() -> None:
+    answer = "Marker word:\nPELICAN-7731"
+    prefix = "Section 2: Gardening\n" + "Routine notes.\n" * 7 + answer
+    document = prefix + "\n" + "Routine notes.\n" * 30 + "Marker word, marker word."
+    budget = len(prefix)
+    excerpt, *_ = select_relevant_excerpt(
+        tuple(split_segments(document, size=100)),
+        "What is the marker word in section 2?",
+        max_chars=budget,
+        kind="text",
+        pages_total=0,
+        doc_followup_enabled=True,
+    )
+
+    assert excerpt == prefix
+
+
+@pytest.mark.parametrize("label", ["Marker word:\n", "Marker word:\n\n", "Marker word\n"])
+def test_compacted_document_section_keeps_value_on_next_line(label: str) -> None:
+    answer = f"{label}PELICAN-7731"
+    document = (
+        "Section 2: Gardening\n"
+        + "Routine notes.\n" * 30
+        + answer
+        + "\nSection 3: Facilities\nMarker word: COBALT-2082"
+    )
+    excerpt, *_ = select_relevant_excerpt(
+        tuple(split_segments(document, size=100)),
+        "What is the marker word in section 2?",
+        max_chars=150,
+        kind="text",
+        pages_total=0,
+        doc_followup_enabled=True,
+    )
+
+    assert "[... omitted ...]" in excerpt
+    assert answer in excerpt
+    assert "COBALT-2082" not in excerpt
+    assert len(excerpt) <= 150
+
+
+def test_pdf_section_keeps_contiguous_pages_and_next_part_cursor() -> None:
+    pages = (
+        "Section 2: Gardening\n" + "First page notes. " * 4,
+        "Middle page notes. " * 4,
+        "The marker word is PELICAN-7731.\nSection 3: Facilities",
+    )
+    excerpt, label, start, end, shortened = select_relevant_excerpt(
+        pages,
+        "What is the marker word in section 2?",
+        max_chars=100,
+        kind="pdf",
+        pages_total=len(pages),
+        doc_followup_enabled=True,
+    )
+
+    assert excerpt == "\n\n".join(pages)[:100].rstrip()
+    assert (start, end, shortened) == (0, 2, True)
+    assert label == "pages 1-2 of 3 (shortened to fit)"
+    next_excerpt, *_ = select_window(
+        pages, start=end, max_chars=100, kind="pdf", pages_total=len(pages)
+    )
+    assert next_excerpt == pages[2]

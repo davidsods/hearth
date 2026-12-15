@@ -1,5 +1,5 @@
-# HEA-225: a follow-up asking for the marker word in a named section of a long document sees that section's marker.
-# Hermetic behaviour is covered in hearth-nb/tests/test_hea225_section_retrieval.py.
+# HEA-225 ticket-presence case. This mock case does not seed a stored document or exercise retrieval.
+# Stored-document retrieval is covered in hearth-nb/tests/test_hea225_section_retrieval.py.
 name: hearth-hea225-section-marker
 cases:
   - name: hea225-section-2-marker

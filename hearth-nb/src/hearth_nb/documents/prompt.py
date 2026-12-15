@@ -585,33 +585,51 @@ def _segment_index_for_offset(
     return max(0, len(segments) - 1)
 
 
+_QUERY_PASSAGE = re.compile(r"\S[^\n]*?(?:[.!?](?=\s)|(?=\n|\Z))")
+_FOLLOWING_LINE = re.compile(r"(?:[ \t\r]*\n)+[^\S\n]*\S[^\n]*")
+
+
+def _best_query_passage(
+    text: str, query: str, *, start: int = 0, max_length: int
+) -> re.Match[str] | None:
+    # Rank sentences and lines so the answer can survive even in a long paragraph.
+    passages = [
+        match
+        for match in _QUERY_PASSAGE.finditer(text, start)
+        if match.end() - match.start() <= max_length
+    ]
+    best = bm25_best_segment_index(query, [passage.group() for passage in passages])
+    return passages[best] if best is not None else None
+
+
+def _passage_end(text: str, passage: re.Match[str]) -> int:
+    line = passage.group().rstrip()
+    if line.endswith(":") or (len(line) < 24 and not line.endswith((".", "?", "!"))):
+        following = _FOLLOWING_LINE.match(text, passage.end())
+        if following:
+            return following.end()
+    return passage.end()
+
+
 def _compact_section_excerpt(
-    section: str, user_text: str, max_chars: int
+    section: str, query: str, max_chars: int
 ) -> tuple[str, int] | None:
     """Keep the section opening and its best fitting passage beyond the cutoff."""
     heading_end = section.find("\n") + 1
-    query = " ".join(_query_terms(_DOCUMENT_STRUCTURE_REF.sub("", user_text)))
     omission = "\n\n[... omitted ...]\n\n"
     passage_room = max_chars - heading_end - len(omission)
     if not heading_end or not query or passage_room <= 0:
         return None
 
-    # Rank sentences and lines so the answer can survive even in a long paragraph.
-    passages = [
-        match
-        for match in re.compile(r"\S[^\n]*?(?:[.!?](?=\s)|(?=\n|\Z))").finditer(
-            section, heading_end
-        )
-        if match.end() - match.start() <= passage_room
-    ]
-    texts = [passage.group() for passage in passages]
-    best = bm25_best_segment_index(query, texts)
-    if best is None or passages[best].end() <= max_chars:
+    best = _best_query_passage(section, query, start=heading_end, max_length=passage_room)
+    if best is None:
         return None
-
-    prefix_end = max_chars - len(omission) - len(texts[best])
-    excerpt = section[:prefix_end].rstrip() + omission + texts[best]
-    return excerpt, passages[best].end()
+    end = _passage_end(section, best)
+    passage = section[best.start() : end].rstrip()
+    if end <= max_chars or len(passage) > passage_room:
+        return None
+    prefix_end = max_chars - len(omission) - len(passage)
+    return section[:prefix_end].rstrip() + omission + passage, end
 
 
 def _select_section_excerpt(
@@ -623,26 +641,34 @@ def _select_section_excerpt(
     pages_total: int,
     storage_truncated: bool,
 ) -> tuple[str, str, int, int, bool] | None:
+    max_chars = max(max_chars, 32)
     # PDF segments are pages. Other extractors slice a single sanitized text.
     separator = "\n\n" if kind == "pdf" else ""
     document = separator.join(segments)
-    if max_chars <= 0 or len(document) <= max_chars:
+    if len(document) <= max_chars:
         return None
-    bounds = section_bounds(user_text, document)
+    bounds = section_bounds(user_text, document, bounded=kind != "pdf")
     if bounds is None:
         return None
     offset, limit = bounds
-    section = document[offset:limit].rstrip()
-    compact = (
-        _compact_section_excerpt(section, user_text, max_chars)
-        if len(section) > max_chars
-        else None
-    )
-    if compact is None:
-        excerpt = section[:max_chars].rstrip()
-        excerpt_end = len(excerpt)
-    else:
-        excerpt, excerpt_end = compact
+    contiguous = document[offset : offset + max_chars].rstrip()
+    excerpt, excerpt_end = contiguous, len(contiguous)
+    compact = None
+    # A compact PDF excerpt can skip pages and advance the continuation cursor past them.
+    if kind != "pdf":
+        section = document[offset:limit].rstrip()
+        query = " ".join(_query_terms(_DOCUMENT_STRUCTURE_REF.sub("", user_text)))
+        if len(section) > max_chars:
+            compact = _compact_section_excerpt(section, query, max_chars)
+        section_prefix = section[:max_chars].rstrip()
+        excerpt, excerpt_end = compact or (section_prefix, len(section_prefix))
+        if query and excerpt != contiguous:
+            best = _best_query_passage(contiguous, query, max_length=max_chars)
+            if best is not None:
+                passage = contiguous[best.start() : _passage_end(contiguous, best)].rstrip()
+                if passage not in excerpt:
+                    excerpt, excerpt_end = contiguous, len(contiguous)
+                    compact = None
     start = _segment_index_for_offset(segments, offset, separator_length=len(separator))
     end = _segment_index_for_offset(
         segments, offset + excerpt_end - 1, separator_length=len(separator)
