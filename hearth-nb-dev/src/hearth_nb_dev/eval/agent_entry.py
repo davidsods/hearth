@@ -31,6 +31,7 @@ from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
 
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
 _FETCH_FAILURE_MARKERS = ("tool_error", "could not fetch", "couldn't fetch", "couldn’t fetch")
 _NO_FIXTURE_FETCH = (
@@ -319,7 +320,7 @@ def bind_eval_web_fixtures(runtime: Any, *, search_urls_only: bool = False) -> N
                 runtime, query, max_results=max_results, urls_only=search_urls_only
             )
 
-    async def fetch(url: str) -> str:
+    async def fetch(url: str) -> HttpsFetchResult:
         with block_non_loopback_connects():
             return _fetch_fixture(runtime, url)
 
@@ -354,28 +355,27 @@ async def _search_fixture(
         return "\n".join(chunks)
     for url in urls[:max_results]:
         page = _fetch_fixture(runtime, url)
-        if not _is_fetch_failure(page):
-            chunks.append(f"\n{page}")
+        if page.ok:
+            chunks.append(f"\n{page.text}")
     return "\n".join(chunks)
 
 
-def _fetch_fixture(runtime: Any, url: str) -> str:
+def _fetch_fixture(runtime: Any, url: str) -> HttpsFetchResult:
     import hearth_daemon.tools.web_research as web_research
     from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
+    from hearth_nb.web_search_runtime import HttpsFetchResult
 
     for host, status in (getattr(runtime, "_fetch_fail_hosts", None) or {}).items():
         if host and str(host) in url:
-            return (
-                f"TOOL_ERROR: Could not fetch {url} (HTTP {status}). "
-                "Tell the user you could not load the page. Do not invent content."
-            )
+            return HttpsFetchResult(ok=False, status_code=status)
     fixtures = _stub_cell(web_research.fetch_page_text, "fixtures")
     if isinstance(fixtures, dict):
         for key, html in fixtures.items():
             if key and str(key) in url:
                 body = str(html or "").strip() or "(empty page)"
-                return prepare_fetched_page_tool_payload(url, body)
-    return _NO_FIXTURE_FETCH
+                page = prepare_fetched_page_tool_payload(url, body)
+                return HttpsFetchResult(ok=not _is_fetch_failure(page), text=page)
+    return HttpsFetchResult(ok=False, text=_NO_FIXTURE_FETCH)
 
 
 def _newest_trace_id(settings: Any) -> str:

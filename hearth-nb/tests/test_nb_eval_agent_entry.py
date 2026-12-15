@@ -197,14 +197,14 @@ def test_hermetic_stubs_feed_nb_search_and_fetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import hearth_nb.web_search_runtime as web_runtime
-    from hearth_nb.web_search_runtime import clear_eval_web_transport, fetch_https_page, search_web
+    from hearth_nb.web_search_runtime import clear_eval_web_transport, fetch_https_page_result, search_web
 
     def _boom(*args: object, **kwargs: object) -> str:
         del args, kwargs
         raise AssertionError("network helper should not run under the hermetic stub")
 
     monkeypatch.setattr(web_runtime, "search_web_sync", _boom)
-    monkeypatch.setattr(web_runtime, "fetch_https_page_sync", _boom)
+    monkeypatch.setattr(web_runtime, "fetch_https_page_sync_result", _boom)
 
     settings = Settings(data_dir=tmp_path / "settings-placeholder")
     runtime = EvalRuntime(
@@ -217,10 +217,10 @@ def test_hermetic_stubs_feed_nb_search_and_fetch(
     runtime._install_hermetic_search(["https://hearth-eval-search.example/bears-score"])
     bind_eval_web_fixtures(runtime)
 
-    async def _call() -> tuple[str, str, str]:
+    async def _call():
         found = await search_web("bears score")
-        page = await fetch_https_page("https://hearth-eval-search.example/bears-score")
-        dead = await fetch_https_page("https://hearth-eval-dead.example/nope")
+        page = await fetch_https_page_result("https://hearth-eval-search.example/bears-score")
+        dead = await fetch_https_page_result("https://hearth-eval-dead.example/nope")
         return found, page, dead
 
     try:
@@ -231,26 +231,27 @@ def test_hermetic_stubs_feed_nb_search_and_fetch(
 
     assert "hearth-eval-search.example/bears-score" in found
     assert "27" in found
-    assert "Content from " in page
-    assert "27" in page
-    assert "could not fetch" in dead.lower()
-    assert "404" in dead
+    assert page.ok
+    assert "Content from " in page.text
+    assert "27" in page.text
+    assert not dead.ok
+    assert dead.status_code == 404
 
 
 def test_unpatched_eval_refuses_public_web() -> None:
     from hearth_nb.web_search_runtime import (
         clear_eval_web_transport,
         eval_fetch_hook,
-        fetch_https_page,
+        fetch_https_page_result,
         search_web,
     )
 
     clear_eval_web_transport()
     bind_eval_web_fixtures(SimpleNamespace())
 
-    async def _call() -> tuple[str, str]:
+    async def _call():
         found = await search_web("python site")
-        page = await fetch_https_page("https://example.com/live")
+        page = await fetch_https_page_result("https://example.com/live")
         return found, page
 
     try:
@@ -260,7 +261,8 @@ def test_unpatched_eval_refuses_public_web() -> None:
         clear_eval_web_transport()
 
     assert "no search fixture" in found.lower()
-    assert "no fixture" in page.lower()
+    assert not page.ok
+    assert "no fixture" in page.text.lower()
 
 
 def test_runner_reports_nb_trace_and_does_not_rewrite_the_reply(
@@ -500,7 +502,7 @@ def test_eval_nb_tools_do_not_open_non_loopback_sockets(
     assert attempts == []
     assert "austen" in seen["found"].lower()
     assert "austen" in seen["page"].lower()
-    assert "no fixture" in seen["off"].lower()
+    assert "could not fetch" in seen["off"].lower()
     assert "austen" in out.reply.lower()
     public = _public_connects(log)
     assert public == []

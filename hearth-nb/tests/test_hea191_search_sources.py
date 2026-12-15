@@ -24,11 +24,13 @@ TITLE = "Pride and Prejudice Author Record"
 FACT = "Jane Austen wrote Pride and Prejudice."
 PAGE = f"<title>{TITLE}</title>\n{FACT}"
 QUERY = "Who wrote Pride and Prejudice? Look it up."
+SEARCH_READS_FLAG = "HEARTH_NB_SEARCH_READS_PAGE_ENABLED"
 
 
 @pytest.fixture
 def transport(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, AsyncMock]:
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.setenv(SEARCH_READS_FLAG, "1")
     monkeypatch.setenv("HEARTH_NB_WEB_REPLY_FINALIZER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "0")
     search = AsyncMock(return_value=URL_LIST)
@@ -55,6 +57,80 @@ def test_search_reads_first_page_and_finalizer_cites_it(transport) -> None:
     reply = finalize_turn_reply(QUERY, "Jane Austen wrote it.", tool_results=records)
     assert "Jane Austen" in reply
     assert f"\nSources:\n- {TITLE} ({FIRST})" in reply
+
+
+@pytest.mark.parametrize("flag", [None, "0"])
+def test_search_without_page_read_returns_original_urls(transport, monkeypatch, flag) -> None:
+    _, fetch = transport
+    if flag is None:
+        monkeypatch.delenv(SEARCH_READS_FLAG)
+    else:
+        monkeypatch.setenv(SEARCH_READS_FLAG, flag)
+
+    assert asyncio.run(web.SearchWebTool().execute(QUERY)) == URL_LIST
+    fetch.assert_not_awaited()
+
+
+def test_search_skips_nonpublic_result_hosts_before_opening_scope(transport, monkeypatch) -> None:
+    search, fetch = transport
+    blocked = [
+        "localhost",
+        "printer.local",
+        "service.internal",
+        "router.localdomain",
+        "127.0.0.1",
+        "127.1",
+        "10.0.0.1",
+        "169.254.1.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "[::1]",
+        "[::ffff:127.0.0.1]",
+    ]
+    search.return_value = "\n".join(["Search results:", *(f"https://{host}/" for host in blocked), FIRST])
+
+    @contextmanager
+    def egress(tool, *, declared_hosts):
+        assert (tool, declared_hosts) in [
+            ("search_web", SEARCH_WEB_BACKEND_HOSTS),
+            ("research_web_page", ("books.example",)),
+        ]
+        yield
+
+    monkeypatch.setattr(web, "user_egress_tool", egress)
+    result = asyncio.run(web.SearchWebTool().execute(QUERY))
+
+    fetch.assert_awaited_once_with(FIRST)
+    assert f"Content from {FIRST}:" in result
+
+
+@pytest.mark.parametrize("marker", ["approval_required", "tool_skipped"])
+def test_search_ignores_status_markers_inside_page_fence(transport, marker) -> None:
+    _, fetch = transport
+    fetch.return_value = HttpsFetchResult(ok=True, text=f"{PAGE}\nThe literal label is {marker}.")
+
+    result = asyncio.run(web.SearchWebTool().execute(QUERY))
+    record = classify_tool_result("search_web", result)
+
+    assert marker in result
+    assert record.status == "ok"
+    assert web_turn_context_from_tool_results([record]).source_urls == (FIRST,)
+
+
+def test_search_reserves_page_budget_with_long_url_list(transport) -> None:
+    search, fetch = transport
+    urls = [f"https://result-{idx}.example/" + "x" * 780 for idx in range(6)]
+    search.return_value = "\n".join(["Search results:", FIRST, *urls])
+    assert len(search.return_value) > 4000
+
+    result = asyncio.run(web.SearchWebTool().execute(QUERY))
+
+    fetch.assert_awaited_once_with(FIRST)
+    assert len(result) <= 4000
+    assert result.startswith(f"Search results:\n{FIRST}\n{urls[0]}\n\nContent from {FIRST}:\n")
+    assert web_turn_context_from_tool_results(
+        [classify_tool_result("search_web", result)]
+    ).source_urls == (FIRST,)
 
 
 @pytest.mark.parametrize("failure", [

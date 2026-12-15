@@ -41,6 +41,7 @@ def test_sf_weather_search_dispatches_san_francisco(
         return f"Search results:\n{url}\n{inputs['web_fixture_html']}"
 
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    monkeypatch.delenv("HEARTH_NB_SEARCH_READS_PAGE_ENABLED", raising=False)
     web_search_runtime.install_eval_web_transport(search=search)
     try:
         result = asyncio.run(SearchWebTool().execute(inputs["prompt"]))
