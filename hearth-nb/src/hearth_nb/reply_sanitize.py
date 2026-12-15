@@ -35,15 +35,6 @@ _THINK_EMPTY_FALLBACK = (
 )
 
 
-def _innermost_think_block(text: str) -> re.Match[str] | None:
-    for match in _THINK_BLOCK.finditer(text):
-        full = match.group(0)
-        body = full[full.find(">") + 1 : full.rfind("<")]
-        if not _THINK_OPEN.search(body):
-            return match
-    return None
-
-
 def strip_redacted_thinking(text: str) -> str:
     """Remove Ollama redacted_thinking wrappers Nanbeige prepends to content."""
     cleaned = (text or "").strip()
@@ -53,19 +44,17 @@ def strip_redacted_thinking(text: str) -> str:
     if "think>" not in lower and "redacted_thinking" not in lower:
         return text
     while True:
-        next_block = _innermost_think_block(cleaned)
+        next_block = _THINK_BLOCK.search(cleaned)
         if next_block:
             cleaned = (cleaned[: next_block.start()] + cleaned[next_block.end() :]).strip()
             continue
-        break
-    while True:
-        orphan_open = _THINK_OPEN.search(cleaned)
-        if orphan_open:
-            cleaned = cleaned[: orphan_open.start()].strip()
-            break
         orphan_close = _THINK_CLOSE.search(cleaned)
         if orphan_close:
             cleaned = cleaned[orphan_close.end() :].strip()
+            continue
+        orphan_open = _THINK_OPEN.search(cleaned)
+        if orphan_open:
+            cleaned = cleaned[: orphan_open.start()].strip()
             continue
         break
     if not cleaned:

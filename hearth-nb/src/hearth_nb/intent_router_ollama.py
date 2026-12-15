@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -83,91 +82,53 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
-_LEADING_CODE_FENCE = re.compile(
-    r"^```(?:json)?\s*\r?\n?(.*?)\r?\n?```",
-    re.DOTALL | re.IGNORECASE,
-)
+def _has_remaining_think_markup(text: str) -> bool:
+    lower = text.lower()
+    return "<think" in lower or "redacted_thinking" in lower
 
 
-def _strip_code_fences(text: str) -> str:
+def _router_text_after_think_strip(text: str) -> str | None:
+    """Main reply sanitizer first; reject ambiguous leftover think tags for routing."""
     stripped = text.strip()
-    match = _LEADING_CODE_FENCE.match(stripped)
-    if match:
-        return match.group(1).strip()
-    return stripped
+    if not stripped:
+        return None
+    bracket = _first_json_bracket_index(stripped)
+    if bracket is not None and bracket[0] == "[":
+        return None
+    cleaned = strip_redacted_thinking(stripped)
+    if _has_remaining_think_markup(cleaned):
+        return None
+    return cleaned
 
 
-def _first_non_whitespace_char(text: str) -> str | None:
-    for char in text:
-        if not char.isspace():
-            return char
-    return None
-
-
-def _top_level_object_start(text: str, *, from_index: int = 0) -> int | None:
-    """Index of the first ``{`` that begins a top-level object (not inside ``[``])."""
-    array_depth = 0
-    in_string = False
-    escape = False
-    index = 0
-    while index < len(text):
-        char = text[index]
-        if in_string:
-            if escape:
-                escape = False
-            elif char == "\\":
-                escape = True
-            elif char == '"':
-                in_string = False
-            index += 1
-            continue
-        if char == '"':
-            in_string = True
-            index += 1
-            continue
-        if char == "[":
-            array_depth += 1
-        elif char == "]":
-            array_depth = max(0, array_depth - 1)
-        elif char == "{" and array_depth == 0 and index >= from_index:
-            return index
-        index += 1
+def _first_json_bracket_index(text: str) -> tuple[str, int] | None:
+    for index, char in enumerate(text):
+        if char in "{[":
+            return char, index
     return None
 
 
 def _validated_dict_from_router_text(text: str) -> dict[str, Any] | None:
-    cleaned = _strip_code_fences(strip_redacted_thinking(text.strip()))
+    cleaned = _router_text_after_think_strip(text)
     if not cleaned:
         return None
-    lead = _first_non_whitespace_char(cleaned)
-    if lead == "[":
+    bracket = _first_json_bracket_index(cleaned)
+    if bracket is None:
         return None
-    decoder = json.JSONDecoder()
-
-    def _accept(payload: Any) -> dict[str, Any] | None:
-        if not isinstance(payload, dict):
-            return None
-        try:
-            IntentRouterOutput.model_validate(payload)
-        except Exception:
-            return None
-        return payload
-
-    search_from = 0
-    while search_from < len(cleaned):
-        start = _top_level_object_start(cleaned, from_index=search_from)
-        if start is None:
-            break
-        try:
-            payload, end = decoder.raw_decode(cleaned, start)
-        except json.JSONDecodeError:
-            search_from = start + 1
-            continue
-        accepted = _accept(payload)
-        if accepted is not None:
-            return accepted
-        search_from = end
-    return None
+    kind, start = bracket
+    if kind == "[":
+        return None
+    try:
+        payload, _end = json.JSONDecoder().raw_decode(cleaned, start)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        IntentRouterOutput.model_validate(payload)
+    except Exception:
+        return None
+    return payload
 
 
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
@@ -183,11 +144,6 @@ def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
         return IntentRouterOutput.model_validate(raw)
     except Exception:
         return None
-
-
-def _content_from_chat_response(data: dict[str, Any]) -> str:
-    content = (data.get("message") or {}).get("content", "")
-    return strip_redacted_thinking(str(content))
 
 
 async def classify_turn_intent_ollama(
@@ -226,7 +182,7 @@ async def classify_turn_intent_ollama(
                 )
         resp.raise_for_status()
         data = resp.json()
-        content = _content_from_chat_response(data)
+        content = str((data.get("message") or {}).get("content", ""))
         parsed = parse_intent_router_output(content)
         if parsed is None:
             logger.warning("Ollama intent router returned invalid JSON")
