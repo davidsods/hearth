@@ -420,9 +420,10 @@ class ApprovalsStore:
         if not extra.get("confirm_delivered_at"):
             extra["confirm_delivered_at"] = delivered_at
         if message_ids:
-            extra.setdefault("send_confirm_delivered_message_id", message_ids[-1])
             ids = extra.get("send_confirm_message_ids", [])
-            extra["send_confirm_message_ids"] = list(dict.fromkeys([*ids, *message_ids]))
+            delivered_ids = list(dict.fromkeys([*ids, *message_ids]))
+            extra["send_confirm_message_ids"] = delivered_ids
+            extra["send_confirm_delivered_message_id"] = min(delivered_ids)
         return True
 
     def mark_confirm_delivered_if_pending(

@@ -90,6 +90,7 @@ async def prepare_voice_turn(
         return None, {}, VOICE_EMPTY_TRANSCRIPT_REPLY
     meta: dict = {"inbound_voice": True}
     if is_low_confidence(result):
+        meta["voice_low_confidence"] = True
         meta["voice_heard_for_note"] = transcript
     return transcript, meta, None
 

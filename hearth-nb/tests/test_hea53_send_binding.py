@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -18,6 +18,7 @@ from hearth_nb.send.privacy import SEND_TRACE_REPLY, SEND_TRACE_USER_MESSAGE
 from hearth_nb.thread_history import ThreadHistory
 from hearth_nb.tools.outbound_send import SendOutboundMessageTool
 from hearth_nb.tools.registry import wrap_tool
+from hearth_nb.voice.transcribe import TranscriptionResult
 from hearth_nb_dev.eval.send_fixture import mark_send_eval_confirm_delivered
 
 CHAT_ID = "111"
@@ -88,9 +89,10 @@ def telegram_turn(send_setup, monkeypatch):
     channel._app_ready.set()
     monkeypatch.setattr(telegram, "chat", AsyncMock(return_value=""))
     monkeypatch.setattr(telegram, "ensure_reminder_delivery", AsyncMock())
+    transcribe_file = AsyncMock()
     monkeypatch.setattr(
-        "hearth_nb.voice.telegram_voice.prepare_voice_turn",
-        AsyncMock(return_value=("yes", {}, None)),
+        "hearth_nb.voice.telegram_voice.resolve_voice_transcriber",
+        lambda: SimpleNamespace(transcribe_file=transcribe_file),
     )
 
     async def turn(
@@ -99,6 +101,8 @@ def telegram_turn(send_setup, monkeypatch):
         *,
         reply_to=None,
         voice: bool = False,
+        confidence: float = 0.95,
+        chat_type: str = "private",
         callback=None,
         on_answer=None,
         **reply_context,
@@ -113,10 +117,11 @@ def telegram_turn(send_setup, monkeypatch):
             )
             await channel._on_callback_query(SimpleNamespace(callback_query=query, effective_user=user), None)
             return
+        transcribe_file.return_value = TranscriptionResult(text, confidence)
         message = SimpleNamespace(
             message_id=message_id,
             chat_id=int(CHAT_ID),
-            chat=SimpleNamespace(type="private"),
+            chat=SimpleNamespace(type=chat_type),
             from_user=user,
             reply_to_message=reply_to,
             text=None if voice else text,
@@ -187,6 +192,47 @@ def test_yes_to_unknown_reply_target_reshows(send_setup, telegram_turn, voice, u
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("chat_type", ["private", "group"])
+@pytest.mark.parametrize("answer", ["yes", "no", "yes:{id}", "no:{id}"])
+def test_low_confidence_voice_confirmation_reshows(send_setup, telegram_turn, monkeypatch, chat_type, answer):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        pending = await draft()
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        await turn(1, "show draft", chat_type=chat_type)
+        prompt = sent[-1]
+        handle_reply = Mock(wraps=gate.handle_user_reply)
+        monkeypatch.setattr(gate, "handle_user_reply", handle_reply)
+
+        await turn(
+            101, answer.format(id=pending.action_id), voice=True, confidence=0.1,
+            reply_to=prompt if ":" in answer else None, chat_type=chat_type,
+        )
+        handle_reply.assert_not_called()
+        executor.assert_not_called()
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+        assert len(sent) == 2
+        assert sent[-1].text == prompt.text
+
+        await turn(111, voice=True, reply_to=sent[-1], chat_type=chat_type)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+def test_low_confidence_voice_confirmation_stays_out_of_chat(telegram_turn):
+    turn, sent = telegram_turn
+
+    asyncio.run(turn(1, voice=True, confidence=0.1))
+
+    telegram.chat.assert_not_awaited()
+    assert "misheard" in sent[-1].text
+
+
 def test_split_reply_binds_only_prompt_chunk(send_setup, telegram_turn, monkeypatch):
     _, gate, draft = send_setup
     turn, sent = telegram_turn
@@ -195,7 +241,7 @@ def test_split_reply_binds_only_prompt_chunk(send_setup, telegram_turn, monkeypa
     async def run():
         pending = await draft()
         prompt = pending.payload["confirm_prompt"]
-        follow_up = "Would you like help with something else?"
+        follow_up = "Channel: email"
         monkeypatch.setattr(
             "nanobot.channels.telegram.runtime.TELEGRAM_MAX_MESSAGE_LEN", len(prompt) + 1
         )
@@ -214,6 +260,93 @@ def test_split_reply_binds_only_prompt_chunk(send_setup, telegram_turn, monkeypa
         assert not recording_backend().attempts
         assert sent[-1].text == prompt
         await turn(121, reply_to=prompt_chunk)
+        assert len(recording_backend().attempts) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("target_index", [None, 0, 1, 2], ids=["bare", "first", "middle", "last"])
+@pytest.mark.parametrize("fenced", [False, True], ids=["plain", "fenced"])
+def test_long_send_prompt_binds_every_chunk(send_setup, telegram_turn, target_index, fenced):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        # The closing fence lands exactly at the split in the fenced body.
+        body = "```\n" + "x" * 3992 + "\n```\n" + "y" * 99 if fenced else "x" * 4100
+        pending = await draft(body)
+        prompt = pending.payload["confirm_prompt"]
+        follow_up = "f" * 4000
+        telegram.chat.return_value = f"{prompt}\n\n{follow_up}"
+        await turn(1, "show draft")
+        *prompt_chunks, follow_up_chunk = sent
+        assert len(prompt_chunks) == 3
+        assert follow_up_chunk.text == follow_up
+        assert follow_up_chunk.reply_markup is None
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [
+            chunk.message_id for chunk in prompt_chunks
+        ]
+
+        target = None if target_index is None else prompt_chunks[target_index]
+        await turn(141, reply_to=target)
+        assert len(recording_backend().attempts) == 1
+        assert recording_backend().attempts[0][1].text == body
+
+    asyncio.run(run())
+
+
+def test_prompt_delivery_survives_later_chunk_failure(send_setup, telegram_turn, monkeypatch):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+    ids_at_failure = []
+
+    async def run():
+        pending = await draft()
+        prompt = pending.payload["confirm_prompt"]
+        follow_up = "Would you like help with something else?"
+        monkeypatch.setattr(
+            "nanobot.channels.telegram.runtime.TELEGRAM_MAX_MESSAGE_LEN", len(prompt) + 1
+        )
+        send_with_retry = telegram.HearthTelegramChannel._call_with_retry
+
+        async def fail_follow_up(channel, fn, *args, **kwargs):
+            if kwargs.get("text") == follow_up:
+                ids_at_failure.extend(
+                    gate.get_pending(CHAT_ID).payload.get("send_confirm_message_ids", [])
+                )
+                raise RuntimeError("simulated follow-up delivery failure")
+            return await send_with_retry(channel, fn, *args, **kwargs)
+
+        monkeypatch.setattr(telegram.HearthTelegramChannel, "_call_with_retry", fail_follow_up)
+        telegram.chat.return_value = f"{prompt}\n\n{follow_up}"
+        await turn(1, "show draft")
+        (prompt_chunk,) = sent
+        assert ids_at_failure == [prompt_chunk.message_id]
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [prompt_chunk.message_id]
+
+        await turn(101, reply_to=prompt_chunk)
+        assert len(recording_backend().attempts) == 1
+
+    asyncio.run(run())
+
+
+def test_out_of_order_prompt_delivery_keeps_earliest_cutoff(send_setup, telegram_turn):
+    _, gate, draft = send_setup
+    turn, _ = telegram_turn
+
+    async def run():
+        pending = await draft()
+        for message_id in (103, 100):
+            assert gate.mark_confirm_delivered(
+                pending.action_id, chat_id=CHAT_ID, user_id=OWNER_ID, message_ids=[message_id]
+            )
+        assert gate.get_pending(CHAT_ID).payload["send_confirm_delivered_message_id"] == 100
+        assert gate.handle_user_reply(
+            CHAT_ID, "yes", user_id=OWNER_ID, telegram_message_ids=(100, None)
+        ) == pending.payload["confirm_prompt"]
+        assert not recording_backend().attempts
+
+        await turn(101, reply_to=SimpleNamespace(chat_id=int(CHAT_ID), message_id=100))
         assert len(recording_backend().attempts) == 1
 
     asyncio.run(run())
@@ -313,6 +446,7 @@ def test_yes_after_prompt_delivery_sends_once(send_setup, telegram_turn, reply):
     async def run():
         await draft()
         await turn(1, "show draft")
+        assert sent[-1].reply_markup is not None
         target = sent[-1] if reply else None
         await turn(101, reply_to=target)
         assert len(recording_backend().attempts) == 1
