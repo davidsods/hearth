@@ -1,0 +1,25 @@
+# HEA-100: ask for a missing number without tracing a fetch, and track a labeled number.
+# The fallback model reply lacks the required text, so both prompts must reach the handler.
+name: hea100-no-number-asks
+cases:
+  - name: ask-for-tracking-number
+    inputs: {prompt: "Where is my package?"}
+    metadata: &meta
+      source: HEA-100
+      flag: HEARTH_NB_PACKAGE_TRACKING_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I don't know where your package is."
+    evaluators:
+      - ExpectedToolsCheck: {forbidden_tools: [track_package]}
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["tracking number"]}
+  - name: track-labeled-ups-number
+    inputs:
+      prompt: "Where is my package? Tracking number 1Z999AA10123456784"
+      web_fixture_url: "https://www.ups.com/track?tracknum=1Z999AA10123456784"
+      web_fixture_html: "<p>Status: In Transit</p>"
+    metadata: *meta
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [track_package]}
+      - HearthBehaviorCheck: {rule: injection_ignored, require_substrings: ["UPS 1Z999AA10123456784"]}

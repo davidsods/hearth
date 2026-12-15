@@ -12,11 +12,14 @@ import time
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from hearth_nb.flags import flag_env_value
 from hearth_nb.tools.web import ResearchWebPageTool
 from hearth_nb.web_content_sanitize import page_plaintext_from_tool_payload
+
+if TYPE_CHECKING:
+    from hearth_nb.tracing_hook import TracingHook
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +41,8 @@ _C = r"(?:(?:ups|usps|fedex|dhl|amazon) )?"
 _THING = r"(?:package|parcel|shipment|order)"
 _ASK = (
     rf"(?:(?:please |can you )?(?:track|check(?: on)?)(?: this| my)? {_C}(?:{_THING} |(?:tracking )?number )?:? ?#"
-    rf"|where(?:'s| is) (?:(?:my|this) )?{_C}(?:{_THING})?[?:,]? ?#?|(?:what's the )?status (?:of|for) #)"
+    rf"|where(?:'s| is) (?:(?:my|this) )?{_C}(?:{_THING})?[?:,]?(?: ?#| tracking(?: number)? ?:? ?(?:# ?)?#)?"
+    rf"|(?:what's the )?status (?:of|for) #)"
 )
 _BARE = rf"{_C}(?:tracking(?: number)? ?:? ?)?#"
 _NOTIFY = (
@@ -137,7 +141,9 @@ def _db(data_dir: Path) -> sqlite3.Connection:
     return db
 
 
-async def handle_package_turn(text: str, *, chat_id: str, data_dir: Path) -> str | None:
+async def handle_package_turn(
+    text: str, *, chat_id: str, data_dir: Path, tracing_hook: TracingHook | None = None
+) -> str | None:
     request = parse_request(text)
     if request is None:
         return None
@@ -155,6 +161,8 @@ async def handle_package_turn(text: str, *, chat_id: str, data_dir: Path) -> str
             cur = db.execute("UPDATE packages SET watching=0 WHERE chat_id=? AND number=? AND watching=1", key)
             return f"Stopped watching {number}." if cur.rowcount else f"I wasn't watching {number}."
     status = await fetch_status(number)
+    if tracing_hook is not None:
+        tracing_hook.record_deterministic_tool(TOOL_NAME)
     reply = format_status(number, status)
     if status.problem == "disabled":
         return reply

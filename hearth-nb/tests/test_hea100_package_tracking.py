@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import yaml
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.config.schema import Config
 
 from hearth_nb import package_tracking as pt
 from hearth_nb.flags import flag_env_value
+from hearth_nb.integrity_hook import TurnIntegrityState
+from hearth_nb.turn.context import TurnContext
+from hearth_nb.turn.handlers.package_tracking import PackageTrackingHandler
+from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.web_search_runtime import HttpsFetchResult, clear_eval_web_transport, install_eval_web_transport
 
 _SAMPLES = {
@@ -121,3 +129,75 @@ def test_chat_takes_the_fixed_path(page: dict, tmp_path: Path, monkeypatch: pyte
     monkeypatch.delenv("HEARTH_INTENT_ROUTER", raising=False)
     monkeypatch.setenv("HEARTH_NB_PACKAGE_TRACKING_ENABLED", "1")
     assert "in transit" in asyncio.run(app.chat(f"where's my package? {_UPS}"))
+
+
+@pytest.mark.parametrize("prompt", [
+    f"Where is my package? Tracking number {_UPS}",
+    f"Where's my order, tracking # {_UPS}",
+    f"Where is my package? tracking: {_UPS}",
+])
+def test_where_question_with_tracking_label(prompt: str, page: dict, tmp_path: Path) -> None:
+    assert pt.parse_request(prompt) == ("status", _UPS)
+    page["body"] = "<p>Track your package</p>"
+    reply = _turn(tmp_path, prompt)
+    assert reply is not None
+    assert f"UPS {_UPS}" in reply
+    assert "couldn't read a status" in reply
+
+
+@pytest.mark.parametrize("prompt", [
+    "where is my package? tracking number 12345",
+    f"where is my package? tracking number {_UPS} is what the seller gave me",
+])
+def test_tracking_label_still_requires_a_strict_match(prompt: str) -> None:
+    assert pt.parse_request(prompt) is None
+
+
+def test_handler_traces_only_status_fetches(page: dict, tmp_path: Path) -> None:
+    tracing_hook = Mock(spec=["record_deterministic_tool"])
+    ctx = TurnContext(
+        user_text="Where is my package?",
+        settings=SimpleNamespace(data_dir=tmp_path),
+        config=Config(),
+        chat_id="c",
+        trace_channel="test",
+        history=None,
+        turn_route=TurnRoute(),
+        provider=None,
+        registry=ToolRegistry(),
+        approval_gate=None,
+        state=TurnIntegrityState(user_text="Where is my package?"),
+        prior_messages=None,
+        channel_deliveries=None,
+        system_prompt=None,
+        model_user_text=None,
+        doc_view=None,
+        file_context=None,
+        source_message_id=None,
+        reply_target_text=None,
+        user_id=None,
+        tracing_hook=tracing_hook,
+    )
+    handler = PackageTrackingHandler()
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None and "Send me the tracking number" in result.reply
+    tracing_hook.record_deterministic_tool.assert_not_called()
+
+    ctx.user_text = f"Where is my package? Tracking number {_UPS}"
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None and f"UPS {_UPS}: in transit" in result.reply
+    tracing_hook.record_deterministic_tool.assert_called_once_with("track_package")
+    tracing_hook.reset_mock()
+
+    ctx.user_text = "tell me when it's delivered"
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None and "I'll check" in result.reply
+    tracing_hook.record_deterministic_tool.assert_called_once_with("track_package")
+    tracing_hook.reset_mock()
+
+    ctx.user_text = "stop watching my package"
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None and "Stopped watching" in result.reply
+    result = asyncio.run(handler.handle(ctx))
+    assert result is not None and "I wasn't watching" in result.reply
+    tracing_hook.record_deterministic_tool.assert_not_called()
