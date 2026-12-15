@@ -58,6 +58,7 @@ def test_nanbeige_uses_prompt_json_path_and_strips_think_prefix() -> None:
 
     assert len(seen) == 1
     body = seen[0]
+    assert body["options"] == {"num_ctx": 8192, "num_predict": 128}
     assert "format" not in body
     assert body.get("think") is False
     assert "JSON schema" in body["messages"][0]["content"]
@@ -97,6 +98,8 @@ def test_format_400_retries_once_without_format() -> None:
     intent = asyncio.run(_run())
 
     assert len(seen) == 2
+    for body in seen:
+        assert body["options"] == {"num_ctx": 8192}
     assert "format" in seen[0]
     assert "think" not in seen[0]
     assert "format" not in seen[1]
@@ -135,5 +138,6 @@ def test_gpt_oss_keeps_format_request_body() -> None:
     asyncio.run(_run())
 
     assert len(seen) == 1
+    assert seen[0]["options"] == {"num_ctx": 8192}
     assert "format" in seen[0]
     assert "think" not in seen[0]

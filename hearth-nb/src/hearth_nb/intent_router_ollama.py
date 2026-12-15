@@ -32,6 +32,7 @@ _ROUTER_PROMPT = (
 
 OLLAMA_MIN_CONFIDENCE = 0.55
 INTENT_ROUTER_TIMEOUT_SEC_DEFAULT = 90.0
+ROUTER_NUM_PREDICT = 128
 
 
 def _ollama_native_base(settings: Any) -> str:
@@ -58,6 +59,10 @@ def _chat_request_body(
     *,
     use_format: bool,
 ) -> dict[str, Any]:
+    options = {"num_ctx": settings.ollama_num_ctx}
+    if is_nanbeige_model(settings.ollama_model):
+        options["num_predict"] = ROUTER_NUM_PREDICT
+
     body: dict[str, Any] = {
         "model": settings.ollama_model,
         "messages": [
@@ -68,7 +73,7 @@ def _chat_request_body(
             {"role": "user", "content": user_text},
         ],
         "stream": False,
-        "options": {"num_ctx": settings.ollama_num_ctx},
+        "options": options,
     }
     if use_format:
         body["format"] = schema

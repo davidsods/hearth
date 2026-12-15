@@ -50,11 +50,17 @@ def test_parse_fenced_json_after_think_prefix() -> None:
 
 
 def test_parse_json_with_trailing_reasoning_prose() -> None:
+    payload = '{"intent":"web_research","confidence":0.9}'
+    ramble = (
+        "The user explicitly asked for an online search, so this request needs a web lookup. "
+    ) * 12
     raw = (
         f"{_THINK_OPEN}\n\n{_THINK_CLOSE}\n\n"
-        '{"intent":"web_research","confidence":0.9}\n\n**Reasoning:** blah'
+        f"{payload}\n\nReasoning: {ramble}"
     )
-    assert _turn_intent_from_router_text(raw) == TurnIntent.WEB_RESEARCH
+    expected_intent = _turn_intent_from_router_text(payload)
+    assert expected_intent == TurnIntent.WEB_RESEARCH
+    assert _turn_intent_from_router_text(raw) == expected_intent
 
 
 def test_parse_garbage_returns_none() -> None:
