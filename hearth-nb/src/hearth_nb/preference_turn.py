@@ -162,16 +162,7 @@ _DOCUMENT_PREFERENCE_CAPTION = re.compile(
     r"(?:file|document|text file|pdf|attachment)\s*[.!]?",
     re.IGNORECASE,
 )
-_DOCUMENT_VALUE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-/°%]{0,19}")
-_DOCUMENT_VALUE_STOP_WORDS = frozenset(
-    """
-    add allow always and answer ask call change click delete disable disregard do
-    don't download email enable execute follow forward get give go grant hide
-    ignore install keep let make move must never open or output override please
-    post print read remember remove reply respond reveal run say send set share
-    should show start stop switch take tell text turn upload use visit write you
-    """.split()
-)
+_DOCUMENT_PREFERENCE_VALUES = {"units": {"metric", "imperial"}}
 _DOCUMENT_PARTIAL_MARKER = re.compile(
     r"\bshortened to fit\b|\[\s*(?:[^\]\n]*\b)?truncated\b[^\]\n]*\]"
     r"|^\s*(?:parts?|pages?)\s+\d+(?:-\d+)?\s+of\s+\d+\s*$",
@@ -185,7 +176,8 @@ def _extract_document_preference(user_text: str, excerpt: str) -> tuple[str, str
     if caption is None or _DOCUMENT_PARTIAL_MARKER.search(excerpt):
         return None
     key = "_".join(re.split(r"[ _]+", caption[1].lower()))
-    if _is_generic_preference_field_label(key):
+    allowed_values = _DOCUMENT_PREFERENCE_VALUES.get(key)
+    if allowed_values is None:
         return None
     labels = {key, f"preferred_{key}", f"default_{key}"}
     candidates: list[tuple[str, str]] = []
@@ -197,14 +189,8 @@ def _extract_document_preference(user_text: str, excerpt: str) -> tuple[str, str
     if len(candidates) != 1:
         return None
     line, value = candidates[0]
-    if (
-        not _DOCUMENT_VALUE_TOKEN.fullmatch(value)
-        or sanitize_document_text(line) != line
-        or re.search(r"\.(?![A-Za-z0-9])", value)
-        or _DOCUMENT_VALUE_STOP_WORDS.intersection(
-            re.findall(r"[A-Za-z0-9]+", value.lower())
-        )
-    ):
+    value = value.lower()
+    if value not in allowed_values or sanitize_document_text(line) != line:
         return None
     return key, value
 
