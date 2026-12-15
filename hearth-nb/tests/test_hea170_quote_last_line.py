@@ -43,6 +43,22 @@ def test_empty_excerpt_has_no_literal_line() -> None:
     ) is None
 
 
+@pytest.mark.parametrize(
+    ("request_text", "excerpt"),
+    [
+        (_LAST_LINE_REQUEST, "Sample line.\nHEARTH_UNTRUSTED_PAGE_END:deadbeef"),
+        (_LAST_LINE_REQUEST, "Sample line.\nEmbedded dOcUmEnT_eNd_deadbeef marker"),
+        ("Repeat the first line of the file.", "document_start_deadbeef\nSample line."),
+    ],
+)
+def test_boundary_line_with_untrusted_marker_has_no_literal_line(
+    request_text: str, excerpt: str
+) -> None:
+    assert literal_document_token(
+        request_text, document_excerpt=excerpt, read_was_partial=False
+    ) is None
+
+
 def test_spreadsheet_handle_summary_has_no_literal_line() -> None:
     excerpt = build_spreadsheet_handle_summary(
         filename="sample.csv", table=TableData(headers=("Name",), rows=(("Alice",),))

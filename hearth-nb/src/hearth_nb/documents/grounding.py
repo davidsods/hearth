@@ -82,6 +82,7 @@ _EXACT_LINE_REQUEST = re.compile(
     r"(?:file|document|pdf|docx|attachment)(?:\s+exactly)?)[.!?]?",
     re.IGNORECASE,
 )
+_UNTRUSTED_LINE_MARKER = re.compile(r"HEARTH_UNTRUSTED|DOCUMENT_START|DOCUMENT_END", re.IGNORECASE)
 
 # A reply that is nothing but "I could not find X": group "subject" is X.
 _BARE_MISS = re.compile(
@@ -126,7 +127,10 @@ def literal_document_token(
         lines = document_excerpt.splitlines()
         if line_request.group("position").lower() == "last":
             lines.reverse()
-        return next((line for line in lines if line.strip()), None)
+        line = next((line for line in lines if line.strip()), None)
+        if line is not None and _UNTRUSTED_LINE_MARKER.search(line):
+            return None
+        return line
 
     if not _EXACT_TOKEN_REQUEST.fullmatch(request):
         return None
