@@ -1,12 +1,21 @@
 """Regression coverage for full and partial document reply labels."""
 
+import asyncio
+from pathlib import Path
+
 import pytest
 
+from document_fixtures import write_pptx
+from hearth_nb.app import load_settings
+from hearth_nb.document_memory import document_memory_store
+from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.prompt import (
     compose_document_reply,
     document_read_was_partial,
+    prepare_document_view,
     select_window,
 )
+from hearth_nb.documents.types import InboundDocument
 
 
 @pytest.mark.parametrize(
@@ -72,3 +81,45 @@ def test_document_reply_label(
     assert reply.startswith(f"I read {filename} ({expected_label}).")
     warning = "I only had part of this file available for that answer."
     assert (warning in reply) is expected_partial
+
+
+@pytest.mark.parametrize("storage_cap", [32, 64])
+def test_storage_capped_office_reply_stays_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, storage_cap: int
+) -> None:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DOCUMENT_MAX_STORED_CHARS", str(storage_cap))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    settings = load_settings()
+    memory = document_memory_store(settings.data_dir)
+    path = tmp_path / "plan.pptx"
+    write_pptx(path, ["Project plan", "Launch details: " + "A" * 80])
+    question = "What is the project plan?"
+
+    outcome = asyncio.run(
+        ingest_inbound_document(
+            settings, memory, "chat", question, InboundDocument(path.name, "plan", path)
+        )
+    )
+    assert outcome.ok
+    stored = memory.get_thread_document("chat")
+    assert stored is not None
+    assert stored.pages_total == 2
+    assert len(stored.segments) == 1
+    assert len(stored.segments[0]) == storage_cap
+    assert ("--- Slide 2 ---" in stored.segments[0]) is (storage_cap == 64)
+
+    view = prepare_document_view(memory, "chat", question, num_ctx=4096, just_ingested=True)
+    assert view is not None
+    assert view.part_label == "part 1 of 1"
+    assert view.read_was_partial
+    assert not view.shortened
+    reply = compose_document_reply(
+        filename=view.filename,
+        part_label_text=view.part_label,
+        model_reply="Here is the document summary.",
+        kept=outcome.kept,
+        at_end=view.at_end,
+        read_was_partial=view.read_was_partial,
+    )
+    assert "I only had part of this file available for that answer." in reply

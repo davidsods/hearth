@@ -458,6 +458,7 @@ def part_label(
     shortened: bool,
     shown_chars: int,
     total_chars: int,
+    storage_truncated: bool = False,
 ) -> str:
     if segment_count <= 0:
         return "the full text"
@@ -474,7 +475,7 @@ def part_label(
             label = f"pages {start + 1}-{end} of {total}"
     elif segment_count == 1 and shortened:
         return f"the first {shown_chars} characters of {total_chars}"
-    elif full:
+    elif full and not storage_truncated:
         return "the full text"
     elif start + 1 == end:
         label = f"part {start + 1} of {segment_count}"
@@ -492,6 +493,7 @@ def select_window(
     max_chars: int,
     kind: str,
     pages_total: int,
+    storage_truncated: bool = False,
 ) -> tuple[str, str, int, int, bool]:
     count = len(segments)
     if count == 0:
@@ -509,6 +511,7 @@ def select_window(
             shortened=False,
             shown_chars=len(text),
             total_chars=sum(len(part) for part in segments),
+            storage_truncated=storage_truncated,
         )
         return text, label, 0, count, False
     if start < 0 or start >= count:
@@ -552,6 +555,7 @@ def select_window(
         shortened=shortened,
         shown_chars=len(text),
         total_chars=sum(len(part) for part in segments),
+        storage_truncated=storage_truncated,
     )
     return text, label, start, end, shortened
 
@@ -588,6 +592,7 @@ def _select_section_excerpt(
     max_chars: int,
     kind: str,
     pages_total: int,
+    storage_truncated: bool,
 ) -> tuple[str, str, int, int, bool] | None:
     max_chars = max(max_chars, 32)
     # PDF segments are pages. Other extractors slice a single sanitized text.
@@ -617,6 +622,7 @@ def _select_section_excerpt(
         shortened=shortened,
         shown_chars=len(excerpt),
         total_chars=sum(len(part) for part in segments),
+        storage_truncated=storage_truncated,
     )
     return excerpt, label, start, end, shortened
 
@@ -630,23 +636,31 @@ def select_relevant_excerpt(
     pages_total: int,
     fallback_start: int = 0,
     doc_followup_enabled: bool = False,
+    storage_truncated: bool = False,
 ) -> tuple[str, str, int, int, bool]:
     """Pick a window from stored segments, preferring passages that match the user's question."""
     if not segments:
         return "", "the full text", 0, 0, False
     if doc_followup_enabled:
         section = _select_section_excerpt(
-            segments, user_text, max_chars=max_chars, kind=kind, pages_total=pages_total
+            segments,
+            user_text,
+            max_chars=max_chars,
+            kind=kind,
+            pages_total=pages_total,
+            storage_truncated=storage_truncated,
         )
         if section is not None:
             return section
-    if user_message_requests_document_summary(user_text):
+    if user_message_requests_document_summary(user_text) or _joined_segments_length(segments) <= max_chars:
         return select_window(
-            segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total
+            segments,
+            start=0,
+            max_chars=max_chars,
+            kind=kind,
+            pages_total=pages_total,
+            storage_truncated=storage_truncated,
         )
-    joined = "\n\n".join(segments)
-    if len(joined) <= max_chars:
-        return select_window(segments, start=0, max_chars=max_chars, kind=kind, pages_total=pages_total)
 
     start_seg = max(0, min(fallback_start, len(segments) - 1)) if segments else 0
     bm25_hit = bm25_best_segment_index(user_text, segments)
@@ -657,6 +671,7 @@ def select_relevant_excerpt(
         if terms:
             best_pos = -1
             best_score = 0
+            joined = "\n\n".join(segments)
             lower = joined.lower()
             for term in terms:
                 pos = 0
@@ -682,6 +697,7 @@ def select_relevant_excerpt(
         max_chars=max_chars,
         kind=kind,
         pages_total=pages_total,
+        storage_truncated=storage_truncated,
     )
 
 
@@ -862,6 +878,10 @@ def _select_stored_excerpt(
         start_seg = stored.last_segment_start
 
     budget = document_excerpt_char_budget(num_ctx)
+    storage_truncated = (
+        stored.kind in {"docx", "xlsx", "pptx"}
+        and stored.chars_total > sum(len(segment) for segment in stored.segments)
+    )
     if _RESTART.search(user_text):
         excerpt, label, start, end, shortened = select_window(
             stored.segments,
@@ -869,6 +889,7 @@ def _select_stored_excerpt(
             max_chars=budget,
             kind=stored.kind,
             pages_total=stored.pages_total,
+            storage_truncated=storage_truncated,
         )
     elif asks_for_next_part(user_text) and at_end:
         excerpt, label, _start, _end, shortened = select_window(
@@ -877,6 +898,7 @@ def _select_stored_excerpt(
             max_chars=budget,
             kind=stored.kind,
             pages_total=stored.pages_total,
+            storage_truncated=storage_truncated,
         )
         return (
             excerpt,
@@ -893,6 +915,7 @@ def _select_stored_excerpt(
             max_chars=budget,
             kind=stored.kind,
             pages_total=stored.pages_total,
+            storage_truncated=storage_truncated,
         )
     else:
         fallback = start_seg if stored.last_segment_end > 0 else 0
@@ -904,6 +927,7 @@ def _select_stored_excerpt(
             pages_total=stored.pages_total,
             fallback_start=fallback,
             doc_followup_enabled=doc_followup_enabled,
+            storage_truncated=storage_truncated,
         )
 
     if not excerpt.strip():
@@ -915,6 +939,7 @@ def _select_stored_excerpt(
                 max_chars=budget,
                 kind=stored.kind,
                 pages_total=stored.pages_total,
+                storage_truncated=storage_truncated,
             )
     if not excerpt.strip():
         return None
