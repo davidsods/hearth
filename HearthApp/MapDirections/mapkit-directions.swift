@@ -19,7 +19,8 @@ struct MapDirectionsCLI {
         case .nearby:
             runNearby(req)
         }
-        finished.wait()
+        // Callbacks from CLGeocoder/MapKit arrive on the main queue, which finished.wait() would block.
+        RunLoop.main.run()
     }
 
     static func runTravel(_ req: MapDirectionsRequest) {
@@ -34,7 +35,7 @@ struct MapDirectionsCLI {
                 emit(MapDirectionsResponse(status: "unknown_place"))
                 return
             }
-            let destPlacemark = MKPlacemark(placemark: destItem.placemark)
+            let destPlacemark = MKPlacemark(placemark: destItem)
             finishTravel(origin: req.origin, destPlacemark: destPlacemark, destLabel: dest, mode: mode)
         }
     }
@@ -46,7 +47,7 @@ struct MapDirectionsCLI {
         if let origin, !origin.isEmpty {
             geocode(origin) { originItem in
                 if let originItem {
-                    request.source = MKMapItem(placemark: MKPlacemark(placemark: originItem.placemark))
+                    request.source = MKMapItem(placemark: MKPlacemark(placemark: originItem))
                 }
                 calculate(request: request, destLabel: destLabel)
             }
@@ -84,14 +85,14 @@ struct MapDirectionsCLI {
             return
         }
         geocode(origin) { originItem in
-            guard let originItem else {
+            guard let originLoc = originItem?.location else {
                 emit(MapDirectionsResponse(status: "unknown_place"))
                 return
             }
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = category
             request.region = MKCoordinateRegion(
-                center: originItem.placemark.coordinate,
+                center: originLoc.coordinate,
                 latitudinalMeters: 8000,
                 longitudinalMeters: 8000
             )
@@ -101,14 +102,13 @@ struct MapDirectionsCLI {
                     return
                 }
                 let name = item.name ?? category
-                let originLoc = originItem.location ?? CLLocation()
                 let meters = item.placemark.location?.distance(from: originLoc) ?? 0
                 let miles = meters / 1609.34
                 emit(
                     MapDirectionsResponse(
                         status: "ok",
-                        name: name,
                         distanceMiles: miles,
+                        name: name,
                         summary: String(format: "%.1f mi away", miles)
                     )
                 )
@@ -118,7 +118,16 @@ struct MapDirectionsCLI {
 
     static func geocode(_ query: String, completion: @escaping (CLPlacemark?) -> Void) {
         CLGeocoder().geocodeAddressString(query) { placemarks, _ in
-            completion(placemarks?.first)
+            if let first = placemarks?.first {
+                completion(first)
+                return
+            }
+            // CLGeocoder returns no result for some place names and POIs (e.g. "SFO"); try MapKit search.
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = query
+            MKLocalSearch(request: request).start { response, _ in
+                completion(response?.mapItems.first?.placemark)
+            }
         }
     }
 
