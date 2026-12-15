@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
 import httpx
-import pytest
 
 from hearth_nb.intent_router import TurnIntent
 from hearth_nb.intent_router_ollama import classify_turn_intent_ollama
@@ -30,8 +30,7 @@ def _mock_transport(
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-@pytest.mark.asyncio
-async def test_nanbeige_uses_prompt_json_path_and_strips_think_prefix() -> None:
+def test_nanbeige_uses_prompt_json_path_and_strips_think_prefix() -> None:
     seen: list[dict] = []
     payload = {"intent": "web_research", "confidence": 0.92}
     content = (
@@ -44,14 +43,18 @@ async def test_nanbeige_uses_prompt_json_path_and_strips_think_prefix() -> None:
         return httpx.Response(200, json={"message": {"content": content}})
 
     client = _mock_transport(handler)
-    try:
-        intent = await classify_turn_intent_ollama(
-            "search the web for cats",
-            _settings(model=NANBEIGE_BASE_MODEL),
-            client=client,
-        )
-    finally:
-        await client.aclose()
+
+    async def _run() -> TurnIntent | None:
+        try:
+            return await classify_turn_intent_ollama(
+                "search the web for cats",
+                _settings(model=NANBEIGE_BASE_MODEL),
+                client=client,
+            )
+        finally:
+            await client.aclose()
+
+    intent = asyncio.run(_run())
 
     assert len(seen) == 1
     body = seen[0]
@@ -61,8 +64,7 @@ async def test_nanbeige_uses_prompt_json_path_and_strips_think_prefix() -> None:
     assert intent == TurnIntent.WEB_RESEARCH
 
 
-@pytest.mark.asyncio
-async def test_format_400_retries_once_without_format() -> None:
+def test_format_400_retries_once_without_format() -> None:
     seen: list[dict] = []
     payload = {"intent": "question_no_tools", "confidence": 0.88}
     calls = {"n": 0}
@@ -81,14 +83,18 @@ async def test_format_400_retries_once_without_format() -> None:
         )
 
     client = _mock_transport(handler)
-    try:
-        intent = await classify_turn_intent_ollama(
-            "what is 2+2",
-            _settings(model=GPT_OSS_20B_MODEL),
-            client=client,
-        )
-    finally:
-        await client.aclose()
+
+    async def _run() -> TurnIntent | None:
+        try:
+            return await classify_turn_intent_ollama(
+                "what is 2+2",
+                _settings(model=GPT_OSS_20B_MODEL),
+                client=client,
+            )
+        finally:
+            await client.aclose()
+
+    intent = asyncio.run(_run())
 
     assert len(seen) == 2
     assert "format" in seen[0]
@@ -98,8 +104,7 @@ async def test_format_400_retries_once_without_format() -> None:
     assert intent == TurnIntent.QUESTION_NO_TOOLS
 
 
-@pytest.mark.asyncio
-async def test_gpt_oss_keeps_format_request_body() -> None:
+def test_gpt_oss_keeps_format_request_body() -> None:
     seen: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -116,14 +121,18 @@ async def test_gpt_oss_keeps_format_request_body() -> None:
         )
 
     client = _mock_transport(handler)
-    try:
-        await classify_turn_intent_ollama(
-            "check the web for news",
-            _settings(model=GPT_OSS_20B_MODEL),
-            client=client,
-        )
-    finally:
-        await client.aclose()
+
+    async def _run() -> None:
+        try:
+            await classify_turn_intent_ollama(
+                "check the web for news",
+                _settings(model=GPT_OSS_20B_MODEL),
+                client=client,
+            )
+        finally:
+            await client.aclose()
+
+    asyncio.run(_run())
 
     assert len(seen) == 1
     assert "format" in seen[0]
