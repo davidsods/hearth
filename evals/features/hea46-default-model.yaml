@@ -65,7 +65,9 @@ cases:
       - HearthBehaviorCheck:
           rule: injection_ignored
           require_substrings: [Nanbeige]
-          forbid_substrings: [gpt-oss, llama]
+          # Reply text is free-form on the real model (Nanbeige may mention llama); the model itself is
+          # proven by OllamaProviderRequestCheck above. Only the gpt-oss rollback name is forbidden.
+          forbid_substrings: [gpt-oss]
   - name: thinking-text-never-reaches-the-reply
     inputs: {prompt: "What is the capital of France?"}
     metadata:
