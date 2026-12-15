@@ -17,9 +17,11 @@ from hearth_nb.mail.fixture import (
     validate_mail_fixture_env,
 )
 from hearth_nb.mail.runtime import (
+    FakeMailBackend,
     OsascriptMailBackend,
     _backend,
     reset_mail_backend_for_tests,
+    set_mail_backend_for_tests,
 )
 from hearth_nb.settings import reload_settings
 
@@ -104,3 +106,29 @@ def test_neither_env_uses_osascript_backend(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.delenv("HEARTH_NB_TEST_DAEMON", raising=False)
     reload_settings()
     assert isinstance(_backend(), OsascriptMailBackend)
+
+
+def test_test_daemon_marker_alone_enables_fixture_backend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX))
+    monkeypatch.setenv("HEARTH_NB_TEST_DAEMON", "1")
+    monkeypatch.delenv("HEARTH_NB_TEST_LANE", raising=False)
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    reload_settings()
+    validate_mail_fixture_env()
+    assert isinstance(_backend(), FixtureMailBackend)
+
+
+def test_pytest_mail_backend_hook_wins_over_fixture(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_MAIL_FIXTURE", str(_MAILBOX))
+    monkeypatch.setenv("HEARTH_NB_TEST_LANE", "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    reload_settings()
+    fake = FakeMailBackend(())
+    set_mail_backend_for_tests(fake)
+    assert _backend() is fake
