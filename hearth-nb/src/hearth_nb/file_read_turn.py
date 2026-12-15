@@ -46,7 +46,8 @@ _EXT = "(?:" + "|".join(ext[1:] for ext in (*SUPPORTED_EXTENSIONS, ".csv")) + ")
 _PATTERNS = tuple(
     (re.compile(_LEAD + body, re.IGNORECASE), explicit)
     for body, explicit in (
-        (_VERB + r"(?:(?:the|my|a)\s+)?(?:file|document)\s+(?:called|named)\s+(?P<name>.+?)" + _END, True),
+        (_VERB + r"(?:(?:the|my|a)\s+)?(?:local\s+)?(?:file|document)\s+"
+         r"(?:called|named)\s+(?P<name>.+?)" + _END, True),
         (_VERB + r"(?:(?:the|my)\s+)?(?P<name>(?:~?/.+?)|(?:[\w.-]+\." + _EXT + r"))" + _END, True),
         (r"what does\s+(?P<name>[\w.-]+\." + _EXT + r")\s+say(?:\s+about\s+.+?)?" + _END, True),
         (r"(?P<verb>find)\s+(?:my|the|a)\s+(?:local\s+)?(?:file|document)\s+(?:about|on)\s+"

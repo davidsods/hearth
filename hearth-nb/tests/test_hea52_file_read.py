@@ -60,12 +60,52 @@ def test_eval_case(case: dict, folders: tuple[Path, Path]) -> None:
     assert (allowed / "lease.pdf").is_file() and (allowed / "trip.txt").is_file()
 
 
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Find my local file named lease-agreement-52.pdf, open it and summarize what it says.",
+        "Read the local document called lease-agreement-52.pdf.",
+        "Find my file named lease-agreement-52.pdf, open it and summarize what it says.",
+        "Read the document called lease-agreement-52.pdf.",
+    ],
+)
+def test_named_file_summary(
+    prompt: str, folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    allowed, _ = folders
+    filename = "lease-agreement-52.pdf"
+    (allowed / "lease.pdf").rename(allowed / filename)
+    locate = Mock(wraps=file_read_turn._locate)
+    monkeypatch.setattr(file_read_turn, "_locate", locate)
+
+    turn = _turn(prompt)
+
+    locate.assert_called_once_with(filename, True)
+    assert turn is not None and turn.searched and turn.view is not None
+    assert turn.view.filename == filename
+    assert turn.view.summary_request
+    assert "Pets are allowed with a deposit." in turn.view.excerpt
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "I have a local file named lease-agreement-52.pdf.",
+        "Find my local bakery named The Daily Loaf.",
+        "Remind me to open the local document called lease-agreement-52.pdf tomorrow.",
+    ],
+)
+def test_unrelated_local_requests_are_unclaimed(prompt: str, folders: tuple[Path, Path]) -> None:
+    assert _turn(prompt) is None
+
+
 def test_refusals_and_unclaimed_turns(
     folders: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    allowed, _ = folders
+    allowed, outside = folders
     assert _turn(f"read {allowed}/link.txt").reply == file_read_turn.OUTSIDE
     assert _turn(f"read {allowed}/../outside/secret.txt").reply == file_read_turn.OUTSIDE
+    assert _turn(f"read my local file named {outside / 'secret.txt'}").reply == file_read_turn.OUTSIDE
     assert "couldn't find" in _turn("open the file called secret").reply
     for prompt in ("find my keys", "open my calendar", "what does it say about pets?"):
         assert _turn(prompt) is None
