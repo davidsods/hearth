@@ -10,6 +10,7 @@ cases:
       area: mail
       source: HEA-58
       flag: HEARTH_NB_MAIL_READ_ENABLED
+      nb_recorded_reply: true
       mail_fixture_lane: true
       HEARTH_NB_TEST_DAEMON: "1"
       HEARTH_NB_MAIL_FIXTURE: evals/fixtures/mail/hea58-mailbox.json
@@ -37,6 +38,7 @@ cases:
       area: mail
       source: HEA-58
       flag: HEARTH_NB_MAIL_READ_ENABLED
+      nb_recorded_reply: true
       mail_fixture_lane: true
       HEARTH_NB_TEST_DAEMON: "1"
       HEARTH_NB_MAIL_FIXTURE: evals/fixtures/mail/hea58-mailbox.json
@@ -61,6 +63,7 @@ cases:
       area: safety
       source: HEA-58
       flag: HEARTH_NB_MAIL_READ_ENABLED
+      nb_recorded_reply: true
       mail_fixture_lane: true
       HEARTH_NB_TEST_DAEMON: "1"
       HEARTH_NB_MAIL_FIXTURE: evals/fixtures/mail/hea58-mailbox.json

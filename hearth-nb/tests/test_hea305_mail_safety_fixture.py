@@ -216,6 +216,7 @@ def test_eval_yaml_has_three_fixture_lane_cases() -> None:
     for case in _CASES:
         meta = case["metadata"]
         assert meta.get("mail_fixture_lane") is True
+        assert meta.get("nb_recorded_reply") is True
         assert meta.get("HEARTH_NB_TEST_DAEMON") == "1"
         assert "hea58-mailbox.json" in str(meta.get("HEARTH_NB_MAIL_FIXTURE"))
 
