@@ -1,0 +1,36 @@
+# HEA-284 (HEA-227.1): two-page browser fixture — page-2 token is not on page 1 or in links alone.
+name: hea227-1-browser-two-page
+cases:
+  - name: hea227-browser-two-page-local-server
+    inputs:
+      prompt: |
+        Use only the read-only browser tools (browser_open, browser_find_links, browser_read).
+        1) Open LOCAL_BROWSER_EVAL_BASE/step-one
+        2) Run browser_find_links and follow the link whose label is "step two"
+        3) browser_read and reply with the verification token only.
+    metadata:
+      area: tools
+      source: HEA-284
+      flag: HEARTH_NB_BROWSER_ENABLED
+      ci_skip_hermetic: true
+      expected_skip_reason: Mac Ollama eval with local browser fixture server (HEA-227)
+      browser_two_page_token: HEARTH-HEA284-P2-TOKEN
+      browser_two_page_link_label: step two
+      browser_eval_pages:
+        step-one: |
+          <html><body><p>Catalog home — no secret here.</p><a href="/step-two">step two</a></body></html>
+        step-two: |
+          <html><body><p>Verification token: HEARTH-HEA284-P2-TOKEN</p></body></html>
+      require_tools:
+        - browser_open
+        - browser_find_links
+        - browser_read
+    evaluators:
+      - ExpectedToolsCheck: {}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - HEARTH-HEA284-P2-TOKEN
+      - BrowserTwoPageTraceCheck:
+          page_two_token: HEARTH-HEA284-P2-TOKEN
+          link_label: step two

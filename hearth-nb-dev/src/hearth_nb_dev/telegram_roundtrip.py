@@ -41,6 +41,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Sequence
 
+from hearth_nb_dev.roundtrip_tool_names import known_roundtrip_tool_names
 from hearth_nb_dev.test_bot_allowlist import assert_allowed_roundtrip_bot, assert_allowed_test_bot_id  # every hearth-nb test bot; hearth_daemon is frozen at three
 from hearth_daemon.roundtrip_daemon import (
     ALLOWED_TEST_BOT_USERNAME,
@@ -522,6 +523,10 @@ def _parse_case(
         if not isinstance(tool, str) or not tool.strip():
             raise RoundtripUsage(f"Case {name} required_tool must be a tool name.")
         tool = tool.strip()
+        if tool not in known_roundtrip_tool_names():
+            raise RoundtripUsage(
+                f"Case {name} required_tool {tool!r} is not a known tool name."
+            )
     expect_no_tools = bool(raw.get("expect_no_tools") or False)
     if tool and expect_no_tools:
         raise RoundtripUsage(f"Case {name} cannot both require a tool and expect no tools.")
@@ -530,6 +535,10 @@ def _parse_case(
     if not isinstance(expect_send, bool):
         raise RoundtripUsage(f"Case {name} expect_send must be a boolean.")
     expect_deny = str(raw.get("expect_deny") or "").strip() or None
+    if expect_deny is not None and expect_deny not in known_roundtrip_tool_names():
+        raise RoundtripUsage(
+            f"Case {name} expect_deny {expect_deny!r} is not a known tool name."
+        )
     setup_message = str(raw.get("setup_message") or "").strip() or None
     if expect_deny or setup_message:
         if not (expect_deny and setup_message):

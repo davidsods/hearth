@@ -8,7 +8,7 @@ cases:
       then browser_read and tell me the verification token in one short sentence.
     expect_regex: "(?i)hearth-browser-rt-ok"
     max_latency_s: 120
-    required_tool: browser
+    required_tool: browser_open
     require_trace: true
     metadata:
       flag: HEARTH_NB_BROWSER_ENABLED
