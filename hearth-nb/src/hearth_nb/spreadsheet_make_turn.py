@@ -96,6 +96,10 @@ def _spreadsheet_json(content: str) -> str:
     start = content.find("{")
     if start < 0 or content.startswith("["):
         return content
+    # A reasoning tag before the JSON means the first object may be a draft inside reasoning
+    # (a preamble before the block, or an unclosed block). Do not use it.
+    if re.search(r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE):
+        return ""
     try:
         _, end = json.JSONDecoder().raw_decode(content, start)
     except (ValueError, RecursionError):
@@ -170,6 +174,15 @@ def _repair_spec_totals(content: str) -> str | None:
             continue
         # Only rename the totals target. Do not delete rows or columns: a blank
         # trailing Total row or Formula column may be something the user asked for.
+        # If the model already wrote a totals row with values, adding totals would count it twice.
+        rows = sheet.get("rows", [])
+        if isinstance(rows, list) and any(
+            isinstance(row, list) and row and isinstance(row[0], str)
+            and row[0].strip().lower() in ("total", "totals")
+            and any(cell is not None for cell in row[1:])
+            for row in rows
+        ):
+            continue
         sheet["totals"] = [numeric[0]["name"]]
         changed = True
     return json.dumps(data) if changed else None

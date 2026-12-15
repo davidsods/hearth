@@ -354,6 +354,22 @@ def test_json_inside_redacted_thinking_is_not_used() -> None:
     assert "Draft" not in turn._spreadsheet_json(only_draft)
 
 
+@pytest.mark.parametrize("draft", [
+    'Here is the JSON:\n<redacted_thinking>{"title": "Draft"}</redacted_thinking>\n{"title": "Final"}',
+    '<redacted_thinking>{"title": "Draft"}\n{"title": "Final"}',
+])
+def test_reasoning_draft_after_preamble_or_unclosed_tag_is_not_used(draft: str) -> None:
+    assert "Draft" not in turn._spreadsheet_json(draft)
+
+
+def test_totals_repair_skips_a_totals_row_that_has_values() -> None:
+    spec = {"title": "B", "sheets": [{"name": "B", "columns": [{"name": "Category", "type": "text"}, {"name": "Amount", "type": "currency"}],
+            "rows": [["Rent", 20], ["Total", 20]], "totals": ["Total"]}]}
+    assert turn._repair_spec_totals(json.dumps(spec)) is None
+    spec["sheets"][0]["rows"] = [["Rent", 20], ["Total", None]]
+    assert json.loads(turn._repair_spec_totals(json.dumps(spec)))["sheets"][0]["totals"] == ["Amount"]
+
+
 def test_conflicting_add_rows_values_are_not_dropped() -> None:
     payload = json.dumps({"operations": [{"op": "add_rows", "rows": [["Food", 4]], "values": [["Insurance", 3]]}]})
     assert json.loads(turn._wrap_edit_rows(payload)) == json.loads(payload)
