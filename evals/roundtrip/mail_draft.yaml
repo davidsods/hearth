@@ -1,4 +1,8 @@
-# Telegram round trips for draft_reply (HEA-99). Mac + Mail automation + an email from Sam required.
+# Telegram round trips for draft_reply (HEA-99). Mac + Mail automation required, plus ONE seeded synthetic
+# test email from the sender name "Sam Test" (any subject) in the test lane's Mail (HEA-279).
+# Plain "Sam" matched several real senders in the live mailbox, so draft_reply correctly refused as
+# ambiguous, no draft was saved and both edit cases had nothing to edit. A unique synthetic name keeps
+# the run on test data only.
 # After the run, check Mail > Drafts holds exactly one draft with the edited text.
 name: mail_draft
 repeats: 1
@@ -6,7 +10,7 @@ env:
   HEARTH_NB_MAIL_DRAFT_ENABLED: "1"
 cases:
   - name: draft-reply
-    message: "reply to Sam saying Thursday works"
+    message: "reply to Sam Test saying Thursday works"
     expect_regex: "(?i)(saved a draft|updated the draft)"
     max_latency_s: 120
     required_tool: draft_reply
