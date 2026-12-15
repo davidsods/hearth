@@ -42,6 +42,13 @@ ALLOWED_TEST_BOTS: dict[str, int | None] = {
     "hearth_test_davidsods_bot": None,
     "hearth_test_1_davidsods_bot": None,
     "hearth_test_2_davidsods_bot": None,
+    "hearth_test_3_davidsods_bot": None,
+    "hearth_test_4_davidsods_bot": None,
+    "hearth_test_5_davidsods_bot": None,
+    "hearth_test_6_davidsods_bot": None,
+    "hearth_test_7_davidsods_bot": None,
+    "hearth_test_8_davidsods_bot": None,
+    "hearth_test_9_davidsods_bot": None,
 }
 ALLOWED_IDS_ENV_VAR = "HEARTH_ALLOWED_TEST_BOT_IDS"
 

@@ -10,12 +10,8 @@ import pytest
 from hearth_nb import test_bot_token as tokens
 from hearth_nb.test_bot_token import find_test_bot_token, test_bot_env_path, test_bot_vault_path
 
-BOTS = (
-    "hearth_test_davidsods_bot",
-    "hearth_test_1_davidsods_bot",
-    "hearth_test_2_davidsods_bot",
-)
-FAKE_IDS = dict(zip((111, 222, 333), BOTS))
+BOTS = ("hearth_test_davidsods_bot",) + tuple(f"hearth_test_{n}_davidsods_bot" for n in range(1, 10))
+FAKE_IDS = dict(zip((111, 222, 333), BOTS[:3]))
 FAKE_PROD_ID = 999
 PROBE = "000000000:FAKE_TOKEN_REDACTION_PROBE"
 
