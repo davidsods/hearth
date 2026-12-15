@@ -120,6 +120,19 @@ def _reply_to_message_id(message: object, chat_id: int) -> int | None:
     return None
 
 
+def _is_forwarded_message(message: object) -> bool:
+    return bool(getattr(message, "is_automatic_forward", False)) or any(
+        getattr(message, field, None) is not None
+        for field in (
+            "forward_origin",
+            "forward_from",
+            "forward_from_chat",
+            "forward_date",
+            "forward_sender_name",
+        )
+    )
+
+
 def _scrub(text: str, secrets: Sequence[str]) -> str:
     cleaned = text
     for secret in secrets:
@@ -505,6 +518,7 @@ class HearthTelegramChannel(TelegramChannel):
             return
         label = str(query.data or "")
         tapping_user = str(getattr(user, "id", chat_id))
+        forwarded = _is_forwarded_message(message)
         if nb_confirm_buttons_enabled():
             parsed = parse_approval_callback_data(label)
             if parsed is not None:
@@ -516,6 +530,7 @@ class HearthTelegramChannel(TelegramChannel):
                     approved=approved,
                     approval_id=approval_id,
                     message_id=getattr(message, "message_id", None),
+                    telegram_forwarded=forwarded,
                 )
                 pending = gate.get_pending(str(chat_id))
                 meta = {}
@@ -546,6 +561,7 @@ class HearthTelegramChannel(TelegramChannel):
             content=label,
             metadata={
                 "is_callback": True,
+                "telegram_forwarded": forwarded,
                 "button_label": label,
                 "reply_to_message_id": getattr(message, "message_id", 0),
                 "user_id": getattr(user, "id", None),
@@ -735,6 +751,8 @@ class HearthTelegramChannel(TelegramChannel):
             "message_id": getattr(message, "message_id", None),
             "user_id": getattr(user, "id", None),
         }
+        if _is_forwarded_message(message):
+            meta["telegram_forwarded"] = True
         if reply_to_id is not None:
             meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
@@ -792,6 +810,8 @@ class HearthTelegramChannel(TelegramChannel):
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
             meta["message_id"] = getattr(message, "message_id", None)
             meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
+            if _is_forwarded_message(message):
+                meta["telegram_forwarded"] = True
             if (reply_to_id := _reply_to_message_id(message, chat_id)) is not None:
                 meta["reply_to_message_id"] = reply_to_id
             await self._handle_message(
@@ -1140,10 +1160,13 @@ async def _deliver_turn_body(
 ) -> None:
     from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
 
-    uncertain_confirmation = (
-        meta.get("voice_low_confidence") and parse_bound_confirmation(message.content) is not None
+    confirmation = parse_bound_confirmation(message.content)
+    uncertain_confirmation = meta.get("voice_low_confidence") and confirmation is not None
+    forwarded_approval = (
+        meta.get("telegram_forwarded") and confirmation is not None and confirmation[0]
     )
-    if gate.has_pending(chat_id):
+    # chat() checks approvals again, even if there is no pending approval here.
+    if gate.has_pending(chat_id) or forwarded_approval:
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1160,7 +1183,10 @@ async def _deliver_turn_body(
         )
         decision: str | None = None
         try:
-            if send_pending and pending_before is not None:
+            if forwarded_approval:
+                if pending_before is not None:
+                    decision = _shortcut_confirm_reply(pending_before)
+            elif send_pending and pending_before is not None:
                 from hearth_nb.send_turn import redraft_pending_send_from_edit
 
                 if uncertain_confirmation:
@@ -1173,11 +1199,12 @@ async def _deliver_turn_body(
                         chat_id=chat_id,
                         acting_user_id=approval_user_id,
                     )
-            if not send_pending and (pending_before is not None or not uncertain_confirmation):
+            if not send_pending and not forwarded_approval and (
+                pending_before is not None or not uncertain_confirmation
+            ):
                 decision = gate.handle_user_reply(chat_id, message.content, user_id=approval_user_id)
             elif (
-                send_pending and decision is None
-                and parse_bound_confirmation(message.content) is not None
+                send_pending and decision is None and confirmation is not None
             ):
                 decision = gate.handle_user_reply(
                     chat_id,

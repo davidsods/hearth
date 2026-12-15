@@ -611,6 +611,7 @@ class ApprovalGate:
         approved: bool,
         approval_id: str,
         message_id: int | None,
+        telegram_forwarded: bool = False,
     ) -> str:
         """Claim a pending approval from a Telegram inline button (never routes to the model)."""
         uid = str(user_id or current_approval_user_id(chat_id))
@@ -620,16 +621,27 @@ class ApprovalGate:
         if str(row.chat_id) != str(chat_id) or str(row.user_id) != uid:
             return _FORGED_MESSAGE
         pending = self._pending_from_row(row)
-        stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
-        if stored_mid and (message_id is None or str(message_id) != stored_mid):
-            return _FORGED_MESSAGE
-        if stored_mid and message_id is not None and str(message_id) == stored_mid:
-            self.mark_confirm_delivered(
-                str(approval_id),
-                chat_id=str(chat_id),
-                user_id=uid,
+        send = pending.action_type == "send_outbound_message"
+        # Send delivery is recorded when Telegram receives the closing chunk.
+        if (approved and telegram_forwarded) or (
+            send and (
+                message_id is None
+                or message_id not in pending.payload.get("send_confirm_message_ids", ())
             )
-            pending = self._pending_from_row(row)
+        ):
+            current = self.get_pending(chat_id)
+            return _shortcut_confirm_reply(current) if current is not None else _FORGED_MESSAGE
+        if not send:
+            stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
+            if stored_mid and (message_id is None or str(message_id) != stored_mid):
+                return _FORGED_MESSAGE
+            if stored_mid and message_id is not None and str(message_id) == stored_mid:
+                self.mark_confirm_delivered(
+                    str(approval_id),
+                    chat_id=str(chat_id),
+                    user_id=uid,
+                )
+                pending = self._pending_from_row(row)
         store = self._approval_store_for(pending.action_type) or self._organize_store
         if store is None and self._persisted:
             store = self._store

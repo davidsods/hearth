@@ -130,6 +130,8 @@ def telegram_turn(send_setup, monkeypatch):
                 edit_message_reply_markup=AsyncMock(),
             )
             await channel._on_callback_query(SimpleNamespace(callback_query=query, effective_user=user), None)
+            if not telegram.nb_confirm_buttons_enabled():
+                assert await telegram.dispatch_inbound_once(channel, settings, token)
             return
         transcribe_file.return_value = TranscriptionResult(text, confidence)
         message = SimpleNamespace(
@@ -561,6 +563,122 @@ def test_group_reprint_by_other_member_binds_for_owner(send_setup, telegram_turn
         await turn(121, chat_type="group", reply_to=reprint)
         executor.assert_called_once()
         assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("send_setup", ["memory-persisted"], indirect=True)
+@pytest.mark.parametrize(
+    ("kind", "forward_field"),
+    [
+        ("text", "forward_origin"),
+        ("voice", "forward_from"),
+        ("bound", "forward_from_chat"),
+        ("callback", "forward_date"),
+        ("text", "forward_sender_name"),
+        ("legacy_callback", "is_automatic_forward"),
+    ],
+)
+def test_forwarded_telegram_confirmation_reshows_without_approving(
+    send_setup, telegram_turn, monkeypatch, kind, forward_field
+):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "0" if kind == "legacy_callback" else "1")
+
+    async def run():
+        pending = await draft()
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        await turn(1, "show draft")
+        prompt = sent[-1]
+        forward = {forward_field: True}
+        bound_yes = f"yes:{pending.action_id}"
+
+        async def approve(message_id, **provenance):
+            if kind in {"callback", "legacy_callback"}:
+                source = SimpleNamespace(**vars(prompt), **provenance)
+                await turn(message_id, reply_to=source, callback=bound_yes)
+            else:
+                await turn(
+                    message_id,
+                    bound_yes if kind == "bound" else "yes",
+                    voice=kind == "voice",
+                    **provenance,
+                )
+
+        await approve(101, **forward)
+        executor.assert_not_called()
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+        assert len(sent) == 2
+        assert sent[-1].text == prompt.text
+
+        await approve(121)
+        executor.assert_called_once()
+        assert gate.get_pending(CHAT_ID) is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("send_setup", ["memory-persisted"], indirect=True)
+@pytest.mark.parametrize("target", ["closing", "non_closing", "unknown", "missing", "legacy"])
+def test_send_button_requires_bound_closing_chunk(send_setup, telegram_turn, monkeypatch, target):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+
+    async def run():
+        pending = await draft()
+        executor = Mock(return_value="Sent.")
+        gate.register_executor(pending.action_type, executor)
+        prompt = pending.payload["confirm_prompt"]
+        if target == "legacy":
+            tapped = SimpleNamespace(chat_id=int(CHAT_ID), message_id=90)
+            gate.store_confirm_message_id(
+                pending.action_id, chat_id=CHAT_ID, message_id=tapped.message_id
+            )
+            payload = gate.get_pending(CHAT_ID).payload
+            assert payload["confirm_message_id"] == str(tapped.message_id)
+            assert not payload.get("send_confirm_message_ids")
+        else:
+            monkeypatch.setattr(
+                "nanobot.channels.telegram.runtime.TELEGRAM_MAX_MESSAGE_LEN", len(prompt) + 1
+            )
+            telegram.chat.return_value = f"{prompt}\n\nChannel: email"
+            await turn(1, "show draft")
+            closing, follow_up = sent
+            assert closing.reply_markup is not None
+            assert follow_up.reply_markup is None
+            assert gate.get_pending(CHAT_ID).payload["send_confirm_message_ids"] == [closing.message_id]
+            tapped = {
+                "closing": closing,
+                "non_closing": follow_up,
+                "unknown": SimpleNamespace(chat_id=int(CHAT_ID), message_id=999),
+                "missing": SimpleNamespace(chat_id=int(CHAT_ID)),
+            }[target]
+
+        callback = f"yes:{pending.action_id}"
+        before = len(sent)
+
+        def check_legacy_delivery():
+            executor.assert_not_called()
+            current = gate.get_pending(CHAT_ID)
+            assert current.action_id == pending.action_id
+            assert not current.confirm_shown
+            assert not current.payload.get("send_confirm_message_ids")
+
+        await turn(
+            121, reply_to=tapped, callback=callback,
+            on_answer=check_legacy_delivery if target == "legacy" else None,
+        )
+        if target == "closing":
+            executor.assert_called_once()
+            assert gate.get_pending(CHAT_ID) is None
+        else:
+            executor.assert_not_called()
+            assert len(sent) == before + 1
+            assert sent[-1].text == prompt
+            assert gate.get_pending(CHAT_ID).action_id == pending.action_id
 
     asyncio.run(run())
 
