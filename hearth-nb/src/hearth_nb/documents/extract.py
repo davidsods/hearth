@@ -193,6 +193,7 @@ def extract_local_document(
         )
     if size > max_bytes:
         return _fail("oversize", display, max_bytes=max_bytes, kind=kind)
+    office_chars_total: int | None = None
     if kind == "pdf":
         segments, pages_total, reason, error_type = _read_pdf(
             path, max_pages=max_pages, max_stored_chars=max_stored_chars, page_numbers=pdf_page_numbers
@@ -211,7 +212,7 @@ def extract_local_document(
             path, kind=kind, max_bytes=max_bytes
         )
     elif kind in ("docx", "xlsx", "pptx"):
-        segments, pages_total, reason, error_type = _read_office_nanobot(
+        segments, pages_total, reason, error_type, office_chars_total = _read_office_nanobot(
             path,
             suffix=f".{kind}",
             max_stored_chars=max_stored_chars,
@@ -229,7 +230,11 @@ def extract_local_document(
             error_type=error_type,
             pages_total=pages_total,
         )
-    chars_total = sum(len(part) for part in segments)
+    # Preserve Office's pre-cap length in document memory so clipped text can be
+    # distinguished from a complete document that fits in the same segment count.
+    chars_total = (
+        office_chars_total if office_chars_total is not None else sum(len(part) for part in segments)
+    )
     return ExtractResult(
         ok=True,
         kind=kind,
@@ -364,23 +369,23 @@ def _read_office_nanobot(
     *,
     suffix: str,
     max_stored_chars: int,
-) -> tuple[list[str], int, str, str]:
+) -> tuple[list[str], int, str, str, int]:
     """Use nanobot's incremental Office readers; apply Hearth sanitize and segment limits."""
     try:
         from nanobot.utils.document import DocumentExtractionError, open_document_line_source
     except ImportError as exc:
-        return [], 0, "corrupt", type(exc).__name__
+        return [], 0, "corrupt", type(exc).__name__, 0
     try:
         source = open_document_line_source(path, suffix=suffix)
     except DocumentExtractionError as exc:
         message = str(exc).lower()
         if "encrypted" in message:
-            return [], 0, "encrypted", type(exc).__name__
-        return [], 0, "corrupt", type(exc).__name__
+            return [], 0, "encrypted", type(exc).__name__, 0
+        return [], 0, "corrupt", type(exc).__name__, 0
     except Exception as exc:
-        return [], 0, "corrupt", type(exc).__name__
+        return [], 0, "corrupt", type(exc).__name__, 0
     if source is None:
-        return [], 0, "unsupported", ""
+        return [], 0, "unsupported", "", 0
     parts: list[str] = []
     unit_markers = 0
     try:
@@ -394,15 +399,15 @@ def _read_office_nanobot(
     finally:
         source.close()
     if not parts:
-        return [], 0, "empty", ""
+        return [], 0, "empty", "", 0
     raw = "\n".join(parts)
     cleaned = sanitize_document_text(raw)
     if not cleaned.strip():
-        return [], unit_markers, "injection", ""
+        return [], unit_markers, "injection", "", 0
     clipped = cleaned[: max(1, max_stored_chars)]
     segments = split_segments(clipped)
     pages_total = unit_markers if unit_markers else max(1, len(segments))
-    return segments, pages_total, "ok", ""
+    return segments, pages_total, "ok", "", len(cleaned)
 
 
 def _clean_parts(raw_parts: list[str], *, max_stored_chars: int) -> tuple[list[str], str]:

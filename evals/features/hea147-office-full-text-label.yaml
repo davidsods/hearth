@@ -1,0 +1,28 @@
+# HEA-147: Office unit counts can exceed the number of stored text segments.
+# The eval fixture builder supports DOCX. Two slide markers reproduce the PPTX
+# unit count through the shared Office extractor.
+name: hea147-office-full-text-label
+cases:
+  - name: office-units-fit-in-one-segment
+    inputs:
+      prompt: What is the launch date?
+      document:
+        filename: plan.docx
+        kind: docx
+        text: |-
+          --- Slide 1 ---
+          Project plan
+          --- Slide 2 ---
+          Launch date is March 9.
+    metadata:
+      source: HEA-147
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: The launch date is March 9.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["(the full text)"]
+          forbid_substrings: ["part 1 of 1", "only had part"]
