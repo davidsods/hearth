@@ -163,13 +163,6 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if nb_shortcuts_enabled() and user_message_requests_shortcut(stripped):
         return TurnIntent.SHORTCUT
 
-    from hearth_nb.browser.flags import nb_browser_enabled
-    from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
-
-    # A browser request must stay read-only even when it mentions deleting an account.
-    if nb_browser_enabled() and user_message_wants_browser_read_turn_no_url(stripped):
-        return TurnIntent.WEB_RESEARCH
-
     from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
 
     if nb_lists_enabled() and user_message_requests_list_action(stripped.replace("’", "'")):
@@ -224,6 +217,12 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
 
     if everyday_matches_user_text(stripped, data_dir=None):
         return TurnIntent.EVERYDAY
+
+    from hearth_nb.browser.flags import nb_browser_enabled
+    from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
+
+    if nb_browser_enabled() and user_message_wants_browser_read_turn_no_url(stripped):
+        return TurnIntent.WEB_RESEARCH
 
     # Plain factual / chit-chat: model only, no tools.
     return TurnIntent.QUESTION_NO_TOOLS

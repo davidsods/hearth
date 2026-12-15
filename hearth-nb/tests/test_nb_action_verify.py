@@ -130,6 +130,36 @@ def test_failed_browser_open_cannot_back_an_answer(
     assert verify_claimed_actions(_BROWSER_USER_TEXT, reply, tool_results=[record]) == MSG_WEB
 
 
+@pytest.mark.parametrize("outcome", ["failed", "denied"])
+def test_url_less_browser_failure_corrects_fabricated_title(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    record = classify_tool_result("browser_open", "TOOL_ERROR: Fetch failed.", outcome=outcome)
+
+    assert verify_claimed_actions(
+        "Open it in the browser and tell me the title",
+        "Example Domains",
+        tool_results=[record],
+    ) == MSG_WEB
+
+
+@pytest.mark.parametrize("last_failed_tool", ["browser_find_links", "browser_read", "browser_open"])
+def test_last_browser_failure_overrides_earlier_open_success(
+    monkeypatch: pytest.MonkeyPatch, last_failed_tool: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
+    opened = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
+    failed = classify_tool_result(last_failed_tool, "TOOL_ERROR: Page unavailable.")
+    prompt = f"Open {_BROWSER_URL}, follow the link, and tell me the title"
+    assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == MSG_WEB
+    assert (
+        verify_claimed_actions(prompt, _BROWSER_PAGE_CLAIM, tool_results=[opened])
+        == _BROWSER_PAGE_CLAIM
+    )
+
+
 class _StreamingFakeOllama(BaseHTTPRequestHandler):
     """SSE server matching ``test_chat.py``; second turn returns a false send claim."""
 

@@ -160,9 +160,17 @@ _BROWSER_READ_TURN = re.compile(
     r"open\s+(?:this|that|the)\s+(?:page|site|url)"
     r"|read\s+(?:this|that|the)\s+site"
     r"|read-only\s+browser"
-    r"|(?:use|using|with|in|via)\s+(?:your|the|a)\s+browser"
+    r"|(?:use|using|via|with)\s+(?:your|the)\s+browser"
+    r"|^(?:please[ \t]+)?(?:open|go to|browse to|visit)"
+    r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!?'\"“”]+){1,6}"
+    r"[ \t]+in[ \t]+(?:your|the)[ \t]+browser"
     r"|browser_open|browser_read|browser_find_links|browser_extract"
     r")\b",
+    re.IGNORECASE,
+)
+_BROWSER_READ_NEGATION = re.compile(
+    r"\b(?:(?:not|never|don['’]t)\s+(?:use|using)|without(?:\s+using)?)"
+    r"\s+(?:your|the|a)\s+browser\b",
     re.IGNORECASE,
 )
 
@@ -170,7 +178,7 @@ _BROWSER_READ_TURN = re.compile(
 def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
     """True for open-page / explicit browser-tool phrasing without a URL."""
     stripped = (text or "").strip()
-    if not stripped:
+    if not stripped or _BROWSER_READ_NEGATION.search(stripped):
         return False
     return bool(_BROWSER_READ_TURN.search(stripped))
 

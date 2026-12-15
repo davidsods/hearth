@@ -28,6 +28,7 @@ from typing import Any, Literal, Sequence
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
 from hearth_nb.lists.runtime import LIST_TOOL_NAMES, user_message_requests_list_action
 from hearth_nb.preference_reply import format_preference_saved_reply
+from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.turn_policy import (
     user_message_needs_mac_tools,
     user_message_requests_preference_save,
@@ -44,14 +45,10 @@ MAX_TOOL_CALLS_PER_TURN = 7
 
 ToolStatus = Literal["ok", "error", "skipped", "approval_required"]
 
-_LOOKUP_TOOLS = frozenset(
+_LOOKUP_TOOLS = BROWSER_READ_INTENT_TOOLS | frozenset(
     {
         "search_web",
         "research_web_page",
-        "browser_open",
-        "browser_read",
-        "browser_extract",
-        "browser_find_links",
         "search_local_files",
         "list_preferences",
         "list_skills",
@@ -960,11 +957,9 @@ def _user_wants_files(text: str) -> bool:
     )
 
 
-def _user_wants_lookup(text: str) -> bool:
-    return (
-        user_message_requests_web_research(text)
-        or _user_wants_files(text)
-        or user_message_needs_mac_tools(text)
+def _lookup_result_failed(record: ToolResultRecord) -> bool:
+    return record.status in {"error", "skipped"} or (
+        record.status == "ok" and _negative_result(record.content)
     )
 
 
@@ -1096,15 +1091,14 @@ def verify_claimed_actions(
         for rec in tool_results
     )
     lookups = [rec for rec in _lookup_records(tool_results) if not _negative_result(rec.content)]
-    lookup_ok = bool(lookups)
-    page_ok = any(_has_page_text(rec.content) for rec in lookups)
+    last_browser = next(
+        (rec for rec in reversed(tool_results) if rec.name in BROWSER_READ_INTENT_TOOLS), None
+    )
+    browser_failed = last_browser is not None and _lookup_result_failed(last_browser)
+    lookup_ok = not browser_failed and bool(lookups)
+    page_ok = not browser_failed and any(_has_page_text(rec.content) for rec in lookups)
     lookup_failed = any(
-        rec.name in _LOOKUP_TOOLS
-        and (
-            rec.status in {"error", "skipped"}
-            or (rec.status == "ok" and _negative_result(rec.content))
-        )
-        for rec in tool_results
+        rec.name in _LOOKUP_TOOLS and _lookup_result_failed(rec) for rec in tool_results
     )
 
     corrections: list[tuple[str, str, str]] = []
@@ -1232,18 +1226,17 @@ def verify_claimed_actions(
         if corrected != text:
             corrections.append(("save", corrected, "save_value_mismatch"))
 
-    page_claimed = _claim_present(text, _PAGE_CLAIM)
-    found_claimed = _claim_present(text, _LOOKUP_CLAIM) or (
-        _bare_done(text) and _user_wants_lookup(user_text)
-    )
-    if _user_wants_lookup(user_text):
+    web_lookup_turn = last_browser is not None or user_message_requests_web_research(user_text)
+    if web_lookup_turn or _user_wants_files(user_text) or user_message_needs_mac_tools(user_text):
+        page_claimed = _claim_present(text, _PAGE_CLAIM)
+        found_claimed = _claim_present(text, _LOOKUP_CLAIM) or _bare_done(text)
         if page_claimed and lookup_ok and not page_ok and not _honest(text, "lookup"):
             corrections.append(("lookup", MSG_PAGE, "no_page_text"))
         elif (found_claimed or page_claimed) and not lookup_ok and not _honest(text, "lookup"):
-            if _user_wants_files(user_text) and not user_message_requests_web_research(user_text):
-                msg = MSG_FILES
-            elif user_message_requests_web_research(user_text):
+            if web_lookup_turn:
                 msg = MSG_WEB
+            elif _user_wants_files(user_text):
+                msg = MSG_FILES
             else:
                 msg = MSG_LOOKUP
             corrections.append(("lookup", msg, "no_successful_lookup"))
@@ -1251,7 +1244,7 @@ def verify_claimed_actions(
             lookup_failed
             and not lookup_ok
             and not _honest(text, "lookup")
-            and user_message_requests_web_research(user_text)
+            and web_lookup_turn
         ):
             corrections.append(("lookup", MSG_WEB, "lookup_failed"))
         elif (
