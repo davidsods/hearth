@@ -194,15 +194,55 @@ _CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
 _RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
 
 
+def _recipe_lines(source: str) -> list[str]:
+    lines = source.splitlines()
+    if len(lines) != 1:
+        return lines
+
+    line = lines[0]
+    fragments: list[str] = []
+    start = depth = 0
+    title_end = None
+    for match in re.finditer(r"[(),;]|\.(?=\s)", line):
+        punctuation = match[0]
+        if punctuation == "(":
+            depth += 1
+        elif punctuation == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if punctuation in ",;":
+                fragments.append(line[start:match.start()])
+                start = match.end()
+            elif start == 0 and title_end is None:
+                title_end = match.start()
+    fragments.append(line[start:])
+
+    if title_end is not None:
+        title = line[:title_end].strip().casefold()
+        first_ingredient = fragments[0][title_end + 1:]
+        candidate = _ATTACHED_UNIT.sub(r"\1 ", " ".join(first_ingredient.casefold().split()))
+        if (
+            title and not any(char.isnumeric() for char in title)
+            and not _NAME_QUANTITY.search(title)
+            and (_SOURCE_AMOUNT.fullmatch(candidate) or _RANGE.fullmatch(candidate))
+        ):
+            fragments[0] = first_ingredient
+    if fragments == lines:
+        return lines
+
+    fragments[-1] = fragments[-1].rstrip().removesuffix(".")
+    return fragments
+
+
 def _recipe_ingredients(source: str) -> tuple[list[tuple[tuple[_Key, ...], str, bool, bool]], list[str]]:
-    """Read literal ingredient lines.
+    """Read literal ingredients from lines or an inline list.
 
     Returns one (acceptable rows, source line, has quantity, is range) entry per line, plus
     numeric lines whose measurement could not be verified.
     """
     groups: list[tuple[tuple[_Key, ...], str, bool, bool]] = []
     skipped: list[str] = []
-    for original in source.splitlines():
+    for original in _recipe_lines(source):
         line = " ".join(original.casefold().split())
         line = re.sub(r"^(?:[-*] |• *)", "", line)
         if not line or _SERVES.search(line):
@@ -362,7 +402,8 @@ async def run_meal_turn(
         task = (
             f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
             if request.dinners else
-            "Extract only ingredients on their own lines. Copy ingredient names and units verbatim "
+            "Extract only ingredients from separate lines or an inline ingredient list. "
+            "Copy ingredient names and units verbatim "
             "and use original quantities (convert mixed numbers to improper fractions). "
             "Return an empty dinners array."
         )
