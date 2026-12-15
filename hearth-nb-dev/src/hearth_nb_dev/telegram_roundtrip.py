@@ -1135,6 +1135,10 @@ class MergedCredentialStore:
 # HEA-53 stores this placeholder instead of the user line for outbound send turns.
 _SEND_PLACEHOLDER = "[send request redacted]"  # mirrors hearth_nb.send.privacy
 _SEND_REQUEST_WORD = re.compile(r"\b(?:send|text|email)\b", re.IGNORECASE)
+_TRACE_REDACTION_PLACEHOLDER = re.compile(
+    r"<(?:REDACTED(?:_EMAIL|_PHONE)?|CHAT_ID)>|\[REDACTED\]|\[send request redacted\]",
+    re.IGNORECASE,
+)
 
 
 def _is_send_placeholder(turn: dict[str, Any]) -> bool:
@@ -1149,10 +1153,18 @@ class SqliteTraceSource:
         path: Path,
         *,
         chat_ref: str | None = None,
+        chat_id: str | None = None,
+        secrets: Sequence[str] = (),
         window_s: float = 120.0,
     ) -> None:
         self.path = path
-        self.chat_ref = chat_ref  # hashed ref of the active chat; None disables the fallback
+        self.chat_ref = chat_ref
+        if self.chat_ref is None and chat_id is not None:
+            from hearth_nb.tracing import chat_ref as trace_chat_ref
+
+            self.chat_ref = trace_chat_ref(f"telegram:{chat_id}")
+        self._chat_id = chat_id
+        self._secrets = tuple(secrets)
         self.window_s = window_s
         self._used: set[str] = set()
 
@@ -1186,7 +1198,8 @@ class SqliteTraceSource:
         expect_send: bool = False,
         voice_turn: bool = False,
     ) -> dict[str, Any] | None:
-        from hearth_daemon.tracing import open_store_readonly
+        from hearth_daemon.tracing import Redactor, open_store_readonly
+        from hearth_nb.tracing import Redactor as NbRedactor
 
         store = open_store_readonly(self.path)
         if store is None:
@@ -1195,6 +1208,7 @@ class SqliteTraceSource:
             want = user_message.strip()
             if want == _SEND_PLACEHOLDER:
                 return None
+            literal_placeholder = bool(_TRACE_REDACTION_PLACEHOLDER.search(want))
             turns = store.recent_turns(80)
             want_cmp = want.casefold() if voice_turn and want else ""
             if voice_turn and not want:
@@ -1220,30 +1234,51 @@ class SqliteTraceSource:
             allow_redacted_loop = (
                 self.chat_ref is None
                 and not expect_send
+                and not literal_placeholder
                 and bool(_SEND_REQUEST_WORD.search(want))
             )
+            # Use pattern redaction alongside the exact values known to the harness.
+            # The bot's other chat IDs and process-local runtime secrets are unavailable.
+            daemon_redactor = Redactor(secrets=self._secrets)
+            nb_redactor = NbRedactor(secrets=self._secrets)
+            if self._chat_id is not None:
+                daemon_redactor.add_chat_id(self._chat_id)
+                nb_redactor.add_chat_id(self._chat_id)
+            # Compare whole messages, including all text the writer leaves unmasked.
+            # NB also masks OAuth-style assignments such as code=404.
+            want_redacted = daemon_redactor.text(user_message, limit=0).strip()
+            want_nb_redacted = nb_redactor.text(user_message, limit=0).strip()
             matches: list[tuple[bool, float, str]] = []
             for turn in turns:
                 stored = (turn.get("user_message") or "").strip()
-                exact = stored == want or (
-                    voice_turn and stored.casefold() == want_cmp
+                redacted = (
+                    want_nb_redacted if turn.get("source") == "hearth-nb" else want_redacted
                 )
-                if exact:
-                    pass
-                elif _is_send_placeholder(turn):
-                    if self.chat_ref is not None or not allow_redacted_loop:
-                        continue
-                else:
+                exact = stored == want or (voice_turn and stored.casefold() == want_cmp)
+                same_chat = bool(self.chat_ref and turn.get("chat_ref") == self.chat_ref)
+                # A typed marker can equal a writer-redacted row from another chat.
+                if literal_placeholder and not same_chat:
+                    continue
+                redacted_match = (
+                    same_chat
+                    and not literal_placeholder
+                    and redacted != want
+                    and stored == redacted
+                )
+                placeholder_match = allow_redacted_loop and _is_send_placeholder(turn)
+                if not (exact or redacted_match or placeholder_match):
                     continue
                 started = float(turn.get("started_at") or 0)
                 earliest = not_before - 2.0 if exact else not_before
                 if started < earliest:
                     continue
+                if redacted_match and started > not_before + self.window_s:
+                    continue
                 trace_id = str(turn.get("trace_id") or "")
                 if not trace_id or trace_id in self._used:
                     continue
                 matches.append((not exact, started, trace_id))
-            if not matches and expect_send:
+            if not matches and expect_send and not literal_placeholder:
                 fallback = self._redacted_fallback(turns, not_before)
                 if fallback is not None:
                     matches.append(
@@ -1255,7 +1290,11 @@ class SqliteTraceSource:
                     )
             if not matches:
                 return None
-            _, _, chosen = min(matches, key=lambda match: match[:2])
+            # Exact text wins. If pattern redaction erased the only differences,
+            # choose the earliest unused row. This ambiguity is bounded by the same
+            # chat and strict send window. The gate still checks the selected trace
+            # for the evidence required by the case.
+            _, _, chosen = min(matches)
             self._used.add(chosen)
             return store.full_trace(chosen)
         finally:
@@ -1386,16 +1425,21 @@ class TelethonRoundTripClient:
             raise RoundtripUsage(f"Refusing {bot}: its id is configured for @{username}.")
         self._lanes[bot] = entity
 
-    async def active_chat_ref(self) -> str | None:
-        """Hashed trace ref of the bot's private chat with this user (chat id = user id)."""
-        from hearth_nb.tracing import chat_ref
-
+    async def active_chat_id(self) -> str | None:
+        """The bot sees the test user's ID as the private chat ID."""
         try:
             me = await self._raw.get_me()
         except Exception:
             return None
         uid = getattr(me, "id", None)
-        return chat_ref(f"telegram:{uid}") if uid is not None else None
+        return str(uid) if uid is not None else None
+
+    async def active_chat_ref(self) -> str | None:
+        """Hashed trace ref of the bot's private chat with this user."""
+        from hearth_nb.tracing import chat_ref
+
+        chat_id = await self.active_chat_id()
+        return chat_ref(f"telegram:{chat_id}") if chat_id is not None else None
 
     async def _chat_messages(self, entity: Any, *, limit: int) -> list[Any]:
         """Recent messages of this chat only, so one lane never sees another's reply."""
@@ -1920,7 +1964,7 @@ async def run_lanes(
         await client.connect()
         for bot in bots:
             await client.open_lane(bot)
-        active_ref = await client.active_chat_ref()
+        chat_id = await client.active_chat_id()
         # Let every lane finish before disconnecting, even if one raises.
         outcomes = await asyncio.gather(
             *(
@@ -1929,7 +1973,7 @@ async def run_lanes(
                     client=client,
                     bot=bot,
                     repeats=repeats,
-                    trace_source=SqliteTraceSource(lane.traces_path, chat_ref=active_ref),
+                    trace_source=SqliteTraceSource(lane.traces_path, chat_id=chat_id, secrets=secrets),
                     traces_path=lane.traces_path,
                     min_rate=min_rate,
                     pause_s=pause_s,
@@ -2298,8 +2342,6 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
             return EXIT_TRANSPORT
         client = TelethonRoundTripClient(raw, poll_s=1.0)
 
-    own_source = trace_source is None
-    source = trace_source if trace_source is not None else SqliteTraceSource(traces_path)
     started = datetime.now(timezone.utc)
     warm_payload: dict[str, Any] | None = None
     try:
@@ -2353,9 +2395,20 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
         print(f"Telegram client could not connect: {message}", file=sys.stderr)
         return EXIT_TRANSPORT
     try:
-        active_ref_fn = getattr(client, "active_chat_ref", None)
-        if own_source and active_ref_fn is not None:
-            source.chat_ref = await active_ref_fn()
+        source = trace_source
+        if source is None:
+            active_id_fn = getattr(client, "active_chat_id", None)
+            active_ref_fn = getattr(client, "active_chat_ref", None)
+            source = SqliteTraceSource(
+                traces_path,
+                chat_id=await active_id_fn() if active_id_fn is not None else None,
+                chat_ref=(
+                    await active_ref_fn()
+                    if active_id_fn is None and active_ref_fn is not None
+                    else None
+                ),
+                secrets=secrets,
+            )
         case_results, exit_code = await run_suite(
             suite,
             client=client,

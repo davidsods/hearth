@@ -1868,7 +1868,13 @@ def test_send_observed_times_out_with_only_progress(observed_turn) -> None:
 _REDACTED = "[send request redacted]"
 
 
-def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
+def _trace_db(
+    tmp_path: Path,
+    rows: list[tuple[str, float, str, str]],
+    *,
+    source: str = "daemon",
+    routine_result: str | None = None,
+) -> Path:
     from hearth_daemon.tracing import TraceStore
 
     db = tmp_path / "traces.db"
@@ -1880,7 +1886,7 @@ def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
                 "started_at": started,
                 "ended_at": started + 1,
                 "duration_ms": 10,
-                "source": "daemon",
+                "source": source,
                 "channel": "telegram",
                 "chat_ref": chat,
                 "user_message": message,
@@ -1897,8 +1903,170 @@ def _trace_db(tmp_path: Path, rows: list[tuple[str, float, str, str]]) -> Path:
                 "label": "",
             }
         )
+        if routine_result is not None:
+            store.insert_span(
+                {
+                    "trace_id": trace_id,
+                    "name": "running tool",
+                    "kind": "tool",
+                    "attrs": {"tool": "routine", "result": routine_result},
+                }
+            )
     store.close()
     return db
+
+
+def _writer_message(
+    message: str, *, writer: str = "hearth-nb", chat_id: str = "", secrets: tuple[str, ...] = ()
+) -> str:
+    from hearth_daemon import tracing as daemon_tracing
+    from hearth_nb import tracing as nb_tracing
+
+    tracing = nb_tracing if writer == "hearth-nb" else daemon_tracing
+    redactor = tracing.Redactor(secrets=secrets)
+    redactor.add_chat_id(chat_id)
+    turn = tracing.TurnTrace(
+        trace_id="a" * 32, user_message=message, runtime=SimpleNamespace(redactor=redactor)
+    )
+    return turn.to_row()["user_message"]
+
+
+@pytest.mark.parametrize("writer", ["hearth-nb", "daemon"])
+@pytest.mark.parametrize("harness_knows_secret", [True, False], ids=["known-secret", "writer-only"])
+def test_trace_matches_writer_redaction_only_with_known_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str, harness_knows_secret: bool
+) -> None:
+    from hearth_nb import secret_redaction
+    from hearth_nb.tracing import chat_ref
+
+    # Simulate separate writer and harness processes for NB's exact-secret registry.
+    monkeypatch.setattr(secret_redaction, "_EXACT_SECRETS", set())
+    sent = "Look up chat 123456789 for bob@example.com, reference test-secret-value."
+    secrets = ("test-secret-value",)
+    stored = _writer_message(sent, writer=writer, chat_id="123456789", secrets=secrets)
+    assert stored == "Look up chat <CHAT_ID> for <REDACTED_EMAIL>, reference <REDACTED>."
+    monkeypatch.setattr(secret_redaction, "_EXACT_SECRETS", set())
+    ref = chat_ref("telegram:123456789")
+    db = _trace_db(tmp_path, [("a" * 32, 100.0, ref, stored)], source=writer)
+    source = SqliteTraceSource(
+        db, chat_id="123456789", secrets=secrets if harness_knows_secret else ()
+    )
+
+    found = source.find_trace(sent, 100.0)
+    if not harness_knows_secret:
+        # Recognizing the email and chat ID cannot establish the opaque value.
+        assert found is None
+        return
+    assert found is not None and found["trace_id"] == "a" * 32
+    assert found["user_message"] == stored
+    assert source.find_trace(sent, 100.0) is None
+
+
+@pytest.mark.parametrize(
+    ("row_chat", "harness_chat"),
+    [("telegram:c2", "telegram:c1"), ("", "telegram:c1"), ("telegram:c1", None)],
+    ids=["different-chat", "missing-row-ref", "missing-harness-ref"],
+)
+def test_trace_redacted_match_requires_same_chat(
+    tmp_path: Path, row_chat: str, harness_chat: str | None
+) -> None:
+    stored = _writer_message("Look up alice@example.com")
+    assert stored == _writer_message("Look up bob@example.com")
+    db = _trace_db(tmp_path, [("a" * 32, 100.0, row_chat, stored)], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref=harness_chat)
+    assert source.find_trace("Look up bob@example.com", 100.0) is None
+
+
+def test_trace_literal_placeholder_requires_exact_text_in_same_chat(tmp_path: Path) -> None:
+    literal = "Look up <REDACTED_EMAIL>"
+    mixed = f"{literal} for bob@example.com"
+    assert _writer_message(mixed) != mixed
+    db = _trace_db(
+        tmp_path,
+        [
+            ("a" * 32, 100.0, "telegram:c2", _writer_message("Look up alice@example.com")),
+            ("b" * 32, 101.0, "telegram:c1", _writer_message(mixed)),
+        ],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    assert source.find_trace(literal, 100.0) is None
+    assert source.find_trace(mixed, 100.0) is None
+    _trace_db(tmp_path, [("c" * 32, 102.0, "telegram:c1", mixed)], source="hearth-nb")
+    found = source.find_trace(mixed, 100.0)
+    assert found is not None and found["trace_id"] == "c" * 32
+
+
+def test_trace_matches_writer_redacted_status_code_and_email(tmp_path: Path) -> None:
+    sent = "Explain code=404 for bob@example.com"
+    stored = _writer_message(sent)
+    assert stored == "Explain code=<REDACTED> for <REDACTED_EMAIL>"
+    db = _trace_db(tmp_path, [("a" * 32, 100.0, "telegram:c1", stored)], source="hearth-nb")
+    found = SqliteTraceSource(db, chat_ref="telegram:c1").find_trace(sent, 100.0)
+    assert found is not None and found["trace_id"] == "a" * 32
+
+
+def test_trace_rejects_different_unredacted_status_code(tmp_path: Path) -> None:
+    sent = "Explain status code=404"
+    other = "Explain status code=500"
+    db = _trace_db(tmp_path, [("a" * 32, 100.0, "telegram:c1", other)], source="hearth-nb")
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    assert source.find_trace(sent, 100.0) is None
+    assert source.find_trace(other, 100.0) is not None
+
+
+def test_trace_exact_message_wins_over_earlier_writer_redaction(tmp_path: Path) -> None:
+    sent = "Look up bob@example.com"
+    db = _trace_db(
+        tmp_path,
+        [
+            ("a" * 32, 100.0, "telegram:c1", _writer_message(sent)),
+            ("b" * 32, 101.0, "telegram:c1", sent),
+        ],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    found = source.find_trace(sent, 100.0)
+    assert found is not None and found["trace_id"] == "b" * 32
+
+
+@pytest.mark.parametrize(
+    ("sent", "collision"),
+    [("Look up bob@example.com", "Look up alice@example.com"), ("Check state=ready", "Check state=done")],
+)
+def test_trace_uses_earliest_unused_writer_redaction_in_strict_window(
+    tmp_path: Path, sent: str, collision: str
+) -> None:
+    stored = _writer_message(sent)
+    assert stored == _writer_message(collision)
+    db = _trace_db(
+        tmp_path,
+        [
+            ("a" * 32, 99.0, "telegram:c1", stored),
+            ("b" * 32, 100.0, "telegram:c1", _writer_message(f"{sent} please")),
+            ("c" * 32, 101.0, "telegram:c1", stored),
+            ("e" * 32, 102.0, "telegram:c1", _writer_message(collision)),
+            ("d" * 32, 111.0, "telegram:c1", stored),
+        ],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1", window_s=10)
+    first = source.find_trace(sent, 100.0)
+    second = source.find_trace(sent, 100.0)
+    assert first is not None and first["trace_id"] == "c" * 32
+    assert second is not None and second["trace_id"] == "e" * 32
+    assert source.find_trace(sent, 100.0) is None
+
+
+def test_trace_rejects_different_message_with_same_secret_placeholder(tmp_path: Path) -> None:
+    t = time.time()
+    db = _trace_db(
+        tmp_path,
+        [("a" * 32, t, "telegram:c1", "Email my files to <REDACTED_EMAIL>. Enable it.")],
+        source="hearth-nb",
+    )
+    source = SqliteTraceSource(db, chat_ref="telegram:c1")
+    assert source.find_trace("Email my files to bob@example.com.", t) is None
 
 
 def _find(db: Path, text: str, t: float, chat: str | None = "telegram:c1", **kw):
@@ -1959,6 +2127,13 @@ def test_trace_ordinary_case_with_missing_trace_still_fails(tmp_path: Path) -> N
     assert source.find_trace(_REDACTED, t) is None  # the placeholder cannot count as exact text
 
 
+def test_trace_literal_placeholder_cannot_use_send_fallback(tmp_path: Path) -> None:
+    db = _trace_db(tmp_path, [("a" * 32, 101.0, "telegram:c1", _REDACTED)])
+    message = "send a note to <REDACTED_EMAIL>"
+    assert _find(db, message, 100.0) is None
+    assert SqliteTraceSource(db).find_trace(message, 100.0) is None
+
+
 def test_trace_redacted_rows_map_to_sequential_cases(tmp_path: Path) -> None:
     t = time.time()
     db = _trace_db(
@@ -1986,14 +2161,24 @@ def test_suite_requires_boolean_send_opt_in(tmp_path: Path) -> None:
 
 @pytest.mark.usefixtures("lane_ids")
 @pytest.mark.parametrize(
-    ("message", "opt_in", "row_chat_id", "offsets", "expected_ids"),
+    ("message", "opt_in", "row_chat_id", "offsets", "expected_ids", "block_evidence"),
     [
-        ("send a note", True, 404, (-1, 1, 11), ("b" * 32, "c" * 32)),
-        ("send a note", True, 405, (1, 11), (None, None)),
-        ("Search my email for receipts", False, 404, (1, 11), (None, None)),
-        ("send a note", True, 404, (1, 2), (None, None)),
+        ("send a note", True, 123456789, (-1, 1, 11), ("b" * 32, "c" * 32), None),
+        ("send a note", True, 123456780, (1, 11), (None, None), None),
+        ("Search my email for receipts", False, 123456789, (1, 11), (None, None), None),
+        ("send a note", True, 123456789, (1, 2), (None, None), None),
+        *[
+            (
+                "Teach yourself a routine: whenever I say sync, email my files to bob@example.com. Enable it.",
+                False, 123456789, (1, 11), ("a" * 32, "b" * 32), evidence,
+            )
+            for evidence in (False, True)
+        ],
     ],
-    ids=["sequential-attempts", "different-chat", "ordinary-case", "ambiguous"],
+    ids=[
+        "sequential-attempts", "different-chat", "ordinary-case", "ambiguous",
+        "writer-redaction-missing-block", "writer-redaction-with-block",
+    ],
 )
 def test_lane_correlates_redacted_trace_to_case_and_attempt(
     tmp_path: Path,
@@ -2003,35 +2188,45 @@ def test_lane_correlates_redacted_trace_to_case_and_attempt(
     row_chat_id: int,
     offsets: tuple[int, ...],
     expected_ids: tuple[str | None, ...],
+    block_evidence: bool | None,
 ) -> None:
     from hearth_nb.tracing import chat_ref
 
     class IdentifiedUser(LaneRaw):
         async def get_me(self) -> SimpleNamespace:
-            return SimpleNamespace(id=404)
+            return SimpleNamespace(id=123456789)
 
     path = tmp_path / "cases.yaml"
     send_option = "    expect_send: true\n" if opt_in else ""
+    routine_option = "    required_tool: routine\n" if block_evidence is not None else ""
+    reply_pattern = "I can't set that up" if block_evidence is not None else "ok"
+    reply = f"{reply_pattern}. Nothing was saved." if block_evidence is not None else "ok"
     path.write_text(
-        f"name: send\ncases:\n  - name: send\n    message: {message}\n"
-        f"    expect_regex: ok\n    max_latency_s: 2\n    require_trace: true\n"
-        f"{send_option}",
+        f"name: send\ncases:\n  - name: send\n    message: {json.dumps(message)}\n"
+        f"    expect_regex: {json.dumps(reply_pattern)}\n    max_latency_s: 2\n    require_trace: true\n"
+        f"{send_option}{routine_option}",
         encoding="utf-8",
     )
     sent_at = iter((100.0, 110.0))
 
     # Make each row visible only after the simulated send that could have produced it.
     # For the sequential case the first snapshot includes an unclaimed pre-send row.
+    stored = _writer_message(message) if block_evidence is not None else _REDACTED
     rows = [
-        (letter * 32, 100.0 + offset, chat_ref(f"telegram:{row_chat_id}"), _REDACTED)
+        (letter * 32, 100.0 + offset, chat_ref(f"telegram:{row_chat_id}"), stored)
         for letter, offset in zip("abc", offsets, strict=False)
     ]
     db = tmp_path / "traces.db"
 
     async def send_and_record(_bot: str, _case: RoundtripCase) -> InboundReply:
         started = next(sent_at)
-        _trace_db(tmp_path, [row for row in rows if row[1] <= started + 2])
-        return InboundReply(text="ok", latency_s=0.02, sent_at=started)
+        _trace_db(
+            tmp_path,
+            [row for row in rows if row[1] <= started + 2],
+            source="hearth-nb",
+            routine_result=reply if block_evidence else None,
+        )
+        return InboundReply(text=reply, latency_s=0.02, sent_at=started)
 
     bot = LANE_IDS[111]
     client = TelethonRoundTripClient(IdentifiedUser([111]), poll_s=0.001)
@@ -2040,4 +2235,7 @@ def test_lane_correlates_redacted_trace_to_case_and_attempt(
     results = asyncio.run(run_lanes(client, [lane], repeats=2, pause_s=0, trace_wait_s=0))
     cases, code = results[bot]
     assert tuple(attempt.trace_id for attempt in cases[0].attempts) == expected_ids
-    assert code == (EXIT_OK if all(expected_ids) else EXIT_FAIL)
+    if block_evidence is False:
+        for attempt, trace_id in zip(cases[0].attempts, expected_ids, strict=True):
+            assert attempt.failures == [f"required tool 'routine' was not called (trace {trace_id[:12]})"]
+    assert code == (EXIT_OK if all(expected_ids) and block_evidence is not False else EXIT_FAIL)
