@@ -1,0 +1,17 @@
+# HEA-113: spreadsheet creation asks for missing source data before calling Ollama.
+# The eval fake cannot script native /api/chat sampler errors. MockTransport
+# covers the fallback in hearth-nb/tests/test_hea113_make_spreadsheet.py.
+name: hea113-nanbeige-spreadsheet
+cases:
+  - name: spreadsheet-with-missing-source-asks-for-items
+    inputs:
+      prompt: Make a budget spreadsheet from this list and send it as an xlsx.
+    metadata:
+      source: HEA-113
+      flag: HEARTH_NB_MAKE_SPREADSHEET_ENABLED
+      nb_recorded_reply: true
+      mock_reply: Send me the items in the same message and I'll make the spreadsheet.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [Send me the items in the same message]

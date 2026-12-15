@@ -31,7 +31,7 @@ from hearth_nb.documents.make_sheet import (
 from hearth_nb.documents.sheets import TableData, is_tabular_document_kind
 from hearth_nb.file_delivery import send_telegram_file
 from hearth_nb.flags import flag_env_value
-from hearth_nb.intent_router_ollama import _ollama_native_base
+from hearth_nb.intent_router_ollama import _format_schema_request_failed, _ollama_native_base
 
 if TYPE_CHECKING:
     from hearth_nb.app import HearthSettings
@@ -59,7 +59,9 @@ _TOTALS_ROW = re.compile(_LEAD + r"add (?:a |the )?totals?(?: row)?(?: at the bo
 _TOTAL_COLUMN = re.compile(
     _LEAD + r"add (?:a |the )?(?:totals? column|column (?:for|with) (?:the )?totals?)[.!]?\s*$", re.IGNORECASE
 )
-_REFERS_BACK = re.compile(r"\b(?:this|these|that|those)\b", re.IGNORECASE)
+_REFERS_BACK = re.compile(
+    r"(?i:\b(?:this|these|that|those)\b)|\b(?i:of|from|with|about|turn|convert|put)\s+it\b"
+)
 
 _PROMPT = (
     "You fill a JSON schema for a spreadsheet. Use only data from the user's message; "
@@ -68,31 +70,167 @@ _PROMPT = (
     "formula and put null in that cell. Put number columns to be summed in totals. "
     "Never write a totals row yourself. Respond with JSON only."
 )
+_SPEC_CORRECTION = (
+    'Use exact number or currency column names in "totals" (for example, ["Amount"] '
+    'when the column is named Amount). Use [] if no sum was requested. The writer adds '
+    'the totals row. Omit it from "rows". Only include columns needed for the request. '
+    'Put a formula on the computed column itself. Each row needs one cell per column.'
+)
+_EDIT_CORRECTION = (
+    'For add_rows, "rows" must be an array of row arrays, for example [["Insurance", null]] '
+    'for a two-column sheet. Match the existing column count and order, and use null '
+    'for unspecified cells. Use "values" only for add_column.'
+)
+
+
+def _spreadsheet_json(content: str) -> str:
+    """Unwrap model output and preserve the JSON object's original text."""
+    # Drop leading reasoning blocks only (including <redacted_thinking>) so a draft inside them is never used,
+    # while markup inside a JSON string is preserved.
+    content = re.sub(
+        r"\A(?:\s*(?:<\s*(?:think|redacted_thinking)\s*>.*?</\s*(?:think|redacted_thinking)\s*>|```(?:json)?))+",
+        "",
+        content,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).lstrip()
+    start = content.find("{")
+    if start < 0 or content.startswith("["):
+        return content
+    # A reasoning tag before the JSON means the first object may be a draft inside reasoning
+    # (a preamble before the block, or an unclosed block). Do not use it.
+    if re.search(r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE):
+        return ""
+    try:
+        _, end = json.JSONDecoder().raw_decode(content, start)
+    except (ValueError, RecursionError):
+        # Let Pydantic report malformed JSON and handle its own accepted syntax.
+        return content
+    return content[start:end]
+
+
+def _json_object(content: str) -> dict | None:
+    try:
+        data = json.loads(content)
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _wrap_edit_rows(content: str) -> str:
+    """Normalize model output for optional lists and row placement."""
+    data = _json_object(content)
+    operations = data.get("operations") if data is not None else None
+    if not isinstance(operations, list):
+        return content
+    changed = False
+    for op in operations:
+        if not isinstance(op, dict):
+            continue
+        for field in ("values", "rows"):
+            if field in op and op[field] is None:
+                op[field] = []
+                changed = True
+        if op.get("op") != "add_rows":
+            continue
+        rows = op.get("rows", [])
+        values = op.get("values")
+        if isinstance(values, list) and any(isinstance(cell, (list, dict)) for cell in values):
+            if rows == [] and all(isinstance(row, list) for row in values):
+                op["rows"] = values
+                op["values"] = []
+                changed = True
+            elif "rows" in op and values == rows:
+                # Drop the duplicate only when it repeats rows; conflicting data stays and fails validation.
+                op["values"] = []
+                changed = True
+        if isinstance(rows, list) and rows and all(
+            cell is None or isinstance(cell, (bool, int, float, str)) for cell in rows
+        ):
+            op["rows"] = [rows]
+            changed = True
+    return json.dumps(data) if changed else content
+
+
+def _repair_spec_totals(content: str) -> str | None:
+    """Repair a totals placeholder only when its target is unambiguous."""
+    data = _json_object(content)
+    sheets = data.get("sheets") if data is not None else None
+    if not isinstance(sheets, list):
+        return None
+    changed = False
+    for sheet in sheets:
+        if not isinstance(sheet, dict):
+            continue
+        totals, columns = sheet.get("totals"), sheet.get("columns")
+        if not (isinstance(totals, list) and len(totals) == 1
+                and isinstance(totals[0], str) and totals[0].lower() in ("total", "totals")):
+            continue
+        if not isinstance(columns, list) or not all(isinstance(col, dict) for col in columns):
+            continue
+        if any(col.get("name") == totals[0] for col in columns):
+            continue
+        numeric = [col for col in columns if col.get("type") in ("number", "currency") or col.get("formula")]
+        if len(numeric) != 1 or not isinstance(numeric[0].get("name"), str):
+            continue
+        # Only rename the totals target. Do not delete rows or columns: a blank
+        # trailing Total row or Formula column may be something the user asked for.
+        # If the model already wrote a totals row with values, adding totals would count it twice.
+        rows = sheet.get("rows", [])
+        if isinstance(rows, list) and any(
+            isinstance(row, list) and row and isinstance(row[0], str)
+            and row[0].strip().lower() in ("total", "totals")
+            and any(cell is not None for cell in row[1:])
+            for row in rows
+        ):
+            continue
+        sheet["totals"] = [numeric[0]["name"]]
+        changed = True
+    return json.dumps(data) if changed else None
 
 
 async def _fill(settings: Any, user: str, model: type[BaseModel], check, client: httpx.AsyncClient | None):
-    """Ask the local model for schema JSON; retry once on invalid output, then raise."""
+    """Ask the local model for schema JSON and retry once on invalid output."""
     messages = [{"role": "system", "content": _PROMPT}, {"role": "user", "content": user}]
+    url = f"{_ollama_native_base(settings)}/api/chat"
+    schema = model.model_json_schema()
+    body = {
+        "model": settings.ollama_model,
+        "messages": messages,
+        "stream": False,
+        "format": schema,
+        "options": {"num_ctx": settings.ollama_num_ctx, "temperature": 0},
+    }
     owned = client is None
     client = client or httpx.AsyncClient(timeout=120.0)
     try:
         for attempt in (1, 2):
-            resp = await client.post(
-                f"{_ollama_native_base(settings)}/api/chat",
-                json={"model": settings.ollama_model, "messages": messages, "stream": False,
-                      "format": model.model_json_schema(),
-                      "options": {"num_ctx": settings.ollama_num_ctx, "temperature": 0}},
-            )
+            resp = await client.post(url, json=body)
+            if "format" in body and _format_schema_request_failed(resp):
+                del body["format"]
+                body["think"] = False
+                messages[0]["content"] = f"{_PROMPT}\n\nJSON schema (respond with JSON only): {json.dumps(schema)}"
+                resp = await client.post(url, json=body)
             resp.raise_for_status()
             content = str((resp.json().get("message") or {}).get("content", ""))
+            output = _spreadsheet_json(content)
+            if model is Edit:
+                output = _wrap_edit_rows(output)
             try:
-                return check(model.model_validate_json(content))
+                return check(model.model_validate_json(output))
             except (ValueError, TypeError) as exc:
                 logger.info("make_spreadsheet invalid schema attempt=%d", attempt)
                 if attempt == 2:
+                    if model is Spec and (repaired := _repair_spec_totals(output)) is not None:
+                        return check(model.model_validate_json(repaired))
                     raise
-                messages += [{"role": "assistant", "content": content},
-                             {"role": "user", "content": f"That was invalid: {str(exc)[:600]}. Send corrected JSON."}]
+                guidance = _EDIT_CORRECTION if model is Edit else _SPEC_CORRECTION
+                messages += [
+                    {"role": "assistant", "content": content},
+                    {"role": "user", "content": (
+                        f"That was invalid: {str(exc)[:600]}\n{guidance}\n"
+                        "Send only the corrected JSON object. Preserve the requested data."
+                    )},
+                ]
     finally:
         if owned:
             await client.aclose()
@@ -315,7 +453,12 @@ async def try_make_spreadsheet_turn(
             except ValueError:
                 return _finish(state, tracing_hook, f"{FAILED} I couldn't load the sheet to edit.", ok=False)
         elif _REFERS_BACK.search(text) and not reply_target_text and not re.search(r"[\n:,]", text):
-            return _finish(state, tracing_hook, "Send me the items in the same message and I'll make the spreadsheet.", ok=False)
+            return _finish(
+                state, tracing_hook,
+                "What should go in the spreadsheet? Send me the items in the same message "
+                "or tell me the columns and rows, and I'll make it.",
+                ok=False,
+            )
         try:
             if base is None:
                 prompt = text + (f"\n\nQuoted message:\n{reply_target_text}" if reply_target_text else "")
