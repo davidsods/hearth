@@ -134,10 +134,63 @@ def test_stop_uses_quoted_goal_or_all_goals_in_chat(tmp_path, command):
     assert "Next check-in" in turn("list goals", None, "10")
 
 
+@pytest.mark.parametrize("target", ["my goal", "goal 1"])
+@pytest.mark.parametrize(("suffix", "quote"), [
+    (" and stop checking in.", None),
+    (" and stop checking in on me!", None),
+    (" and stop check-ins?", None),
+    (", and stop checkins", None),
+    (" and stop check ins", None),
+    (" and stop checking in", "Goal 1 check-in (2035-01-01 12:00 UTC)\nread two chapters a week"),
+])
+def test_remove_goal_and_stop_checkins(tmp_path, target, suffix, quote):
+    def turn(text, sid=None, reply_target=None):
+        return goal_reply(tmp_path, "9", text, sid, reply_target, can_schedule=True, now=lambda: 0)
+
+    turn("Create a goal: read two chapters a week", "create")
+    turn("Schedule goal 1: 2035-01-01 12:00Z weekly", "schedule")
+    assert "Next check-in" in turn("list goals")
+    assert turn(f"Remove {target}{suffix}", "remove", quote) == "Removed goal 1 and its check-ins."
+    assert turn("list goals") == "You have no saved goals."
+
+
+@pytest.mark.parametrize("target", ["my goal", "goal 1"])
+def test_update_goal_replaces_title_and_resets_step(tmp_path, target):
+    def turn(text, sid=None):
+        return goal_reply(tmp_path, "9", text, sid, can_schedule=False)
+
+    assert "Sketch an outline" in turn("Create a goal: draft a proposal", "create")
+    assert "read three chapters a week." in turn(f"Update {target}: read three chapters a week.", "update")
+    listing = turn("list goals")
+    assert listing.splitlines()[0] == "Goal 1 • read three chapters a week"
+    assert "Next step — Choose one milestone" in listing
+    assert "draft a proposal" not in listing
+    assert "Sketch an outline" not in listing
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("Update goal 1: run a 10k", "You already have a goal with that name."),
+    ("Update goal 1: run a 10k.", "You already have a goal with that name."),
+    ("Update goal 1", "Please give a single line of 1 to 240 characters."),
+    ("Update goal 1: .!?", "Please give a single line of 1 to 240 characters."),
+    ("Update goal 1: " + "x" * 241, "Please give a single line of 1 to 240 characters."),
+    ("Update goal 1: read\tmore", "Please give a single line of 1 to 240 characters."),
+])
+def test_goal_update_rejects_duplicate_or_invalid_title(tmp_path, command, expected):
+    def turn(text, sid=None):
+        return goal_reply(tmp_path, "9", text, sid, can_schedule=False)
+
+    turn("Create a goal: draft a proposal", "first")
+    turn("Create a goal: run a 10k", "second")
+    before = turn("list goals")
+    assert turn(command, "update") == expected
+    assert turn("list goals") == before
+
+
 def test_goal_list_fits_telegram(tmp_path):
     for n in range(10):
         goal_reply(tmp_path, "9", f"Create a goal: {n} " + "🌱" * 238, str(n), can_schedule=True)
-        goal_reply(tmp_path, "9", f"Update goal {n + 1}: " + "🌱" * 240, f"step-{n}", can_schedule=True)
+        goal_reply(tmp_path, "9", f"Update goal {n + 1}: {n}" + "🌱" * 239, f"edit-{n}", can_schedule=True)
     reply = goal_reply(tmp_path, "9", "list goals", None, can_schedule=True)
     assert len(reply.encode("utf-16-le")) // 2 <= 4096
     assert reply.endswith("More goals are saved.")
@@ -180,6 +233,9 @@ async def _delivery_after_restart(tmp_path, monkeypatch):
         await scheduler.cron.run_job("hearth-goal-check-ins")
         assert len(sent) == 1 and sent[0][0] == "9"
         assert "Updated goal" in turn("Run twice this week", "4", quoted=sent[0][1])
+        listing = turn("list goals")
+        assert "Goal 1 • run a 10k by April" in listing
+        assert "Next step — Run twice this week" in listing
         assert "couldn't find" in turn("remove goal 1", "4", chat="10")
         now += 7 * 86400 + 61
         await scheduler.cron.run_job("hearth-goal-check-ins")

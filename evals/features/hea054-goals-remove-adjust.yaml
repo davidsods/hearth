@@ -1,0 +1,38 @@
+# HEA-54: deterministic goal removal and title updates.
+name: hea054-goals-remove-adjust
+cases:
+  - name: remove-goal-and-stop-checkins
+    inputs:
+      preturns:
+        - "My goal is to read two chapters a week."
+      prompt: "Remove my goal and stop checking in."
+    metadata:
+      source: HEA-54
+      flag: HEARTH_NB_GOALS_ENABLED
+      goals_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: "I didn't cancel or remove that - nothing changed."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["and its check-ins", "Removed goal"]
+
+  - name: list-updated-goal-title-and-default-step
+    inputs:
+      preturns:
+        # Clear the previous repetition's goal before creating it again.
+        - "Remove my goal"
+        - "My goal is to read two chapters a week."
+        - "Update my goal: read three chapters a week."
+      prompt: "What are my goals?"
+    metadata:
+      source: HEA-54
+      flag: HEARTH_NB_GOALS_ENABLED
+      goals_eval_fixture: true
+      mock_call_tools: []
+      mock_reply: "You have no saved goals."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["• read three chapters a week", "Next step", "Choose one milestone"]
+          forbid_substrings: ["read two chapters a week"]

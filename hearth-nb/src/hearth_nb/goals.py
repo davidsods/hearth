@@ -46,6 +46,9 @@ _EDIT = re.compile(
     r"(update|rename|schedule|stop|remove) (?:goal ([1-9][0-9]{0,8})|my goal)(?:: *(.+))?",
     re.I,
 )
+_REMOVE_WITH_CHECKINS = re.compile(
+    r"remove (?:goal ([1-9][0-9]{0,8})|my goal),? and stop (?:checking in(?: on me)?|check[- ]?ins)"
+)
 _QUOTED = re.compile(r"Goal ([1-9][0-9]{0,8}) check-in \(([^\n]+)\)")
 _STOP = {
     "stop checking in", "stop checking in on me", "stop check-ins", "stop checkins",
@@ -117,6 +120,14 @@ def _goal_line(row: sqlite3.Row) -> str:
     return f'Goal {row["id"]} • {row["title"]}\nNext step — {row["step"]}\n{schedule}.'
 
 
+def _default_step(title: str) -> str:
+    if re.match(r"run (?:a |the )?\d", title, re.I):
+        return "Note how far you can run comfortably and choose a short first run this week."
+    if re.match(r"(?:write|draft|finish writing)\b", title, re.I):
+        return "Sketch an outline and block out time to draft the first section."
+    return "Choose one milestone for this week and block out time for the first task."
+
+
 @dataclass(frozen=True)
 class GoalRequest:
     action: str
@@ -148,6 +159,8 @@ def parse_goal_request(text: str, reply_target: str | None) -> GoalRequest | Non
     if edit:
         action, goal_id, value = edit.groups()
         return GoalRequest(action.lower(), goal_id, value)
+    if remove := _REMOVE_WITH_CHECKINS.fullmatch(command):
+        return GoalRequest("remove", remove[1])
     if quoted:
         return GoalRequest("update", quoted[1], text, quoted[2])
     return None
@@ -216,15 +229,10 @@ def _apply_goal_request(
                 title = (request.value or "").strip().rstrip(".!?")
                 if not 1 <= len(title) <= 240 or not title.isprintable():
                     return _INVALID_TITLE
-                step = "Choose one milestone for this week and block out time for the first task."
-                if re.match(r"run (?:a |the )?\d", title, re.I):
-                    step = "Note how far you can run comfortably and choose a short first run this week."
-                elif re.match(r"(?:write|draft|finish writing)\b", title, re.I):
-                    step = "Sketch an outline and block out time to draft the first section."
                 row = conn.execute(
                     "INSERT INTO goals(chat_id, title, step) VALUES (?, ?, ?) "
                     "ON CONFLICT(chat_id, title) DO UPDATE SET title=excluded.title RETURNING *",
-                    (chat_id, title, step),
+                    (chat_id, title, _default_step(title)),
                 ).fetchone()
                 if row is None:
                     raise sqlite3.IntegrityError("Goal insert did not return a row")
@@ -285,7 +293,7 @@ def _edit_goal(conn: sqlite3.Connection, chat_id: str, action: str, goal_id: str
     row = rows[0]
     goal_id = row["id"]
     if quoted_due and (row["last_due"] is None or quoted_due != _utc_label(row["last_due"])):
-        return "That check-in has expired. Use 'update goal' with the goal number and your next step."
+        return "That check-in has expired. Reply to a current check-in to update your next step."
     if action in {"stop", "remove"} and value is not None:
         return f"To {action} it, send '{action} goal {goal_id}'."
     if action == "remove":
@@ -316,12 +324,21 @@ def _edit_goal(conn: sqlite3.Connection, chat_id: str, action: str, goal_id: str
         )
         cadence = " (weekly at this UTC time)" if weekly else ""
         return f"Check-in for goal {goal_id} scheduled for {_utc_label(due)}{cadence}."
-    if not 1 <= len(value) <= 240 or not value.isprintable():
+    explicit_update = action == "update" and quoted_due is None
+    stored_value = value.rstrip(".!?") if explicit_update else value
+    if not 1 <= len(stored_value) <= 240 or not stored_value.isprintable():
         return "Please give a single line of 1 to 240 characters."
     if action == "rename":
         if not conn.execute("UPDATE OR IGNORE goals SET title=? WHERE id=?", (value, goal_id)).rowcount:
             return "You already have a goal with that name."
         return f"Renamed goal {goal_id} to {value}."
+    if explicit_update:
+        step = _default_step(stored_value)
+        if not conn.execute(
+            "UPDATE OR IGNORE goals SET title=?, step=? WHERE id=?", (stored_value, step, goal_id),
+        ).rowcount:
+            return "You already have a goal with that name."
+        return f"Updated goal {goal_id} to: {value}\nNext step — {step}"
     conn.execute("UPDATE goals SET step=? WHERE id=?", (value, goal_id))
     return f"Updated goal {goal_id}. Next step — {value}."
 
