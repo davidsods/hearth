@@ -811,6 +811,8 @@ def test_preference_chat_flag_off_does_not_store(
         ("units", "us", None),
         ("units", "us customary", None),
         ("timezone", "UTC", None),
+        ("timezone", "metric", None),
+        ("theme", "dark", None),
     ],
 )
 @pytest.mark.parametrize("with_registry", [True, False])
