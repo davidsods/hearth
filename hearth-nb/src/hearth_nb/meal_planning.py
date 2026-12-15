@@ -314,14 +314,15 @@ def _recipe_ingredients(source: str) -> tuple[list[tuple[tuple[_Key, ...], str, 
 
 
 def _decode(raw: str, count: int, scale: Fraction, source: str) -> tuple[list[str], list[str], list[str]]:
-    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw.strip(), re.S | re.I)
+    raw = re.sub(r"^<think>.*?</think>", "", raw.strip(), flags=re.S).strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.S | re.I)
     payload = json.loads(fenced[1] if fenced else raw)
     if not isinstance(payload, dict) or payload.keys() != {"dinners", "ingredients"}:
         raise ValueError("invalid meal schema")
     dinners, ingredients = payload["dinners"], payload["ingredients"]
-    if not isinstance(dinners, list) or len(dinners) != count:
+    if not isinstance(dinners, list) or (count and len(dinners) != count):
         raise ValueError("wrong dinner count")
-    names = [_text(dinner, 90) for dinner in dinners]
+    names = [_text(dinner, 90) for dinner in dinners] if count else []
     if len({name.casefold() for name in names}) != count:
         raise ValueError("duplicate dinner")
     if not isinstance(ingredients, list) or not 0 <= len(ingredients) <= 60 or (not count and not ingredients):

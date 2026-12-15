@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,21 @@ def test_store_and_sanitize(tmp_path: Path) -> None:
     store.remove_items(chat_id="9", list_name="groceries", items=["eggs"])
     cleared, _ = store.clear_list(chat_id="9", list_name="groceries")
     assert cleared == 1
+
+
+def test_grocery_list_aliases_include_legacy_items(tmp_path: Path) -> None:
+    path = tmp_path / "lists.db"
+    with closing(SQLiteNamedListsStore(path)) as store:
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO list_items (chat_id, list_key, list_label, item_text, created_at) "
+                "VALUES ('9', 'grocery', 'grocery', 'milk', CURRENT_TIMESTAMP)"
+            )
+        assert store.add_items(chat_id="9", list_name="grocery shopping", items=["Milk", "eggs"])[0] == 1
+        assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["milk", "eggs"]
+        assert store.remove_items(chat_id="9", list_name="groceries", items=["milk"])[0] == 1
+        assert store.clear_list(chat_id="9", list_name="grocery")[0] == 1
+        assert store.items_for_list(chat_id="9", list_name="grocery shopping")[0] == []
 
 
 def test_flag_default_on_env_off(monkeypatch: pytest.MonkeyPatch) -> None:
