@@ -192,6 +192,8 @@ def _text(value: object, limit: int) -> str:
 _Key = tuple[Fraction | None, str, str]
 _CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
 _RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
+_CUT_DESCRIPTOR = re.compile(r"(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b")
+_CUT_SEPARATOR = re.compile(rf"(?<=\d)[ -]*(?={_CUT_DESCRIPTOR.pattern})")
 
 
 def _ingredient_line(text: str) -> str:
@@ -202,14 +204,19 @@ def _looks_like_ingredient(fragment: str) -> bool:
     # Recognize grouped digits for list detection while retaining the original measurement for verification.
     candidate = re.sub(r"(?<=\d),(?=\d)", "", _ingredient_line(fragment))
     candidate = _ATTACHED_UNIT.sub(r"\1 ", candidate)
-    return bool(_SOURCE_AMOUNT.fullmatch(candidate) or _RANGE.fullmatch(candidate))
+    candidate = _CUT_SEPARATOR.sub(" ", candidate)
+    match = _RANGE.fullmatch(candidate) or _SOURCE_AMOUNT.fullmatch(candidate)
+    if match is None:
+        return False
+    rest = match.groups()[-1]
+    return (rest[0].isalnum() or rest.startswith("(")) and not _CUT_DESCRIPTOR.match(rest)
 
 
 def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[str]:
     fragments: list[str] = []
+    separators: list[str] = []
     start = depth = 0
     title_end = None
-    has_comma_separator = False
     for match in re.finditer(r"(?<!\d),|,(?!\d)|[();]|\.(?=\s)", line):
         punctuation = match[0]
         if punctuation == "(":
@@ -218,7 +225,7 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
             depth = max(0, depth - 1)
         elif depth == 0:
             if punctuation == "," or (punctuation == ";" and allow_title_and_semicolons):
-                has_comma_separator = has_comma_separator or punctuation == ","
+                separators.append(punctuation)
                 fragments.append(line[start:match.start()])
                 start = match.end()
             elif punctuation == "." and allow_title_and_semicolons and start == 0 and title_end is None:
@@ -237,9 +244,17 @@ def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[s
     if fragments == [line]:
         return [line]
     fragments[-1] = fragments[-1].rstrip().removesuffix(".")
-    if has_comma_separator and not all(map(_looks_like_ingredient, fragments)):
+    if "," not in separators:
+        return fragments
+    if not _looks_like_ingredient(fragments[0]):
         return [line]
-    return fragments
+    ingredients = [fragments[0]]
+    for separator, fragment in zip(separators, fragments[1:]):
+        if _looks_like_ingredient(fragment):
+            ingredients.append(fragment)
+        else:
+            ingredients[-1] += separator + fragment
+    return ingredients if len(ingredients) > 1 else [line]
 
 
 def _recipe_lines(source: str) -> list[str]:

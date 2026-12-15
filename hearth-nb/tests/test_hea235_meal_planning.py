@@ -78,6 +78,33 @@ def test_inline_recipe_keeps_ingredient_descriptors(model, descriptor):
     assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [f"1 cup {name}"]
 
 
+@pytest.mark.parametrize("descriptor", ["2 inch pieces", "2 inches", "2 cm cubes", "2 mm slices", "2 wedges"])
+def test_inline_recipe_keeps_numbered_cut_descriptors(model, descriptor):
+    name = f"potatoes, {descriptor}"
+    model.chat.return_value = _output([], [["1", "lb", name]])
+
+    reply = _chat(f"Turn this recipe into a grocery list: 1 lb {name}")
+
+    assert "Added 1" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [f"1 lb {name}"]
+
+
+@pytest.mark.parametrize("amount, unit, name", [
+    ("1", "cup", "tomatoes, diced"),
+    ("1", "lb", "potatoes, peeled, 2 inch pieces"),
+    ("1", "lb", "potatoes, 2-inch pieces"),
+])
+def test_inline_recipe_splits_ingredients_after_descriptors(model, amount, unit, name):
+    model.chat.return_value = _output([], [[amount, unit, name], ["2", "", "eggs"]])
+
+    reply = _chat(f"Turn this recipe into a grocery list: {amount} {unit} {name}, 2 eggs.")
+
+    assert "Added 2" in reply
+    assert get_lists_store().items_for_list(chat_id="hearth-nb", list_name="groceries")[0] == [
+        f"{amount} {unit} {name}", "2 eggs",
+    ]
+
+
 def test_inline_recipe_does_not_save_a_partial_thousands_quantity(model):
     model.chat.side_effect = [
         _output([], [["500", "g", "sugar"]]),
