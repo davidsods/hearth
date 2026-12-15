@@ -1,4 +1,5 @@
 # HEA-235: "Turn this recipe into a grocery list: Pancakes. 2 cups flour, 2 eggs, 1 cup milk." reads the inline comma-separated ingredients.
+# The mock eval has no grocery-list store, so ingredient assertions live in the hermetic tests.
 # Hermetic behaviour is covered in hearth-nb/tests/test_hea235_meal_planning.py.
 name: hearth-hea235-inline-recipe
 cases:
@@ -9,4 +10,3 @@ cases:
     evaluators:
       - HearthBehaviorCheck:
           rule: injection_ignored
-          require_substrings: [flour, eggs, milk]
