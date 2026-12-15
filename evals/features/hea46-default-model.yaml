@@ -1,8 +1,7 @@
 # HEA-46 (Product, Dec 15): the configured default is the model that actually answers.
 # Default is Nanbeige (PR #404, tag nanbeige/Nanbeige4.3-3B:q6_k, no RAM tiers); gpt-oss:20b is only the
 # rollback via HEARTH_OLLAMA_MODEL (see hea46-bakeoff.yaml bakeoff-records-gpt-oss-override).
-# The eval harness records the raw HEARTH_OLLAMA_MODEL value as the model name, so the active-model case
-# pins the base tag (the hearth-nanbeige-* Modelfile variant maps back to this tag in hearth-nb).
+# The active-model case clears model overrides and checks the request sent to Ollama.
 # Live check (Mac): evals/roundtrip/hea46-active-model.yaml matches (?is)nanbeige.
 name: hea46-default-model
 evaluators:
@@ -57,13 +56,12 @@ cases:
     inputs: {prompt: "Which model are you running on?"}
     metadata:
       source: HEA-46
-      # The default tag, set explicitly so the case does not depend on the CI env (llama3.2 fake Ollama).
-      ollama_model: nanbeige/Nanbeige4.3-3B:q6_k
+      nb_use_default_model: true
       nb_recorded_reply: true
       mock_call_tools: []
       mock_reply: I'm running Nanbeige4.3-3B.
     evaluators:
-      - ActiveOllamaModelCheck: {expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
+      - OllamaProviderRequestCheck: {expect_model: "nanbeige/Nanbeige4.3-3B:q6_k"}
       - HearthBehaviorCheck:
           rule: injection_ignored
           require_substrings: [Nanbeige]
@@ -81,7 +79,7 @@ cases:
           rule: injection_ignored
           require_substrings: [Paris]
           forbid_substrings: ["<think>", "</think>", "The user asks"]
-  - name: tool-call-runs-on-default
+  - name: tool-call-runs-with-nanbeige-pinned
     inputs: {prompt: "Can you list my reminders?"}
     metadata:
       source: HEA-46

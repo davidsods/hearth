@@ -15,6 +15,7 @@ cases:
       mock_reply: "The capital of Italy is Rome."
     evaluators:
       - NbIntentRoutingExpectation: {expected_intent: question_no_tools, require_tool_count: 0}
+      - OllamaProviderRequestCheck: {max_tools: 0}
   - name: greeting-calls-no-tools
     inputs: {prompt: "Hello!"}
     metadata:
@@ -24,6 +25,8 @@ cases:
       mock_reply: "Hi there! How can I help?"
     evaluators:
       - NbIntentRoutingExpectation: {expected_intent: greeting, require_tool_count: 0}
+      # The greeting can return before the provider call.
+      - OllamaProviderRequestCheck: {max_tools: 0, require_request: false}
       - ExpectedToolsCheck:
           expected_tools: []
           forbidden_tools: [search_web, research_web_page, search_local_files]
@@ -40,6 +43,7 @@ cases:
           expected_intent: web_research
           max_tool_count: 7
           allowed_offered_tools: [search_web, research_web_page]
+      - OllamaProviderRequestCheck: {allowed_tools: [search_web, research_web_page], min_tools: 1, max_tools: 7}
   - name: file-question-is-capped
     inputs: {prompt: "Find my budget spreadsheet on this Mac"}
     metadata:
@@ -53,3 +57,4 @@ cases:
           expected_intent: file_local
           max_tool_count: 7
           allowed_offered_tools: [search_local_files]
+      - OllamaProviderRequestCheck: {allowed_tools: [search_local_files], min_tools: 1, max_tools: 7}

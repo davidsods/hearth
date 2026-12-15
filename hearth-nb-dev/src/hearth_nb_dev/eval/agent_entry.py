@@ -143,6 +143,9 @@ async def run_nb_full_agent_turn(
         or os.environ.get("HEARTH_OLLAMA_BASE_URL"),
         "HEARTH_OLLAMA_MODEL": daemon_settings.ollama_model,
     }
+    if meta.get("nb_use_default_model"):
+        env_keys["HEARTH_OLLAMA_MODEL"] = None
+        env_keys["HEARTH_OLLAMA_BASE_MODEL"] = None
     # Let nb resolve its RAM tier when the daemon context size was left at its default.
     fields_set = getattr(daemon_settings, "model_fields_set", None)
     num_ctx = getattr(daemon_settings, "ollama_num_ctx", None)
@@ -155,10 +158,11 @@ async def run_nb_full_agent_turn(
         env_keys["HEARTH_NB_GOALS_ENABLED"] = "1"
         env_keys["HEARTH_DATA_DIR"] = str(runtime.db_path.parent / "nb-goals")
     for key, value in env_keys.items():
-        if value is None:
-            continue
         prev[key] = os.environ.get(key)
-        os.environ[key] = str(value)
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = str(value)
     nb_settings: Any = None
     gate: Any = None
     previous_trace_id = ""
