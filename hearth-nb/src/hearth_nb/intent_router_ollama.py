@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -24,7 +25,7 @@ _ROUTER_PROMPT = (
     "Classify the user message into exactly one intent for a Mac personal assistant. "
     "Use web_research when the user wants live web lookup (e.g. check the web, "
     "search the web, on the web for something). "
-    "Use stub_capability for calendar or email. Use reminder for remind/set/cancel/list. "
+    "Use stub_capability for calendar or email. "
     "Use question_no_tools for plain facts unless web is explicit. "
     "Respond with JSON only."
 )
@@ -82,15 +83,76 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
+_FENCED_JSON = re.compile(
+    r"^```(?:json)?\s*\r?\n?(.*?)\r?\n?```\s*$",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _strip_code_fences(text: str) -> str:
+    stripped = text.strip()
+    match = _FENCED_JSON.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return stripped
+
+
+def _first_balanced_json_object(text: str) -> str | None:
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escape = False
+    quote = ""
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == quote:
+                in_string = False
+            continue
+        if char in {'"', "'"}:
+            in_string = True
+            quote = char
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    return None
+
+
+def _json_payload_from_router_text(text: str) -> Any | None:
+    cleaned = _strip_code_fences(strip_redacted_thinking(text.strip()))
+    if not cleaned:
+        return None
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        fragment = _first_balanced_json_object(cleaned)
+        if fragment is None:
+            return None
+        try:
+            return json.loads(fragment)
+        except json.JSONDecodeError:
+            return None
+
+
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
     """Validate router JSON; return None on malformed output."""
     if raw is None:
         return None
     if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
+        payload = _json_payload_from_router_text(raw)
+        if payload is None:
             return None
+        raw = payload
     try:
         return IntentRouterOutput.model_validate(raw)
     except Exception:
