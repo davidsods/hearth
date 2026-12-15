@@ -192,20 +192,91 @@ def _text(value: object, limit: int) -> str:
 _Key = tuple[Fraction | None, str, str]
 _CAN = re.compile(r"\(([^()]{1,30})\) (cans?|jars?|packages?|packets?) (.+)")
 _RANGE = re.compile(r"[0-9]{1,5}(?:[./][0-9]{1,5})? ?(?:[-–—]|to) ?[0-9]{1,5}(?:[./][0-9]{1,5})? (.+)")
+_CUT_DESCRIPTOR = re.compile(r"(?:inch(?:es)?|cm|mm|pieces?|slices?|chunks?|cubes?|wedges?)\b")
+_CUT_SEPARATOR = re.compile(rf"(?<=\d)[ -]*(?={_CUT_DESCRIPTOR.pattern})")
+
+
+def _ingredient_line(text: str) -> str:
+    return re.sub(r"^(?:[-*] |• *)", "", " ".join(text.casefold().split()))
+
+
+def _looks_like_ingredient(fragment: str) -> bool:
+    # Recognize grouped digits for list detection while retaining the original measurement for verification.
+    candidate = re.sub(r"(?<=\d),(?=\d)", "", _ingredient_line(fragment))
+    candidate = _ATTACHED_UNIT.sub(r"\1 ", candidate)
+    candidate = _CUT_SEPARATOR.sub(" ", candidate)
+    match = _RANGE.fullmatch(candidate) or _SOURCE_AMOUNT.fullmatch(candidate)
+    if match is None:
+        return False
+    rest = match.groups()[-1]
+    return (rest[0].isalnum() or rest.startswith("(")) and not _CUT_DESCRIPTOR.match(rest)
+
+
+def _split_recipe_line(line: str, *, allow_title_and_semicolons: bool) -> list[str]:
+    fragments: list[str] = []
+    separators: list[str] = []
+    start = depth = 0
+    title_end = None
+    for match in re.finditer(r"(?<!\d),|,(?!\d)|[();]|\.(?=\s)", line):
+        punctuation = match[0]
+        if punctuation == "(":
+            depth += 1
+        elif punctuation == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if punctuation == "," or (punctuation == ";" and allow_title_and_semicolons):
+                separators.append(punctuation)
+                fragments.append(line[start:match.start()])
+                start = match.end()
+            elif punctuation == "." and allow_title_and_semicolons and start == 0 and title_end is None:
+                title_end = match.start()
+    fragments.append(line[start:])
+
+    if title_end is not None:
+        title = line[:title_end].strip().casefold()
+        first_ingredient = fragments[0][title_end + 1:]
+        if (
+            title and not any(char.isnumeric() for char in title)
+            and not _NAME_QUANTITY.search(title)
+            and _looks_like_ingredient(first_ingredient)
+        ):
+            fragments[0] = first_ingredient
+    if fragments == [line]:
+        return [line]
+    fragments[-1] = fragments[-1].rstrip().removesuffix(".")
+    if "," not in separators:
+        return fragments
+    if not _looks_like_ingredient(fragments[0]):
+        return [line]
+    ingredients = [fragments[0]]
+    for separator, fragment in zip(separators, fragments[1:]):
+        if _looks_like_ingredient(fragment):
+            ingredients.append(fragment)
+        else:
+            ingredients[-1] += separator + fragment
+    return ingredients if len(ingredients) > 1 else [line]
+
+
+def _recipe_lines(source: str) -> list[str]:
+    lines = [line for line in source.splitlines() if not _SERVES.search(_ingredient_line(line))]
+    return [
+        fragment
+        for line in lines
+        for fragment in _split_recipe_line(line, allow_title_and_semicolons=len(lines) == 1)
+    ]
 
 
 def _recipe_ingredients(source: str) -> tuple[list[tuple[tuple[_Key, ...], str, bool, bool]], list[str]]:
-    """Read literal ingredient lines.
+    """Read literal ingredients from lines or an inline list.
 
     Returns one (acceptable rows, source line, has quantity, is range) entry per line, plus
     numeric lines whose measurement could not be verified.
     """
     groups: list[tuple[tuple[_Key, ...], str, bool, bool]] = []
     skipped: list[str] = []
-    for original in source.splitlines():
-        line = " ".join(original.casefold().split())
-        line = re.sub(r"^(?:[-*] |• *)", "", line)
-        if not line or _SERVES.search(line):
+    for original in _recipe_lines(source):
+        line = _ingredient_line(original)
+        if not line:
             continue
         line = _ATTACHED_UNIT.sub(r"\1 ", line)
         amount, unit, name = None, "", line
@@ -362,7 +433,8 @@ async def run_meal_turn(
         task = (
             f"Suggest exactly {request.dinners} distinct dinners and combine their grocery ingredients."
             if request.dinners else
-            "Extract only ingredients on their own lines. Copy ingredient names and units verbatim "
+            "Extract only ingredients from separate lines or an inline ingredient list. "
+            "Copy ingredient names and units verbatim "
             "and use original quantities (convert mixed numbers to improper fractions). "
             "Return an empty dinners array."
         )
