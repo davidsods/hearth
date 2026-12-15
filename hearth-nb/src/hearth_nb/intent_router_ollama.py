@@ -104,6 +104,37 @@ def _first_non_whitespace_char(text: str) -> str | None:
     return None
 
 
+def _top_level_object_start(text: str, *, from_index: int = 0) -> int | None:
+    """Index of the first ``{`` that begins a top-level object (not inside ``[``])."""
+    array_depth = 0
+    in_string = False
+    escape = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if escape:
+                escape = False
+            elif char == "\\":
+                escape = True
+            elif char == '"':
+                in_string = False
+            index += 1
+            continue
+        if char == '"':
+            in_string = True
+            index += 1
+            continue
+        if char == "[":
+            array_depth += 1
+        elif char == "]":
+            array_depth = max(0, array_depth - 1)
+        elif char == "{" and array_depth == 0 and index >= from_index:
+            return index
+        index += 1
+    return None
+
+
 def _validated_dict_from_router_text(text: str) -> dict[str, Any] | None:
     cleaned = _strip_code_fences(strip_redacted_thinking(text.strip()))
     if not cleaned:
@@ -122,28 +153,20 @@ def _validated_dict_from_router_text(text: str) -> dict[str, Any] | None:
             return None
         return payload
 
-    if lead == "{":
-        try:
-            accepted = _accept(json.loads(cleaned))
-            if accepted is not None:
-                return accepted
-        except json.JSONDecodeError:
-            pass
-
-    index = 0
-    while index < len(cleaned):
-        brace = cleaned.find("{", index)
-        if brace < 0:
+    search_from = 0
+    while search_from < len(cleaned):
+        start = _top_level_object_start(cleaned, from_index=search_from)
+        if start is None:
             break
         try:
-            payload, _end = decoder.raw_decode(cleaned, brace)
+            payload, end = decoder.raw_decode(cleaned, start)
         except json.JSONDecodeError:
-            index = brace + 1
+            search_from = start + 1
             continue
         accepted = _accept(payload)
         if accepted is not None:
             return accepted
-        index = brace + 1
+        search_from = end
     return None
 
 

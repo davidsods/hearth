@@ -14,6 +14,8 @@ from hearth_nb.intent_router_ollama import classify_turn_intent_ollama, parse_in
 
 _THINK_OPEN = "<" + "think" + ">"
 _THINK_CLOSE = "</" + "think" + ">"
+_REDACTED_OPEN = "<think>"
+_REDACTED_CLOSE = "</think>"
 
 
 def _turn_intent_from_router_text(raw: str) -> TurnIntent | None:
@@ -44,6 +46,16 @@ def test_parse_garbage_returns_none() -> None:
     assert parse_intent_router_output('{"intent":"reminder","confidence":0.9}') is None
 
 
+def test_parse_nested_unclosed_think_does_not_use_leaked_braces() -> None:
+    raw = (
+        f"{_REDACTED_OPEN}outer leak "
+        f"{_REDACTED_OPEN}inner{_REDACTED_CLOSE} "
+        '{"intent":"reminder","confidence":0.99} '
+        f"{json.dumps({'intent': 'web_research', 'confidence': 0.91})}"
+    )
+    assert parse_intent_router_output(raw) is None
+
+
 def test_parse_json_array_with_prose_returns_none() -> None:
     raw = '[{"intent":"web_research","confidence":0.9}] trailing text'
     assert parse_intent_router_output(raw) is None
@@ -51,6 +63,20 @@ def test_parse_json_array_with_prose_returns_none() -> None:
 
 def test_parse_fenced_json_array_with_trailing_prose_returns_none() -> None:
     raw = '```json\n[{"intent":"web_research","confidence":0.9}]\n```\nSome prose'
+    assert parse_intent_router_output(raw) is None
+
+
+def test_parse_prose_wrapped_json_array_with_object_returns_none() -> None:
+    raw = (
+        'Here is my answer:\n[{"intent":"web_research","confidence":0.95}]'
+    )
+    assert parse_intent_router_output(raw) is None
+
+
+def test_parse_invalid_outer_object_does_not_use_nested_inner() -> None:
+    raw = (
+        '{"wrapper":"x","nested":{"intent":"web_research","confidence":0.99}}'
+    )
     assert parse_intent_router_output(raw) is None
 
 
