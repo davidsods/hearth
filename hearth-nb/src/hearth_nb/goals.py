@@ -47,7 +47,7 @@ _EDIT = re.compile(
     re.I,
 )
 _REMOVE_WITH_CHECKINS = re.compile(
-    r"remove (?:goal ([1-9][0-9]{0,8})|my goal) and stop (?:checking in(?: on me)?|check-ins)"
+    r"remove (?:goal ([1-9][0-9]{0,8})|my goal),? and stop (?:checking in(?: on me)?|check[- ]?ins)"
 )
 _QUOTED = re.compile(r"Goal ([1-9][0-9]{0,8}) check-in \(([^\n]+)\)")
 _STOP = {
@@ -324,16 +324,18 @@ def _edit_goal(conn: sqlite3.Connection, chat_id: str, action: str, goal_id: str
         )
         cadence = " (weekly at this UTC time)" if weekly else ""
         return f"Check-in for goal {goal_id} scheduled for {_utc_label(due)}{cadence}."
-    if not 1 <= len(value) <= 240 or not value.isprintable():
+    explicit_update = action == "update" and quoted_due is None
+    stored_value = value.rstrip(".!?") if explicit_update else value
+    if not 1 <= len(stored_value) <= 240 or not stored_value.isprintable():
         return "Please give a single line of 1 to 240 characters."
     if action == "rename":
         if not conn.execute("UPDATE OR IGNORE goals SET title=? WHERE id=?", (value, goal_id)).rowcount:
             return "You already have a goal with that name."
         return f"Renamed goal {goal_id} to {value}."
-    if action == "update" and quoted_due is None:
-        step = _default_step(value)
+    if explicit_update:
+        step = _default_step(stored_value)
         if not conn.execute(
-            "UPDATE OR IGNORE goals SET title=?, step=? WHERE id=?", (value, step, goal_id),
+            "UPDATE OR IGNORE goals SET title=?, step=? WHERE id=?", (stored_value, step, goal_id),
         ).rowcount:
             return "You already have a goal with that name."
         return f"Updated goal {goal_id} to: {value}\nNext step — {step}"

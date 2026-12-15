@@ -135,15 +135,22 @@ def test_stop_uses_quoted_goal_or_all_goals_in_chat(tmp_path, command):
 
 
 @pytest.mark.parametrize("target", ["my goal", "goal 1"])
-@pytest.mark.parametrize("suffix", ["checking in.", "checking in on me!", "check-ins?", "checking in"])
-def test_remove_goal_and_stop_checkins(tmp_path, target, suffix):
-    def turn(text, sid=None):
-        return goal_reply(tmp_path, "9", text, sid, can_schedule=True, now=lambda: 0)
+@pytest.mark.parametrize(("suffix", "quote"), [
+    (" and stop checking in.", None),
+    (" and stop checking in on me!", None),
+    (" and stop check-ins?", None),
+    (", and stop checkins", None),
+    (" and stop check ins", None),
+    (" and stop checking in", "Goal 1 check-in (2035-01-01 12:00 UTC)\nread two chapters a week"),
+])
+def test_remove_goal_and_stop_checkins(tmp_path, target, suffix, quote):
+    def turn(text, sid=None, reply_target=None):
+        return goal_reply(tmp_path, "9", text, sid, reply_target, can_schedule=True, now=lambda: 0)
 
     turn("Create a goal: read two chapters a week", "create")
     turn("Schedule goal 1: 2035-01-01 12:00Z weekly", "schedule")
     assert "Next check-in" in turn("list goals")
-    assert turn(f"Remove {target} and stop {suffix}", "remove") == "Removed goal 1 and its check-ins."
+    assert turn(f"Remove {target}{suffix}", "remove", quote) == "Removed goal 1 and its check-ins."
     assert turn("list goals") == "You have no saved goals."
 
 
@@ -155,7 +162,7 @@ def test_update_goal_replaces_title_and_resets_step(tmp_path, target):
     assert "Sketch an outline" in turn("Create a goal: draft a proposal", "create")
     assert "read three chapters a week." in turn(f"Update {target}: read three chapters a week.", "update")
     listing = turn("list goals")
-    assert "Goal 1 • read three chapters a week." in listing
+    assert listing.splitlines()[0] == "Goal 1 • read three chapters a week"
     assert "Next step — Choose one milestone" in listing
     assert "draft a proposal" not in listing
     assert "Sketch an outline" not in listing
@@ -163,7 +170,9 @@ def test_update_goal_replaces_title_and_resets_step(tmp_path, target):
 
 @pytest.mark.parametrize(("command", "expected"), [
     ("Update goal 1: run a 10k", "You already have a goal with that name."),
+    ("Update goal 1: run a 10k.", "You already have a goal with that name."),
     ("Update goal 1", "Please give a single line of 1 to 240 characters."),
+    ("Update goal 1: .!?", "Please give a single line of 1 to 240 characters."),
     ("Update goal 1: " + "x" * 241, "Please give a single line of 1 to 240 characters."),
     ("Update goal 1: read\tmore", "Please give a single line of 1 to 240 characters."),
 ])
