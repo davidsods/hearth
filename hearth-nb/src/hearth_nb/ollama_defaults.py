@@ -103,8 +103,11 @@ def default_reasoning_effort_for_model(
     """Nanbeige uses ``none`` (no thinking); gpt-oss defaults to ``low`` when unset."""
     if explicit_effort is not None:
         raw = str(explicit_effort).strip()
-        if raw.lower() in {"off", "false", "0"}:
+        lowered = raw.lower()
+        if lowered in {"off", "false", "0"}:
             return None
+        if lowered == "none":
+            return "none" if is_nanbeige_model(model_name) else None
         if raw:
             return raw
     if is_nanbeige_model(model_name):

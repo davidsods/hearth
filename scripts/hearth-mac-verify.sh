@@ -31,7 +31,7 @@ if [ -f "$ENV_FILE" ]; then
 else
   ENV_MODEL=""; ENV_CTX=""
 fi
-EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-${ENV_MODEL:-hearth-llama3.2}}"
+EXPECT_MODEL="${HEARTH_EXPECT_MODEL:-${ENV_MODEL:-hearth-nanbeige-Nanbeige4.3-3B-q6_k}}"
 
 redact() { sed -E 's/[0-9]{6,}:[A-Za-z0-9_-]{25,}/<REDACTED>/g'; }
 fail() { local code="$1"; shift; echo "FAIL: $*" | redact >&2; exit "$code"; }

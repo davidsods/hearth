@@ -76,6 +76,7 @@ def test_reasoning_effort_defaults() -> None:
     assert default_reasoning_effort_for_model("hearth-gpt-oss-20b") == "low"
     assert default_reasoning_effort_for_model(GPT_OSS_20B_MODEL, explicit_effort="high") == "high"
     assert default_reasoning_effort_for_model(GPT_OSS_20B_MODEL, explicit_effort="off") is None
+    assert default_reasoning_effort_for_model(GPT_OSS_20B_MODEL, explicit_effort="none") is None
     assert default_reasoning_effort_for_model(NANBEIGE_BASE_MODEL, explicit_effort="none") == "none"
     assert is_gpt_oss_model("hearth-gpt-oss-20b")
     assert is_nanbeige_model(NANBEIGE_BASE_MODEL)
