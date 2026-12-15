@@ -24,12 +24,8 @@ def nb_lists_enabled() -> bool:
 _GROCERY_LIST_KEYS = ("groceries", "grocery", "grocery shopping")
 
 
-def _list_keys(name: str) -> tuple[str, str | None, str | None]:
-    key = name.strip().lower()
-    # Use the first key for new rows and include legacy keys in lookups.
-    if key in _GROCERY_LIST_KEYS:
-        return _GROCERY_LIST_KEYS
-    return key, None, None
+def _list_key(name: str) -> str:
+    return name.strip().lower()
 
 
 class SQLiteNamedListsStore:
@@ -99,8 +95,7 @@ class SQLiteNamedListsStore:
             return self._insert_items(chat_id, list_name, items)
 
     def _insert_items(self, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
-        keys = _list_keys(list_name)
-        key = keys[0]
+        key = _list_key(list_name)
         label = list_name.strip() or key
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
         added = 0
@@ -110,9 +105,9 @@ class SQLiteNamedListsStore:
                 if not text:
                     continue
                 row = self._c.execute(
-                    "SELECT 1 FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) "
+                    "SELECT 1 FROM list_items WHERE chat_id=? AND list_key=? "
                     "AND lower(item_text)=lower(?) LIMIT 1",
-                    (str(chat_id), *keys, text),
+                    (str(chat_id), key, text),
                 ).fetchone()
                 if row:
                     continue
@@ -125,24 +120,30 @@ class SQLiteNamedListsStore:
         return added, label
 
     def remove_items(self, *, chat_id: str, list_name: str, items: list[str]) -> tuple[int, str]:
-        keys = _list_keys(list_name)
+        key = _list_key(list_name)
         removed = 0
-        label = list_name.strip() or keys[0]
+        label = list_name.strip() or key
         with self._lock:
             for raw in items:
                 text = raw.strip()
                 if not text:
                     continue
                 cur = self._c.execute(
-                    "DELETE FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) AND lower(item_text)=lower(?)",
-                    (str(chat_id), *keys, text),
+                    "DELETE FROM list_items WHERE chat_id=? AND list_key=? AND lower(item_text)=lower(?)",
+                    (str(chat_id), key, text),
                 )
                 removed += cur.rowcount
             self._c.commit()
         return removed, label
 
-    def items_for_list(self, *, chat_id: str, list_name: str) -> tuple[list[str], str]:
-        keys = _list_keys(list_name)
+    def items_for_list(
+        self, *, chat_id: str, list_name: str, exact: bool = False
+    ) -> tuple[list[str], str]:
+        """Read a named list, including its grocery aliases by default."""
+        key = _list_key(list_name)
+        keys = (key, None, None)
+        if not exact and key in _GROCERY_LIST_KEYS:
+            keys = _GROCERY_LIST_KEYS
         with self._lock:
             rows = self._c.execute(
                 "SELECT item_text, list_label FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) "
@@ -150,21 +151,21 @@ class SQLiteNamedListsStore:
                 (str(chat_id), *keys),
             ).fetchall()
         if not rows:
-            return [], list_name.strip() or keys[0]
+            return [], list_name.strip() or key
         label = str(rows[0]["list_label"])
         return [str(r["item_text"]) for r in rows], label
 
     def clear_list(self, *, chat_id: str, list_name: str) -> tuple[int, str]:
-        keys = _list_keys(list_name)
+        key = _list_key(list_name)
         with self._lock:
             row = self._c.execute(
-                "SELECT list_label FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?) ORDER BY id LIMIT 1",
-                (str(chat_id), *keys),
+                "SELECT list_label FROM list_items WHERE chat_id=? AND list_key=? ORDER BY id LIMIT 1",
+                (str(chat_id), key),
             ).fetchone()
-            label = str(row["list_label"]) if row else (list_name.strip() or keys[0])
+            label = str(row["list_label"]) if row else (list_name.strip() or key)
             cur = self._c.execute(
-                "DELETE FROM list_items WHERE chat_id=? AND list_key IN (?, ?, ?)",
-                (str(chat_id), *keys),
+                "DELETE FROM list_items WHERE chat_id=? AND list_key=?",
+                (str(chat_id), key),
             )
             self._c.commit()
         return cur.rowcount, label

@@ -79,6 +79,22 @@ def test_recipe_ingredients_can_be_read_back_by_grocery_list_aliases(model):
     model.chat.assert_not_awaited()
 
 
+def test_recipe_with_think_block_can_be_read_back_from_grocery_list(model):
+    model.chat.return_value = LLMResponse(content=(
+        '<think>\n\n</think>\n\n{"dinners": ["Pancakes"], '
+        '"ingredients": [["2", "cups", "flour"], ["2", "", "eggs"], ["1", "cup", "milk"]]}'
+    ))
+
+    reply = _chat("Turn this recipe into a grocery list: Pancakes. 2 cups flour, 2 eggs, 1 cup milk.")
+    assert "Added 3" in reply
+    model.chat.assert_awaited_once()
+
+    reply = _chat("What is on my grocery list?")
+
+    assert reply.splitlines()[1:] == ["- 2 cups flour", "- 2 eggs", "- 1 cup milk"]
+    model.chat.assert_awaited_once()
+
+
 @pytest.mark.parametrize("fenced", [False, True])
 def test_recipe_accepts_think_block_and_dinner_title(model, fenced):
     response = _output(["Pancakes"], [["2", "cups", "flour"], ["2", "", "eggs"], ["1", "cup", "milk"]])

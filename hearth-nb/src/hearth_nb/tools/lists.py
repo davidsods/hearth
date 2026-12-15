@@ -101,14 +101,9 @@ async def _remove(list_name: str, **kw: Any) -> str:
         return "TOOL_ERROR: No items to remove."
     cid = _cid()
     store = get_lists_store()
-    removed_items: list[str] = []
-    for raw in items:
-        text = raw.strip()
-        if not text:
-            continue
-        rows, _ = store.items_for_list(chat_id=cid, list_name=list_name)
-        if any(x.lower() == text.lower() for x in rows):
-            removed_items.append(text)
+    rows, _ = store.items_for_list(chat_id=cid, list_name=list_name, exact=True)
+    requested = {item.lower() for item in items}
+    removed_items = [item for item in rows if item.lower() in requested]
     n, label = store.remove_items(chat_id=cid, list_name=list_name, items=items)
     if n:
         from hearth_nb.action_journal import record_list_remove
@@ -116,7 +111,7 @@ async def _remove(list_name: str, **kw: Any) -> str:
         record_list_remove(
             chat_id=cid or "hearth-nb",
             list_name=list_name,
-            items=removed_items or items,
+            items=removed_items,
             source_message_id=_sid(),
         )
     return f"Removed {n} item(s) from {label}." if n else f"No matching items removed from {label}."
@@ -130,7 +125,7 @@ async def _read(list_name: str, **_kw: Any) -> str:
 async def _clear(list_name: str, **_kw: Any) -> str:
     cid = _cid()
     store = get_lists_store()
-    snapshot, list_label = store.items_for_list(chat_id=cid, list_name=list_name)
+    snapshot, list_label = store.items_for_list(chat_id=cid, list_name=list_name, exact=True)
     n, label = store.clear_list(chat_id=cid, list_name=list_name)
     if n:
         from hearth_nb.action_journal import record_list_clear

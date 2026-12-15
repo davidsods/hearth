@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 
@@ -43,19 +42,34 @@ def test_store_and_sanitize(tmp_path: Path) -> None:
     assert cleared == 1
 
 
-def test_grocery_list_aliases_include_legacy_items(tmp_path: Path) -> None:
-    path = tmp_path / "lists.db"
-    with closing(SQLiteNamedListsStore(path)) as store:
-        with closing(sqlite3.connect(path)) as conn, conn:
-            conn.execute(
-                "INSERT INTO list_items (chat_id, list_key, list_label, item_text, created_at) "
-                "VALUES ('9', 'grocery', 'grocery', 'milk', CURRENT_TIMESTAMP)"
-            )
-        assert store.add_items(chat_id="9", list_name="grocery shopping", items=["Milk", "eggs"])[0] == 1
-        assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["milk", "eggs"]
-        assert store.remove_items(chat_id="9", list_name="groceries", items=["milk"])[0] == 1
-        assert store.clear_list(chat_id="9", list_name="grocery")[0] == 1
-        assert store.items_for_list(chat_id="9", list_name="grocery shopping")[0] == []
+def test_grocery_list_reads_include_all_aliases(tmp_path: Path) -> None:
+    with closing(SQLiteNamedListsStore(tmp_path / "lists.db")) as store:
+        store.add_items(chat_id="9", list_name="grocery", items=["milk"])
+        store.add_items(chat_id="9", list_name="groceries", items=["eggs"])
+        store.add_items(chat_id="9", list_name="grocery shopping", items=["flour"])
+
+        for name in ("grocery", "groceries", "grocery shopping"):
+            assert store.items_for_list(chat_id="9", list_name=name)[0] == ["milk", "eggs", "flour"]
+
+
+def test_clear_grocery_list_preserves_separate_groceries_list(tmp_path: Path) -> None:
+    with closing(SQLiteNamedListsStore(tmp_path / "lists.db")) as store:
+        store.add_items(chat_id="9", list_name="groceries", items=["eggs"])
+        store.add_items(chat_id="9", list_name="grocery", items=["milk"])
+
+        assert store.clear_list(chat_id="9", list_name="grocery") == (1, "grocery")
+        assert store.clear_list(chat_id="9", list_name="grocery") == (0, "grocery")
+        assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["eggs"]
+
+
+def test_remove_from_grocery_list_preserves_same_item_in_groceries(tmp_path: Path) -> None:
+    with closing(SQLiteNamedListsStore(tmp_path / "lists.db")) as store:
+        store.add_items(chat_id="9", list_name="groceries", items=["Milk"])
+        assert store.add_items(chat_id="9", list_name="grocery", items=["milk"])[0] == 1
+
+        assert store.remove_items(chat_id="9", list_name="grocery", items=["milk"])[0] == 1
+        assert store.remove_items(chat_id="9", list_name="grocery", items=["milk"])[0] == 0
+        assert store.items_for_list(chat_id="9", list_name="groceries")[0] == ["Milk"]
 
 
 def test_flag_default_on_env_off(monkeypatch: pytest.MonkeyPatch) -> None:
