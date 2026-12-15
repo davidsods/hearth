@@ -1,4 +1,4 @@
-"""RAM-tier default Ollama model and reasoning-effort defaults (salvaged from PR #95)."""
+"""Default Ollama model and reasoning-effort defaults."""
 
 from __future__ import annotations
 
@@ -8,27 +8,20 @@ from hearth_nb.app import load_settings
 from hearth_nb.ollama_defaults import (
     GPT_OSS_20B_MODEL,
     LLAMA32_BASE_MODEL,
-    RAM_GIB_FOR_GPT_OSS,
+    NANBEIGE_BASE_MODEL,
     base_model_from_hearth_variant,
     default_base_ollama_model_for_ram,
     default_reasoning_effort_for_model,
+    hearth_variant_name_for_base,
     is_gpt_oss_model,
+    is_nanbeige_model,
     resolve_default_base_ollama_model,
 )
 
 
-@pytest.mark.parametrize(
-    ("ram_gb", "expected"),
-    [
-        (RAM_GIB_FOR_GPT_OSS - 1, LLAMA32_BASE_MODEL),
-        (RAM_GIB_FOR_GPT_OSS, GPT_OSS_20B_MODEL),
-        (RAM_GIB_FOR_GPT_OSS + 8, GPT_OSS_20B_MODEL),
-        (8, LLAMA32_BASE_MODEL),
-        (16, LLAMA32_BASE_MODEL),
-    ],
-)
-def test_default_base_model_ram_thresholds(ram_gb: int, expected: str) -> None:
-    assert default_base_ollama_model_for_ram(ram_gb) == expected
+@pytest.mark.parametrize("ram_gb", [8, 16, 24, 48])
+def test_default_base_model_same_for_all_ram(ram_gb: int) -> None:
+    assert default_base_ollama_model_for_ram(ram_gb) == NANBEIGE_BASE_MODEL
 
 
 def test_explicit_model_and_base_override_ram() -> None:
@@ -56,24 +49,39 @@ def test_explicit_model_and_base_override_ram() -> None:
         )
         == LLAMA32_BASE_MODEL
     )
+    assert (
+        resolve_default_base_ollama_model(
+            ram_gb=16,
+            explicit_model=None,
+            explicit_base_model=GPT_OSS_20B_MODEL,
+        )
+        == GPT_OSS_20B_MODEL
+    )
 
 
 def test_hearth_variant_round_trip() -> None:
     assert base_model_from_hearth_variant("hearth-gpt-oss-20b") == GPT_OSS_20B_MODEL
     assert base_model_from_hearth_variant("hearth-llama3.2") == LLAMA32_BASE_MODEL
     assert base_model_from_hearth_variant("hearth-llama3.2-1b") == "llama3.2:1b"
+    variant = hearth_variant_name_for_base(NANBEIGE_BASE_MODEL)
+    assert variant == "hearth-nanbeige-Nanbeige4.3-3B-q6_k"
+    assert base_model_from_hearth_variant(variant) == NANBEIGE_BASE_MODEL
 
 
 def test_reasoning_effort_defaults() -> None:
     assert default_reasoning_effort_for_model(LLAMA32_BASE_MODEL) is None
+    assert default_reasoning_effort_for_model(NANBEIGE_BASE_MODEL) == "none"
+    assert default_reasoning_effort_for_model("hearth-nanbeige-Nanbeige4.3-3B-q6_k") == "none"
     assert default_reasoning_effort_for_model(GPT_OSS_20B_MODEL) == "low"
     assert default_reasoning_effort_for_model("hearth-gpt-oss-20b") == "low"
     assert default_reasoning_effort_for_model(GPT_OSS_20B_MODEL, explicit_effort="high") == "high"
     assert default_reasoning_effort_for_model(GPT_OSS_20B_MODEL, explicit_effort="off") is None
+    assert default_reasoning_effort_for_model(NANBEIGE_BASE_MODEL, explicit_effort="none") == "none"
     assert is_gpt_oss_model("hearth-gpt-oss-20b")
+    assert is_nanbeige_model(NANBEIGE_BASE_MODEL)
 
 
-def test_load_settings_ram_tier_default_model_without_explicit_env(
+def test_load_settings_default_nanbeige_without_explicit_env(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
@@ -82,11 +90,22 @@ def test_load_settings_ram_tier_default_model_without_explicit_env(
     monkeypatch.delenv("HEARTH_OLLAMA_BASE_MODEL", raising=False)
     monkeypatch.setenv("HEARTH_INSTALL_RAM_GB", "32")
     settings = load_settings()
+    assert settings.ollama_model == NANBEIGE_BASE_MODEL
+    assert settings.ollama_reasoning_effort == "none"
+
+
+def test_load_settings_explicit_gpt_oss_rollback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_MODEL", GPT_OSS_20B_MODEL)
+    settings = load_settings()
     assert settings.ollama_model == GPT_OSS_20B_MODEL
     assert settings.ollama_reasoning_effort == "low"
 
 
-def test_load_settings_explicit_model_skips_ram_tier(
+def test_load_settings_explicit_model_skips_default(
     monkeypatch: pytest.MonkeyPatch, tmp_path: object
 ) -> None:
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")

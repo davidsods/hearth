@@ -23,6 +23,10 @@ def test_num_ctx_tiers() -> None:
 def test_variant_name_sanitizes_tags() -> None:
     assert hearth_variant_name("llama3.2") == "hearth-llama3.2"
     assert hearth_variant_name("llama3.2:1b") == "hearth-llama3.2-1b"
+    assert (
+        hearth_variant_name("nanbeige/Nanbeige4.3-3B:q6_k")
+        == "hearth-nanbeige-Nanbeige4.3-3B-q6_k"
+    )
 
 
 def test_modelfile_idempotency_match() -> None:

@@ -395,6 +395,9 @@ class HearthOllamaProvider(OpenAICompatProvider):
         extra["options"] = options
         extra["keep_alive"] = self._keep_alive
         kwargs["extra_body"] = extra
+        # Ollama /v1 expects reasoning_effort "none" on the wire; nanobot omits it.
+        if effort is not None and str(effort).strip().lower() == "none":
+            kwargs["reasoning_effort"] = "none"
         from hearth_nb.provider_request_log import maybe_dump_provider_request
 
         maybe_dump_provider_request(kwargs)

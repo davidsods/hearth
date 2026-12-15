@@ -1,18 +1,19 @@
-"""Default local Ollama model selection from installed RAM (salvaged from PR #95)."""
+"""Default local Ollama model selection (MVP: Nanbeige 4.3 3B on every Mac)."""
 
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from typing import Literal
 
-ReasoningEffort = Literal["low", "medium", "high"]
+ReasoningEffort = Literal["none", "low", "medium", "high"]
+
+NANBEIGE_BASE_MODEL = "nanbeige/Nanbeige4.3-3B:q6_k"
+NANBEIGE_DOWNLOAD_GIB = 3.7
 
 LLAMA32_BASE_MODEL = "llama3.2"
 LLAMA32_SMALL_MODEL = "llama3.2:1b"
 GPT_OSS_20B_MODEL = "gpt-oss:20b"
-
 RAM_GIB_FOR_GPT_OSS = 24
 
 GPT_OSS_DOWNLOAD_GIB = 13.0
@@ -20,13 +21,19 @@ LLAMA32_DOWNLOAD_GIB = 2.0
 LLAMA32_1B_DOWNLOAD_GIB = 1.3
 
 _HEARTH_VARIANT_PREFIX = "hearth-"
+_NANBEIGE_VARIANT_QUANT = "-q6_k"
+
+
+def hearth_variant_name_for_base(base_model: str) -> str:
+    """Derive the Hearth Modelfile variant tag from a base model name."""
+    safe = base_model.replace("/", "-").replace(":", "-")
+    return f"{_HEARTH_VARIANT_PREFIX}{safe}"
 
 
 def default_base_ollama_model_for_ram(ram_gb: int) -> str:
-    """Pick the default Ollama *base* tag from physical RAM (GiB)."""
-    if ram_gb >= RAM_GIB_FOR_GPT_OSS:
-        return GPT_OSS_20B_MODEL
-    return LLAMA32_BASE_MODEL
+    """Default Ollama *base* tag (RAM tiering removed; ``ram_gb`` kept for callers)."""
+    del ram_gb
+    return NANBEIGE_BASE_MODEL
 
 
 def resolve_default_base_ollama_model(
@@ -52,7 +59,7 @@ def resolve_default_base_ollama_model(
 
 
 def base_model_from_hearth_variant(variant_name: str) -> str:
-    """Map ``hearth-llama3.2`` / ``hearth-gpt-oss-20b`` back to an Ollama base tag."""
+    """Map Hearth Modelfile variants back to an Ollama base tag."""
     name = variant_name.strip()
     if not name.startswith(_HEARTH_VARIANT_PREFIX):
         return name
@@ -60,6 +67,9 @@ def base_model_from_hearth_variant(variant_name: str) -> str:
     if rest.startswith("gpt-oss-"):
         tag = rest[len("gpt-oss-") :]
         return f"gpt-oss:{tag}" if tag else GPT_OSS_20B_MODEL
+    if rest.startswith("nanbeige-") and rest.endswith(_NANBEIGE_VARIANT_QUANT):
+        middle = rest[len("nanbeige-") : -len(_NANBEIGE_VARIANT_QUANT)]
+        return f"nanbeige/{middle}:q6_k"
     if rest.endswith("-1b"):
         return f"{rest[:-3]}:1b"
     return rest
@@ -75,18 +85,30 @@ def is_gpt_oss_model(model_name: str) -> bool:
     return base_model_from_hearth_variant(model_name).lower().startswith("gpt-oss")
 
 
+def is_nanbeige_model(model_name: str) -> bool:
+    """True for Nanbeige base tags and Hearth variants derived from them."""
+    name = model_name.strip().lower()
+    if name.startswith("nanbeige"):
+        return True
+    if name.startswith("hearth-nanbeige"):
+        return True
+    return base_model_from_hearth_variant(model_name).lower().startswith("nanbeige")
+
+
 def default_reasoning_effort_for_model(
     model_name: str,
     *,
     explicit_effort: str | None = None,
 ) -> str | None:
-    """gpt-oss defaults to ``low`` when effort is unset; other models get none."""
+    """Nanbeige uses ``none`` (no thinking); gpt-oss defaults to ``low`` when unset."""
     if explicit_effort is not None:
         raw = str(explicit_effort).strip()
-        if raw.lower() in {"off", "none", "false", "0"}:
+        if raw.lower() in {"off", "false", "0"}:
             return None
         if raw:
             return raw
+    if is_nanbeige_model(model_name):
+        return "none"
     if is_gpt_oss_model(model_name):
         return "low"
     return None

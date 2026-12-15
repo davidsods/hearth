@@ -42,7 +42,7 @@ def num_ctx_for_ram_gb(ram_gb: int) -> int:
 
 def hearth_variant_name(base_model: str) -> str:
     """Derive the Hearth Modelfile variant tag from a base model name."""
-    safe = base_model.replace(":", "-")
+    safe = base_model.replace("/", "-").replace(":", "-")
     return f"hearth-{safe}"
 
 

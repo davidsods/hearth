@@ -90,7 +90,7 @@ def catalog_for_tag(tag: str) -> BakeoffModelSpec | None:
 
 
 def ram_tier_install_model(ram_gb: int) -> str:
-    """Install-time default *base* tag from RAM (unchanged HEA-46 policy)."""
+    """Install-time default *base* tag (delegates to ``ollama_defaults``)."""
     return default_base_ollama_model_for_ram(ram_gb)
 
 

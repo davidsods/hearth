@@ -6,6 +6,7 @@ from pathlib import Path
 
 from hearth_daemon.mac_preflight import (
     MacHardwareFacts,
+    NANBEIGE_MODEL,
     evaluate_preflight,
     gather_local_facts,
     run_preflight,
@@ -31,8 +32,8 @@ def test_ready_apple_silicon_high_ram():
     report = evaluate_preflight(_facts())
     assert report.outcome == "ready"
     assert report.can_proceed
-    assert report.chosen_model == "gpt-oss:20b"
-    assert report.download_gib == 13.0
+    assert report.chosen_model == NANBEIGE_MODEL
+    assert report.download_gib == 3.7
     assert "ready for Hearth" in report.headline
     assert "brew" not in report.message.lower()
     assert "terminal" not in report.message.lower()
@@ -41,7 +42,7 @@ def test_ready_apple_silicon_high_ram():
 
 def test_ready_when_model_already_installed():
     report = evaluate_preflight(
-        _facts(ollama_model_installed=True, preferred_base_model="gpt-oss:20b")
+        _facts(ollama_model_installed=True, preferred_base_model=NANBEIGE_MODEL)
     )
     assert report.can_proceed
     assert "already on this Mac" in report.message
@@ -49,7 +50,7 @@ def test_ready_when_model_already_installed():
 
 
 def test_ready_smaller_model_low_ram():
-    report = evaluate_preflight(_facts(ram_gib=8, free_disk_gib=20.0, ollama_api_running=False))
+    report = evaluate_preflight(_facts(ram_gib=6, free_disk_gib=20.0, ollama_api_running=False))
     assert report.outcome == "ready_smaller_model"
     assert report.can_proceed
     assert report.chosen_model == "llama3.2:1b"
@@ -103,33 +104,25 @@ def test_gather_local_facts_on_linux_ci():
         report = evaluate_preflight(facts)
         assert report.outcome == "cannot_run"
 
-def test_hea46_16gb_gets_llama_as_smaller_model():
+
+def test_16gb_still_gets_nanbeige_when_disk_allows():
     report = evaluate_preflight(_facts(ram_gib=16))
-    assert report.outcome == "ready_smaller_model"
-    assert report.chosen_model == "llama3.2"
-    assert report.download_gib == 2.0
-
-
-def test_hea46_24gb_gets_gpt_oss():
-    report = evaluate_preflight(_facts(ram_gib=24))
     assert report.outcome == "ready"
-    assert report.chosen_model == "gpt-oss:20b"
+    assert report.chosen_model == NANBEIGE_MODEL
 
 
-def test_hea46_low_disk_falls_back_to_llama():
-    report = evaluate_preflight(_facts(ram_gib=48, free_disk_gib=10.0))
+def test_low_disk_falls_back_to_llama():
+    report = evaluate_preflight(_facts(ram_gib=48, free_disk_gib=3.0))
     assert report.chosen_model == "llama3.2"
     assert report.outcome == "ready_smaller_model"
 
 
-def test_hea46_preferred_model_follows_ram(monkeypatch):
+def test_preferred_model_env_override(monkeypatch):
     import hearth_daemon.mac_preflight as mp
 
-    seen: list[str] = []
-    monkeypatch.setattr(mp, "detect_ollama_model_installed", lambda name: seen.append(name) or False)
+    monkeypatch.setattr(mp, "detect_ollama_model_installed", lambda name: False)
     monkeypatch.setattr(mp, "detect_ollama_api_running", lambda timeout=2.0: True)
-    for ram, expected in ((48, "gpt-oss:20b"), (16, "llama3.2")):
-        monkeypatch.setattr(mp, "detect_ram_gib", lambda ram=ram: ram)
-        facts = mp.gather_local_facts()
-        assert facts.preferred_base_model == expected
+    monkeypatch.setattr(mp, "detect_ram_gib", lambda: 48)
+    facts = mp.gather_local_facts()
+    assert facts.preferred_base_model == NANBEIGE_MODEL
     assert mp.gather_local_facts(preferred_base_model="llama3.2").preferred_base_model == "llama3.2"

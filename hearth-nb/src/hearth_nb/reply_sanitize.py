@@ -22,6 +22,44 @@ _HARMONY_ANALYSIS_BLOCK = re.compile(
     r"<\|channel\|>\s*(?:analysis|commentary)\s*<\|message\|>.*?(?=<\|channel\|>|\Z)",
     re.DOTALL | re.IGNORECASE,
 )
+_THINK_BLOCK = re.compile(
+    r"<\s*(?:think|redacted_thinking)\s*>.*?</\s*(?:think|redacted_thinking)\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+_THINK_OPEN = re.compile(r"<\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+_THINK_CLOSE = re.compile(r"</\s*(?:think|redacted_thinking)\s*>", re.IGNORECASE)
+
+_THINK_EMPTY_FALLBACK = (
+    "Sorry — I had trouble formatting that answer. "
+    "Please ask again in plain language."
+)
+
+
+def strip_redacted_thinking(text: str) -> str:
+    """Remove Ollama redacted_thinking wrappers Nanbeige prepends to content."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return text
+    lower = cleaned.lower()
+    if "think>" not in lower and "redacted_thinking" not in lower:
+        return text
+    while True:
+        next_block = _THINK_BLOCK.search(cleaned)
+        if next_block:
+            cleaned = (cleaned[: next_block.start()] + cleaned[next_block.end() :]).strip()
+            continue
+        orphan_close = _THINK_CLOSE.search(cleaned)
+        if orphan_close:
+            cleaned = cleaned[orphan_close.end() :].strip()
+            continue
+        orphan_open = _THINK_OPEN.search(cleaned)
+        if orphan_open:
+            cleaned = cleaned[: orphan_open.start()].strip()
+            continue
+        break
+    if not cleaned:
+        return _THINK_EMPTY_FALLBACK
+    return cleaned
 
 
 def fold_typographic_apostrophes(text: str) -> str:
@@ -74,6 +112,7 @@ def sanitize_assistant_reply(reply: str) -> str:
     from hearth_nb.web_content_sanitize import strip_untrusted_markers_from_reply
 
     text = strip_untrusted_markers_from_reply(reply.strip())
+    text = strip_redacted_thinking(text)
     text = strip_harmony_channel_artifacts(text)
     if _SOURCE_MSG_ID_LEAK.search(text):
         return (
