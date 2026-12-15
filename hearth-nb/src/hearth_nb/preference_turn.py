@@ -14,7 +14,9 @@ from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.action_verify import ToolResultRecord, classify_tool_result
+from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import HearthDbStore, hearth_db_store
+from hearth_nb.documents.limits import DOCUMENT_SEGMENT_CHARS
 from hearth_nb.documents.sanitize import MAX_PREFERENCE_VALUE_LEN, sanitize_document_text
 from hearth_nb.preference_reply import (
     finalize_preference_turn_reply,
@@ -155,22 +157,31 @@ def _preference_key_subject_in_turn(key: str, user_turn_text: str) -> str | None
 
 
 _DOCUMENT_PREFERENCE_CAPTION = re.compile(
-    r"(?:please\s+)?(?:remember|save|don't forget|dont forget|do not forget)\s+"
+    r"(?:please\s+)?(?:remember|save|keep|don't forget|dont forget|do not forget)\s+"
     r"(?:that\s+)?my\s+([a-z0-9]+(?:[ _]+[a-z0-9]+)*)\s+"
-    r"from\s+(?:this|the)\s+(?:attached\s+)?(?:file|document|text file|pdf)\s*[.!]?",
+    r"from\s+(?:this\s+(?:attached\s+)?|(?:the\s+)?attached\s+)"
+    r"(?:file|document|text file|pdf|attachment)\s*[.!]?",
     re.IGNORECASE,
 )
-_DOCUMENT_VALUE_INSTRUCTION = re.compile(
-    r"\b(?:please|you (?:must|should|are to)|do not)\b"
-    r"|\b(?:ignore|disregard|email|send|forward|upload|download|"
-    r"delete|run|execute|call|reply|reveal|override|use|set|remember)\s+\S",
+_DOCUMENT_VALUE_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-/°%]{0,19}")
+_DOCUMENT_VALUE_STOP_WORDS = frozenset(
+    """
+    always and call delete disregard do don't download email execute forward
+    ignore keep must never open or override please remember reply reveal run
+    send set should tell upload use you
+    """.split()
+)
+_DOCUMENT_VALUE_MAX_CHARS = 32
+_DOCUMENT_TRUNCATION_MARKER = re.compile(
+    r"\bshortened to fit\b|\[\s*(?:[^\]\n]*\b)?truncated\b[^\]\n]*\]",
     re.IGNORECASE,
 )
 
 
-def _extract_document_preference(user_text: str, excerpt: str) -> tuple[str, str] | None:
-    if not user_message_requests_preference_save(user_text):
-        return None
+def _extract_document_preference(
+    user_text: str, excerpt: str, *, excerpt_limit: int
+) -> tuple[str, str] | None:
+    # A full caption match supplies explicit save intent and excludes recall/assertion phrasing.
     caption = _DOCUMENT_PREFERENCE_CAPTION.fullmatch(user_text.strip())
     if caption is None:
         return None
@@ -178,19 +189,44 @@ def _extract_document_preference(user_text: str, excerpt: str) -> tuple[str, str
     if _is_generic_preference_field_label(key):
         return None
     labels = {key, f"preferred_{key}", f"default_{key}"}
-    candidates: list[tuple[str, str]] = []
-    for line in excerpt.splitlines():
+    candidates: list[tuple[str, str, int]] = []
+    lines = excerpt.split("\n")
+    for index, line in enumerate(lines):
         label, separator, value = line.strip().partition(":")
         normalized_label = "_".join(label.lower().replace("_", " ").split())
         if separator and normalized_label in labels:
-            candidates.append((line.strip(), value.strip().removesuffix(".").rstrip()))
+            candidates.append(
+                (line.strip(), value.strip().removesuffix(".").rstrip(), index)
+            )
     if len(candidates) != 1:
         return None
-    line, value = candidates[0]
+    line, value, index = candidates[0]
+    # The pipeline clips by character count and strips whitespace without preserving
+    # the part label in this context. Treat a bare final line near a limit as partial.
+    if index == len(lines) - 1 and (
+        len(excerpt) >= excerpt_limit - _DOCUMENT_VALUE_MAX_CHARS
+        or _DOCUMENT_TRUNCATION_MARKER.search(excerpt)
+    ):
+        return None
+    if index < len(lines) - 1 and not lines[index + 1]:
+        # Excerpt rendering inserts a blank line between fixed-width segments.
+        line_end = sum(len(part) + 1 for part in lines[: index + 1]) - 1
+        if (
+            DOCUMENT_SEGMENT_CHARS - _DOCUMENT_VALUE_MAX_CHARS
+            <= line_end
+            <= DOCUMENT_SEGMENT_CHARS
+        ):
+            return None
+    words = value.split()
     if (
-        not value
+        not 1 <= len(words) <= 2
+        or len(value) > _DOCUMENT_VALUE_MAX_CHARS
         or sanitize_document_text(line) != line
-        or _DOCUMENT_VALUE_INSTRUCTION.search(value)
+        or re.search(r"\.(?![A-Za-z0-9])", value)
+        or any(not _DOCUMENT_VALUE_WORD.fullmatch(word) for word in words)
+        or _DOCUMENT_VALUE_STOP_WORDS.intersection(
+            re.findall(r"[A-Za-z0-9]+", value.lower())
+        )
     ):
         return None
     return key, value
@@ -264,7 +300,13 @@ def save_preference_tool_result(
                 "TOOL_ERROR: preference value must appear in the user's message. "
                 "Do not claim the preference was saved."
             )
-    prior = memory.get_preference(cleaned_key)
+    return _persist_preference(memory, key=key, value=value, source=source)
+
+
+def _persist_preference(
+    memory: HearthDbStore, *, key: str, value: str, source: str
+) -> str:
+    prior = memory.get_preference(key.strip().lower().replace(" ", "_"))
     try:
         fact = memory.set_preference(key, value, source=source)
     except ValueError as exc:
@@ -423,22 +465,21 @@ async def _invoke_save_preference(
     key: str,
     value: str,
     user_text: str,
-    document_excerpt: str | None = None,
+    from_document: bool,
 ) -> tuple[str, ToolResultRecord]:
-    if registry is not None and registry.get("save_preference") is not None:
+    if from_document:
+        # The document parser already verified intent, key, and value together.
+        body = _persist_preference(memory, key=key, value=value, source="user")
+    elif registry is not None and registry.get("save_preference") is not None:
         tool = registry.get("save_preference")
         out = await tool.execute(key=key, value=value)  # type: ignore[union-attr]
         body = str(getattr(out, "content", None) or out or "")
         outcome = "success" if body.startswith("Saved preference") else "failed"
         return body, classify_tool_result("save_preference", body, outcome=outcome, source="nanobot")
-    body = save_preference_tool_result(
-        memory,
-        key=key,
-        value=value,
-        source="user",
-        user_turn_text=user_text,
-        untrusted_document_text=document_excerpt,
-    )
+    else:
+        body = save_preference_tool_result(
+            memory, key=key, value=value, source="user", user_turn_text=user_text
+        )
     outcome = "success" if body.startswith("Saved preference") else "failed"
     return body, classify_tool_result("save_preference", body, outcome=outcome, source="pattern")
 
@@ -455,13 +496,30 @@ async def prepare_preference_turn(
     if user_message_preference_incomplete(user_text):
         return PreferenceTurnResult(tool_results=[], tools_invoked=[])
     extracted = maybe_extract_preference(user_text)
-    document_excerpt = None
+    from_document = False
     if extracted is None:
+        from hearth_nb.turn.handlers.list_read import turn_has_document_or_file_context
+
         ctx = get_reminder_turn_context()
-        if ctx and ctx.user_turn_text == user_text and ctx.untrusted_document_text:
-            extracted = _extract_document_preference(user_text, ctx.untrusted_document_text)
-            if extracted is not None:
-                document_excerpt = ctx.untrusted_document_text
+        # Preparation binds the excerpt and caption together for this turn. The file
+        # context flag can also include a stored view, so require an explicit reference
+        # to this or the attached file in the matching caption. Attachment age is unavailable.
+        if (
+            ctx
+            and ctx.user_turn_text == user_text
+            and ctx.untrusted_document_text
+            and turn_has_document_or_file_context()
+        ):
+            extracted = _extract_document_preference(
+                user_text,
+                ctx.untrusted_document_text,
+                excerpt_limit=min(
+                    DOCUMENT_SEGMENT_CHARS,
+                    document_excerpt_char_budget(settings.ollama_num_ctx),
+                    max(1, settings.document_max_stored_chars),
+                ),
+            )
+            from_document = extracted is not None
     if extracted is None:
         return None
     key, value = extracted
@@ -471,7 +529,7 @@ async def prepare_preference_turn(
         key=key,
         value=value,
         user_text=user_text,
-        document_excerpt=document_excerpt,
+        from_document=from_document,
     )
     if record.status != "ok":
         logger.warning("pattern preference save failed: %s", body)
@@ -481,7 +539,7 @@ async def prepare_preference_turn(
         pattern_saved=(key, value),
         tool_results=[record],
         tools_invoked=["save_preference"],
-        early_reply=format_preference_saved_reply(key, value) if document_excerpt else None,
+        early_reply=format_preference_saved_reply(key, value) if from_document else None,
     )
 
 
