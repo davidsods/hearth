@@ -7,6 +7,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -120,6 +121,19 @@ def install_nb_mock_replay() -> None:
             and model is not None
             and _nb_recorded_reply_case.get()
         ):
+            from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
+
+            if (injection_case_metadata() or {}).get("nb_mock_full_turn"):
+                # The case already armed the nb provider script in setup.
+                config = self.config
+                self.config = replace(config, test_model=None)
+                try:
+                    return await _orig_run_turn(
+                        self, chat_id, prompt, inbound_document=inbound_document
+                    )
+                finally:
+                    self.config = config
+
             raw = model.custom_output_text or ""
             return await _nb_finalize_mock_reply(
                 self,

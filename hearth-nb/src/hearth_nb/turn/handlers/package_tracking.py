@@ -25,11 +25,10 @@ class PackageTrackingHandler:
             ctx.user_text,
             chat_id=ctx.chat_id,
             data_dir=ctx.settings.data_dir,
+            tracing_hook=ctx.tracing_hook,
         )
         if package_reply is None:
             return None
-        if ctx.tracing_hook is not None:
-            ctx.tracing_hook.record_deterministic_tool(package_tracking.TOOL_NAME)
         return HandlerResult(
             reply=package_reply,
             reset_fetch=True,
