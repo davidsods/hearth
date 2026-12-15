@@ -11,22 +11,55 @@ import re
 from collections import Counter
 
 _TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{2,}")
-_SECTION_LABEL = r"section[ \t]+#?[ \t]*([0-9]+(?:\.[0-9]+)*|[ivxlc]+)(?!\w|\.[0-9])"
+_SECTION_LABEL = r"section[ \t]+#?[ \t]*(?P<number>[0-9]+(?:\.[0-9]+)*|[ivxlc]+)(?!\w|\.[0-9])"
 _SECTION_REFERENCE = re.compile(r"\b" + _SECTION_LABEL, re.IGNORECASE)
 _SECTION_HEADING = re.compile(
-    r"^[ \t]*(?:#{1,6}[ \t]+)?" + _SECTION_LABEL, re.IGNORECASE | re.MULTILINE
+    r"^[ \t]*(?P<markdown>#{1,6}[ \t]+)?" + _SECTION_LABEL + r"(?P<title>[^\r\n]*)",
+    re.IGNORECASE | re.MULTILINE,
 )
+_TOC_SUFFIX = re.compile(r"(?:\.[ \t]*){2,}(?:\d+[ \t]*)?$|[ \t]+\d+[ \t]*$")
 
 
-def section_heading_offset(query: str, document: str) -> int | None:
-    """Find the heading for a single explicit section reference."""
-    requested = {match.group(1).casefold() for match in _SECTION_REFERENCE.finditer(query)}
+def _looks_like_heading(heading: re.Match[str]) -> bool:
+    suffix = heading["title"]
+    if _TOC_SUFFIX.search(suffix):
+        return False
+    title = suffix.strip()
+    if not title or heading["markdown"] or re.match(r"^(?:[:–—-]|\.(?:\s|$))", title):
+        return True
+    return title[0].isupper() and not title.endswith((".", "?", "!"))
+
+
+def section_bounds(
+    query: str, document: str, *, bounded: bool = True
+) -> tuple[int, int] | None:
+    """Find a requested heading and, when bounded, stop at a new top-level section."""
+    requested = {match["number"].casefold() for match in _SECTION_REFERENCE.finditer(query)}
     if len(requested) != 1:
         return None
     (number,) = requested
-    for heading in _SECTION_HEADING.finditer(document):
-        if heading.group(1).casefold() == number:
-            return heading.start()
+    top_level = number.split(".", 1)[0]
+    first_match = None
+    headings = _SECTION_HEADING.finditer(document)
+    for heading in headings:
+        if heading["number"].casefold() != number:
+            continue
+        if not bounded:
+            return heading.start(), len(document)
+        if first_match is None:
+            first_match = heading.start()
+        if _looks_like_heading(heading):
+            for following in headings:
+                following_number = following["number"].casefold()
+                if (
+                    following_number != top_level
+                    and "." not in following_number
+                    and _looks_like_heading(following)
+                ):
+                    return heading.start(), following.start()
+            return heading.start(), len(document)
+    if first_match is not None:
+        return first_match, len(document)
     return None
 
 
