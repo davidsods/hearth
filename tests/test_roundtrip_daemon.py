@@ -29,16 +29,20 @@ def test_assert_allowed_roundtrip_bot() -> None:
         assert_allowed_roundtrip_bot("@SomeOtherBot")
 
 
-TEST_BOTS = ("hearth_test_davidsods_bot",) + tuple(f"hearth_test_{n}_davidsods_bot" for n in range(1, 10))
+TEST_BOTS = (
+    "hearth_test_davidsods_bot",
+    "hearth_test_1_davidsods_bot",
+    "hearth_test_2_davidsods_bot",
+)
 IDS_ENV = "HEARTH_ALLOWED_TEST_BOT_IDS"
 FAKE_IDS = ",".join(f"{i}:{name}" for i, name in zip((111, 222, 333), TEST_BOTS))
 
 
-def test_allowlist_is_exactly_the_ten_test_bots() -> None:
+def test_allowlist_is_exactly_the_three_test_bots() -> None:
     assert tuple(roundtrip_daemon.ALLOWED_TEST_BOTS) == TEST_BOTS
     for name in TEST_BOTS:
         assert assert_allowed_roundtrip_bot(name.upper()) == f"@{name}"
-    for name in ("@hearth_davidsods_bot", "hearth_test_10_davidsods_bot", "hearth_test_x_davidsods_bot"):
+    for name in ("@hearth_davidsods_bot", "hearth_test_3_davidsods_bot"):
         with pytest.raises(ValueError, match="only allows"):
             assert_allowed_roundtrip_bot(name)
 
