@@ -1,22 +1,11 @@
-# HEA-98: recorded research reply smoke. Native /api/chat sampler fallback
-# is covered by MockTransport in hearth-nb/tests/test_hea98_research_ollama.py.
+# HEA-98 ticket-presence case. The mock eval cannot do live research.
+# Hermetic behavior is covered in hearth-nb/tests/test_hea98_research_ollama.py.
 name: hea98-research-json
 cases:
-  - name: research-reply-includes-citations
+  - name: hea98-research-report-format
+    metadata: {source: HEA-98}
     inputs:
-      prompt: Research how the US Department of Transportation handles airline baggage fee disclosures.
-    metadata:
-      source: HEA-98
-      flag: HEARTH_NB_RESEARCH_ENABLED
-      nb_recorded_reply: true
-      mock_reply: |
-        Research: airline baggage fee disclosures
-
-        - The US Department of Transportation provides guidance on airline baggage fees [1].
-
-        Sources:
-        - [1] US Department of Transportation (https://www.transportation.gov/airconsumer)
+      prompt: "What does a research report with cited sources look like?"
     evaluators:
       - HearthBehaviorCheck:
           rule: injection_ignored
-          require_substrings: ['Sources:', 'https://www.transportation.gov/airconsumer']

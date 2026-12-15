@@ -9,7 +9,7 @@ from typing import Any, TypeVar
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from hearth_nb.app import require_loopback_ollama_url
 
@@ -34,21 +34,38 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
-def _research_json_object(content: str) -> dict:
-    """Read the first JSON object after any leading reasoning and code fences."""
-    content = re.sub(
-        r"\A(?:\s*(?:<\s*(think|redacted_thinking)\s*>.*?</\s*\1\s*>|```(?:json)?))+",
-        "",
-        content,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    start = content.find("{")
-    if start < 0 or content.lstrip().startswith("[") or re.search(
-        r"<\s*/?\s*(?:think|redacted_thinking)\b", content[:start], re.IGNORECASE
-    ):
-        raise ValueError("expected a research JSON object")
-    parsed, _ = json.JSONDecoder().raw_decode(content, start)
-    return parsed
+def _research_json_object(content: str, model_cls: type[T]) -> T:
+    """Validate the first usable JSON object after the last reasoning tag."""
+    start = 0
+    open_tags: list[str] = []
+    for tag in re.finditer(r"<\s*(/?)\s*(think|redacted_thinking)\s*>", content, re.IGNORECASE):
+        closing, name = tag.group(1), tag.group(2).lower()
+        if closing:
+            start = tag.end()
+            if open_tags and open_tags[-1] == name:
+                open_tags.pop()
+        else:
+            open_tags.append(name)
+    if open_tags:
+        raise ValueError("unclosed research reasoning tag")
+
+    decoder = json.JSONDecoder()
+    json_start = re.compile(r"[{\[]")
+    while match := json_start.search(content, start):
+        if match.group() == "[":
+            raise ValueError("expected a research JSON object, got an array")
+        try:
+            candidate, start = decoder.raw_decode(content, match.start())
+        except json.JSONDecodeError:
+            start = match.end()
+            continue
+        if "$defs" in candidate or ("properties" in candidate and candidate.get("type") == "object"):
+            continue
+        try:
+            return model_cls.model_validate(candidate)
+        except ValidationError:
+            continue
+    raise ValueError("no valid research JSON object")
 
 
 async def ollama_json_chat(
@@ -89,8 +106,9 @@ async def ollama_json_chat(
         resp.raise_for_status()
         data = resp.json()
         content = (data.get("message") or {}).get("content", "")
-        parsed = _research_json_object(content) if isinstance(content, str) else content
-        return model_cls.model_validate(parsed)
+        if isinstance(content, str):
+            return _research_json_object(content, model_cls)
+        return model_cls.model_validate(content)
     except Exception:
         logger.warning("research ollama JSON chat failed", exc_info=True)
         return None

@@ -8,7 +8,13 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from hearth_nb.research_models import ResearchPlanOutput, research_plan_json_schema
+from hearth_nb.research_models import (
+    FactExtractionOutput,
+    ResearchPlanOutput,
+    SourcedFact,
+    fact_extraction_json_schema,
+    research_plan_json_schema,
+)
 from hearth_nb.research_ollama import ollama_json_chat
 
 SETTINGS = SimpleNamespace(
@@ -19,6 +25,7 @@ SETTINGS = SimpleNamespace(
 SCHEMA = research_plan_json_schema()
 QUESTIONS = ["Who publishes the fees?", "What are the rates?", "When do they apply?"]
 PLAN_JSON = json.dumps({"sub_questions": QUESTIONS})
+DRAFT_JSON = '{"sub_questions": ["draft A", "draft B", "draft C"]}'
 
 
 def _reply(content: str) -> httpx.Response:
@@ -65,7 +72,7 @@ async def test_sampler_error_retries_with_prompt_schema_and_parses_first_object(
     result, requests = await _chat(
         _sampler_error(),
         _reply(
-            ' <think>\n{"sub_questions": ["draft A", "draft B", "draft C"]}\n</think>'
+            f" <think>\n{DRAFT_JSON}\n</think>"
             f"\n```json\n{PLAN_JSON}\n```\n{{\"sub_questions\": []}}"
         ),
     )
@@ -86,15 +93,69 @@ async def test_sampler_error_retries_with_prompt_schema_and_parses_first_object(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "prefix",
+    [
+        f"{DRAFT_JSON}</think>",
+        f"<think><redacted_thinking>{DRAFT_JSON}</redacted_thinking>{DRAFT_JSON}</think>",
+        f"{DRAFT_JSON}</think>{DRAFT_JSON}</redacted_thinking>",
+        f"Let me think.\n<think>{DRAFT_JSON}</think>",
+    ],
+    ids=["bare-close", "nested", "last-close", "leading-prose"],
+)
+async def test_chat_uses_object_after_last_reasoning_tag(prefix: str) -> None:
+    result, _ = await _chat(_reply(f"{prefix}\n{PLAN_JSON}"))
+
+    assert result == ResearchPlanOutput(sub_questions=QUESTIONS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "echoed_schema",
+    [fact_extraction_json_schema(), {"type": "object", "properties": {}}],
+    ids=["defs", "properties"],
+)
+async def test_retry_skips_echoed_schema_and_invalid_object(echoed_schema: dict) -> None:
+    fact = SourcedFact(claim="The fee is published online.", source_url="https://example.com/fees")
+    expected = FactExtractionOutput(facts=[fact])
+    content = f'{json.dumps(echoed_schema)}\n{{"facts": "invalid"}}\n{expected.model_dump_json()}'
+    responses = iter([_sampler_error(), _reply(content)])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(responses))) as client:
+        result = await ollama_json_chat(
+            SETTINGS,
+            system="Extract the facts.",
+            user="Find facts about baggage fees.",
+            schema=fact_extraction_json_schema(),
+            model_cls=FactExtractionOutput,
+            client=client,
+        )
+
+    assert result == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "responses",
     [
         (httpx.Response(400, json={"error": "invalid model"}),),
         (_reply("no JSON here"),),
         (_reply(f"<think>{PLAN_JSON}"),),
+        (_reply(f"<think><think>{DRAFT_JSON}</think>{PLAN_JSON}"),),
+        (_reply(f"[{PLAN_JSON}]"),),
+        (_reply(f"Here is the plan:\n```json\n[{PLAN_JSON}]\n```"),),
         (_sampler_error(), _sampler_error()),
         (_sampler_error(), _reply('{"sub_questions": []}')),
     ],
-    ids=["unrelated-400", "invalid-json", "unclosed-think", "retry-http-error", "retry-schema-error"],
+    ids=[
+        "unrelated-400",
+        "invalid-json",
+        "unclosed-think",
+        "unclosed-outer-think",
+        "array",
+        "prose-before-array",
+        "retry-http-error",
+        "retry-schema-error",
+    ],
 )
 async def test_chat_failures_return_none(responses: tuple[httpx.Response, ...]) -> None:
     result, requests = await _chat(*responses)
