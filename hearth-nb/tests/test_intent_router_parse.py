@@ -49,6 +49,11 @@ def test_parse_json_array_with_prose_returns_none() -> None:
     assert parse_intent_router_output(raw) is None
 
 
+def test_parse_fenced_json_array_with_trailing_prose_returns_none() -> None:
+    raw = '```json\n[{"intent":"web_research","confidence":0.9}]\n```\nSome prose'
+    assert parse_intent_router_output(raw) is None
+
+
 def test_parse_skips_decoy_brace_in_leading_prose() -> None:
     raw = (
         'Note: ignore {"intent":"reminder","confidence":0.99} '

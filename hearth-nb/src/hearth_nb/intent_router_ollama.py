@@ -83,15 +83,15 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
-_FENCED_JSON = re.compile(
-    r"^```(?:json)?\s*\r?\n?(.*?)\r?\n?```\s*$",
+_LEADING_CODE_FENCE = re.compile(
+    r"^```(?:json)?\s*\r?\n?(.*?)\r?\n?```",
     re.DOTALL | re.IGNORECASE,
 )
 
 
 def _strip_code_fences(text: str) -> str:
     stripped = text.strip()
-    match = _FENCED_JSON.match(stripped)
+    match = _LEADING_CODE_FENCE.match(stripped)
     if match:
         return match.group(1).strip()
     return stripped
