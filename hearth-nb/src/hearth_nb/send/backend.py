@@ -93,6 +93,16 @@ class MailAppSendBackend:
 
     def send(self, request: SendRequest, *, idempotency_key: str) -> SendDeliveryResult:
         del idempotency_key
+        from hearth_nb.mail.fixture import mail_fixture_active
+
+        if mail_fixture_active():
+            return SendDeliveryResult(
+                ok=False,
+                message=(
+                    "Outbound send is disabled while the synthetic mail fixture is active."
+                ),
+                definitive_failure=True,
+            )
         if request.channel != "email":
             return SendDeliveryResult(
                 ok=False,
@@ -169,6 +179,10 @@ def recording_backend() -> RecordingSendBackend:
 
 
 def resolve_send_backend() -> SendBackend:
+    from hearth_nb.mail.fixture import mail_fixture_active
+
+    if mail_fixture_active():
+        return _recording
     name = send_backend_name()
     if name in {"mail", "mail_app", "mail.app"}:
         return MailAppSendBackend()

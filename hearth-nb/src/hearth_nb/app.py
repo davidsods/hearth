@@ -203,7 +203,6 @@ class HearthSettings:
 def load_settings() -> HearthSettings:
     from hearth_nb.mail.fixture import validate_mail_fixture_env
 
-    validate_mail_fixture_env()
     raw_base_url = os.environ.get("HEARTH_OLLAMA_BASE_URL")
     if raw_base_url is None or not raw_base_url.strip():
         raise ValueError(
@@ -221,6 +220,8 @@ def load_settings() -> HearthSettings:
         ollama_model,
         explicit_effort=ollama_reasoning_effort_from_env(),
     )
+    data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
+    validate_mail_fixture_env(data_dir=data_dir)
     return HearthSettings(
         ollama_base_url=require_loopback_ollama_url(raw_base_url),
         ollama_model=ollama_model,
@@ -235,7 +236,7 @@ def load_settings() -> HearthSettings:
             os.environ.get("HEARTH_INTENT_ROUTER", "hybrid") or "hybrid"
         ).lower(),
         intent_router_timeout_sec=_parse_intent_router_timeout_sec(),
-        data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser(),
+        data_dir=data_dir,
         tracing_enabled=_parse_tracing_enabled(),
         tracing_max_turns=_parse_tracing_int(
             "HEARTH_TRACING_MAX_TURNS", trace_db.DEFAULT_MAX_TURNS

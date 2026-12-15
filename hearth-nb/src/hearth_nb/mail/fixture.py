@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from hearth_nb.mail.runtime import (
     MailListResult,
     MailMessageRow,
-    _mail_denied_copy,
     _row_with_snippet,
+    _truncate_body,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -20,8 +21,6 @@ _REPO_ROOT = Path(__file__).resolve().parents[4]
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 _FIXTURE_ENV = "HEARTH_NB_MAIL_FIXTURE"
-_OUTBOX_ENV = "HEARTH_NB_MAIL_FIXTURE_OUTBOX"
-_TEST_LANE_ENV = "HEARTH_NB_TEST_LANE"
 _TEST_DAEMON_ENV = "HEARTH_NB_TEST_DAEMON"
 
 
@@ -30,24 +29,51 @@ def mail_fixture_path_configured() -> bool:
 
 
 def test_lane_marker_active() -> bool:
-    for name in (_TEST_LANE_ENV, _TEST_DAEMON_ENV):
-        val = (os.environ.get(name) or "").strip().lower()
-        if val in _TRUTHY:
-            return True
-    return False
+    val = (os.environ.get(_TEST_DAEMON_ENV) or "").strip().lower()
+    return val in _TRUTHY
 
 
-def validate_mail_fixture_env() -> None:
-    """Refuse process startup when fixture mail is set outside a test lane."""
+def mail_fixture_active() -> bool:
+    return mail_fixture_path_configured() and test_lane_marker_active()
+
+
+def fixture_without_lane_message() -> str:
+    return (
+        f"{_FIXTURE_ENV} is set but this process is not on a test lane. "
+        f"Run under the test daemon ({_TEST_DAEMON_ENV}) before pointing at a "
+        "fixture mailbox. Refusing to start."
+    )
+
+
+def prod_hearth_app_support_dir() -> Path:
+    return Path.home() / "Library" / "Application Support" / "Hearth"
+
+
+def assert_fixture_data_dir_not_prod(data_dir: Path) -> None:
     if not mail_fixture_path_configured():
         return
-    if test_lane_marker_active():
+    try:
+        resolved = Path(data_dir).expanduser().resolve()
+        prod = prod_hearth_app_support_dir().resolve()
+    except OSError as exc:
+        raise ValueError(
+            f"cannot resolve HEARTH_DATA_DIR for fixture mail: {data_dir}"
+        ) from exc
+    if resolved == prod or prod in resolved.parents:
+        raise ValueError(
+            "HEARTH_NB_MAIL_FIXTURE cannot use production Application Support "
+            f"Hearth data ({prod}); set HEARTH_DATA_DIR to a per-lane test path."
+        )
+
+
+def validate_mail_fixture_env(*, data_dir: Path | None = None) -> None:
+    """Refuse startup when fixture mail is misconfigured."""
+    if not mail_fixture_path_configured():
         return
-    raise ValueError(
-        f"{_FIXTURE_ENV} is set but this process is not on a test lane. "
-        f"Set {_TEST_LANE_ENV}=1 (or run under the test daemon with "
-        f"{_TEST_DAEMON_ENV}) before pointing at a fixture mailbox. Refusing to start."
-    )
+    if not test_lane_marker_active():
+        raise ValueError(fixture_without_lane_message())
+    if data_dir is not None:
+        assert_fixture_data_dir_not_prod(data_dir)
 
 
 def resolve_mail_fixture_path(raw: str) -> Path:
@@ -80,10 +106,7 @@ def _load_mailbox(path: Path) -> tuple[MailMessageRow, ...]:
     return tuple(rows)
 
 
-def _outbox_path(data_dir: Path) -> Path:
-    override = (os.environ.get(_OUTBOX_ENV) or "").strip()
-    if override:
-        return Path(override).expanduser()
+def fixture_outbox_path(data_dir: Path) -> Path:
     return Path(data_dir) / "mail_fixture_outbox.json"
 
 
@@ -102,19 +125,32 @@ def _read_outbox(path: Path) -> dict[str, Any]:
 
 def _write_outbox(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-    os.chmod(path, 0o600)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f"{path.name}.",
+        dir=path.parent,
+        text=True,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2))
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 class FixtureMailBackend:
     """In-memory mailbox fixture + JSON draft outbox (no transmit path)."""
 
     def __init__(self, *, mailbox_path: Path, data_dir: Path) -> None:
+        assert_fixture_data_dir_not_prod(data_dir)
         self._mailbox_path = mailbox_path
-        self._outbox_path = _outbox_path(data_dir)
+        self._outbox_path = fixture_outbox_path(data_dir)
 
     def _messages(self) -> tuple[MailMessageRow, ...]:
         return _load_mailbox(self._mailbox_path)
@@ -148,7 +184,21 @@ class FixtureMailBackend:
     def read_message(self, *, message_id: str) -> MailListResult:
         for row in self._messages():
             if row.message_id == message_id:
-                return MailListResult((row,), "granted")
+                body = _truncate_body(row.body)
+                return MailListResult(
+                    (
+                        MailMessageRow(
+                            row.message_id,
+                            row.sender,
+                            row.subject,
+                            row.date,
+                            row.read,
+                            row.snippet,
+                            body,
+                        ),
+                    ),
+                    "granted",
+                )
         return MailListResult((), "granted")
 
     def search(
@@ -190,7 +240,6 @@ class FixtureMailBackend:
         if draft_id is not None and draft_id not in drafts:
             return {"error": "draft_gone"}
         if draft_id is None:
-            # One draft per thread in the outbox JSON.
             for key, entry in drafts.items():
                 if isinstance(entry, dict) and entry.get("message_id") == message_id:
                     drafts[key] = {"message_id": message_id, "body": body}

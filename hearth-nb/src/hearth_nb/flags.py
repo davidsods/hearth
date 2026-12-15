@@ -191,13 +191,6 @@ _FLAG_SPECS: tuple[FlagSpec, ...] = (
         "HEA-99",
     ),
     FlagSpec(
-        "HEARTH_NB_TEST_LANE",
-        FlagKind.OPT_IN_EMPTY_STRIP,
-        False,
-        "HEA-299",
-        description="Marks a hearth-nb test lane (required with HEARTH_NB_MAIL_FIXTURE).",
-    ),
-    FlagSpec(
         "HEARTH_NB_MAIL_READ_ENABLED",
         FlagKind.OPT_IN_EMPTY_STRIP,
         False,

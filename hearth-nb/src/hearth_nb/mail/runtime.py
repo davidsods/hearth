@@ -476,19 +476,21 @@ def reset_mail_backend_for_tests() -> None:
     set_mail_backend_for_tests(None)
 
 
-def _fixture_backend_enabled() -> bool:
-    from hearth_nb.mail.fixture import mail_fixture_path_configured, test_lane_marker_active
-
-    return mail_fixture_path_configured() and test_lane_marker_active()
-
-
 def _backend() -> MailReadBackend:
     if _TEST_BACKEND is not None:
         return _TEST_BACKEND
-    if _fixture_backend_enabled():
-        from hearth_nb.mail.fixture import FixtureMailBackend, resolve_mail_fixture_path
-        from hearth_nb.settings import get_settings
+    from hearth_nb.mail.fixture import (
+        FixtureMailBackend,
+        fixture_without_lane_message,
+        mail_fixture_active,
+        mail_fixture_path_configured,
+        resolve_mail_fixture_path,
+    )
+    from hearth_nb.settings import get_settings
 
+    if mail_fixture_path_configured() and not mail_fixture_active():
+        raise ValueError(fixture_without_lane_message())
+    if mail_fixture_active():
         raw = (os.environ.get("HEARTH_NB_MAIL_FIXTURE") or "").strip()
         return FixtureMailBackend(
             mailbox_path=resolve_mail_fixture_path(raw),
