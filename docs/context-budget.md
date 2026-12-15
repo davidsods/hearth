@@ -64,3 +64,4 @@ Per turn the daemon logs (no message content):
 - `HEARTH_OLLAMA_MODEL` — runtime model name (default variant `hearth-llama3.2`)  
 - `HEARTH_OLLAMA_SKIP_VARIANT=1` — skip variant; use base/custom name only  
 - `HEARTH_OLLAMA_NUM_CTX` — written by installer; may be set manually if you manage Modelfiles yourself
+- `HEARTH_INTENT_ROUTER_TIMEOUT_SEC` sets the Hearth NB Ollama intent router's read timeout in seconds (default 90). Set it to a positive number.

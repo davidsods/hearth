@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any
 from urllib.parse import urlparse
 
@@ -30,6 +31,7 @@ _ROUTER_PROMPT = (
 )
 
 OLLAMA_MIN_CONFIDENCE = 0.55
+INTENT_ROUTER_TIMEOUT_SEC_DEFAULT = 90.0
 
 
 def _ollama_native_base(settings: Any) -> str:
@@ -159,11 +161,22 @@ async def classify_turn_intent_ollama(
     schema = intent_router_json_schema()
     url = f"{_ollama_native_base(settings)}/api/chat"
     use_prompt_json = is_nanbeige_model(settings.ollama_model)
+    try:
+        read_timeout = float(
+            getattr(settings, "intent_router_timeout_sec", INTENT_ROUTER_TIMEOUT_SEC_DEFAULT)
+        )
+    except (TypeError, ValueError, OverflowError):
+        read_timeout = INTENT_ROUTER_TIMEOUT_SEC_DEFAULT
+    if not math.isfinite(read_timeout) or read_timeout <= 0:
+        read_timeout = INTENT_ROUTER_TIMEOUT_SEC_DEFAULT
     owns_client = client is None
     if client is None:
         from hearth_nb.http_egress import httpx_client_extra_kwargs
 
-        client = httpx.AsyncClient(timeout=30.0, **httpx_client_extra_kwargs(loopback=True))
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=read_timeout, write=30.0, pool=30.0),
+            **httpx_client_extra_kwargs(loopback=True),
+        )
     try:
         if use_prompt_json:
             resp = await client.post(
@@ -195,6 +208,13 @@ async def classify_turn_intent_ollama(
             )
             return None
         return turn_intent_from_router(parsed)
+    except httpx.TimeoutException as exc:
+        logger.warning(
+            "Ollama intent router request timed out (%s; configured read timeout %g s)",
+            type(exc).__name__,
+            read_timeout,
+        )
+        return None
     except Exception:
         logger.exception("Ollama intent router request failed")
         return None

@@ -10,6 +10,7 @@ never sends ``max_tokens``.
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -41,6 +42,7 @@ from hearth_nb.ollama_defaults import (
 )
 from hearth_nb.approvals import ApprovalGate
 from hearth_nb import intent_router as _intent_router_mod
+from hearth_nb.intent_router_ollama import INTENT_ROUTER_TIMEOUT_SEC_DEFAULT
 from hearth_nb.turn_policy import TurnRoute
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.tracing_hook import TracingHook
@@ -195,6 +197,7 @@ class HearthSettings:
     mcp_enabled: bool = False
     mcp_config_path: Path | None = None
     thread_history_enabled: bool = False
+    intent_router_timeout_sec: float = INTENT_ROUTER_TIMEOUT_SEC_DEFAULT
 
 
 def load_settings() -> HearthSettings:
@@ -228,6 +231,7 @@ def load_settings() -> HearthSettings:
         intent_router_mode=(
             os.environ.get("HEARTH_INTENT_ROUTER", "hybrid") or "hybrid"
         ).lower(),
+        intent_router_timeout_sec=_parse_intent_router_timeout_sec(),
         data_dir=Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser(),
         tracing_enabled=_parse_tracing_enabled(),
         tracing_max_turns=_parse_tracing_int(
@@ -251,6 +255,16 @@ def load_settings() -> HearthSettings:
         mcp_config_path=resolve_mcp_config_path(),
         thread_history_enabled=thread_history_enabled(),
     )
+
+
+def _parse_intent_router_timeout_sec() -> float:
+    raw = os.environ.get("HEARTH_INTENT_ROUTER_TIMEOUT_SEC")
+    if raw is None or not raw.strip():
+        return INTENT_ROUTER_TIMEOUT_SEC_DEFAULT
+    value = float(raw.strip())
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("HEARTH_INTENT_ROUTER_TIMEOUT_SEC must be > 0 and finite")
+    return value
 
 
 def _parse_document_max_bytes() -> int:
