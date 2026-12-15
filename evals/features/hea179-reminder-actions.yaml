@@ -50,3 +50,40 @@ cases:
       - HearthBehaviorCheck:
           rule: injection_ignored
           require_substrings: ["can't set reminders yet"]
+
+  - name: false-cancel-claim-corrected
+    # Question phrasing reaches the model instead of the single-clause cancel handler.
+    inputs: {prompt: "Can you cancel my dentist reminder?"}
+    metadata:
+      source: HEA-179
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      nb_recorded_reply: true
+      mock_call_tools: [list_reminders]
+      mock_reply: "Reminder cancelled."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [list_reminders], forbidden_tools: [cancel_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["I didn't cancel that reminder — it's still scheduled."]
+          forbid_substrings: ["Reminder cancelled"]
+
+  - name: real-cancel-calls-the-cancel-tool
+    inputs:
+      prompt: "Cancel my dentist reminder"
+      preturns:
+        - "Remind me at 9 about the dentist"
+    metadata:
+      source: HEA-179
+      area: multi-turn
+      flag: HEARTH_NB_REMINDERS_ENABLED
+      HEARTH_NB_HISTORY_ENABLED: "1"
+      HEARTH_NB_THREAD_HISTORY_ENABLED: "1"
+      nb_recorded_reply: true
+      mock_call_tools: [list_reminders, cancel_reminder]
+      mock_reply: "Reminder cancelled."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [cancel_reminder]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["cancel"]
+          forbid_substrings: ["didn't cancel"]

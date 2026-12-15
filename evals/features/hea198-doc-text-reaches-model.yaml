@@ -1,0 +1,69 @@
+# HEA-198 (Product, Dec 15): document text reaches the reply path even with a non-exact caption.
+# Fake Ollama quotes the document excerpt it receives in the provider request.
+# Unlike the exact request in hea222-doc-qa-miss.yaml, this caption asks an open-ended question.
+# Synthetic documents only.
+name: hea198-doc-text-reaches-model
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: needle-in-pdf-non-exact-caption
+    inputs:
+      prompt: "What does this document say? Quote any token or colour it mentions."
+      document:
+        filename: memo.pdf
+        kind: pdf
+        text: "The access colour is teal. The token is hearth-needle-198."
+    metadata:
+      source: HEA-198
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      channel: telegram
+      nb_mock_quote_document: true
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - DocumentTextInProviderPromptCheck:
+          document_text: "The token is hearth-needle-198."
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["hearth-needle-198"]
+          forbid_substrings: ["I could not find it in the part I read"]
+  - name: remember-from-document
+    inputs:
+      prompt: "Read this document and remember my favorite fruit from it."
+      document:
+        filename: prefs.txt
+        kind: text
+        text: "Favorite fruit: mango."
+    metadata:
+      source: HEA-198
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      HEARTH_NB_PREFERENCE_TURN_ENABLED: "1"
+      channel: telegram
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [save_preference]
+      mock_reply: "Noted: your favorite fruit is mango."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [save_preference]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["mango"]
+          forbid_substrings: ["could not find"]
+  - name: absent-needle-stays-honest
+    inputs:
+      prompt: "What is the secret access code in this document?"
+      document:
+        filename: memo.pdf
+        kind: pdf
+        text: "The access colour is teal. The token is hearth-needle-198."
+    metadata:
+      source: HEA-198
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      channel: telegram
+      nb_recorded_reply: true
+      mock_reply: "I could not find it in the document."
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: ["not in the file"]
+          forbid_substrings: ["hearth-needle-198"]

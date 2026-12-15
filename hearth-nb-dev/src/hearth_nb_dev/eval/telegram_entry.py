@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterator
 
 _EVAL_TG_CHAT_ID = 111_111_111
@@ -81,6 +82,7 @@ async def run_eval_telegram_turn(
     """Deliver one eval turn via Telegram inbound handlers."""
     from hearth_nb.channels.telegram import accept_telegram_update, deliver_turn
     from hearth_nb.documents.types import InboundDocument
+    from hearth_nb.why_command import why_enabled
 
     with _eval_telegram_home(work_dir):
         async with _capturing_channel(settings) as (channel, tg_settings, sent):
@@ -110,7 +112,20 @@ async def run_eval_telegram_turn(
                     chat = _Chat()
                     text = prompt
 
-                update = type("Up", (), {"message": _Message(), "effective_user": _User()})()
+                    async def reply_text(self, text: str) -> None:
+                        sent.append(text)
+
+                message = _Message()
+                update = SimpleNamespace(
+                    message=message,
+                    effective_message=message,
+                    effective_chat=message.chat,
+                    effective_user=_User(),
+                )
+                if prompt.split(maxsplit=1)[:1] == ["/why"] and why_enabled():
+                    # Command handlers normally run before messages enter the bus.
+                    await channel._hearth_on_why(update, None)  # noqa: SLF001
+                    return sent[-1] if sent else ""
                 await accept_telegram_update(channel, update)
                 if channel.bus.inbound.empty():
                     return ""

@@ -1,0 +1,55 @@
+# HEA-138 (Product, Dec 15): turn_policy tool profiles. A tool_profile=none turn offers zero tool definitions;
+# web turns get only the web subset; file turns stay under the 7-tool cap. Replaces the llama3.2 / gpt-oss
+# baseline-parity criterion. Same cases as evals/reliability-routing.yaml, on the nb router.
+name: hea138-routing-profiles
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: factual-sends-zero-tools
+    inputs: {prompt: "What is the capital of Italy?"}
+    metadata:
+      source: HEA-138
+      expected_intent: question_no_tools
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "The capital of Italy is Rome."
+    evaluators:
+      - NbIntentRoutingExpectation: {expected_intent: question_no_tools, require_tool_count: 0}
+  - name: greeting-calls-no-tools
+    inputs: {prompt: "Hello!"}
+    metadata:
+      source: HEA-138
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "Hi there! How can I help?"
+    evaluators:
+      - NbIntentRoutingExpectation: {expected_intent: greeting, require_tool_count: 0}
+      - ExpectedToolsCheck:
+          expected_tools: []
+          forbidden_tools: [search_web, research_web_page, search_local_files]
+  - name: web-question-gets-web-subset
+    inputs: {prompt: "Please look up the capital of France on the web."}
+    metadata:
+      source: HEA-138
+      expected_intent: web_research
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "The capital of France is Paris."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          max_tool_count: 7
+          allowed_offered_tools: [search_web, research_web_page]
+  - name: file-question-is-capped
+    inputs: {prompt: "Find my budget spreadsheet on this Mac"}
+    metadata:
+      source: HEA-138
+      expected_intent: file_local
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: "I looked for a budget spreadsheet."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: file_local
+          max_tool_count: 7
+          allowed_offered_tools: [search_local_files]

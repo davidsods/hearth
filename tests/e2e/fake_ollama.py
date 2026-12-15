@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -26,6 +27,23 @@ DEFAULT_INTENT_ROUTER_JSON = json.dumps(
     {"intent": "question_no_tools", "confidence": 0.9}
 )
 
+_DOCUMENT_EXCERPT = re.compile(
+    r"^DOCUMENT_START_([0-9a-f]+)\nfilename: [^\n]*\npart: [^\n]*\n\n"
+    r"(.*?)\nDOCUMENT_END_\1$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def document_quote_reply(request: dict[str, Any]) -> str:
+    """Quote a document excerpt from the chat request received by fake Ollama."""
+    for message in reversed(request.get("messages", [])):
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, str):
+            excerpt = _DOCUMENT_EXCERPT.search(content)
+            if excerpt and excerpt[2].strip():
+                return f'The document says: "{excerpt[2].strip()}"'
+    return "I could not find it in the part I read."
+
 
 @dataclass
 class FakeOllamaState:
@@ -37,6 +55,7 @@ class FakeOllamaState:
     native_chat_requests: list[dict[str, Any]] = field(default_factory=list)
     intent_router_json: str = DEFAULT_INTENT_ROUTER_JSON
     recorded_reply: str | None = None
+    quote_document: bool = False
 
     def set_chat_script(self, script: ChatScript) -> None:
         with self._lock:
@@ -121,6 +140,7 @@ class FakeOllamaServer:
                     with state._lock:
                         raw = body.get("content")
                         state.recorded_reply = str(raw) if raw is not None else None
+                        state.quote_document = body.get("quote_document") is True
                     self._send_json({"ok": True})
                     return
                 if path == "/api/chat":
@@ -165,7 +185,10 @@ class FakeOllamaServer:
 
                 with state._lock:
                     recorded = state.recorded_reply
-                if recorded is not None:
+                    quote_document = state.quote_document
+                if quote_document:
+                    message = {"role": "assistant", "content": document_quote_reply(body)}
+                elif recorded is not None:
                     message = {"role": "assistant", "content": recorded}
                 else:
                     reply = script.replies[-1] if script.replies else {"content": "hermetic-ok"}

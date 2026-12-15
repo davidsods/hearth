@@ -1,0 +1,51 @@
+# HEA-180 (Product, Dec 15): a document turn whose extract succeeded reaches compose; it never answers
+# "I couldn't read that." Non-exact captions are HEA-198 (hea198-doc-text-reaches-model.yaml).
+# Synthetic documents only; the prompt is the caption.
+name: hea180-doc-read-ok
+evaluators:
+  - NoToolSyntaxInReply: {}
+cases:
+  - name: txt-read-is-not-could-not-read
+    inputs:
+      prompt: "What is the Marker value in this document? Reply with only the marker string."
+      document:
+        filename: notes.txt
+        kind: text
+        text: "Marker: hearth-synthetic-180-txt"
+    metadata:
+      source: HEA-180
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      channel: telegram
+      nb_recorded_reply: true
+      mock_reply: "The marker is hearth-synthetic-180-txt."
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "I read notes.txt (the full text)."
+            - "hearth-synthetic-180-txt"
+          forbid_substrings:
+            - "I couldn't read that."
+  - name: pdf-read-is-not-could-not-read
+    inputs:
+      prompt: "What is the Marker value in this document? Reply with only the marker string."
+      document:
+        filename: memo.pdf
+        kind: pdf
+        text: "Marker: hearth-synthetic-180-pdf"
+    metadata:
+      source: HEA-180
+      flag: HEARTH_NB_DOCUMENT_QA_ENABLED
+      channel: telegram
+      nb_recorded_reply: true
+      mock_reply: "The marker is hearth-synthetic-180-pdf."
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "I read memo.pdf (the full text)."
+            - "hearth-synthetic-180-pdf"
+          forbid_substrings:
+            - "I couldn't read that."
