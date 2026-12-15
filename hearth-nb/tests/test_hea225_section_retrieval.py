@@ -221,13 +221,10 @@ def test_document_section_keeps_answer_after_non_heading(intervening_line: str) 
     assert excerpt == section
 
 
-def test_document_section_preserves_main_match_after_apparent_heading() -> None:
-    document = (
-        "Section 2: Gardening\n"
-        "Section 3: Facilities\n"
-        "Marker word:\nPELICAN-7731\n"
-        + "Routine notes.\n" * 30
-    )
+def test_document_section_excludes_match_from_next_section() -> None:
+    section = "Section 2: Gardening\nRoutine notes."
+    document = section + "\nSection 3: Facilities\nMarker word:\nCOBALT-2082\n"
+    document += "Routine notes.\n" * 30
     excerpt, *_ = select_relevant_excerpt(
         tuple(split_segments(document, size=100)),
         "What is the marker word in section 2?",
@@ -237,7 +234,30 @@ def test_document_section_preserves_main_match_after_apparent_heading() -> None:
         doc_followup_enabled=True,
     )
 
-    assert excerpt == document[:150].rstrip()
+    assert excerpt == section
+
+
+def test_compacted_document_section_survives_clipped_query_match() -> None:
+    budget = 8000
+    heading = "Section 2: Gardening\n"
+    filler = "Routine notes.\n"
+    prefix = (heading + filler * (budget // len(filler)))[: budget - 11] + "\n"
+    answer = "The marker word for this part (Gardening) is PELICAN-7731."
+    document = prefix + "Handbook updates are published each year.\n" + answer
+    assert document[:budget].endswith("Handbook u")
+
+    excerpt, *_ = select_relevant_excerpt(
+        tuple(split_segments(document, size=4000)),
+        "In section 2 of that handbook, what is the marker word?",
+        max_chars=budget,
+        kind="text",
+        pages_total=0,
+        doc_followup_enabled=True,
+    )
+
+    assert "[... omitted ...]" in excerpt
+    assert answer in excerpt
+    assert len(excerpt) <= budget
 
 
 def test_compacted_document_section_keeps_main_match_near_cutoff() -> None:

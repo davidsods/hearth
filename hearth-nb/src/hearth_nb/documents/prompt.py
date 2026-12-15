@@ -590,13 +590,14 @@ _FOLLOWING_LINE = re.compile(r"(?:[ \t\r]*\n)+[^\S\n]*\S[^\n]*")
 
 
 def _best_query_passage(
-    text: str, query: str, *, start: int = 0, max_length: int
+    text: str, query: str, *, start: int = 0, max_length: int, max_end: int | None = None
 ) -> re.Match[str] | None:
     # Rank sentences and lines so the answer can survive even in a long paragraph.
     passages = [
         match
         for match in _QUERY_PASSAGE.finditer(text, start)
         if match.end() - match.start() <= max_length
+        and (max_end is None or _passage_end(text, match) <= max_end)
     ]
     best = bm25_best_segment_index(query, [passage.group() for passage in passages])
     return passages[best] if best is not None else None
@@ -662,12 +663,15 @@ def _select_section_excerpt(
             compact = _compact_section_excerpt(section, query, max_chars)
         section_prefix = section[:max_chars].rstrip()
         excerpt, excerpt_end = compact or (section_prefix, len(section_prefix))
-        if query and excerpt != contiguous:
-            best = _best_query_passage(contiguous, query, max_length=max_chars)
+        if compact is not None:
+            # Resolve passage endings before applying the excerpt cutoff.
+            best = _best_query_passage(
+                section, query, max_length=max_chars, max_end=len(section_prefix)
+            )
             if best is not None:
-                passage = contiguous[best.start() : _passage_end(contiguous, best)].rstrip()
+                passage = section[best.start() : _passage_end(section, best)].rstrip()
                 if passage not in excerpt:
-                    excerpt, excerpt_end = contiguous, len(contiguous)
+                    excerpt, excerpt_end = section_prefix, len(section_prefix)
                     compact = None
     start = _segment_index_for_offset(segments, offset, separator_length=len(separator))
     end = _segment_index_for_offset(
