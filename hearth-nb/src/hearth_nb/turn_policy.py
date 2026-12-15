@@ -160,6 +160,7 @@ _BROWSER_READ_TURN = re.compile(
     r"open\s+(?:this|that|the)\s+(?:page|site|url)"
     r"|read\s+(?:this|that|the)\s+site"
     r"|read-only\s+browser"
+    r"|(?:use|using|with|in|via)\s+(?:your|the|a)\s+browser"
     r"|browser_open|browser_read|browser_find_links|browser_extract"
     r")\b",
     re.IGNORECASE,

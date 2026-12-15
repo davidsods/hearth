@@ -14,10 +14,13 @@ from hearth_nb.action_verify import (
     MSG_SAVE,
     MSG_STUB_REMINDER,
     MSG_STUB_SEND,
+    MSG_WEB,
     ToolResultRecord,
+    classify_tool_result,
     verify_claimed_actions,
 )
 from hearth_nb.app import chat, load_settings
+from hearth_nb.browser.content import wrap_browser_page_for_tool
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.secret_redaction import redact_secrets
@@ -91,6 +94,40 @@ def test_hook_finalize_rewrites_false_send_claim() -> None:
     ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
     out = hook.finalize_content(ctx, "Done — I sent the message.")
     assert out == MSG_STUB_SEND
+
+
+_BROWSER_URL = "https://example.com"
+_BROWSER_USER_TEXT = (
+    f"Use your browser tools (browser_open then browser_read) to open {_BROWSER_URL} "
+    "and tell me the page heading"
+)
+_BROWSER_PAGE_CLAIM = 'The page says "Documentation example domain".'
+
+
+@pytest.mark.parametrize("flag_enabled", [True, False])
+def test_browser_open_page_text_backs_claim_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, flag_enabled: bool
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1" if flag_enabled else "0")
+    page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
+    record = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
+
+    expected = _BROWSER_PAGE_CLAIM if flag_enabled else MSG_WEB
+    assert finalize_turn_reply(
+        _BROWSER_USER_TEXT, _BROWSER_PAGE_CLAIM, tool_results=[record]
+    ) == expected
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("failed", "error"), ("denied", "skipped")])
+@pytest.mark.parametrize("reply", [_BROWSER_PAGE_CLAIM, "Documentation example domain."])
+def test_failed_browser_open_cannot_back_an_answer(
+    monkeypatch: pytest.MonkeyPatch, outcome: str, status: str, reply: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    record = classify_tool_result("browser_open", "TOOL_ERROR: Fetch failed.", outcome=outcome)
+
+    assert record.status == status
+    assert verify_claimed_actions(_BROWSER_USER_TEXT, reply, tool_results=[record]) == MSG_WEB
 
 
 class _StreamingFakeOllama(BaseHTTPRequestHandler):

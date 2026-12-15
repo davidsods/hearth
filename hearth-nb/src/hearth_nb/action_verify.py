@@ -48,6 +48,10 @@ _LOOKUP_TOOLS = frozenset(
     {
         "search_web",
         "research_web_page",
+        "browser_open",
+        "browser_read",
+        "browser_extract",
+        "browser_find_links",
         "search_local_files",
         "list_preferences",
         "list_skills",
