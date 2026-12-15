@@ -311,6 +311,47 @@ _IMPLICIT_WEB_FRESHNESS = re.compile(
 
 _LOCAL_TARGET = re.compile(r"\b(?:files?|folders?|documents?|spotlight|my\s+mac)\b", re.IGNORECASE)
 
+# A direct request can start the message or follow a complete question or sentence.
+_LOOK_UP_REQUEST = re.compile(
+    r"(?:^|[.!?]\s+)(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?"
+    r"look\s+(?:it|that|this|them)\s+up\b",
+    re.IGNORECASE,
+)
+_LOOK_UP_NON_REQUEST_SUFFIX = re.compile(
+    r"\s*(?:[,:–—-]\s*)?(?:and\s+down|over|himself|herself|themselves|yourself|myself|itself"
+    r"|mean(?:s|ing)?)\b",
+    re.IGNORECASE,
+)
+_LOOK_UP_NEGATION = re.compile(
+    r"\b(?:don'?t|do\s+not|never|no\s+need\s+to|stop|won't|can't|cannot|shouldn't)\b",
+    re.IGNORECASE,
+)
+_LOOK_UP_PRIVATE_TARGET = re.compile(
+    r"\b(?:notes?|e-?mails?|mail|calendars?|reminders?|messages?|texts?|contacts?"
+    r"|saved|preferences?|lists?|(?:in|on|from|through)\s+my"
+    r"|my\s+(?:[\w-]+\s+){0,3}(?:drive|desktop|downloads?|inbox|archive|storage))\b",
+    re.IGNORECASE,
+)
+_LOOK_UP_QUOTED_SPAN = re.compile(
+    r'''"[^"]*(?:"|$)|(?<!\w)'(?:[^']|'(?=\w))*(?:'|$)'''
+    r"|\x60+[^\x60]*(?:\x60+|$)|«[^»]*(?:»|$)"
+)
+
+
+def _is_direct_look_up_request(text: str) -> bool:
+    """Recognize a pronoun lookup addressed to the assistant."""
+    from hearth_nb.reply_sanitize import fold_typographic_quotes
+
+    if _LOOK_UP_PRIVATE_TARGET.search(text):
+        return False
+    normalized = fold_typographic_quotes(text)
+    # Mask quotes without creating sentence boundaries or shifting the match offsets.
+    unquoted = _LOOK_UP_QUOTED_SPAN.sub(lambda span: "#" * len(span[0]), normalized)
+    request = _LOOK_UP_REQUEST.search(unquoted)
+    if request is None or _LOOK_UP_NEGATION.search(normalized, 0, request.start()):
+        return False
+    return _LOOK_UP_NON_REQUEST_SUFFIX.match(normalized, request.end()) is None
+
 
 def user_message_implies_web_research(text: str) -> bool:
     """True for natural web requests that lack an explicit "search the web" phrase."""
@@ -326,7 +367,9 @@ def user_message_implies_web_research(text: str) -> bool:
     if user_message_requests_preference_save(stripped):
         return False
     return bool(
-        _IMPLICIT_WEB_SEARCH_VERB.search(stripped) or _IMPLICIT_WEB_FRESHNESS.search(stripped)
+        _IMPLICIT_WEB_SEARCH_VERB.search(stripped)
+        or _IMPLICIT_WEB_FRESHNESS.search(stripped)
+        or _is_direct_look_up_request(stripped)
     )
 
 
