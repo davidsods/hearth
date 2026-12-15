@@ -165,7 +165,7 @@ async def prepare_turn_context(
 
             reask = (
                 stale_send_confirm_reask(user_text=user_text, pending=pending_before)
-                if trace_channel == "telegram" or reply_target_text
+                if trace_channel == "telegram"
                 else None
             )
             if reask is not None:

@@ -72,7 +72,12 @@ def telegram_turn(send_setup, monkeypatch):
     sent: list[SimpleNamespace] = []
 
     async def send_message(*, chat_id, text, **kwargs):
-        message = SimpleNamespace(chat_id=chat_id, message_id=100 + 10 * len(sent), text=text)
+        message = SimpleNamespace(
+            chat_id=chat_id,
+            message_id=100 + 10 * len(sent),
+            text=text,
+            reply_markup=kwargs.get("reply_markup"),
+        )
         sent.append(message)
         return message
 
@@ -89,12 +94,22 @@ def telegram_turn(send_setup, monkeypatch):
     )
 
     async def turn(
-        message_id: int, text: str = "yes", *, reply_to=None, voice: bool = False, callback=None
+        message_id: int,
+        text: str = "yes",
+        *,
+        reply_to=None,
+        voice: bool = False,
+        callback=None,
+        on_answer=None,
+        **reply_context,
     ):
         user = SimpleNamespace(id=int(OWNER_ID))
         if callback is not None:
             query = SimpleNamespace(
-                data=callback, message=reply_to, answer=AsyncMock(), edit_message_reply_markup=AsyncMock()
+                data=callback,
+                message=reply_to,
+                answer=AsyncMock(side_effect=on_answer),
+                edit_message_reply_markup=AsyncMock(),
             )
             await channel._on_callback_query(SimpleNamespace(callback_query=query, effective_user=user), None)
             return
@@ -106,6 +121,7 @@ def telegram_turn(send_setup, monkeypatch):
             reply_to_message=reply_to,
             text=None if voice else text,
             voice=SimpleNamespace(duration=1, file_id="voice") if voice else None,
+            **reply_context,
         )
         await telegram.accept_telegram_update(
             channel, SimpleNamespace(message=message, effective_user=user)
@@ -146,6 +162,63 @@ def test_reply_to_superseded_prompt_reshows_and_reply_to_reshow_sends(send_setup
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("voice", [False, True], ids=["text", "voice"])
+@pytest.mark.parametrize("unknown_target", ["external_reply", "quote", "other_chat"])
+def test_yes_to_unknown_reply_target_reshows(send_setup, telegram_turn, voice, unknown_target):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        pending = await draft()
+        await turn(1, "show draft")
+        target = sent[-1]
+        if unknown_target == "other_chat":
+            context = {"reply_to": SimpleNamespace(chat_id=999, message_id=target.message_id)}
+        else:
+            context = {unknown_target: SimpleNamespace()}
+
+        await turn(101, voice=voice, **context)
+
+        assert not recording_backend().attempts
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+        assert len(sent) == 2
+        assert pending.payload["confirm_prompt"] in sent[-1].text
+
+    asyncio.run(run())
+
+
+def test_split_reply_binds_only_prompt_chunk(send_setup, telegram_turn, monkeypatch):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+
+    async def run():
+        pending = await draft()
+        prompt = pending.payload["confirm_prompt"]
+        follow_up = "Would you like help with something else?"
+        monkeypatch.setattr(
+            "nanobot.channels.telegram.runtime.TELEGRAM_MAX_MESSAGE_LEN", len(prompt) + 1
+        )
+        telegram.chat.return_value = f"{prompt}\n\n{follow_up}"
+        await turn(1, "show draft")
+        prompt_chunk, follow_up_chunk = sent
+        assert prompt_chunk.text == prompt
+        assert follow_up_chunk.text == follow_up
+        assert follow_up_chunk.reply_markup is None
+        payload = gate.get_pending(CHAT_ID).payload
+        assert payload["send_confirm_message_ids"] == [prompt_chunk.message_id]
+        assert payload["send_confirm_delivered_message_id"] == prompt_chunk.message_id
+        assert not payload.get("confirm_message_id")
+
+        await turn(111, reply_to=follow_up_chunk)
+        assert not recording_backend().attempts
+        assert sent[-1].text == prompt
+        await turn(121, reply_to=prompt_chunk)
+        assert len(recording_backend().attempts) == 1
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("send_setup", ["persisted"], indirect=True)
 def test_reply_to_prompt_reshown_after_stale_callback_sends(send_setup, telegram_turn, monkeypatch):
     _, _, draft = send_setup
@@ -163,6 +236,71 @@ def test_reply_to_prompt_reshown_after_stale_callback_sends(send_setup, telegram
         assert current.payload["confirm_prompt"] in sent[-1].text
         await turn(121, reply_to=sent[-1])
         assert len(recording_backend().attempts) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("send_setup", ["persisted"], indirect=True)
+def test_stale_callback_reshow_does_not_bind_replacement(send_setup, telegram_turn, monkeypatch):
+    _, gate, draft = send_setup
+    turn, sent = telegram_turn
+    monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
+
+    async def run():
+        old = await draft()
+        await turn(1, "show draft")
+        old_prompt = sent[-1]
+        current = await draft()
+
+        async def replace_during_answer():
+            await draft()
+
+        await turn(
+            101,
+            reply_to=old_prompt,
+            callback=f"yes:{old.action_id}",
+            on_answer=replace_during_answer,
+        )
+
+        replacement = gate.get_pending(CHAT_ID)
+        assert replacement.action_id != current.action_id
+        assert replacement.payload["confirm_prompt"] == current.payload["confirm_prompt"]
+        assert len(sent) == 2
+        assert current.payload["confirm_prompt"] in sent[-1].text
+        assert not replacement.payload.get("send_confirm_message_ids")
+        assert not replacement.confirm_shown
+        await turn(111, reply_to=sent[-1])
+        assert not recording_backend().attempts
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("trace_channel", ["hearth-nb", "telegram"], ids=["direct", "telegram"])
+def test_yes_with_reply_context_and_no_inbound_message_id(send_setup, trace_channel):
+    settings, gate, draft = send_setup
+
+    async def run():
+        pending = await draft()
+        prompt = pending.payload["confirm_prompt"]
+        assert gate.mark_confirm_delivered(
+            pending.action_id, chat_id=CHAT_ID, user_id=OWNER_ID, message_ids=[100]
+        )
+
+        reply = await chat(
+            "yes",
+            settings=settings,
+            approval_gate=gate,
+            chat_id=CHAT_ID,
+            user_id=OWNER_ID,
+            trace_channel=trace_channel,
+            reply_target_text=prompt,
+        )
+        if trace_channel == "telegram":
+            assert reply == prompt
+            assert not recording_backend().attempts
+        else:
+            assert len(recording_backend().attempts) == 1
+            assert gate.get_pending(CHAT_ID) is None
 
     asyncio.run(run())
 

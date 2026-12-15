@@ -102,6 +102,23 @@ def telegram_chat_allowed(
     return unrestricted
 
 
+def _reply_to_message_id(message: object, chat_id: int) -> int | None:
+    """Return 0 for an unknown reply target and None for a message without a reply."""
+    if getattr(message, "external_reply", None) is not None:
+        return 0
+    reply_to = getattr(message, "reply_to_message", None)
+    if reply_to is not None:
+        if getattr(reply_to, "chat_id", None) == chat_id:
+            return getattr(reply_to, "message_id", None) or 0
+        return 0
+    if any(
+        getattr(message, field, None) is not None
+        for field in ("quote", "reply_to_story", "reply_to_checklist_task_id")
+    ):
+        return 0
+    return None
+
+
 def _scrub(text: str, secrets: Sequence[str]) -> str:
     cleaned = text
     for secret in secrets:
@@ -179,8 +196,8 @@ _TELEGRAM_DELIVERY_GATE: contextvars.ContextVar[ApprovalGate | None] = contextva
     "hearth_telegram_delivery_gate",
     default=None,
 )
-_SEND_CONFIRM_MESSAGE_IDS: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
-    "hearth_send_confirm_message_ids", default=None
+_SEND_CONFIRM_DELIVERY: contextvars.ContextVar[tuple[str, list[int]] | None] = contextvars.ContextVar(
+    "hearth_send_confirm_delivery", default=None
 )
 _BOUND_SHORTCUT_BUTTON = re.compile(r"^(yes|no|y|n):([0-9A-Za-z_-]+)$")
 
@@ -220,17 +237,19 @@ class HearthTelegramChannel(TelegramChannel):
             if pending is not None and pending.action_id == approval_id
             else ""
         )
-        message_ids: list[int] | None = [] if prompt and prompt in content else None
+        message_ids: list[int] = []
         literal = telegram_outbound_is_literal_approval_confirm(
             content
         ) or telegram_outbound_is_literal_shortcut_confirm(content)
         token = _LITERAL_SHORTCUT_CONFIRM.set(literal)
-        ids_token = _SEND_CONFIRM_MESSAGE_IDS.set(message_ids)
+        delivery_token = _SEND_CONFIRM_DELIVERY.set(
+            (prompt if prompt in content else "", message_ids) if approval_id else None
+        )
         try:
             await super().send(msg)
         finally:
             _LITERAL_SHORTCUT_CONFIRM.reset(token)
-            _SEND_CONFIRM_MESSAGE_IDS.reset(ids_token)
+            _SEND_CONFIRM_DELIVERY.reset(delivery_token)
         if message_ids and gate is not None and pending is not None:
             gate.mark_confirm_delivered(
                 pending.action_id,
@@ -264,6 +283,15 @@ class HearthTelegramChannel(TelegramChannel):
         render_as_blockquote: bool = False,
         reply_markup: object = None,
     ) -> None:
+        send_confirm = _SEND_CONFIRM_DELIVERY.get()
+        send_confirm_ids = None
+        if send_confirm is not None:
+            prompt, message_ids = send_confirm
+            if prompt and prompt in text:
+                send_confirm_ids = message_ids
+            else:
+                # Nanobot attaches the keyboard to the last chunk by default.
+                reply_markup = None
         if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
             app = self._require_app()
             sent = await self._call_with_retry(
@@ -275,7 +303,6 @@ class HearthTelegramChannel(TelegramChannel):
                 **(thread_kwargs or {}),
             )
             message_id = getattr(sent, "message_id", None)
-            send_confirm_ids = _SEND_CONFIRM_MESSAGE_IDS.get()
             if send_confirm_ids is not None and message_id is not None:
                 send_confirm_ids.append(int(message_id))
             self._store_confirm_message_from_send(
@@ -426,7 +453,6 @@ class HearthTelegramChannel(TelegramChannel):
                     approval_id=approval_id,
                     message_id=getattr(message, "message_id", None),
                 )
-                await query.answer()
                 pending = gate.get_pending(str(chat_id))
                 meta = {}
                 if pending is not None and pending.action_type == "send_outbound_message":
@@ -434,6 +460,7 @@ class HearthTelegramChannel(TelegramChannel):
                         "send_confirm_approval_id": pending.action_id,
                         "send_confirm_user_id": tapping_user,
                     }
+                await query.answer()
                 gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
                 try:
                     await self.send(
@@ -633,8 +660,9 @@ class HearthTelegramChannel(TelegramChannel):
         if not text or text.startswith("/"):
             return
         reply_target_text: str | None = None
-        reply_to = getattr(message, "reply_to_message", None)
-        if reply_to is not None:
+        reply_to_id = _reply_to_message_id(message, int(chat_id))
+        if reply_to_id:
+            reply_to = getattr(message, "reply_to_message", None)
             reply_target_text = str(
                 getattr(reply_to, "text", None) or getattr(reply_to, "caption", None) or ""
             ).strip() or None
@@ -643,8 +671,8 @@ class HearthTelegramChannel(TelegramChannel):
             "message_id": getattr(message, "message_id", None),
             "user_id": getattr(user, "id", None),
         }
-        if reply_to is not None:
-            meta["reply_to_message_id"] = getattr(reply_to, "message_id", 0)
+        if reply_to_id is not None:
+            meta["reply_to_message_id"] = reply_to_id
         if document_creation_enabled() and (topic := getattr(message, "message_thread_id", None)):
             meta["message_thread_id"] = topic
         if reply_target_text:
@@ -700,8 +728,8 @@ class HearthTelegramChannel(TelegramChannel):
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
             meta["message_id"] = getattr(message, "message_id", None)
             meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
-            if (reply_to := getattr(message, "reply_to_message", None)) is not None:
-                meta["reply_to_message_id"] = getattr(reply_to, "message_id", 0)
+            if (reply_to_id := _reply_to_message_id(message, chat_id)) is not None:
+                meta["reply_to_message_id"] = reply_to_id
             await self._handle_message(
                 sender_id=str(chat_id),
                 chat_id=str(chat_id),
