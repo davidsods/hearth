@@ -142,8 +142,15 @@ async def run_nb_full_agent_turn(
         "HEARTH_OLLAMA_BASE_URL": getattr(daemon_settings, "ollama_base_url", None)
         or os.environ.get("HEARTH_OLLAMA_BASE_URL"),
         "HEARTH_OLLAMA_MODEL": daemon_settings.ollama_model,
-        "HEARTH_OLLAMA_NUM_CTX": str(daemon_settings.ollama_num_ctx),
     }
+    # Let nb resolve its RAM tier when the daemon context size was left at its default.
+    fields_set = getattr(daemon_settings, "model_fields_set", None)
+    num_ctx = getattr(daemon_settings, "ollama_num_ctx", None)
+    num_ctx_explicit = (
+        "ollama_num_ctx" in fields_set if fields_set is not None else num_ctx != 4096
+    )
+    if num_ctx_explicit and num_ctx is not None:
+        env_keys["HEARTH_OLLAMA_NUM_CTX"] = str(num_ctx)
     if meta.get("goals_eval_fixture"):
         env_keys["HEARTH_NB_GOALS_ENABLED"] = "1"
         env_keys["HEARTH_DATA_DIR"] = str(runtime.db_path.parent / "nb-goals")

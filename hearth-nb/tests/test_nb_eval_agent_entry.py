@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,11 +57,14 @@ def _install_chat(
     tools: list[str],
     span_tool: str | None = None,
     span_result: str | None = None,
+    seen_num_ctx: list[str | None] | None = None,
 ) -> None:
     async def fake_chat(prompt: str, *, settings: object = None, **kwargs: object) -> str:
         del kwargs
         from hearth_nb.tracing import get_tracing
 
+        if seen_num_ctx is not None:
+            seen_num_ctx.append(os.environ.get("HEARTH_OLLAMA_NUM_CTX"))
         tracing = get_tracing(settings)
         assert tracing is not None
         with tracing.turn(
@@ -101,6 +105,38 @@ def _run(runtime: SimpleNamespace, prompt: str, trace: _DaemonTrace):
             trace_ctx=trace,
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("configured_num_ctx", "ambient_num_ctx"),
+    [(None, None), (None, "32768"), ("8192", None), ("4096", "32768")],
+)
+def test_turn_only_exports_explicit_context_size(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    configured_num_ctx: str | None,
+    ambient_num_ctx: str | None,
+) -> None:
+    _env(monkeypatch, tmp_path)
+    env_key = "HEARTH_OLLAMA_NUM_CTX"
+    monkeypatch.delenv(env_key, raising=False)
+    with monkeypatch.context() as settings_env:
+        if configured_num_ctx is not None:
+            settings_env.setenv(env_key, configured_num_ctx)
+        settings = Settings(data_dir=tmp_path / "settings-placeholder", _env_file=None)
+    assert ("ollama_num_ctx" in settings.model_fields_set) == (configured_num_ctx is not None)
+    if ambient_num_ctx is not None:
+        monkeypatch.setenv(env_key, ambient_num_ctx)
+
+    runtime = _runtime(tmp_path)
+    runtime.config.settings = settings
+    seen_num_ctx: list[str | None] = []
+    _install_chat(monkeypatch, reply="Hi there.", tools=[], seen_num_ctx=seen_num_ctx)
+
+    _run(runtime, "Hello!", _DaemonTrace())
+
+    assert seen_num_ctx == [configured_num_ctx or ambient_num_ctx]
+    assert os.environ.get(env_key) == ambient_num_ctx
 
 
 def test_output_uses_nb_trace_tools_and_id(
