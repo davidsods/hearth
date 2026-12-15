@@ -75,6 +75,13 @@ _EXACT_TOKEN_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _STANDALONE_TOKEN = re.compile(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*")
+_EXACT_LINE_REQUEST = re.compile(
+    r"(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:quote|repeat)\s+"
+    r"(?:the\s+)?(?P<position>first|last)\s+line\s+"
+    r"(?:exactly|(?:of|from|in)\s+(?:the|this|that|my|your)\s+"
+    r"(?:file|document|pdf|docx|attachment)(?:\s+exactly)?)[.!?]?",
+    re.IGNORECASE,
+)
 
 # A reply that is nothing but "I could not find X": group "subject" is X.
 _BARE_MISS = re.compile(
@@ -107,8 +114,21 @@ _EMPTY_CLAIMS_FLAG = "HEARTH_NB_DOC_GROUNDING_EMPTY_CLAIMS_ENABLED"
 def literal_document_token(
     user_text: str, *, document_excerpt: str, read_was_partial: bool
 ) -> str | None:
-    """Return the single literal from a full document for an exact token request."""
-    if read_was_partial or not _EXACT_TOKEN_REQUEST.fullmatch(user_text.strip()):
+    """Return a literal token or boundary line from a fully read document."""
+    if read_was_partial:
+        return None
+
+    request = user_text.strip()
+    line_request = _EXACT_LINE_REQUEST.fullmatch(request)
+    if line_request:
+        if "Cell values are not inlined" in document_excerpt:
+            return None
+        lines = document_excerpt.splitlines()
+        if line_request.group("position").lower() == "last":
+            lines.reverse()
+        return next((line for line in lines if line.strip()), None)
+
+    if not _EXACT_TOKEN_REQUEST.fullmatch(request):
         return None
     candidate = document_excerpt.strip()
     return candidate if _STANDALONE_TOKEN.fullmatch(candidate) else None
