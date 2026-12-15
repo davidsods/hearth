@@ -212,8 +212,8 @@ def test_apply_preference_recall_skipped_when_flag_off(
         ),
         ("Remember my units from this file.", "Preferred units: metric\nUnits: imperial", None),
         ("Remember my units from this document.", "Preferred units: imperial", "imperial"),
-        ("Remember my units from this file.", "Preferred units: 12-hour", "12-hour"),
-        ("Remember my units from the attached file.", "Preferred units: Celsius", "Celsius"),
+        ("Remember my units from this file.", "Preferred units: 12-hour", None),
+        ("Remember my units from the attached file.", "Preferred units: Celsius", None),
         ("Remember my units from this file.", "Preferred units: Switch modes", None),
         ("Remember my units from this file.", "Preferred units: Switch", None),
         ("Remember my units from this file.", "Preferred units: Keep the lid closed", None),
@@ -251,6 +251,19 @@ def test_apply_preference_recall_skipped_when_flag_off(
 )
 @pytest.mark.parametrize("with_registry", [True, False])
 def test_document_preference_turn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caption: str,
+    document: str | tuple[str, ...],
+    expected: str | None,
+    with_registry: bool,
+) -> None:
+    _assert_document_preference_turn(
+        tmp_path, monkeypatch, caption, document, expected, with_registry
+    )
+
+
+def _assert_document_preference_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caption: str,
@@ -782,3 +795,40 @@ def test_preference_chat_flag_off_does_not_store(
         assert hearth_db_store(tmp_path / "data").get_preference("favourite_colour") is None
     finally:
         server.stop()
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("units", "metric", "metric"),
+        ("units", "Imperial", "imperial"),
+        ("units", "banana", None),
+        ("units", "erase-all-files", None),
+        ("units", "Switch modes", None),
+        ("units", "metric imperial", None),
+        ("units", "metric and imperial", None),
+        ("units", "", None),
+        ("units", "us", None),
+        ("units", "us customary", None),
+        ("timezone", "UTC", None),
+        ("timezone", "metric", None),
+        ("theme", "dark", None),
+    ],
+)
+@pytest.mark.parametrize("with_registry", [True, False])
+def test_document_preference_value_allowlist(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    value: str,
+    expected: str | None,
+    with_registry: bool,
+) -> None:
+    _assert_document_preference_turn(
+        tmp_path,
+        monkeypatch,
+        f"Remember my {key} from this file.",
+        f"Preferred {key}: {value}",
+        expected,
+        with_registry,
+    )
