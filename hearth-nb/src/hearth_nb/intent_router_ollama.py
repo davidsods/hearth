@@ -82,24 +82,68 @@ def _format_schema_request_failed(resp: httpx.Response) -> bool:
     return "sampler" in text or "failed to initialize" in text
 
 
+def _has_remaining_think_markup(text: str) -> bool:
+    lower = text.lower()
+    return "<think" in lower or "redacted_thinking" in lower
+
+
+def _router_text_after_think_strip(text: str) -> str | None:
+    """Main reply sanitizer first; reject ambiguous leftover think tags for routing."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    bracket = _first_json_bracket_index(stripped)
+    if bracket is not None and bracket[0] == "[":
+        return None
+    cleaned = strip_redacted_thinking(stripped)
+    if _has_remaining_think_markup(cleaned):
+        return None
+    return cleaned
+
+
+def _first_json_bracket_index(text: str) -> tuple[str, int] | None:
+    for index, char in enumerate(text):
+        if char in "{[":
+            return char, index
+    return None
+
+
+def _validated_dict_from_router_text(text: str) -> dict[str, Any] | None:
+    cleaned = _router_text_after_think_strip(text)
+    if not cleaned:
+        return None
+    bracket = _first_json_bracket_index(cleaned)
+    if bracket is None:
+        return None
+    kind, start = bracket
+    if kind == "[":
+        return None
+    try:
+        payload, _end = json.JSONDecoder().raw_decode(cleaned, start)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        IntentRouterOutput.model_validate(payload)
+    except Exception:
+        return None
+    return payload
+
+
 def parse_intent_router_output(raw: Any) -> IntentRouterOutput | None:
     """Validate router JSON; return None on malformed output."""
     if raw is None:
         return None
     if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
+        payload = _validated_dict_from_router_text(raw)
+        if payload is None:
             return None
+        raw = payload
     try:
         return IntentRouterOutput.model_validate(raw)
     except Exception:
         return None
-
-
-def _content_from_chat_response(data: dict[str, Any]) -> str:
-    content = (data.get("message") or {}).get("content", "")
-    return strip_redacted_thinking(str(content))
 
 
 async def classify_turn_intent_ollama(
@@ -138,7 +182,7 @@ async def classify_turn_intent_ollama(
                 )
         resp.raise_for_status()
         data = resp.json()
-        content = _content_from_chat_response(data)
+        content = str((data.get("message") or {}).get("content", ""))
         parsed = parse_intent_router_output(content)
         if parsed is None:
             logger.warning("Ollama intent router returned invalid JSON")
