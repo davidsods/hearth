@@ -15,11 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from hearth_nb_dev.test_bot_allowlist import assert_allowed_roundtrip_bot  # every hearth-nb test bot; hearth_daemon is frozen at three
 from hearth_daemon.roundtrip_daemon import (
     ALLOWED_TEST_BOT_USERNAME,
     LABEL_NB_TEST,
     TARGET_NB,
-    assert_allowed_roundtrip_bot,
     state_dir_for_target,
 )
 from hearth_nb_dev.telethon_session_lock import TelethonSessionLock, default_lock_path

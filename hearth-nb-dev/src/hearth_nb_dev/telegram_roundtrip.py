@@ -41,11 +41,10 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Sequence
 
+from hearth_nb_dev.test_bot_allowlist import assert_allowed_roundtrip_bot, assert_allowed_test_bot_id  # every hearth-nb test bot; hearth_daemon is frozen at three
 from hearth_daemon.roundtrip_daemon import (
     ALLOWED_TEST_BOT_USERNAME,
     TARGET_OLD,
-    assert_allowed_roundtrip_bot,
-    assert_allowed_test_bot_id,
     default_traces_db_for_target,
     normalize_bot_username,
     normalize_target,

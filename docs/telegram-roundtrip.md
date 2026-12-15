@@ -89,8 +89,8 @@ prints these steps and exits **3**.
    `security` is available, to keychain service `hearth.telegram-roundtrip` account
    `session`. The value is not printed.
 
-4. Round trips target only the three dedicated test bots: **`@hearth_test_davidsods_bot`** (the
-   default), `@hearth_test_1_davidsods_bot`, and `@hearth_test_2_davidsods_bot`. The harness
+4. Round trips target only the dedicated test bots (the three original lanes plus rtpool lanes 3-9 in hearth-nb; the frozen hearth_daemon mirror keeps its original three): **`@hearth_test_davidsods_bot`** (the
+   default), `@hearth_test_1_davidsods_bot`, `@hearth_test_2_davidsods_bot`, and `@hearth_test_3_davidsods_bot` through `@hearth_test_9_davidsods_bot` (extra rtpool lanes). The harness
    refuses any other `--bot`. See [Test bot lanes](#test-bot-lanes).
 5. Use a **test daemon** LaunchAgent, not production `com.hearth.daemon`:
 
@@ -130,8 +130,8 @@ calls `run_lanes`:
 HEARTH_ALLOWED_TEST_BOT_IDS="<id>:hearth_test_davidsods_bot,<id>:hearth_test_1_davidsods_bot,<id>:hearth_test_2_davidsods_bot"
 ```
 
-Or fill in `ALLOWED_TEST_BOTS` in `hearth_daemon/roundtrip_daemon.py`; the env var cannot change an
-id set there. The single-bot `run` CLI still only checks the `@username` allowlist (it holds no bot
+Or fill in `ALLOWED_TEST_BOTS` in `hearth_nb/test_bot_token.py` (the harness reads that table; the frozen
+`hearth_daemon` copy no longer controls it); the env var cannot change an id set there. The single-bot `run` CLI still only checks the `@username` allowlist (it holds no bot
 token).
 
 ## Exit codes
