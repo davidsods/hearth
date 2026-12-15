@@ -463,12 +463,7 @@ def part_label(
         return "the full text"
     if shown_chars <= 0:
         return "no readable text"
-    full = (
-        start == 0
-        and end >= segment_count
-        and not shortened
-        and segment_count >= (pages_total or segment_count)
-    )
+    full = start == 0 and end >= segment_count and not shortened
     if kind == "pdf":
         total = pages_total or segment_count
         if full and segment_count >= total:
