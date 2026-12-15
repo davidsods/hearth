@@ -18,15 +18,17 @@ _SECTION_HEADING = re.compile(
 )
 
 
-def section_heading_offset(query: str, document: str) -> int | None:
-    """Find the heading for a single explicit section reference."""
+def section_bounds(query: str, document: str) -> tuple[int, int] | None:
+    """Find the requested section from its heading up to the next heading."""
     requested = {match.group(1).casefold() for match in _SECTION_REFERENCE.finditer(query)}
     if len(requested) != 1:
         return None
     (number,) = requested
-    for heading in _SECTION_HEADING.finditer(document):
+    headings = _SECTION_HEADING.finditer(document)
+    for heading in headings:
         if heading.group(1).casefold() == number:
-            return heading.start()
+            following = next(headings, None)
+            return heading.start(), following.start() if following else len(document)
     return None
 
 

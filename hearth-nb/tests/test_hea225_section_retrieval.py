@@ -12,6 +12,7 @@ from hearth_nb.app import load_settings
 from hearth_nb.context_budget import document_excerpt_char_budget
 from hearth_nb.document_memory import document_memory_store
 from hearth_nb.document_turn import document_view_for_chat_turn
+from hearth_nb.documents.extract import split_segments
 from hearth_nb.documents.ingest import ingest_inbound_document
 from hearth_nb.documents.pipeline import deliver_inbound_document_turn
 from hearth_nb.documents.prompt import (
@@ -122,7 +123,7 @@ def test_numbered_section_in_upload_caption(
 @pytest.mark.parametrize(
     "question", ["What is the deadline?", "What is the deadline in section 9?"]
 )
-def test_section_retrieval_preserves_passage_ranking_without_a_heading(question: str) -> None:
+def test_document_section_retrieval_preserves_ranking_without_a_heading(question: str) -> None:
     pages = (
         "Section 1: Overview\n" + "Introduction. " * 50,
         "Section 2: Schedule\nThe deadline is 15 April.\n" + "Milestones. " * 50,
@@ -133,3 +134,61 @@ def test_section_retrieval_preserves_passage_ranking_without_a_heading(question:
     )
     assert targeted == legacy
     assert "15 April" in targeted[0]
+
+
+@pytest.fixture
+def long_handbook() -> tuple[str, ...]:
+    sections = ["Section 1: Membership\nAnnual dues are $25."]
+    for number, title, marker in (
+        (2, "Gardening", "PELICAN-7731"),
+        (3, "Facilities", "COBALT-2082"),
+        (4, "Events", "MAGENTA-4890"),
+    ):
+        opening = f"Section {number}: {title}\n"
+        filler = f"(para {number}.0) Routine handbook information for volunteers.\n"
+        answer = f"The marker word for this part ({title}) is {marker}.\n"
+        sections.append(opening + filler * 150 + answer + filler * 120)
+    return tuple(split_segments("\n\n".join(sections)))
+
+
+@pytest.mark.parametrize(
+    ("number", "title", "marker"),
+    [(2, "Gardening", "PELICAN-7731"), (3, "Facilities", "COBALT-2082")],
+)
+def test_long_document_section_keeps_late_marker(
+    long_handbook: tuple[str, ...], number: int, title: str, marker: str
+) -> None:
+    budget = 8000
+    heading = f"Section {number}: {title}"
+    document = "".join(long_handbook)
+    assert document.index(marker) - document.index(heading) > budget
+
+    excerpt, label, _start, end, shortened = select_relevant_excerpt(
+        long_handbook,
+        f"In section {number} of that handbook, what is the marker word?",
+        max_chars=budget,
+        kind="text",
+        pages_total=len(long_handbook),
+        doc_followup_enabled=True,
+    )
+
+    assert excerpt.startswith(heading + "\n")
+    assert f"The marker word for this part ({title}) is {marker}." in excerpt
+    assert excerpt.count("Section ") == 1
+    assert "[... omitted ...]" in excerpt
+    assert len(excerpt) <= budget
+    assert marker in "".join(long_handbook[:end])
+    assert shortened
+    assert label.endswith("(shortened to fit)")
+
+
+def test_document_section_that_fits_is_preserved_in_full(long_handbook: tuple[str, ...]) -> None:
+    excerpt, *_ = select_relevant_excerpt(
+        long_handbook,
+        "In section 1 of that handbook, what are the annual dues?",
+        max_chars=8000,
+        kind="text",
+        pages_total=len(long_handbook),
+        doc_followup_enabled=True,
+    )
+    assert excerpt == "Section 1: Membership\nAnnual dues are $25."
