@@ -14,10 +14,13 @@ from hearth_nb.action_verify import (
     MSG_SAVE,
     MSG_STUB_REMINDER,
     MSG_STUB_SEND,
+    MSG_WEB,
     ToolResultRecord,
+    classify_tool_result,
     verify_claimed_actions,
 )
 from hearth_nb.app import chat, load_settings
+from hearth_nb.browser.content import wrap_browser_page_for_tool
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.secret_redaction import redact_secrets
@@ -91,6 +94,81 @@ def test_hook_finalize_rewrites_false_send_claim() -> None:
     ctx = SimpleNamespace(response=SimpleNamespace(should_execute_tools=False))
     out = hook.finalize_content(ctx, "Done — I sent the message.")
     assert out == MSG_STUB_SEND
+
+
+_BROWSER_URL = "https://example.com"
+_BROWSER_USER_TEXT = (
+    f"Use your browser tools (browser_open then browser_read) to open {_BROWSER_URL} "
+    "and tell me the page heading"
+)
+_BROWSER_PAGE_CLAIM = 'The page says "Documentation example domain".'
+
+
+@pytest.mark.parametrize("flag_enabled", [True, False])
+@pytest.mark.parametrize("body", ["Documentation example domain", "Hearth Tool Events\ntool_skipped"])
+def test_browser_open_page_text_backs_claim_when_enabled(
+    monkeypatch: pytest.MonkeyPatch, flag_enabled: bool, body: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1" if flag_enabled else "0")
+    page = wrap_browser_page_for_tool(_BROWSER_URL, body)
+    record = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
+
+    assert record.status == ("ok" if flag_enabled else "skipped")
+    expected = _BROWSER_PAGE_CLAIM if flag_enabled else MSG_WEB
+    assert finalize_turn_reply(
+        _BROWSER_USER_TEXT, _BROWSER_PAGE_CLAIM, tool_results=[record]
+    ) == expected
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("failed", "error"), ("denied", "skipped")])
+@pytest.mark.parametrize("reply", [_BROWSER_PAGE_CLAIM, "Documentation example domain."])
+def test_failed_browser_open_cannot_back_an_answer(
+    monkeypatch: pytest.MonkeyPatch, outcome: str, status: str, reply: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    record = classify_tool_result("browser_open", "TOOL_ERROR: Fetch failed.", outcome=outcome)
+
+    assert record.status == status
+    assert verify_claimed_actions(_BROWSER_USER_TEXT, reply, tool_results=[record]) == MSG_WEB
+
+
+@pytest.mark.parametrize("outcome", ["failed", "denied"])
+def test_url_less_browser_failure_corrects_fabricated_title(
+    monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    record = classify_tool_result("browser_open", "TOOL_ERROR: Fetch failed.", outcome=outcome)
+
+    assert verify_claimed_actions(
+        "Open it in the browser and tell me the title",
+        "Example Domains",
+        tool_results=[record],
+    ) == MSG_WEB
+
+
+@pytest.mark.parametrize(
+    ("last_tool", "result", "status"),
+    [
+        ("browser_find_links", "TOOL_ERROR: Page unavailable.", "error"),
+        ("browser_read", "TOOL_ERROR: Page unavailable.", "error"),
+        ("browser_open", "TOOL_ERROR: Page unavailable.", "error"),
+        ("browser_find_links", "No links found on the page.", "ok"),
+    ],
+)
+def test_last_browser_failure_overrides_earlier_open_success(
+    monkeypatch: pytest.MonkeyPatch, last_tool: str, result: str, status: str
+) -> None:
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    page = wrap_browser_page_for_tool(_BROWSER_URL, "Documentation example domain")
+    opened = classify_tool_result("browser_open", f"Opened {_BROWSER_URL}\n\n{page}")
+    failed = classify_tool_result(last_tool, result)
+    assert failed.status == status
+    prompt = f"Open {_BROWSER_URL}, follow the link, and tell me the title"
+    assert verify_claimed_actions(prompt, "Example Domains", tool_results=[opened, failed]) == MSG_WEB
+    assert (
+        verify_claimed_actions(prompt, _BROWSER_PAGE_CLAIM, tool_results=[opened])
+        == _BROWSER_PAGE_CLAIM
+    )
 
 
 class _StreamingFakeOllama(BaseHTTPRequestHandler):

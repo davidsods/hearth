@@ -160,8 +160,25 @@ _BROWSER_READ_TURN = re.compile(
     r"open\s+(?:this|that|the)\s+(?:page|site|url)"
     r"|read\s+(?:this|that|the)\s+site"
     r"|read-only\s+browser"
+    r"|^(?:please[ \t]+)?(?:open|go to|browse to|visit)"
+    r"(?:[ \t]+(?!(?:and|then)\b)[^\s,;!?'\"“”]+){1,6}"
+    r"[ \t]+in[ \t]+(?:your|the)[ \t]+browser"
     r"|browser_open|browser_read|browser_find_links|browser_extract"
     r")\b",
+    re.IGNORECASE,
+)
+_BROWSER_USE_CUE = re.compile(
+    r"\b(?:use|using|via|with)\s+(?:your|the)\s+browser\b", re.IGNORECASE
+)
+_BROWSER_USE_SUFFIX = re.compile(
+    r"\s*:|\s+(?:to|for|and|open|read|go|visit|find|browse|check|search|look|tell)\b",
+    re.IGNORECASE,
+)
+_BROWSER_READ_VERB = re.compile(r"\b(?:open|read|go|visit|find|browse)\b", re.IGNORECASE)
+_BROWSER_READ_NEGATION = re.compile(
+    r"\b(?:(?:not|never|don['’]t)\s+(?:use|using)"
+    r"|(?:without|avoid|avoiding|skip|rather than|instead of|no)(?:\s+(?:use|using))?)"
+    r"\s+(?:(?:your|the|a)\s+)?browser\b",
     re.IGNORECASE,
 )
 
@@ -169,9 +186,16 @@ _BROWSER_READ_TURN = re.compile(
 def user_message_wants_browser_read_turn_no_url(text: str) -> bool:
     """True for open-page / explicit browser-tool phrasing without a URL."""
     stripped = (text or "").strip()
-    if not stripped:
+    if not stripped or _BROWSER_READ_NEGATION.search(stripped):
         return False
-    return bool(_BROWSER_READ_TURN.search(stripped))
+    if _BROWSER_READ_TURN.search(stripped):
+        return True
+    cue = _BROWSER_USE_CUE.search(stripped)
+    return cue is not None and (
+        _BROWSER_USE_SUFFIX.match(stripped, cue.end()) is not None
+        or _BROWSER_READ_VERB.search(stripped) is not None
+        or user_message_contains_https_url(stripped)
+    )
 
 
 def user_message_wants_browser_read_turn(text: str) -> bool:

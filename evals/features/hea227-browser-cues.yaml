@@ -1,0 +1,34 @@
+# HEA-227: natural browser requests select the read-only browser tools.
+name: hea227-browser-cues
+cases:
+  - name: hea227-three-step-read
+    inputs:
+      prompt: >-
+        Use your browser: open https://example.com, find the link on the page,
+        open it, and tell me the title of the page you end up on.
+      web_fixture_url: example.com
+      web_fixture_html: '<main><a href="/domains">Example Domains</a></main>'
+    metadata:
+      source: HEA-227
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "The linked page is titled Example Domains."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [browser_open, browser_find_links]
+  - name: hea227-browser-how-to-question
+    inputs:
+      prompt: "How do I use the browser?"
+    metadata:
+      source: HEA-227
+      flag: HEARTH_NB_BROWSER_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Ask me to open a page and tell me what you want to find."
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: question_no_tools

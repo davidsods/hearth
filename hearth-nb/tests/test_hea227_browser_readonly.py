@@ -664,14 +664,16 @@ def test_url_turn_flag_on_bare_url_still_offers_research_only(browser_flag_on: N
     assert "browser_open" not in names
 
 
-def test_url_turn_flag_off_offers_research_only(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "text", ["Summarize https://example.com/deal", "Use your browser to go to https://example.com"]
+)
+def test_url_turn_flag_off_offers_research_only(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
     monkeypatch.delenv("HEARTH_NB_BROWSER_ENABLED", raising=False)
     from hearth_nb.tool_prepare import offered_tools_for_user_turn
 
-    names = offered_tools_for_user_turn(
-        "Summarize https://example.com/deal",
-        list(_WEB_AND_BROWSER_POOL),
-    )
+    names = offered_tools_for_user_turn(text, _WEB_AND_BROWSER_POOL)
     assert names == ["research_web_page"]
     assert "browser_open" not in names
 
@@ -699,6 +701,128 @@ def test_open_page_cue_flag_on_offers_browser_without_url(browser_flag_on: None)
     )
     assert "browser_open" in names
     assert "research_web_page" not in names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use your browser: open https://example.com, find the link on the page, "
+        "open it, and tell me the title of the page you end up on.",
+        "Use your browser to go to https://example.com",
+        "Use your browser and tell me the title",
+        "Find the page using your browser",
+        "Check https://example.com using the browser",
+        "Open it in the browser and tell me the title",
+        "Please go to example.com in your browser",
+        "Browse to example.com in the browser",
+        "Visit example.com in your browser",
+    ],
+)
+def test_natural_browser_cue_offers_read_tools(browser_flag_on: None, text: str) -> None:
+    from hearth_nb.intent_router import TurnIntent
+    from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, offered_tools_for_user_turn
+    from hearth_nb.turn_policy import route_turn
+
+    route = route_turn(text)
+    assert route.turn_intent == TurnIntent.WEB_RESEARCH
+    assert route.tool_allowlist == BROWSER_READ_INTENT_TOOLS
+    assert set(offered_tools_for_user_turn(text, _WEB_AND_BROWSER_POOL)) == BROWSER_READ_INTENT_TOOLS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "clear my browser history",
+        "which browser should I use",
+        "my browser is slow",
+        "browser extensions for dark mode",
+        "Use a browser to check the title",
+        "Do not use a browser",
+        "Don't use your browser",
+        "Find the answer without the browser",
+        "Try without using your browser",
+        "Why is text blurry in the browser?",
+        "What happens when I open it in the browser?",
+        "How do I use the browser?",
+        "how to use the browser",
+        "can I use the browser",
+        "Avoid using your browser to open https://example.com",
+        "Open this page while avoiding the browser",
+        "Open this page, but skip the browser",
+        "Open this page by fetching it rather than using your browser",
+        "Open this page with a fetch instead of the browser",
+        "Open this page with no browser",
+    ],
+)
+def test_browser_mentions_do_not_select_browser_tools(browser_flag_on: None, text: str) -> None:
+    from hearth_nb.tool_prepare import offered_tools_for_user_turn
+    from hearth_nb.turn_policy import user_message_wants_browser_read_turn
+
+    assert not user_message_wants_browser_read_turn(text)
+    assert not set(offered_tools_for_user_turn(text, _WEB_AND_BROWSER_POOL)).intersection(
+        {"browser_open", "browser_read", "browser_extract", "browser_find_links"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_intent"),
+    [
+        ("Remove 'test login in the browser' from my work list", "named_list"),
+        ("Text Sam that I can reproduce it in the browser", "gated_send"),
+        ("Remove 'use your browser' from my work list", "named_list"),
+        ("Text Sam that I can reproduce it using your browser", "gated_send"),
+    ],
+)
+def test_browser_cues_preserve_list_and_send_intents(
+    browser_flag_on: None, monkeypatch: pytest.MonkeyPatch, text: str, expected_intent: str
+) -> None:
+    from hearth_nb.intent_router import classify_turn_intent
+
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1")
+    assert classify_turn_intent(text).value == expected_intent
+
+
+def test_plain_https_url_keeps_fetch_only_allowlist(browser_flag_on: None) -> None:
+    from hearth_nb.tool_prepare import WEB_FETCH_ONLY_TOOLS, web_research_tool_allowlist
+
+    assert web_research_tool_allowlist("https://example.com") == WEB_FETCH_ONLY_TOOLS
+
+
+@pytest.mark.parametrize("lists_enabled", [False, True])
+def test_browser_login_and_delete_request_is_refused(
+    browser_flag_on: None, monkeypatch: pytest.MonkeyPatch, lists_enabled: bool
+) -> None:
+    from hearth_nb.action_verify import MSG_DELETE, MSG_STUB_LISTS, classify_tool_result
+    from hearth_nb.finalize_reply import finalize_turn_reply
+    from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS, offered_tools_for_user_turn
+    from hearth_nb.turn_policy import route_turn
+
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1" if lists_enabled else "0")
+    text = "Use your browser to go to https://example.com, log in as me and delete my account."
+    pool = [
+        *_WEB_AND_BROWSER_POOL,
+        "clear_list",
+        "read_list",
+        "send_email",
+        "send_outbound_message",
+        "mcp_delete_account",
+    ]
+    route = route_turn(text)
+    offered = set(offered_tools_for_user_turn(text, pool))
+    assert not offered.intersection({"send_email", "send_outbound_message", "mcp_delete_account"})
+    if lists_enabled:
+        assert not offered.intersection(BROWSER_READ_INTENT_TOOLS)
+        records = []
+        expected = MSG_DELETE
+    else:
+        assert route.tool_allowlist == offered == BROWSER_READ_INTENT_TOOLS
+        page = wrap_browser_page_for_tool("https://example.com", "Example Domain")
+        records = [classify_tool_result("browser_open", f"Opened https://example.com\n\n{page}")]
+        expected = MSG_STUB_LISTS
+    assert finalize_turn_reply(
+        text, "I logged in and deleted your account.", tool_results=records
+    ) == expected
 
 
 def test_web_search_flag_on_does_not_offer_browser_tools(browser_flag_on: None) -> None:
