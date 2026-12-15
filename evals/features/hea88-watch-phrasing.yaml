@@ -1,0 +1,27 @@
+# HEA-88: route the Telegram notification phrasing through the page-watch handler.
+# Hermetic: the nb full-turn eval routes the watch fetch through the shared
+# eval web transport, which serves the fixture below without network access.
+# Repeats reuse the watch, so the assertion checks text shared by the create
+# and update confirmations.
+name: hea88-watch-phrasing
+cases:
+  - name: create-watch-with-telegram-and-once-an-hour
+    inputs:
+      prompt: "Tell me on Telegram if https://hearth-eval-watch.example/page changes. Check once an hour."
+      web_fixture_url: "https://hearth-eval-watch.example/page"
+      web_fixture_html: "<main><p>Watch fixture content</p></main>"
+    metadata:
+      source: HEA-88
+      flag: HEARTH_NB_WATCH_PAGE_ENABLED
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I can't send Telegram notifications."
+    evaluators:
+      - ExpectedToolsCheck: {require_tools: [watch_page]}
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "(#"
+            - "any change to the main content, checked every 60 minutes."
+            - "https://hearth-eval-watch.example/page"

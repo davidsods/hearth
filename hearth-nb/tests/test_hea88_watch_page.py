@@ -471,3 +471,90 @@ def test_extraction() -> None:
     assert main_text(html) == "Widget\nCosts $1,234.50"
     assert read_number(main_text(html), price=True) == 1234.5
     assert not looks_in_stock("Currently out of stock. Buy now") and looks_in_stock("In stock")
+
+
+TELEGRAM_WATCH_URL = "https://example.com/"
+TELEGRAM_WATCH_PROMPT = "Tell me on Telegram if https://example.com/ changes. Check once an hour."
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        (TELEGRAM_WATCH_PROMPT, 60),
+        (f"Let me know via Telegram when {TELEGRAM_WATCH_URL} changes, once a day", 1440),
+        (f"Alert me in Telegram if {TELEGRAM_WATCH_URL} changes. Check once per hour.", 60),
+        (f"Notify me by Telegram when {TELEGRAM_WATCH_URL} changes, once per day", 1440),
+        (f"Tell me here if {TELEGRAM_WATCH_URL} changes. Check every 30 minutes.", 30),
+        (f"Let me know on here when {TELEGRAM_WATCH_URL} changes", 60),
+    ],
+)
+def test_watch_channel_and_cadence_phrasing(text: str, minutes: int) -> None:
+    assert parse_watch_request(text) == (
+        {"url": TELEGRAM_WATCH_URL, "kind": "change", "interval_minutes": minutes},
+        "",
+    )
+
+
+def test_quoted_watch_target_can_contain_cadence_words() -> None:
+    text = f'Let me know on Telegram when "once a day" appears on {TELEGRAM_WATCH_URL}. Check every 30 minutes.'
+    assert parse_watch_request(text) == (
+        {"url": TELEGRAM_WATCH_URL, "kind": "appears", "value": "once a day", "interval_minutes": 30},
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tell me on Telegram what time it is",
+        "Tell me on Telegram if it rained yesterday",
+        f"Tell me on Telegram if {TELEGRAM_WATCH_URL} was updated yesterday",
+        f"Tell me on Telegram if {TELEGRAM_WATCH_URL} has changed",
+        "Tell me on Telegram if anything changes. Check once an hour.",
+    ],
+)
+def test_watch_channel_phrase_still_requires_a_future_page_event(text: str) -> None:
+    assert parse_watch_request(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Check {TELEGRAM_WATCH_URL} once every 2 minutes",
+        f"Tell me on Telegram if {TELEGRAM_WATCH_URL} changes. Check once every 2 minutes.",
+    ],
+)
+def test_once_every_interval_under_minimum_is_refused(web: Web, text: str) -> None:
+    assert web.say(text) == "The shortest interval is 15 minutes, so I did not create a watch."
+    assert web.fetched == []
+    assert web.service.list_for_chat("1") == []
+
+
+def test_chat_creates_lists_and_stops_telegram_watch(
+    web: Web, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb.app import chat, load_settings
+
+    async def unexpected_model_call(*args, **kwargs):
+        pytest.fail("A page-watch turn must not call the model")
+
+    monkeypatch.setattr(
+        "hearth_nb.intent_router_ollama.classify_turn_intent_ollama", unexpected_model_call
+    )
+    monkeypatch.setattr("hearth_nb.app.HearthOllamaProvider.chat", unexpected_model_call)
+    monkeypatch.setenv("HOME", str(web.dir))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(web.dir / "data"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("HEARTH_OLLAMA_MODEL", "llama3.2")
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "hybrid")
+    settings = load_settings()
+
+    reply = asyncio.run(chat(TELEGRAM_WATCH_PROMPT, settings=settings, chat_id="1"))
+    assert reply.startswith("Watching (#1) for any change")
+    listing = asyncio.run(chat("list watches", settings=settings, chat_id="1"))
+    assert f"every 60 minutes: {TELEGRAM_WATCH_URL}" in listing
+    assert asyncio.run(chat("Stop watching example.com.", settings=settings, chat_id="1")) == (
+        f"Stopped watching:\n{TELEGRAM_WATCH_URL}"
+    )
+    assert asyncio.run(chat("list watches", settings=settings, chat_id="1")) == "You have no page watches."
+    assert web.fetched == [TELEGRAM_WATCH_URL]

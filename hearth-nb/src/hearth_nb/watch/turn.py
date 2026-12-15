@@ -28,10 +28,12 @@ _LEAD = re.compile(
     r"(?:(?P<watch>watch|monitor|keep an eye on|keep tabs on|start (?:watching|monitoring)"
     r"|(?:create|set up|add|start)(?: me)?(?: a)?(?: new)?(?P<page> (?:web ?)?page)? watch(?: on| for)?)\b"
     r"|(?P<check>check(?: on)?)\b"
-    r"|(?:(?P<ask>tell me|let me know)|(?:alert|notify|message|ping) me)\b)",
+    r"|(?:(?P<ask>tell me|let me know)|(?:alert|notify) me)\b"
+    r"(?:[\s,:]+(?P<channel>(?:on|via|in|by)\s+telegram|(?:on\s+)?here)\b)?"
+    r"|(?:message|ping) me\b)",
     re.I,
 )
-# "tell me" / "let me know" also start one-off questions, so they must name a future event.
+# "Tell me", "let me know", and channel-qualified notifications must name a future event.
 _FUTURE = re.compile(
     r"[\s,:]*(?:(?:URL|the|please)\b[\s,:]*)*(?:(?P<if>if)|when(?:ever)?|as soon as|next time)\b", re.I
 )
@@ -42,7 +44,9 @@ _EVENT = re.compile(
 )
 _ASKING_NOW = re.compile(r"\b(?:was|were|did|last|there (?:is|are))\b", re.I)
 _EVERY = re.compile(
-    r"\b(?:(?:and )?check(?:ing)?(?: it)? )?(?:every\s+(\d+)?\s*(sec(?:ond)?|min(?:ute)?|h(?:ou)?r|day)s?\b|(hourly|daily)\b)",
+    r"\b(?:(?:and )?check(?:ing)?(?: it)? )?"
+    r"(?:(?:once\s+)?every\s+(\d+)?\s*(sec(?:ond)?|min(?:ute)?|h(?:ou)?r|day)s?"
+    r"|once\s+(?:an?|per)\s+(hour|day)|(hourly|daily))\b",
     re.I,
 )
 _LIMIT = re.compile(
@@ -70,10 +74,12 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
     urls = [u.rstrip(".,);]!?") for u in PAGE_URL.findall(text)]
     rest = PAGE_URL.sub(" URL ", text[lead.end() :])
     seconds = 3600
-    every = _EVERY.search(rest)
+    # Keep quoted watch targets intact and preserve offsets for removing the cadence.
+    cadence_text = re.sub(r'"[^"]*"', lambda match: '"' * len(match[0]), rest)
+    every = _EVERY.search(cadence_text)
     if every:
-        count, unit, word = every.groups()
-        unit = (unit or {"hourly": "hour", "daily": "day"}[word.lower()]).lower()
+        count, unit, once_unit, word = every.groups()
+        unit = (unit or once_unit or {"hourly": "hour", "daily": "day"}[word.lower()]).lower()
         seconds = int(count or 1) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit[0]]
         rest = rest[: every.start()] + rest[every.end() :]
     if lead["check"]:
@@ -83,7 +89,7 @@ def parse_watch_request(text: str) -> tuple[dict[str, Any] | None, str] | None:
             return None
     quoted = re.search(r'"([^"]+)"', rest)
     bare = re.sub(r'"[^"]*"', " ", rest)
-    if lead["ask"]:
+    if lead["ask"] or lead["channel"]:
         future = _FUTURE.match(bare)
         if future is None or _ASKING_NOW.search(bare) or (future["if"] and not _EVENT.search(bare)):
             return None
