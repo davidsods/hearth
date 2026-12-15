@@ -96,6 +96,151 @@ async def test_draft_then_yes_sends_once(
 
 
 @pytest.mark.asyncio
+async def test_persisted_draft_then_yes_sends_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.store.db import resolve_hearth_db_path
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("u1")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-persisted",
+        impact=ImpactTag.OUTBOUND,
+    )
+    out = await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="hello from persisted gate",
+    )
+    assert "APPROVAL_REQUIRED" in str(out)
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-persisted", reply=str(out), user_id="u1"
+    )
+
+    async def yes_inside_running_loop() -> str | None:
+        return gate.handle_user_reply("hea53-persisted", "yes", user_id="u1")
+
+    reply = await yes_inside_running_loop()
+    assert reply is not None
+    assert "sent" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 1
+
+
+@pytest.mark.asyncio
+async def test_bound_yes_to_superseded_send_draft_does_not_deliver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.store.db import resolve_hearth_db_path
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("u1")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-stale",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="first body",
+    )
+    first = gate.get_pending("hea53-stale")
+    assert first is not None
+    stale_id = first.action_id
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="second body",
+    )
+    pending = gate.get_pending("hea53-stale")
+    assert pending is not None
+    assert pending.action_id != stale_id
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-stale", user_id="u1"
+    )
+    reply = gate.handle_user_reply(
+        "hea53-stale", f"yes:{stale_id}", user_id="u1"
+    )
+    assert reply is not None
+    assert "no longer valid" in reply.lower() or "not" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
+async def test_yes_with_no_pending_send_does_not_deliver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from hearth_nb.approvals import bind_approval_user_id
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    bind_approval_user_id("u1")
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap-none.db"))
+    assert gate.handle_user_reply("hea53-none", "yes", user_id="u1") is None
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
+async def test_expired_send_approval_yes_does_not_deliver(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.store.db import resolve_hearth_db_path
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("u1")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="hea53-expired",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="too late",
+    )
+    pending = gate.get_pending("hea53-expired")
+    assert pending is not None
+    expired_at = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
+    gate.store._conn.execute(
+        "UPDATE approvals SET expires_at=? WHERE id=?",
+        (expired_at, pending.action_id),
+    )
+    gate.store._conn.commit()
+    simulate_confirm_prompt_delivered_for_test(
+        gate, "hea53-expired", user_id="u1"
+    )
+    reply = gate.handle_user_reply("hea53-expired", "yes", user_id="u1")
+    assert reply is not None
+    assert "expired" in reply.lower()
+    assert len(recording_backend().sent_by_key) == 0
+
+
+@pytest.mark.asyncio
 async def test_draft_then_no_does_not_send(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -552,6 +697,84 @@ def test_telegram_deliver_turn_binds_approval_user_context_var() -> None:
     source = inspect.getsource(tg_mod.deliver_turn)
     assert "bind_approval_user_id" in source
     assert "user_id=approval_user_id" in source
+
+
+@pytest.mark.asyncio
+async def test_telegram_pending_send_edit_redrafts_draft(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from dataclasses import dataclass
+
+    from hearth_nb.approvals import PERSISTED_APPROVALS_FLAG, bind_approval_user_id
+    from hearth_nb.app import HearthSettings
+    from hearth_nb.channels.telegram import _deliver_turn_body
+    from hearth_nb.store.db import resolve_hearth_db_path
+    from nanobot.bus.events import InboundMessage, OutboundMessage
+
+    monkeypatch.setenv(HEARTH_NB_SEND_ENABLED_ENV, "1")
+    monkeypatch.setenv("HEARTH_NB_SEND_BACKEND", "recording")
+    monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    bind_approval_user_id("owner-user")
+    gate = ApprovalGate(
+        PendingApprovalStore(resolve_hearth_db_path(tmp_path / "data"))
+    )
+    wrapped = wrap_tool(
+        SendOutboundMessageTool(),
+        gate=gate,
+        chat_id="tg-edit",
+        impact=ImpactTag.OUTBOUND,
+    )
+    await wrapped.execute(
+        recipient="penpal@example.com",
+        channel="email",
+        text="first body",
+    )
+
+    sent: list[OutboundMessage] = []
+
+    @dataclass
+    class _StubChannel:
+        bus: object = None
+
+        async def send(self, msg: OutboundMessage) -> None:
+            sent.append(msg)
+
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:11434/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+    )
+    channel = _StubChannel()
+    msg = InboundMessage(
+        channel="telegram",
+        sender_id="tg-edit",
+        chat_id="tg-edit",
+        content="change it to: test 2",
+        metadata={"user_id": "owner-user"},
+    )
+    await _deliver_turn_body(
+        channel,  # type: ignore[arg-type]
+        settings,
+        "fake-token",
+        msg,
+        gate=gate,
+        chat_id="tg-edit",
+        meta=dict(msg.metadata or {}),
+        approval_user_id="owner-user",
+        integrity_out=None,
+        prior_messages=None,
+    )
+    pending = gate.get_pending("tg-edit")
+    assert pending is not None
+    assert pending.payload.get("text") == "test 2"
+    assert sent and "approval" in sent[-1].content.lower()
 
 
 def test_compound_email_and_reminder_still_requests_stub_capability(

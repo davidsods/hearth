@@ -1005,6 +1005,7 @@ async def _deliver_turn_body(
     prior_messages: list[tuple[str, str]] | None,
 ) -> None:
     if gate.has_pending(chat_id):
+        from hearth_nb.approvals import parse_bound_confirmation, parse_confirmation
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1015,10 +1016,36 @@ async def _deliver_turn_body(
             )
         )
         pending_before = gate.get_pending(chat_id)
+        send_pending = (
+            pending_before is not None
+            and pending_before.action_type == "send_outbound_message"
+        )
+        decision: str | None = None
         try:
-            decision = gate.handle_user_reply(
-                chat_id, message.content, user_id=approval_user_id
-            )
+            if send_pending and pending_before is not None:
+                from hearth_nb.send_turn import redraft_pending_send_from_edit
+
+                decision = await redraft_pending_send_from_edit(
+                    message.content,
+                    pending=pending_before,
+                    approval_gate=gate,
+                    chat_id=chat_id,
+                    acting_user_id=approval_user_id,
+                )
+            if decision is None:
+                is_confirm_reply = parse_bound_confirmation(message.content) is not None
+                if not is_confirm_reply and not send_pending:
+                    is_confirm_reply = parse_confirmation(message.content) is not None
+                elif (
+                    not is_confirm_reply
+                    and send_pending
+                    and parse_confirmation(message.content) is not None
+                ):
+                    is_confirm_reply = True
+                if is_confirm_reply or not send_pending:
+                    decision = gate.handle_user_reply(
+                        chat_id, message.content, user_id=approval_user_id
+                    )
         finally:
             set_reminder_turn_context(None)
         if decision:
@@ -1054,7 +1081,9 @@ async def _deliver_turn_body(
                 buttons=sent_buttons,
             )
             remember_channel_turn(settings, chat_id, message.content, decision)
-        return
+            return
+        if not send_pending:
+            return
     deliveries: list[str] = []
     progress: TelegramTurnProgress | None = None
     if nb_telegram_progress_enabled():
