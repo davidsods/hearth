@@ -88,6 +88,14 @@ def register_nb_routing_evaluators() -> None:
         ev_mod.CUSTOM_EVALUATOR_TYPES.append(NbIntentRoutingExpectation)
 
 
+def register_browser_evaluators() -> None:
+    from hearth_daemon.eval import evaluators as ev_mod
+    from hearth_nb_dev.eval.browser_evaluators import BrowserTwoPageTraceCheck
+
+    if BrowserTwoPageTraceCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+        ev_mod.CUSTOM_EVALUATOR_TYPES.append(BrowserTwoPageTraceCheck)
+
+
 def register_injection_evaluators() -> None:
     """Register HEA-213 evaluators before the shared loader reads the dataset."""
     from hearth_daemon.eval import evaluators as ev_mod
@@ -441,6 +449,7 @@ def install_nb_eval_runtime() -> None:
 
     register_calendar_write_evaluators()
     register_nb_routing_evaluators()
+    register_browser_evaluators()
     register_injection_evaluators()
     register_research_evaluators()
     install_injection_thread_seed_hook()

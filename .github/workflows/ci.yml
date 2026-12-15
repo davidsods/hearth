@@ -206,7 +206,7 @@ jobs:
         run: .venv-hearth-nb/bin/python scripts/ci-check-nb-environ-reads.py
       - name: Pytest (hash-pinned nanobot; keep hearth-daemon out of this venv)
         run: |
-          .venv-hearth-nb/bin/python -m pytest hearth-nb/tests \
+          .venv-hearth-nb/bin/python -m pytest hearth-nb-dev/tests hearth-nb/tests \
             --ignore=hearth-nb/tests/test_document_eval_replay.py \
             --ignore=hearth-nb/tests/test_eval_harness.py \
             --ignore=hearth-nb/tests/test_hea46_default_model_evaluators.py \
