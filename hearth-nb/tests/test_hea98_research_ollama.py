@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -36,7 +37,7 @@ def _sampler_error() -> httpx.Response:
     return httpx.Response(400, json={"error": "Failed to initialize samplers: std::exception"})
 
 
-async def _chat(*responses: httpx.Response) -> tuple[ResearchPlanOutput | None, list[dict]]:
+def _chat(*responses: httpx.Response) -> tuple[ResearchPlanOutput | None, list[dict]]:
     requests: list[dict] = []
     remaining = iter(responses)
 
@@ -44,22 +45,22 @@ async def _chat(*responses: httpx.Response) -> tuple[ResearchPlanOutput | None, 
         requests.append(json.loads(request.content))
         return next(remaining)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        result = await ollama_json_chat(
-            SETTINGS,
-            system="Plan the research.",
-            user="Research baggage fees.",
-            schema=SCHEMA,
-            model_cls=ResearchPlanOutput,
-            client=client,
-            max_ctx=4096,
-        )
-    return result, requests
+    async def _call():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await ollama_json_chat(
+                SETTINGS,
+                system="Plan the research.",
+                user="Research baggage fees.",
+                schema=SCHEMA,
+                model_cls=ResearchPlanOutput,
+                client=client,
+                max_ctx=4096,
+            )
+    return asyncio.run(_call()), requests
 
 
-@pytest.mark.asyncio
-async def test_schema_request_uses_configured_context() -> None:
-    result, requests = await _chat(_reply(PLAN_JSON))
+def test_schema_request_uses_configured_context() -> None:
+    result, requests = _chat(_reply(PLAN_JSON))
 
     assert result == ResearchPlanOutput(sub_questions=QUESTIONS)
     assert len(requests) == 1
@@ -67,9 +68,8 @@ async def test_schema_request_uses_configured_context() -> None:
     assert requests[0]["format"] == SCHEMA
 
 
-@pytest.mark.asyncio
-async def test_sampler_error_retries_with_prompt_schema_and_parses_first_object() -> None:
-    result, requests = await _chat(
+def test_sampler_error_retries_with_prompt_schema_and_parses_first_object() -> None:
+    result, requests = _chat(
         _sampler_error(),
         _reply(
             f" <think>\n{DRAFT_JSON}\n</think>"
@@ -91,7 +91,6 @@ async def test_sampler_error_retries_with_prompt_schema_and_parses_first_object(
     assert user_message == initial["messages"][1]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "prefix",
     [
@@ -102,38 +101,38 @@ async def test_sampler_error_retries_with_prompt_schema_and_parses_first_object(
     ],
     ids=["bare-close", "nested", "last-close", "leading-prose"],
 )
-async def test_chat_uses_object_after_last_reasoning_tag(prefix: str) -> None:
-    result, _ = await _chat(_reply(f"{prefix}\n{PLAN_JSON}"))
+def test_chat_uses_object_after_last_reasoning_tag(prefix: str) -> None:
+    result, _ = _chat(_reply(f"{prefix}\n{PLAN_JSON}"))
 
     assert result == ResearchPlanOutput(sub_questions=QUESTIONS)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "echoed_schema",
     [fact_extraction_json_schema(), {"type": "object", "properties": {}}],
     ids=["defs", "properties"],
 )
-async def test_retry_skips_echoed_schema_and_invalid_object(echoed_schema: dict) -> None:
+def test_retry_skips_echoed_schema_and_invalid_object(echoed_schema: dict) -> None:
     fact = SourcedFact(claim="The fee is published online.", source_url="https://example.com/fees")
     expected = FactExtractionOutput(facts=[fact])
     content = f'{json.dumps(echoed_schema)}\n{{"facts": "invalid"}}\n{expected.model_dump_json()}'
     responses = iter([_sampler_error(), _reply(content)])
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(responses))) as client:
-        result = await ollama_json_chat(
-            SETTINGS,
-            system="Extract the facts.",
-            user="Find facts about baggage fees.",
-            schema=fact_extraction_json_schema(),
-            model_cls=FactExtractionOutput,
-            client=client,
-        )
+    async def _call():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: next(responses))) as client:
+            return await ollama_json_chat(
+                SETTINGS,
+                system="Extract the facts.",
+                user="Find facts about baggage fees.",
+                schema=fact_extraction_json_schema(),
+                model_cls=FactExtractionOutput,
+                client=client,
+            )
+    result = asyncio.run(_call())
 
     assert result == expected
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "responses",
     [
@@ -157,8 +156,8 @@ async def test_retry_skips_echoed_schema_and_invalid_object(echoed_schema: dict)
         "retry-schema-error",
     ],
 )
-async def test_chat_failures_return_none(responses: tuple[httpx.Response, ...]) -> None:
-    result, requests = await _chat(*responses)
+def test_chat_failures_return_none(responses: tuple[httpx.Response, ...]) -> None:
+    result, requests = _chat(*responses)
 
     assert result is None
     assert len(requests) == len(responses)
