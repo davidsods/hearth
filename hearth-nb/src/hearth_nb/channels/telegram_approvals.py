@@ -10,9 +10,8 @@ from hearth_nb.approvals import (
     persisted_approvals_enabled,
     uses_bound_approval_id,
 )
-from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.app import HearthSettings
-from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
+from hearth_nb.store.db import resolve_hearth_db_path
 
 _GATES: dict[str, ApprovalGate] = {}
 
@@ -21,7 +20,6 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
     key = str(settings.data_dir.resolve())
     gate = _GATES.get(key)
     if gate is None:
-        get_hearth_db(settings.data_dir)
         db = resolve_hearth_db_path(settings.data_dir)
         from hearth_nb.apple_reminders import (
             nb_apple_reminders_enabled,
@@ -36,7 +34,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         )
 
         if persisted_approvals_enabled():
-            gate = ApprovalGate(ApprovalsStore.open(db_path=db))
+            gate = ApprovalGate(PendingApprovalStore(db))
         else:
             side_store = None
             if nb_shortcuts_enabled():
@@ -70,7 +68,8 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
 
         if skills_enabled_from_env():
             register_skill_enable_executor(gate, Path(settings.data_dir))
-        _GATES[key] = gate
+        if gate._organize_store is not None:
+            _GATES[key] = gate
     return gate
 
 

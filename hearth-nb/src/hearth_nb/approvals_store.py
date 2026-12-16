@@ -20,6 +20,8 @@ from hearth_nb.store.migrate import apply_migrations
 
 _LEGACY_TABLE = "pending_approvals"
 CALENDAR_APPROVAL_TOOLS = frozenset({"create_event", "update_event"})
+PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message"}
+SEND_APPROVAL_TTL_SECONDS = 300
 
 
 class ApprovalStatus(str, Enum):
@@ -115,8 +117,8 @@ def _migrate_legacy_pending(conn: sqlite3.Connection) -> None:
     ttl = default_approval_ttl_seconds()
     for legacy in pending:
         tool = str(legacy["action_type"])
-        if tool in CALENDAR_APPROVAL_TOOLS:
-            # Require a fresh request for legacy calendar approvals.
+        if tool in PERSISTED_ONLY_APPROVAL_TOOLS:
+            # Require a fresh request for legacy calendar and send approvals.
             continue
         try:
             payload = json.loads(str(legacy["payload_json"]))
@@ -195,7 +197,7 @@ class ApprovalRow:
 
 def approval_deadline_elapsed(row: ApprovalRow) -> bool:
     deadline, now = _parse_iso(row.expires_at), _utc_now()
-    return now > deadline or (now == deadline and row.tool in CALENDAR_APPROVAL_TOOLS)
+    return now > deadline or (now == deadline and row.tool in PERSISTED_ONLY_APPROVAL_TOOLS)
 
 
 def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
@@ -214,11 +216,15 @@ def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
     tool = str(raw["tool"])
     created_at = str(raw["created_at"])
     expires_at = str(raw["expires_at"])
-    if tool in CALENDAR_APPROVAL_TOOLS and raw["status"] == ApprovalStatus.PENDING.value:
-        from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
+    if tool in PERSISTED_ONLY_APPROVAL_TOOLS and raw["status"] == ApprovalStatus.PENDING.value:
+        if tool == "send_outbound_message":
+            ttl = SEND_APPROVAL_TTL_SECONDS
+        else:
+            from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
 
-        # Older persisted calendar rows may have used the global TTL.
-        deadline = _parse_iso(created_at) + timedelta(seconds=_CALENDAR_APPROVAL_TTL_SECONDS)
+            ttl = _CALENDAR_APPROVAL_TTL_SECONDS
+        # Older persisted rows may have used the global TTL.
+        deadline = _parse_iso(created_at) + timedelta(seconds=ttl)
         expires_at = _iso(min(_parse_iso(expires_at), deadline))
     return ApprovalRow(
         id=str(raw["id"]),
@@ -264,16 +270,16 @@ class ApprovalsStore:
                 _run()
 
     @contextmanager
-    def supersede_calendar_on_legacy_save(self, chat_id: str) -> Iterator[None]:
-        """Invalidate calendar approvals before saving a legacy request under the same lock."""
+    def supersede_persisted_on_legacy_save(self, chat_id: str) -> Iterator[None]:
+        """Invalidate persisted-only approvals before saving a legacy request."""
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?)",
+                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?,?)",
                 (
                     ApprovalStatus.DENIED.value,
                     str(chat_id),
                     ApprovalStatus.PENDING.value,
-                    *CALENDAR_APPROVAL_TOOLS,
+                    *PERSISTED_ONLY_APPROVAL_TOOLS,
                 ),
             )
             # The legacy store may save on a separate connection.
@@ -381,7 +387,7 @@ class ApprovalsStore:
                     json.dumps(extra_body, sort_keys=True),
                 ),
             )
-            if tool in CALENDAR_APPROVAL_TOOLS:
+            if tool in PERSISTED_ONLY_APPROVAL_TOOLS:
                 self._legacy_clear_chat(str(chat_id), locked=True)
             else:
                 legacy_body = _legacy_payload(
@@ -524,7 +530,7 @@ class ApprovalsStore:
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.EXPIRED.value, row.id, ApprovalStatus.PENDING.value),
             )
-            if row.tool not in CALENDAR_APPROVAL_TOOLS:
+            if row.tool not in PERSISTED_ONLY_APPROVAL_TOOLS:
                 self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
 
@@ -610,7 +616,7 @@ class ApprovalsStore:
             if cur.rowcount != 1:
                 self._conn.commit()
                 return False
-            if row is not None and row["tool"] not in CALENDAR_APPROVAL_TOOLS:
+            if row is not None and row["tool"] not in PERSISTED_ONLY_APPROVAL_TOOLS:
                 self._legacy_clear_chat(str(row["chat_id"]), locked=True)
             self._conn.commit()
             return True
@@ -646,7 +652,7 @@ class ApprovalsStore:
             if cur.rowcount != 1:
                 self._conn.commit()
                 return "gone", self.get_by_id(approval_id)
-            if row.tool not in CALENDAR_APPROVAL_TOOLS:
+            if row.tool not in PERSISTED_ONLY_APPROVAL_TOOLS:
                 self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
             return "ok", self.get_by_id(row.id)

@@ -21,6 +21,8 @@ from hearth_nb.approval_prompt import (
 )
 from hearth_nb.approvals_store import (
     CALENDAR_APPROVAL_TOOLS,
+    PERSISTED_ONLY_APPROVAL_TOOLS,
+    SEND_APPROVAL_TTL_SECONDS,
     ApprovalRow,
     ApprovalsStore,
     ApprovalStatus,
@@ -114,9 +116,15 @@ def _bound_confirmation_pattern() -> re.Pattern[str]:
         return _BOUND_CONFIRMATION_PERSISTED
     from hearth_nb.apple_reminders import nb_apple_reminders_enabled
     from hearth_nb.calendar_write import nb_calendar_write_enabled
+    from hearth_nb.send.flags import nb_send_enabled
     from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
-    if nb_shortcuts_enabled() or nb_apple_reminders_enabled() or nb_calendar_write_enabled():
+    if (
+        nb_shortcuts_enabled()
+        or nb_apple_reminders_enabled()
+        or nb_calendar_write_enabled()
+        or nb_send_enabled()
+    ):
         return _BOUND_CONFIRMATION_PERSISTED
     return _BOUND_CONFIRMATION_LEGACY
 
@@ -158,7 +166,7 @@ def approvable_tool_names() -> frozenset[str]:
 
 
 def uses_bound_approval_id(action_type: str) -> bool:
-    if _organize_binding(action_type) or action_type in CALENDAR_APPROVAL_TOOLS:
+    if _organize_binding(action_type) or action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
         return True
     if persisted_approvals_enabled():
         if action_type in approvable_tool_names():
@@ -245,7 +253,7 @@ def should_block_undelivered_confirm(
 
 def _side_store_binding(action_type: str) -> bool:
     """Tools that use the shared persisted ApprovalsStore with the global flag off."""
-    return _legacy_bound_reply(action_type)
+    return action_type == "send_outbound_message" or _legacy_bound_reply(action_type)
 
 
 def _approval_prompt_text(
@@ -477,14 +485,18 @@ class PendingApprovalStore:
         path = db_path or ":memory:"
         try:
             self._organize_store = ApprovalsStore.open(db_path=path)
-        except OSError:
+        except (OSError, sqlite3.Error):
             self._organize_store = None
+        self._legacy: _LegacyPendingApprovalStore | None = None
         if self._persisted:
-            self._legacy: _LegacyPendingApprovalStore | None = None
-            self._inner = self._organize_store or ApprovalsStore.open(db_path=path)
+            self._inner = self._organize_store
         else:
-            self._legacy = _LegacyPendingApprovalStore(db_path)
             self._inner = None
+            try:
+                self._legacy = _LegacyPendingApprovalStore(db_path)
+            except (OSError, sqlite3.Error):
+                if self._organize_store is not None:
+                    raise
 
     @property
     def is_persisted(self) -> bool:
@@ -499,23 +511,30 @@ class ApprovalGate:
     def __init__(self, memory: PendingApprovalStore | ApprovalsStore) -> None:
         self._executors: dict[str, ActionExecutor] = {}
         self._organize_store: ApprovalsStore | None = None
+        # A concurrent reply may still be claiming or recording its outcome.
+        self._active_side_store: contextvars.ContextVar[ApprovalsStore | None] = (
+            contextvars.ContextVar("hearth_nb_active_side_store", default=None)
+        )
         if isinstance(memory, ApprovalsStore):
-            self._persisted = True
-            self._store = memory
+            self._uses_persisted_store = True
+            self._base_store = memory
             self._organize_store = memory
             self._memory: _LegacyPendingApprovalStore | None = None
         elif isinstance(memory, PendingApprovalStore):
             self._organize_store = memory.organize_store
-            if memory.is_persisted:
-                self._persisted = True
-                self._store = memory._inner  # type: ignore[assignment]
-                self._memory = None
-            else:
-                self._persisted = False
-                self._store = None
-                self._memory = memory._legacy
+            self._uses_persisted_store = memory.is_persisted
+            self._base_store = memory._inner
+            self._memory = memory._legacy
         else:
             raise TypeError(f"unsupported approval store {type(memory)!r}")
+
+    @property
+    def _persisted(self) -> bool:
+        return self._uses_persisted_store or self._active_side_store.get() is not None
+
+    @property
+    def _store(self) -> ApprovalsStore | None:
+        return self._active_side_store.get() or self._base_store
 
     def _approval_store_for(self, action_type: str) -> ApprovalsStore | None:
         if _side_store_binding(action_type):
@@ -553,18 +572,21 @@ class ApprovalGate:
                     return self._pending_from_row(row)
         if not self._persisted:
             return self._legacy_get_pending(chat_id)
-        row = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
+        if self._store is None:
+            return None
+        row = self._store.get_pending_for_chat(str(chat_id))
         if row is None or row.status != ApprovalStatus.PENDING.value:
             return None
         return self._pending_from_row(row)
 
     def _legacy_get_pending(self, chat_id: str) -> PendingAction | None:
-        assert self._memory is not None
+        if self._memory is None:
+            return None
         raw = self._memory.get_pending_approval(chat_id)
         if raw is None:
             return None
         action_type, payload = raw
-        if action_type in CALENDAR_APPROVAL_TOOLS:
+        if action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
             return None
         try:
             impact = ImpactTag(str(payload.get("impact", ImpactTag.OUTBOUND.value)))
@@ -741,8 +763,7 @@ class ApprovalGate:
         if self._persisted and self._store is not None:
             if _try_store(self._store):
                 return True
-        if not self._persisted:
-            assert self._memory is not None
+        if not self._persisted and self._memory is not None:
             return self._memory.mark_confirm_delivered_if_pending(
                 str(approval_id),
                 chat_id=chat_id,
@@ -818,9 +839,11 @@ class ApprovalGate:
                 user_id=user_id,
                 store=store,
             )
-        if action_type in CALENDAR_APPROVAL_TOOLS:
+        if action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
             store = self._approval_store_for(action_type)
             if store is None:
+                if action_type == "send_outbound_message":
+                    return "I can't save a send approval right now. I did not send anything."
                 return "I can't save a calendar approval right now. I did not change your calendar."
             return self._persisted_request(
                 chat_id,
@@ -841,6 +864,8 @@ class ApprovalGate:
                 payload=payload,
                 user_id=user_id,
             )
+        if self._store is None:
+            return "I can't save an approval right now. I did not run the action."
         return self._persisted_request(
             chat_id,
             action_type=action_type,
@@ -848,7 +873,7 @@ class ApprovalGate:
             summary=summary,
             payload=payload,
             user_id=user_id,
-            store=self._store,  # type: ignore[arg-type]
+            store=self._store,
         )
 
     def _legacy_request(
@@ -929,7 +954,7 @@ class ApprovalGate:
         if self._organize_store is None:
             self._memory.save_pending_approval(chat_id, action_type, body)
         else:
-            with self._organize_store.supersede_calendar_on_legacy_save(chat_id):
+            with self._organize_store.supersede_persisted_on_legacy_save(chat_id):
                 self._memory.save_pending_approval(chat_id, action_type, body)
         return prompt
 
@@ -997,6 +1022,8 @@ class ApprovalGate:
             from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
 
             ttl_seconds = _CALENDAR_APPROVAL_TTL_SECONDS
+        elif action_type == "send_outbound_message":
+            ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,
@@ -1135,7 +1162,7 @@ class ApprovalGate:
         ):
             return _FORGED_MESSAGE
         uid = str(user_id or current_approval_user_id(chat_id))
-        if pending is not None and pending.action_type not in CALENDAR_APPROVAL_TOOLS:
+        if pending is not None and pending.action_type not in PERSISTED_ONLY_APPROVAL_TOOLS:
             blocked = self._confirm_delivery_block_reply(
                 pending, user_id=uid, chat_id=str(chat_id)
             )
@@ -1149,7 +1176,7 @@ class ApprovalGate:
             checked = pending
 
             def _run() -> str:
-                if checked.action_type in CALENDAR_APPROVAL_TOOLS:
+                if checked.action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
                     return self._handle_bound_reply(chat_id, checked, "yes", user_id=uid)
                 return self._claim_pending(chat_id, checked, user_id=uid)
 
@@ -1215,10 +1242,12 @@ class ApprovalGate:
                 )
                 return
         if not self._persisted:
-            assert self._memory is not None
-            self._memory.clear_pending_approval(chat_id)
+            if self._memory is not None:
+                self._memory.clear_pending_approval(chat_id)
             return
-        pending = self._store.get_pending_for_chat(str(chat_id))  # type: ignore[union-attr]
+        if self._store is None:
+            return
+        pending = self._store.get_pending_for_chat(str(chat_id))
         if pending is None:
             return
         self._store.claim_for_deny(  # type: ignore[union-attr]
@@ -1247,10 +1276,7 @@ class ApprovalGate:
             and pending is not None
             and pending.action_type == "send_outbound_message"
         ):
-            from hearth_nb.send_turn import (
-                parse_send_outbound_confirmation,
-                stale_send_confirm_reask,
-            )
+            from hearth_nb.send_turn import stale_send_confirm_reask
 
             message_id, reply_to_message_id = telegram_message_ids
             reask = stale_send_confirm_reask(
@@ -1262,11 +1288,6 @@ class ApprovalGate:
             )
             if reask is not None:
                 return reask
-            if parse_send_outbound_confirmation(text) is True:
-                uid = str(user_id or current_approval_user_id(chat_id))
-                if not self._persisted:
-                    return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
-                return self._handle_bound_reply(chat_id, pending, text, user_id=uid)
         if (
             not self._persisted
             and pending is not None
@@ -1292,19 +1313,23 @@ class ApprovalGate:
                 lambda: self._persisted_handle_user_reply(chat_id, pending, text, user_id=user_id),
             )
         if not self._persisted:
+            if pending is None and self._organize_store is not None:
+                parsed = parse_bound_confirmation(text)
+                if parsed is not None and parsed[1] is not None:
+                    row = self._organize_store.get_by_id(parsed[1])
+                    if row is not None and row.tool == "send_outbound_message":
+                        return _FORGED_MESSAGE
             return self._legacy_handle_user_reply(chat_id, pending, text, user_id=user_id)
         return self._persisted_handle_user_reply(chat_id, pending, text, user_id=user_id)
 
     def _with_persisted_store(self, store: ApprovalsStore, fn: Callable[[], str | None]) -> str | None:
         if self._persisted and self._store is store:
             return fn()
-        old_store, old_persisted = self._store, self._persisted
-        self._store = store
-        self._persisted = True
+        token = self._active_side_store.set(store)
         try:
             return fn()
         finally:
-            self._store, self._persisted = old_store, old_persisted
+            self._active_side_store.reset(token)
 
     def _legacy_handle_user_reply(
         self, chat_id: str, pending: PendingAction | None, text: str, *, user_id: str | None
@@ -1384,6 +1409,8 @@ class ApprovalGate:
         uid = str(user_id or current_approval_user_id(chat_id))
         parsed = parse_bound_confirmation(text)
         if parsed is not None and parsed[1] is not None:
+            if self._store is None:
+                return _FORGED_MESSAGE
             return self._handle_direct_bound_id(
                 chat_id,
                 pending,
@@ -1497,6 +1524,14 @@ class ApprovalGate:
 
         if not approved:
             return self._deny_pending(chat_id, pending, user_id=user_id)
+        if (
+            self._memory is not None
+            and pending.action_type == "send_outbound_message"
+            and not acting_user_may_change_pending_send(pending, user_id)
+        ):
+            from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
+
+            return MSG_SEND_APPROVAL_OWNER_ONLY
         if bound_id is None and _organize_binding(pending.action_type):
             return (
                 f"I still need an explicit yes or no with this plan id before I "
@@ -1526,6 +1561,14 @@ class ApprovalGate:
             pending.action_id, chat_id=str(chat_id), user_id=user_id
         )
         if kind == "gone":
+            if self._memory is not None and pending.action_type == "send_outbound_message":
+                current = self.get_pending(chat_id)
+                if (
+                    current is not None
+                    and current.action_type == pending.action_type
+                    and current.user_id == user_id
+                ):
+                    return _shortcut_confirm_reply(current)
             return _APPROVAL_CHANGED_MESSAGE
         return self._handle_claim_execute(kind, row)
 
