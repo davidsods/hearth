@@ -8,12 +8,15 @@ from pathlib import Path
 
 from pydantic import BaseModel, TypeAdapter
 
-from hearth_nb.mail.fixture import (
-    _TRUTHY,
-    _fixture_data_dir_hits_prod,
-    prod_hearth_app_support_dirs,
-    test_lane_marker_active,
-)
+# Same truthy set as the mail fixture. Kept local (not imported from
+# hearth_nb.mail.fixture) so web search does not load mail modules when the
+# mail flag is off (test_flag_off_subprocess_never_imports_mail_runtime).
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_TEST_DAEMON_ENV = "HEARTH_NB_TEST_DAEMON"
+
+
+def test_lane_marker_active() -> bool:
+    return (os.environ.get(_TEST_DAEMON_ENV) or "").strip().lower() in _TRUTHY
 
 RESEARCH_FIXTURE_ENV = "HEARTH_NB_RESEARCH_FIXTURE"
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -53,6 +56,9 @@ def _assert_outside_production(path: Path, *, label: str) -> None:
         resolved = path.resolve()
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"cannot resolve {label} for {RESEARCH_FIXTURE_ENV}") from exc
+    # Only reached when the research fixture is configured.
+    from hearth_nb.mail.fixture import _fixture_data_dir_hits_prod, prod_hearth_app_support_dirs
+
     for prod in prod_hearth_app_support_dirs():
         if _fixture_data_dir_hits_prod(resolved, prod):
             raise ValueError(
