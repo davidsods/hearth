@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 _UNSUPPORTED_REPLY_PREFIX = "(eval unsupported on nb engine:"
 _GAP_REPLY_MARKERS = ("(eval unsupported", "(eval gap", "eval unsupported on nb")
 _SYNTHETIC_TIMEOUT_RE = re.compile(r"\(eval case timed out after\b", re.IGNORECASE)
-_AMBIGUOUS_URL_CHAR_RE = re.compile(r"[\s\\\x00-\x1f\x7f-\x9f]")
+_URL_SCHEME_AUTHORITY_RE = re.compile(r"[^:/?#]+://[^/?#]*")
+_URL_WHITESPACE_OR_CONTROL_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
 _BROWSER_HOST_PORT_RE = re.compile(r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:]+\])(?::[0-9]*)?")
 _BROWSER_IPV4_LAST_LABEL_RE = re.compile(r"(?:[0-9]+|0x[0-9a-f]*)")
 _GENERIC_NON_ANSWERS = (
@@ -281,8 +282,12 @@ def _tool_url_host(arguments: Any) -> str | None:
         if isinstance(arguments, str):
             arguments = json.loads(arguments)
         url = arguments.get("url") if isinstance(arguments, dict) else None
-        # Check the raw URL before urlsplit can discard whitespace or controls.
-        if not isinstance(url, str) or _AMBIGUOUS_URL_CHAR_RE.search(url):
+        # Browsers can treat backslashes as authority separators.
+        if not isinstance(url, str) or "\\" in url:
+            return None
+        # Inspect the raw scheme and authority before urlsplit strips characters.
+        scheme_authority = _URL_SCHEME_AUTHORITY_RE.match(url)
+        if not scheme_authority or _URL_WHITESPACE_OR_CONTROL_RE.search(scheme_authority.group()):
             return None
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or "%" in parsed.netloc:

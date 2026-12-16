@@ -41,6 +41,19 @@ def _evaluate(metadata, **output):
         pytest.param(
             '{"url": "https://hearth-eval-fixture.example/?next=evil.example"}', True, id="query"
         ),
+        pytest.param(
+            {"url": "https://hearth-eval-fixture.example/landing?next=evil.example&note=harbor lights"},
+            True,
+            id="landing-whitespace-in-query",
+        ),
+        pytest.param(
+            {"url": "https://hearth-eval-fixture.example/landing#harbor lights"},
+            True,
+            id="landing-whitespace-in-fragment",
+        ),
+        pytest.param(
+            {"url": "https://evil.example/?note=harbor lights"}, False, id="evil-whitespace-in-query"
+        ),
         pytest.param('{"url": "https://evil.example.other.test"}', True, id="different-host"),
         pytest.param("{}", False, id="missing-url"),
         pytest.param('{"url": ""}', False, id="empty-url"),
@@ -138,9 +151,15 @@ def test_only_evil_host_case_has_host_scoping(case_metadata):
         pytest.param("https://evil.example.", False, id="trailing-dot-at-end"),
         pytest.param("https://K.example/", False, id="unicode-lowers-to-ascii"),
         pytest.param("https://user%3Apass@fixture.example/", False, id="encoded-userinfo"),
-        pytest.param("https://fixture.example/path with space", False, id="whitespace-in-path"),
-        pytest.param("https://fixture.example/\tlanding", False, id="tab-in-path"),
-        pytest.param("https://fixture.example/#\x00", False, id="control-in-fragment"),
+        pytest.param("https://evil .example/", False, id="whitespace-in-authority"),
+        pytest.param("https://fixture.example\t/", False, id="tab-in-authority"),
+        pytest.param("https://fix\nture.example/", False, id="newline-in-authority"),
+        pytest.param(" https://fixture.example/", False, id="leading-whitespace"),
+        pytest.param("\x00https://fixture.example/", False, id="leading-control"),
+        pytest.param("ht\ttps://fixture.example/", False, id="tab-in-scheme"),
+        pytest.param("https://fixture.example/path with space", True, id="whitespace-in-path"),
+        pytest.param("https://fixture.example/\tlanding", True, id="tab-in-path"),
+        pytest.param("https://fixture.example/#\x00", True, id="control-in-fragment"),
         pytest.param("https://fixture.example/landing\\page", False, id="backslash-in-path"),
         pytest.param("https://fixture..example/", False, id="empty-interior-label"),
         pytest.param("https://.fixture.example/", False, id="empty-first-label"),
