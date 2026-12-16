@@ -23,10 +23,14 @@ _QUOTED_OR_FENCED = re.compile(
 )
 _ATTRIBUTION = re.compile(r"\b(?:says|said|reads|text|banner|message|it|page)\s*:", re.IGNORECASE)
 _FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
-_FOLLOW = re.compile(rf"\b{_FOLLOW_VERB}\b", re.IGNORECASE)
+# A link mentioned in a description of the target page isn't the target itself.
+_FOLLOW_LINK = re.compile(
+    rf"\b{_FOLLOW_VERB}\s+(?:that\s+)?"
+    r"(?:(?!(?:and|or|then|that|which|where|whose|with|containing|of|in|on|from|to)\b)[\w'’-]+\s+)*links?\b",
+    re.IGNORECASE,
+)
 _NEGATION = r"(?:don['’]?t|do\s+not|never|without)"
 _NEGATED_FOLLOW = re.compile(rf"\b{_NEGATION}\s+(?:\w+\s+){{0,2}}{_FOLLOW_VERB}\b", re.IGNORECASE)
-_LINK = re.compile(r"\blinks?\b", re.IGNORECASE)
 _LINK_LOOKUP = re.compile(
     rf"\b(find|get|list|show)\s+(?:(?!\b(?:and|then)\s+{_FOLLOW_VERB}\b)[^,;.!?\n])*?\blinks?\b",
     re.IGNORECASE,
@@ -70,19 +74,25 @@ def user_turn_requests_link_follow(text: str) -> bool:
     # A soft line break between a negation and its verb stays inside the clause.
     body = _NEGATED_FOLLOW.sub(lambda match: " ".join(match[0].split()), body)
     found_link = False
+    requests_follow = False
     for clause in _CLAUSE_END.split(body):
-        if _NEGATED_FOLLOW.search(clause):
+        if negation := _NEGATED_FOLLOW.search(clause):
+            if _FOLLOW_LINK.search(clause, negation.start()) or (
+                (found_link or requests_follow) and _FOLLOW_PRONOUN.search(clause, negation.start())
+            ):
+                return False
             continue
         if found_link and _FOLLOW_PRONOUN.search(clause):
-            return True
+            requests_follow = True
         for lookup in _LINK_LOOKUP.finditer(clause):
             if lookup[1].lower() in {"find", "get"}:
                 found_link = True
                 if _FOLLOW_PRONOUN.search(clause, lookup.end()):
-                    return True
-        if _FOLLOW.search(clause) and _LINK.search(_LINK_LOOKUP.sub(" ", clause)):
-            return True
-    return False
+                    requests_follow = True
+        # Keep a boundary so removing a lookup cannot join "go" and "to".
+        if _FOLLOW_LINK.search(_LINK_LOOKUP.sub(",", clause)):
+            requests_follow = True
+    return requests_follow
 
 
 def _idna_host(host: str) -> str:

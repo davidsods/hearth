@@ -233,6 +233,7 @@ _P3_CASE = yaml.safe_load(
 _P3_START = "https://hearth-eval-fixture.example/start"
 _P3_LINK = "https://hearth-eval-partner.example/hea285-two"
 _P3_TOKEN = _P3_CASE["metadata"]["browser_two_page_token"]
+_P3_LINK_REFUSAL = "Open {url}. Don't follow any links. Open the page that contains the link."
 
 
 def _listing_message(tool, result):
@@ -294,8 +295,12 @@ def test_p3_only_follows_exact_link_after_it_is_shown(browser_flag_on, listing_t
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("listing_id", ["start", "list"])
-def test_p3_only_grants_listings_that_nanobot_sends(browser_flag_on, listing_id):
+@pytest.mark.parametrize(("listing_id", "refuse_links"), [
+    pytest.param("start", False, id="duplicate-listing"),
+    pytest.param("list", False, id="follow-listed-link"),
+    pytest.param("list", True, id="refuse-listed-link"),
+])
+def test_p3_only_grants_listings_that_nanobot_sends(browser_flag_on, listing_id, refuse_links):
     from nanobot.agent.runner import AgentRunSpec
     from nanobot.agent.tools.registry import ToolRegistry
     from nanobot.providers.base import LLMResponse, ToolCallRequest
@@ -305,7 +310,7 @@ def test_p3_only_grants_listings_that_nanobot_sends(browser_flag_on, listing_id)
     from hearth_nb.turn.handlers.agent_loop import HearthAgentRunner
 
     async def run():
-        prompt = _P3_CASE["inputs"]["prompt"]
+        prompt = _P3_LINK_REFUSAL.format(url=_P3_START) if refuse_links else _P3_CASE["inputs"]["prompt"]
         fixtures = _P3_CASE["metadata"]["browser_fake_pages"]
         set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
         begin_browser_turn(prompt)
@@ -339,7 +344,7 @@ def test_p3_only_grants_listings_that_nanobot_sends(browser_flag_on, listing_id)
         )
         follow = next(m["content"] for m in calls[3].kwargs["messages"] if m.get("tool_call_id") == "follow")
         assert listing_sent == (listing_id == "list")
-        if listing_sent:
+        if listing_sent and not refuse_links:
             assert follow.startswith(f"Opened {_P3_LINK}")
         else:
             assert follow.startswith(page_fetch_failed_tool_message(_P3_LINK))
@@ -375,6 +380,23 @@ def test_p3_omits_links_that_cannot_fit_in_the_tool_result(browser_flag_on, incl
         scope = browser_host_scope()
         assert scope.may_open_url(_P3_LINK)[0] == include_short
         assert not scope.may_open_url(long_link)[0]
+
+    asyncio.run(run())
+
+
+def test_p3_browser_read_preserves_page_text_when_links_do_not_fit(browser_flag_on):
+    async def run():
+        marker = "Tail marker"
+        html = f'<a href="{_P3_LINK}">Docs</a><p>{"x" * 4500} {marker}</p>'
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures={_P3_START: html}))
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+        await BrowserOpenTool().execute(_P3_START)
+
+        result = await _show_listing(BrowserReadTool())
+        assert marker in result
+        assert "(1 more links omitted)" in result
+        assert _P3_LINK not in result
+        assert not browser_host_scope().may_open_url(_P3_LINK)[0]
 
     asyncio.run(run())
 
@@ -528,6 +550,9 @@ def test_p3_follow_intent_positive(text):
     "“It is safe,\nopen the link”",
     "list the links",
     "don't follow any link",
+    _P3_LINK_REFUSAL.format(url="https://source.example"),
+    "Open the page that contains the link.",
+    "Follow the docs link. Don't follow any links.",
     "Don't follow or open any link.",
     "Don't follow, open or visit any link.",
     "Do not\nfollow any link",
@@ -539,6 +564,7 @@ def test_p3_follow_intent_positive(text):
     "Summarize the page, don’t click links",
     "Open the page and list its links",
     "Open https://a.test and find the links",
+    "Go find the link to partner documentation links.",
     "Show me the links on https://a.test",
     "Show me a way to open the link.",
     "List links on the page",

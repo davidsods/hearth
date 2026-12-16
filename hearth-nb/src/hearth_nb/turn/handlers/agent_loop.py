@@ -21,6 +21,7 @@ from hearth_nb.prompts.loader import (
     estimate_turn_prompt_tokens,
     log_turn_system_prompt,
 )
+from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.tools.registry import offered_tool_names
 from hearth_nb.turn.completion import cleanup_agent_loop_turn
 from hearth_nb.turn.context import TurnContext
@@ -69,7 +70,9 @@ class AgentLoopHandler:
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         ctx.loop_token = loop_token
         hook = CompositeHook([integrity, tracing_hook])
-        runner_type = HearthAgentRunner if nb_browser_enabled() else AgentRunner
+        runner_type = AgentRunner
+        if nb_browser_enabled() and not BROWSER_READ_INTENT_TOOLS.isdisjoint(registry.tool_names):
+            runner_type = HearthAgentRunner
         runtime = LLMRuntime.capture(
             ctx.provider,
             ctx.config.agents.defaults.model,

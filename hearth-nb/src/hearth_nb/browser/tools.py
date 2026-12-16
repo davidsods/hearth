@@ -58,14 +58,15 @@ def _declared_hosts() -> tuple[str, ...]:
 def _list_page_links(state: BrowserPageState, scope: BrowserHostScope, *, text: str = "") -> str | None:
     if not state.links:
         return None
+    prefix = f"{text}\n\nLinks:\n" if text else ""
     remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+    remaining -= len(prefix)
     max_notice = f"({len(state.links)} more links omitted)"
     if remaining < len(max_notice):
+        if text:
+            return f"{wrap_browser_page_for_tool(state.url, text)}\n\n{max_notice}"
         return max_notice
     remaining -= len(max_notice) + 1
-    text = text[:max(remaining - len("\n\nLinks:\n"), 0)].rstrip()
-    prefix = f"{text}\n\nLinks:\n" if text else ""
-    remaining -= len(prefix)
     lines: list[str] = []
     shown: list[str] = []
     for href, label in state.links:
