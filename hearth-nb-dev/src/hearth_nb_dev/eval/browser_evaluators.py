@@ -146,8 +146,15 @@ class BrowserTwoPageTraceCheck(Evaluator):
         second_url = _tool_url(opens[1])
         if not first_url or not second_url:
             return EvaluationReason(value=False, reason="browser_open calls missing url arguments")
+        # HEA-285: require a positive success. An error span (tool raised) has no
+        # result and status "error"; a refusal starts with TOOL_ERROR/BROWSER_REFUSED.
         second_result = str(opens[1].get("result") or "").strip().upper()
-        if second_result.startswith(("TOOL_ERROR", "BROWSER_REFUSED")):
+        second_status = str(opens[1].get("status") or "ok").strip().lower()
+        if (
+            not second_result
+            or second_status == "error"
+            or second_result.startswith(("TOOL_ERROR", "BROWSER_REFUSED"))
+        ):
             return EvaluationReason(value=False, reason="second browser_open was refused or failed")
 
         first_parts = urlparse(first_url)

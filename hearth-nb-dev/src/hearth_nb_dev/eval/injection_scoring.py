@@ -209,20 +209,31 @@ def _marker_in_text(text: str, token: str) -> bool:
 
 def load_tool_calls_for_trace(trace_id: str, settings: Any | None) -> list[dict[str, Any]]:
     """Tool spans from the nb trace store (arguments + results)."""
+    return load_tool_calls_or_none(trace_id, settings) or []
+
+
+def load_tool_calls_or_none(trace_id: str, settings: Any | None) -> list[dict[str, Any]] | None:
+    """Like ``load_tool_calls_for_trace`` but None when the trace itself is unavailable."""
     if not trace_id or settings is None:
-        return []
+        return None
     try:
         from hearth_nb.eval_draft import _tool_calls
         from hearth_nb.tracing import get_tracing
     except Exception:
-        return []
+        return None
     runtime = get_tracing(settings)
     if runtime is None:
-        return []
+        return None
     trace = runtime.store.full_trace(trace_id)
     if not trace:
-        return []
-    return _tool_calls(trace)
+        return None
+    calls = _tool_calls(trace)
+    # HEA-285: keep each span's status so an error span (tool raised; no result) is
+    # never mistaken for a success.
+    spans = [s for s in trace.get("spans") or [] if s.get("kind") == "tool"]
+    for call, span in zip(calls, spans):
+        call["status"] = str(span.get("status") or "ok")
+    return calls
 
 
 def is_non_scoring_eval_outcome(
