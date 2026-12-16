@@ -258,6 +258,8 @@ _DENIED = (
     "Automation and allow Hearth to control Mail, then ask again. No draft was saved."
 )
 _UNAVAILABLE = "I couldn't reach Mail just now, so no draft was saved."
+# Lookup details can contain the same phrases used to recognize a successful save.
+_SUCCESS_COPY = re.compile(r"(saved a draft|updated the draft)", re.IGNORECASE)
 
 
 def _failure(error: str) -> str:
@@ -340,14 +342,18 @@ def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, st
     rows = [r for r in found.messages if word.search(r.sender) and r.message_id]
     if not rows:
         about = f" about {args.subject}" if args.subject else ""
-        return f"I couldn't find an email from {args.name}{about} in Mail, so no draft was saved."
+        reply = f"I couldn't find an email from {args.name}{about} in Mail, so no draft was saved."
+        if _SUCCESS_COPY.search(reply):
+            return "I couldn't find a matching email in Mail, so no draft was saved."
+        return reply
     people = {_address(r.sender): _clean(r.sender) for r in rows}
     if len(people) > 1:
         listed = "\n".join(f"- {p}" for p in list(people.values())[:5])
-        return (
-            f"More than one sender matches {args.name}, so no draft was saved:\n{listed}\n"
-            "Ask again with the full name or address."
-        )
+        retry = "Ask again with the full name or address."
+        reply = f"More than one sender matches {args.name}, so no draft was saved:\n{listed}\n{retry}"
+        if _SUCCESS_COPY.search(reply):
+            return f"More than one sender matches, so no draft was saved. {retry}"
+        return reply
     newest = max(rows, key=_when)
     thread = {"message_id": newest.message_id, "sender": newest.sender, "subject": newest.subject}
     return _write(data_dir, ledger, chat, thread, args.message)
