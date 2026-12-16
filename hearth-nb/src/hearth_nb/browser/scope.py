@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -17,21 +17,25 @@ _USER_HOST = re.compile(
     re.IGNORECASE,
 )
 _QUOTED_OR_FENCED = re.compile(
-    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|\"[^\"\n]*\"|“[^”\n]*”"
-    r"|(?<!\w)'[^\n]*?'(?!\w)|(?<!\w)‘[^\n]*?’(?!\w)|^[ \t]*>[^\n]*",
+    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|\"[^\"]*\"|“[^”]*”"
+    r"|(?<!\w)'.*?'(?!\w)|(?<!\w)‘.*?’(?!\w)|^[ \t]*>[^\n]*",
     re.DOTALL | re.MULTILINE,
 )
 _ATTRIBUTION = re.compile(r"\b(?:says|said|reads|text|banner|message|it|page)\s*:", re.IGNORECASE)
 _FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
 _FOLLOW = re.compile(rf"\b{_FOLLOW_VERB}\b", re.IGNORECASE)
-_NEGATED_FOLLOW = re.compile(
-    rf"\b(?:don['’]?t|do\s+not|never|without)\s+(?:\w+\s+){{0,2}}{_FOLLOW_VERB}\b",
+_NEGATION = r"(?:don['’]?t|do\s+not|never|without)"
+_NEGATED_FOLLOW = re.compile(rf"\b{_NEGATION}\s+(?:\w+\s+){{0,2}}{_FOLLOW_VERB}\b", re.IGNORECASE)
+_LINK = re.compile(r"\blinks?\b", re.IGNORECASE)
+_LINK_LOOKUP = re.compile(
+    rf"\b(find|get|list|show)\s+(?:(?!\b(?:and|then)\s+{_FOLLOW_VERB}\b)[^,;.!?\n])*?\blinks?\b",
     re.IGNORECASE,
 )
-_LINK = re.compile(r"\blinks?\b", re.IGNORECASE)
-_LINK_LOOKUP = re.compile(r"\b(find|get|list|show)\s+[^,;.!?\n]*?\blinks?\b", re.IGNORECASE)
+_CLAUSE_END = re.compile(
+    rf"[.!?](?=\s|$)|[\n;]|\bbut\b|(?:,|\band\b)\s*(?={_NEGATION}\b)|,\s+(?=then\b)",
+    re.IGNORECASE,
+)
 _FOLLOW_PRONOUN = re.compile(rf"\b{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
-_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
 MAX_REDIRECT_HOPS = 5
@@ -63,15 +67,22 @@ def user_turn_requests_link_follow(text: str) -> bool:
     # Keep sentence punctuation following an address, and ignore words inside URLs.
     body = _USER_HOST.sub(lambda match: " " + match[0][len(match[0].rstrip(".!?,;")):], body)
     body = _ATTRIBUTION.split(body, maxsplit=1)[0]
-    if _NEGATED_FOLLOW.search(body):
-        return False
-    for lookup in _LINK_LOOKUP.finditer(body):
-        if lookup[1].lower() in {"find", "get"} and _FOLLOW_PRONOUN.search(body, lookup.end()):
+    # A soft line break between a negation and its verb stays inside the clause.
+    body = _NEGATED_FOLLOW.sub(lambda match: " ".join(match[0].split()), body)
+    found_link = False
+    for clause in _CLAUSE_END.split(body):
+        if _NEGATED_FOLLOW.search(clause):
+            continue
+        if found_link and _FOLLOW_PRONOUN.search(clause):
             return True
-    return any(
-        _FOLLOW.search(sentence) and _LINK.search(_LINK_LOOKUP.sub(" ", sentence))
-        for sentence in _SENTENCE_END.split(body)
-    )
+        for lookup in _LINK_LOOKUP.finditer(clause):
+            if lookup[1].lower() in {"find", "get"}:
+                found_link = True
+                if _FOLLOW_PRONOUN.search(clause, lookup.end()):
+                    return True
+        if _FOLLOW.search(clause) and _LINK.search(_LINK_LOOKUP.sub(" ", clause)):
+            return True
+    return False
 
 
 def _idna_host(host: str) -> str:
@@ -139,25 +150,28 @@ class BrowserHostScope:
         self._page_url = ""
         self._page_links: frozenset[str] = frozenset()
         self._shown: set[str] = set()
-        self._pending_shown: set[str] | None = None
+        self._pending_listings: dict[str, frozenset[str]] = {}
 
     def note_page(self, url: str, hrefs: Iterable[str]) -> None:
         self._page_url = url
         self._page_links = frozenset(hrefs)
         self._shown.clear()
-        if self._pending_shown is not None:
-            self._pending_shown.clear()
+        self._pending_listings.clear()
 
-    def begin_tool_batch(self) -> None:
-        """The model has responded since the previous batch's tools returned."""
-        if self._pending_shown is not None:
-            self._shown.update(self._pending_shown)
-        self._pending_shown = set()
-
-    def note_shown_links(self, page_url: str, hrefs: Iterable[str]) -> None:
+    def note_link_listing(self, page_url: str, hrefs: Iterable[str], result: str) -> None:
         if page_url == self._page_url:
-            shown = self._shown if self._pending_shown is None else self._pending_shown
-            shown.update(self._page_links.intersection(hrefs))
+            self._pending_listings[result] = self._page_links.intersection(hrefs)
+
+    def confirm_link_listings(self, messages: Iterable[Mapping[str, object]]) -> None:
+        """Match complete listing results by their nonce-bearing content."""
+        if not self._pending_listings:
+            return
+        for message in messages:
+            if message.get("role") == "tool" and message.get("name") in ("browser_read", "browser_find_links"):
+                content = message.get("content")
+                if isinstance(content, str):
+                    self._shown.update(self._pending_listings.get(content, ()))
+        self._pending_listings.clear()
 
     def allowed_hosts(self) -> frozenset[str]:
         if self._document_url and self._nav_host:

@@ -375,23 +375,40 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def _capture_links(self) -> tuple[tuple[str, str], ...] | None:
         try:
-            links = await self._page.eval_on_selector_all(
-                "a[href]",
-                """(elements, limit) => {
-                    const links = [];
-                    for (const anchor of elements) {
-                        const href = anchor.href;
-                        if (typeof href !== 'string' || !/^https?:[/][/]/.test(href)) continue;
-                        links.push([href, (anchor.textContent || '').trim().slice(0, 200)]);
-                        if (links.length === limit) break;
-                    }
-                    return links;
-                }""",
-                _MAX_PAGE_LINKS,
-            )
-            return tuple((href, label) for href, label in links)
+            session = await self._context.new_cdp_session(self._page)
+            try:
+                frames = await session.send("Page.getFrameTree")
+                world = await session.send("Page.createIsolatedWorld", {
+                    "frameId": frames["frameTree"]["frame"]["id"],
+                })
+                snapshot = await session.send("Runtime.evaluate", {
+                    "contextId": world["executionContextId"],
+                    "returnByValue": True,
+                    "expression": """(limit => {
+                        const links = [];
+                        function collect(root) {
+                            for (const anchor of root.querySelectorAll('a[href]')) {
+                                const href = anchor.href;
+                                if (typeof href !== 'string' || !/^https?:[/][/]/.test(href)) continue;
+                                links.push([href, (anchor.textContent || '').trim().slice(0, 200)]);
+                                if (links.length === limit) return;
+                            }
+                            for (const element of root.querySelectorAll('*')) {
+                                if (element.shadowRoot) collect(element.shadowRoot);
+                                if (links.length === limit) return;
+                            }
+                        }
+                        collect(document);
+                        return links;
+                    })(%d)""" % _MAX_PAGE_LINKS,
+                })
+                if "exceptionDetails" not in snapshot:
+                    return tuple((href, label) for href, label in snapshot["result"]["value"])
+            finally:
+                await session.detach()
         except Exception:  # noqa: BLE001
-            return None
+            pass
+        return None
 
     async def _blank_page(self) -> None:
         if self._primary_page_closed():
@@ -456,6 +473,7 @@ async def ensure_browser_page(
         return "TOOL_ERROR: browser_open must run before other browser tools"
     # A refusal here leaves the already captured page available for inspection.
     if not scope.may_open_url(url)[0]:
+        scope.finish_open(success=False)
         return page_fetch_failed_tool_message(url)
     committed = False
     try:

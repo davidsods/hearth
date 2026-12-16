@@ -56,11 +56,19 @@ def _declared_hosts() -> tuple[str, ...]:
 
 
 def _list_page_links(state: BrowserPageState, scope: BrowserHostScope, *, text: str = "") -> str | None:
+    if not state.links:
+        return None
+    remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+    max_notice = f"({len(state.links)} more links omitted)"
+    if remaining < len(max_notice):
+        return max_notice
+    remaining -= len(max_notice) + 1
+    text = text[:max(remaining - len("\n\nLinks:\n"), 0)].rstrip()
     prefix = f"{text}\n\nLinks:\n" if text else ""
-    remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) - len(prefix) + 1
+    remaining -= len(prefix)
     lines: list[str] = []
     shown: list[str] = []
-    for href, label in state.links or ():
+    for href, label in state.links:
         safe_label = " ".join(sanitize_document_text(label).split()) or "(link)"
         line = f"- {safe_label}: {href}"
         if len(line) + 1 > remaining or sanitize_document_text(line) != line:
@@ -68,10 +76,11 @@ def _list_page_links(state: BrowserPageState, scope: BrowserHostScope, *, text: 
         remaining -= len(line) + 1
         lines.append(line)
         shown.append(href)
-    if not shown:
-        return None
+    if omitted := len(state.links) - len(shown):
+        lines.append(f"({omitted} more links omitted)")
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
-    scope.note_shown_links(state.url, shown)
+    if shown:
+        scope.note_link_listing(state.url, shown, body)
     return body
 
 

@@ -77,14 +77,6 @@ class HearthIntegrityHook(AgentHook):
         del context
         update_turn(tools_offered=offered_tool_names(self._registry))
 
-    async def before_execute_tools(self, context: AgentHookContext) -> None:
-        if any(call.name.startswith("browser_") for call in context.tool_calls):
-            from hearth_nb.browser.runtime import browser_host_scope
-
-            scope = browser_host_scope()
-            if scope is not None:
-                scope.begin_tool_batch()
-
     async def after_execute_tool(
         self,
         context: AgentHookContext,
