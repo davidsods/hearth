@@ -1,15 +1,23 @@
-"""Deterministic calendar create requests (HEA-97).
-
-"Book haircut Saturday 11am" parses to one event, so Hearth calls the gated
-create_event itself and relays the approval question. Small models often skip
-the tool and claim the booking. An ambiguous clock time gets one question.
-Moves, multi-part requests and other unresolved requests still go to the model.
-"""
+"""Send clear calendar creates and moves through the gated calendar tools."""
 
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, time
 
+from hearth_nb.calendar_read import (
+    _RE_NAMED_MONTH_DAY,
+    _RE_NEXT_WEEK,
+    _RE_SLASH_DATE,
+    _RE_THE_ORDINAL,
+    _WD,
+    _prepare_calendar_text,
+)
+from hearth_nb.calendar_write_routing import (
+    _MOVE,
+    user_message_requests_calendar_create,
+    user_message_requests_calendar_move,
+)
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -29,6 +37,53 @@ _CALLED = re.compile(
     r"^(?:an?\s+|the\s+)?(?:new\s+)?(?:event|appointment|meeting|entry)?\s*(?:called|named|titled)\s+",
     re.IGNORECASE,
 )
+_MOVE_DAY = "|".join((
+    r"today|tomorrow|(?:next\s+|this\s+)?(?:" + "|".join(_WD) + r")",
+    _RE_NEXT_WEEK.pattern,
+    _RE_NAMED_MONTH_DAY.pattern,
+    _RE_SLASH_DATE.pattern,
+    _RE_THE_ORDINAL.pattern,
+))
+_MOVE_CLOCK = (
+    r"(?P<meridiem_clock>(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?\s*[ap]\.?m\.?)"
+    r"|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|noon|midnight"
+)
+_MOVE_SOURCE = re.compile(
+    rf"\s+(?:from|on)\s+(?P<day>{_MOVE_DAY})(?:\s+at\s+(?P<clock>{_MOVE_CLOCK}))?$",
+    re.IGNORECASE,
+)
+_MOVE_REFERENCE_QUALIFIER = re.compile(
+    rf"\b(?:from|on|at|before|after|around|between|during|tonight|yesterday|"
+    rf"morning|afternoon|evening|(?:last|this|next)\s+(?:week|weekend|month)|{_MOVE_DAY}|{_MOVE_CLOCK})\b",
+    re.IGNORECASE,
+)
+_MOVE_REFERENCE_QUESTION = "Which event should I move? Tell me its exact title, in quotes."
+_MOVE_DESTINATION_SEPARATOR = re.compile(r"\s+to\b", re.IGNORECASE)
+_QUOTE_PAIRS = {'"': '"', "“": "”", "‘": "’", "'": "'"}
+_QUOTE_CHARS = set(_QUOTE_PAIRS) | set(_QUOTE_PAIRS.values())
+_TITLE_PREFIXES = {"my", "the", "our"}
+_TITLE_SUFFIXES = {"event", "appointment", "meeting"}
+_GENERIC_WORDS = _TITLE_SUFFIXES | {"calendar", "sync", "call", "1:1"}
+_GENERIC_WORDS |= {word + "s" for word in _GENERIC_WORDS}
+_PRONOUN_PREFIXES = {
+    "", "it", "that", "this", "them", "those", "that one", "this one", "the one",
+    "the same one", "the last one", "the previous one", "the other one", "the next one", "the",
+}
+# A determiner plus generic nouns ("a meeting", "the other event", "these
+# calls") names no event, so it gets the fixed question.
+_GENERIC_DETERMINERS = {"a", "an", "the", "your", "some", "any", "these", "those", "this", "that"}
+_GENERIC_MODIFIERS = {
+    "one", "other", "next", "last", "previous", "earlier", "later", "same", "first", "upcoming", "new",
+}
+# Words a qualifier cut can leave behind ("the meeting this | afternoon").
+_QUALIFIER_LEFTOVERS = {"this", "next", "last", "later", "earlier", "early", "late", "same"}
+# The shared date and clock helpers search within a phrase. Require a complete
+# destination first so unsupported time qualifiers fall through.
+_MOVE_WHEN = re.compile(
+    rf"(?:(?:on\s+)?(?P<day>{_MOVE_DAY})(?:\s+|$))?"
+    rf"(?:(?:at\s+)?(?P<clock>{_MOVE_CLOCK}))?",
+    re.IGNORECASE,
+)
 
 
 def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | None:
@@ -38,10 +93,6 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | No
         CalendarWriteClarify,
         CalendarWriteValidationError,
         parse_schedule_phrase,
-    )
-    from hearth_nb.calendar_write_routing import (
-        user_message_requests_calendar_create,
-        user_message_requests_calendar_move,
     )
 
     if not text or _BLOCKED.search(text):
@@ -76,6 +127,290 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | No
     return args
 
 
+def _parse_move_clock(clock: str | None) -> time | None:
+    from hearth_nb.calendar_write import _parse_clock
+
+    if clock is None:
+        return None
+    parsed_clock = _parse_clock(clock)
+    return time(*parsed_clock) if parsed_clock else time.fromisoformat(clock.zfill(5))
+
+
+def _parse_move_request(text: str) -> tuple[str, str | None, time | None, str | None, time | None] | None:
+    if _BLOCKED.search(text) or not user_message_requests_calendar_move(text):
+        return None
+    prepared = _prepare_calendar_text(text).lower()
+    clauses = re.split(r"\s+(?:and|or|then)\s+|[;,\n]|[.?!]\s+", prepared)
+    if any(
+        user_message_requests_calendar_create(clause) or user_message_requests_calendar_move(clause)
+        for clause in clauses[1:]
+    ):
+        return None
+
+    # Reuse the routing verb pattern, including curly apostrophes in its lead-in.
+    # That substitution preserves the offset into the original text.
+    verb = _MOVE.match(text.replace("’", "'"))
+    if verb is None:
+        return None
+    parts = re.fullmatch(r"(.*)\s+to\s+(.+)", text[verb.end():], re.I | re.S)
+    if parts is None:
+        return None
+    reference, when = (part.strip() for part in parts.groups())
+    if (
+        len(clauses) > 1 and " to " in " ".join(reference.lower().split())
+        and user_message_requests_calendar_move(clauses[0])
+    ):
+        return None
+    source = _MOVE_SOURCE.search(reference)
+    if source is not None:
+        reference = reference[:source.start()]
+    when = " ".join(_prepare_calendar_text(when).lower().split())
+    timing = _MOVE_WHEN.fullmatch(when.rstrip(" .?!"))
+    if timing is None or not (timing["day"] or timing["meridiem_clock"]):
+        if _move_title_forms(reference)[0]:
+            return None
+        timing = None
+    # Quoted references are matched exactly (or get the fixed question), so a
+    # day word inside a quoted title must not send the turn to the model.
+    elif not _quote_positions(reference) and _MOVE_REFERENCE_QUALIFIER.search(
+        " ".join(_prepare_calendar_text(reference).lower().split())
+    ):
+        return None
+    return (
+        reference,
+        " ".join(_prepare_calendar_text(source["day"]).lower().split()) if source else None,
+        _parse_move_clock(source["clock"]) if source else None,
+        timing["day"] if timing else None,
+        _parse_move_clock(timing["clock"]) if timing else None,
+    )
+
+
+def _title_key(text: str) -> str:
+    # Event creation stores a curly apostrophe as a straight one.
+    return " ".join(text.replace("’", "'").casefold().split())
+
+
+def _quote_positions(reference: str) -> list[int]:
+    # An apostrophe inside a word (Don't, Don’t) is not a quote mark.
+    return [
+        index for index, char in enumerate(reference)
+        if char in _QUOTE_CHARS and not (
+            char in {"'", "’"} and 0 < index < len(reference) - 1
+            and reference[index - 1].isalpha() and reference[index + 1].isalpha()
+        )
+    ]
+
+
+def _move_title_forms(reference: str) -> tuple[set[str], bool]:
+    """Return exact title forms and whether the reference was quoted."""
+    quotes = _quote_positions(reference)
+    if quotes:
+        if len(quotes) != 2:
+            return set(), True
+        opening, closing = quotes
+        if _QUOTE_PAIRS.get(reference[opening]) != reference[closing]:
+            return set(), True
+        prefix = _title_key(reference[:opening]).split()
+        if prefix and prefix[0] in _TITLE_PREFIXES:
+            prefix = prefix[1:]
+        suffix = _title_key(reference[closing + 1:])
+        if prefix and not (
+            len(prefix) == 2 and prefix[0] in _TITLE_SUFFIXES and prefix[1] in {"called", "named", "titled"}
+        ):
+            return set(), True
+        if suffix and suffix not in _TITLE_SUFFIXES:
+            return set(), True
+        title = _title_key(reference[opening + 1:closing])
+        return ({title} if title else set()), True
+
+    words = _title_key(reference).split()
+    if not words:
+        return set(), False
+    pronoun = _title_key(reference.strip().rstrip(".?!")).split()
+    if pronoun and pronoun[0] in {"my", "our"}:
+        pronoun = pronoun[1:]
+    stripped_generic_noun = bool(pronoun) and pronoun[-1] in _GENERIC_WORDS
+    while pronoun and pronoun[-1] in _GENERIC_WORDS:
+        pronoun.pop()
+    if not pronoun or " ".join(pronoun) in _PRONOUN_PREFIXES:
+        return set(), False
+    if pronoun[0] in _GENERIC_DETERMINERS and all(word in _GENERIC_MODIFIERS for word in pronoun[1:]):
+        return set(), False
+    if stripped_generic_noun and all(word in _GENERIC_DETERMINERS | _GENERIC_MODIFIERS for word in pronoun):
+        return set(), False
+
+    forms = [words]
+    if words[0] in _TITLE_PREFIXES:
+        forms.append(words[1:])
+    titles = {" ".join(form) for form in forms}
+    if words[-1] in _TITLE_SUFFIXES:
+        titles.update(" ".join(form[:-1]) for form in forms)
+    return titles, False
+
+
+def _move_names_no_event(text: str) -> bool:
+    """Classify the reference when the deterministic move parser falls through."""
+    verb = _MOVE.match(text.replace("’", "'"))
+    if verb is None:
+        return False
+    rest = text[verb.end():]
+    separator = _MOVE_DESTINATION_SEPARATOR.search(rest)
+    quotes = _quote_positions(rest)
+    if quotes and (separator is None or quotes[0] < separator.start()):
+        # A title can contain " to ", and only one matching quote pair is valid.
+        if len(quotes) < 2 or _QUOTE_PAIRS.get(rest[quotes[0]]) != rest[quotes[1]]:
+            return True
+        separator = _MOVE_DESTINATION_SEPARATOR.search(rest, quotes[1] + 1)
+    reference = rest[:separator.start()] if separator else rest
+    if not _quote_positions(reference):
+        if qualifier := _MOVE_REFERENCE_QUALIFIER.search(reference):
+            reference = reference[:qualifier.start()]
+            kept = reference.split()
+            while kept and _title_key(kept[-1]) in _QUALIFIER_LEFTOVERS:
+                kept.pop()
+            reference = " ".join(kept)
+        words = _title_key(reference).split()
+        if words and words[0] in {"my", "our"}:
+            words = words[1:]
+        if words and words[0] in {"it", "that", "this", "them", "those"}:
+            return True
+    if not _move_title_forms(reference)[0]:
+        return True
+    # Structural rule: a fallen-through move reaches the model only when its
+    # reference is the exact title of an event Hearth can move. Anything else
+    # (generic, descriptive, or unknown wording) names no event we can act on.
+    from hearth_nb.calendar_event_registry import list_stored_calendar_events
+
+    stored = {_title_key(event.title) for event in list_stored_calendar_events()}
+    return not any(_move_title_forms(candidate)[0] & stored for candidate in _move_reference_candidates(rest, reference))
+
+
+def _move_reference_candidates(rest: str, reference: str) -> list[str]:
+    """The cut reference, plus each prefix before a " to " (titles can contain "to").
+
+    A cut counts only when the text after its " to " is the destination, so a
+    shorter stored title ("Trip") does not match a longer reference ("Trip to
+    Mars to noon", "Trip to-do review to noon").
+    """
+    if _quote_positions(reference):
+        return [reference]
+    candidates: list[str] = []
+    for index, match in enumerate(_MOVE_DESTINATION_SEPARATOR.finditer(rest)):
+        if not _move_text_after_cut_is_destination(rest[match.end():]):
+            continue
+        prefix = rest[:match.start()]
+        if index == 0:
+            candidates.append(reference)
+        candidates.append(prefix)
+        if source := _MOVE_SOURCE.search(prefix):
+            candidates.append(prefix[:source.start()])
+    if not candidates and _MOVE_DESTINATION_SEPARATOR.search(rest) is None:
+        candidates.append(reference)
+    return candidates
+
+
+_MOVE_NEW_CLAUSE_VERB = (
+    r"(?:please\s+)?(?:also\s+)?(?:book|add|schedule|create|put|set\s+up|pencil\s+in|"
+    r"move|reschedule|push|shift|bump|change|cancel|delete|remove)"
+)
+# A new clause starts after a sentence end or semicolon, or at a conjunction
+# (", then", " and", " then"), and only when a calendar verb follows.
+_MOVE_CLAUSE_BOUNDARY = re.compile(
+    rf"(?:[;.?!]\s+|\s*[,\n]\s*(?:(?:and|or|then)\s+)?|\s+(?:and|or|then)\s+)"
+    rf"(?:(?:and\s+)?then\s+)?(?={_MOVE_NEW_CLAUSE_VERB}\b)",
+    re.IGNORECASE,
+)
+# An alternative time for the same move: "or to midnight", ", or Friday".
+_MOVE_ALTERNATIVE = re.compile(
+    rf"\s*,?\s+or\s+(?=(?:to\s+)?(?:{_MOVE_DAY}|{_MOVE_CLOCK})\b)",
+    re.IGNORECASE,
+)
+# "Jan." / "Sept." before a day number is an abbreviation, not a sentence end.
+_MOVE_ABBREV_DOT = re.compile(
+    r"\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.(?=\s+\d)", re.IGNORECASE
+)
+# "Mon." / "Fri." is an abbreviated weekday; the day pattern has no dot.
+_MOVE_WEEKDAY_DOT = re.compile(
+    r"\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\.(?=\s|$)", re.IGNORECASE
+)
+
+
+def _move_text_after_cut_is_destination(after: str) -> bool:
+    """The text after a cut is the destination when no further " to " comes
+    before the first real clause boundary, and, when a boundary or a further
+    " to " exists, the text before that boundary is a complete day or time.
+
+    A bare comma, dash, or "and"/"then"/"or" does not end the clause, because it
+    can continue a title ("... to Noon, the Sequel to 5pm").
+    """
+    scan = _MOVE_ABBREV_DOT.sub(lambda m: m.group(0)[:-1], after)
+    ends = [
+        m.start() for m in (_MOVE_CLAUSE_BOUNDARY.search(scan), _MOVE_ALTERNATIVE.search(scan)) if m
+    ]
+    if not ends and _MOVE_DESTINATION_SEPARATOR.search(after) is None:
+        return True
+    clause = scan[:min(ends)] if ends else scan
+    if _MOVE_DESTINATION_SEPARATOR.search(clause) is not None:
+        return False
+    clause = _MOVE_WEEKDAY_DOT.sub(r"\1", clause)
+    when = " ".join(_prepare_calendar_text(clause).lower().split()).rstrip(" .?!")
+    timing = _MOVE_WHEN.fullmatch(when)
+    return bool(when) and timing is not None and bool(timing["day"] or timing["clock"])
+
+
+def _resolve_move_request(
+    request: tuple[str, str | None, time | None, str | None, time | None], *, tz_name: str
+) -> dict | str | None:
+    from hearth_nb.calendar_event_registry import list_stored_calendar_events
+    from hearth_nb.calendar_write import _MSG_UNKNOWN_EVENT_ID, _default_tz, _format_when_range, _resolve_day_phrase
+
+    reference, source_phrase, source_clock, day_phrase, clock = request
+    titles, quoted = _move_title_forms(reference)
+    if not titles:
+        return _MOVE_REFERENCE_QUESTION
+    candidates = [event for event in list_stored_calendar_events() if _title_key(event.title) in titles]
+    if not candidates:
+        return _MSG_UNKNOWN_EVENT_ID
+    tz = _default_tz(tz_name)
+    now = datetime.now(tz)
+    # Source timing can distinguish unquoted duplicates of the same title.
+    ambiguous_title = len(candidates) > 1 and (quoted or len({_title_key(event.title) for event in candidates}) > 1)
+    if source_phrase and not ambiguous_title:
+        source_day = _resolve_day_phrase(source_phrase, now.date())
+        if source_day is None:
+            return None
+        candidates = [
+            event for event in candidates
+            if (local_start := event.start.astimezone(tz)).date() == source_day
+            and (source_clock is None or time(local_start.hour, local_start.minute) == source_clock)
+        ]
+    if not candidates:
+        return _MSG_UNKNOWN_EVENT_ID
+    if len(candidates) > 1:
+        options = [f"{event.title!r} ({_format_when_range(event.start, event.end)})" for event in candidates]
+        return f"Which event should I move? {', '.join(options[:-1])} or {options[-1]}"
+    event = candidates[0]
+    start = event.start.astimezone(tz)
+    day = _resolve_day_phrase(day_phrase, now.date()) if day_phrase else start.date()
+    if day is None:
+        return None
+    destination = datetime.combine(day, clock or start.time(), tzinfo=tz)
+    if destination.timestamp() < now.timestamp() and day_phrase:
+        slash_date = _RE_SLASH_DATE.fullmatch(day_phrase)
+        if _RE_NAMED_MONTH_DAY.fullmatch(day_phrase) or (slash_date and slash_date[3] is None):
+            try:
+                destination = destination.replace(year=destination.year + 1)
+            except ValueError:
+                return None
+    if (
+        destination.astimezone(UTC).astimezone(tz) != destination
+        or destination.replace(fold=0).utcoffset() != destination.replace(fold=1).utcoffset()
+        or destination.timestamp() < now.timestamp()
+    ):
+        return None
+    return {"event_id": event.event_id, "start": destination.isoformat()}
+
+
 def _approval_user_reply(content: str) -> str:
     marker = "Tell the user: "
     if marker in content:
@@ -97,25 +432,47 @@ class CalendarWriteEarlyHandler:
             return False
         if getattr(ctx.turn_route, "turn_intent", None) != TurnIntent.CALENDAR_WRITE:
             return False
-        if ctx.registry is None or ctx.registry.get("create_event") is None:
+        if ctx.registry is None:
             return False
-        return parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone()) is not None
+        if ctx.registry.get("update_event") is not None and (
+            _parse_move_request(ctx.user_text) is not None
+            or (user_message_requests_calendar_move(ctx.user_text) and _move_names_no_event(ctx.user_text))
+        ):
+            return True
+        return (
+            ctx.registry.get("create_event") is not None
+            and parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone()) is not None
+        )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
         from hearth_nb.action_verify import classify_tool_result
         from hearth_nb.reminders.runtime import default_user_timezone
 
-        request = parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone())
-        tool = ctx.registry.get("create_event") if ctx.registry is not None else None
+        if ctx.registry is None:
+            return None
+        tz_name = default_user_timezone()
+        if (move := _parse_move_request(ctx.user_text)) is not None:
+            tool_name = "update_event"
+            request = _resolve_move_request(move, tz_name=tz_name)
+        elif (
+            ctx.registry.get("update_event") is not None
+            and user_message_requests_calendar_move(ctx.user_text)
+            and _move_names_no_event(ctx.user_text)
+        ):
+            return HandlerResult(reply=_MOVE_REFERENCE_QUESTION)
+        else:
+            tool_name = "create_event"
+            request = parse_calendar_create_request(ctx.user_text, tz_name=tz_name)
+        tool = ctx.registry.get(tool_name)
         if request is None or tool is None:
             return None
         if isinstance(request, str):
             return HandlerResult(reply=request)
         content = str(await tool.execute(**request))
         ctx.state.tool_results.append(
-            classify_tool_result("create_event", content, source="deterministic_calendar")
+            classify_tool_result(tool_name, content, source="deterministic_calendar")
         )
         if ctx.tracing_hook is not None:
-            ctx.tracing_hook.record_deterministic_tool("create_event", result=content)
+            ctx.tracing_hook.record_deterministic_tool(tool_name, result=content)
         reply = _approval_user_reply(content) if "APPROVAL_REQUIRED" in content else content
-        return HandlerResult(reply=reply, run_finalize_reply=True, tools_invoked=["create_event"])
+        return HandlerResult(reply=reply, run_finalize_reply=True, tools_invoked=[tool_name])

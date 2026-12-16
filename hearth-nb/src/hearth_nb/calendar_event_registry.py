@@ -146,18 +146,31 @@ def get_stored_calendar_event(event_id: str) -> StoredCalendarEvent | None:
     with _LOCK:
         conn = _connection()
         row = conn.execute(
-            "SELECT title, start_iso, end_iso, calendar, location, notes "
+            "SELECT event_id, title, start_iso, end_iso, calendar, location, notes "
             "FROM hearth_calendar_events WHERE event_id=?",
             (eid,),
         ).fetchone()
-    if row is None:
-        return None
+    return _event_from_row(row) if row is not None else None
+
+
+def list_stored_calendar_events() -> list[StoredCalendarEvent]:
+    """Return snapshots of events Hearth created."""
+    with _LOCK:
+        rows = _connection().execute(
+            "SELECT event_id, title, start_iso, end_iso, calendar, location, notes "
+            "FROM hearth_calendar_events ORDER BY start_iso, event_id"
+        ).fetchall()
+    return [_event_from_row(row) for row in rows]
+
+
+def _event_from_row(row: tuple[str, str, str, str, str | None, str | None, str | None]) -> StoredCalendarEvent:
+    event_id, title, start, end, calendar, location, notes = row
     return StoredCalendarEvent(
-        event_id=eid,
-        title=str(row[0]),
-        start=datetime.fromisoformat(str(row[1])),
-        end=datetime.fromisoformat(str(row[2])),
-        calendar=str(row[3]) if row[3] else None,
-        location=str(row[4]) if row[4] else None,
-        notes=str(row[5]) if row[5] else None,
+        event_id=event_id,
+        title=title,
+        start=datetime.fromisoformat(start),
+        end=datetime.fromisoformat(end),
+        calendar=calendar or None,
+        location=location or None,
+        notes=notes or None,
     )
