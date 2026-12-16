@@ -3,9 +3,49 @@
 set -euo pipefail
 MODEL_DIR="${HEARTH_NB_WHISPER_MODEL_DIR:-$HOME/.hearth/models}"
 MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-$MODEL_DIR/ggml-base.en.bin}"
-MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
-command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh" >&2; exit 1; }
-command -v whisper-cli >/dev/null || brew install whisper-cpp
-mkdir -p "$MODEL_DIR"
-[[ -f "$MODEL_FILE" ]] || curl -fL --retry 3 -o "$MODEL_FILE" "$MODEL_URL"
-printf '\nexport HEARTH_NB_VOICE_ENABLED=1\nexport HEARTH_NB_WHISPER_MODEL="%s"\n' "$MODEL_FILE"
+MODEL_NAME="${MODEL_FILE##*/}"
+
+# SHA-256 digests from the upstream Hugging Face LFS objects (HEA-295).
+case "$MODEL_NAME" in
+  ggml-base.en.bin) EXPECTED_SHA256=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002 ;;
+  ggml-small.en.bin) EXPECTED_SHA256=c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d ;;
+  *)
+    printf 'No pinned SHA-256 for %s. Use ggml-base.en.bin or ggml-small.en.bin.\n' "$MODEL_FILE" >&2
+    exit 1
+    ;;
+esac
+
+if [[ ! -f "$MODEL_FILE" && ( -e "$MODEL_FILE" || -L "$MODEL_FILE" ) ]]; then
+  printf 'Expected a regular model file at %s.\n' "$MODEL_FILE" >&2
+  exit 1
+fi
+
+CANDIDATE="$MODEL_FILE"
+if [[ ! -f "$MODEL_FILE" ]]; then
+  DEST_DIR="$(dirname -- "$MODEL_FILE")"
+  mkdir -p -- "$DEST_DIR"
+  TEMP_MODEL="$(mktemp -- "$DEST_DIR/.${MODEL_NAME}.XXXXXX")"
+  trap 'rm -f -- "$TEMP_MODEL"' EXIT
+  MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$MODEL_NAME"
+  curl -fL --retry 3 -o "$TEMP_MODEL" "$MODEL_URL"
+  CANDIDATE="$TEMP_MODEL"
+fi
+
+SHA256_OUTPUT="$(shasum -a 256 < "$CANDIDATE")"
+ACTUAL_SHA256="${SHA256_OUTPUT%% *}"
+if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+  printf 'SHA-256 mismatch for %s (expected %s, got %s).\n' \
+    "$MODEL_FILE" "$EXPECTED_SHA256" "$ACTUAL_SHA256" >&2
+  rm -f -- "$CANDIDATE"
+  exit 1
+fi
+
+if [[ "$CANDIDATE" != "$MODEL_FILE" ]]; then
+  mv -f -- "$CANDIDATE" "$MODEL_FILE"
+fi
+
+if ! command -v whisper-cli >/dev/null; then
+  command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh" >&2; exit 1; }
+  brew install whisper-cpp
+fi
+printf '\nexport HEARTH_NB_VOICE_ENABLED=1\nexport HEARTH_NB_WHISPER_MODEL=%q\n' "$MODEL_FILE"

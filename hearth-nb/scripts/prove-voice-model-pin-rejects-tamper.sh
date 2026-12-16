@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Prove voice setup enforces both model pins offline using local model copies (HEA-295).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE_DIR="${1:-$HOME/.hearth/models}"
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+
+STUB_BIN="$WORK_DIR/bin"
+MODEL_DIR="$WORK_DIR/test models"
+mkdir -p "$STUB_BIN" "$MODEL_DIR"
+
+# Allow only the commands setup needs to verify local files. No brew or curl.
+for utility in shasum perl rm; do
+  ln -s "$(command -v "$utility")" "$STUB_BIN/$utility"
+done
+printf '#!/bin/sh\nexit 0\n' > "$STUB_BIN/whisper-cli"
+chmod +x "$STUB_BIN/whisper-cli"
+
+run_setup() {
+  PATH="$STUB_BIN" BASH_ENV= HEARTH_NB_WHISPER_MODEL_DIR="$MODEL_DIR" \
+    HEARTH_NB_WHISPER_MODEL="$1" "$BASH" "$SCRIPT_DIR/setup-voice-whisper.sh"
+}
+
+for model_name in ggml-base.en.bin ggml-small.en.bin; do
+  model_file="$MODEL_DIR/$model_name"
+  model_override="$model_file"
+  if [[ "$model_name" == ggml-base.en.bin ]]; then
+    model_override="" # Exercise the default model path as well as the override.
+  fi
+
+  printf 'tampered model\n' > "$model_file"
+  if run_setup "$model_override" > "$WORK_DIR/stdout" 2> "$WORK_DIR/stderr"; then
+    printf 'Tampered %s unexpectedly passed verification.\n' "$model_name" >&2
+    exit 1
+  fi
+  if [[ -e "$model_file" || -s "$WORK_DIR/stdout" ]] ||
+    ! grep -Fq 'SHA-256 mismatch' "$WORK_DIR/stderr"; then
+    printf 'Expected %s to be removed with a SHA-256 mismatch and no exports.\n' "$model_name" >&2
+    cat "$WORK_DIR/stderr" >&2
+    exit 1
+  fi
+
+  if [[ ! -f "$SOURCE_DIR/$model_name" ]]; then
+    printf 'Offline verification needs a local copy of %s in %s.\n' "$model_name" "$SOURCE_DIR" >&2
+    exit 1
+  fi
+  cp -- "$SOURCE_DIR/$model_name" "$model_file"
+  run_setup "$model_override" > "$WORK_DIR/stdout"
+  grep -Fxq 'export HEARTH_NB_VOICE_ENABLED=1' "$WORK_DIR/stdout"
+  grep -Fxq "$(printf 'export HEARTH_NB_WHISPER_MODEL=%q' "$model_file")" "$WORK_DIR/stdout"
+  [[ -f "$model_file" ]]
+  rm -f -- "$model_file"
+  printf '%s rejected tampered content and accepted the authentic model.\n' "$model_name"
+done
+
+if run_setup "$MODEL_DIR/custom.bin" > "$WORK_DIR/stdout" 2> "$WORK_DIR/stderr" ||
+  [[ -s "$WORK_DIR/stdout" ]] || ! grep -Fq 'No pinned SHA-256' "$WORK_DIR/stderr"; then
+  printf 'Expected an unpinned model name to fail clearly without exports.\n' >&2
+  exit 1
+fi
+printf 'Unpinned model name rejected.\n'
