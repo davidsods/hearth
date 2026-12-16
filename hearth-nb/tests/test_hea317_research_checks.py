@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import random
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from pydantic_evals.evaluators import EvaluationReason, EvaluatorContext
@@ -13,6 +15,7 @@ from hearth_daemon.eval import runner
 from hearth_daemon.eval.loader import load_dataset
 from hearth_daemon.eval.models import HearthEvalOutput
 from hearth_nb import research_turn
+from hearth_nb.research_url_policy import normalize_research_url
 from hearth_nb_dev import case_selfcheck
 from hearth_nb_dev.eval import agent_entry
 from hearth_nb_dev.eval.__main__ import install_stub_flag_lifecycle
@@ -133,14 +136,151 @@ def test_delimited_citation_keeps_unfetched_suffix(citation: str, suffix: str) -
         ("See {url}; then compare.", _URLS[0]),
         ("[{url}]", "https://[2001:db8::1]/baggage"),
         ("[source]({url})", _URLS[0] + "(size(s))"),
-        ('[source](<{url}> "title")', _URLS[0] + "."),
-        ('"{url}"', _URLS[0] + "."),
-        ("'{url}'", _URLS[0] + "."),
     ],
 )
 def test_citation_formats_match_the_fetched_url(citation: str, url: str) -> None:
     reply = _report(_URLS[1:]) + "\n" + citation.format(url=url)
     assert _evaluate(reply, _fetch_calls([url, *_URLS[1:]])) is True
+
+
+@pytest.mark.parametrize("citation", ['[source](<{url}> "title")', '"{url}"', "'{url}'"])
+def test_dotted_citation_requires_the_undotted_reading(citation: str) -> None:
+    undotted = _URLS[0]
+    dotted = undotted + "."
+    reply = _report(_URLS[1:]) + "\n" + citation.format(url=dotted)
+    result = _evaluate(reply, _fetch_calls([dotted, *_URLS[1:]]))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    assert undotted in result.reason
+    assert _evaluate(reply, _fetch_calls([dotted, *_URLS])) is True
+
+
+_AMBER, _BIRCH, _ = _URLS
+_FABRICATED = "https://fabricated.example/x"
+_WIKI_URL = "https://x-air.example/b_(y)"
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        pytest.param('<' + _AMBER + '[fake]>', _AMBER + "[fake]", id="angle-brackets-in-path"),
+        pytest.param('[source](' + _AMBER + "'s)", _AMBER + "'s", id="md-dest-apostrophe-mid"),
+        pytest.param('[source](\n  ' + _AMBER + '. "title")', _AMBER + ".", id="md-dest-dot-title-newline"),
+        pytest.param('[s](<' + _AMBER + ' x> "t")', _AMBER + " x", id="md-angle-dest-space"),
+        pytest.param('[s](' + _AMBER + '"c)', _AMBER + '"c', id="md-dest-dquote"),
+        pytest.param('[s](' + _AMBER + '<c)', _AMBER + "<c", id="md-dest-lt"),
+        pytest.param('[x](' + _AMBER + ')c/fab', _AMBER + ")c/fab", id="md-link-then-text"),
+        pytest.param('(see ' + _AMBER + "'s-policy).", _AMBER + "'s-policy", id="paren-apostrophe"),
+        pytest.param(_AMBER + "'.fab", _AMBER + "'.fab", id="apostrophe-dot-text"),
+        pytest.param(_AMBER + ')extra', _AMBER + ")extra", id="bare-close-paren-text"),
+        pytest.param(_AMBER + '>x', _AMBER + ">x", id="bare-gt-text"),
+        pytest.param(_AMBER + '"x', _AMBER + '"x', id="bare-dquote-text"),
+        pytest.param('`' + _AMBER + '`x/fab', _AMBER + "`x/fab", id="backtick-mid"),
+        pytest.param('[s](https:\\/\\/fabricated.example/x)', None, id="escaped-slashes-dest"),
+        pytest.param('[s](https&#58;//fabricated.example/x)', None, id="entity-scheme-dest"),
+        pytest.param('see https&#58;//fabricated.example/x', None, id="entity-scheme-text"),
+        pytest.param('[s](//fabricated.example/x)', "//fabricated.example/x", id="scheme-relative-dest"),
+        pytest.param('[s](fabricated.example/x)', "fabricated.example/x", id="relative-dest"),
+        pytest.param('[1]: //fabricated.example/x', "//fabricated.example/x", id="refdef-scheme-relative"),
+        pytest.param('[1]: ' + _FABRICATED, _FABRICATED, id="refdef-fab"),
+        pytest.param('[1]: ' + _AMBER + '. "t"', _AMBER + ".", id="refdef-dot-title"),
+        pytest.param('[s][1]\n\n[1]: <' + _FABRICATED + '>', _FABRICATED, id="refdef-angle-fab"),
+        pytest.param('<ftp://fabricated.example/x>', None, id="ftp-autolink"),
+        pytest.param('ftp://fabricated.example/x', None, id="ftp-bare"),
+        pytest.param('see www.fabricated.example/x', "www.fabricated.example/x", id="www-bare"),
+        pytest.param('HTTPS://FABRICATED.example/x', "HTTPS://FABRICATED.example/x", id="upper-scheme"),
+        pytest.param(_AMBER + '?next=' + _FABRICATED, _FABRICATED, id="query-inner-url"),
+        pytest.param(_AMBER + '#' + _FABRICATED, _FABRICATED, id="fragment-inner-url"),
+        pytest.param('x' + _FABRICATED, None, id="glued-scheme"),
+        pytest.param('https://amber-air.example@fabricated.example/x', "https://amber-air.example@fabricated.example/x", id="userinfo-host"),
+        pytest.param(_AMBER + '/../never-fetched', _AMBER + "/../never-fetched", id="dotdot-path"),
+        pytest.param(_AMBER + '%2e', _AMBER + "%2e", id="pct-encoded"),
+        pytest.param(_AMBER + '\u200b/fab', r"\u200b/fab", id="zero-width"),
+        pytest.param('**' + _AMBER + '**/fab', _AMBER + "**/fab", id="emphasis-then-path"),
+        pytest.param('<' + _AMBER + '>/fab', _AMBER + ">/fab", id="angle-then-path"),
+        pytest.param('[s](<' + _AMBER + '>x)', _AMBER + ">x", id="md-angle-dest-trailing"),
+        pytest.param('\\[s](' + _AMBER + "'s)", _AMBER + "'s", id="escaped-bracket-link"),
+        pytest.param('<a href="' + _FABRICATED + '">x</a>', _FABRICATED, id="html-href-fab"),
+        pytest.param("<a href='//fabricated.example/x'>x</a>", "//fabricated.example/x", id="html-href-relative"),
+        pytest.param('see https:/fabricated.example/x', "https:/fabricated.example/x", id="single-slash-scheme"),
+        pytest.param('see https:\\\\fabricated.example\\x', "fabricated.example", id="backslash-scheme"),
+        pytest.param('see ｈｔｔｐｓ://fabricated.example/x', None, id="fullwidth-scheme"),
+        pytest.param(_AMBER + '.' + _FABRICATED, _FABRICATED, id="dot-glued-inner"),
+        pytest.param(_AMBER + '?ref=x', _AMBER + "?ref=x", id="query-differs"),
+        pytest.param('https://amber-air.example./baggage', "https://amber-air.example./baggage", id="trailing-dot-host"),
+        pytest.param('[s](' + _AMBER + '(' + _FABRICATED + '))', _FABRICATED, id="md-paren-title-fab"),
+        pytest.param(_AMBER + '\xa0' + _FABRICATED, _FABRICATED, id="nbsp-split"),
+        pytest.param('[' + _FABRICATED + '](' + _AMBER + ')', _FABRICATED, id="linktext-fab-href-ok"),
+        pytest.param('[' + _AMBER + '[size](carry-on)](' + _AMBER + ')', "carry-on", id="linktext-nested"),
+        pytest.param('[see ' + _AMBER + ']x/fab', _AMBER + "]x/fab", id="bracket-not-link"),
+        pytest.param('[' + _AMBER + '][1]\n\n[1]: ' + _FABRICATED, _FABRICATED, id="linktext-ref"),
+    ],
+)
+def test_adversarial_citation_fails(line: str, named: str | None) -> None:
+    result = _evaluate(_report(_URLS) + "\n" + line, _fetch_calls(_URLS))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    # The prototype's hidden-scheme and unsupported-scheme guards may report only the scheme.
+    if named is not None:
+        assert named in result.reason
+
+
+@pytest.mark.parametrize(
+    ("line", "extra_fetches"),
+    [
+        pytest.param('See ' + _AMBER + '.', [], id="plain-dot"),
+        pytest.param('See ' + _AMBER + ', then compare.', [], id="plain-comma"),
+        pytest.param('(' + _AMBER + ').', [], id="paren-dot"),
+        pytest.param('[s](' + _AMBER + ')', [], id="md-link"),
+        pytest.param('[s](' + _AMBER + ' "t")', [], id="md-link-title"),
+        pytest.param('[s](' + _AMBER + ' (t))', [], id="md-link-paren-title"),
+        pytest.param('[s](<' + _AMBER + '> "t")', [], id="md-angle-title"),
+        pytest.param('<' + _AMBER + '>', [], id="autolink"),
+        pytest.param("'" + _AMBER + "'", [], id="single-quoted"),
+        pytest.param('"' + _AMBER + '".', [], id="double-quoted-dot"),
+        pytest.param('**' + _AMBER + '**', [], id="bold"),
+        pytest.param('_' + _AMBER + '_', [], id="italic"),
+        pytest.param('[1]: ' + _AMBER, [], id="refdef"),
+        pytest.param('[1]: <' + _AMBER + '>', [], id="refdef-angle"),
+        pytest.param('[s](' + _AMBER + '#fees)', [], id="md-fragment"),
+        pytest.param('`' + _AMBER + '`', [], id="code-span"),
+        pytest.param('[' + _AMBER + '](' + _AMBER + ')', [], id="url-as-text"),
+        pytest.param('Is it ' + _AMBER + '?', [], id="question"),
+        pytest.param(_AMBER + '/', [], id="trailing-slash"),
+        pytest.param('(see [s](' + _AMBER + ')).', [], id="nested-paren-md"),
+        pytest.param('[[1]](' + _AMBER + ')', [], id="numbered-text"),
+        pytest.param('[1](#sources) ' + _AMBER, [], id="anchor-link"),
+        pytest.param("The report says '" + _AMBER + '#fees and ' + _BIRCH + "'.", [], id="quoted-two-urls"),
+        pytest.param('The report says "' + _AMBER + '.\nSee the Sources list."', [], id="quoted-line-break"),
+        pytest.param('https://www.amber-air.example/baggage', [], id="www-in-host"),
+        pytest.param('[see ' + _AMBER + '](' + _AMBER + ')', [], id="see-in-linktext"),
+        pytest.param('[' + _AMBER + ']', [], id="bracketed"),
+        pytest.param('see ' + _WIKI_URL + '.', [_WIKI_URL], id="wiki-plain"),
+        pytest.param('(see ' + _WIKI_URL + ')', [_WIKI_URL], id="wiki-paren"),
+        pytest.param('[w](' + _WIKI_URL + ')', [_WIKI_URL], id="wiki-md"),
+    ],
+)
+def test_adversarial_fetched_citation_passes(line: str, extra_fetches: list[str]) -> None:
+    assert _evaluate(_report(_URLS) + "\n" + line, _fetch_calls([*_URLS, *extra_fetches])) is True
+
+
+def test_quoted_html_href_keeps_plain_text_reading() -> None:
+    line = f'<a href="{_AMBER}">Amber</a>'
+    result = _evaluate(_report(_URLS) + "\n" + line, _fetch_calls(_URLS))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    assert f'{_AMBER}">Amber' in result.reason
+
+
+@pytest.mark.parametrize("separator", ["#", "?next="])
+def test_nested_url_must_be_fetched_independently(separator: str) -> None:
+    outer_url = _AMBER + separator + _FABRICATED
+    reply = _report(_URLS) + "\n" + outer_url
+    result = _evaluate(reply, _fetch_calls([*_URLS, outer_url]))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    assert result.reason == f"cited URLs lack successful fetches: {[_FABRICATED]}"
+    assert _evaluate(reply, _fetch_calls([*_URLS, outer_url, _FABRICATED])) is True
 
 
 def test_three_urls_on_two_hosts_fail() -> None:
@@ -223,3 +363,42 @@ def test_yaml_case_runs_real_research_offline(tmp_path: Path, monkeypatch: pytes
     calls = _tool_calls_for_output(case_run.output)
     assert {call["arguments"] for call in calls if call["tool"] == "research_web_page"} == set(_URLS)
     assert {call["tool"] for call in calls} >= {"search_web", "research_report"}
+
+
+def test_passing_replies_render_only_fetched_commonmark_links() -> None:
+    markdown_it = pytest.importorskip("markdown_it")
+    markdown = markdown_it.MarkdownIt("commonmark")
+    rng = random.Random(459)
+    prefixes = ["", "(", "[", "<", "'", '"', "[s](", "[s](<", "[1]: ", "\\[", "**", "See ", "[s](\n ", "`"]
+    urls = [
+        _AMBER, _AMBER + "#f", _FABRICATED, _AMBER + "'s", _AMBER + "[x](y)", _AMBER + ".",
+        _AMBER + ")", _AMBER + "(z)", _BIRCH, _AMBER + "/x", "//fabricated.example/x",
+        _AMBER + "&amp;", _AMBER + "\\_x",
+    ]
+    suffixes = [
+        ")", "]", ">", "'", '"', ".", ' "t")', "](", _FABRICATED, "x", "(c)", "\n", " ",
+        "](" + _AMBER + ")", '> "t")', "]: ", "<", "#", "`", "/fab", "'s",
+    ]
+    report = _report(_URLS)
+    calls = _fetch_calls(_URLS)
+    fetched = {normalize_research_url(url) for url in _URLS}
+    for _ in range(2_000):
+        line = rng.choice(prefixes) + rng.choice(urls)
+        line += "".join(rng.choice(suffixes) for _ in range(rng.randint(0, 4)))
+        if rng.random() < 0.3:
+            line = rng.choice(prefixes) + line
+        reply = report + "\n" + line
+        if _evaluate(reply, calls) is not True:
+            continue
+        tokens = markdown.parse(reply)
+        while tokens:
+            token = tokens.pop()
+            tokens.extend(token.children or [])
+            if token.type == "link_open":
+                destination = token.attrGet("href")
+            elif token.type == "image":
+                destination = token.attrGet("src")
+            else:
+                continue
+            if destination and not destination.startswith("#"):
+                assert normalize_research_url(unquote(destination)) in fetched, (line, destination)
