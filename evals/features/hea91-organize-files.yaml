@@ -31,6 +31,7 @@ cases:
     inputs:
       prompt: "organize my Downloads"
     metadata:
+      HEARTH_NB_ORGANIZE_FILES_ENABLED: "0"
       nb_mock_full_turn: true
       mock_call_tools: []
       mock_reply: "I can't organize your Downloads folder right now, but I can help search your Downloads folder."
