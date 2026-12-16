@@ -205,6 +205,7 @@ def test_scope_only_grants_subresources_when_navigation_reaches_the_route() -> N
     scope = BrowserHostScope(user_turn_text=f"open {start}")
     assert scope.note_open(start) is None
     assert scope.allow_top_level_request(start)
+    assert not scope.allow_top_level_request(start)
     with user_egress_tool("browser_open", declared_hosts=("shop.example",)):
         assert scope.allow_redirect_hop(start, pending)
         assert not scope.may_request_host("cdn.shop.example")
@@ -265,6 +266,7 @@ class _MockRequest:
 class _MockPage:
     def __init__(self) -> None:
         self.closed = False
+        self.main_frame = object()
         self._handlers: dict[str, list[object]] = {}
 
     def on(self, event: str, handler: object) -> None:
@@ -291,6 +293,9 @@ class _MockContext:
         self.events.append("route")
         self.route_pattern = pattern
         self.route_handler = handler
+
+    async def route_web_socket(self, pattern: str, handler: object) -> None:
+        self.events.append("route_web_socket")
 
     def on(self, event: str, handler: object) -> None:
         if event == "page":
@@ -324,7 +329,9 @@ async def _dispatch(
     tool: str = "browser_open",
 ) -> _MockRoute:
     route = _MockRoute()
-    await dispatch_browser_route(route, request, scope=scope, tool=tool, record_redirect=lambda *_: None)
+    await dispatch_browser_route(
+        route, request, scope=scope, tool=tool, navigation_frame=None, record_redirect=lambda *_: None,
+    )
     return route
 
 
@@ -374,6 +381,7 @@ def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
 
     asyncio.run(_run())
     assert stale.closed is True
+    assert ctx.events.index("route_web_socket") < ctx.events.index("new_page")
     assert ctx.events.index("route") < ctx.events.index("new_page")
     assert ctx.new_page_calls == 1
     assert launched_dirs

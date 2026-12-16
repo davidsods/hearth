@@ -8,12 +8,19 @@ returned to the backend for authorization before it starts the next request.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 from hearth_nb.browser.egress_log import log_browser_request_host
-from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.browser.scope import (
+    MAX_REDIRECT_HOPS,
+    READ_ONLY_NAVIGATION_REFUSAL,
+    BrowserHostScope,
+    navigation_url,
+)
 from hearth_nb.egress_hosts import host_from_https_url
 
 logger = logging.getLogger(__name__)
@@ -25,20 +32,36 @@ _BLOCKED_RESOURCE_TYPES = frozenset({"websocket", "eventsource", "media", "other
 _ALLOWED_HOST_SCOPED_TYPES = frozenset({"document", "stylesheet", "image", "font", "script"})
 
 
-def _is_about_blank(url: str) -> bool:
-    text = (url or "").strip().lower()
-    if text in {"about:blank", "about:blank/"}:
-        return True
-    parsed = urlparse(text)
-    return parsed.scheme == "about" and (parsed.path or "").strip("/") == "blank"
-
-
-def _request_scheme_allowed_when_scoped(url: str) -> bool:
-    parsed = urlparse((url or "").strip())
-    scheme = (parsed.scheme or "").lower()
-    if scheme in {"http", "https"}:
-        return bool(parsed.hostname)
-    return _is_about_blank(url)
+def _redirect_target(url: str, location: str) -> str:
+    location = location.strip()
+    if not location:
+        return ""
+    path, *suffix = re.split(r"([?#])", location, maxsplit=1)
+    path = path.replace("\\", "/")
+    if path.startswith("//"):
+        path = "//" + path.lstrip("/")
+    location = path + "".join(suffix)
+    try:
+        parts = urlsplit(location)
+        if (parts.scheme or location.startswith("//")) and not parts.netloc:
+            return ""
+    except ValueError:
+        return ""
+    base = urlsplit(url)
+    path, query = parts.path, parts.query
+    if not parts.netloc:
+        # Let navigation_url handle both literal and percent-encoded dot segments.
+        if not path:
+            path = base.path
+            if "?" not in location.partition("#")[0]:
+                query = base.query
+        elif not path.startswith("/"):
+            path = base.path.rpartition("/")[0] + "/" + path
+    resolved = urlunsplit((parts.scheme or base.scheme, parts.netloc or base.netloc, path, query, ""))
+    target = navigation_url(resolved)
+    if target and "#" in location:
+        target += "#" + parts.fragment
+    return target
 
 
 def resource_type_label(request: Any) -> str:
@@ -71,6 +94,7 @@ async def dispatch_browser_route(
     *,
     scope: BrowserHostScope | None,
     tool: str,
+    navigation_frame: Any,
     record_redirect: Callable[[Any, str], None],
 ) -> None:
     deny = should_abort_request(request, scope=scope)
@@ -83,40 +107,70 @@ async def dispatch_browser_route(
 
     req_url = str(getattr(request, "url", "") or "")
 
-    if _is_about_blank(req_url):
+    if req_url.lower().rstrip("/") == "about:blank":  # Local browser document, no network fetch.
         await route.continue_()
         return
-    if scope is None or not _request_scheme_allowed_when_scoped(req_url):
+    current = navigation_url(req_url)
+    host = host_from_https_url(current)
+    if scope is None or not host:
         await route.abort("blockedbyclient")
         return
 
-    host = host_from_https_url(req_url)
     try:
-        main_frame = request.is_navigation_request() and request.frame.parent_frame is None
+        frame = request.frame if request.is_navigation_request() else None
     except Exception:  # Playwright may not have a frame for an early navigation.
         await route.abort("blockedbyclient")
         return
+    main_frame = frame is not None and frame.parent_frame is None
     if main_frame:
-        if not host or not scope.allow_top_level_request(req_url):
+        if frame is not navigation_frame or not scope.allow_top_level_request(req_url):
             await route.abort("blockedbyclient")
             return
-        log_browser_request_host(tool, host)
-        try:
-            response = await route.fetch(max_redirects=0)
-            location = response.headers.get("location")
-            if 300 <= response.status < 400 and location:
-                record_redirect(request, urljoin(req_url, location))
-                await route.fulfill(status=200, content_type="text/html", body="")
-            else:
-                await route.fulfill(response=response)
-        except Exception:  # A failed fetch must terminate the pending goto.
-            await route.abort("failed")
-        return
-    if not host or not scope.may_request_host(host):
+    elif not scope.may_request_host(host):
         await route.abort("blockedbyclient")
         return
-    log_browser_request_host(tool, host)
-    await route.continue_()
+
+    fetch_options: dict[str, Any] = {"max_redirects": 0}
+    try:
+        for hop in range(MAX_REDIRECT_HOPS + 1):
+            log_browser_request_host(tool, host)
+            response = await route.fetch(**fetch_options)
+            try:
+                if not 300 <= response.status < 400:
+                    await route.fulfill(response=response)
+                    return
+                target = _redirect_target(current, response.headers.get("location", ""))
+                next_host = host_from_https_url(target)
+                if not next_host:
+                    await route.abort("blockedbyclient")
+                    return
+                if main_frame:
+                    record_redirect(request, target)
+                    await route.fulfill(status=200, content_type="text/html", body="")
+                    return
+                if (
+                    hop == MAX_REDIRECT_HOPS
+                    or not scope.may_request_host(next_host)
+                    or (current.startswith("https:") and target.startswith("http:"))
+                ):
+                    await route.abort("blockedbyclient")
+                    return
+            finally:
+                with suppress(Exception):  # The context may close before disposal.
+                    await response.dispose()
+            if hop == 0:
+                # Recompute the destination's cookies and Host in the request context.
+                origin_headers = {"host", "cookie", "authorization", "proxy-authorization"}
+                headers = {"accept": "*/*"}
+                headers.update({
+                    name: value for name, value in request.headers.items()
+                    if name.lower() not in origin_headers
+                })
+                fetch_options["headers"] = headers
+            current, host = target, next_host
+            fetch_options["url"] = current
+    except Exception:  # A failed fetch must terminate the pending route.
+        await route.abort("failed")
 
 
 async def close_unexpected_page(page: Any, *, primary_page: Any | None) -> None:

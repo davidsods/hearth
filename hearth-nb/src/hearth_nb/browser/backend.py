@@ -22,13 +22,12 @@ from hearth_nb.browser.route_policy import (
     close_unexpected_page,
     dispatch_browser_route,
 )
-from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _NAV_TIMEOUT_MS = 25_000
 _MAX_PAGE_BYTES = 2_000_000
-_MAX_REDIRECT_HOPS = 5
 
 _TEST_BACKEND: BrowserBackend | None = None
 
@@ -157,6 +156,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.page: BrowserPageState | None = None
         self._active_tool = "browser_open"
         self._scope: BrowserHostScope | None = None
+        self._navigation_frame: Any = None
         self._pending_redirects: dict[Any, str] = {}
         self._route_policy_installed = False
         self._popup_handler_installed = False
@@ -223,9 +223,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 request,
                 scope=self._scope,
                 tool=self._tool_name(),
+                navigation_frame=self._navigation_frame,
                 record_redirect=self._pending_redirects.__setitem__,
             )
 
+        async def _block_web_socket(route: Any) -> None:
+            await route.close()
+
+        await self._context.route_web_socket("**/*", _block_web_socket)
         await self._context.route("**/*", _route)
         self._route_policy_installed = True
 
@@ -294,6 +299,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if self._primary_page_closed():
                 await self._new_primary_page()
             assert self._page is not None
+            self._navigation_frame = self._page.main_frame
             try:
                 return await self._page.goto(
                     url,
@@ -304,6 +310,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 last_exc = exc
                 if not self._looks_like_closed_page_error(exc):
                     raise
+            finally:
+                self._navigation_frame = None
         assert last_exc is not None
         raise last_exc
 
@@ -318,16 +326,25 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if boot:
                 return boot
             current = url
-            for hop in range(_MAX_REDIRECT_HOPS + 1):
+            for hop in range(MAX_REDIRECT_HOPS + 1):
                 self._pending_redirects = {}
+                previous_page = self._page
+                previous_url = previous_page.url
                 response = await self._goto_with_recovery(current)
+                if response is None:
+                    if (
+                        hop == 0 and self.page is not None and self._page is previous_page
+                        and scope.is_fragment_navigation(previous_url, self._page.url)
+                    ):
+                        break
+                    return page_fetch_failed_tool_message(url)
                 if not scope.note_redirect_chain(_redirect_chain_urls(response)) or response.status >= 400:
                     return page_fetch_failed_tool_message(url)
                 # A retry may have replaced the request initially sent by goto.
                 target = self._pending_redirects.get(response.request)
                 if target is None:
                     break
-                if hop == _MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
+                if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
                     return page_fetch_failed_tool_message(url)
                 current = target
 

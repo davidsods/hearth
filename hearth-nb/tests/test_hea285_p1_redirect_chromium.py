@@ -1,9 +1,10 @@
-"""Real Chromium coverage for pre-send main-frame enforcement."""
+"""Real Chromium coverage for pre-send browser network enforcement."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import ssl
 import subprocess
@@ -17,9 +18,6 @@ import pytest
 from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
-
-pytest.importorskip("playwright")
-from playwright.async_api import Error, async_playwright
 
 
 class _Server(ThreadingHTTPServer):
@@ -43,7 +41,8 @@ class _Handler(BaseHTTPRequestHandler):
         if status is None:
             return  # Close the connection without a response.
         self.send_response(status)
-        self.send_header("Content-Type", "text/html")
+        if "Content-Type" not in headers:
+            self.send_header("Content-Type", "text/html")
         for name, value in headers.items():
             self.send_header(name, value)
         self.end_headers()
@@ -98,12 +97,18 @@ def tls(tmp_path):
 
 @asynccontextmanager
 async def _browser():
+    unavailable = pytest.fail if os.environ.get("HEARTH_REQUIRE_CHROMIUM") == "1" else pytest.skip
+    try:
+        from playwright.async_api import Error, async_playwright
+    except ImportError as exc:
+        unavailable(f"Playwright is unavailable: {exc}")
     async with async_playwright() as playwright:
         try:
             chromium = await playwright.chromium.launch()
         except Error as exc:
-            pytest.skip(f"Chromium cannot launch: {exc}")
+            unavailable(f"Chromium cannot launch: {exc}")
         backend = PlaywrightBrowserBackend()
+        # Supply the test context on both platforms, with local TLS fixtures enabled.
         backend._playwright = playwright
         backend._context = await chromium.new_context(
             ignore_https_errors=True, accept_downloads=False, service_workers="block",
@@ -226,5 +231,164 @@ def test_fetch_error_discards_previous_content_and_blanks_page(serve):
             result = await backend.open_url(fail, tool="browser_open", scope=scope)
             _assert_blank(backend, result, fail)
             assert server.hits["/fail"] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("hold_path, primary_hits", [("page", 0), ("hold.js", 1)])
+def test_popup_cannot_use_the_primary_navigation_grant(serve, hold_path, primary_hits):
+    server = serve()
+    start = f"{server.url}/page"
+    server.pages["/page"] = (200, {}, '<p>Primary</p><script defer src="/hold.js"></script>')
+    server.pages["/hold.js"] = (200, {"Content-Type": "application/javascript"}, "")
+
+    async def run():
+        async with _browser() as backend:
+            await backend._ensure_primary_page()
+            page = backend._page
+            reached_route, release_route = asyncio.Event(), asyncio.Event()
+            async with page.expect_popup() as new_page:
+                await page.evaluate("() => { window.open('about:blank'); }")
+            popup = await new_page.value
+
+            async def hold(route):
+                reached_route.set()
+                await release_route.wait()
+                await route.fallback()
+
+            await page.route(f"**/{hold_path}", hold)
+            opening = asyncio.create_task(backend.open_url(start, tool="browser_open", scope=_scope(start)))
+            try:
+                await asyncio.wait_for(reached_route.wait(), timeout=5)
+                assert not opening.done()
+                async with popup.expect_event("requestfailed", predicate=lambda req: req.url == start, timeout=5000):
+                    await popup.evaluate("url => { location.href = url; }", start)
+                assert server.hits["/page"] == primary_hits
+            finally:
+                release_route.set()
+                result = await opening
+            assert isinstance(result, BrowserPageState)
+            assert result.text == "Primary"
+            assert server.hits["/page"] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("location", [None, " ", "http://", "file:///tmp/page"])
+def test_unusable_redirect_discards_body(serve, location):
+    server = serve()
+    start = f"{server.url}/start"
+    headers = {} if location is None else {"Location": location}
+    server.pages["/start"] = (302, headers, "Do not return this body")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
+            _assert_blank(backend, result, start)
+            assert server.hits == {"/start": 1}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["/nested/.././page", "/nested/%2e%2E/.%2e/%2E/page"])
+def test_dot_segments_and_fragment_only_navigation(serve, path):
+    server = serve()
+    start = f"{server.url}{path}"
+    server.pages["/page"] = (200, {}, '<p id="part">Same document</p>')
+
+    async def run():
+        async with _browser() as backend:
+            scope = _scope(start)
+            first = await backend.open_url(start, tool="browser_open", scope=scope)
+            assert isinstance(first, BrowserPageState)
+            assert first.url == f"{server.url}/page"
+            await backend._page.wait_for_load_state("load")
+            hits = server.hits.copy()
+            result = await backend.open_url(start + "#part", tool="browser_open", scope=scope)
+            assert isinstance(result, BrowserPageState)
+            assert result.url == f"{server.url}/page#part"
+            assert result.text == first.text == "Same document"
+            assert server.hits == hits and hits["/page"] == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("user_host, request_host", [
+    ("faß.shop.example", "XN--FA-HIA.SHOP.EXAMPLE"),
+    ("xn--fa-hia.shop.example", "faß.shop.example"),
+])
+def test_idn_user_turn_and_request_match_without_authorizing_other_hosts(user_host, request_host):
+    url = f"https://{request_host}/page"
+    scope = _scope(f"https://{user_host}/")
+    assert scope.allowed_hosts() == {"xn--fa-hia.shop.example"}
+    assert scope.note_open(url) is None
+    assert scope.allow_top_level_request(url)
+    assert scope.may_request_host("faß.shop.example")
+    assert not scope.may_request_host("shop.example")
+    assert not scope.may_open_url("https://fass.shop.example/")[0]
+
+
+@pytest.mark.parametrize("tag", ['<img src="/asset">', '<iframe src="/asset"></iframe>',
+                                 '<script src="/asset"></script>'])
+def test_subresource_redirect_to_unnamed_host_is_never_sent(serve, tag):
+    allowed, refused = serve(), serve(1)
+    start = f"{allowed.url}/page"
+    allowed.pages["/page"] = (200, {}, f"<p>Page</p>{tag}")
+    allowed.pages["/asset"] = (302, {"Location": f"{refused.url}/target"}, "")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
+            assert isinstance(result, BrowserPageState)
+            await backend._page.wait_for_load_state("load")
+            assert allowed.hits["/asset"] == 1
+            assert not refused.hits
+
+    asyncio.run(run())
+
+
+def test_stylesheet_redirect_to_named_host_applies(serve):
+    page_server, css_server = serve(), serve(1)
+    start = f"{page_server.url}/page"
+    css = f"{css_server.url}/style.css"
+    page_server.pages["/page"] = (200, {}, '<link rel="stylesheet" href="/asset"><p>Styled</p>')
+    page_server.pages["/asset"] = (302, {"Location": "nested/%2e%2e/../css//middle"}, "")
+    page_server.pages["/css//middle"] = (307, {"Location": css}, "")
+    css_server.pages["/style.css"] = (200, {"Content-Type": "text/css"}, "p { color: rgb(1, 2, 3); }")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start, css))
+            assert isinstance(result, BrowserPageState)
+            await backend._page.wait_for_load_state("load")
+            assert await backend._page.locator("p").evaluate("el => getComputedStyle(el).color") == "rgb(1, 2, 3)"
+            assert page_server.hits["/asset"] == page_server.hits["/css//middle"] == css_server.hits["/style.css"] == 1
+
+    asyncio.run(run())
+
+
+def test_websockets_are_refused_in_primary_page_and_popup(serve):
+    allowed, refused = serve(), serve(1)
+    start = f"{allowed.url}/page"
+    allowed.pages["/page"] = (200, {}, "<p>Page</p>")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
+            assert isinstance(result, BrowserPageState)
+            async with backend._page.expect_popup() as new_page:
+                await backend._page.evaluate("() => { window.open('about:blank'); }")
+            for page in (backend._page, await new_page.value):
+                for server in (allowed, refused):
+                    outcome = await page.evaluate("""url => new Promise(resolve => {
+                        const socket = new WebSocket(url);
+                        socket.onopen = () => resolve('open');
+                        socket.onclose = () => resolve('closed');
+                        setTimeout(() => resolve('timed out'), 5000);
+                    })""", server.url.replace("http://", "ws://") + "/socket")
+                    assert outcome == "closed"
+                await page.close()
+            assert allowed.hits["/socket"] == 0
+            assert not refused.hits
 
     asyncio.run(run())
