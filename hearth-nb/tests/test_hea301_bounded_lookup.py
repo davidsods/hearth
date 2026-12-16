@@ -1,8 +1,12 @@
-"""Static checks for the Mail draft lookup and script boundary."""
+"""Synthetic and static checks for the Mail draft lookup and script boundary."""
 
 import ast
 import inspect
 import re
+import shutil
+import subprocess
+
+import pytest
 
 from hearth_nb.mail import draft_jxa, drafts
 from hearth_nb.mail.draft_jxa import SAVE_DRAFT_JXA, assert_draft_jxa_never_transmits
@@ -82,11 +86,57 @@ def test_every_message_iteration_in_the_script_is_capped():
 def test_inboxes_are_queried_before_other_mailboxes():
     script = SAVE_DRAFT_JXA
     assert script.index("lookup(inbox)") < script.index("Mail.accounts()")
-    assert script.index("/^inbox$/i.test(mailbox.name())") < script.index("if (isInbox)")
-    inbox_branch = re.search(r"if \(isInbox\) \{\s*original = lookup\(mailbox\);", script)
-    assert inbox_branch is not None
-    assert inbox_branch.start() < script.index("lookup(remaining[i])")
-    assert re.search(r"} else \{\s*remaining\.push\(mailbox\);", script)
+    passes = re.search(
+        r"for \(var pass = 0; pass < 2; pass\+\+\) \{\s*var inboxesOnly = pass === 0;",
+        script,
+    )
+    assert passes is not None
+    body_start = script.index("{", passes.start())
+    body = script[body_start:_region_end(script, body_start, "}")]
+    assert body.index("/^inbox$/i.test(mailbox.name())") < body.index("if (isInbox !== inboxesOnly)")
+    assert re.search(
+        r"if \(isInbox !== inboxesOnly\) \{\s*continue;\s*\}\s*original = lookup\(mailbox\);",
+        body,
+    )
+    assert script.count("original = lookup(") == 2
+
+
+@pytest.mark.parametrize("mode", ["whose", "fallback"])
+def test_finds_archive_message_with_offline_second_account(mode):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is required for the synthetic Mail lookup")
+
+    fixture = """
+const assert = require('node:assert/strict');
+const fallback = process.argv[2] === 'fallback';
+const target = {id: () => 42};
+function unsupported() {
+  throw new Error('Message lookup unsupported');
+}
+function mailbox(name, messages) {
+  messages.whose = fallback ? unsupported : ({id}) => () =>
+    messages.filter(message => message.id() === id);
+  messages.byId = unsupported;
+  return {name: () => name, messages};
+}
+const fakeMail = {
+  inbox: () => mailbox('INBOX', []),
+  accounts: () => [
+    {mailboxes: () => [mailbox('Archive', [target])]},
+    {mailboxes: () => { throw new Error('Account offline'); }},
+  ],
+};
+assert.equal(findMessage(fakeMail, '42'), target);
+"""
+    result = subprocess.run(
+        [node, "-", mode],
+        input=SAVE_DRAFT_JXA + fixture,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_draft_script_uses_only_argv_json_and_cannot_transmit():

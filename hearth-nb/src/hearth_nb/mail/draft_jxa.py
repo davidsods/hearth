@@ -69,37 +69,47 @@ function findMessage(Mail, targetId) {
     // Continue with the account mailboxes if the application inbox is unavailable.
   }
 
-  var remaining = [];
-  var mailboxCount = 0; // The application inbox was already checked above.
-  var accounts = Mail.accounts();
-  for (var a = 0; a < accounts.length && a < MAX_MAILBOXES && mailboxCount < MAX_MAILBOXES; a++) {
-    var mailboxes = accounts[a].mailboxes();
-    for (var b = 0; b < mailboxes.length && mailboxCount < MAX_MAILBOXES; b++) {
-      var mailbox = mailboxes[b];
-      mailboxCount++;
-      if (mailbox === inbox) {
+  var accounts;
+  try {
+    accounts = Mail.accounts();
+  } catch (e) {
+    return null;
+  }
+
+  // Account availability can change between passes. Share one lookup budget.
+  var remainingLookups = MAX_MAILBOXES;
+  for (var pass = 0; pass < 2; pass++) {
+    var inboxesOnly = pass === 0;
+    var mailboxCount = 0; // The application inbox was already checked above.
+    for (var a = 0; a < accounts.length && a < MAX_MAILBOXES && mailboxCount < MAX_MAILBOXES; a++) {
+      var mailboxes;
+      try {
+        mailboxes = accounts[a].mailboxes();
+      } catch (e) {
+        // Skip accounts whose mailboxes are unavailable.
         continue;
       }
-      var isInbox = false;
-      try {
-        isInbox = /^inbox$/i.test(mailbox.name());
-      } catch (e) {
-        // Keep unnamed mailboxes eligible for the second pass.
-      }
-      if (isInbox) {
+      for (var b = 0; b < mailboxes.length && mailboxCount < MAX_MAILBOXES; b++) {
+        var mailbox = mailboxes[b];
+        mailboxCount++;
+        if (mailbox === inbox) {
+          continue;
+        }
+        var isInbox = false;
+        try {
+          isInbox = /^inbox$/i.test(mailbox.name());
+        } catch (e) {
+          // Keep unnamed mailboxes eligible for the second pass.
+        }
+        if (isInbox !== inboxesOnly) {
+          continue;
+        }
         original = lookup(mailbox);
-        if (original) {
+        remainingLookups--;
+        if (original || remainingLookups === 0) {
           return original;
         }
-      } else {
-        remaining.push(mailbox);
       }
-    }
-  }
-  for (var i = 0; i < remaining.length; i++) {
-    original = lookup(remaining[i]);
-    if (original) {
-      return original;
     }
   }
   return null;
