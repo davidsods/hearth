@@ -79,8 +79,10 @@ _INTENT_ACTION = re.compile(
     r"|use only the read-only browser tools \(browser_open, browser_find_links, browser_read\)"
     r"|(?:read|summarize) (?:the (?:page|article)|it|them)"
     r"|thanks|thank you|hi|hello"
-    # A report consumes its remaining unit, so text inside it cannot grant.
-    r"|(?:tell me|reply|respond|answer|report|give me|show me|let me know)\b[^:\0]*$"
+    r"|(?:tell me|let me know|report back with|reply with) (?:what (?:you see|you find|you found|it says|the page says)"
+    r"|the (?:(?:product|verification|page|link|final) )?(?:title|summary|result|results|answer|heading|price|token|url)"
+    r"(?: (?:of|from|on) (?:the (?:page|article|link)|\0))?(?: only)?)"
+    r"|report back"
     rf")(?=$|{_ACTION_JOIN.pattern})"
 )
 
@@ -133,6 +135,8 @@ def user_turn_requests_link_follow(text: str) -> bool:
             position = 0
             while position < len(unit):
                 start = _INTENT_PREFIX.match(unit, position).end()
+                if re.search(r"\b(?:reading|summarizing)\b", unit[position:start]):
+                    previous_lookup = None
                 action = _INTENT_ACTION.match(unit, start)
                 if action is None:
                     return False
