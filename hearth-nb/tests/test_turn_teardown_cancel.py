@@ -17,7 +17,7 @@ from hearth_nb.browser.backend import (
     reset_browser_backend_for_tests,
     set_browser_backend_for_tests,
 )
-from hearth_nb.browser.runtime import browser_session
+from hearth_nb.browser.runtime import browser_session, set_browser_session
 from hearth_nb.browser.tools import BrowserOpenTool
 from hearth_nb.reminders.runtime import get_reminder_turn_context
 from hearth_nb.tools.web import ResearchWebPageTool
@@ -132,9 +132,14 @@ def test_cancel_again_during_close(provider, browser_backend, monkeypatch, resou
     asyncio.run(run())
 
 
-def test_cancel_during_url_prefetch(provider, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "close_fails", [False, True], ids=["close-succeeds", "close-fails"]
+)
+def test_cancel_during_url_prefetch(provider, monkeypatch, close_fails) -> None:
     monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
     monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+    if close_fails:
+        provider.aclose.side_effect = RuntimeError("provider close failed")
 
     async def run() -> None:
         fetching = asyncio.Event()
@@ -156,6 +161,38 @@ def test_cancel_during_url_prefetch(provider, monkeypatch) -> None:
             await task
         provider.aclose.assert_awaited_once()
         provider.chat_stream_with_retry.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_cancel_during_browser_close_with_provider_close_error(provider, browser_backend) -> None:
+    async def run() -> None:
+        closing = asyncio.Event()
+        release_close = asyncio.Event()
+
+        async def close_browser() -> None:
+            closing.set()
+            await release_close.wait()
+
+        async def chat() -> str:
+            set_browser_session(browser_backend)
+            return await _chat("Hello", ToolRegistry())
+
+        browser_backend.close.side_effect = close_browser
+        provider.aclose.side_effect = RuntimeError("provider close failed")
+        task = asyncio.create_task(chat())
+        try:
+            await asyncio.wait_for(closing.wait(), timeout=5)
+            task.cancel()
+            await asyncio.sleep(0)
+            provider.aclose.assert_not_called()
+        finally:
+            release_close.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        browser_backend.close.assert_awaited_once()
+        provider.aclose.assert_awaited_once()
 
     asyncio.run(run())
 

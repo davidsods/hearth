@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from typing import TYPE_CHECKING
 
 from hearth_nb.briefing.runtime import nb_briefing_enabled, set_briefing_turn_context
@@ -55,6 +56,9 @@ async def teardown_browser_then_provider(
     reset_briefing: bool,
 ) -> None:
     """Browser session always closes before the provider; fetch/briefing reset even on errors."""
+    # The pipeline and agent loop call teardown from finally blocks.
+    pending_error = sys.exception()
+    cancellation = pending_error if isinstance(pending_error, asyncio.CancelledError) else None
     if reset_pref_memory:
         reset_preference_turn_memory(ctx.mem_token)
     if ctx.loop_token is not None:
@@ -64,34 +68,38 @@ async def teardown_browser_then_provider(
         ctx.loop_token = None
     set_reminder_turn_context(None)
     try:
-        await _close_browser_turn_session_if_enabled()
-    finally:
         try:
-            if close_provider and ctx.provider is not None:
-                closing = asyncio.ensure_future(ctx.provider.aclose())
-                cancelled = False
-                while True:
-                    try:
-                        await asyncio.shield(closing)
-                        break
-                    except asyncio.CancelledError:
-                        cancelled = True
-                        if closing.done():
-                            break
-                    except BaseException:
-                        if not cancelled:
-                            raise
-                        break
-                if cancelled:
-                    if not closing.cancelled():
-                        closing.exception()
-                    raise asyncio.CancelledError
+            await _close_browser_turn_session_if_enabled()
+        except asyncio.CancelledError as exc:
+            cancellation = exc
         finally:
-            if reset_fetch and ctx.fetch_ctx is not None:
-                reset_fetch_turn_context(ctx.fetch_ctx)
-                ctx.fetch_ctx = None
-            if reset_briefing and nb_briefing_enabled():
-                set_briefing_turn_context(None)
+            try:
+                if close_provider and ctx.provider is not None:
+                    closing = asyncio.ensure_future(ctx.provider.aclose())
+                    while True:
+                        try:
+                            await asyncio.shield(closing)
+                            break
+                        except asyncio.CancelledError as exc:
+                            cancellation = exc
+                            if closing.cancelled():
+                                break
+            except Exception:
+                if cancellation is None:
+                    raise
+    except Exception:
+        if cancellation is None:
+            raise
+    finally:
+        if cancellation is not None and not reset_pref_memory:
+            reset_preference_turn_memory(ctx.mem_token)
+        if (reset_fetch or cancellation is not None) and ctx.fetch_ctx is not None:
+            reset_fetch_turn_context(ctx.fetch_ctx)
+            ctx.fetch_ctx = None
+        if (reset_briefing or cancellation is not None) and nb_briefing_enabled():
+            set_briefing_turn_context(None)
+    if cancellation is not None:
+        raise cancellation
 
 
 async def reset_turn_context_vars(

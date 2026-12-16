@@ -50,20 +50,18 @@ async def close_browser_turn_session() -> None:
         maybe = close()
         if hasattr(maybe, "__await__"):
             closing = asyncio.ensure_future(maybe)
-            cancelled = False
+            cancellation = None
             while True:
                 try:
                     await asyncio.shield(closing)
                     break
-                except asyncio.CancelledError:
-                    cancelled = True
-                    if closing.done():
+                except asyncio.CancelledError as exc:
+                    cancellation = exc
+                    if closing.cancelled():
                         break
-                except BaseException:
-                    if not cancelled:
+                except Exception:
+                    if cancellation is None:
                         raise
                     break
-            if cancelled:
-                if not closing.cancelled():
-                    closing.exception()
-                raise asyncio.CancelledError
+            if cancellation is not None:
+                raise cancellation
