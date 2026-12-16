@@ -57,7 +57,17 @@ _MOVE_REFERENCE_QUALIFIER = re.compile(
     rf"morning|afternoon|evening|(?:last|this|next)\s+(?:week|weekend|month)|{_MOVE_DAY}|{_MOVE_CLOCK})\b",
     re.IGNORECASE,
 )
-_MOVE_ONE_PRONOUN = re.compile(r"(?:(?:my|our) )?(?:that|this|the) one(?: (?:event|meeting|appointment))*")
+_MOVE_REFERENCE_QUESTION = "Which event should I move? Tell me its exact title, in quotes."
+_QUOTE_PAIRS = {'"': '"', "“": "”", "‘": "’", "'": "'"}
+_QUOTE_CHARS = set(_QUOTE_PAIRS) | set(_QUOTE_PAIRS.values())
+_TITLE_PREFIXES = {"my", "the", "our"}
+_TITLE_SUFFIXES = {"event", "appointment", "meeting"}
+_GENERIC_WORDS = _TITLE_SUFFIXES | {"calendar", "sync", "call", "1:1"}
+_GENERIC_WORDS |= {word + "s" for word in _GENERIC_WORDS}
+_PRONOUN_PREFIXES = {
+    "", "it", "that", "this", "them", "those", "that one", "this one", "the one",
+    "the same one", "the last one", "the previous one", "the other one", "the next one", "the",
+}
 # The shared date and clock helpers search within a phrase. Require a complete
 # destination first so unsupported time qualifiers fall through.
 _MOVE_WHEN = re.compile(
@@ -128,40 +138,93 @@ def _parse_move_request(text: str) -> tuple[str, str | None, time | None, str | 
     ):
         return None
 
-    prepared = " ".join(prepared.split())
-    verb = _MOVE.match(prepared)
+    # Reuse the routing verb pattern, including curly apostrophes in its lead-in.
+    # That substitution preserves the offset into the original text.
+    verb = _MOVE.match(text.replace("’", "'"))
     if verb is None:
         return None
-    reference, _, when = prepared[verb.end():].strip().rpartition(" to ")
-    if len(clauses) > 1 and " to " in reference and user_message_requests_calendar_move(clauses[0]):
+    parts = re.fullmatch(r"(.*)\s+to\s+(.+)", text[verb.end():], re.I | re.S)
+    if parts is None:
         return None
+    reference, when = (part.strip() for part in parts.groups())
+    if (
+        len(clauses) > 1 and " to " in " ".join(reference.lower().split())
+        and user_message_requests_calendar_move(clauses[0])
+    ):
+        return None
+    when = " ".join(_prepare_calendar_text(when).lower().split())
     timing = _MOVE_WHEN.fullmatch(when.rstrip(" .?!"))
-    if not reference or timing is None or not (timing["day"] or timing["meridiem_clock"]):
+    if timing is None or not (timing["day"] or timing["meridiem_clock"]):
         return None
     source = _MOVE_SOURCE.search(reference)
     if source is not None:
         reference = reference[:source.start()]
-    if _MOVE_REFERENCE_QUALIFIER.search(reference):
-        return None
-    # Check before normalization removes the article in "the one".
-    if _MOVE_ONE_PRONOUN.fullmatch(reference.strip(" \t\"'“”‘’.?!")):
-        return None
-    reference = _normalize_event_reference(reference)
-    if not reference or reference in {"it", "that", "this"}:
+    # Quoted references are matched exactly (or get the fixed question), so a
+    # day word inside a quoted title must not send the turn to the model.
+    if not _quote_positions(reference) and _MOVE_REFERENCE_QUALIFIER.search(
+        " ".join(_prepare_calendar_text(reference).lower().split())
+    ):
         return None
     return (
         reference,
-        source["day"] if source else None,
+        " ".join(_prepare_calendar_text(source["day"]).lower().split()) if source else None,
         _parse_move_clock(source["clock"]) if source else None,
         timing["day"],
         _parse_move_clock(timing["clock"]),
     )
 
 
-def _normalize_event_reference(text: str) -> str:
-    text = re.sub(r"\b(?:my|the|our)\b", "", text.lower()).strip(" \t\"'“”‘’.?!")
-    text = re.sub(r"(?:^|\s)(?:event|appointment|meeting)(?:\s+(?:event|appointment|meeting))*$", "", text)
-    return " ".join(text.split())
+def _title_key(text: str) -> str:
+    # Event creation stores a curly apostrophe as a straight one.
+    return " ".join(text.replace("’", "'").casefold().split())
+
+
+def _quote_positions(reference: str) -> list[int]:
+    # An apostrophe inside a word (Don't, Don’t) is not a quote mark.
+    return [
+        index for index, char in enumerate(reference)
+        if char in _QUOTE_CHARS and not (
+            char in {"'", "’"} and 0 < index < len(reference) - 1
+            and reference[index - 1].isalpha() and reference[index + 1].isalpha()
+        )
+    ]
+
+
+def _move_title_forms(reference: str) -> tuple[set[str], bool]:
+    """Return exact title forms and whether the reference was quoted."""
+    quotes = _quote_positions(reference)
+    if quotes:
+        if len(quotes) != 2:
+            return set(), True
+        opening, closing = quotes
+        if _QUOTE_PAIRS.get(reference[opening]) != reference[closing]:
+            return set(), True
+        prefix = _title_key(reference[:opening]).split()
+        if prefix and prefix[0] in _TITLE_PREFIXES:
+            prefix = prefix[1:]
+        suffix = _title_key(reference[closing + 1:])
+        if prefix and not (
+            len(prefix) == 2 and prefix[0] in _TITLE_SUFFIXES and prefix[1] in {"called", "named", "titled"}
+        ):
+            return set(), True
+        if suffix and suffix not in _TITLE_SUFFIXES:
+            return set(), True
+        return {_title_key(reference[opening + 1:closing])}, True
+
+    words = _title_key(reference.strip().rstrip(".?!")).split()
+    pronoun = words[1:] if words and words[0] in {"my", "our"} else words.copy()
+    while pronoun and pronoun[-1] in _GENERIC_WORDS:
+        pronoun.pop()
+    if " ".join(pronoun) in _PRONOUN_PREFIXES:
+        return set(), False
+
+    forms = [words]
+    if words[0] in _TITLE_PREFIXES:
+        forms.append(words[1:])
+    titles = {" ".join(form) for form in forms}
+    if words[-1] in _TITLE_SUFFIXES:
+        titles.update(" ".join(form[:-1]) for form in forms)
+    return titles, False
 
 
 def _resolve_move_request(
@@ -171,19 +234,17 @@ def _resolve_move_request(
     from hearth_nb.calendar_write import _MSG_UNKNOWN_EVENT_ID, _default_tz, _format_when_range, _resolve_day_phrase
 
     reference, source_phrase, source_clock, day_phrase, clock = request
-    events = list_stored_calendar_events()
-    candidates = [event for event in events if reference == _normalize_event_reference(event.title)]
+    titles, quoted = _move_title_forms(reference)
+    if not titles:
+        return _MOVE_REFERENCE_QUESTION
+    candidates = [event for event in list_stored_calendar_events() if _title_key(event.title) in titles]
     if not candidates:
-        if reference.split()[0] in {"it", "that", "this"} or any(
-            (title := _normalize_event_reference(event.title))
-            and re.search(rf"(?<!\w){re.escape(title)}(?!\w)", reference)
-            for event in events
-        ):
-            return None
         return _MSG_UNKNOWN_EVENT_ID
     tz = _default_tz(tz_name)
     now = datetime.now(tz)
-    if source_phrase:
+    # Source timing can distinguish unquoted duplicates of the same title.
+    ambiguous_title = len(candidates) > 1 and (quoted or len({_title_key(event.title) for event in candidates}) > 1)
+    if source_phrase and not ambiguous_title:
         source_day = _resolve_day_phrase(source_phrase, now.date())
         if source_day is None:
             return None

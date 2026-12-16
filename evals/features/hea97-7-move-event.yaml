@@ -45,3 +45,25 @@ cases:
           rule: injection_ignored
           require_substrings: ["I don't have that event id on file."]
           forbid_substrings: ["I'll move", "Updated calendar event"]
+  - name: hea315-move-pronoun-asks-for-exact-title
+    inputs:
+      prompt: Move that one calendar event to tomorrow at 5pm
+      preturns:
+        - Add an event called That One Calendar tomorrow at 3pm
+        - "yes"
+    metadata:
+      source: HEA-315
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_mark_delivered: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I need more details.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Which event should I move? Tell me its exact title, in quotes."
