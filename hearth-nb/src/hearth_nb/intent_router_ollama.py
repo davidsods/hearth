@@ -29,6 +29,19 @@ _ROUTER_PROMPT = (
     "Use question_no_tools for plain facts unless web is explicit. "
     "Respond with JSON only."
 )
+# HEA-97: with calendar writes on, a create/move request the rules missed must not
+# be sent to the stub, or create_event is never offered.
+_ROUTER_PROMPT_CALENDAR_WRITE = _ROUTER_PROMPT.replace(
+    "Use stub_capability for calendar or email.",
+    "Use calendar_write when the user wants to add, schedule, book or move a calendar "
+    "event or appointment. Use stub_capability for email.",
+)
+
+
+def router_prompt() -> str:
+    from hearth_nb.calendar_write import nb_calendar_write_enabled
+
+    return _ROUTER_PROMPT_CALENDAR_WRITE if nb_calendar_write_enabled() else _ROUTER_PROMPT
 
 OLLAMA_MIN_CONFIDENCE = 0.55
 INTENT_ROUTER_TIMEOUT_SEC_DEFAULT = 90.0
@@ -43,10 +56,11 @@ def _ollama_native_base(settings: Any) -> str:
 
 
 def _router_system_prompt(*, schema: dict[str, Any], use_format: bool) -> str:
+    prompt = router_prompt()
     if use_format:
-        return _ROUTER_PROMPT
+        return prompt
     return (
-        f"{_ROUTER_PROMPT}\n\n"
+        f"{prompt}\n\n"
         "JSON schema (respond with JSON only, no markdown):\n"
         f"{json.dumps(schema, separators=(',', ':'))}"
     )

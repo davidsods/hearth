@@ -69,3 +69,43 @@ class CalendarEventParseCheck(Evaluator):
                     reason=f"location expected {self.location!r}, got {parsed.location!r}",
                 )
         return True
+
+_CALENDAR_FLAGS = ("HEARTH_NB_CALENDAR_READ_ENABLED", "HEARTH_NB_CALENDAR_WRITE_ENABLED")
+
+
+@dataclass
+class CalendarWriteRoutingCheck(Evaluator):
+    """Pass when the hearth-nb router offers ``tool`` for the prompt (HEA-97).
+
+    Both calendar flags are on for the check only, then restored. The eval
+    output records invoked tools, not offered ones, so this reads the route.
+    """
+
+    tool: str = "create_event"
+
+    def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
+        import os
+
+        from hearth_nb.intent_router import route_from_intent
+        from hearth_nb.tool_prepare import offered_tools_for_user_turn
+        from hearth_nb.tools.catalog import HEARTH_TOOL_CATALOG
+
+        prompt = str(ctx.inputs.get("prompt") or "") if isinstance(ctx.inputs, dict) else ""
+        backup = {key: os.environ.get(key) for key in _CALENDAR_FLAGS}
+        try:
+            for key in _CALENDAR_FLAGS:
+                os.environ[key] = "1"
+            route = route_from_intent(prompt)
+            offered = offered_tools_for_user_turn(prompt, [e.name for e in HEARTH_TOOL_CATALOG])
+        finally:
+            for key, old in backup.items():
+                if old is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = old
+        if self.tool not in offered:
+            return EvaluationReason(
+                value=False,
+                reason=f"{self.tool} not offered (intent={route.turn_intent}, offered={offered})",
+            )
+        return True

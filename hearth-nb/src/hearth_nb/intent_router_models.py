@@ -21,6 +21,7 @@ class RoutedIntentLabel(str, Enum):
     PREFERENCE_INCOMPLETE = "preference_incomplete"
     PREFERENCE_LIST = "preference_list"
     STUB_CAPABILITY = "stub_capability"
+    CALENDAR_WRITE = "calendar_write"
 
 
 _ROUTED_TO_TURN: dict[RoutedIntentLabel, TurnIntent] = {
@@ -44,6 +45,14 @@ class IntentRouterOutput(BaseModel):
 
 
 def turn_intent_from_router(output: IntentRouterOutput) -> TurnIntent:
+    if output.intent == RoutedIntentLabel.CALENDAR_WRITE:
+        # HEA-97: calendar writes are real only behind the write flag; otherwise
+        # they stay the honest "not available yet" stub, as before.
+        from hearth_nb.calendar_write import nb_calendar_write_enabled
+
+        if nb_calendar_write_enabled():
+            return TurnIntent.CALENDAR_WRITE
+        return TurnIntent.STUB_CAPABILITY
     return _ROUTED_TO_TURN[output.intent]
 
 
