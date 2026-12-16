@@ -525,6 +525,15 @@ def test_route_policy_registered_on_context_not_page_only() -> None:
     assert ctx.page_handler is not None
 
 
+def test_existing_context_installs_route_before_a_new_primary_page() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext()
+    backend._context = ctx
+
+    assert asyncio.run(backend._ensure_primary_page()) is None
+    assert ctx.events.index("route") < ctx.events.index("new_page")
+
+
 def test_route_closes_unexpected_popup() -> None:
     primary = _MockPage()
     popup = _MockPage()

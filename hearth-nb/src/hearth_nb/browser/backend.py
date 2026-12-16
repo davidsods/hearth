@@ -165,6 +165,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def _ensure(self) -> str | None:
         if self._context is not None:
+            await self._install_route_policy()
             return None
         if sys.platform != "darwin":
             return "TOOL_ERROR: Playwright browser requires macOS."
