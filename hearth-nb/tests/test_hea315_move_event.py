@@ -310,6 +310,7 @@ def test_move_pronoun_asks_for_title_with_persisted_approval_result(
     ("This One Call", "this one call"),
     ("Calendar Event", "my calendar event"),
     ("Same One", "the same one"),
+    ("It?", "it?"),
     ("1:1", "my 1:1"),
     ("Budget Meeting", '"Budget Meeting'),
     ("Budget Meeting", 'the important "Budget Meeting"'),
@@ -340,7 +341,8 @@ def test_move_ambiguous_reference_asks_for_exact_title(
     ("Don't Forget", "Don't Forget"),
     ("Don't Forget", "'Don't Forget'"),
     ("Wait! What", '“Wait! What”'),
-    ("Budget Meeting", "Budget Meeting?!"),
+    ("Launch?", "Launch?"),
+    ("Launch?", '"Launch?"'),
     ("Don’t Forget", "Don’t Forget"),
     ("Don’t Forget", "‘Don’t Forget’"),
     ("Morning Run", '"Morning Run"'),
@@ -353,8 +355,22 @@ def test_move_exact_reference_opens_approval(
     assert backend.update_call_count == 0
 
 
+@pytest.mark.parametrize("title", ["Launch", "Launch?"])
+def test_move_distinguishes_titles_by_trailing_punctuation(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, title: str,
+) -> None:
+    events = {name: _create(gate, backend, name) for name in ("Launch", "Launch?")}
+    assert all(event.title == name for name, event in events.items())
+    _request_move(gate, events[title], f"Move {title} to tomorrow at 5pm")
+    assert backend.update_call_count == 0
+
+
 @pytest.mark.parametrize(("title", "reference"), [
     ("Budget Meeting", "Budget"),
+    ("Budget Meeting", "Budget Meeting?!"),
+    ("Launch", "Launch?"),
+    ("Launch", "Launch!"),
+    ("Launch", "Launch."),
     ("Dentist Appointment", "Dentist"),
     ("Our Town Rehearsal", "Town Rehearsal"),
     ("Dentist", '"Dentist Appointment"'),
@@ -431,6 +447,24 @@ def test_move_to_past_destination_falls_through(
     "Move my 1:1 to Wednesday at 4",
     "Move my 1:1 to Wednesday at 25:30",
     "Move my 1:1 to tomorrow morning",
+    "Move it to noon",
+    "Move it to 17:30",
+    "Move it to 4",
+    "Move that one to midnight",
+    "Move my meeting to 4",
+    'Move "Budget Meeting to 17:30',
+    "Move it from Thursday at 3pm to noon",
+    "Move  to noon",
+])
+def test_move_with_ambiguous_reference_and_unsupported_destination_asks_for_title(
+    gate: ApprovalGate, text: str,
+) -> None:
+    assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
+
+
+@pytest.mark.parametrize("text", [
+    "Move Budget Meeting to noon",
+    'Move "Budget Meeting" to 17:30',
     "Move my 1:1 from Thursday at 3 to tomorrow at 5pm",
     "Move my 1:1",
     "Move my 1:1 to tomorrow at 5pm and also remind me",

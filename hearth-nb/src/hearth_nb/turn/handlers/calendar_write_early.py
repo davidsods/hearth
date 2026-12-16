@@ -152,16 +152,18 @@ def _parse_move_request(text: str) -> tuple[str, str | None, time | None, str | 
         and user_message_requests_calendar_move(clauses[0])
     ):
         return None
-    when = " ".join(_prepare_calendar_text(when).lower().split())
-    timing = _MOVE_WHEN.fullmatch(when.rstrip(" .?!"))
-    if timing is None or not (timing["day"] or timing["meridiem_clock"]):
-        return None
     source = _MOVE_SOURCE.search(reference)
     if source is not None:
         reference = reference[:source.start()]
+    when = " ".join(_prepare_calendar_text(when).lower().split())
+    timing = _MOVE_WHEN.fullmatch(when.rstrip(" .?!"))
+    if timing is None or not (timing["day"] or timing["meridiem_clock"]):
+        if _move_title_forms(reference)[0]:
+            return None
+        timing = None
     # Quoted references are matched exactly (or get the fixed question), so a
     # day word inside a quoted title must not send the turn to the model.
-    if not _quote_positions(reference) and _MOVE_REFERENCE_QUALIFIER.search(
+    elif not _quote_positions(reference) and _MOVE_REFERENCE_QUALIFIER.search(
         " ".join(_prepare_calendar_text(reference).lower().split())
     ):
         return None
@@ -169,8 +171,8 @@ def _parse_move_request(text: str) -> tuple[str, str | None, time | None, str | 
         reference,
         " ".join(_prepare_calendar_text(source["day"]).lower().split()) if source else None,
         _parse_move_clock(source["clock"]) if source else None,
-        timing["day"],
-        _parse_move_clock(timing["clock"]),
+        timing["day"] if timing else None,
+        _parse_move_clock(timing["clock"]) if timing else None,
     )
 
 
@@ -211,13 +213,15 @@ def _move_title_forms(reference: str) -> tuple[set[str], bool]:
             return set(), True
         return {_title_key(reference[opening + 1:closing])}, True
 
-    words = _title_key(reference.strip().rstrip(".?!")).split()
-    pronoun = words[1:] if words and words[0] in {"my", "our"} else words.copy()
+    pronoun = _title_key(reference.strip().rstrip(".?!")).split()
+    if pronoun and pronoun[0] in {"my", "our"}:
+        pronoun = pronoun[1:]
     while pronoun and pronoun[-1] in _GENERIC_WORDS:
         pronoun.pop()
     if " ".join(pronoun) in _PRONOUN_PREFIXES:
         return set(), False
 
+    words = _title_key(reference).split()
     forms = [words]
     if words[0] in _TITLE_PREFIXES:
         forms.append(words[1:])
