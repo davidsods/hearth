@@ -23,6 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from hearth_nb.approvals import current_approval_user_id
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.mail.draft_jxa import SAVE_DRAFT_JXA, assert_draft_jxa_never_transmits
 from hearth_nb.mail.jxa import SEARCH_MAIL_JXA
@@ -32,6 +33,7 @@ from hearth_nb.mail.runtime import (
     OsascriptMailBackend,
     _backend,
 )
+from hearth_nb.secret_redaction import redact_credentials
 
 assert_draft_jxa_never_transmits()
 logger = logging.getLogger(__name__)
@@ -191,10 +193,14 @@ def _load(data_dir: Path) -> dict[str, Any]:
 def _store(data_dir: Path, ledger: dict[str, Any]) -> None:
     if getattr(_backend(), "draft_ledger", None) is not None:
         return
+    for chat in ledger.values():
+        for draft in chat["drafts"].values():
+            draft.pop("body", None)  # Scrub bodies from earlier ledger versions.
     path = Path(data_dir) / "mail_drafts.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.touch(mode=0o600)
+    tmp.chmod(0o600)
     tmp.write_text(json.dumps(ledger), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -207,18 +213,29 @@ class ActiveDraft:
 
 
 def active_draft_for_chat(chat_id: str, data_dir: Path) -> ActiveDraft | None:
-    """Snapshot the saved reply for this chat without opening Mail."""
+    """Build an outbound request from the current draft after verifying its owner."""
     with _LOCK:
         chat = _load(data_dir).get(chat_id)
-        if not chat:
+        if not chat or not chat.get("send_ready"):
             return None
         draft = chat["drafts"].get(chat["active"])
-        if not draft or not draft.get("body"):
+        if not draft or draft.get("owner_id") != current_approval_user_id(chat_id):
             return None
         _, recipient = parseaddr(draft["sender"])
-        if "@" not in recipient:
+        if "@" not in recipient or not draft["draft_id"]:
             return None
-        return ActiveDraft(recipient, draft["body"], _reply_subject(draft["subject"]))
+        backend = _backend()
+        if isinstance(backend, OsascriptMailBackend):
+            body = _run_jxa(SAVE_DRAFT_JXA, {"draft_id": draft["draft_id"]}).get("body")
+        else:
+            read = getattr(backend, "read_draft_body", None)
+            body = read(draft["draft_id"]) if read is not None else None
+        if not isinstance(body, str):
+            return None
+        body = "\n".join(body.splitlines()).strip()
+        if not body or sanitize_document_text(body) != body or redact_credentials(body) != body:
+            return None
+        return ActiveDraft(recipient, body, _reply_subject(draft["subject"]))
 
 
 _DENIED = (
@@ -246,29 +263,31 @@ def _failure(error: str) -> str:
     return _UNAVAILABLE
 
 
-def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str) -> str:
+def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str, user_id: str) -> str:
     """Create or edit the one draft for ``thread`` and describe the outcome."""
     message_id = thread["message_id"]
     existing = chat["drafts"].get(message_id)
     body = _compose(thread["sender"], message)
     draft_id = existing["draft_id"] if existing else None
+    owner_id = existing.get("owner_id") if existing else user_id
     if not existing:
         # Recorded before the call: after a timeout a retry must not create a second draft.
-        chat["drafts"][message_id] = {**thread, "draft_id": ""}
-        _store(data_dir, ledger)
+        chat["drafts"][message_id] = {**thread, "draft_id": "", "owner_id": owner_id}
+    chat["send_ready"] = False
+    _store(data_dir, ledger)
     result = _save(message_id, draft_id, body)
     error = result.get("error") or ("" if result.get("draft_id") else "unavailable")
     if error:
         if error == "draft_gone" or (not existing and error != "timeout"):
             chat["drafts"].pop(message_id, None)
-        elif error == "timeout":
-            # Mail may have saved the edit, so the previous body is no longer reliable.
-            chat["drafts"][message_id].pop("body", None)
         chat["it_until"] = 0
         _store(data_dir, ledger)
         return _failure(error)
-    chat["drafts"][message_id] = {**thread, "draft_id": str(result["draft_id"]), "body": body}
+    chat["drafts"][message_id] = {
+        **thread, "draft_id": str(result["draft_id"]), "owner_id": owner_id,
+    }
     chat["active"] = message_id
+    chat["send_ready"] = owner_id == user_id
     chat["it_until"] = time.time() + _IT_WINDOW_S
     _store(data_dir, ledger)
     subject = _reply_subject(thread["subject"])
@@ -287,7 +306,7 @@ def _when(row: MailMessageRow) -> float:
         return 0.0
 
 
-def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, str]) -> str:
+def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, str], user_id: str) -> str:
     try:
         args = DraftReplyArgs(**request)
     except ValidationError:
@@ -312,18 +331,19 @@ def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, st
         )
     newest = max(rows, key=_when)
     thread = {"message_id": newest.message_id, "sender": newest.sender, "subject": newest.subject}
-    return _write(data_dir, ledger, chat, thread, args.message)
+    return _write(data_dir, ledger, chat, thread, args.message, user_id)
 
 
 def handle_draft_turn(user_text: str, *, chat_id: str, data_dir: Path) -> str | None:
     """Reply text when this turn drafts or edits a reply; ``None`` to continue as usual."""
     with _LOCK:
+        user_id = current_approval_user_id(chat_id)
         ledger = _load(data_dir)
         chat = ledger.get(chat_id) or {"drafts": {}, "active": "", "it_until": 0}
         request = parse_reply_request(user_text)
         if request is not None:
             ledger[chat_id] = chat
-            return _draft_reply(data_dir, ledger, chat, request)
+            return _draft_reply(data_dir, ledger, chat, request, user_id)
         active = chat["drafts"].get(chat["active"])
         edit = _EDIT_DRAFT.match(user_text or "")
         if edit is None and time.time() < chat["it_until"]:
@@ -332,7 +352,7 @@ def handle_draft_turn(user_text: str, *, chat_id: str, data_dir: Path) -> str | 
             message = edit.group("message").strip().strip('"“”').strip()
             if not message or len(message) > 2000:
                 return "That reply is empty or too long, so I left the draft as it was."
-            return _write(data_dir, ledger, chat, active, message)
+            return _write(data_dir, ledger, chat, active, message, user_id)
         if chat["it_until"]:  # "it" only means the draft right after a draft turn
             chat["it_until"] = 0
             _store(data_dir, ledger)

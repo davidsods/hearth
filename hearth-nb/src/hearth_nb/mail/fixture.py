@@ -300,6 +300,10 @@ class FixtureMailBackend:
                 break
         return MailListResult(tuple(hits), "granted")
 
+    def read_draft_body(self, draft_id: str) -> str | None:
+        draft = _read_outbox(self._outbox_path)["drafts"].get(draft_id)
+        return draft.get("body") if isinstance(draft, dict) else None
+
     def save_draft(
         self, *, message_id: str, draft_id: str | None, body: str
     ) -> dict[str, Any]:

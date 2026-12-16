@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from itertools import count
@@ -14,6 +15,7 @@ from hearth_nb import approvals_store
 from hearth_nb.app import chat, load_settings
 from hearth_nb.channels import telegram
 from hearth_nb.channels.telegram_approvals import approval_gate_for
+from hearth_nb.intent_router import TurnIntent, resolve_turn_route
 from hearth_nb.mail.runtime import (
     FakeMailBackend,
     MailMessageRow,
@@ -44,6 +46,7 @@ def mailbox(monkeypatch, tmp_path):
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:9/v1")
     fake = FakeMailBackend((
         MailMessageRow("1", "Sam Chen <sam@example.com>", "Re: Deck review", "2026-12-08"),
+        MailMessageRow("2", "Jo <jo@example.com>", "Schedule", "2026-12-08"),
     ))
     set_mail_backend_for_tests(fake)
     recording_backend().reset()
@@ -58,23 +61,26 @@ def mailbox(monkeypatch, tmp_path):
     "send that reply", "SEND THAT DRAFT!", "send the reply please.",
     "send the draft, please", "send this reply, please!", "Send this draft?",
 ])
-@pytest.mark.asyncio
-async def test_supported_phrases_queue_the_saved_reply(mailbox, phrase):
+def test_supported_phrases_queue_the_saved_reply(mailbox, phrase):
     settings = load_settings()
     gate = approval_gate_for(settings)
-    await chat(DRAFT, chat_id=CHAT_ID, settings=settings)
+    asyncio.run(chat(DRAFT, chat_id=CHAT_ID, settings=settings, user_id=str(OWNER_ID)))
+    draft_id = next(iter(mailbox.drafts))
+    body = "Hi Sam,\n\nUpdated in Mail. Contact jo@example.com for details."
+    mailbox.drafts[draft_id] = ("1", body)
     assert user_message_is_nb_outbound_send_request(phrase)
-    reply = await chat(
+    reply = asyncio.run(chat(
         phrase,
         chat_id=CHAT_ID,
         settings=replace(settings, intent_router_mode="ollama"),
         user_id=str(OWNER_ID),
-    )
+    ))
     pending = gate.get_pending(CHAT_ID)
     assert pending is not None
     assert pending.action_type == "send_outbound_message"
-    body = next(iter(mailbox.drafts.values()))[1]
-    assert body in reply
+    assert pending.payload["text"] == body
+    assert "Updated in Mail." in reply
+    assert pending.payload["recipient"] == "sam@example.com"
     assert "Subject: Re: Deck review" in reply
     assert "to proceed" in reply
     assert not recording_backend().attempts
@@ -87,22 +93,20 @@ def test_narrow_match(mailbox, phrase):
     assert not user_message_is_nb_outbound_send_request(phrase)
 
 
-@pytest.mark.parametrize("scenario", ["other-chat", "legacy-ledger", "disabled", "edit-timeout"])
-@pytest.mark.asyncio
-async def test_unavailable_drafts_do_not_queue_approval(mailbox, monkeypatch, scenario):
+@pytest.mark.parametrize("scenario", ["other-chat", "legacy-ledger", "deleted", "edit-timeout", "new-timeout"])
+def test_unavailable_drafts_do_not_queue_approval(mailbox, monkeypatch, scenario):
     draft_chat = "other" if scenario == "other-chat" else CHAT_ID
-    await chat(DRAFT, chat_id=draft_chat)
-    expected = "There's no draft to send."
+    asyncio.run(chat(DRAFT, chat_id=draft_chat))
     if scenario == "legacy-ledger":
-        del mailbox.draft_ledger[CHAT_ID]["drafts"]["1"]["body"]
-    elif scenario == "disabled":
-        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "0")
-        expected = "Sending email is unavailable."
-    elif scenario == "edit-timeout":
+        del mailbox.draft_ledger[CHAT_ID]["drafts"]["1"]["owner_id"]
+    elif scenario == "deleted":
+        mailbox.drafts.clear()
+    elif scenario.endswith("-timeout"):
         monkeypatch.setattr(mailbox, "save_draft", lambda **_: {"error": "timeout"})
-        await chat("change the draft to Friday works", chat_id=CHAT_ID)
+        text = "change the draft to Friday works" if scenario == "edit-timeout" else "reply to Jo saying Friday works"
+        assert "didn't answer in time" in asyncio.run(chat(text, chat_id=CHAT_ID))
 
-    assert await chat(SEND, chat_id=CHAT_ID) == expected
+    assert asyncio.run(chat(SEND, chat_id=CHAT_ID)) == "There's no draft to send."
     assert approval_gate_for(load_settings()).get_pending(CHAT_ID) is None
     assert not recording_backend().attempts
 
@@ -151,35 +155,43 @@ def telegram_turn(mailbox, monkeypatch):
 
 
 @pytest.mark.parametrize("decision", ["yes", "no", "expired-yes", "other-sender-yes"])
-@pytest.mark.asyncio
-async def test_telegram_draft_send_confirmation(mailbox, telegram_turn, monkeypatch, decision):
+def test_telegram_draft_send_confirmation(mailbox, telegram_turn, monkeypatch, decision):
     turn, gate = telegram_turn
     if decision == "yes":
         # Use the on-disk ledger while keeping Mail itself fake.
         del mailbox.draft_ledger
-    assert "Saved a draft" in (await turn(DRAFT)).text
-    assert "Updated the draft" in (await turn("change it to Friday works")).text
-    prompt = await turn(SEND)
-    assert "to proceed" in prompt.text
-    assert "Friday works." in prompt.text
-    assert gate.get_pending(CHAT_ID) is not None
-    backend = recording_backend()
-    assert not backend.attempts
 
-    if decision == "expired-yes":
-        tomorrow = approvals_store._utc_now() + timedelta(days=2)
-        monkeypatch.setattr(approvals_store, "_utc_now", lambda: tomorrow)
-    sender = OWNER_ID + 1 if decision == "other-sender-yes" else OWNER_ID
-    answer = await turn("no" if decision == "no" else "yes", sender=sender, reply_to=prompt)
+    async def run():
+        assert "Saved a draft" in (await turn(DRAFT)).text
+        assert "Updated the draft" in (await turn("change it to Friday works")).text
+        if decision == "yes":
+            ledger = load_settings().data_dir / "mail_drafts.json"
+            assert ledger.stat().st_mode & 0o777 == 0o600
+            assert "Friday works" not in ledger.read_text()
+            assert (await turn(SEND, sender=OWNER_ID + 1)).text == "There's no draft to send."
+            assert gate.get_pending(CHAT_ID) is None
+        prompt = await turn(SEND)
+        assert "to proceed" in prompt.text
+        assert "Approval will send a new email" in prompt.text
+        assert "Friday works." in prompt.text
+        assert gate.get_pending(CHAT_ID) is not None
+        backend = recording_backend()
+        assert not backend.attempts
 
-    if decision == "yes":
-        assert answer.text == "Email sent."
-        await turn("yes", reply_to=prompt)
-        assert [req for _, req in backend.attempts] == [
-            SendRequest("sam@example.com", "email", "Hi Sam,\n\nFriday works.", "Re: Deck review"),
-        ]
-        assert len(backend.sent_by_key) == 1
-    else:
+        if decision == "expired-yes":
+            tomorrow = approvals_store._utc_now() + timedelta(days=2)
+            monkeypatch.setattr(approvals_store, "_utc_now", lambda: tomorrow)
+        sender = OWNER_ID + 1 if decision == "other-sender-yes" else OWNER_ID
+        answer = await turn("no" if decision == "no" else "yes", sender=sender, reply_to=prompt)
+
+        if decision == "yes":
+            assert answer.text == "Email sent."
+            await turn("yes", reply_to=prompt)
+            assert [req for _, req in backend.attempts] == [
+                SendRequest("sam@example.com", "email", "Hi Sam,\n\nFriday works.", "Re: Deck review"),
+            ]
+            assert len(backend.sent_by_key) == 1
+            return
         assert not backend.attempts
         if decision == "other-sender-yes":
             assert "I did not run anything." in answer.text
@@ -188,3 +200,20 @@ async def test_telegram_draft_send_confirmation(mailbox, telegram_turn, monkeypa
             assert "expired" in answer.text.lower()
         else:
             assert "cancel" in answer.text.lower()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("flag", ["HEARTH_NB_SEND_ENABLED", "HEARTH_NB_MAIL_DRAFT_ENABLED"])
+def test_flag_off_preserves_route_and_fallback(telegram_turn, monkeypatch, flag):
+    from hearth_nb import intent_router_ollama
+
+    monkeypatch.setenv(flag, "0")
+    classify = AsyncMock(return_value=TurnIntent.QUESTION_NO_TOOLS)
+    monkeypatch.setattr(intent_router_ollama, "classify_turn_intent_ollama", classify)
+    settings = replace(load_settings(), intent_router_mode="ollama")
+    route = asyncio.run(resolve_turn_route(SEND, settings))
+    assert route.turn_intent == TurnIntent.QUESTION_NO_TOOLS
+    classify.assert_awaited_once()
+    assert asyncio.run(chat(SEND, chat_id=CHAT_ID, settings=settings)) == "Okay."
+    assert not recording_backend().attempts

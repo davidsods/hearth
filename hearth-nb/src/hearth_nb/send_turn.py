@@ -164,14 +164,13 @@ async def apply_send_turn_before_agent(
     from hearth_nb.send.routing import parse_user_send_phrase, user_message_requests_draft_send
 
     draft_send = user_message_requests_draft_send(user_text)
-    if not draft_send and turn_route.turn_intent != TurnIntent.GATED_SEND:
-        return SendTurnSetup()
     if (
         not nb_send_enabled()
+        or (not draft_send and turn_route.turn_intent != TurnIntent.GATED_SEND)
         or registry is None
         or "send_outbound_message" not in registry.tool_names
     ):
-        return SendTurnSetup(early_reply="Sending email is unavailable." if draft_send else None)
+        return SendTurnSetup()
 
     if draft_send:
         from hearth_nb.egress_policy import to_thread_with_context
@@ -216,5 +215,9 @@ async def apply_send_turn_before_agent(
         text_len=len(req.text),
     )
     if "APPROVAL_REQUIRED" in content:
-        return SendTurnSetup(early_reply=_approval_reply_from_tool_content(content))
+        reply = _approval_reply_from_tool_content(content)
+        if draft_send:
+            # The send backend creates an outgoing message from the approved fields.
+            reply += "\n\nApproval will send a new email using the details above."
+        return SendTurnSetup(early_reply=reply)
     return SendTurnSetup(early_reply=content)

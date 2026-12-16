@@ -242,6 +242,11 @@ class FakeMailBackend:
     drafts: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (message_id, body)
     draft_ledger: dict[str, Any] = field(default_factory=dict)
 
+    def read_draft_body(self, draft_id: str) -> str | None:
+        if self.permission == "granted" and draft_id in self.drafts:
+            return self.drafts[draft_id][1]
+        return None
+
     def save_draft(self, *, message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
         if self.permission != "granted":
             return {"error": self.permission}

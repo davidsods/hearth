@@ -39,6 +39,9 @@ function run(argv) {
     if (!draft) {
       return JSON.stringify({ error: 'draft_gone' });
     }
+    if (input.body === undefined) {
+      return JSON.stringify({ body: String(draft.content()) });
+    }
   } else {
     var original = findMessage(Mail, String(input.message_id));
     if (!original) {

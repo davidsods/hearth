@@ -27,7 +27,10 @@ _SEND_DRAFT = re.compile(
 
 
 def user_message_requests_draft_send(text: str) -> bool:
-    return _SEND_DRAFT.fullmatch(text.strip()) is not None
+    from hearth_nb.mail.flags import nb_mail_draft_enabled
+    from hearth_nb.send.flags import nb_send_enabled
+
+    return bool(_SEND_DRAFT.fullmatch(text.strip()) and nb_send_enabled() and nb_mail_draft_enabled())
 
 
 def parse_user_send_phrase(text: str) -> SendRequest | None:
