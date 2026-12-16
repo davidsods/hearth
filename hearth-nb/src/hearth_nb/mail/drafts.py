@@ -15,7 +15,9 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +101,11 @@ def _clean(text: str, limit: int = 120) -> str:
 def _address(sender: str) -> str:
     match = re.search(r"<([^<>]+)>", sender)
     return (match.group(1) if match else sender).strip().lower()
+
+
+def _reply_subject(subject: str) -> str:
+    cleaned = _clean(subject)
+    return cleaned if cleaned.lower().startswith("re:") else f"Re: {cleaned}"
 
 
 def _compose(sender: str, message: str) -> str:
@@ -192,6 +199,28 @@ def _store(data_dir: Path, ledger: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+@dataclass(frozen=True)
+class ActiveDraft:
+    recipient: str
+    body: str
+    subject: str
+
+
+def active_draft_for_chat(chat_id: str, data_dir: Path) -> ActiveDraft | None:
+    """Snapshot the saved reply for this chat without opening Mail."""
+    with _LOCK:
+        chat = _load(data_dir).get(chat_id)
+        if not chat:
+            return None
+        draft = chat["drafts"].get(chat["active"])
+        if not draft or not draft.get("body"):
+            return None
+        _, recipient = parseaddr(draft["sender"])
+        if "@" not in recipient:
+            return None
+        return ActiveDraft(recipient, draft["body"], _reply_subject(draft["subject"]))
+
+
 _DENIED = (
     "Mail automation isn't allowed yet. Open System Settings → Privacy & Security → "
     "Automation and allow Hearth to control Mail, then ask again. No draft was saved."
@@ -232,16 +261,17 @@ def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str)
     if error:
         if error == "draft_gone" or (not existing and error != "timeout"):
             chat["drafts"].pop(message_id, None)
+        elif error == "timeout":
+            # Mail may have saved the edit, so the previous body is no longer reliable.
+            chat["drafts"][message_id].pop("body", None)
         chat["it_until"] = 0
         _store(data_dir, ledger)
         return _failure(error)
-    chat["drafts"][message_id] = {**thread, "draft_id": str(result["draft_id"])}
+    chat["drafts"][message_id] = {**thread, "draft_id": str(result["draft_id"]), "body": body}
     chat["active"] = message_id
     chat["it_until"] = time.time() + _IT_WINDOW_S
     _store(data_dir, ledger)
-    subject = _clean(thread["subject"])
-    if not subject.lower().startswith("re:"):
-        subject = f"Re: {subject}"
+    subject = _reply_subject(thread["subject"])
     verb = "Updated the draft" if existing else "Saved a draft"
     return (
         f"{verb} in Mail. It has not been sent.\n\n"

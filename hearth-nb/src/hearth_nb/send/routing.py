@@ -20,6 +20,14 @@ _SEND_TO = re.compile(
     r"^\s*send\s+(?:an?\s+)?(?:email|message)\s+to\s+(.+?)[:\s]+(.+)\s*$",
     re.IGNORECASE | re.DOTALL,
 )
+_SEND_DRAFT = re.compile(
+    r"send\s+(?:that|the|this)\s+(?:reply|draft)(?:,?\s+please)?[.!?]*",
+    re.IGNORECASE,
+)
+
+
+def user_message_requests_draft_send(text: str) -> bool:
+    return _SEND_DRAFT.fullmatch(text.strip()) is not None
 
 
 def parse_user_send_phrase(text: str) -> SendRequest | None:
@@ -106,7 +114,7 @@ def user_message_requests_nb_send(text: str) -> bool:
         return True
     if _EMAIL_THAT.match(stripped):
         return True
-    if _SEND_TO.match(stripped):
+    if _SEND_TO.match(stripped) or user_message_requests_draft_send(stripped):
         return True
     if "send a message" in low or "send message" in low:
         return True

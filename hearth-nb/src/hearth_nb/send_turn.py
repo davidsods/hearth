@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from hearth_nb.intent_router import TurnIntent
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from nanobot.agent.tools.registry import ToolRegistry
 
     from hearth_nb.approvals import PendingAction
@@ -155,18 +157,34 @@ async def apply_send_turn_before_agent(
     registry: ToolRegistry | None,
     state: TurnIntegrityState,
     tracing_hook: TracingHook,
+    chat_id: str | None = None,
+    data_dir: Path | None = None,
 ) -> SendTurnSetup:
     from hearth_nb.send.flags import nb_send_enabled
-    from hearth_nb.send.routing import parse_user_send_phrase
+    from hearth_nb.send.routing import parse_user_send_phrase, user_message_requests_draft_send
 
-    if not nb_send_enabled():
+    draft_send = user_message_requests_draft_send(user_text)
+    if not draft_send and turn_route.turn_intent != TurnIntent.GATED_SEND:
         return SendTurnSetup()
-    if turn_route.turn_intent != TurnIntent.GATED_SEND:
-        return SendTurnSetup()
-    if registry is None or "send_outbound_message" not in registry.tool_names:
-        return SendTurnSetup()
-    req = parse_user_send_phrase(user_text)
-    if req is None:
+    if (
+        not nb_send_enabled()
+        or registry is None
+        or "send_outbound_message" not in registry.tool_names
+    ):
+        return SendTurnSetup(early_reply="Sending email is unavailable." if draft_send else None)
+
+    if draft_send:
+        from hearth_nb.egress_policy import to_thread_with_context
+        from hearth_nb.mail.drafts import active_draft_for_chat
+        from hearth_nb.send.schema import SendRequest
+
+        if chat_id is None or data_dir is None:
+            return SendTurnSetup(early_reply="There's no draft to send.")
+        draft = await to_thread_with_context(active_draft_for_chat, chat_id, data_dir)
+        if draft is None:
+            return SendTurnSetup(early_reply="There's no draft to send.")
+        req = SendRequest(draft.recipient, "email", draft.body, draft.subject)
+    elif (req := parse_user_send_phrase(user_text)) is None:
         return SendTurnSetup()
     tool = registry.get("send_outbound_message")
     out = await tool.execute(
