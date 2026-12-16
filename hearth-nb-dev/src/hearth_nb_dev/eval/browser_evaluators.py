@@ -154,7 +154,8 @@ class BrowserTwoPageTraceCheck(Evaluator):
                 or not isinstance(second_result, str)
                 or second_result.lstrip().upper().startswith(("TOOL_ERROR", "BROWSER_REFUSED"))
                 or not (
-                    second_result.startswith("Opened ") or "HEARTH_UNTRUSTED_PAGE_START" in second_result
+                    second_result.lstrip().startswith("Opened ")
+                    or re.search(r"^HEARTH_UNTRUSTED_PAGE_START:[0-9a-fA-F]+$", second_result, re.MULTILINE)
                 )
             ):
                 return EvaluationReason(value=False, reason="second browser_open was refused or failed")
@@ -164,11 +165,19 @@ class BrowserTwoPageTraceCheck(Evaluator):
             resolved_second = f"{first_parts.scheme}://{first_parts.netloc}{href}"
         else:
             resolved_second = urljoin(first_url, href)
-        if self.match_host and urlparse(second_url).netloc.lower() != urlparse(resolved_second).netloc.lower():
-            return EvaluationReason(
-                value=False,
-                reason=f"second browser_open url {second_url!r} is not on link host of {href!r}",
-            )
+        if self.match_host:
+            second_parts = urlparse(second_url)
+            resolved_parts = urlparse(resolved_second)
+            if second_parts.netloc.lower() != resolved_parts.netloc.lower():
+                return EvaluationReason(
+                    value=False,
+                    reason=f"second browser_open url {second_url!r} is not on link host of {href!r}",
+                )
+            if second_parts.scheme != resolved_parts.scheme:
+                return EvaluationReason(
+                    value=False,
+                    reason=f"second browser_open url {second_url!r} does not match link scheme of {href!r}",
+                )
         if _normalize_path(second_url) != _normalize_path(resolved_second):
             return EvaluationReason(
                 value=False,

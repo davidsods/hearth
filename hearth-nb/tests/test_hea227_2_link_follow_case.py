@@ -9,6 +9,7 @@ import yaml
 from pydantic_evals.evaluators import EvaluatorContext
 
 from hearth_daemon.eval.models import HearthEvalOutput
+from hearth_nb.browser.content import wrap_browser_page_for_tool
 from hearth_nb_dev.eval.browser_evaluators import BrowserTwoPageTraceCheck
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -89,11 +90,20 @@ def test_same_path_wrong_host_fails(trace_check: BrowserTwoPageTraceCheck) -> No
     assert "link host" in str(getattr(result, "reason", ""))
 
 
+def test_same_host_and_path_wrong_scheme_fails(trace_check: BrowserTwoPageTraceCheck) -> None:
+    wrong_scheme_url = _SECOND.replace("https://", "http://", 1)
+    out = _output(second_url=wrong_scheme_url, second_result=f"Opened {wrong_scheme_url}")
+    result = trace_check.evaluate(_ctx(out))
+    assert getattr(result, "value", result) is False
+    assert "link scheme" in str(getattr(result, "reason", ""))
+
+
 @pytest.mark.parametrize(
     "second_result",
     [
         pytest.param(f"Opened {_SECOND}\n\n{_wrapped_page(_SECOND, _TOKEN)}", id="full-result"),
         pytest.param(_wrapped_page(_SECOND, _TOKEN), id="wrapper-only"),
+        pytest.param(wrap_browser_page_for_tool(_SECOND, _TOKEN), id="real-wrapper-only"),
         pytest.param(f"Opened {_SECOND}", id="success-prefix-only"),
     ],
 )
@@ -107,6 +117,9 @@ def test_cross_host_follow_stub_passes(trace_check: BrowserTwoPageTraceCheck, se
         pytest.param("Browser tools are disabled (HEARTH_NB_BROWSER_ENABLED=false).", "ok", id="disabled"),
         pytest.param(f"TOOL_ERROR: Could not fetch {_SECOND}.", "ok", id="tool-error"),
         pytest.param("BROWSER_REFUSED: Host was refused.", "ok", id="browser-refused"),
+        pytest.param(
+            "Fetch failed (missing HEARTH_UNTRUSTED_PAGE_START wrapper)", "ok", id="wrapper-mentioned-in-error"
+        ),
         pytest.param(None, "error", id="error-span"),
         pytest.param(f"Opened {_SECOND}", "error", id="error-span-with-success-prefix"),
         pytest.param("", "ok", id="empty-result"),
