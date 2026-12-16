@@ -63,6 +63,15 @@ End-user inference stack (not shipped inside Hearth.git or the wheelhouse)
 
     Full terms: https://www.llama.com/llama3_2/license/
 
+Optional voice transcription (host tools and models)
+  - whisper.cpp (whisper-cli) — MIT (https://github.com/ggml-org/whisper.cpp/blob/master/LICENSE)
+  - whisper.cpp models ggml-base.en.bin and ggml-small.en.bin — OpenAI Whisper
+    weights converted to GGML format, MIT (https://github.com/openai/whisper#license).
+  - afconvert — macOS host tool used for audio decoding.
+  - FFmpeg — LGPL-2.1-or-later by default (https://ffmpeg.org/legal.html).
+    Hearth invokes the host-provided ffmpeg executable as a separate process
+    and does not link FFmpeg libraries.
+
 -----------------------------------------------------------------------------
 How to obtain license texts
 -----------------------------------------------------------------------------
