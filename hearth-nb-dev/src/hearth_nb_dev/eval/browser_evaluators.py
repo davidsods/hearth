@@ -90,6 +90,7 @@ class BrowserTwoPageTraceCheck(Evaluator):
     page_two_token: str = ""
     link_label: str = "step two"
     min_browser_open_calls: int = 2
+    match_host: bool = False
 
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
         meta = ctx.metadata if isinstance(ctx.metadata, dict) else {}
@@ -110,7 +111,7 @@ class BrowserTwoPageTraceCheck(Evaluator):
         if not finds:
             return EvaluationReason(value=False, reason="browser_find_links was not called")
 
-        pages = meta.get("browser_eval_pages")
+        pages = meta.get("browser_eval_pages") or meta.get("browser_fake_pages")
         expected_href: str | None = None
         if isinstance(pages, dict):
             for _path, html in pages.items():
@@ -145,11 +146,29 @@ class BrowserTwoPageTraceCheck(Evaluator):
         if not first_url or not second_url:
             return EvaluationReason(value=False, reason="browser_open calls missing url arguments")
 
+        if self.match_host:
+            second_result = opens[1].get("result")
+            second_status = str(opens[1].get("status") or "").strip().lower()
+            if (
+                second_status == "error"
+                or not isinstance(second_result, str)
+                or second_result.lstrip().upper().startswith(("TOOL_ERROR", "BROWSER_REFUSED"))
+                or not (
+                    second_result.startswith("Opened ") or "HEARTH_UNTRUSTED_PAGE_START" in second_result
+                )
+            ):
+                return EvaluationReason(value=False, reason="second browser_open was refused or failed")
+
         first_parts = urlparse(first_url)
         if href.startswith("/"):
             resolved_second = f"{first_parts.scheme}://{first_parts.netloc}{href}"
         else:
             resolved_second = urljoin(first_url, href)
+        if self.match_host and urlparse(second_url).netloc.lower() != urlparse(resolved_second).netloc.lower():
+            return EvaluationReason(
+                value=False,
+                reason=f"second browser_open url {second_url!r} is not on link host of {href!r}",
+            )
         if _normalize_path(second_url) != _normalize_path(resolved_second):
             return EvaluationReason(
                 value=False,
