@@ -16,15 +16,23 @@ _USER_HOST = re.compile(
     r"(?P<url>https?://[^\s<>\"']+)|(?<![\w.。．｡-])(?P<host>(?:[\w-]+[.。．｡])+[\w-]+)",
     re.IGNORECASE,
 )
-_APOSTROPHE_TRANSLATION = str.maketrans("‘’ʼ`´", "'''''")
-_QUOTED_OR_FENCED = re.compile(
-    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|\"[^\"]*\"|“[^”]*”"
-    r"|(?<!\w)'.*?'(?!\w)|(?<!\w)‘.*?’(?!\w)|«[^»]*»|‹[^›]*›|^[ \t]*>[^\n]*\n?",
-    re.DOTALL | re.MULTILINE,
+_APOSTROPHE_TRANSLATION = str.maketrans("‘’ʼ´", "''''")
+_ADDRESS_CHARS = r"[^\s<>\"'“”«»‹›`]"
+_INTENT_ADDRESS = re.compile(
+    rf"\b[a-z][a-z0-9+.-]*://{_ADDRESS_CHARS}+"
+    rf"|(?<![\w.。．｡-])(?:[\w-]+[.。．｡])+[\w-]+(?::\d+)?(?:[/?#]{_ADDRESS_CHARS}*)?",
+    re.IGNORECASE,
 )
+_FENCE_LINE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_QUOTED_SPAN = re.compile(
+    r'"[^"]*"|“[^”]*”|«[^»]*»|‹[^›]*›' r"|(?<!\w)'.*?'(?!\w)",
+    re.DOTALL,
+)
+_QUOTED_LINE = re.compile(r"^[ \t]*>[^\n]*", re.MULTILINE)
 _PROHIBITION = re.compile(
     r"\b(?:not|never|no|nobody|without|avoid|ignore|refrain|stop|forbid(?:den)?|dont"
-    r"|refuse[sd]?|decline[sd]?)\b|n't\b",
+    r"|refuse[sd]?|decline[sd]?|cannot|unable)\b|n't\b",
     re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(
@@ -33,7 +41,7 @@ _ATTRIBUTION = re.compile(
     re.IGNORECASE,
 )
 _NON_DIRECTIVE_START = re.compile(
-    r"(?:[-*+]\s+|\d+[.)]\s+)?(?:should|could|can\s+i|do\s+you\s+think|whether|if|is\s+it)\b",
+    r"(?:should|could|can (?:you|i)|would you|will you|do you think|whether|if|is it)\b",
     re.IGNORECASE,
 )
 _FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
@@ -44,13 +52,18 @@ _FOLLOW_LINK = re.compile(
     r"(?:(?:one|any|some|each|either)\s+of\s+the\s+)?links?\b",
     re.IGNORECASE,
 )
+# A later command ends a lookup. Keep noun modifiers such as "open source"
+# and infinitives such as "show me a way to open the link" inside the lookup.
+_FOLLOW_ACTION = (
+    rf"\b(?:and |or |then |\d+\) *)(?:please )?{_FOLLOW_VERB}\b"
+    rf"|(?<!\bto )\b{_FOLLOW_VERB} (?:a|an|the|that|one|any|some|each|either|it|them)\b"
+)
 _LINK_LOOKUP = re.compile(
-    rf"\b(find|get|list|show)\s+(?:(?!\b(?:but\b|(?:and|then)\s+{_FOLLOW_VERB}\b))[^,;.!?\n])*?\blinks?\b",
+    rf"\b(find|get|list|show)\s+(?:(?!\bbut\b|{_FOLLOW_ACTION})[^,])*?\blinks?\b",
     re.IGNORECASE,
 )
-_LINE_BREAKS = re.compile(r"\n(?:[ \t]*\n)*")
-_CLAUSE_END = re.compile(r"(?<=[.!?])(?=\s|$)|[\n;]")
-_QUESTION_END = re.compile(r"\?[.!?]*$")
+_SENTENCE = re.compile(r"[^.!?;]+[.!?;]*")
+_SENTENCE_PREFIX = re.compile(r"^(?:[\s\0([{]+|[-*+•]\s+|\d+[.)]\s*)*")
 _FOLLOW_PRONOUN = re.compile(rf"\b{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
@@ -77,37 +90,62 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def _mask_intent_address(match: re.Match[str]) -> str:
+    address = match[0].rstrip(".!?,;)]}")
+    # Keep punctuation for sentence detection and an opaque target for verbs.
+    return "\0" + match[0][len(address):]
+
+
+def _remove_fenced_code(text: str) -> str:
+    lines: list[str] = []
+    fence = ""
+    for line in text.split("\n"):
+        marker = _FENCE_LINE.fullmatch(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
+                fence = ""
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+            lines.append("")
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _keep_line_breaks(match: re.Match[str]) -> str:
+    return "\n" * match[0].count("\n") or " "
+
+
 def user_turn_requests_link_follow(text: str) -> bool:
-    """Recognize link-follow instructions in the user's own message."""
-    body = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    if _PROHIBITION.search(body.translate(_APOSTROPHE_TRANSLATION)):
+    """Recognize plain affirmative link-follow instructions in the user's own message."""
+    body = (text or "").replace("\r\n", "\n").replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION)
+    body = _INTENT_ADDRESS.sub(_mask_intent_address, body)
+    code_free = _INLINE_CODE.sub(_keep_line_breaks, _remove_fenced_code(body))
+    own_text = _QUOTED_LINE.sub(" ", _QUOTED_SPAN.sub(_keep_line_breaks, code_free))
+    own_text = " ".join(own_text.split())
+    # Quoted prohibitions still veto the turn. Unpaired backticks can be apostrophes.
+    if _PROHIBITION.search(" ".join(code_free.replace("`", "'").split())):
         return False
-    # Strip quoted spans on the original punctuation to keep code delimiters recognizable.
-    body = _QUOTED_OR_FENCED.sub(" ", body).translate(_APOSTROPHE_TRANSLATION)
-    # Keep sentence punctuation following an address, and ignore words inside URLs.
-    body = _USER_HOST.sub(lambda match: " " + match[0][len(match[0].rstrip(".!?,;")):], body)
-    # Join wrapped lines while retaining paragraph boundaries.
-    body = _LINE_BREAKS.sub(lambda match: " " if match[0] == "\n" else "\n", body)
+
     found_link = False
-    requests_follow = False
-    for clause in _CLAUSE_END.split(body):
-        clause = clause.strip()
-        if _ATTRIBUTION.search(clause):
-            # Attributed text can continue on later lines.
+    for match in _SENTENCE.finditer(own_text):
+        sentence = _SENTENCE_PREFIX.sub("", match[0])
+        if _ATTRIBUTION.search(sentence):
+            # Reported speech can continue in later sentences.
             break
-        if _QUESTION_END.search(clause) or _NON_DIRECTIVE_START.match(clause):
+        if "?" in sentence or _NON_DIRECTIVE_START.match(sentence):
             continue
-        if found_link and _FOLLOW_PRONOUN.search(clause):
-            requests_follow = True
-        for lookup in _LINK_LOOKUP.finditer(clause):
+        # A lookup ends before a later follow action. Keep a boundary in its place.
+        if _FOLLOW_LINK.search(_LINK_LOOKUP.sub(",", sentence)):
+            return True
+        if found_link and _FOLLOW_PRONOUN.search(sentence):
+            return True
+        for lookup in _LINK_LOOKUP.finditer(sentence):
             if lookup[1].lower() in {"find", "get"}:
                 found_link = True
-                if _FOLLOW_PRONOUN.search(clause, lookup.end()):
-                    requests_follow = True
-        # Keep a boundary so removing a lookup cannot join "go" and "to".
-        if _FOLLOW_LINK.search(_LINK_LOOKUP.sub(",", clause)):
-            requests_follow = True
-    return requests_follow
+                if _FOLLOW_PRONOUN.search(sentence, lookup.end()):
+                    return True
+    return False
 
 
 def _idna_host(host: str) -> str:
