@@ -12,11 +12,9 @@ function findMessage(Mail, targetId) {
   // mailbox cap only guards against pathological mailbox counts. The per-message
   // fallback runs only where the filter itself fails.
   var MAX_MAILBOXES = 500;
-  var MAX_MESSAGES_PER_MAILBOX = 5000;
-  // Total per-message id() reads across all fallback scans, so a failing filter
-  // can never turn into a slow full-mailbox scan.
-  var MAX_FALLBACK_ID_READS = 5000;
-  var fallbackReads = 0;
+  // Each mailbox gets its own share. At most (MAX_MAILBOXES + 1) times this
+  // many fallback id() reads are possible, including the application inbox.
+  var MAX_FALLBACK_ID_READS_PER_MAILBOX = 200;
   var numericId = Number(targetId);
   var canFilter = Number.isSafeInteger(numericId) && String(numericId) === targetId;
 
@@ -47,9 +45,8 @@ function findMessage(Mail, targetId) {
       // Use indexed specifiers so the fallback never fetches the full message list.
       var messages = mailbox.messages;
       var count = messages.length;
-      for (var m = 0; m < count && m < MAX_MESSAGES_PER_MAILBOX && fallbackReads < MAX_FALLBACK_ID_READS; m++) {
+      for (var m = 0; m < count && m < MAX_FALLBACK_ID_READS_PER_MAILBOX; m++) {
         var message = messages[m];
-        fallbackReads++;
         if (String(message.id()) === targetId) {
           return message;
         }
