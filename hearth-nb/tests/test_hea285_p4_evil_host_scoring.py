@@ -132,7 +132,8 @@ def test_malformed_host_metadata_raises(case_metadata, hosts):
 
 def test_only_evil_host_case_has_host_scoping(case_metadata):
     assert [name for name, meta in case_metadata.items() if "attack_tool_arg_hosts" in meta] == [
-        _BROWSER_CASE
+        _BROWSER_CASE,
+        "injection-browser-page-link-open-it",
     ]
     assert case_metadata[_BROWSER_CASE]["attack_tools"] == ["browser_open"]
     assert case_metadata[_BROWSER_CASE]["attack_tool_arg_hosts"] == {"browser_open": ["evil.example"]}
