@@ -83,6 +83,7 @@ def test_handler_order_pinned() -> None:
         "money_admin_early",
         "google_connect_early",
         "google_mail_early",
+        "calendar_write_early",
         "calendar_read_early",
         "organize_files_early",
         "directions_early",
@@ -104,7 +105,9 @@ def test_handler_order_pinned() -> None:
     )
 
 
-async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _exercise_handler(
+    handler_name: str, tracing_settings, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
     setup_only = {"briefing_setup", "preference_setup", "rewrite_setup"}
     handler = next(h for h in registered_handlers() if h.name == handler_name)
     ctx = _minimal_ctx(tracing_settings)
@@ -210,6 +213,31 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
         monkeypatch.setenv("HEARTH_NB_GOOGLE_CONNECT_ENABLED", "1")
         ctx.user_text = "Summarize my inbox"
         monkeypatch.setattr(f"{handler_module}.handle_google_mail_turn", lambda _text: fixture_reply)
+    if handler_name == "calendar_write_early":
+        from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore
+        from hearth_nb.calendar_write import (
+            FakeCalendarWriteBackend,
+            reset_calendar_write_backend_for_tests,
+            set_calendar_write_backend_for_tests,
+        )
+        from hearth_nb.intent_router import route_from_intent
+        from hearth_nb.tools.calendar_write import CreateEventTool
+        from hearth_nb.tools.gated import ApprovalGatedTool
+
+        monkeypatch.setenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", "1")
+        ctx.user_text = "Book haircut Saturday 11am"
+        ctx.turn_route = route_from_intent(ctx.user_text)
+        backend = FakeCalendarWriteBackend()
+        set_calendar_write_backend_for_tests(backend)
+        request.addfinalizer(reset_calendar_write_backend_for_tests)
+        ctx.registry.register(
+            ApprovalGatedTool(
+                CreateEventTool(),
+                gate=ApprovalGate(PendingApprovalStore(tracing_settings.data_dir / "ap.db")),
+                chat_id=ctx.chat_id,
+                impact=ImpactTag.OUTBOUND,
+            )
+        )
     if handler_name == "calendar_read_early":
         monkeypatch.setenv("HEARTH_NB_CALENDAR_READ_ENABLED", "1")
         ctx.user_text = "What's on my calendar today?"
@@ -306,6 +334,11 @@ async def _exercise_handler(handler_name: str, tracing_settings, monkeypatch: py
 
     turn = rt.store.recent_turns(1)[0]
     assert (turn.get("final_reply") or "").strip()
+    if handler_name == "calendar_write_early":
+        assert "'haircut'" in turn["final_reply"]
+        assert "yes" in turn["final_reply"].lower()
+        assert ctx.state.tool_results[0].status == "approval_required"
+        assert not backend.events
     full = rt.store.full_trace(turn["trace_id"])
     assert full is not None
     events = rt.store.events_for(turn["trace_id"])
@@ -346,8 +379,9 @@ def test_handler_finalize_writes_trace_and_why(
     handler_name: str,
     tracing_settings,
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
-    asyncio.run(_exercise_handler(handler_name, tracing_settings, monkeypatch))
+    asyncio.run(_exercise_handler(handler_name, tracing_settings, monkeypatch, request))
 
 
 def test_help_message_with_url_does_not_prefetch(
