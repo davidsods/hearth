@@ -452,6 +452,7 @@ def test_move_to_past_destination_falls_through(
     "Move it to 4",
     "Move that one to midnight",
     "Move my meeting to 4",
+    "Move the meeting to: noon",
     'Move "Budget Meeting to 17:30',
     "Move it from Thursday at 3pm to noon",
     "Move  to noon",
@@ -480,6 +481,8 @@ def test_move_without_a_named_event_asks_for_title(gate: ApprovalGate, text: str
 
 @pytest.mark.parametrize("text", [
     "Move Budget Meeting to noon",
+    'Move "Budget Meeting" to: noon',
+    "Move IT-Support to noon",
     'Move "Budget Meeting" to 17:30',
     'Move "Trip to Mars" to noon, or to midnight',
     "Move Dentist from Thursday at 3 to tomorrow at 5pm",

@@ -58,8 +58,7 @@ _MOVE_REFERENCE_QUALIFIER = re.compile(
     re.IGNORECASE,
 )
 _MOVE_REFERENCE_QUESTION = "Which event should I move? Tell me its exact title, in quotes."
-_MOVE_DESTINATION_SEPARATOR = re.compile(r"\s+to(?=\s)", re.IGNORECASE)
-_MOVE_LEADING_PRONOUN = re.compile(r"\s*(?:(?:my|our)\s+)?(?:it|that|this|them|those)\b", re.IGNORECASE)
+_MOVE_DESTINATION_SEPARATOR = re.compile(r"\s+to\b", re.IGNORECASE)
 _QUOTE_PAIRS = {'"': '"', "“": "”", "‘": "’", "'": "'"}
 _QUOTE_CHARS = set(_QUOTE_PAIRS) | set(_QUOTE_PAIRS.values())
 _TITLE_PREFIXES = {"my", "the", "our"}
@@ -253,7 +252,10 @@ def _move_names_no_event(text: str) -> bool:
     if not _quote_positions(reference):
         if qualifier := _MOVE_REFERENCE_QUALIFIER.search(reference):
             reference = reference[:qualifier.start()]
-        if _MOVE_LEADING_PRONOUN.match(reference):
+        words = _title_key(reference).split()
+        if words and words[0] in {"my", "our"}:
+            words = words[1:]
+        if words and words[0] in {"it", "that", "this", "them", "those"}:
             return True
     return not _move_title_forms(reference)[0]
 
