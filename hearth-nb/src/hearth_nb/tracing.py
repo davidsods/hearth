@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.secret_redaction import redact_secrets, register_exact_secret
 
 logger = logging.getLogger(__name__)
@@ -609,6 +610,8 @@ class TurnTrace:
 
     def to_row(self) -> dict[str, Any]:
         red = self.runtime.redactor if self.runtime else Redactor()
+        # A completed reply can quote or summarize the mailbox.
+        mail_read_invoked = not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
         return {
             "trace_id": self.trace_id,
             "started_at": self.started_at,
@@ -624,9 +627,11 @@ class TurnTrace:
             "tools_invoked": list(self.tools_invoked),
             "model": self.model,
             "num_ctx": self.num_ctx,
-            "final_reply": red.text(self.final_reply, MAX_MESSAGE_CHARS),
+            "final_reply": (
+                "" if mail_read_invoked else red.text(self.final_reply, MAX_MESSAGE_CHARS)
+            ),
             "status": self.status,
-            "error": red.text(self.error, 1000) if self.error else "",
+            "error": red.text(self.error, 1000) if self.error and not mail_read_invoked else "",
             "retries": self.retries,
             "label": self.label,
         }
