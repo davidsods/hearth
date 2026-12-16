@@ -997,12 +997,21 @@ def _user_wants_files(text: str) -> bool:
     )
 
 
-def _browser_no_text_reply(records: Sequence[ToolResultRecord]) -> str | None:
-    # Reading a page can also return just its links. The last open still describes its text.
+def _browser_no_text_reply(
+    records: Sequence[ToolResultRecord], last_browser: ToolResultRecord | None
+) -> str | None:
+    # A successful read or link listing can still use the prior page after a refused open.
+    page_still_available = (
+        last_browser is not None
+        and last_browser.name in {"browser_read", "browser_find_links"}
+        and last_browser.status == "ok"
+        and _wrapped_research_page(last_browser.content)
+    )
     record = next(
         (
             rec for rec in reversed(records)
-            if rec.name == "browser_open" or (rec.name == "browser_read" and rec.status != "ok")
+            if (rec.name == "browser_open" and (rec.status == "ok" or not page_still_available))
+            or (rec.name == "browser_read" and rec.status != "ok")
         ),
         None,
     )
@@ -1309,7 +1318,7 @@ def verify_claimed_actions(
     if web_lookup_turn or _user_wants_files(user_text) or user_message_needs_mac_tools(user_text):
         page_claimed = _claim_present(text, _PAGE_CLAIM)
         found_claimed = _claim_present(text, _LOOKUP_CLAIM) or _bare_done(text)
-        if no_text_reply := _browser_no_text_reply(tool_results):
+        if no_text_reply := _browser_no_text_reply(tool_results, last_browser):
             corrections.append(("lookup", no_text_reply, "browser_page_without_text"))
         elif page_claimed and lookup_ok and not page_ok and not _honest(text, "lookup"):
             corrections.append(("lookup", MSG_PAGE, "no_page_text"))
