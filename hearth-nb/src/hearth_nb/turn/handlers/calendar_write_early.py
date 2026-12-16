@@ -274,7 +274,26 @@ def _move_names_no_event(text: str) -> bool:
             words = words[1:]
         if words and words[0] in {"it", "that", "this", "them", "those"}:
             return True
-    return not _move_title_forms(reference)[0]
+    if not _move_title_forms(reference)[0]:
+        return True
+    # Structural rule: a fallen-through move reaches the model only when its
+    # reference is the exact title of an event Hearth can move. Anything else
+    # (generic, descriptive, or unknown wording) names no event we can act on.
+    from hearth_nb.calendar_event_registry import list_stored_calendar_events
+
+    stored = {_title_key(event.title) for event in list_stored_calendar_events()}
+    return not any(_move_title_forms(candidate)[0] & stored for candidate in _move_reference_candidates(rest, reference))
+
+
+def _move_reference_candidates(rest: str, reference: str) -> list[str]:
+    """The cut reference, plus each prefix before a " to " (titles can contain "to")."""
+    candidates = [reference]
+    if not _quote_positions(rest):
+        candidates += [rest[:match.start()] for match in _MOVE_DESTINATION_SEPARATOR.finditer(rest)]
+        for candidate in list(candidates[1:]):
+            if source := _MOVE_SOURCE.search(candidate):
+                candidates.append(candidate[:source.start()])
+    return candidates
 
 
 def _resolve_move_request(

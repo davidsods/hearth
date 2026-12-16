@@ -522,13 +522,21 @@ def test_move_unquoted_generic_title_asks_for_title(
     'Move "Budget Meeting" to: noon',
     "Move IT-Support to noon",
     'Move "Budget Meeting" to 17:30',
+    'Move "Trip to Mars" to noon',
     'Move "Trip to Mars" to noon, or to midnight',
+    "Move Trip to Mars to noon",
+    'Move my "Launch" event to noon',
+    "Move Dentist from Thursday at 3pm to noon",
     "Move Dentist from Thursday at 3 to tomorrow at 5pm",
     "Move Dentist to tomorrow and book lunch to Friday at 3pm",
     "Move Dentist to tomorrow. Book lunch to Friday at 3pm",
     "Move Dentist to tomorrow and lunch to Friday at 3pm",
 ])
-def test_named_move_falls_through(gate: ApprovalGate, text: str) -> None:
+def test_named_move_falls_through(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
+) -> None:
+    for title in ("Budget Meeting", "Meeting with Bob", "IT-Support", "Trip to Mars", "Dentist", "Launch"):
+        _create(gate, backend, title)
     ctx = _ctx(text, gate)
     assert ctx.turn_route.turn_intent == TurnIntent.CALENDAR_WRITE
     assert not CalendarWriteEarlyHandler().match(ctx)
@@ -592,3 +600,40 @@ def test_move_approval_requires_delivered_prompt_and_correct_sender(
     assert gate.get_pending(CHAT_ID).action_id == pending.action_id
     assert backend.update_call_count == 0
     assert get_stored_calendar_event(event.event_id) == event
+
+
+@pytest.mark.parametrize("text", [
+    "Move the meeting, this afternoon to 5pm",
+    "Move the meeting sometime today to 5pm",
+    "Move another meeting to noon",
+    "Move the meeting, to noon",
+    "Move the meeting: to noon",
+    "Move the meeting (this afternoon) to 5pm",
+    "Move the meeting I have today to 5pm",
+    "Move each meeting to noon",
+    "Move every meeting to noon",
+    "Move both meetings to noon",
+    "Move his meeting to noon",
+    "Move the second meeting to noon",
+    "Move the standup to noon",
+    "Move something to noon",
+    "Move all of them to noon",
+    "Move Budget Meeting to noon",
+])
+def test_move_reference_that_is_no_stored_title_asks_for_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
+) -> None:
+    _create(gate, backend, "Hearth Test Move")
+    assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
+
+
+@pytest.mark.parametrize("text", [
+    "Move Budget to noon",
+    "Move Budget Meeting, this afternoon to 5pm",
+    "Move Budget Meeting sometime today to 5pm",
+])
+def test_move_loose_stored_title_asks_for_exact_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
+) -> None:
+    _create(gate, backend, "Budget Meeting")
+    assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
