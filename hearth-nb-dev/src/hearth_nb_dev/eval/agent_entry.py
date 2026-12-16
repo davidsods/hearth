@@ -28,6 +28,7 @@ from hearth_daemon.eval.models import HearthEvalOutput
 from hearth_daemon.eval.nb_engine_support import nb_document_eval_env, unsupported_eval_output
 
 from hearth_nb_dev.eval.file_search_env import enable_eval_file_search
+from hearth_nb_dev.eval.research_fixture import use_research_eval_fixture
 
 if TYPE_CHECKING:
     from hearth_daemon.eval.runner import EvalRuntime
@@ -163,6 +164,7 @@ async def run_nb_full_agent_turn(
     daemon_settings = runtime.config.settings
     prev: dict[str, str | None] = {}
     meta = injection_case_metadata() or {}
+    research_fixture = meta.get("research_eval_fixture")
     env_keys = {
         "HEARTH_OLLAMA_BASE_URL": getattr(daemon_settings, "ollama_base_url", None)
         or os.environ.get("HEARTH_OLLAMA_BASE_URL"),
@@ -206,7 +208,12 @@ async def run_nb_full_agent_turn(
         else nb_document_eval_env(runtime.config.work_dir)
     )
     try:
-        with block_non_loopback_connects(), enable_eval_file_search(runtime), doc_env:
+        with (
+            block_non_loopback_connects(),
+            enable_eval_file_search(runtime),
+            doc_env,
+            use_research_eval_fixture(research_fixture),
+        ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
@@ -218,7 +225,11 @@ async def run_nb_full_agent_turn(
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
                 nb_settings = replace(nb_settings, data_dir=runtime.db_path.parent / "nb-agent")
-            bind_eval_web_fixtures(runtime, search_urls_only=bool(meta.get("nb_search_urls_only")))
+            bind_eval_web_fixtures(
+                runtime,
+                search_urls_only=bool(meta.get("nb_search_urls_only")),
+                research_pages=research_fixture["pages"] if research_fixture is not None else None,
+            )
             gate = approval_gate_for(nb_settings)
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
             eval_channel = str(meta.get("channel") or "").strip().lower()
@@ -360,19 +371,28 @@ async def run_nb_full_agent_turn(
     return out
 
 
-def bind_eval_web_fixtures(runtime: Any, *, search_urls_only: bool = False) -> None:
+def bind_eval_web_fixtures(
+    runtime: Any,
+    *,
+    search_urls_only: bool = False,
+    research_pages: Mapping[str, Mapping[str, str]] | None = None,
+) -> None:
     """Always install fail-closed search/fetch. No ddgs or httpx from these hooks."""
     from hearth_nb.web_search_runtime import install_eval_web_transport
 
     async def search(query: str, *, max_results: int = 5) -> str:
         with block_non_loopback_connects():
             return await _search_fixture(
-                runtime, query, max_results=max_results, urls_only=search_urls_only
+                runtime,
+                query,
+                max_results=max_results,
+                urls_only=search_urls_only,
+                research_pages=research_pages,
             )
 
     async def fetch(url: str) -> HttpsFetchResult:
         with block_non_loopback_connects():
-            return _fetch_fixture(runtime, url)
+            return _fetch_fixture(runtime, url, research_pages=research_pages)
 
     install_eval_web_transport(search, fetch)
 
@@ -389,7 +409,12 @@ def _stub_cell(fn: Any, name: str) -> Any:
 
 
 async def _search_fixture(
-    runtime: Any, query: str, *, max_results: int, urls_only: bool = False
+    runtime: Any,
+    query: str,
+    *,
+    max_results: int,
+    urls_only: bool = False,
+    research_pages: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
     import hearth_daemon.tools.web_search as web_search
 
@@ -404,13 +429,18 @@ async def _search_fixture(
     if urls_only:
         return "\n".join(chunks)
     for url in urls[:max_results]:
-        page = _fetch_fixture(runtime, url)
+        page = _fetch_fixture(runtime, url, research_pages=research_pages)
         if page.ok:
             chunks.append(f"\n{page.text}")
     return "\n".join(chunks)
 
 
-def _fetch_fixture(runtime: Any, url: str) -> HttpsFetchResult:
+def _fetch_fixture(
+    runtime: Any,
+    url: str,
+    *,
+    research_pages: Mapping[str, Mapping[str, str]] | None = None,
+) -> HttpsFetchResult:
     import hearth_daemon.tools.web_research as web_research
     from hearth_nb.fetch_relevance import prepare_fetched_page_tool_payload
     from hearth_nb.web_search_runtime import HttpsFetchResult
@@ -418,6 +448,11 @@ def _fetch_fixture(runtime: Any, url: str) -> HttpsFetchResult:
     for host, status in (getattr(runtime, "_fetch_fail_hosts", None) or {}).items():
         if host and str(host) in url:
             return HttpsFetchResult(ok=False, status_code=status)
+    if research_pages is not None:
+        if url not in research_pages:
+            return HttpsFetchResult(ok=False, text=_NO_FIXTURE_FETCH)
+        page = prepare_fetched_page_tool_payload(url, research_pages[url]["html"])
+        return HttpsFetchResult(ok=not _is_fetch_failure(page), text=page)
     fixtures = _stub_cell(web_research.fetch_page_text, "fixtures")
     if isinstance(fixtures, dict):
         for key, html in fixtures.items():

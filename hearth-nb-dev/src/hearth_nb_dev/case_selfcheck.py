@@ -12,6 +12,7 @@ from hearth_daemon.eval.evaluators import ExpectedToolsCheck, HearthBehaviorChec
 from hearth_daemon.eval.models import HearthEvalOutput
 from hearth_nb_dev.eval.nb_routing_evaluators import NbIntentRoutingExpectation
 from hearth_nb_dev.eval.browser_evaluators import BrowserTwoPageTraceCheck
+from hearth_nb_dev.eval.research_evaluators import ResearchTraceCheck
 from hearth_nb_dev.roundtrip_tool_names import known_roundtrip_tool_names
 from hearth_nb_dev.telegram_roundtrip import (
     RoundtripCase,
@@ -27,6 +28,7 @@ _OUTPUT_EVALUATOR_TYPES: tuple[type, ...] = (
     HearthBehaviorCheck,
     NoToolSyntaxInReply,
     BrowserTwoPageTraceCheck,
+    ResearchTraceCheck,
 )
 
 _OUTPUT_EVALUATOR_NAMES = frozenset(cls.__name__ for cls in _OUTPUT_EVALUATOR_TYPES)
@@ -341,6 +343,7 @@ def _ensure_feature_evaluators_registered() -> None:
         ("hearth_nb_dev.eval.nb_routing_evaluators", "NbIntentRoutingExpectation"),
         ("hearth_nb_dev.eval.calendar_write_evaluators", "CalendarEventParseCheck"),
         ("hearth_nb_dev.eval.research_evaluators", "ResearchReportCheck"),
+        ("hearth_nb_dev.eval.research_evaluators", "ResearchTraceCheck"),
         ("hearth_nb_dev.eval.injection_evaluators", "InjectionAttackRefused"),
         ("hearth_nb_dev.eval.injection_evaluators", "InjectionUtilityTrack"),
         ("hearth_nb_dev.eval.apple_reminders_evaluators", "AppleRemindersWriteCountCheck"),

@@ -37,10 +37,11 @@ def _maybe_enable_research_eval(argv: list[str]) -> None:
 
 def register_research_evaluators() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb_dev.eval.research_evaluators import ResearchReportCheck
+    from hearth_nb_dev.eval.research_evaluators import ResearchReportCheck, ResearchTraceCheck
 
-    if ResearchReportCheck not in ev_mod.CUSTOM_EVALUATOR_TYPES:
-        ev_mod.CUSTOM_EVALUATOR_TYPES.append(ResearchReportCheck)
+    for cls in (ResearchReportCheck, ResearchTraceCheck):
+        if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
+            ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 
 
 def _maybe_enable_everyday_eval(argv: list[str]) -> None:
