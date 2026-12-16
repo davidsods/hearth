@@ -48,6 +48,15 @@ _MOVE_CLOCK = (
     r"(?P<meridiem_clock>(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?\s*[ap]\.?m\.?)"
     r"|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|noon|midnight"
 )
+_MOVE_SOURCE = re.compile(
+    rf"\s+(?:from|on)\s+(?P<day>{_MOVE_DAY})(?:\s+at\s+(?:{_MOVE_CLOCK}))?$",
+    re.IGNORECASE,
+)
+_MOVE_REFERENCE_QUALIFIER = re.compile(
+    rf"\b(?:from|on|at|before|after|around|between|during|tonight|yesterday|"
+    rf"morning|afternoon|evening|(?:last|this|next)\s+(?:week|weekend|month)|{_MOVE_DAY}|{_MOVE_CLOCK})\b",
+    re.IGNORECASE,
+)
 # The shared date and clock helpers search within a phrase. Require a complete
 # destination first so unsupported time qualifiers fall through.
 _MOVE_WHEN = re.compile(
@@ -98,7 +107,7 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | No
     return args
 
 
-def _parse_move_request(text: str) -> tuple[str, str | None, time | None] | None:
+def _parse_move_request(text: str) -> tuple[str, str | None, str | None, time | None] | None:
     from hearth_nb.calendar_write import _parse_clock
 
     if _BLOCKED.search(text) or not user_message_requests_calendar_move(text):
@@ -121,11 +130,19 @@ def _parse_move_request(text: str) -> tuple[str, str | None, time | None] | None
     timing = _MOVE_WHEN.fullmatch(when.rstrip(" .?!"))
     if not reference or timing is None or not (timing["day"] or timing["meridiem_clock"]):
         return None
+    source = _MOVE_SOURCE.search(reference)
+    if source is not None:
+        reference = reference[:source.start()]
+    if _MOVE_REFERENCE_QUALIFIER.search(reference):
+        return None
+    reference = _normalize_event_reference(reference)
+    if not reference:
+        return None
     clock = None
     if timing["clock"]:
         parsed_clock = _parse_clock(timing["clock"])
         clock = time(*parsed_clock) if parsed_clock else time.fromisoformat(timing["clock"].zfill(5))
-    return reference, timing["day"], clock
+    return reference, source["day"] if source else None, timing["day"], clock
 
 
 def _normalize_event_reference(text: str) -> str:
@@ -134,38 +151,73 @@ def _normalize_event_reference(text: str) -> str:
     return " ".join(text.split())
 
 
-def _event_title_matches(reference: str, title: str) -> bool:
-    shorter, longer = sorted((reference, _normalize_event_reference(title)), key=len)
-    return bool(shorter and re.search(rf"(?<!\w){re.escape(shorter)}(?!\w)", longer))
+def _previous_assistant_reply(ctx: TurnContext) -> str:
+    if ctx.history is not None and (messages := ctx.history.messages(10**12)):
+        # A tool-derived reply can be fenced as user data. Never skip it to use an older reply.
+        last = messages[-1]
+        return last["content"] if last["role"] == "assistant" else ""
+    return next((text for role, text in reversed(ctx.prior_messages or ()) if role == "assistant"), "")
+
+
+def _reply_mentions_event(reply: str, title: str) -> bool:
+    for prefix in ("Created calendar event ", "Updated calendar event ", "I'll schedule ", "I'll move "):
+        if reply.startswith(prefix):
+            return reply.startswith(prefix + repr(title))
+    return re.search(rf"(?<!\w){re.escape(title)}(?!\w)", reply) is not None
 
 
 def _resolve_move_request(
-    request: tuple[str, str | None, time | None], *, tz_name: str
+    ctx: TurnContext, request: tuple[str, str | None, str | None, time | None], *, tz_name: str
 ) -> dict | str | None:
     from hearth_nb.calendar_event_registry import list_stored_calendar_events
     from hearth_nb.calendar_write import _MSG_UNKNOWN_EVENT_ID, _default_tz, _format_when_range, _resolve_day_phrase
 
-    reference, day_phrase, clock = request
-    reference = _normalize_event_reference(reference)
-    candidates = [
-        event for event in list_stored_calendar_events()
-        if reference in {"it", "that", "this"} or _event_title_matches(reference, event.title)
+    reference, source_phrase, day_phrase, clock = request
+    events = list_stored_calendar_events()
+    pronoun = reference in {"it", "that", "this"}
+    candidates = events if pronoun else [
+        event for event in events if reference == _normalize_event_reference(event.title)
     ]
+    if pronoun and (not candidates or (
+        len(candidates) == 1 and not _reply_mentions_event(_previous_assistant_reply(ctx), candidates[0].title)
+    )):
+        return None
+    if not candidates:
+        if reference.split()[0] in {"it", "that", "this"} or any(
+            (title := _normalize_event_reference(event.title))
+            and re.search(rf"(?<!\w){re.escape(title)}(?!\w)", reference)
+            for event in events
+        ):
+            return None
+        return _MSG_UNKNOWN_EVENT_ID
     tz = _default_tz(tz_name)
     now = datetime.now(tz)
-    start = candidates[0].start.astimezone(tz) if candidates else now
-    day = _resolve_day_phrase(day_phrase, now.date()) if day_phrase else start.date()
-    if day is None:
-        return None
+    if source_phrase and not (pronoun and len(candidates) > 1):
+        source_day = _resolve_day_phrase(source_phrase, now.date())
+        if source_day is None:
+            return None
+        candidates = [event for event in candidates if event.start.astimezone(tz).date() == source_day]
     if not candidates:
         return _MSG_UNKNOWN_EVENT_ID
     if len(candidates) > 1:
         options = [f"{event.title!r} ({_format_when_range(event.start, event.end)})" for event in candidates]
         return f"Which event should I move? {', '.join(options[:-1])} or {options[-1]}"
-    return {
-        "event_id": candidates[0].event_id,
-        "start": datetime.combine(day, clock or start.time(), tzinfo=tz).isoformat(),
-    }
+    event = candidates[0]
+    start = event.start.astimezone(tz)
+    day = _resolve_day_phrase(day_phrase, now.date()) if day_phrase else start.date()
+    if day is None:
+        return None
+    destination = datetime.combine(day, clock or start.time(), tzinfo=tz)
+    if destination.timestamp() < now.timestamp() and day_phrase:
+        slash_date = _RE_SLASH_DATE.fullmatch(day_phrase)
+        if _RE_NAMED_MONTH_DAY.fullmatch(day_phrase) or (slash_date and slash_date[3] is None):
+            try:
+                destination = destination.replace(year=destination.year + 1)
+            except ValueError:
+                return None
+    if destination.timestamp() < now.timestamp():
+        return None
+    return {"event_id": event.event_id, "start": destination.isoformat()}
 
 
 def _approval_user_reply(content: str) -> str:
@@ -207,7 +259,7 @@ class CalendarWriteEarlyHandler:
         tz_name = default_user_timezone()
         if (move := _parse_move_request(ctx.user_text)) is not None:
             tool_name = "update_event"
-            request = _resolve_move_request(move, tz_name=tz_name)
+            request = _resolve_move_request(ctx, move, tz_name=tz_name)
         else:
             tool_name = "create_event"
             request = parse_calendar_create_request(ctx.user_text, tz_name=tz_name)
