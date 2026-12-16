@@ -22,6 +22,7 @@ _LEGACY_TABLE = "pending_approvals"
 CALENDAR_APPROVAL_TOOLS = frozenset({"create_event", "update_event"})
 PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message"}
 SEND_APPROVAL_TTL_SECONDS = 300
+_SEND_APPROVAL_TTL_KEY = "send_approval_ttl_seconds"
 
 
 class ApprovalStatus(str, Enum):
@@ -32,7 +33,7 @@ class ApprovalStatus(str, Enum):
     EXECUTED = "executed"
 
 
-ClaimKind = Literal["ok", "forged", "expired", "gone", "replay", "in_flight"]
+ClaimKind = Literal["ok", "forged", "expired", "gone", "replay", "in_flight", "send_unavailable"]
 
 _STUCK_APPROVED_OUTCOME = (
     "That approval was interrupted before it finished. I did not run the action."
@@ -196,8 +197,17 @@ class ApprovalRow:
 
 
 def approval_deadline_elapsed(row: ApprovalRow) -> bool:
+    if row.tool == "send_outbound_message":
+        # A legacy copy can have the same TTL, but only the new insert path stamps it.
+        if row.extra.get(_SEND_APPROVAL_TTL_KEY) != SEND_APPROVAL_TTL_SECONDS:
+            return True
+        deadline = min(
+            _parse_iso(row.expires_at),
+            _parse_iso(row.created_at) + timedelta(seconds=SEND_APPROVAL_TTL_SECONDS),
+        )
+        return _utc_now() >= deadline
     deadline, now = _parse_iso(row.expires_at), _utc_now()
-    return now > deadline or (now == deadline and row.tool in PERSISTED_ONLY_APPROVAL_TOOLS)
+    return now > deadline or (now == deadline and row.tool in CALENDAR_APPROVAL_TOOLS)
 
 
 def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
@@ -216,15 +226,11 @@ def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
     tool = str(raw["tool"])
     created_at = str(raw["created_at"])
     expires_at = str(raw["expires_at"])
-    if tool in PERSISTED_ONLY_APPROVAL_TOOLS and raw["status"] == ApprovalStatus.PENDING.value:
-        if tool == "send_outbound_message":
-            ttl = SEND_APPROVAL_TTL_SECONDS
-        else:
-            from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
+    if tool in CALENDAR_APPROVAL_TOOLS and raw["status"] == ApprovalStatus.PENDING.value:
+        from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
 
-            ttl = _CALENDAR_APPROVAL_TTL_SECONDS
-        # Older persisted rows may have used the global TTL.
-        deadline = _parse_iso(created_at) + timedelta(seconds=ttl)
+        # Older persisted calendar rows may have used the global TTL.
+        deadline = _parse_iso(created_at) + timedelta(seconds=_CALENDAR_APPROVAL_TTL_SECONDS)
         expires_at = _iso(min(_parse_iso(expires_at), deadline))
     return ApprovalRow(
         id=str(raw["id"]),
@@ -364,6 +370,8 @@ class ApprovalsStore:
         token = approval_id or secrets.token_urlsafe(24)
         extra_body = dict(extra or {})
         extra_body.setdefault("confirm_shown", False)
+        if tool == "send_outbound_message":
+            extra_body[_SEND_APPROVAL_TTL_KEY] = ttl_seconds
         with self._lock:
             self._conn.execute(
                 "UPDATE approvals SET status=? WHERE chat_id=? AND status=?",
@@ -549,6 +557,7 @@ class ApprovalsStore:
         *,
         chat_id: str,
         user_id: str,
+        send_executor_available: bool = True,
     ) -> tuple[ClaimKind, ApprovalRow | None]:
         with self._lock:
             raw = self._conn.execute(
@@ -567,6 +576,8 @@ class ApprovalsStore:
                 return "in_flight", row
             if row.status != ApprovalStatus.PENDING.value:
                 return "gone", row
+            if row.tool == "send_outbound_message" and not send_executor_available:
+                return "send_unavailable", row
             cur = self._conn.execute(
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.APPROVED.value, row.id, ApprovalStatus.PENDING.value),

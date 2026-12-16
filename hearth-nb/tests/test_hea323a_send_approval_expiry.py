@@ -15,12 +15,12 @@ import pytest
 
 from hearth_nb import approvals_store
 from hearth_nb.approvals import ImpactTag, persisted_approvals_enabled
-from hearth_nb.channels import telegram
+from hearth_nb.channels import telegram, telegram_approvals
 from hearth_nb.channels.telegram_approvals import approval_gate_for
 from hearth_nb.send.backend import recording_backend
 from hearth_nb.send.delivery_approval import payload_hash_for_tool_args
 from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
-from hearth_nb.store.db import get_hearth_db
+from hearth_nb.store.db import drop_hearth_db_handle, get_hearth_db
 from hearth_nb.tools.outbound_send import SendOutboundMessageTool
 from hearth_nb.tools.registry import wrap_tool
 from test_hea53_send_binding import CHAT_ID, OWNER_ID, send_setup, telegram_turn  # noqa: F401
@@ -211,4 +211,99 @@ def test_legacy_send_is_hidden_and_skipped_on_migration(send_setup):
     ) == REFUSED
     with handle.lock:
         assert handle.conn.execute("SELECT id FROM approvals").fetchall() == []
+    assert not recording_backend().attempts
+
+
+@pytest.mark.parametrize("migrated", [True, False], ids=["migrated", "old-persisted"])
+def test_send_saved_before_upgrade_expires(send_setup, telegram_turn, monkeypatch, migrated):
+    settings, _, _ = send_setup
+    turn, sent = telegram_turn
+    now = datetime(2026, 12, 16, 12, tzinfo=UTC)
+    monkeypatch.setattr(approvals_store, "_utc_now", lambda: now)
+    owner = CHAT_ID if migrated else OWNER_ID
+    delivery = {
+        "confirm_delivered_at": now.isoformat(),
+        "send_confirm_message_ids": [100], "send_confirm_delivered_message_id": 100,
+        "_send_payload_hash": payload_hash_for_tool_args(ARGS),
+        "_hearth_approval_user_id": owner,
+    }
+    extra = {"confirm_shown": True, "confirm_prompt": "Synthetic send confirmation"}
+    args = dict(ARGS)
+    if migrated:
+        # The old migration copied delivery metadata into args. A legacy "no"
+        # cleared pending_approvals but left this copy behind.
+        args.update(delivery)
+    else:
+        extra.update(delivery)
+    handle = get_hearth_db(settings.data_dir)
+    with handle.lock, handle.conn:
+        handle.conn.execute(
+            "INSERT INTO approvals VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "abcdef01", "send_outbound_message", json.dumps(args), "Synthetic send", "outbound",
+                now.isoformat(), (now + timedelta(seconds=300)).isoformat(),
+                CHAT_ID, owner, "pending", None, json.dumps(extra),
+            ),
+        )
+    monkeypatch.setattr(telegram_approvals, "_GATES", {})
+    gate = approval_gate_for(settings)
+    wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id=CHAT_ID)
+
+    asyncio.run(turn(101, "yes:abcdef01", chat_type="group", from_id=owner))
+
+    assert sent[-1].text == EXPIRED
+    assert gate.get_pending(CHAT_ID) is None
+    assert gate._approval_store_for("send_outbound_message").get_by_id("abcdef01").status == "expired"
+    assert not recording_backend().attempts
+
+
+@pytest.mark.parametrize("send_enabled", [True, False], ids=["available", "unavailable"])
+def test_delivered_send_after_gate_restart(send_setup, telegram_turn, monkeypatch, send_enabled):
+    settings, original_gate, draft = send_setup
+    turn, sent = telegram_turn
+
+    async def run():
+        pending, confirm_id = await _deliver_draft(draft, telegram_turn)
+        drop_hearth_db_handle(get_hearth_db(settings.data_dir).path)
+        monkeypatch.setattr(telegram_approvals, "_GATES", {})
+        monkeypatch.setenv("HEARTH_NB_SEND_ENABLED", "1" if send_enabled else "0")
+        gate = approval_gate_for(settings)
+        assert gate is not original_gate
+        assert gate.get_pending(CHAT_ID).action_id == pending.action_id
+
+        await turn(confirm_id + 1, chat_type="group")
+        row = gate._approval_store_for(pending.action_type).get_by_id(pending.action_id)
+        if send_enabled:
+            assert sent[-1].text.startswith("Email sent")
+            await turn(confirm_id + 2, chat_type="group")
+            assert len(recording_backend().attempts) == 1
+            assert row.status == "executed"
+        else:
+            assert sent[-1].text == "I can't complete this send right now. I did not send anything."
+            assert row.status == "pending"
+            assert not recording_backend().attempts
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("send_setup", ["legacy"], indirect=True)
+def test_side_store_failure_keeps_legacy_executor(send_setup, telegram_turn, monkeypatch):
+    settings, _, _ = send_setup
+    turn, sent = telegram_turn
+    monkeypatch.setattr(telegram_approvals, "_GATES", {})
+    monkeypatch.setattr(approvals_store.ApprovalsStore, "open", Mock(side_effect=OSError))
+    gate = approval_gate_for(settings)
+    clear = Mock(return_value="List cleared.")
+    gate.register_executor("clear_list", clear)
+    gate.request(CHAT_ID, action_type="clear_list", impact=ImpactTag.DESTRUCTIVE, summary="Clear list")
+    assert gate.mark_confirm_delivered(gate.get_pending(CHAT_ID).action_id, chat_id=CHAT_ID)
+
+    asyncio.run(turn(101, from_id=CHAT_ID))
+
+    clear.assert_called_once()
+    assert sent[-1].text == "List cleared."
+    assert gate.get_pending(CHAT_ID) is None
+    tool = wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id=CHAT_ID)
+    result = asyncio.run(tool.execute(**ARGS))
+    assert "I can't save a send approval right now. I did not send anything." in str(result)
     assert not recording_backend().attempts

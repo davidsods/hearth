@@ -1130,6 +1130,16 @@ class ApprovalGate:
                 return stored.outcome_message
         return outcome
 
+    def _claim_for_execution(
+        self, approval_id: str, *, chat_id: str, user_id: str
+    ) -> tuple[ClaimKind, ApprovalRow | None]:
+        return self.store.claim_for_execution(
+            approval_id,
+            chat_id=chat_id,
+            user_id=user_id,
+            send_executor_available=self._executor_for("send_outbound_message") is not None,
+        )
+
     def execute_approved_row(self, row: ApprovalRow) -> str:
         if row.status == ApprovalStatus.EXECUTED.value and row.outcome_message is not None:
             return row.outcome_message
@@ -1142,13 +1152,15 @@ class ApprovalGate:
         )
         if blocked is not None and row.status == ApprovalStatus.PENDING.value:
             return blocked
-        kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
+        kind, claimed = self._claim_for_execution(
             row.id,
             chat_id=row.chat_id,
             user_id=row.user_id,
         )
         if kind == "replay" and claimed and claimed.outcome_message is not None:
             return claimed.outcome_message
+        if kind == "send_unavailable":
+            return self._handle_claim_execute(kind, claimed)
         if kind != "ok" or claimed is None:
             raise RuntimeError("execute_approved_row called without a claimable row")
         return self._run_executor(claimed)
@@ -1217,6 +1229,8 @@ class ApprovalGate:
     def _handle_claim_execute(self, kind: ClaimKind, row: ApprovalRow | None) -> str:
         if kind == "expired":
             return _EXPIRED_MESSAGE
+        if kind == "send_unavailable":
+            return "I can't complete this send right now. I did not send anything."
         if kind == "forged":
             return _FORGED_MESSAGE
         if kind == "gone":
@@ -1445,7 +1459,7 @@ class ApprovalGate:
         subject = pending if pending is not None else self._pending_from_row(row)
         if row.status == ApprovalStatus.PENDING.value:
             if approval_deadline_elapsed(row):
-                kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
+                kind, _ = self._claim_for_execution(
                     approval_id,
                     chat_id=str(chat_id),
                     user_id=user_id,
@@ -1460,7 +1474,7 @@ class ApprovalGate:
         )
         if blocked is not None and row.status == ApprovalStatus.PENDING.value:
             return blocked
-        kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
+        kind, claimed = self._claim_for_execution(
             approval_id,
             chat_id=str(chat_id),
             user_id=user_id,
@@ -1501,7 +1515,7 @@ class ApprovalGate:
                 return self._deny_row(row, user_id=user_id)
             if row.status == ApprovalStatus.PENDING.value:
                 if approval_deadline_elapsed(row):
-                    kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
+                    kind, _ = self._claim_for_execution(
                         bound_id,
                         chat_id=str(chat_id),
                         user_id=user_id,
@@ -1513,7 +1527,7 @@ class ApprovalGate:
             )
             if blocked is not None and row.status == ApprovalStatus.PENDING.value:
                 return blocked
-            kind, claimed = self._store.claim_for_execution(  # type: ignore[union-attr]
+            kind, claimed = self._claim_for_execution(
                 bound_id,
                 chat_id=str(chat_id),
                 user_id=user_id,
@@ -1541,7 +1555,7 @@ class ApprovalGate:
         row = self._store.get_by_id(pending.action_id)  # type: ignore[union-attr]
         if row is not None and row.status == ApprovalStatus.PENDING.value:
             if approval_deadline_elapsed(row):
-                kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
+                kind, _ = self._claim_for_execution(
                     pending.action_id,
                     chat_id=str(chat_id),
                     user_id=user_id,
@@ -1557,7 +1571,7 @@ class ApprovalGate:
 
     def _claim_pending(self, chat_id: str, pending: PendingAction, *, user_id: str) -> str:
         """Claim exactly the approval that passed the delivery check, never the latest row."""
-        kind, row = self._store.claim_for_execution(  # type: ignore[union-attr]
+        kind, row = self._claim_for_execution(
             pending.action_id, chat_id=str(chat_id), user_id=user_id
         )
         if kind == "gone":
