@@ -22,7 +22,7 @@ from hearth_nb.browser.route_policy import (
     close_unexpected_page,
     dispatch_browser_route,
 )
-from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -37,6 +37,15 @@ class BrowserPageState:
     url: str
     html: str = ""
     text: str = ""
+
+
+def _redirect_chain_urls(response: Any) -> list[str]:
+    request = response.request if response is not None else None
+    if request is None:
+        return []
+    previous = request.redirected_from
+    # One predecessor suffices to detect that Chromium followed a redirect.
+    return [previous.url, request.url] if previous is not None else [request.url]
 
 
 class _LinkParser(HTMLParser):
@@ -116,6 +125,10 @@ class FakeBrowserBackend(BrowserBackend):
         err = scope.note_open(url)
         if err:
             return err
+        if not scope.allow_top_level_request(url):
+            scope.finish_open(success=False)
+            return page_fetch_failed_tool_message(url)
+        scope.finish_open(success=True)
         host = host_from_https_url(url)
         if host:
             log_browser_request_host(tool, host)
@@ -143,12 +156,17 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self.page: BrowserPageState | None = None
         self._active_tool = "browser_open"
         self._scope: BrowserHostScope | None = None
+        self._navigation_frame: Any = None
+        self._pending_redirects: dict[Any, str] = {}
         self._route_policy_installed = False
         self._popup_handler_installed = False
         self._primary_adopt_next_page = False
         self._profile_dir: Path | None = None
 
     async def _ensure(self) -> str | None:
+        if self._context is not None:
+            await self._install_route_policy()
+            return None
         if sys.platform != "darwin":
             return "TOOL_ERROR: Playwright browser requires macOS."
         try:
@@ -205,8 +223,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 request,
                 scope=self._scope,
                 tool=self._tool_name(),
+                navigation_frame=self._navigation_frame,
+                record_redirect=self._pending_redirects.__setitem__,
             )
 
+        async def _block_web_socket(route: Any) -> None:
+            await route.close()
+
+        await self._context.route_web_socket("**/*", _block_web_socket)
         await self._context.route("**/*", _route)
         self._route_policy_installed = True
 
@@ -275,6 +299,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if self._primary_page_closed():
                 await self._new_primary_page()
             assert self._page is not None
+            self._navigation_frame = self._page.main_frame
             try:
                 return await self._page.goto(
                     url,
@@ -285,34 +310,78 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 last_exc = exc
                 if not self._looks_like_closed_page_error(exc):
                     raise
+            finally:
+                self._navigation_frame = None
         assert last_exc is not None
         raise last_exc
 
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         self._active_tool = tool
         self._scope = scope
-        err = scope.note_open(url)
-        if err:
-            return page_fetch_failed_tool_message(url)
-        boot = await self._ensure_primary_page()
-        if boot:
-            return boot
-        assert self._page is not None
+        success = False
         try:
-            response = await self._goto_with_recovery(url)
-        except Exception as exc:  # noqa: BLE001
-            del exc
+            if scope.note_open(url):
+                return page_fetch_failed_tool_message(url)
+            boot = await self._ensure_primary_page()
+            if boot:
+                return boot
+            current = url
+            for hop in range(MAX_REDIRECT_HOPS + 1):
+                self._pending_redirects = {}
+                previous_page = self._page
+                previous_url = previous_page.url
+                response = await self._goto_with_recovery(current)
+                if response is None:
+                    if (
+                        hop == 0 and self.page is not None and self._page is previous_page
+                        and scope.is_fragment_navigation(previous_url, self._page.url)
+                    ):
+                        break
+                    return page_fetch_failed_tool_message(url)
+                if not scope.note_redirect_chain(_redirect_chain_urls(response)) or response.status >= 400:
+                    return page_fetch_failed_tool_message(url)
+                # A retry may have replaced the request initially sent by goto.
+                target = self._pending_redirects.get(response.request)
+                if target is None:
+                    break
+                if hop == MAX_REDIRECT_HOPS or not scope.allow_redirect_hop(current, target, tool=tool):
+                    return page_fetch_failed_tool_message(url)
+                current = target
+
+            assert self._page is not None
+            html = await self._page.content()
+            if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
+                html = html[:_MAX_PAGE_BYTES]
+            text = await self._page.inner_text("body")
+            text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
+            final_url = str(self._page.url or current)
+            self.page = BrowserPageState(url=final_url, html=html, text=text)
+            success = True
+            return self.page
+        except Exception:  # noqa: BLE001
             return page_fetch_failed_tool_message(url)
-        if response is not None and response.status >= 400:
-            return page_fetch_failed_tool_message(url)
-        html = await self._page.content()
-        if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
-            html = html[:_MAX_PAGE_BYTES]
-        text = await self._page.inner_text("body")
-        text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
-        final_url = str(self._page.url or url)
-        self.page = BrowserPageState(url=final_url, html=html, text=text)
-        return self.page
+        finally:
+            self._pending_redirects = {}
+            scope.finish_open(success=success)
+            if not success:
+                self.page = None
+                await self._blank_page()
+
+    async def _blank_page(self) -> None:
+        if self._primary_page_closed():
+            return
+        try:
+            await self._page.goto("about:blank", timeout=_NAV_TIMEOUT_MS)
+            if self._page.url == "about:blank":
+                return
+        except Exception:  # noqa: BLE001
+            pass
+        # Chromium can commit its error document while the blank navigation is pending.
+        try:
+            await self._page.close()
+            await self._new_primary_page()
+        except Exception:  # noqa: BLE001
+            self._page = None
 
     async def close(self) -> None:
         try:

@@ -22,7 +22,6 @@ from hearth_nb.browser.content import (
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.route_policy import (
-    apply_redirect_grants,
     cancel_browser_download,
     close_unexpected_page,
     dispatch_browser_route,
@@ -199,12 +198,27 @@ def test_one_browser_backend_per_turn(browser_flag_on: None) -> None:
     asyncio.run(_run())
 
 
-def test_scope_grants_redirect_hosts() -> None:
-    scope = BrowserHostScope(user_turn_text="open https://shop.example/")
-    assert scope.may_open_url("https://shop.example/")[0] is True
+def test_scope_only_grants_subresources_when_navigation_reaches_the_route() -> None:
+    start = "https://shop.example/"
+    pending = "https://cdn.shop.example/items"
+    final = "https://www.shop.example/"
+    scope = BrowserHostScope(user_turn_text=f"open {start}")
+    assert scope.note_open(start) is None
+    assert scope.allow_top_level_request(start)
+    assert not scope.allow_top_level_request(start)
     with user_egress_tool("browser_open", declared_hosts=("shop.example",)):
-        scope.grant_link_navigation("browser_open", "shop.example", "cdn.shop.example")
-    assert "cdn.shop.example" in scope.allowed_hosts()
+        assert scope.allow_redirect_hop(start, pending)
+        assert not scope.may_request_host("cdn.shop.example")
+        assert scope.allow_top_level_request(pending)
+        assert scope.allow_redirect_hop(pending, final)
+        assert scope.allow_top_level_request(final)
+    scope.finish_open(success=True)
+
+    assert scope.note_open(pending) is None
+    assert not scope.may_request_host("cdn.shop.example")
+    assert not scope.allow_top_level_request("https://cdn.shop.example/other")
+    assert scope.allow_top_level_request(pending)
+    assert scope.may_request_host("cdn.shop.example")
 
 
 def test_flag_off_tool_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,17 +254,19 @@ class _MockRequest:
         url: str,
         method: str = "GET",
         resource_type: str = "document",
-        redirected_from: _MockRequest | None = None,
     ) -> None:
         self.url = url
         self.method = method
         self.resource_type = resource_type
-        self.redirected_from = redirected_from
+
+    def is_navigation_request(self) -> bool:
+        return self.resource_type == "document"
 
 
 class _MockPage:
     def __init__(self) -> None:
         self.closed = False
+        self.main_frame = object()
         self._handlers: dict[str, list[object]] = {}
 
     def on(self, event: str, handler: object) -> None:
@@ -277,6 +293,9 @@ class _MockContext:
         self.events.append("route")
         self.route_pattern = pattern
         self.route_handler = handler
+
+    async def route_web_socket(self, pattern: str, handler: object) -> None:
+        self.events.append("route_web_socket")
 
     def on(self, event: str, handler: object) -> None:
         if event == "page":
@@ -310,7 +329,9 @@ async def _dispatch(
     tool: str = "browser_open",
 ) -> _MockRoute:
     route = _MockRoute()
-    await dispatch_browser_route(route, request, scope=scope, tool=tool)
+    await dispatch_browser_route(
+        route, request, scope=scope, tool=tool, navigation_frame=None, record_redirect=lambda *_: None,
+    )
     return route
 
 
@@ -360,6 +381,7 @@ def test_playwright_ensure_route_before_new_page_closes_stale_tabs(
 
     asyncio.run(_run())
     assert stale.closed is True
+    assert ctx.events.index("route_web_socket") < ctx.events.index("new_page")
     assert ctx.events.index("route") < ctx.events.index("new_page")
     assert ctx.new_page_calls == 1
     assert launched_dirs
@@ -511,6 +533,15 @@ def test_route_policy_registered_on_context_not_page_only() -> None:
     assert ctx.page_handler is not None
 
 
+def test_existing_context_installs_route_before_a_new_primary_page() -> None:
+    backend = PlaywrightBrowserBackend()
+    ctx = _MockContext()
+    backend._context = ctx
+
+    assert asyncio.run(backend._ensure_primary_page()) is None
+    assert ctx.events.index("route") < ctx.events.index("new_page")
+
+
 def test_route_closes_unexpected_popup() -> None:
     primary = _MockPage()
     popup = _MockPage()
@@ -575,39 +606,6 @@ def test_route_blocks_third_party_script() -> None:
         )
     )
     assert route.aborted == "blockedbyclient"
-
-
-def test_route_redirect_grant_from_in_scope_host() -> None:
-    scope = BrowserHostScope(user_turn_text="https://shop.example/")
-    first = _MockRequest(url="https://shop.example/", resource_type="document")
-    second = _MockRequest(
-        url="https://cdn.shop.example/item",
-        resource_type="document",
-        redirected_from=first,
-    )
-    asyncio.run(_dispatch(second, scope=scope))
-    assert "cdn.shop.example" in scope.allowed_hosts()
-
-
-def test_route_blocks_redirect_to_undeclared_from_undeclared() -> None:
-    scope = BrowserHostScope(user_turn_text="https://shop.example/")
-    first = _MockRequest(url="https://evil.example/", resource_type="document")
-    second = _MockRequest(
-        url="https://other.evil.example/",
-        resource_type="document",
-        redirected_from=first,
-    )
-    route = asyncio.run(_dispatch(second, scope=scope))
-    assert route.aborted == "blockedbyclient"
-    assert "other.evil.example" not in scope.allowed_hosts()
-
-
-def test_redirect_grants_only_when_source_in_scope() -> None:
-    scope = BrowserHostScope(user_turn_text="open https://shop.example/")
-    req_a = _MockRequest(url="https://offscope.example/")
-    req_b = _MockRequest(url="https://also-off.example/", redirected_from=req_a)
-    apply_redirect_grants(req_b, scope, "browser_open")
-    assert "also-off.example" not in scope.allowed_hosts()
 
 
 def test_download_handler_cancels() -> None:

@@ -1,6 +1,7 @@
 # HEA-285 (HEA-227.2): follow a link from the current page to another https host.
 # The partner host is NOT named in the prompt; it is reachable only because the
 # user asked to follow a link and the exact href is on the page the browser returned.
+# HEA-285 P1: main-frame, redirect-hop and subresource requests are authorized before Chromium sends them.
 name: hea227-2-link-follow
 cases:
   - name: hea227-browser-link-follow-cross-host

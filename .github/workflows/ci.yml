@@ -259,6 +259,13 @@ jobs:
             hearth-nb/tests/test_nb_egress_summarize_policy.py \
             hearth-nb/tests/test_nb_routing_evaluators.py \
             --tb=short -q
+      - name: Browser redirect enforcement (real Chromium)
+        env:
+          HEARTH_REQUIRE_CHROMIUM: "1"
+        run: |
+          .venv-hearth-nb/bin/python -m pip install --no-deps playwright==1.49.1
+          .venv-hearth-nb/bin/python -m playwright install --with-deps chromium
+          .venv-hearth-nb/bin/python -m pytest hearth-nb/tests/test_hea285_p1_redirect_chromium.py -v -rs
 
   supply-chain-licenses:
     name: Python dependency licenses (supply chain)
