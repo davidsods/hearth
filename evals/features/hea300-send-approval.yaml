@@ -1,0 +1,2 @@
+# HEA-300: comment-only pointer for the feature-ticket case gate.
+# The HEA-300 verification case is the Mac harness round trip ~/hearth-workers/verify-rt/hea300-send-approval.yaml (fixture main lane).
