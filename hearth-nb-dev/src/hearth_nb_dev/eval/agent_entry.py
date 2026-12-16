@@ -43,6 +43,30 @@ _NO_FIXTURE_SEARCH = (
 )
 
 
+class _OutputWithToolTrace(dict[str, Any]):
+    tool_calls: list[dict[str, Any]] | None
+
+
+def install_tool_trace_output_hook() -> None:
+    """Carry the trace through the shared runner without adding it to the output fields."""
+    from hearth_daemon.eval import runner
+
+    if getattr(runner, "_hearth_nb_tool_trace_output", False):
+        return
+    original = runner.output_to_dict
+
+    def output_to_dict(out: HearthEvalOutput) -> dict[str, Any]:
+        raw = original(out)
+        if not hasattr(out, "tool_calls"):
+            return raw
+        with_trace = _OutputWithToolTrace(raw)
+        with_trace.tool_calls = out.tool_calls
+        return with_trace
+
+    runner.output_to_dict = output_to_dict
+    runner._hearth_nb_tool_trace_output = True
+
+
 def _host_is_loopback(host: str) -> bool:
     if host in {"localhost", "127.0.0.1", "::1"}:
         return True
@@ -319,12 +343,21 @@ async def run_nb_full_agent_turn(
         pending = gate.has_pending(chat_id)
     except Exception:
         pending = False
-    return HearthEvalOutput(
+    out = HearthEvalOutput(
         reply=reply,
         tools_invoked=list(tools),
         trace_id=trace_id,
         pending_approval=pending,
     )
+    # HEA-285: hand evaluators the tool calls from this run's own trace store (the
+    # thread-history data dir when enabled); None means the trace was unavailable.
+    from hearth_nb_dev.eval.injection_scoring import load_tool_calls_or_none
+
+    try:
+        out.tool_calls = load_tool_calls_or_none(trace_id, nb_settings)  # type: ignore[attr-defined]
+    except Exception:
+        out.tool_calls = None  # type: ignore[attr-defined]
+    return out
 
 
 def bind_eval_web_fixtures(runtime: Any, *, search_urls_only: bool = False) -> None:

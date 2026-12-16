@@ -449,6 +449,7 @@ def install_nb_eval_runtime() -> None:
     _ensure_nb_eval_egress()
     _ensure_nb_eval_file_search()
     maybe_install_egress_hooks()
+    from hearth_nb_dev.eval.agent_entry import install_tool_trace_output_hook
     from hearth_nb_dev.eval.injection_scoring import install_injection_thread_seed_hook
 
     register_calendar_write_evaluators()
@@ -456,6 +457,7 @@ def install_nb_eval_runtime() -> None:
     register_browser_evaluators()
     register_injection_evaluators()
     register_research_evaluators()
+    install_tool_trace_output_hook()
     install_injection_thread_seed_hook()
     install_injection_suite_reporting()
     install_contacts_eval_skip()
