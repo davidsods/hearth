@@ -17,7 +17,9 @@ from urllib.parse import urlsplit
 import pytest
 
 from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend
+from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session
 from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
@@ -129,6 +131,38 @@ def _assert_blank(backend, result, url):
     assert result == page_fetch_failed_tool_message(url)
     assert backend.page is None
     assert backend._page.url == "about:blank"
+
+
+def test_p3_uses_first_forty_chromium_links_from_the_captured_page(serve, tls, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    server = serve()
+    linked = serve(1, tls=tls)
+    start = f"{server.url}/start"
+    first = f"{linked.url}/docs/with%20space"
+    linked.pages["/docs/with%20space"] = (200, {}, "Linked page")
+    server.pages["/start"] = (200, {}, (
+        f'<base href="{linked.url}/docs/"><template><a href="inert">Hidden</a></template>'
+        '<a href="mailto:x@example.test">Mail</a><a href="with space">First</a>'
+        + "".join(f'<a href="page-{i}">Page {i}</a>' for i in range(40))
+    ))
+
+    async def run():
+        async with _browser() as backend:
+            begin_browser_turn(f"Open {start} and follow the link")
+            set_browser_session(backend)
+            assert str(await BrowserOpenTool().execute(start)).startswith(f"Opened {start}")
+            assert backend.page.links == ((first, "First"),) + tuple(
+                (f"{linked.url}/docs/page-{i}", f"Page {i}") for i in range(39)
+            )
+            await backend._page.evaluate("document.body.innerHTML = '<a href=changed>Changed</a>'")
+            listed = str(await BrowserFindLinksTool().execute())
+            assert first in listed and f"{linked.url}/docs/page-38" in listed
+            assert "changed" not in listed and "page-39" not in listed
+            assert server.hits["/start"] == 1
+            assert "Linked page" in str(await BrowserOpenTool().execute(first))
+            assert linked.hits["/docs/with%20space"] == 1
+
+    asyncio.run(run())
 
 
 def test_fourth_host_is_never_sent(serve):

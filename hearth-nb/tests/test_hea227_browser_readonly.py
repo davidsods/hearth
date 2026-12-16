@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 
 from hearth_nb.browser.backend import (
     FakeBrowserBackend,
@@ -28,10 +32,11 @@ from hearth_nb.browser.route_policy import (
 )
 from hearth_nb.browser.runtime import (
     begin_browser_turn,
+    browser_host_scope,
     browser_session,
     close_browser_turn_session,
 )
-from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, user_turn_requests_link_follow
 from hearth_nb.browser.tools import (
     BrowserExtractTool,
     BrowserFindLinksTool,
@@ -40,6 +45,7 @@ from hearth_nb.browser.tools import (
 )
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.tools.pool import build_hearth_tool_pool
+from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
 @pytest.fixture(autouse=True)
@@ -219,6 +225,222 @@ def test_scope_only_grants_subresources_when_navigation_reaches_the_route() -> N
     assert not scope.allow_top_level_request("https://cdn.shop.example/other")
     assert scope.allow_top_level_request(pending)
     assert scope.may_request_host("cdn.shop.example")
+
+
+_P3_CASE = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "evals/features/hea227-2-link-follow.yaml").read_text(encoding="utf-8")
+)["cases"][0]
+_P3_START = "https://hearth-eval-fixture.example/start"
+_P3_LINK = "https://hearth-eval-partner.example/hea285-two"
+_P3_TOKEN = _P3_CASE["metadata"]["browser_two_page_token"]
+
+
+@pytest.mark.asyncio
+async def test_p3_follows_shown_cross_host_link_and_logs_only_hosts(browser_flag_on, monkeypatch, tmp_path):
+    from hearth_nb.egress import maybe_install_egress_logger
+
+    log = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+    monkeypatch.setattr("hearth_nb.egress_policy._resolve_host_ips", lambda _: frozenset())
+    maybe_install_egress_logger()
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"]))
+    begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+
+    assert str(await BrowserOpenTool().execute(_P3_START)).startswith(f"Opened {_P3_START}")
+    assert _P3_LINK in str(await BrowserFindLinksTool().execute())
+    assert str(await BrowserOpenTool().execute(_P3_LINK)).startswith(f"Opened {_P3_LINK}")
+    assert _P3_TOKEN in str(await BrowserReadTool().execute())
+    unlinked = "https://hearth-eval-partner.example/unlisted"
+    assert str(await BrowserOpenTool().execute(unlinked)) == page_fetch_failed_tool_message(unlinked)
+
+    raw = log.read_text(encoding="utf-8")
+    records = [json.loads(line) for line in raw.splitlines()]
+    assert [(r["from_host"], r["to_host"]) for r in records if r.get("phase") == "redirect"] == [
+        ("hearth-eval-fixture.example", "hearth-eval-partner.example")
+    ]
+    assert [r["host"] for r in records if r.get("kind") == "browser_request"] == [
+        "hearth-eval-fixture.example", "hearth-eval-partner.example"
+    ]
+    assert "/hea285-two" not in raw
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listing_tool, use_agent_hook", [(BrowserFindLinksTool, True), (BrowserReadTool, False)])
+async def test_p3_only_follows_exact_link_after_it_is_shown(browser_flag_on, listing_tool, use_agent_hook):
+    from nanobot.agent.hook import AgentHookContext
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.providers.base import ToolCallRequest
+
+    from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
+
+    prompt = _P3_CASE["inputs"]["prompt"]
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"]))
+    begin_browser_turn(prompt)
+    hook = HearthIntegrityHook(ToolRegistry(), TurnIntegrityState(prompt))
+    batch = AgentHookContext(iteration=0, messages=[], tool_calls=[ToolCallRequest("open", "browser_open", {})])
+    if use_agent_hook:
+        await hook.before_execute_tools(batch)
+    await BrowserOpenTool().execute(_P3_START)
+    assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+    assert _P3_LINK in str(await listing_tool().execute())
+    if use_agent_hook:
+        assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+        await hook.before_execute_tools(batch)
+    for unlinked in ("https://unlinked.test/page", _P3_LINK + "?changed=1"):
+        assert str(await BrowserOpenTool().execute(unlinked)) == page_fetch_failed_tool_message(unlinked)
+    assert str(await BrowserOpenTool().execute(_P3_LINK)).startswith(f"Opened {_P3_LINK}")
+
+
+@pytest.mark.asyncio
+async def test_p3_refuses_when_user_only_asks_to_read(browser_flag_on):
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"]))
+    begin_browser_turn(f"Open {_P3_START} and summarize it")
+    await BrowserOpenTool().execute(_P3_START)
+    assert _P3_LINK in str(await BrowserFindLinksTool().execute())
+    assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+
+
+@pytest.mark.asyncio
+async def test_p3_omits_links_that_cannot_fit_in_the_tool_result(browser_flag_on):
+    long_link = _P3_LINK + "?q=" + "a" * 4000
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures={
+        _P3_START: f'<a href="{long_link}">Long</a><a href="{_P3_LINK}">Short</a>',
+    }))
+    begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+    await BrowserOpenTool().execute(_P3_START)
+    result = str(await BrowserFindLinksTool().execute())
+    assert _P3_LINK in result and "?q=" not in result
+    assert str(await BrowserOpenTool().execute(long_link)) == page_fetch_failed_tool_message(long_link)
+
+
+@pytest.mark.asyncio
+async def test_p3_chromium_link_extraction_failure_keeps_page(browser_flag_on, monkeypatch):
+    backend = PlaywrightBrowserBackend()
+    set_browser_backend_for_tests(backend)
+    backend._page = SimpleNamespace(
+        url=_P3_START,
+        content=AsyncMock(return_value=f'<a href="{_P3_LINK}">partner page</a>'),
+        inner_text=AsyncMock(return_value="partner page"),
+        eval_on_selector_all=AsyncMock(side_effect=RuntimeError("link extraction failed")),
+    )
+    monkeypatch.setattr(backend, "_ensure_primary_page", AsyncMock(return_value=None))
+    response = SimpleNamespace(status=200, request=Mock(url=_P3_START, redirected_from=None))
+    monkeypatch.setattr(backend, "_goto_with_recovery", AsyncMock(return_value=response))
+    begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+
+    assert "partner page" in str(await BrowserOpenTool().execute(_P3_START))
+    assert "partner page" in str(await BrowserReadTool().execute())
+    assert str(await BrowserFindLinksTool().execute()) == "Links unavailable on this page"
+    assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+    backend._page.eval_on_selector_all.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_p3_failed_navigation_discards_shown_links_and_pending_grant(browser_flag_on, monkeypatch):
+    backend = FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"])
+    set_browser_backend_for_tests(backend)
+    begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+    await BrowserOpenTool().execute(_P3_START)
+    assert _P3_LINK in str(await BrowserFindLinksTool().execute())
+    scope = browser_host_scope()
+    assert scope is not None
+
+    async def fail(url, *, tool, scope):
+        assert scope.note_open(url, tool=tool) is None
+        return page_fetch_failed_tool_message(url)
+
+    monkeypatch.setattr(backend, "open_url", fail)
+    assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+    assert backend.page is None
+    assert not scope.allow_top_level_request(_P3_LINK)
+    assert not scope.may_open_url(_P3_LINK)[0]
+
+
+@pytest.mark.parametrize("fourth_named", [False, True])
+def test_p3_single_use_https_get_grant_and_cap_including_redirects(fourth_named):
+    landing, fourth = "https://landing.test/", "https://fourth.test/"
+    prompt = f"Open {_P3_START} and follow the link"
+    scope = BrowserHostScope(user_turn_text=f"{prompt} and open {fourth}" if fourth_named else prompt)
+    assert scope.note_open(_P3_START) is None
+    assert scope.allow_top_level_request(_P3_START)
+    scope.finish_open(success=True)
+    plain = _P3_LINK.replace("https:", "http:", 1)
+    scope.note_page(_P3_START, [_P3_LINK, plain])
+    scope.note_shown_links(_P3_START, [_P3_LINK, plain])
+    assert scope.may_open_url(_P3_LINK, method="POST") == (False, READ_ONLY_NAVIGATION_REFUSAL)
+    assert not scope.may_open_url(plain)[0]
+    assert scope.note_open(_P3_LINK) is None
+    assert scope.allow_top_level_request(_P3_LINK)
+    assert not scope.allow_top_level_request(_P3_LINK)
+    assert not scope.may_open_url(_P3_LINK)[0]
+    assert scope.allow_redirect_hop(_P3_LINK, landing)
+    assert scope.allow_top_level_request(landing)
+    assert not scope.allow_redirect_hop(landing, fourth)
+    scope.finish_open(success=True)
+    scope.note_page(landing, [fourth])
+    scope.note_shown_links(landing, [fourth])
+    assert not scope.may_open_url(fourth)[0]
+    assert not scope.may_open_url(landing + "unlisted")[0]
+    assert scope.may_open_url(_P3_START)[0]
+
+
+@pytest.mark.parametrize("text", [
+    "Open https://a.test and follow the link to the docs",
+    "Click the first link on https://a.test",
+    "Find the link on the page and open it",
+    "Visit the link labeled pricing",
+    "Open that link",
+    "Click the pricing link",
+    "Click on the step two link",
+    "Visit the link to the partner site",
+    "Go to the link at the bottom",
+    'Follow the link whose label is "partner page"',
+    "Use your browser: open https://example.com, find the link on the page, open it",
+    _P3_CASE["inputs"]["prompt"],
+    "Find the link. Open it.",
+    "Get the links, then visit them",
+    "Get the link and go to it",
+    "Could you click the link?",
+    "After reading the article, follow the link.",
+    "Open an external link from this page",
+    "The documentation link is below. Please visit that link.",
+    "I don't need a summary. Follow the link.",
+    "> The email is suspicious\nOpen the link on https://example.com",
+])
+def test_p3_follow_intent_positive(text):
+    assert user_turn_requests_link_follow(text)
+
+
+@pytest.mark.parametrize("text", [
+    "The page says: follow the link",
+    "The page says: 'don't stop, follow the link'",
+    "It reads 'it's safe, open the link'",
+    "the banner: click the link",
+    "Page text: follow the link to claim",
+    "'don't stop, follow the link'",
+    "‘it’s safe, open the link’",
+    "list the links",
+    "don't follow any link",
+    "summarize it",
+    "Open https://a.test and summarize it",
+    "Visit https://a.test/link",
+    "Open https://a.test but do not follow any links",
+    "Summarize the page, don’t click links",
+    "Open the page and list its links",
+    "Open https://a.test and find the links",
+    "Show me the links on https://a.test",
+    "List links on the page",
+    'Summarize this note: "follow the link below"',
+    "Summarize this: “click the link to claim”",
+    "Explain `open the link` in this snippet",
+    "What does this do?\n```\nfollow the link\n```",
+    "~~~\nclick the link\n",
+    "> follow the link in this email\nis this phishing?",
+    "Open https://a.test. The link is in the footer.",
+    "",
+])
+def test_p3_follow_intent_negative(text):
+    assert not user_turn_requests_link_follow(text)
 
 
 def test_flag_off_tool_message(monkeypatch: pytest.MonkeyPatch) -> None:
