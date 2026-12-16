@@ -1,8 +1,9 @@
 """Playwright network policy for read-only browser slice 1 (HEA-227).
 
 Subresources (images, CSS, scripts, fonts) load only when the target host is
-user-named or serves the active main-frame document. Main-frame redirects are
-returned to the backend for authorization before it starts the next request.
+user-named or serves the active main-frame document, and their redirects stay
+on the original request origin. Main-frame redirects are returned to the
+backend for authorization before it starts the next request.
 """
 
 from __future__ import annotations
@@ -130,6 +131,7 @@ async def dispatch_browser_route(
         await route.abort("blockedbyclient")
         return
 
+    original_origin = urlsplit(current)[:2]
     fetch_options: dict[str, Any] = {"max_redirects": 0}
     try:
         for hop in range(MAX_REDIRECT_HOPS + 1):
@@ -137,7 +139,14 @@ async def dispatch_browser_route(
             response = await route.fetch(**fetch_options)
             try:
                 if not 300 <= response.status < 400:
-                    await route.fulfill(response=response)
+                    # Playwright's APIResponse.headers uses lowercase names.
+                    response_headers = response.headers
+                    csp_name = "content-security-policy"
+                    csp = "connect-src 'none'; worker-src 'none'"
+                    if csp_name in response_headers:
+                        csp = f"{response_headers[csp_name]}, {csp}"
+                    response_headers[csp_name] = csp
+                    await route.fulfill(response=response, headers=response_headers)
                     return
                 target = _redirect_target(current, response.headers.get("location", ""))
                 next_host = host_from_https_url(target)
@@ -152,6 +161,8 @@ async def dispatch_browser_route(
                     hop == MAX_REDIRECT_HOPS
                     or not scope.may_request_host(next_host)
                     or (current.startswith("https:") and target.startswith("http:"))
+                    # Chromium commits a fulfilled body at the original request URL.
+                    or urlsplit(target)[:2] != original_origin
                 ):
                     await route.abort("blockedbyclient")
                     return

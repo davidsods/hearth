@@ -12,6 +12,7 @@ from collections import Counter
 from contextlib import ExitStack, asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -347,22 +348,81 @@ def test_subresource_redirect_to_unnamed_host_is_never_sent(serve, tag):
     asyncio.run(run())
 
 
-def test_stylesheet_redirect_to_named_host_applies(serve):
-    page_server, css_server = serve(), serve(1)
-    start = f"{page_server.url}/page"
-    css = f"{css_server.url}/style.css"
-    page_server.pages["/page"] = (200, {}, '<link rel="stylesheet" href="/asset"><p>Styled</p>')
-    page_server.pages["/asset"] = (302, {"Location": "nested/%2e%2e/../css//middle"}, "")
-    page_server.pages["/css//middle"] = (307, {"Location": css}, "")
-    css_server.pages["/style.css"] = (200, {"Content-Type": "text/css"}, "p { color: rgb(1, 2, 3); }")
+@pytest.mark.parametrize("tag, server_index", [
+    pytest.param('<img src="/asset">', 1, id="img"),
+    pytest.param('<iframe src="/asset"></iframe>', 1, id="iframe"),
+    pytest.param('<script src="/asset"></script>', 1, id="script"),
+    pytest.param('<link rel="stylesheet" href="/asset">', 1, id="stylesheet"),
+    pytest.param('<link rel="stylesheet" href="/asset">', 0, id="same-host-different-port"),
+])
+def test_subresource_redirect_to_named_cross_origin_is_never_sent(serve, tag, server_index):
+    allowed, refused = serve(), serve(server_index)
+    start, target = f"{allowed.url}/page", f"{refused.url}/target"
+    allowed.pages["/page"] = (200, {}, f"<p>Page</p>{tag}")
+    allowed.pages["/asset"] = (302, {"Location": target}, "")
 
     async def run():
         async with _browser() as backend:
-            result = await backend.open_url(start, tool="browser_open", scope=_scope(start, css))
+            scope = _scope(start, target)
+            assert scope.may_request_host(urlsplit(target).hostname)
+            result = await backend.open_url(start, tool="browser_open", scope=scope)
+            assert isinstance(result, BrowserPageState)
+            await backend._page.wait_for_load_state("load")
+            assert allowed.hits["/asset"] == 1
+            assert not refused.hits
+
+    asyncio.run(run())
+
+
+def test_same_origin_stylesheet_redirect_applies(serve):
+    server = serve()
+    start = f"{server.url}/page"
+    server.pages["/page"] = (200, {}, '<link rel="stylesheet" href="/asset"><p>Styled</p>')
+    server.pages["/asset"] = (302, {"Location": "nested/%2e%2e/../css//middle"}, "")
+    server.pages["/css//middle"] = (307, {"Location": f"{server.url}/style.css"}, "")
+    server.pages["/style.css"] = (200, {"Content-Type": "text/css"}, "p { color: rgb(1, 2, 3); }")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
             assert isinstance(result, BrowserPageState)
             await backend._page.wait_for_load_state("load")
             assert await backend._page.locator("p").evaluate("el => getComputedStyle(el).color") == "rgb(1, 2, 3)"
-            assert page_server.hits["/asset"] == page_server.hits["/css//middle"] == css_server.hits["/style.css"] == 1
+            assert server.hits["/asset"] == server.hits["/css//middle"] == server.hits["/style.css"] == 1
+
+    asyncio.run(run())
+
+
+def test_subresource_https_redirect_cannot_downgrade(serve, tls):
+    https, http = serve(tls=tls), serve()
+    start, target = f"{https.url}/page", f"{http.url}/target"
+    https.pages["/page"] = (200, {}, '<img src="/asset">')
+    https.pages["/asset"] = (302, {"Location": target}, "")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start, target))
+            assert isinstance(result, BrowserPageState)
+            await backend._page.wait_for_load_state("load")
+            assert https.hits["/asset"] == 1
+            assert not http.hits
+
+    asyncio.run(run())
+
+
+def test_sixth_same_origin_subresource_redirect_is_never_sent(serve):
+    server = serve()
+    start = f"{server.url}/page"
+    server.pages["/page"] = (200, {}, '<img src="/0">')
+    for i in range(6):
+        server.pages[f"/{i}"] = (302, {"Location": f"/{i + 1}"}, "")
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
+            assert isinstance(result, BrowserPageState)
+            await backend._page.wait_for_load_state("load", timeout=5000)
+            assert [server.hits[f"/{i}"] for i in range(7)] == [1, 1, 1, 1, 1, 1, 0]
 
     asyncio.run(run())
 
@@ -390,5 +450,82 @@ def test_websockets_are_refused_in_primary_page_and_popup(serve):
                 await page.close()
             assert allowed.hits["/socket"] == 0
             assert not refused.hits
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["blob-worker", "shared-worker"])
+def test_worker_websocket_is_never_sent(serve, shared):
+    allowed, socket_server = serve(), serve(1)
+    start = f"{allowed.url}/page"
+    ws_url = socket_server.url.replace("http://", "ws://") + "/socket"
+    script = f"""
+        function probe(report) {{
+            const socket = new WebSocket({json.dumps(ws_url)});
+            socket.onclose = () => report('socket closed');
+        }}
+    """
+    if shared:
+        script += "self.onconnect = ({ports: [port]}) => probe(result => port.postMessage(result));"
+    else:
+        script += "probe(result => self.postMessage(result));"
+    allowed.pages["/page"] = (200, {}, "<p>Page</p>")
+    allowed.pages["/worker.js"] = (200, {"Content-Type": "application/javascript"}, script)
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
+            assert isinstance(result, BrowserPageState)
+            assert result.text == "Page"
+            outcome = await backend._page.evaluate("""({shared, script}) => new Promise(resolve => {
+                const timer = setTimeout(() => resolve('timed out'), 5000);
+                const finish = outcome => {
+                    clearTimeout(timer);
+                    resolve(outcome);
+                };
+                document.addEventListener('securitypolicyviolation', event => {
+                    if (event.effectiveDirective === 'worker-src') finish('worker-src');
+                });
+                try {
+                    const worker = shared ? new SharedWorker('/worker.js') :
+                        new Worker(URL.createObjectURL(new Blob([script], {type: 'text/javascript'})));
+                    const channel = shared ? worker.port : worker;
+                    channel.onmessage = ({data}) => finish(data);
+                } catch (error) {
+                    if (error.name !== 'SecurityError') throw error;
+                }
+            })""", {"shared": shared, "script": script})
+            assert not socket_server.hits
+            assert outcome == "worker-src"
+            assert not allowed.hits["/worker.js"]
+
+    asyncio.run(run())
+
+
+def test_fulfilled_page_and_iframe_enforce_both_csp_policies(serve):
+    server = serve()
+    start = f"{server.url}/page"
+    headers = {"CoNtEnT-SeCuRiTy-PoLiCy": "style-src 'none'"}
+    body = '<p style="color: rgb(1, 2, 3)">Page</p>'
+    server.pages["/page"] = (200, headers, body + '<iframe src="/frame"></iframe>')
+    server.pages["/frame"] = (200, headers, body)
+
+    async def run():
+        async with _browser() as backend:
+            result = await backend.open_url(start, tool="browser_open", scope=_scope(start))
+            assert isinstance(result, BrowserPageState)
+            page = backend._page
+            await page.wait_for_load_state("load")
+            assert [frame.url for frame in page.frames] == [start, f"{server.url}/frame"]
+            for frame in page.frames:
+                assert await frame.locator("p").evaluate("el => getComputedStyle(el).color") == "rgb(0, 0, 0)"
+                await frame.evaluate("""() => {
+                    document.addEventListener('securitypolicyviolation', event => {
+                        if (event.effectiveDirective === 'connect-src') window.connectionBlocked = true;
+                    });
+                    fetch('/connect-probe').catch(() => {});
+                }""")
+                await frame.wait_for_function("window.connectionBlocked === true", timeout=5000)
+            assert server.hits["/connect-probe"] == 0
 
     asyncio.run(run())
