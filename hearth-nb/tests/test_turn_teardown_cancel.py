@@ -1,0 +1,167 @@
+"""HEA-286a: cancellation drains turn resources and still propagates."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.providers.base import LLMResponse, ToolCallRequest
+from nanobot.utils.llm_runtime import GenerationSettings
+
+from hearth_nb import app
+from hearth_nb.browser.backend import (
+    FakeBrowserBackend,
+    reset_browser_backend_for_tests,
+    set_browser_backend_for_tests,
+)
+from hearth_nb.browser.runtime import browser_session
+from hearth_nb.browser.tools import BrowserOpenTool
+from hearth_nb.reminders.runtime import get_reminder_turn_context
+from hearth_nb.tools.web import ResearchWebPageTool
+from hearth_nb.turn_policy import TurnRoute
+
+_URL = "https://example.com/page"
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Mock:
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr("nanobot.utils.token_encoding.warmup_token_encoding", lambda: None)
+    fake = Mock(spec=app.HearthOllamaProvider)
+    fake.generation = GenerationSettings(max_tokens=256)
+    fake.estimate_prompt_tokens.return_value = (100, "fixture")
+    fake.chat_stream_with_retry.return_value = LLMResponse(content="Fixture reply.")
+    monkeypatch.setattr(app, "_provider", lambda *_: fake)
+    return fake
+
+
+@pytest.fixture
+def browser_backend(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    backend = FakeBrowserBackend()
+    monkeypatch.setattr(backend, "close", AsyncMock(wraps=backend.close))
+    set_browser_backend_for_tests(backend)
+    try:
+        yield backend
+    finally:
+        reset_browser_backend_for_tests()
+
+
+async def _chat(prompt: str, registry: ToolRegistry) -> str:
+    try:
+        return await app.chat(prompt, registry=registry, turn_route=TurnRoute())
+    finally:
+        # ContextVars must be inspected in the task that ran chat.
+        assert get_reminder_turn_context() is None
+        assert browser_session() is None
+
+
+def _start_browser_turn(provider: Mock, backend: FakeBrowserBackend, monkeypatch):
+    opening = asyncio.Event()
+
+    async def open_url(url, *, tool, scope):
+        assert url == _URL
+        assert browser_session() is backend
+        assert get_reminder_turn_context() is not None
+        opening.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(backend, "open_url", open_url)
+    provider.chat_stream_with_retry.return_value = LLMResponse(
+        content=None,
+        tool_calls=[ToolCallRequest("open", "browser_open", {"url": _URL})],
+        finish_reason="tool_calls",
+    )
+    registry = ToolRegistry()
+    registry.register(BrowserOpenTool())
+    task = asyncio.create_task(_chat(f"Open {_URL} in your browser", registry))
+    return task, opening
+
+
+def test_cancel_during_browser_open(provider, browser_backend, monkeypatch) -> None:
+    async def run() -> None:
+        task, opening = _start_browser_turn(provider, browser_backend, monkeypatch)
+        await asyncio.wait_for(opening.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        browser_backend.close.assert_awaited_once()
+        provider.aclose.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("resource", ["browser", "provider"])
+def test_cancel_again_during_close(provider, browser_backend, monkeypatch, resource) -> None:
+    async def run() -> None:
+        closing = asyncio.Event()
+        release_close = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def slow_close() -> None:
+            closing.set()
+            await release_close.wait()
+            closed.set()
+
+        close = browser_backend.close if resource == "browser" else provider.aclose
+        close.side_effect = slow_close
+        task, opening = _start_browser_turn(provider, browser_backend, monkeypatch)
+        try:
+            await asyncio.wait_for(opening.wait(), timeout=5)
+            task.cancel()
+            await asyncio.wait_for(closing.wait(), timeout=5)
+            task.cancel()
+            await asyncio.sleep(0)  # Deliver the second cancellation while close is blocked.
+        finally:
+            release_close.set()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert closed.is_set()
+        browser_backend.close.assert_awaited_once()
+        provider.aclose.assert_awaited_once()
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    asyncio.run(run())
+
+
+def test_cancel_during_url_prefetch(provider, monkeypatch) -> None:
+    monkeypatch.setenv("HEARTH_NB_URL_PREFETCH_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_WEB_RESEARCH_ENABLED", "1")
+
+    async def run() -> None:
+        fetching = asyncio.Event()
+
+        async def research(url: str) -> None:
+            assert url == _URL
+            assert get_reminder_turn_context() is not None
+            fetching.set()
+            await asyncio.Event().wait()
+
+        tool = ResearchWebPageTool()
+        monkeypatch.setattr(tool, "execute", research)
+        registry = ToolRegistry()
+        registry.register(tool)
+        task = asyncio.create_task(_chat(f"Fetch {_URL} and summarize it", registry))
+        await asyncio.wait_for(fetching.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        provider.aclose.assert_awaited_once()
+        provider.chat_stream_with_retry.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("prompt", "reply"),
+    [("Hello", "Hello! How can I help?"), ("Tell me a joke", "Fixture reply.")],
+    ids=["early-handler", "agent-loop"],
+)
+def test_normal_turn_closes_provider_once(provider, prompt, reply) -> None:
+    assert asyncio.run(_chat(prompt, ToolRegistry())) == reply
+    provider.aclose.assert_awaited_once()

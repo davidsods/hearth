@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from hearth_nb.turn.completion import complete_approval_pending_path, complete_handler_path
+from hearth_nb.turn.completion import (
+    complete_approval_pending_path,
+    complete_handler_path,
+    teardown_turn,
+)
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.registry import registered_handlers
 from hearth_nb.turn.trace_scope import bind_trace_hooks, prefetch_urls_for_turn, trace_chat_turn
@@ -197,4 +201,7 @@ async def run_chat_handler_pipeline(
             approval_pending_reply,
             redact_send_history=approval_redact_send_history,
         )
-    return await run_handler_pipeline(ctx)
+    try:
+        return await run_handler_pipeline(ctx)
+    finally:
+        await teardown_turn(ctx)

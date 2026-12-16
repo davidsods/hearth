@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import TYPE_CHECKING
 
@@ -67,7 +68,18 @@ async def teardown_browser_then_provider(
     finally:
         try:
             if close_provider and ctx.provider is not None:
-                await ctx.provider.aclose()
+                closing = asyncio.ensure_future(ctx.provider.aclose())
+                cancelled = False
+                while True:
+                    try:
+                        await asyncio.shield(closing)
+                        break
+                    except asyncio.CancelledError:
+                        cancelled = True
+                        if closing.done():
+                            break
+                if cancelled:
+                    raise asyncio.CancelledError
         finally:
             if reset_fetch and ctx.fetch_ctx is not None:
                 reset_fetch_turn_context(ctx.fetch_ctx)
@@ -92,8 +104,11 @@ async def reset_turn_context_vars(
     )
 
 
-async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
-    """Agent-loop teardown: browser before provider; errors must not skip fetch/briefing."""
+async def teardown_turn(ctx: TurnContext) -> None:
+    """Run full turn teardown once, even if a close raises or is cancelled."""
+    if ctx.turn_torn_down:
+        return
+    ctx.turn_torn_down = True
     await teardown_browser_then_provider(
         ctx,
         close_provider=True,
@@ -101,6 +116,10 @@ async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
         reset_fetch=True,
         reset_briefing=True,
     )
+
+
+async def cleanup_agent_loop_turn(ctx: TurnContext) -> None:
+    await teardown_turn(ctx)
 
 
 async def complete_handler_path(
@@ -193,6 +212,7 @@ async def complete_handler_path(
                 redact_send_history=send_redact or result.redact_send_history,
             )
 
+    ctx.turn_torn_down = True
     await teardown_browser_then_provider(
         ctx,
         close_provider=result.close_provider,
