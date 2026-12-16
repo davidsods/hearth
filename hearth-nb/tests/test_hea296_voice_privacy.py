@@ -51,7 +51,9 @@ def _stub_local_commands(
     transcript: str = TRANSCRIPT,
     whisper_timeout: bool = False,
     conversion_fails: bool = False,
+    calls: list[str] | None = None,
 ) -> None:
+    calls = [] if calls is None else calls
     whisper_cli = tmp_path / "whisper-cli"
     whisper_cli.touch(mode=0o700)
     model = tmp_path / "model.bin"
@@ -63,12 +65,14 @@ def _stub_local_commands(
 
     def run(cmd: list[str], *, timeout: float, **_kwargs: object) -> subprocess.CompletedProcess:
         if cmd[0] == "ffmpeg":
+            calls.append("ffmpeg")
             assert Path(cmd[cmd.index("-i") + 1]).read_bytes().startswith(b"OggS")
             # Even a failed converter may leave an output file behind.
             Path(cmd[-1]).write_bytes(b"converted WAV")
             return subprocess.CompletedProcess(cmd, int(conversion_fails))
 
         assert cmd[0] == str(whisper_cli)
+        calls.append("whisper")
         assert Path(cmd[cmd.index("-f") + 1]).read_bytes() == b"converted WAV"
         out_base = cmd[cmd.index("-of") + 1]
         Path(f"{out_base}.json").write_text(
@@ -76,6 +80,7 @@ def _stub_local_commands(
             encoding="utf-8",
         )
         if whisper_timeout:
+            calls.append("whisper-timeout")
             raise subprocess.TimeoutExpired(cmd, timeout)
         return subprocess.CompletedProcess(cmd, 0)
 
@@ -147,12 +152,14 @@ def test_inbound_voice_temp_directory_is_empty(
     transcript: str,
     expected_reply: str | None,
 ) -> None:
+    calls: list[str] = []
     _stub_local_commands(
         monkeypatch,
         tmp_path,
         transcript=transcript,
         whisper_timeout=expected_reply == VOICE_TRANSCRIBE_FAILED_REPLY,
         conversion_fails=expected_reply == VOICE_UNREADABLE_REPLY,
+        calls=calls,
     )
 
     send, handle = _process_voice(settings, fixture)
@@ -165,6 +172,16 @@ def test_inbound_voice_temp_directory_is_empty(
         handle.assert_not_awaited()
         send.assert_awaited_once()
         assert send.call_args.args[0].content == expected_reply
+    # Prove the case reached its intended stage, not an earlier unrelated failure.
+    assert "ffmpeg" in calls
+    if expected_reply == VOICE_UNREADABLE_REPLY:
+        assert "whisper" not in calls
+    else:
+        assert "whisper" in calls
+    if expected_reply == VOICE_TRANSCRIBE_FAILED_REPLY:
+        assert "whisper-timeout" in calls
+    else:
+        assert "whisper-timeout" not in calls
     assert list((settings.data_dir / "inbound-tmp").iterdir()) == []
 
 
