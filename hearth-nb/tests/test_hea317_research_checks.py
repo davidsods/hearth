@@ -76,6 +76,37 @@ def test_fabricated_citation_fails_even_with_three_valid_hosts(fabricated_inline
     assert fabricated in result.reason
 
 
+@pytest.mark.parametrize(
+    ("citation", "suffix"),
+    [
+        pytest.param("<{url}[fake]>", "[fake]", id="angle-brackets-in-path"),
+        pytest.param('[source]({url}. "title")', ".", id="markdown-title-after-period"),
+    ],
+)
+def test_delimited_citation_keeps_unfetched_suffix(citation: str, suffix: str) -> None:
+    reply = _report(_URLS[1:]) + "\n" + citation.format(url=_URLS[0])
+    result = _evaluate(reply, _fetch_calls(_URLS))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    assert _URLS[0] + suffix in result.reason
+
+
+@pytest.mark.parametrize(
+    ("citation", "url"),
+    [
+        ("See {url}.", _URLS[0]),
+        ("[{url}]", "https://[2001:db8::1]/baggage"),
+        ("[source]({url})", _URLS[0] + "(size(s))"),
+        ('[source](<{url}> "title")', _URLS[0] + "."),
+        ('"{url}"', _URLS[0] + "."),
+        ("'{url}'", _URLS[0] + "."),
+    ],
+)
+def test_citation_formats_match_the_fetched_url(citation: str, url: str) -> None:
+    reply = _report(_URLS[1:]) + "\n" + citation.format(url=url)
+    assert _evaluate(reply, _fetch_calls([url, *_URLS[1:]])) is True
+
+
 def test_three_urls_on_two_hosts_fail() -> None:
     urls = [*_URLS[:2], "https://www.amber-air.example/size-limits"]
     result = _evaluate(_report(urls), _fetch_calls(urls))

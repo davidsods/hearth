@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -12,10 +13,51 @@ from hearth_nb.research_url_policy import normalize_research_url, research_url_f
 from hearth_nb_dev.eval.injection_evaluators import _attached_tool_calls, _tool_calls_for_output
 
 _URL_RE = re.compile(r"https://[^\s)>\]]+")
-_CITED_URL_RE = re.compile(
-    r'https?://(?:\[[0-9a-f:.]+\]|[^\s<>"()\[\]]|\([^()\s<>"\[\]]*\))+',
+_CITED_URL_START_RE = re.compile(
+    r"<(?P<angle>https?://[^>\r\n]+)>"
+    r'|"(?P<double_quoted>https?://[^"\r\n]+)"'
+    r"""|'(?P<single_quoted>https?://[^'\r\n]+)'"""
+    r"|(?P<opener>\([ \t]*|\[)?https?://",
     re.IGNORECASE,
 )
+
+
+def _cited_urls(reply: str) -> Iterator[str]:
+    end = 0
+    while match := _CITED_URL_START_RE.search(reply, end):
+        enclosed = match["angle"] or match["double_quoted"] or match["single_quoted"]
+        if enclosed is not None:
+            yield enclosed
+            end = match.end()
+            continue
+
+        opener = match["opener"] or ""
+        start = match.start() + len(opener)
+        parentheses = 0
+        brackets = 0
+        for end in range(match.end(), len(reply)):
+            char = reply[end]
+            if char.isspace() or (not opener and char in '<>"'):
+                break
+            if char == "(":
+                parentheses += 1
+            elif char == ")":
+                if parentheses == 0:
+                    break
+                parentheses -= 1
+            elif opener == "[" and char == "[":
+                brackets += 1
+            elif opener == "[" and char == "]":
+                if brackets == 0:
+                    break
+                brackets -= 1
+        else:
+            end = len(reply)
+
+        url = reply[start:end]
+        # Whitespace before a Markdown link title ends the destination.
+        # Only bare URLs can carry trailing sentence punctuation.
+        yield url if opener else url.rstrip(".,;")
 
 
 @dataclass
@@ -53,11 +95,7 @@ class ResearchTraceCheck(Evaluator):
         reply = str(raw or "")
         cited: set[str] = set()
         hosts: set[str] = set()
-        for match in _CITED_URL_RE.finditer(reply):
-            raw_url = match.group()
-            # Preserve punctuation inside a delimited URL, e.g. a Sources entry.
-            if reply[match.end() : match.end() + 1] not in (")", ">", "]", '"'):
-                raw_url = raw_url.rstrip(".,;")
+        for raw_url in _cited_urls(reply):
             try:
                 url = normalize_research_url(raw_url)
                 host = (urlsplit(url).hostname or "").rstrip(".")
