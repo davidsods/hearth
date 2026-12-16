@@ -22,8 +22,19 @@ from hearth_nb.research_fixture import (
     validate_research_fixture_env,
 )
 from hearth_nb.research_turn import ResearchBudget, _fetch_step, _search_step, _urls_from_search_body
-from hearth_nb_dev.eval.__main__ import _maybe_enable_research_eval
-from hearth_nb_dev.eval.agent_entry import bind_eval_web_fixtures
+
+
+def bind_eval_web_fixtures(_runtime: object) -> None:
+    """Install fail-closed eval search/fetch hooks (as the eval harness does)."""
+    from hearth_nb.web_search_runtime import HttpsFetchResult, install_eval_web_transport
+
+    async def search(_query: str, *, max_results: int = 5) -> str:
+        return "Search is hermetic in eval: no fixture."
+
+    async def fetch(_url: str) -> HttpsFetchResult:
+        return HttpsFetchResult(ok=False, text="TOOL_ERROR: no eval fixture")
+
+    install_eval_web_transport(search, fetch)
 
 _REPO = Path(__file__).resolve().parents[2]
 _DATASET = _REPO / "evals/reliability-research.yaml"
@@ -164,6 +175,9 @@ def test_missing_fixture_file_fails_closed(monkeypatch, tmp_path):
 
 
 def test_eval_entry_enables_fixture_only_for_research_and_preserves_overrides(monkeypatch):
+    pytest.importorskip("hearth_nb_dev")
+    from hearth_nb_dev.eval.__main__ import _maybe_enable_research_eval
+
     keys = (_MARKER, RESEARCH_FIXTURE_ENV, "HEARTH_NB_RESEARCH_ENABLED", "HEARTH_WEB_RESEARCH_ENABLED")
     for key in keys:
         monkeypatch.setenv(key, "")
