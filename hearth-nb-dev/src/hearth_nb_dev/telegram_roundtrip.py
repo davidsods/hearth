@@ -58,6 +58,7 @@ EXIT_FAIL = 1
 EXIT_USAGE = 2
 EXIT_NO_SESSION = 3
 EXIT_TRANSPORT = 4
+NEEDS_WHISPER = "needs_whisper"
 
 KEYCHAIN_SERVICE = "hearth.telegram-roundtrip"
 JOB_TYPE = "telegram-roundtrip"
@@ -222,6 +223,10 @@ class RoundtripSuite:
     cases: list[RoundtripCase]
     bot: str | None = None
     repeats: int | None = None
+
+    @property
+    def sends_voice(self) -> bool:
+        return any(case.sends_voice for case in self.cases)
 
 
 @dataclass(frozen=True)
@@ -853,6 +858,10 @@ def build_report(
     secrets: Sequence[str] = (),
     warm: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    # run_suite keeps its (results, exit_code) contract for rtpool. An empty
+    # transport result for a voice suite means preflight stopped before grading.
+    if error is None and exit_code == EXIT_TRANSPORT and not case_results and suite.sends_voice:
+        error = NEEDS_WHISPER
     finished = datetime.now(timezone.utc)
     duration_s = max(0.0, (finished - started_at.astimezone(timezone.utc)).total_seconds())
     total_pass = sum(case.passes for case in case_results)
@@ -947,9 +956,11 @@ def build_report(
             "1": "graded failure",
             "2": "usage error",
             "3": "no Telegram user session",
-            "4": "transport error",
+            "4": "transport error or missing Whisper prerequisites",
         },
     }
+    if error == NEEDS_WHISPER:
+        payload.update(status="BLOCKED", reason=NEEDS_WHISPER)
     return _scrub_obj(payload, secrets)
 
 
@@ -1874,6 +1885,17 @@ def load_roundtrip_settings() -> Any:
 # --------------------------------------------------------------------------- runner
 
 
+def _voice_preflight(suite: RoundtripSuite) -> str | None:
+    if not suite.sends_voice:
+        return None
+
+    from hearth_nb.voice.transcribe import resolve_whisper_cli, resolve_whisper_model
+
+    if resolve_whisper_cli() is None or resolve_whisper_model() is None:
+        return NEEDS_WHISPER
+    return None
+
+
 def _excerpt(text: str, secrets: Sequence[str]) -> str:
     flat = " ".join((text or "").split())
     flat = public_text(flat, secrets)
@@ -1923,6 +1945,9 @@ async def run_suite(
     sleep: Callable[..., Any] | None = None,
     approval_source: Any = None,
 ) -> tuple[list[CaseResult], int]:
+    if _voice_preflight(suite):
+        return [], EXIT_TRANSPORT
+
     pause = sleep or asyncio.sleep
     if approval_source is None and traces_path is not None:
         nb_dir = traces_path.parent / "nb"
@@ -1995,9 +2020,19 @@ async def run_lanes(
         raise RoundtripUsage("Pass at least one lane, and each test bot only once.")
     if len({lane.traces_path for lane in lanes}) != len(lanes):
         raise RoundtripUsage("Each lane needs its own traces.db.")
+    results: dict[str, tuple[list[CaseResult], int]] = {}
+    ready = []
+    for bot, lane in zip(bots, lanes):
+        if _voice_preflight(lane.suite):
+            results[bot] = ([], EXIT_TRANSPORT)
+        else:
+            ready.append((bot, lane))
+    if not ready:
+        return results
+
     try:
         await client.connect()
-        for bot in bots:
+        for bot, _ in ready:
             await client.open_lane(bot)
         chat_id = await client.active_chat_id()
         # Let every lane finish before disconnecting, even if one raises.
@@ -2015,18 +2050,17 @@ async def run_lanes(
                     trace_wait_s=trace_wait_s,
                     secrets=secrets,
                 )
-                for bot, lane in zip(bots, lanes)
+                for bot, lane in ready
             ),
             return_exceptions=True,
         )
     finally:
         await client.disconnect()
-    results: dict[str, tuple[list[CaseResult], int]] = {}
-    for bot, outcome in zip(bots, outcomes):
+    for (bot, _), outcome in zip(ready, outcomes):
         if isinstance(outcome, BaseException):
             raise outcome
         results[bot] = outcome
-    return results
+    return {bot: results[bot] for bot in bots}
 
 
 async def _one_attempt(
@@ -2160,7 +2194,7 @@ def _emit_report(
         print(also_stderr, file=sys.stderr)
 
 
-def _result_line(exit_code: int) -> str:
+def _result_line(exit_code: int, *, error: str | None = None) -> str:
     if exit_code == EXIT_OK:
         return "RESULT: PASS"
     if exit_code == EXIT_FAIL:
@@ -2168,6 +2202,8 @@ def _result_line(exit_code: int) -> str:
     if exit_code == EXIT_NO_SESSION:
         return "RESULT: NO_SESSION"
     if exit_code == EXIT_TRANSPORT:
+        if error == NEEDS_WHISPER:
+            return f"RESULT: BLOCKED {NEEDS_WHISPER}"
         return "RESULT: TRANSPORT"
     return "RESULT: USAGE"
 
@@ -2185,7 +2221,8 @@ def _parser() -> _Parser:
         prog="telegram_roundtrip",
         description=(
             "Send scripted Telegram messages to the Hearth bot and grade replies. "
-            "Exit 0 pass, 1 graded failure, 2 usage, 3 no user session, 4 transport."
+            "Exit 0 pass, 1 graded failure, 2 usage, 3 no user session, "
+            "4 transport or missing Whisper."
         ),
     )
     sub = parser.add_subparsers(dest="command")
@@ -2326,6 +2363,13 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
             if args.traces_db
             else default_traces_db(target=target)
         )
+        blocked_reason = _voice_preflight(suite)
+        if blocked_reason:
+            _write_error_report(
+                report_path, suite, args, bot, traces_path, EXIT_TRANSPORT,
+                blocked_reason, secrets=(),
+            )
+            return EXIT_TRANSPORT
         prepare_roundtrip_target(target)
     except RoundtripUsage as exc:
         print(public_text(str(exc)), file=sys.stderr)
@@ -2490,7 +2534,7 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
             f"threshold: {args.min_pass_rate:.0%} per case",
             format_pass_rate_table(case_results, min_rate=args.min_pass_rate),
             *([timing_line] if timing_line else []),
-            _result_line(exit_code),
+            _result_line(exit_code, error=payload["error"]),
         ]
     )
     _emit_report(report_path, payload, table=table)
@@ -2524,7 +2568,7 @@ def _write_error_report(
     payload["passed"] = False
     try:
         _emit_report(path, payload, also_stderr=None)
-        print(_result_line(exit_code))
+        print(_result_line(exit_code, error=error))
     except RoundtripUsage as exc:
         print(public_text(str(exc), secrets), file=sys.stderr)
 

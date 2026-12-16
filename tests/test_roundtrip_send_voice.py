@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 _REPO = Path(__file__).resolve().parents[1]
-_NB_DEV_SRC = _REPO / "hearth-nb-dev" / "src"
-if str(_NB_DEV_SRC) not in sys.path:
-    sys.path.insert(0, str(_NB_DEV_SRC))
+for source in (_REPO / "hearth-nb-dev" / "src", _REPO / "hearth-nb" / "src"):
+    if str(source) not in sys.path:
+        sys.path.insert(0, str(source))
 
+from hearth_nb_dev import telegram_roundtrip as roundtrip  # noqa: E402
 from hearth_nb_dev.telegram_roundtrip import (  # noqa: E402
     RoundtripCase,
     TelethonRoundTripClient,
@@ -25,9 +30,12 @@ from hearth_nb_dev.telegram_roundtrip import (  # noqa: E402
 VOICE_YAML = repo_root() / "evals" / "roundtrip" / "voice.yaml"
 CASE_MAP = repo_root() / "nightly" / "case-map.tsv"
 FIXTURES = repo_root() / "evals" / "fixtures" / "voice"
-_NB_SRC = _REPO / "hearth-nb" / "src"
-if str(_NB_SRC) not in sys.path:
-    sys.path.insert(0, str(_NB_SRC))
+TEST_BOT = "@hearth_test_davidsods_bot"
+VOICE_REPLIES = [
+    ("voice-two-plus-two", "Two plus two is four."),
+    ("voice-silence", "I could not make out any speech in that voice note."),
+    ("voice-noise", "(I might have misheard — I heard: 'static')\n\nI am not sure what you need."),
+]
 
 
 def _case_pattern(name: str) -> re.Pattern[str]:
@@ -49,6 +57,110 @@ def test_voice_suite_loads_and_fixtures_exist() -> None:
     assert clear.require_trace and not clear.expect_no_tools
 
 
+@pytest.mark.parametrize("case_name", [name for name, _ in VOICE_REPLIES])
+def test_split_voice_suite_matches_original_case(case_name: str) -> None:
+    path = VOICE_YAML.with_name(f"{case_name}.yaml")
+    suite = load_suite(path)
+    original_case = next(case for case in load_suite(VOICE_YAML).cases if case.name == case_name)
+    assert suite.name == case_name
+    assert suite.repeats == 1
+    assert suite.cases == [original_case]
+
+
+@pytest.mark.parametrize("name", ["voice", *(name for name, _ in VOICE_REPLIES)])
+def test_voice_suite_documents_lane_env(name: str) -> None:
+    config = yaml.safe_load(VOICE_YAML.with_name(f"{name}.yaml").read_text(encoding="utf-8"))
+    assert config["env"]["HEARTH_NB_VOICE_ENABLED"] == "1"
+    assert config["env"]["HEARTH_NB_WHISPER_MODEL"] == "~/.hearth/models/ggml-base.en.bin"
+
+
+@pytest.mark.parametrize("missing", ["cli", "model"])
+def test_voice_preflight_blocks_before_telegram(
+    missing: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from hearth_nb.voice import transcribe
+
+    monkeypatch.setattr(
+        transcribe, "resolve_whisper_cli",
+        lambda: None if missing == "cli" else tmp_path / "whisper-cli",
+    )
+    monkeypatch.setattr(
+        transcribe, "resolve_whisper_model",
+        lambda: None if missing == "model" else tmp_path / "ggml-base.en.bin",
+    )
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("blocked preflight reached daemon, credentials, or Telegram setup")
+
+    monkeypatch.setattr(roundtrip, "prepare_roundtrip_target", unexpected)
+    client = SimpleNamespace(connect=unexpected, send_case_and_wait=unexpected)
+    suite = load_suite(VOICE_YAML)
+    started = time.perf_counter()
+    results, code = asyncio.run(roundtrip.run_suite(
+        suite, client=client, bot=TEST_BOT, repeats=1, trace_source=None, traces_path=None,
+        min_rate=1.0, pause_s=0, trace_wait_s=0,
+    ))
+    assert time.perf_counter() - started < 5
+    assert (results, code) == ([], 4)
+    in_process_report = roundtrip.build_report(
+        suite=suite, case_results=results, repeats=1, min_rate=1.0, bot=TEST_BOT,
+        traces_path=None, started_at=datetime.now(timezone.utc), exit_code=code,
+    )
+
+    lane = roundtrip.RoundtripLane(TEST_BOT, suite, tmp_path / "traces.db")
+    assert asyncio.run(roundtrip.run_lanes(client, [lane], repeats=1)) == {
+        TEST_BOT: ([], 4),
+    }
+
+    report_path = tmp_path / "report.json"
+    started = time.perf_counter()
+    cli_code = roundtrip.execute(
+        ["run", "--cases", str(suite.path), "--target", "nb", "--report", str(report_path)],
+        client=client, credential_store=SimpleNamespace(load=unexpected),
+    )
+    assert time.perf_counter() - started < 5
+    assert cli_code == 4
+    assert "RESULT: BLOCKED needs_whisper" in capsys.readouterr().out
+    for report in (in_process_report, json.loads(report_path.read_text(encoding="utf-8"))):
+        assert report["status"] == "BLOCKED"
+        assert report["reason"] == report["error"] == "needs_whisper"
+        assert report["exit_code"] == 4
+        assert report["summary"]["attempts"] == 0
+
+
+@pytest.mark.parametrize(("case_name", "reply"), VOICE_REPLIES)
+def test_prepared_voice_suite_reaches_grading(
+    case_name: str, reply: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hearth_nb import settings
+
+    cli = tmp_path / "whisper-cli"
+    cli.touch()
+    cli.chmod(0o700)
+    models = tmp_path / ".hearth" / "models"
+    models.mkdir(parents=True)
+    (models / "ggml-base.en.bin").touch()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("HEARTH_NB_WHISPER_CLI", raising=False)
+    monkeypatch.delenv("HEARTH_NB_WHISPER_MODEL", raising=False)
+    monkeypatch.setattr(settings, "get_settings", settings.NbSettings)
+
+    suite = load_suite(VOICE_YAML.with_name(f"{case_name}.yaml"))
+
+    async def send_case_and_wait(bot, case):
+        assert bot == TEST_BOT and case == suite.cases[0]
+        return roundtrip.InboundReply(reply, latency_s=0.02, sent_at=time.time())
+
+    results, code = asyncio.run(roundtrip.run_suite(
+        suite, client=SimpleNamespace(send_case_and_wait=send_case_and_wait),
+        bot=TEST_BOT, repeats=1, trace_source=SimpleNamespace(find_trace=lambda *a, **kw: {}),
+        traces_path=None, min_rate=1.0, pause_s=0, trace_wait_s=0,
+    ))
+    assert code == 0
+    assert results[0].passes == 1
+
+
 def test_case_map_links_voice_cases_to_hea57() -> None:
     text = CASE_MAP.read_text(encoding="utf-8").strip().splitlines()
     assert text[0].startswith("suite\tcase\tticket")
@@ -59,14 +171,7 @@ def test_case_map_links_voice_cases_to_hea57() -> None:
     assert {row[1] for row in rows} == case_names
 
 
-@pytest.mark.parametrize(
-    ("case_name", "reply"),
-    [
-        ("voice-two-plus-two", "Two plus two is four."),
-        ("voice-silence", "I could not make out any speech in that voice note."),
-        ("voice-noise", "(I might have misheard — I heard: 'static')\n\nI am not sure what you need."),
-    ],
-)
+@pytest.mark.parametrize(("case_name", "reply"), VOICE_REPLIES)
 def test_send_voice_and_wait_uses_telethon_voice_note(
     case_name: str, reply: str
 ) -> None:

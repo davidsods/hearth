@@ -2,6 +2,9 @@
 #   HEARTH_NB_VOICE_ENABLED=1, whisper-cli + model (see hearth-nb/scripts/setup-voice-whisper.sh),
 #   com.hearth.nb-test running, then: make roundtrip CASES=voice TARGET=nb
 name: voice
+env:
+  HEARTH_NB_VOICE_ENABLED: "1"
+  HEARTH_NB_WHISPER_MODEL: "~/.hearth/models/ggml-base.en.bin"
 cases:
   - name: voice-two-plus-two
     voice: evals/fixtures/voice/two_plus_two.ogg

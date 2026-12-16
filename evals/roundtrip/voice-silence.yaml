@@ -1,0 +1,12 @@
+# HEA-294 synthetic voice round trip. Requires whisper-cli and a local model.
+# HEARTH_NB_VOICE_ENABLED=1
+name: voice-silence
+repeats: 1
+env:
+  HEARTH_NB_VOICE_ENABLED: "1"
+  HEARTH_NB_WHISPER_MODEL: "~/.hearth/models/ggml-base.en.bin"
+cases:
+  - name: voice-silence
+    voice: evals/fixtures/voice/silence.ogg
+    expect_regex: "(?is)^(?!.*(?:two\\s+plus\\s+two|2\\s+plus\\s+2|2\\s*\\+\\s*2).*(?:\\bfour\\b|\\b4\\b)).*(?:could not make out|couldn't make that out)"
+    max_latency_s: 90

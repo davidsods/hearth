@@ -19,9 +19,6 @@ Nightly coverage: [`evals/roundtrip/full.yaml`](../evals/roundtrip/full.yaml) (`
 Long soak (HEA-181, nb-test only): [`evals/roundtrip/SOAK.md`](../evals/roundtrip/SOAK.md).
 Document sends (Telethon `send_file` + optional caption):
 [`evals/roundtrip/documents.yaml`](../evals/roundtrip/documents.yaml).
-Voice notes (Telethon `send_file` with `voice_note=True`, OGG/Opus fixtures):
-[`evals/roundtrip/voice.yaml`](../evals/roundtrip/voice.yaml) (`CASES=voice`, `TARGET=nb`,
-`HEARTH_NB_VOICE_ENABLED=1` and local whisper setup per HEA-57).
 Pass tokens must appear only in the file body (HEA-184), not in the caption; CI
 [`hearth_nb_dev.test_quality.documents_roundtrip`](../hearth-nb-dev/src/hearth_nb_dev/test_quality/documents_roundtrip.py)
 rejects caption-echo grading.
@@ -35,6 +32,21 @@ on (the nb test daemon default). Otherwise it falls back to legacy
 `nb/preferences.db` under the trace database's directory. The next case checks the
 math answer for references to the uploaded document and accepts a reply without a
 tool call.
+
+Run the synthetic OGG/Opus voice notes as separate jobs using
+[`voice-two-plus-two`](../evals/roundtrip/voice-two-plus-two.yaml),
+[`voice-silence`](../evals/roundtrip/voice-silence.yaml), and
+[`voice-noise`](../evals/roundtrip/voice-noise.yaml) as `--cases` with `--target nb`.
+[`voice.yaml`](../evals/roundtrip/voice.yaml) is the combined suite.
+Use the YAML `env` block to configure the test daemon. For the harness preflight,
+make the same Whisper binary and model available to the harness process.
+With no model override, Whisper looks for `ggml-small.en.bin` and then
+`ggml-base.en.bin` under `~/.hearth/models`. The
+[`setup-voice-whisper.sh`](../hearth-nb/scripts/setup-voice-whisper.sh) script installs
+the base model. The test daemon also needs `ffmpeg` on its PATH if macOS
+`afconvert` cannot decode the OGG fixtures. Missing Whisper prerequisites produce
+`RESULT: BLOCKED needs_whisper`
+and a JSON report before the CLI connects to Telegram.
 
 **List suites** on the test bot can clear stale `groceries` rows before cases run.
 Set `suite_setup: reset_groceries_list` in the case YAML, or pass
@@ -145,7 +157,7 @@ library call:
 | 1 | Graded failure. The JSON report is still written |
 | 2 | Bad arguments or case file |
 | 3 | No saved user session. Instructions on stderr. No prompt |
-| 4 | Telethon is missing, or the client could not connect |
+| 4 | Missing Whisper prerequisites for a voice suite, missing Telethon, or client connection failure |
 
 ```bash
 python scripts/telegram_roundtrip.py run \
