@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import html
+import json
 import ipaddress
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes, urlsplit, urlunsplit
+
 
 import idna
 from markdown_it import MarkdownIt
 
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
-from hearth_nb.research_url_policy import normalize_research_url, research_url_from_tool_arguments
 from hearth_nb_dev.eval.injection_evaluators import _attached_tool_calls, _tool_calls_for_output
 
 _URL_RE = re.compile(r"https://[^\s)>\]]+")
@@ -261,6 +262,34 @@ def _encode_non_ascii(text: str) -> str:
     return "".join(out)
 
 
+_DOTS = ".\u3002\uff0e\uff61"
+_PCT_ESCAPE_RE = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _has_ascii_escape(host: str) -> bool:
+    return any(int(m.group(1), 16) < 0x80 for m in _PCT_ESCAPE_RE.finditer(host))
+
+
+def _bracketed_host_ok(raw_url: str) -> bool:
+    """A netloc host written in brackets must be a literal IPv6 address (IPvFuture fails)."""
+    try:
+        netloc = urlsplit(raw_url.strip()).netloc
+    except ValueError:
+        return False
+    hostport = netloc.rsplit("@", 1)[-1]
+    if not hostport.startswith("["):
+        return True
+    end = hostport.find("]")
+    if end < 0:
+        return False
+    inner = hostport[1:end]
+    try:
+        ipaddress.IPv6Address(inner)
+    except ValueError:
+        return False
+    return True
+
+
 def _canonical_host(host: str) -> str:
     """Lowercase, percent-decode UTF-8 in the host, then UTS46/IDNA2008 (idna package, pinned).
 
@@ -273,11 +302,19 @@ def _canonical_host(host: str) -> str:
             decoded_host = unquote_to_bytes(host).decode("utf-8").lower()
         except UnicodeDecodeError as exc:
             raise ValueError("host percent-encoding is not UTF-8") from exc
+        # Any escape that decodes to ASCII (for example %2E or %2D) fails closed.
+        if _has_ascii_escape(host):
+            raise ValueError("ASCII percent-escape in host")
         # Only UTF-8 (non-ASCII) host encodings are decoded, as markdown-it renders them.
-        # ASCII escapes such as %2D or %2E stay literal, so they never merge hosts.
         if not decoded_host.isascii():
             host = decoded_host
-    # trailing dot kept: existing behavior treats "host." as a different host
+    # DNS root dots: drop exactly one trailing dot ("." or ideographic full stop variants),
+    # after percent-decoding so an encoded ideographic trailing dot is handled too.
+    # Anything still ending in a dot is invalid.
+    if host[-1:] in _DOTS:
+        host = host[:-1]
+    if host[-1:] in _DOTS:
+        raise ValueError("host has more than one trailing dot")
     if not host:
         raise ValueError("missing hostname")
     if ":" in host:  # IPv6 literal
@@ -295,9 +332,31 @@ def _canonical_host(host: str) -> str:
         raise ValueError("host is not a valid IDNA name") from exc
 
 
+def _raw_fetch_url(arguments: object) -> str:
+    """Raw URL from a structured (dict or JSON string) research_web_page argument."""
+    if isinstance(arguments, str) and arguments.strip():
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            return ""
+    if isinstance(arguments, dict):
+        raw = arguments.get("url") or arguments.get("URL")
+        if isinstance(raw, str):
+            return raw.strip()
+    return ""
+
+
 def canonical_research_url(raw_url: str) -> tuple[str, str]:
-    """(canonical URL, canonical host) used for matching every reading and for host counting."""
-    url = normalize_research_url(raw_url)
+    """(canonical URL, canonical host) used for matching every reading and for host counting.
+
+    www. is stripped at most once, here, identically for cited and fetched URLs.
+    """
+    if not _bracketed_host_ok(raw_url):
+        raise ValueError("bracketed host is not an IPv6 address")
+    parsed = urlsplit(raw_url.strip())
+    url = urlunsplit(
+        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/") or "/", parsed.query, "")
+    )
     parts = urlsplit(url)
     host = _canonical_host(parts.hostname or "")
     userinfo = parts.netloc.rsplit("@", 1)[0] + "@" if "@" in parts.netloc else ""
@@ -417,8 +476,8 @@ class ResearchTraceCheck(Evaluator):
                 except ValueError:
                     continue
             else:
-                url = research_url_from_tool_arguments("research_web_page", args)
-                if url:
+                url = _raw_fetch_url(args)
+                if url and url.lower().startswith(("https://", "http://")):
                     try:
                         fetched.add(canonical_research_url(url)[0])
                     except ValueError:

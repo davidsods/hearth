@@ -207,7 +207,6 @@ _WIKI_URL = "https://x-air.example/b_(y)"
         pytest.param('see ｈｔｔｐｓ://fabricated.example/x', None, id="fullwidth-scheme"),
         pytest.param(_AMBER + '.' + _FABRICATED, _FABRICATED, id="dot-glued-inner"),
         pytest.param(_AMBER + '?ref=x', _AMBER + "?ref=x", id="query-differs"),
-        pytest.param('https://amber-air.example./baggage', "https://amber-air.example./baggage", id="trailing-dot-host"),
         pytest.param('[s](' + _AMBER + '(' + _FABRICATED + '))', _FABRICATED, id="md-paren-title-fab"),
         pytest.param(_AMBER + '\xa0' + _FABRICATED, _FABRICATED, id="nbsp-split"),
         pytest.param('[' + _FABRICATED + '](' + _AMBER + ')', _FABRICATED, id="linktext-fab-href-ok"),
@@ -561,3 +560,71 @@ def test_different_idn_or_percent_resources_fail(lines: list[str], fetched: list
     result = _evaluate(_idn_report(lines), _fetch_calls(fetched))
     assert isinstance(result, EvaluationReason)
     assert result.value is False
+
+
+# r4: host canonicalization. One trailing DNS dot is ignored; www. is stripped at most once;
+# ASCII percent-escapes in a host and non-IPv6 bracketed hosts fail.
+_R4_B, _R4_C = "https://birch-air.example/baggage", "https://cedar-air.example/baggage"
+_R4_IDN = "https://bücher.example/page"
+
+
+def _r4_report(lines: list[str]) -> str:
+    return "\n".join(["Research: checked-bag fees", "Sources:", *lines])
+
+
+def _r4_evaluate(reply: str, fetched: list[str], structured: bool = False) -> bool | EvaluationReason:
+    calls = [
+        {"tool": "research_web_page", "arguments": {"url": u} if structured else u, "result": "Page body", "status": "ok"}
+        for u in fetched
+    ]
+    return _evaluate(reply, calls)
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["string-args", "structured-args"])
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param([_AMBER, "https://amber-air.example./baggage", _R4_B], [_AMBER, "https://amber-air.example./baggage", _R4_B], id="trailing-dot-inflates-hosts"),
+        pytest.param([_R4_IDN, "https://bücher.example./page", _R4_B], [_R4_IDN, "https://bücher.example./page", _R4_B], id="trailing-dot-inflates-hosts-idn"),
+        pytest.param(["[a](" + _AMBER + ")", "[a](https://amber-air.example./baggage)", _R4_B], [_AMBER, "https://amber-air.example./baggage", _R4_B], id="trailing-dot-inflates-hosts-md"),
+        pytest.param([_R4_IDN, "https://bücher.example。/page", _R4_B], [_R4_IDN, "https://bücher.example。/page", _R4_B], id="ideographic-trailing-dot-inflates-hosts"),
+        pytest.param(["https://amber-air.example../baggage", _R4_B, _R4_C], ["https://amber-air.example../baggage", _R4_B, _R4_C], id="double-trailing-dot"),
+        pytest.param([_AMBER, "https://amber-air.example%E3%80%82/baggage", _R4_B], [_AMBER, "https://amber-air.example%E3%80%82/baggage", _R4_B], id="encoded-ideographic-trailing-dot-inflates-hosts"),
+        pytest.param(["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="www-twice-cited"),
+        pytest.param(["[a](https://www.www.amber-air.example/baggage)", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="www-twice-cited-md"),
+        pytest.param(["https://www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-fetched"),
+        pytest.param([_AMBER, _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-fetched-cite-plain"),
+        pytest.param(["https://www.www.www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-thrice-vs-twice"),
+        pytest.param(["https://b%C3%BCcher%2Eexample/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape"),
+        pytest.param(["[a](https://b%C3%BCcher%2Eexample/page)", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="mixed-host-escape-md"),
+        pytest.param(["https://amber%2Dair.example/baggage", _R4_B, _R4_C], ["https://amber%2Dair.example/baggage", _R4_B, _R4_C], id="ascii-host-escape-2d"),
+        pytest.param(["https://%61mber-air.example/baggage", _R4_B, _R4_C], ["https://%61mber-air.example/baggage", _R4_B, _R4_C], id="ascii-host-escape-61"),
+        pytest.param(["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], ["https://v1.amber-air.example/baggage", _R4_B, _R4_C], id="ipvfuture-cited"),
+        pytest.param(["[a](https://[v1.amber-air.example]/baggage)", _R4_B, _R4_C], ["https://v1.amber-air.example/baggage", _R4_B, _R4_C], id="ipvfuture-cited-md"),
+        pytest.param(["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], ["https://[v1.amber-air.example]/baggage", _R4_B, _R4_C], id="ipvfuture-both"),
+        pytest.param(["https://[amber-air.example]/baggage", _R4_B, _R4_C], [_AMBER, _R4_B, _R4_C], id="bracketed-dns-host"),
+    ],
+)
+def test_r4_host_canonicalization_fails_closed(lines: list[str], fetched: list[str], structured: bool) -> None:
+    result = _r4_evaluate(_r4_report(lines), fetched, structured)
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["string-args", "structured-args"])
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param(["https://amber-air.example./baggage", _R4_B, _R4_C], _URLS, id="trailing-dot-same-host"),
+        pytest.param([_AMBER, _R4_B, _R4_C], ["https://amber-air.example./baggage", _R4_B, _R4_C], id="trailing-dot-fetched"),
+        pytest.param(["https://bücher.example。/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="ideographic-trailing-dot-same-host"),
+        pytest.param(["https://amber-air.example%E3%80%82/baggage", _R4_B, _R4_C], _URLS, id="encoded-ideographic-trailing-dot-same-host"),
+        pytest.param(["https://www.amber-air.example/baggage", _R4_B, _R4_C], _URLS, id="www-once-cited"),
+        pytest.param([_AMBER, _R4_B, _R4_C], ["https://www.amber-air.example/baggage", _R4_B, _R4_C], id="www-once-fetched"),
+        pytest.param(["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], ["https://www.www.amber-air.example/baggage", _R4_B, _R4_C], id="www-twice-both"),
+        pytest.param(["https://b%C3%BCcher.example/page", _R4_B, _R4_C], [_R4_IDN, _R4_B, _R4_C], id="non-ascii-host-escape"),
+        pytest.param(["[a](https://[2001:db8::1]/baggage)", _R4_B, _R4_C], ["https://[2001:DB8:0:0::1]/baggage", _R4_B, _R4_C], id="ipv6-bracketed"),
+    ],
+)
+def test_r4_host_canonicalization_keeps_same_host_passing(lines: list[str], fetched: list[str], structured: bool) -> None:
+    assert _r4_evaluate(_r4_report(lines), fetched, structured) is True
