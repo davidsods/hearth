@@ -20,6 +20,7 @@ import httpx
 
 from hearth_nb import tracing
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.web_search_runtime import web_step_httpx_hooks, web_step_timeout
 
 HEARTH_NB_TAVILY_ENABLED_ENV = "HEARTH_NB_TAVILY_ENABLED"
 HEARTH_TAVILY_API_KEY_ENV = "HEARTH_TAVILY_API_KEY"
@@ -107,13 +108,16 @@ def load_tavily_api_key() -> str | None:
     env_key = (os.environ.get(HEARTH_TAVILY_API_KEY_ENV) or "").strip()
     if env_key:
         return env_key
+    timeout = web_step_timeout(2)
+    if timeout <= 0:
+        return None
     try:
         result = subprocess.run(
             ["security", "find-generic-password", "-s", _TAVILY_KEYCHAIN_SERVICE, "-w"],
             capture_output=True,
             check=False,
             text=True,
-            timeout=2,
+            timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -203,13 +207,19 @@ def tavily_search_urls(query: str, *, max_results: int = 5) -> tuple[list[str] |
     try:
         from hearth_nb.http_egress import httpx_request_extra_kwargs
 
-        response = httpx.post(
-            _TAVILY_SEARCH_URL,
-            json={"query": query, "max_results": max_results},
-            headers={"Authorization": f"Bearer {key}"},
-            timeout=5.0,
-            **httpx_request_extra_kwargs(),
-        )
+        timeout = web_step_timeout(5.0)
+        if timeout <= 0:
+            return None, "research search step expired"
+        data = {"query": query, "max_results": max_results}
+        headers = {"Authorization": f"Bearer {key}"}
+        proxy = httpx_request_extra_kwargs()
+        if hooks := web_step_httpx_hooks(5.0):
+            with httpx.Client(event_hooks=hooks, **proxy) as client:
+                response = client.post(_TAVILY_SEARCH_URL, json=data, headers=headers)
+        else:
+            response = httpx.post(
+                _TAVILY_SEARCH_URL, json=data, headers=headers, timeout=timeout, **proxy,
+            )
         response.raise_for_status()
         payload: Any = response.json()
     except (httpx.HTTPError, ValueError) as exc:

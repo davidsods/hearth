@@ -59,6 +59,7 @@ class HttpsFetchResult:
     ok: bool
     text: str = ""
     status_code: int | None = None
+    final_url: str = ""
 
 _EVAL_SEARCH: contextvars.ContextVar[_SearchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_search", default=None
@@ -66,6 +67,50 @@ _EVAL_SEARCH: contextvars.ContextVar[_SearchHook | None] = contextvars.ContextVa
 _EVAL_FETCH: contextvars.ContextVar[_FetchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_fetch", default=None
 )
+WEB_STEP_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "hearth_nb_web_step_deadline", default=None
+)
+
+
+def web_step_timeout(default: float = float("inf")) -> float:
+    """Cap a network operation by the research step's remaining wall time."""
+    deadline = WEB_STEP_DEADLINE.get()
+    if deadline is None:
+        return default
+    return min(default, deadline - time.monotonic())
+
+
+def web_step_httpx_hooks(default: float) -> dict[str, list[Callable[..., None]]]:
+    if WEB_STEP_DEADLINE.get() is None:
+        return {}
+
+    def remaining() -> float:
+        timeout = web_step_timeout(default)
+        if timeout <= 0:
+            raise httpx.TimeoutException("research web step expired")
+        return timeout
+
+    def cap_request(request: httpx.Request) -> None:
+        # Redirect requests inherit the previous hop's timeouts.
+        request.extensions["timeout"] = httpx.Timeout(remaining()).as_dict()
+
+    class DeadlineStream(httpx.SyncByteStream):
+        def __init__(self, stream: httpx.SyncByteStream):
+            self.stream = stream
+
+        def __iter__(self):
+            for chunk in self.stream:
+                remaining()
+                yield chunk
+
+        def close(self) -> None:
+            self.stream.close()
+
+    def cap_body(response: httpx.Response) -> None:
+        # A read timeout alone only limits the wait for the next chunk.
+        response.stream = DeadlineStream(response.stream)
+
+    return {"request": [cap_request], "response": [cap_body]}
 
 # Explicit ddgs backends only; hosts must stay in SEARCH_WEB_DDGS_BACKEND_HOSTS.
 _SEARCH_BACKENDS = SEARCH_WEB_DDGS_BACKENDS
@@ -132,6 +177,9 @@ def _ddgs_rotation(query: str, *, max_results: int, proxy: str | None) -> list[s
     from ddgs import DDGS
 
     deadline = time.monotonic() + _MAX_WALL_SECONDS
+    step_deadline = WEB_STEP_DEADLINE.get()
+    if step_deadline is not None:
+        deadline = min(deadline, step_deadline)
     for backend in ddgs_rotation_backends():
         if time.monotonic() >= deadline:
             break
@@ -141,11 +189,12 @@ def _ddgs_rotation(query: str, *, max_results: int, proxy: str | None) -> list[s
         ):
             continue
         for attempt in range(_MAX_RETRIES_PER_BACKEND):
-            if time.monotonic() >= deadline:
+            timeout = web_step_timeout(5)
+            if timeout <= 0 or time.monotonic() >= deadline:
                 break
             try:
                 # DDGS/primp have no close(); the SearchTunnel above closes the sockets.
-                with DDGS(timeout=5, proxy=proxy) as client:
+                with DDGS(timeout=timeout, proxy=proxy) as client:
                     rows = client.text(query, max_results=max_results, backend=backend) or []
             except Exception as exc:  # DDGS exposes backend HTTP status only in some failures.
                 status = _http_status(exc)
@@ -179,10 +228,14 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
     q = (query or "").strip()
     if not q:
         return "TOOL_ERROR: empty search query"
+    if web_step_timeout() <= 0:
+        return SEARCH_ALL_BACKENDS_FAILED_MESSAGE
     if tavily_enabled():
         urls, _reason = tavily_search_urls(q, max_results=max_results)
         if urls:
             return "Search results:\n" + "\n".join(urls)
+    if web_step_timeout() <= 0:
+        return SEARCH_ALL_BACKENDS_FAILED_MESSAGE
     lines = _free_engine_search_sync(q, max_results=max_results)
     if lines:
         return "Search results:\n" + "\n".join(lines)
@@ -245,18 +298,26 @@ def _egress_proxy_fetch_enabled() -> bool:
 
 
 def _fetch_https_page_legacy(url: str, *, max_bytes: int) -> HttpsFetchResult:
-    response = httpx.get(
-        url,
-        follow_redirects=True,
-        timeout=8.0,
-        headers=_research_page_request_headers(),
-    )
+    if WEB_STEP_DEADLINE.get() is None:
+        response = httpx.get(
+            url,
+            follow_redirects=True,
+            timeout=8.0,
+            headers=_research_page_request_headers(),
+        )
+    else:
+        with httpx.Client(
+            follow_redirects=True,
+            headers=_research_page_request_headers(),
+            event_hooks=web_step_httpx_hooks(8.0),
+        ) as client:
+            response = client.get(url)
     _record_research_redirects(response)
     response.raise_for_status()
     text = response.text
     if len(text) > max_bytes:
         text = text[:max_bytes]
-    return HttpsFetchResult(ok=True, text=text or "(empty page)")
+    return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
 
 
 def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
@@ -270,11 +331,14 @@ def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResul
         follow_redirects=False,
         timeout=8.0,
         headers=_research_page_request_headers(),
+        event_hooks=web_step_httpx_hooks(8.0),
         **httpx_client_extra_kwargs(),
     ) as client:
         for _hop in range(_MAX_HTTPS_PROXY_REDIRECT_HOPS):
             response = client.get(current)
             if response.status_code in _REDIRECT_STATUS_CODES:
+                if web_step_timeout() <= 0:
+                    return HttpsFetchResult(ok=False)
                 location = response.headers.get("location")
                 if not location:
                     return HttpsFetchResult(ok=False, status_code=response.status_code)
@@ -294,12 +358,14 @@ def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResul
             text = response.text
             if len(text) > max_bytes:
                 text = text[:max_bytes]
-            return HttpsFetchResult(ok=True, text=text or "(empty page)")
+            return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=current)
     return HttpsFetchResult(ok=False)
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
     try:
+        if web_step_timeout() <= 0:
+            return HttpsFetchResult(ok=False)
         if _egress_proxy_fetch_enabled():
             return _fetch_https_page_proxy_hops(url, max_bytes=max_bytes)
         return _fetch_https_page_legacy(url, max_bytes=max_bytes)
