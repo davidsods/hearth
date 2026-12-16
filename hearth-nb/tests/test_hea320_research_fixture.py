@@ -247,3 +247,38 @@ def test_dataset_prompts_resolve_to_four_distinct_saved_hosts(monkeypatch, promp
             assert result.ok and result.text.startswith("Title: ")
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("db_key", ["HEARTH_HEARTH_DB", "hearth_hearth_db"])
+def test_fixture_rejects_production_hearth_db_override_any_case(monkeypatch, db_key):
+    from hearth_nb.settings import reload_settings
+
+    monkeypatch.setenv(_MARKER, "1")
+    monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")
+    monkeypatch.delenv("HEARTH_HEARTH_DB", raising=False)
+    monkeypatch.setenv(
+        db_key,
+        str(prod_hearth_app_support_dir() / "data" / "nb" / "hearth.db"),
+    )
+    reload_settings()
+    try:
+        with pytest.raises(ValueError, match="HEARTH_HEARTH_DB"):
+            load_settings()
+    finally:
+        reload_settings()
+
+
+def test_explicit_settings_cannot_point_fixture_at_production_data(monkeypatch, tmp_path):
+    import dataclasses
+
+    from hearth_nb.app import HearthSettings, bootstrap_hearth_nb
+
+    monkeypatch.setenv(_MARKER, "1")
+    monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "scratch"))
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    safe = load_settings()
+    prod = dataclasses.replace(safe, data_dir=prod_hearth_app_support_dir() / "data")
+    assert isinstance(prod, HearthSettings)
+    with pytest.raises(ValueError, match="production Application Support Hearth"):
+        bootstrap_hearth_nb(prod)

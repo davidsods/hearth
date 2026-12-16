@@ -523,6 +523,10 @@ def bootstrap_hearth_nb(settings: HearthSettings | None = None) -> tuple[HearthS
 
     modules_before = frozenset(sys.modules)
     settings = settings or load_settings()
+    # Explicit settings skip load_settings(); validate the data dir actually used.
+    from hearth_nb.research_fixture import validate_research_fixture_env
+
+    validate_research_fixture_env(data_dir=settings.data_dir)
     config = build_config(settings)
     blocked = _forbidden_modules_loaded_since(modules_before)
     if blocked:
