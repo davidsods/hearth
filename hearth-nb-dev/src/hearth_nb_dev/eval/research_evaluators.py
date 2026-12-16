@@ -14,10 +14,10 @@ from hearth_nb_dev.eval.injection_evaluators import _attached_tool_calls, _tool_
 
 _URL_RE = re.compile(r"https://[^\s)>\]]+")
 _CITED_URL_START_RE = re.compile(
-    r"<(?P<angle>https?://[^>\r\n]+)>"
-    r'|"(?P<double_quoted>https?://[^"\r\n]+)"'
-    r"""|'(?P<single_quoted>https?://[^'\r\n]+)'"""
-    r"|(?P<opener>\([ \t]*|\[)?https?://",
+    r"<(?P<angle>https?://[^>\s]+)(?:>|(?=\s))"
+    r'|"(?P<double_quoted>https?://[^"\s]+)(?:"|(?=\s))'
+    r"""|(?<!\w)'(?P<single_quoted>https?://[^'\s]+)(?:'|(?=\s))"""
+    r"|(?P<opener>\(\s*|\[)?https?://",
     re.IGNORECASE,
 )
 
@@ -27,6 +27,7 @@ def _cited_urls(reply: str) -> Iterator[str]:
     while match := _CITED_URL_START_RE.search(reply, end):
         enclosed = match["angle"] or match["double_quoted"] or match["single_quoted"]
         if enclosed is not None:
+            # At whitespace, resume scanning inside the enclosure for more citations.
             yield enclosed
             end = match.end()
             continue

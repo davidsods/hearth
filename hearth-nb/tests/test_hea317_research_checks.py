@@ -77,14 +77,33 @@ def test_fabricated_citation_fails_even_with_three_valid_hosts(fabricated_inline
 
 
 @pytest.mark.parametrize(
+    "citation",
+    [
+        pytest.param('The report says "{url}#fees and [extra]({extra})".', id="double-quoted-link"),
+        pytest.param('The report says "{url}#fees and {extra}".', id="double-quoted-bare"),
+        pytest.param("The report says '{url}#fees and [extra]({extra})'.", id="single-quoted-link"),
+        pytest.param("<{url}#fees and {extra}>", id="angle-bracketed-bare"),
+    ],
+)
+def test_fragment_cannot_hide_fabricated_citation_inside_delimiters(citation: str) -> None:
+    fabricated = "https://fabricated.example/never-fetched"
+    reply = _report(_URLS) + "\n" + citation.format(url=_URLS[0], extra=fabricated)
+    result = _evaluate(reply, _fetch_calls(_URLS))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    assert fabricated in result.reason
+
+
+@pytest.mark.parametrize(
     ("citation", "suffix"),
     [
         pytest.param("<{url}[fake]>", "[fake]", id="angle-brackets-in-path"),
         pytest.param('[source]({url}. "title")', ".", id="markdown-title-after-period"),
+        pytest.param('[source](\n  {url}. "title")', ".", id="markdown-destination-after-line-break"),
     ],
 )
 def test_delimited_citation_keeps_unfetched_suffix(citation: str, suffix: str) -> None:
-    reply = _report(_URLS[1:]) + "\n" + citation.format(url=_URLS[0])
+    reply = _report(_URLS) + "\n" + citation.format(url=_URLS[0])
     result = _evaluate(reply, _fetch_calls(_URLS))
     assert isinstance(result, EvaluationReason)
     assert result.value is False
@@ -95,6 +114,8 @@ def test_delimited_citation_keeps_unfetched_suffix(citation: str, suffix: str) -
     ("citation", "url"),
     [
         ("See {url}.", _URLS[0]),
+        ("See {url}, then compare.", _URLS[0]),
+        ("See {url}; then compare.", _URLS[0]),
         ("[{url}]", "https://[2001:db8::1]/baggage"),
         ("[source]({url})", _URLS[0] + "(size(s))"),
         ('[source](<{url}> "title")', _URLS[0] + "."),
