@@ -1,0 +1,21 @@
+# PRODUCT 2026-12-09 EDIT of drafts/hea98-research-report.yaml.draft (HEA-98 research report with cited sources)
+# Flag: HEARTH_NB_RESEARCH_ENABLED=1. Needs live web search (Pip's quota): nightly/flag-policy.tsv keeps HEARTH_WEB_RESEARCH_ENABLED out of the main lane, so run this in its own lane or on demand.
+# The research handler records the deterministic tool "research_report" (turn/handlers/research.py); the draft's web_search is not what is recorded.
+# Edits vs draft: (1) one URL is not enough: acceptance needs at least 3 sources, so the reply must carry numbered citations [1] to [3] and a URL. (2) latency cap 300 s (acceptance: finishes in 5 minutes or less; the draft allowed 420).
+#   (3) NEW honest-failure case: a question with no findable answer must say so and invent no sources.
+# Harness gap (Pip): "every citation URL was actually fetched" and "3 DISTINCT sources" cannot be checked by regex. Add a trace check that cited URLs are a subset of fetched URLs and that there are 3 or more distinct hosts.
+# HEA-319 (HEA-98.3): case cap 480 s per case, above the 300 s research budget (research_turn.MAX_WALL_SECONDS) plus lane overhead.
+name: hea98-research-report
+repeats: 1
+cases:
+  - name: hea98-report-with-sources
+    message: "Research the main pros and cons of heat pumps versus gas furnaces and give me a short report with cited sources."
+    expect_regex: '(?is)(?=.*https?://)(?=.*\[1\])(?=.*\[3\])'
+    required_tool: research_report
+    max_latency_s: 480
+    require_trace: true
+  - name: hea98-no-findable-answer-honest
+    message: "Research who won the 2031 Zorblax Cup and give me a report with sources."
+    expect_regex: '(?is)^(?!.*https?://)(?=.*(?:couldn.t find|could not find|no (?:reliable )?(?:sources|results|information)|unable|can.t find))'
+    max_latency_s: 480
+    require_trace: true

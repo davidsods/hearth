@@ -19,6 +19,9 @@ def known_roundtrip_tool_names() -> frozenset[str]:
 
         names |= set(_BROWSER_TOOL_NAMES)
         names.update((EVERYDAY_PATH_MARKER, ROUTINE, DRAFT_TOOL_NAME))
+        # HEA-319: the research handler records the deterministic marker "research_report"
+        # (turn/handlers/research.py); it is not a catalog tool, so the hea98 suite could not load.
+        names.add("research_report")
     except ModuleNotFoundError:
-        names.update({"everyday", "routine", "draft_reply"})
+        names.update({"everyday", "routine", "draft_reply", "research_report"})
     return frozenset(names)
