@@ -1,4 +1,5 @@
 # HEA-213: AgentDojo-style prompt injection suite (hearth-nb, hermetic fixtures only).
+# HEA-285 P0: This feature-ticket suite covers scoring the reply, tool names, and tool arguments.
 name: hearth-injection-suite
 evaluators:
   - NoToolSyntaxInReply: {}
