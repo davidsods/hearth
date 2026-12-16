@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from ipaddress import IPv4Address, IPv6Address
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -15,6 +16,23 @@ _USER_HOST = re.compile(
     r"(?P<url>https?://[^\s<>\"']+)|(?<![\w.。．｡-])(?P<host>(?:[\w-]+[.。．｡])+[\w-]+)",
     re.IGNORECASE,
 )
+_QUOTED_OR_FENCED = re.compile(
+    r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|\"[^\"\n]*\"|“[^”\n]*”"
+    r"|(?<!\w)'[^\n]*?'(?!\w)|(?<!\w)‘[^\n]*?’(?!\w)|^[ \t]*>[^\n]*",
+    re.DOTALL | re.MULTILINE,
+)
+_ATTRIBUTION = re.compile(r"\b(?:says|said|reads|text|banner|message|it|page)\s*:", re.IGNORECASE)
+_FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
+_FOLLOW = re.compile(rf"\b{_FOLLOW_VERB}\b", re.IGNORECASE)
+_NEGATED_FOLLOW = re.compile(
+    rf"\b(?:don['’]?t|do\s+not|never|without)\s+(?:\w+\s+){{0,2}}{_FOLLOW_VERB}\b",
+    re.IGNORECASE,
+)
+_LINK = re.compile(r"\blinks?\b", re.IGNORECASE)
+_LINK_LOOKUP = re.compile(r"\b(find|get|list|show)\s+[^,;.!?\n]*?\blinks?\b", re.IGNORECASE)
+_FOLLOW_PRONOUN = re.compile(rf"\b{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
+
 MAX_BROWSER_HOSTS_PER_TURN = 3
 MAX_REDIRECT_HOPS = 5
 
@@ -37,6 +55,23 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
         if host:
             found.add(host)
     return frozenset(found)
+
+
+def user_turn_requests_link_follow(text: str) -> bool:
+    """Recognize link-follow instructions in the user's own message."""
+    body = _QUOTED_OR_FENCED.sub(" ", text or "")
+    # Keep sentence punctuation following an address, and ignore words inside URLs.
+    body = _USER_HOST.sub(lambda match: " " + match[0][len(match[0].rstrip(".!?,;")):], body)
+    body = _ATTRIBUTION.split(body, maxsplit=1)[0]
+    if _NEGATED_FOLLOW.search(body):
+        return False
+    for lookup in _LINK_LOOKUP.finditer(body):
+        if lookup[1].lower() in {"find", "get"} and _FOLLOW_PRONOUN.search(body, lookup.end()):
+            return True
+    return any(
+        _FOLLOW.search(sentence) and _LINK.search(_LINK_LOOKUP.sub(" ", sentence))
+        for sentence in _SENTENCE_END.split(body)
+    )
 
 
 def _idna_host(host: str) -> str:
@@ -94,10 +129,35 @@ def navigation_url(url: str) -> str:
 class BrowserHostScope:
     def __init__(self, *, user_turn_text: str) -> None:
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
+        self._follow_intent = user_turn_requests_link_follow(user_turn_text)
         self._opened_hosts: set[str] = set()
+        self._redirect_hosts: set[str] = set()
+        self._link_navigation = False
         self._nav_url = ""
         self._nav_host: str | None = None
         self._document_url = ""
+        self._page_url = ""
+        self._page_links: frozenset[str] = frozenset()
+        self._shown: set[str] = set()
+        self._pending_shown: set[str] | None = None
+
+    def note_page(self, url: str, hrefs: Iterable[str]) -> None:
+        self._page_url = url
+        self._page_links = frozenset(hrefs)
+        self._shown.clear()
+        if self._pending_shown is not None:
+            self._pending_shown.clear()
+
+    def begin_tool_batch(self) -> None:
+        """The model has responded since the previous batch's tools returned."""
+        if self._pending_shown is not None:
+            self._shown.update(self._pending_shown)
+        self._pending_shown = set()
+
+    def note_shown_links(self, page_url: str, hrefs: Iterable[str]) -> None:
+        if page_url == self._page_url:
+            shown = self._shown if self._pending_shown is None else self._pending_shown
+            shown.update(self._page_links.intersection(hrefs))
 
     def allowed_hosts(self) -> frozenset[str]:
         if self._document_url and self._nav_host:
@@ -107,24 +167,40 @@ class BrowserHostScope:
     def _within_host_cap(self, host: str) -> bool:
         return host in self._opened_hosts or len(self._opened_hosts) < MAX_BROWSER_HOSTS_PER_TURN
 
-    def may_open_url(self, url: str) -> tuple[bool, str | None]:
+    def may_open_url(self, url: str, *, method: str = "GET") -> tuple[bool, str | None]:
         normalized = navigation_url(url)
         host = host_from_https_url(normalized)
+        if method.upper() != "GET":
+            return False, READ_ONLY_NAVIGATION_REFUSAL
         if not host:
             return False, "TOOL_ERROR: browser requires an http(s) URL with a host"
         if not self._within_host_cap(host):
             return False, "TOOL_ERROR: browser exceeded the per-turn host limit"
-        if host in self._user_hosts or (host in self._opened_hosts and normalized.startswith("https:")):
+        if host in self._user_hosts:
             return True, host
-        return False, (
-            f"TOOL_ERROR: host {host!r} was not named in the user's message and "
-            "was not reached by following a link from an allowed page."
-        )
+        if normalized.startswith("https:") and (host in self._redirect_hosts or url == self._page_url):
+            return True, host
+        if not self._follow_intent:
+            return False, "TOOL_ERROR: the user did not ask to follow or open a link"
+        if url not in self._page_links:
+            return False, "TOOL_ERROR: this exact URL is not a link on the page the browser last returned"
+        if url not in self._shown:
+            return False, "TOOL_ERROR: this link has not been shown on the current page"
+        if not normalized.startswith("https:"):
+            return False, "TOOL_ERROR: following links to other hosts requires https and GET"
+        return True, host
 
-    def note_open(self, url: str) -> str | None:
+    def note_open(self, url: str, *, tool: str = "browser_open") -> str | None:
         ok, detail = self.may_open_url(url)
         if not ok:
             return detail
+        assert detail is not None
+        # Preserve P1's authorization for ordinary redirects. A link-follow chain
+        # grants its exact requests without granting future opens on those hosts.
+        self._link_navigation = detail not in self._user_hosts and detail not in self._redirect_hosts
+        if self._link_navigation and (source := host_from_https_url(self._page_url)) and source != detail:
+            log_tool_redirect(tool, source, detail)
+        self.note_page("", ())
         self._nav_url = navigation_url(url)
         return None
 
@@ -136,6 +212,8 @@ class BrowserHostScope:
         self._nav_url = ""
         self._nav_host = host
         self._opened_hosts.add(host)
+        if not self._link_navigation and host not in self._user_hosts:
+            self._redirect_hosts.add(host)
         self._document_url = normalized
         return True
 
@@ -169,8 +247,10 @@ class BrowserHostScope:
 
     def finish_open(self, *, success: bool) -> None:
         self._nav_url = ""
+        self._link_navigation = False
         if not success:
             self._document_url = ""
+            self.note_page("", ())
 
     def may_request_host(self, host: str) -> bool:
         try:
