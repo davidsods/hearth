@@ -8,16 +8,96 @@ import re
 # Arguments arrive as argv[0] JSON; never interpolate user text here.
 SAVE_DRAFT_JXA = r"""
 function findMessage(Mail, targetId) {
-  var accounts = Mail.accounts();
-  for (var a = 0; a < accounts.length; a++) {
-    var mailboxes = accounts[a].mailboxes();
-    for (var b = 0; b < mailboxes.length; b++) {
-      var msgs = mailboxes[b].messages();
-      for (var m = 0; m < msgs.length; m++) {
-        if (String(msgs[m].id()) === targetId) {
-          return msgs[m];
+  // Hard caps: a whose-by-id filter is one indexed Apple Event per mailbox, so the
+  // mailbox cap only guards against pathological mailbox counts. The per-message
+  // fallback runs only where the filter itself fails.
+  var MAX_MAILBOXES = 500;
+  var MAX_MESSAGES_PER_MAILBOX = 5000;
+  var numericId = Number(targetId);
+  var canFilter = Number.isSafeInteger(numericId) && String(numericId) === targetId;
+
+  function lookup(mailbox) {
+    if (canFilter) {
+      try {
+        var matches = mailbox.messages.whose({id: numericId})();
+        if (matches.length) {
+          return matches[0];
+        }
+        // The filter ran and found nothing in this mailbox.
+        return null;
+      } catch (e) {
+        // Filter unsupported here: try the direct id specifier below.
+      }
+      try {
+        // Direct specifier by Mail's internal id: constant cost, no scan.
+        var direct = mailbox.messages.byId(numericId);
+        if (direct.exists() && String(direct.id()) === targetId) {
+          return direct;
+        }
+        return null;
+      } catch (e) {
+        // Direct lookup unsupported or no such id: a missing id throws in Mail.
+      }
+    }
+    try {
+      // Use indexed specifiers so the fallback never fetches the full message list.
+      var messages = mailbox.messages;
+      var count = messages.length;
+      for (var m = 0; m < count && m < MAX_MESSAGES_PER_MAILBOX; m++) {
+        var message = messages[m];
+        if (String(message.id()) === targetId) {
+          return message;
         }
       }
+    } catch (e) {
+      // The mailbox may be unavailable.
+    }
+    return null;
+  }
+
+  var inbox;
+  var original;
+  try {
+    inbox = Mail.inbox();
+    original = lookup(inbox);
+    if (original) {
+      return original;
+    }
+  } catch (e) {
+    // Continue with the account mailboxes if the application inbox is unavailable.
+  }
+
+  var remaining = [];
+  var mailboxCount = 1; // Reserve one visit for the application inbox.
+  var accounts = Mail.accounts();
+  for (var a = 0; a < accounts.length && a < MAX_MAILBOXES && mailboxCount < MAX_MAILBOXES; a++) {
+    var mailboxes = accounts[a].mailboxes();
+    for (var b = 0; b < mailboxes.length && mailboxCount < MAX_MAILBOXES; b++) {
+      var mailbox = mailboxes[b];
+      mailboxCount++;
+      if (mailbox === inbox) {
+        continue;
+      }
+      var isInbox = false;
+      try {
+        isInbox = /^inbox$/i.test(mailbox.name());
+      } catch (e) {
+        // Keep unnamed mailboxes eligible for the second pass.
+      }
+      if (isInbox) {
+        original = lookup(mailbox);
+        if (original) {
+          return original;
+        }
+      } else {
+        remaining.push(mailbox);
+      }
+    }
+  }
+  for (var i = 0; i < remaining.length; i++) {
+    original = lookup(remaining[i]);
+    if (original) {
+      return original;
     }
   }
   return null;
