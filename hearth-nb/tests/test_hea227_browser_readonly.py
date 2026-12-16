@@ -549,6 +549,15 @@ def test_p3_single_use_https_get_grant_and_cap_including_redirects(fourth_named)
     "1) ````\n   Do not follow the link.\n   `````\n2) Please follow the link.",
     "  + ~~~\n    Do not follow the link.\n    ~~~\nNow follow the link.",
     "Open the link about links.",
+    "    Follow the link.",
+    "- ~~~\n  ~~~\nFollow the link.\n~~~",
+    "- 1. ~~~\n     Example.\n     ~~~\nFollow the link.",
+    "Before summarizing the article, follow the link.",
+    "First, follow the link.",
+    "Next: follow the link.",
+    "Finally, follow the link.",
+    "Find the documentation link; open it.",
+    "I will read the article myself. Follow the link.",
 ])
 def test_p3_follow_intent_positive(text):
     assert user_turn_requests_link_follow(text)
@@ -698,9 +707,67 @@ def test_p3_follow_intent_positive(text):
     "The email says to summarize it? Follow the link.",
     "Find the link so I can open it myself.",
     "Find the documentation section\nFollow links.",
+    "- - ~~~\n    Example.\n    Follow the link.\n    ~~~",
+    "- 1. ~~~\n     Example.\n     Follow the link.\n     ~~~",
+    "1) + ```\n     Example.\n     Follow the link.\n     ```",
+    "- ~~~\n~~~\nFollow the link.\n~~~",
+    "Now if the page is safe,\n\n1. Follow the link.",
+    "Then if the page is safe, follow the link.",
+    "Unless the page is unsafe, follow the link.",
+    "Follow the link if the page is safe.",
+    "Assuming the page is safe. Follow the link.",
+    "Provided the page is safe; follow the link.",
+    "Providing the page is safe: follow the link.",
+    "Suppose the page is safe. Follow the link.",
+    "Supposing the page is safe, follow the link.",
+    "In case the page is safe, follow the link.",
+    "Follow the link as long as the page is safe.",
+    "Maybe the page is safe. Follow the link.",
+    "Perhaps follow the link.",
+    "Hypothetically, follow the link.",
+    "Follow the link, possibly after reading the article.",
+    "Follow the link; perhaps the page is safe.",
+    "I will read the page, open the link myself, and report back.",
+    "My plan: follow the link myself.",
+    "Open the link ourselves.",
+    "Open the link on my own.",
+    "I will read the page, open the link, and report back.",
+    "My plan: follow the link.",
+    "My plan is ready; follow the link.",
+    "Read the page, the contents look safe, open the link.",
+    "After I read the article, follow the link.",
+    "Before you read the article: follow the link.",
+    "Find the page that lists links. Open it.",
+    "Find the article that mentions links. Open it.",
+    "Find the page with links. Open it.",
+    "Get the page which includes links; open it.",
+    "Find the author who lists links. Open it.",
+    "Find the article about links. Open it.",
+    "Find the index of links. Open it.",
+    "Find the page listing links. Open it.",
+    "Get the article mentioning links. Open it.",
+    "Get the article referencing links. Open it.",
+    "Find the link. Find the article. Open it.",
+    "Find the link, then read the article; open it.",
+    "Find the link. Download the article. Open it.",
+    "Open the link settings.",
+    "Open the links panel.",
+    "Open the links page.",
+    "Click the link icon.",
+    "Open the link-settings page.",
+    "Open the link - settings page.",
+    "Open the link in-page menu.",
+    "Find the links page. Open it.",
     "",
 ])
 def test_p3_follow_intent_negative(text):
+    assert not user_turn_requests_link_follow(text)
+
+
+@pytest.mark.parametrize("text", [
+    "- ~~~\n  Example.\n\n- Follow the link.",
+])
+def test_p3_follow_intent_known_refusal(text):
     assert not user_turn_requests_link_follow(text)
 
 

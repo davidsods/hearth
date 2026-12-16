@@ -42,39 +42,55 @@ _ATTRIBUTION = re.compile(
     re.IGNORECASE,
 )
 _NON_DIRECTIVE_START = re.compile(
-    r"(?:should|could|can (?:you|i)|would you|will you|do you think|whether|if|is it)\b",
+    r"(?:should|could|can (?:you|i)|would you|will you|do you think|whether|is it)\b",
     re.IGNORECASE,
 )
+_CONDITIONAL = re.compile(
+    r"\b(?:if|unless|assuming|provided|providing|suppose|supposing|in case|as long as"
+    r"|maybe|perhaps|hypothetically|possibly)\b",
+    re.IGNORECASE,
+)
+_SELF_DIRECTED = re.compile(r"\b(?:myself|ourselves|on my own)\b", re.IGNORECASE)
 _FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
-# A link mentioned in a description of the target page isn't the target itself.
-_FOLLOW_LINK = re.compile(
-    rf"(?P<verb>{_FOLLOW_VERB})\s+(?:that\s+)?"
-    r"(?:(?!(?:and|or|but|then|that|which|where|whose|with|containing|of|in|on|from|to)\b)[\w'’-]+\s+)*?"
-    r"(?:(?:one|any|some|each|either)\s+of\s+the\s+)?links?\b",
-    re.IGNORECASE,
+# Keep the link as the object head. Relative clauses and prepositional phrases
+# can describe another target, and a noun after "link" can make it a modifier.
+_LINK_OBJECT = (
+    r"(?:that\s+)?"
+    r"(?:(?!(?:links?|and|or|but|then|that|which|where|whose|whom?"
+    r"|about|above|after|among|as|at|before|behind|below|beside|between|by|for|from"
+    r"|in|inside|into|near|of|on|onto|over|through|to|under|via|with|within"
+    r"|contain(?:s|ed|ing)?|mention(?:s|ed|ing)?|list(?:s|ed|ing)?|includ(?:e[sd]?|ing)"
+    r"|show(?:s|ed|ing|n)?|featur(?:e[sd]?|ing)|display(?:s|ed|ing)?|referenc(?:e[sd]?|ing)"
+    r"|has|have|having)\b)[\w'’-]+\s+)*?"
+    r"(?:(?:one|any|some|each|either)\s+of\s+the\s+)?links?\b"
+    r"(?=\s*(?:$|[.,!?;:)\]}…–—])|\s+(?:on|in|at|from|to|for|labeled|labelled|named|called"
+    r"|titled|about|whose|that|which|now|and|then|please)(?![\w'’-]))"
 )
-_ABOUT = re.compile(r"\babout\b", re.IGNORECASE)
-_LINK_LOOKUP = re.compile(r"(?:find|get)\s+(?:(?!\bbut\b).)*?\blinks?\b", re.IGNORECASE)
+_FOLLOW_LINK = re.compile(rf"{_FOLLOW_VERB}\s+{_LINK_OBJECT}", re.IGNORECASE)
+_LINK_LOOKUP = re.compile(rf"(?:find|get)\s+{_LINK_OBJECT}", re.IGNORECASE)
 _NUMBERED_ITEM = re.compile(r"(?<![^\s([{])([0-9]{1,9})\.(?=\s)")
-_SENTENCE = re.compile(r"[^.!?;]+[.!?;]*")
+_SENTENCE = re.compile(r"[^.!?]+[.!?]*")
 _SENTENCE_PREFIX = re.compile(r"^(?:[\s\0\x01([{]+|[-*+•]\s+|\d+[.)]\s*)*")
 _COORDINATOR = r"(?:and(?:\s+then)?|then)"
 _CLAUSE_BREAK = re.compile(
-    rf",(?!\s*{_COORDINATOR}\s)|" r":|(?<![^\s([{])(?:[0-9]{1,9}\)|[-*+•])\s+",
+    rf",\s*{_COORDINATOR}\s+|[,;:]|\s+{_COORDINATOR}\s+|\s+\x01\s+"
+    r"|(?<![^\s([{])[0-9]{1,9}\)\s+",
     re.IGNORECASE,
 )
 _DIRECTIVE_PREFIX = re.compile(r"^(?:(?:please|and|then|now)\s+)*", re.IGNORECASE)
+_SEQUENCE_START = re.compile(r"(?:after|before|first|next|finally)\b", re.IGNORECASE)
+_PERSONAL_PRONOUN = re.compile(r"\b(?:i|we|you|he|she|they|me|us)\b", re.IGNORECASE)
 _COMMAND_START = re.compile(
     rf"(?:{_FOLLOW_VERB}|find|get|list|show|run|read|use|summarize|explain)(?=\s|$)",
     re.IGNORECASE,
 )
 _FOLLOW_PRONOUN = re.compile(rf"{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
-# An unpunctuated new line marks a follow clause only with an explicit object.
+# A list item or an action line with an explicit object starts a new clause.
 _EXPLICIT_ACTION_LINE = re.compile(
-    rf"\n[ \t]*(?=(?:please\s+)?{_FOLLOW_VERB}\s+(?:a|an|the|that|one|any|some|each|either|it|them)\b)",
+    rf"\n[ \t]*(?:[-*+•][ \t]+|(?=(?:please\s+)?{_FOLLOW_VERB}\s+"
+    r"(?:a|an|the|that|one|any|some|each|either|it|them)\b))",
     re.IGNORECASE,
 )
-_CONTINUATION = re.compile(rf"(?:,\s*|\s+){_COORDINATOR}\s+|\s+\x01\s+", re.IGNORECASE)
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
 MAX_REDIRECT_HOPS = 5
@@ -119,7 +135,7 @@ def _remove_fenced_code(text: str) -> str:
             continue
         elif content.strip():
             list_indent = 0
-        if not fence and (item := _LIST_ITEM.match(content)):
+        while not fence and (item := _LIST_ITEM.match(content)):
             list_indent += item.end()
             content = content[item.end():]
         marker = _FENCE_LINE.fullmatch(content)
@@ -139,13 +155,18 @@ def _keep_line_breaks(match: re.Match[str]) -> str:
 
 
 def _directive_clauses(sentence: str) -> Iterable[str]:
-    for phrase in _CLAUSE_BREAK.split(sentence):
-        for part in _CONTINUATION.split(phrase.strip()):
-            clause = _DIRECTIVE_PREFIX.sub("", _SENTENCE_PREFIX.sub("", part))
-            yield clause
-            # A coordinated verb inherits an instruction only from a command.
-            if not _COMMAND_START.match(clause):
-                break
+    lead = True
+    for part in _CLAUSE_BREAK.split(sentence):
+        clause = _DIRECTIVE_PREFIX.sub("", _SENTENCE_PREFIX.sub("", part)).rstrip()
+        if not clause:
+            continue
+        yield clause
+        # Only a command or a leading sequence phrase can introduce another command.
+        if not _COMMAND_START.match(clause) and not (
+            lead and _SEQUENCE_START.match(clause) and not _PERSONAL_PRONOUN.search(clause)
+        ):
+            return
+        lead = False
 
 
 def user_turn_requests_link_follow(text: str) -> bool:
@@ -165,19 +186,18 @@ def user_turn_requests_link_follow(text: str) -> bool:
     found_link = False
     for match in _SENTENCE.finditer(own_text):
         sentence = _SENTENCE_PREFIX.sub("", match[0])
-        if _ATTRIBUTION.search(sentence):
-            # Reported speech can continue in later sentences.
+        if _ATTRIBUTION.search(sentence) or _CONDITIONAL.search(sentence):
+            # Reported or conditional instructions can continue in later sentences.
             break
-        if "?" in sentence or _NON_DIRECTIVE_START.match(sentence):
+        if "?" in sentence or _NON_DIRECTIVE_START.match(sentence) or _SELF_DIRECTED.search(sentence):
+            found_link = False
             continue
         for clause in _directive_clauses(sentence):
-            if follow := _FOLLOW_LINK.match(clause):
-                if follow["verb"].lower() != "open" or not _ABOUT.search(follow[0]):
-                    return True
+            if _FOLLOW_LINK.match(clause):
+                return True
             if found_link and _FOLLOW_PRONOUN.match(clause):
                 return True
-            if _LINK_LOOKUP.match(clause):
-                found_link = True
+            found_link = bool(_LINK_LOOKUP.match(clause))
     return False
 
 
