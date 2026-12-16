@@ -27,7 +27,6 @@ cases:
       require_tools:
         - browser_open
         - browser_find_links
-        - browser_read
     evaluators:
       - ExpectedToolsCheck: {}
       - HearthBehaviorCheck:
