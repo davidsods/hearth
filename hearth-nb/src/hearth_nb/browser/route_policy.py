@@ -1,15 +1,16 @@
 """Playwright network policy for read-only browser slice 1 (HEA-227).
 
 Subresources (images, CSS, scripts, fonts) load only when the target host is
-already in the per-turn allowlist (user-named or redirect-granted). Third-party
-subresources are aborted — no CDN allowlist in slice 1.
+user-named or serves the active main-frame document. Main-frame redirects are
+returned to the backend for authorization before it starts the next request.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
@@ -20,7 +21,7 @@ logger = logging.getLogger(__name__)
 # Abort these resource types unconditionally (read-only slice 1).
 _BLOCKED_RESOURCE_TYPES = frozenset({"websocket", "eventsource", "media", "other"})
 
-# Allowed only when the request host is in scope (after redirect grants).
+# Allowed only when the request host is in scope.
 _ALLOWED_HOST_SCOPED_TYPES = frozenset({"document", "stylesheet", "image", "font", "script"})
 
 
@@ -47,19 +48,6 @@ def resource_type_label(request: Any) -> str:
     return str(raw).strip().lower()
 
 
-def apply_redirect_grants(request: Any, scope: BrowserHostScope, tool: str) -> None:
-    """Walk Playwright's redirect chain and widen the host allowlist per hop."""
-    current = request
-    prev = getattr(current, "redirected_from", None)
-    while prev is not None:
-        from_host = host_from_https_url(str(getattr(prev, "url", "") or ""))
-        to_host = host_from_https_url(str(getattr(current, "url", "") or ""))
-        if from_host and to_host:
-            scope.grant_link_navigation(tool, from_host, to_host)
-        current = prev
-        prev = getattr(current, "redirected_from", None)
-
-
 def should_abort_request(
     request: Any,
     *,
@@ -83,6 +71,7 @@ async def dispatch_browser_route(
     *,
     scope: BrowserHostScope | None,
     tool: str,
+    record_redirect: Callable[[Any, str], None],
 ) -> None:
     deny = should_abort_request(request, scope=scope)
     if deny == "non_get":
@@ -94,26 +83,39 @@ async def dispatch_browser_route(
 
     req_url = str(getattr(request, "url", "") or "")
 
-    if scope is not None:
-        apply_redirect_grants(request, scope, tool)
-        if not _request_scheme_allowed_when_scoped(req_url):
-            await route.abort("blockedbyclient")
-            return
-        if _is_about_blank(req_url):
-            await route.continue_()
-            return
-        host = host_from_https_url(req_url)
-        if not host or not scope.may_request_host(host):
-            await route.abort("blockedbyclient")
-            return
-        log_browser_request_host(tool, host)
+    if _is_about_blank(req_url):
         await route.continue_()
+        return
+    if scope is None or not _request_scheme_allowed_when_scoped(req_url):
+        await route.abort("blockedbyclient")
         return
 
     host = host_from_https_url(req_url)
-    if host:
+    try:
+        main_frame = request.is_navigation_request() and request.frame.parent_frame is None
+    except Exception:  # Playwright may not have a frame for an early navigation.
+        await route.abort("blockedbyclient")
+        return
+    if main_frame:
+        if not host or not scope.allow_top_level_request(req_url):
+            await route.abort("blockedbyclient")
+            return
         log_browser_request_host(tool, host)
-
+        try:
+            response = await route.fetch(max_redirects=0)
+            location = response.headers.get("location")
+            if 300 <= response.status < 400 and location:
+                record_redirect(request, urljoin(req_url, location))
+                await route.fulfill(status=200, content_type="text/html", body="")
+            else:
+                await route.fulfill(response=response)
+        except Exception:  # A failed fetch must terminate the pending goto.
+            await route.abort("failed")
+        return
+    if not host or not scope.may_request_host(host):
+        await route.abort("blockedbyclient")
+        return
+    log_browser_request_host(tool, host)
     await route.continue_()
 
 
