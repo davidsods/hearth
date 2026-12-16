@@ -36,7 +36,12 @@ ACTUAL_SHA256="${SHA256_OUTPUT%% *}"
 if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
   printf 'SHA-256 mismatch for %s (expected %s, got %s).\n' \
     "$MODEL_FILE" "$EXPECTED_SHA256" "$ACTUAL_SHA256" >&2
-  rm -f -- "$CANDIDATE"
+  # Only discard a download this run staged; never delete a model file that was already there.
+  if [[ "$CANDIDATE" != "$MODEL_FILE" ]]; then
+    rm -f -- "$CANDIDATE"
+  else
+    printf 'Leaving the existing file in place; remove or replace it and rerun setup.\n' >&2
+  fi
   exit 1
 fi
 

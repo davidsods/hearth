@@ -12,7 +12,7 @@ MODEL_DIR="$WORK_DIR/test models"
 mkdir -p "$STUB_BIN" "$MODEL_DIR"
 
 # Allow only the commands setup needs to verify local files. No brew or curl.
-for utility in shasum perl rm; do
+for utility in shasum perl rm dirname mkdir mktemp mv ls grep cat; do
   ln -s "$(command -v "$utility")" "$STUB_BIN/$utility"
 done
 printf '#!/bin/sh\nexit 0\n' > "$STUB_BIN/whisper-cli"
@@ -35,9 +35,9 @@ for model_name in ggml-base.en.bin ggml-small.en.bin; do
     printf 'Tampered %s unexpectedly passed verification.\n' "$model_name" >&2
     exit 1
   fi
-  if [[ -e "$model_file" || -s "$WORK_DIR/stdout" ]] ||
+  if [[ ! -f "$model_file" || -s "$WORK_DIR/stdout" ]] ||
     ! grep -Fq 'SHA-256 mismatch' "$WORK_DIR/stderr"; then
-    printf 'Expected %s to be removed with a SHA-256 mismatch and no exports.\n' "$model_name" >&2
+    printf 'Expected %s to be refused with a SHA-256 mismatch, kept in place, and no exports.\n' "$model_name" >&2
     cat "$WORK_DIR/stderr" >&2
     exit 1
   fi
@@ -52,8 +52,27 @@ for model_name in ggml-base.en.bin ggml-small.en.bin; do
   grep -Fxq "$(printf 'export HEARTH_NB_WHISPER_MODEL=%q' "$model_file")" "$WORK_DIR/stdout"
   [[ -f "$model_file" ]]
   rm -f -- "$model_file"
-  printf '%s rejected tampered content and accepted the authentic model.\n' "$model_name"
+  printf '%s refused tampered content and accepted the authentic model.\n' "$model_name"
 done
+
+printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; fi; shift; done\nprintf tampered-download > "$out"\n' > "$STUB_BIN/curl"
+chmod +x "$STUB_BIN/curl"
+for model_name in ggml-base.en.bin ggml-small.en.bin; do
+  model_file="$MODEL_DIR/$model_name"
+  rm -f -- "$model_file"
+  if run_setup "$model_file" > "$WORK_DIR/stdout" 2> "$WORK_DIR/stderr"; then
+    printf 'Tampered download of %s unexpectedly passed verification.\n' "$model_name" >&2
+    exit 1
+  fi
+  if [[ -e "$model_file" || -s "$WORK_DIR/stdout" ]] || ! grep -Fq 'SHA-256 mismatch' "$WORK_DIR/stderr" ||
+    ls -A "$MODEL_DIR" | grep -Fq ".$model_name."; then
+    printf 'Expected tampered download of %s to be discarded with no staged file left.\n' "$model_name" >&2
+    cat "$WORK_DIR/stderr" >&2
+    exit 1
+  fi
+  printf 'Tampered download of %s rejected and discarded.\n' "$model_name"
+done
+rm -f -- "$STUB_BIN/curl"
 
 if run_setup "$MODEL_DIR/custom.bin" > "$WORK_DIR/stdout" 2> "$WORK_DIR/stderr" ||
   [[ -s "$WORK_DIR/stdout" ]] || ! grep -Fq 'No pinned SHA-256' "$WORK_DIR/stderr"; then
