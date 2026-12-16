@@ -11,6 +11,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
+from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.send.privacy import (
     mark_send_trace_user_message_redacted,
     redact_send_tool_trace_text,
@@ -112,6 +113,17 @@ class TracingHook(AgentHook):
         store = self._store()
         if store is None or not self._turn.enabled:
             return
+        if kind == "tool" and attrs.get("tool") in MAIL_READ_TOOL_NAMES:
+            # Arguments, results, and exceptions can all contain mailbox content.
+            attrs = {"tool": attrs["tool"]}
+            error = None
+        elif kind == "model" and not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked):
+            # Model responses and errors can quote earlier mail tool results.
+            attrs = {
+                key: value for key, value in attrs.items()
+                if key not in {"input_messages", "output_messages"}
+            }
+            error = None
         try:
             store.insert_span(
                 {

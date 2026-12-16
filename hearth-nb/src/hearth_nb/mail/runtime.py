@@ -14,6 +14,7 @@ from email.utils import parseaddr
 from typing import Any, Literal, Protocol
 
 from hearth_nb.documents.sanitize import sanitize_document_text
+from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.mail.jxa import (
     LIST_RECENT_JXA,
     READ_MESSAGE_JXA,
@@ -26,7 +27,6 @@ assert_jxa_scripts_readonly()
 
 logger = logging.getLogger(__name__)
 
-MAIL_READ_TOOL_NAMES = frozenset({"mail_list_recent", "mail_read", "mail_search"})
 MAIL_FORBIDDEN_TOOL_NAMES = frozenset(
     {
         "send_email",

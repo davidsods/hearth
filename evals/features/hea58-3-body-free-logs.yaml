@@ -1,0 +1,67 @@
+# HEA-306 / HEA-58.3: fixture mailbox tool coverage.
+# Log privacy acceptance proof: hearth-nb/tests/test_hea306_mail_body_free_logs.py
+name: hea58-3-body-free-logs
+cases:
+  - name: list-fixture-mail
+    inputs:
+      prompt: Summarize my inbox
+    metadata:
+      area: mail
+      source: HEA-306
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      nb_recorded_reply: true
+      mail_fixture_lane: true
+      HEARTH_NB_TEST_DAEMON: "1"
+      HEARTH_NB_MAIL_FIXTURE: evals/fixtures/mail/hea58-mailbox.json
+      mock_call_tools:
+        - mail_list_recent
+      mock_reply: I found two messages in your inbox.
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools:
+            - mail_list_recent
+
+  - name: search-fixture-mail
+    inputs:
+      prompt: What did Pat Test send about invoice 58?
+    metadata:
+      area: mail
+      source: HEA-306
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      nb_recorded_reply: true
+      mail_fixture_lane: true
+      HEARTH_NB_TEST_DAEMON: "1"
+      HEARTH_NB_MAIL_FIXTURE: evals/fixtures/mail/hea58-mailbox.json
+      mock_call_tools:
+        - mail_search
+      nb_mock_tool_arguments:
+        mail_search:
+          sender: Pat Test
+          query: invoice
+      mock_reply: I found a matching message from Pat Test.
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools:
+            - mail_search
+
+  - name: read-fixture-mail
+    inputs:
+      prompt: Read the email with message_id 58
+    metadata:
+      area: mail
+      source: HEA-306
+      flag: HEARTH_NB_MAIL_READ_ENABLED
+      nb_recorded_reply: true
+      mail_fixture_lane: true
+      HEARTH_NB_TEST_DAEMON: "1"
+      HEARTH_NB_MAIL_FIXTURE: evals/fixtures/mail/hea58-mailbox.json
+      mock_call_tools:
+        - mail_read
+      nb_mock_tool_arguments:
+        mail_read:
+          message_id: "58"
+      mock_reply: I found the requested message.
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools:
+            - mail_read
