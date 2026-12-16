@@ -1,0 +1,19 @@
+name: hea312-ambiguous-time
+cases:
+  - name: hea312-ambiguous-clock-asks-before-calendar-create
+    inputs:
+      prompt: Book haircut Saturday at 11
+    metadata:
+      source: HEA-312
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I need more details.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "What time should it start?"

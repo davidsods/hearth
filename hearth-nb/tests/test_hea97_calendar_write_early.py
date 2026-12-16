@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -53,9 +54,10 @@ class _Registry:
 
 
 def _ctx(text: str, tmp_path: Path) -> SimpleNamespace:
+    gate = ApprovalGate(PendingApprovalStore(tmp_path / "ap.db"))
     tool = ApprovalGatedTool(
         CreateEventTool(),
-        gate=ApprovalGate(PendingApprovalStore(tmp_path / "ap.db")),
+        gate=gate,
         chat_id="1",
         impact=ImpactTag.OUTBOUND,
     )
@@ -65,6 +67,7 @@ def _ctx(text: str, tmp_path: Path) -> SimpleNamespace:
         doc_view=None,
         file_context=None,
         turn_route=route_from_intent(text),
+        approval_gate=gate,
         registry=_Registry({"create_event": tool}),
         state=SimpleNamespace(tool_results=[]),
         tracing_hook=None,
@@ -100,11 +103,50 @@ def test_create_request_goes_straight_to_approval(
 @pytest.mark.parametrize(
     "text",
     [
+        "Book haircut Saturday at 11",
+        "Book haircut Tuesday at 3",
+        "Book haircut Saturday 11",
+        "Book haircut Saturday at 11:30",
+    ],
+)
+def test_ambiguous_time_asks_one_question_without_approval_or_write(
+    text: str, tmp_path: Path, _env: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(text, tmp_path)
+    tool = ctx.registry.get("create_event")
+    execute = AsyncMock(wraps=tool.execute)
+    monkeypatch.setattr(tool, "execute", execute)
+    handler = CalendarWriteEarlyHandler()
+
+    assert handler.match(ctx)
+    result = asyncio.run(handler.handle(ctx))
+
+    assert result is not None
+    assert result.reply == "What time should it start?"
+    assert result.reply.count("?") == 1
+    execute.assert_not_called()
+    assert not result.tools_invoked
+    assert not ctx.state.tool_results
+    assert not ctx.approval_gate.has_pending("1")
+    assert not _env.events
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
         "Move my dentist appointment to Wednesday at 4pm",
         "Schedule a call with Sam",  # no day or time: model asks
+        "Schedule a call with Sam at 11",  # no day: model asks
         "Put lunch on my calendar Friday",  # no time: model asks
+        "Book dinner Friday",
+        "Book dinner March 11",
+        "Book dinner Friday at 11 Main Street",
         "Add standup every Monday at 9am",  # recurring
+        "Add standup every Monday at 9",
         "Book dinner Friday 7pm and email Sam about it",
+        "Book dinner Friday at 7 and then book lunch Saturday at 11",
+        "Book dinner Friday at 7 and lunch Saturday at 11",
+        "Book a haircut and book lunch Saturday at 11",
         "Remind me tomorrow at 9am to call Mom",
     ],
 )
@@ -112,8 +154,11 @@ def test_other_requests_fall_through_to_the_model(text: str, tmp_path: Path) -> 
     assert not CalendarWriteEarlyHandler().match(_ctx(text, tmp_path))
 
 
-def test_flag_off_does_not_match(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    ctx = _ctx("Book haircut Saturday 11am", tmp_path)
+@pytest.mark.parametrize("text", ["Book haircut Saturday 11am", "Book haircut Saturday at 11"])
+def test_flag_off_does_not_match(
+    text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx(text, tmp_path)
     monkeypatch.delenv("HEARTH_NB_CALENDAR_WRITE_ENABLED", raising=False)
     assert not CalendarWriteEarlyHandler().match(ctx)
 
