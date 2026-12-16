@@ -7,6 +7,7 @@ asking again or "change it to ..." edits the draft already saved.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -17,7 +18,6 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +41,15 @@ logger = logging.getLogger(__name__)
 DRAFT_TOOL_NAME = "draft_reply"
 _IT_WINDOW_S = 15 * 60
 _LOCK = threading.Lock()
+
+
+@dataclass
+class TelegramDraftTurn:
+    reply_to_id: int | None
+    saved_draft_id: str = ""
+
+
+telegram_draft_turn = contextvars.ContextVar[TelegramDraftTurn | None]("telegram_draft_turn", default=None)
 
 
 class DraftReplyArgs(BaseModel):
@@ -103,11 +112,6 @@ def _clean(text: str, limit: int = 120) -> str:
 def _address(sender: str) -> str:
     match = re.search(r"<([^<>]+)>", sender)
     return (match.group(1) if match else sender).strip().lower()
-
-
-def _reply_subject(subject: str) -> str:
-    cleaned = _clean(subject)
-    return cleaned if cleaned.lower().startswith("re:") else f"Re: {cleaned}"
 
 
 def _compose(sender: str, message: str) -> str:
@@ -182,20 +186,30 @@ def _save(message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
 def _load(data_dir: Path) -> dict[str, Any]:
     # A fake Mail keeps its own ledger, so each eval/test mailbox starts clean.
     ledger = getattr(_backend(), "draft_ledger", None)
-    if ledger is not None:
-        return ledger
-    try:
-        return json.loads((Path(data_dir) / "mail_drafts.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    if ledger is None:
+        try:
+            ledger = json.loads((Path(data_dir) / "mail_drafts.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+    for chat_id, chat in ledger.items():
+        if "owners" in chat:
+            continue
+        owners = {}
+        for message_id, draft in chat["drafts"].items():
+            owner_id = draft.pop("owner_id", None)
+            draft.pop("body", None)  # Scrub bodies from earlier ledger versions.
+            owner = owners.setdefault(owner_id or chat_id, {"drafts": {}})
+            owner["drafts"][message_id] = draft
+            if message_id == chat["active"]:
+                owner.update(active=message_id, it_until=chat["it_until"],
+                             send_ready=bool(owner_id and chat.get("send_ready")))
+        ledger[chat_id] = {"owners": owners}
+    return ledger
 
 
 def _store(data_dir: Path, ledger: dict[str, Any]) -> None:
     if getattr(_backend(), "draft_ledger", None) is not None:
         return
-    for chat in ledger.values():
-        for draft in chat["drafts"].values():
-            draft.pop("body", None)  # Scrub bodies from earlier ledger versions.
     path = Path(data_dir) / "mail_drafts.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -205,37 +219,38 @@ def _store(data_dir: Path, ledger: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
-@dataclass(frozen=True)
-class ActiveDraft:
-    recipient: str
-    body: str
-    subject: str
-
-
-def active_draft_for_chat(chat_id: str, data_dir: Path) -> ActiveDraft | None:
-    """Build an outbound request from the current draft after verifying its owner."""
+def active_draft_for_chat(chat_id: str, data_dir: Path) -> str | None:
+    """Select the sender's draft, honoring an explicit Telegram reply target."""
     with _LOCK:
-        chat = _load(data_dir).get(chat_id)
-        if not chat or not chat.get("send_ready"):
+        owner = _load(data_dir).get(chat_id, {}).get("owners", {}).get(current_approval_user_id(chat_id), {})
+        if not owner.get("send_ready"):
             return None
-        draft = chat["drafts"].get(chat["active"])
-        if not draft or draft.get("owner_id") != current_approval_user_id(chat_id):
-            return None
-        _, recipient = parseaddr(draft["sender"])
-        if "@" not in recipient or not draft["draft_id"]:
-            return None
-        backend = _backend()
-        if isinstance(backend, OsascriptMailBackend):
-            body = _run_jxa(SAVE_DRAFT_JXA, {"draft_id": draft["draft_id"]}).get("body")
+        turn = telegram_draft_turn.get()
+        if turn is not None and turn.reply_to_id is not None:
+            matches = [d for d in owner["drafts"].values() if turn.reply_to_id in d.get("confirm_ids", ())]
+            draft = matches[0] if len(matches) == 1 else None
         else:
-            read = getattr(backend, "read_draft_body", None)
-            body = read(draft["draft_id"]) if read is not None else None
-        if not isinstance(body, str):
-            return None
-        body = "\n".join(body.splitlines()).strip()
-        if not body or sanitize_document_text(body) != body or redact_credentials(body) != body:
-            return None
-        return ActiveDraft(recipient, body, _reply_subject(draft["subject"]))
+            draft = owner["drafts"].get(owner.get("active"))
+        return (draft["draft_id"] or None) if draft else None
+
+
+def read_draft(draft_id: str) -> dict[str, Any]:
+    backend = _backend()
+    if isinstance(backend, OsascriptMailBackend):
+        return _run_jxa(SAVE_DRAFT_JXA, {"draft_id": draft_id})
+    read = getattr(backend, "read_draft", None)
+    return read(draft_id) if read is not None else {}
+
+
+def record_draft_confirmation(chat_id: str, data_dir: Path, draft_id: str, message_id: int) -> None:
+    with _LOCK:
+        ledger = _load(data_dir)
+        owner = ledger.get(chat_id, {}).get("owners", {}).get(current_approval_user_id(chat_id), {})
+        for draft in owner.get("drafts", {}).values():
+            if draft["draft_id"] == draft_id:
+                draft.setdefault("confirm_ids", []).append(message_id)
+                _store(data_dir, ledger)
+                break
 
 
 _DENIED = (
@@ -263,16 +278,15 @@ def _failure(error: str) -> str:
     return _UNAVAILABLE
 
 
-def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str, user_id: str) -> str:
+def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str) -> str:
     """Create or edit the one draft for ``thread`` and describe the outcome."""
     message_id = thread["message_id"]
     existing = chat["drafts"].get(message_id)
     body = _compose(thread["sender"], message)
     draft_id = existing["draft_id"] if existing else None
-    owner_id = existing.get("owner_id") if existing else user_id
     if not existing:
         # Recorded before the call: after a timeout a retry must not create a second draft.
-        chat["drafts"][message_id] = {**thread, "draft_id": "", "owner_id": owner_id}
+        chat["drafts"][message_id] = {**thread, "draft_id": ""}
     chat["send_ready"] = False
     _store(data_dir, ledger)
     result = _save(message_id, draft_id, body)
@@ -283,14 +297,16 @@ def _write(data_dir: Path, ledger: dict, chat: dict, thread: dict, message: str,
         chat["it_until"] = 0
         _store(data_dir, ledger)
         return _failure(error)
-    chat["drafts"][message_id] = {
-        **thread, "draft_id": str(result["draft_id"]), "owner_id": owner_id,
-    }
+    chat["drafts"][message_id] = {**(existing or {}), **thread, "draft_id": str(result["draft_id"])}
     chat["active"] = message_id
-    chat["send_ready"] = owner_id == user_id
+    chat["send_ready"] = True
     chat["it_until"] = time.time() + _IT_WINDOW_S
     _store(data_dir, ledger)
-    subject = _reply_subject(thread["subject"])
+    if (turn := telegram_draft_turn.get()) is not None:
+        turn.saved_draft_id = str(result["draft_id"])
+    subject = _clean(thread["subject"])
+    if not subject.lower().startswith("re:"):
+        subject = f"Re: {subject}"
     verb = "Updated the draft" if existing else "Saved a draft"
     return (
         f"{verb} in Mail. It has not been sent.\n\n"
@@ -306,7 +322,10 @@ def _when(row: MailMessageRow) -> float:
         return 0.0
 
 
-def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, str], user_id: str) -> str:
+def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, str]) -> str:
+    if chat.get("send_ready"):
+        chat["send_ready"] = False
+        _store(data_dir, ledger)
     try:
         args = DraftReplyArgs(**request)
     except ValidationError:
@@ -331,7 +350,7 @@ def _draft_reply(data_dir: Path, ledger: dict, chat: dict, request: dict[str, st
         )
     newest = max(rows, key=_when)
     thread = {"message_id": newest.message_id, "sender": newest.sender, "subject": newest.subject}
-    return _write(data_dir, ledger, chat, thread, args.message, user_id)
+    return _write(data_dir, ledger, chat, thread, args.message)
 
 
 def handle_draft_turn(user_text: str, *, chat_id: str, data_dir: Path) -> str | None:
@@ -339,21 +358,23 @@ def handle_draft_turn(user_text: str, *, chat_id: str, data_dir: Path) -> str | 
     with _LOCK:
         user_id = current_approval_user_id(chat_id)
         ledger = _load(data_dir)
-        chat = ledger.get(chat_id) or {"drafts": {}, "active": "", "it_until": 0}
+        owners = ledger.get(chat_id, {}).get("owners", {})
+        chat = owners.get(user_id, {"drafts": {}})
         request = parse_reply_request(user_text)
         if request is not None:
-            ledger[chat_id] = chat
-            return _draft_reply(data_dir, ledger, chat, request, user_id)
-        active = chat["drafts"].get(chat["active"])
+            owners[user_id] = chat
+            ledger[chat_id] = {"owners": owners}
+            return _draft_reply(data_dir, ledger, chat, request)
+        active = chat["drafts"].get(chat.get("active"))
         edit = _EDIT_DRAFT.match(user_text or "")
-        if edit is None and time.time() < chat["it_until"]:
+        if edit is None and time.time() < chat.get("it_until", 0):
             edit = _EDIT_IT.match(user_text or "")
         if edit is not None and active is not None:
             message = edit.group("message").strip().strip('"“”').strip()
             if not message or len(message) > 2000:
                 return "That reply is empty or too long, so I left the draft as it was."
-            return _write(data_dir, ledger, chat, active, message, user_id)
-        if chat["it_until"]:  # "it" only means the draft right after a draft turn
+            return _write(data_dir, ledger, chat, active, message)
+        if chat.get("it_until"):  # "it" only means the draft right after a draft turn
             chat["it_until"] = 0
             _store(data_dir, ledger)
         return None

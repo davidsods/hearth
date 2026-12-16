@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from email.utils import parseaddr
 from typing import Any, Literal, Protocol
 
 from hearth_nb.documents.sanitize import sanitize_document_text
@@ -235,24 +236,33 @@ def _row_with_snippet(row: MailMessageRow) -> MailMessageRow:
     )
 
 
+def fixture_reply_headers(row: MailMessageRow) -> dict[str, Any]:
+    subject = row.subject if row.subject.lower().startswith("re:") else f"Re: {row.subject}"
+    return {"subject": subject, "to": [parseaddr(row.sender)[1]], "cc": [], "bcc": []}
+
+
 @dataclass
 class FakeMailBackend:
     messages: tuple[MailMessageRow, ...] = ()
     permission: PermissionState = "granted"
     drafts: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (message_id, body)
+    draft_headers: dict[str, dict[str, Any]] = field(default_factory=dict)
     draft_ledger: dict[str, Any] = field(default_factory=dict)
 
-    def read_draft_body(self, draft_id: str) -> str | None:
+    def read_draft(self, draft_id: str) -> dict[str, Any]:
         if self.permission == "granted" and draft_id in self.drafts:
-            return self.drafts[draft_id][1]
-        return None
+            return {**self.draft_headers.get(draft_id, {}), "body": self.drafts[draft_id][1]}
+        return {}
 
     def save_draft(self, *, message_id: str, draft_id: str | None, body: str) -> dict[str, Any]:
         if self.permission != "granted":
             return {"error": self.permission}
         if draft_id is not None and draft_id not in self.drafts:
             return {"error": "draft_gone"}
-        new_id = draft_id or f"draft-{len(self.drafts) + 1}"
+        new_id = draft_id or f"draft-{time.monotonic_ns()}"
+        if draft_id is None:
+            row = next(r for r in self.messages if r.message_id == message_id)
+            self.draft_headers[new_id] = fixture_reply_headers(row)
         self.drafts[new_id] = (message_id, body)
         return {"draft_id": new_id}
 

@@ -40,7 +40,13 @@ function run(argv) {
       return JSON.stringify({ error: 'draft_gone' });
     }
     if (input.body === undefined) {
-      return JSON.stringify({ body: String(draft.content()) });
+      var body = draft.content();
+      return JSON.stringify({
+        body: body == null ? null : String(body), subject: draft.subject(),
+        to: draft.toRecipients().map(function(r) { return r.address(); }),
+        cc: draft.ccRecipients().map(function(r) { return r.address(); }),
+        bcc: draft.bccRecipients().map(function(r) { return r.address(); })
+      });
     }
   } else {
     var original = findMessage(Mail, String(input.message_id));

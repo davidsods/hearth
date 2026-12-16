@@ -137,6 +137,8 @@ async def redraft_pending_send_from_edit(
     if not acting_user_may_change_pending_send(pending, acting_user_id):
         return MSG_SEND_EDIT_DENIED
     args = dict(_tool_args_from_payload(pending.payload))
+    if "mail_draft" in args:
+        return "Edit the draft in Mail, then ask me to send it again."
     if not str(args.get("recipient") or "").strip():
         return None
     args["text"] = new_text
@@ -163,26 +165,26 @@ async def apply_send_turn_before_agent(
     from hearth_nb.send.flags import nb_send_enabled
     from hearth_nb.send.routing import parse_user_send_phrase, user_message_requests_draft_send
 
+    if not nb_send_enabled():
+        return SendTurnSetup()
     draft_send = user_message_requests_draft_send(user_text)
-    if (
-        not nb_send_enabled()
-        or (not draft_send and turn_route.turn_intent != TurnIntent.GATED_SEND)
-        or registry is None
-        or "send_outbound_message" not in registry.tool_names
-    ):
+    if turn_route.turn_intent != TurnIntent.GATED_SEND and not draft_send:
+        return SendTurnSetup()
+    if registry is None or "send_outbound_message" not in registry.tool_names:
         return SendTurnSetup()
 
+    draft_args = {}
     if draft_send:
         from hearth_nb.egress_policy import to_thread_with_context
         from hearth_nb.mail.drafts import active_draft_for_chat
-        from hearth_nb.send.schema import SendRequest
+        from hearth_nb.tools.outbound_send import read_draft_for_send
 
         if chat_id is None or data_dir is None:
             return SendTurnSetup(early_reply="There's no draft to send.")
-        draft = await to_thread_with_context(active_draft_for_chat, chat_id, data_dir)
-        if draft is None:
+        draft_id = await to_thread_with_context(active_draft_for_chat, chat_id, data_dir)
+        if not draft_id or (draft := await to_thread_with_context(read_draft_for_send, draft_id)) is None:
             return SendTurnSetup(early_reply="There's no draft to send.")
-        req = SendRequest(draft.recipient, "email", draft.body, draft.subject)
+        req, draft_args["mail_draft"] = draft
     elif (req := parse_user_send_phrase(user_text)) is None:
         return SendTurnSetup()
     tool = registry.get("send_outbound_message")
@@ -191,6 +193,7 @@ async def apply_send_turn_before_agent(
         channel=req.channel,
         text=req.text,
         subject=req.subject,
+        **draft_args,
     )
     content = str(out)
     from hearth_nb.action_verify import classify_tool_result

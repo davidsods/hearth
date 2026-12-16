@@ -359,7 +359,15 @@ class HearthTelegramChannel(TelegramChannel):
                 send_confirm.buttons = []
             else:
                 reply_markup = None
-        if _LITERAL_SHORTCUT_CONFIRM.get() and not render_as_blockquote:
+        from hearth_nb.mail.drafts import record_draft_confirmation, telegram_draft_turn
+
+        draft_turn = telegram_draft_turn.get()
+        draft_id = (
+            draft_turn.saved_draft_id
+            if draft_turn and text.startswith(("Saved a draft in Mail.", "Updated the draft in Mail."))
+            else ""
+        )
+        if (_LITERAL_SHORTCUT_CONFIRM.get() or draft_id) and not render_as_blockquote:
             app = self._require_app()
             sent = await self._call_with_retry(
                 app.bot.send_message,
@@ -370,6 +378,10 @@ class HearthTelegramChannel(TelegramChannel):
                 **(thread_kwargs or {}),
             )
             message_id = getattr(sent, "message_id", None)
+            if draft_id and isinstance(message_id, int):
+                await asyncio.to_thread(
+                    record_draft_confirmation, str(chat_id), self._settings.data_dir, draft_id, message_id,
+                )
             gate = _TELEGRAM_DELIVERY_GATE.get()
             # Only a closing chunk is a reply target and completes delivery.
             if (
@@ -1122,9 +1134,13 @@ async def deliver_turn(
     meta = dict(message.metadata or {})
     approval_user_id = str(meta.get("user_id") or chat_id)
     from hearth_nb.approvals import bind_approval_user_id
+    from hearth_nb.mail.drafts import TelegramDraftTurn, telegram_draft_turn
+    from hearth_nb.send.flags import nb_send_enabled
 
     user_token = bind_approval_user_id(approval_user_id)
     gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
+    draft_turn = TelegramDraftTurn(meta.get("reply_to_message_id")) if nb_send_enabled() else None
+    draft_token = telegram_draft_turn.set(draft_turn)
     try:
         await _deliver_turn_body(
             channel,
@@ -1143,6 +1159,7 @@ async def deliver_turn(
 
         _TELEGRAM_DELIVERY_GATE.reset(gate_token)
         _APPROVAL_USER_ID.reset(user_token)
+        telegram_draft_turn.reset(draft_token)
 
 
 async def _deliver_turn_body(
