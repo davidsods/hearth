@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import html
+import ipaddress
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit, urlunsplit
 
+import idna
 from markdown_it import MarkdownIt
 
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
@@ -238,14 +240,77 @@ def _rendered_readings(reply: str) -> list[str]:
     return readings
 
 
-def _fetched_equivalents(url: str) -> set[str]:
-    """A fetched URL plus the percent-encoded form markdown-it renders it as."""
-    out = {url}
+_PCT_HEX = "0123456789abcdefABCDEF"
+
+
+def _encode_non_ascii(text: str) -> str:
+    """Percent-encode non-ASCII characters as UTF-8 and uppercase every %XX escape."""
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "%" and i + 2 < len(text) and text[i + 1] in _PCT_HEX and text[i + 2] in _PCT_HEX:
+            out.append("%" + text[i + 1 : i + 3].upper())
+            i += 3
+            continue
+        if ord(ch) > 0x7F:
+            out.extend(f"%{b:02X}" for b in ch.encode("utf-8", "surrogatepass"))
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _canonical_host(host: str) -> str:
+    """Lowercase, percent-decode UTF-8 in the host, then UTS46/IDNA2008 (idna package, pinned).
+
+    ASCII hosts that UTS46 rejects (underscores, leading hyphens, ...) keep their lowercase form.
+    Raises ValueError when a non-ASCII or xn-- host cannot be canonicalized (fail closed).
+    """
+    host = host.lower()
+    if "%" in host:
+        try:
+            decoded_host = unquote_to_bytes(host).decode("utf-8").lower()
+        except UnicodeDecodeError as exc:
+            raise ValueError("host percent-encoding is not UTF-8") from exc
+        # Only UTF-8 (non-ASCII) host encodings are decoded, as markdown-it renders them.
+        # ASCII escapes such as %2D or %2E stay literal, so they never merge hosts.
+        if not decoded_host.isascii():
+            host = decoded_host
+    # trailing dot kept: existing behavior treats "host." as a different host
+    if not host:
+        raise ValueError("missing hostname")
+    if ":" in host:  # IPv6 literal
+        try:
+            return ipaddress.IPv6Address(host).compressed
+        except ValueError as exc:
+            raise ValueError("invalid IPv6 host") from exc
     try:
-        out.add(normalize_research_url(_MD.normalizeLink(url)))
-    except ValueError:
-        pass
-    return out
+        return idna.encode(host, uts46=True).decode("ascii")
+    except idna.IDNAError as exc:
+        if host.isascii() and "xn--" not in host:
+            return host
+        raise ValueError("host is not a valid IDNA name") from exc
+    except UnicodeError as exc:
+        raise ValueError("host is not a valid IDNA name") from exc
+
+
+def canonical_research_url(raw_url: str) -> tuple[str, str]:
+    """(canonical URL, canonical host) used for matching every reading and for host counting."""
+    url = normalize_research_url(raw_url)
+    parts = urlsplit(url)
+    host = _canonical_host(parts.hostname or "")
+    userinfo = parts.netloc.rsplit("@", 1)[0] + "@" if "@" in parts.netloc else ""
+    port = f":{parts.port}" if parts.port is not None else ""
+    hostpart = f"[{host}]" if ":" in host else host
+    netloc = userinfo + hostpart + port
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+        host = host[4:] if host.startswith("www.") else host
+    canon = urlunsplit(
+        (parts.scheme.lower(), netloc, _encode_non_ascii(parts.path), _encode_non_ascii(parts.query), "")
+    )
+    return canon, host
 
 
 def cited_url_readings(reply: str) -> list[str]:
@@ -262,8 +327,13 @@ def cited_url_readings(reply: str) -> list[str]:
             dest = _dest_reading(reply, p, context)
             if dest is not None:
                 readings.append(dest)
-    readings.extend(_rendered_readings(reply))
     return readings
+
+
+def cited_readings(reply: str) -> tuple[list[str], list[str]]:
+    """(text readings: bare + destination, rendered readings: CommonMark hrefs/srcs)."""
+    text = cited_url_readings(reply)
+    return text, _rendered_readings(reply)
 
 
 @dataclass
@@ -300,23 +370,28 @@ class ResearchTraceCheck(Evaluator):
         raw = out.get("reply", "") if isinstance(out, dict) else getattr(out, "reply", out)
         reply = str(raw or "")
         try:
-            readings = cited_url_readings(reply)
+            text_readings, rendered_readings = cited_readings(reply)
         except InvalidCitation as exc:
             return EvaluationReason(value=False, reason=f"invalid cited URL: {exc}")
-        cited: dict[str, str] = {}
-        hosts: set[str] = set()
+        cited: dict[str, str] = {}  # canonical URL -> raw reading, text readings only
+        rendered: dict[str, str] = {}  # canonical URL -> rendered href
+        hosts: set[str] = set()  # canonical hosts of text readings only
         invalid: list[str] = []
-        for raw_url in readings:
+        for raw_url in text_readings:
             try:
-                url = normalize_research_url(raw_url)
-                host = (urlsplit(url).hostname or "").rstrip(".")
-                if not host:
-                    raise ValueError("missing hostname")
+                url, host = canonical_research_url(raw_url)
             except ValueError:
                 invalid.append(raw_url)
                 continue
             cited.setdefault(url, raw_url)
             hosts.add(host)
+        for raw_url in rendered_readings:
+            try:
+                url, _host = canonical_research_url(raw_url)
+            except ValueError:
+                invalid.append(raw_url)
+                continue
+            rendered.setdefault(url, raw_url)
         if invalid:
             return EvaluationReason(value=False, reason=f"invalid cited URLs {invalid!r}")
         if not cited:
@@ -324,7 +399,7 @@ class ResearchTraceCheck(Evaluator):
         if _attached_tool_calls(out) is None:
             return EvaluationReason(value=False, reason="research tool trace unavailable")
 
-        fetched: set[str] = set()
+        fetched: set[str] = set()  # canonical URLs of successful fetches
         for call in _tool_calls_for_output(out):
             result = call.get("result")
             if (
@@ -338,15 +413,20 @@ class ResearchTraceCheck(Evaluator):
             args = call.get("arguments")
             if isinstance(args, str) and args.lower().startswith(("https://", "http://")):
                 try:
-                    fetched |= _fetched_equivalents(normalize_research_url(args))
+                    fetched.add(canonical_research_url(args)[0])
                 except ValueError:
                     continue
             else:
                 url = research_url_from_tool_arguments("research_web_page", args)
                 if url:
-                    fetched |= _fetched_equivalents(url)
+                    try:
+                        fetched.add(canonical_research_url(url)[0])
+                    except ValueError:
+                        continue
 
-        unfetched = sorted(raw_url for url, raw_url in cited.items() if url not in fetched)
+        unfetched = sorted(
+            raw_url for url, raw_url in {**rendered, **cited}.items() if url not in fetched
+        )
         if unfetched:
             return EvaluationReason(value=False, reason=f"cited URLs lack successful fetches: {unfetched}")
         if len(hosts) < 3:

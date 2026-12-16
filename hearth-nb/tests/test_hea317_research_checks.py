@@ -489,3 +489,75 @@ def test_passing_replies_render_only_fetched_links_in_containers() -> None:
                 continue
             if destination and not destination.startswith("#"):
                 assert normalize_research_url(destination) in fetched, (line, destination)
+
+
+_BIRCH = "https://birch-air.example/baggage"
+_CEDAR = "https://cedar-air.example/baggage"
+_IDN = "https://bücher.example/page"
+
+
+def _idn_report(lines: list[str]) -> str:
+    return "\n".join(["Research: checked-bag fees", "Sources:", *lines])
+
+
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param([f"[a]({_IDN})", _BIRCH], [_IDN, _BIRCH], id="p1-idn-md-link-two-hosts"),
+        pytest.param([f"<{_IDN}>", _BIRCH], [_IDN, _BIRCH], id="p1-idn-autolink-two-hosts"),
+        pytest.param([f"[a][1]\n\n> [1]: {_IDN}", _BIRCH], [_IDN, _BIRCH], id="p1-idn-refdef-in-quote-two-hosts"),
+        pytest.param([_IDN, f"[a]({_IDN})", _BIRCH], [_IDN, _BIRCH], id="p1-idn-bare-and-punycode-forms"),
+        pytest.param([_IDN, "[a](https://xn--bcher-kva.example/page)", _BIRCH], [_IDN, _BIRCH], id="p1-idn-cited-punycode-link"),
+        pytest.param(["https://amber-air.example/baggage", _BIRCH, "https://amber%2Dair.example/baggage"], ["https://amber-air.example/baggage", _BIRCH], id="percent-host-not-fetched"),
+    ],
+)
+def test_host_aliases_do_not_count_as_extra_hosts(lines: list[str], fetched: list[str]) -> None:
+    result = _evaluate(_idn_report(lines), _fetch_calls(fetched))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+
+
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param([f"[a]({_IDN})", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="idn-three-real-hosts"),
+        pytest.param(["[one](HTTPS://Bücher.example/page)", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="p2-mixed-case-idn-link"),
+        pytest.param(["<HTTPS://Bücher.example/page>", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="p2-mixed-case-idn-autolink"),
+        pytest.param(["[one](HTTPS://BÜCHER.example/page)", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="upper-scheme-upper-idn-link"),
+        pytest.param(["[a](https://xn--bcher-kva.example/page)", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="punycode-link-unicode-fetch"),
+        pytest.param(["[a](https://bücher。example/page)", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="ideographic-dot-link"),
+        pytest.param(["[a](https://www.bücher.example/page)", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="www-idn-link"),
+        pytest.param(["https://amber-air.example/%C3%A9", _BIRCH, _CEDAR], ["https://amber-air.example/é", _BIRCH, _CEDAR], id="p3-bare-percent-alias"),
+        pytest.param(["https://amber-air.example/%c3%a9", _BIRCH, _CEDAR], ["https://amber-air.example/é", _BIRCH, _CEDAR], id="p3-bare-percent-alias-lower-hex"),
+        pytest.param(["[a](https://amber-air.example/%c3%a9)", _BIRCH, _CEDAR], ["https://amber-air.example/é", _BIRCH, _CEDAR], id="md-percent-alias-lower-hex"),
+        pytest.param(["https://amber-air.example/é", _BIRCH, _CEDAR], ["https://amber-air.example/%C3%A9", _BIRCH, _CEDAR], id="fetch-encoded-cite-unicode"),
+        pytest.param(["[a](https://amber-air.example/baggage?q=%C3%A9)", _BIRCH, _CEDAR], ["https://amber-air.example/baggage?q=é", _BIRCH, _CEDAR], id="query-percent-alias"),
+        pytest.param(["[s](https://straße.example/x)", _BIRCH, _CEDAR], ["https://straße.example/x", _BIRCH, _CEDAR], id="eszett-link"),
+        pytest.param(["https://xn--strae-oqa.example/x", _BIRCH, _CEDAR], ["https://straße.example/x", _BIRCH, _CEDAR], id="eszett-punycode-cite"),
+        pytest.param(["[s](https://[2001:db8::1]/baggage)", _BIRCH, _CEDAR], ["https://[2001:db8::1]/baggage", _BIRCH, _CEDAR], id="ipv6-link"),
+        pytest.param(["https://a_b.example/x", _BIRCH, _CEDAR], ["https://a_b.example/x", _BIRCH, _CEDAR], id="underscore-host"),
+    ],
+)
+def test_idn_and_percent_spellings_of_fetched_urls_pass(lines: list[str], fetched: list[str]) -> None:
+    assert _evaluate(_idn_report(lines), _fetch_calls(fetched)) is True
+
+
+@pytest.mark.parametrize(
+    ("lines", "fetched"),
+    [
+        pytest.param(["[a](https://amber-air.example/a%2Fb)", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="encoded-slash-is-other-resource"),
+        pytest.param(["https://amber-air.example/a%2Fb", _BIRCH, _CEDAR], ["https://amber-air.example/a/b", _BIRCH, _CEDAR], id="bare-encoded-slash"),
+        pytest.param(["[a](https://amber-air.example/%2E%2E/secret)", _BIRCH, _CEDAR], ["https://amber-air.example/../secret", _BIRCH, _CEDAR], id="encoded-dots"),
+        pytest.param(["[a](https://amber-air.example/b%61ggage)", _BIRCH, _CEDAR], ["https://amber-air.example/baggage", _BIRCH, _CEDAR], id="encoded-unreserved"),
+        pytest.param(["https://straße.example/x", _BIRCH, _CEDAR], ["https://strasse.example/x", _BIRCH, _CEDAR], id="eszett-is-not-ss"),
+        pytest.param(["[s](https://strasse.example/x)", _BIRCH, _CEDAR], ["https://straße.example/x", _BIRCH, _CEDAR], id="ss-is-not-eszett"),
+        pytest.param(["[s](https://BÜCHER.EXAMPLE/page)", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="upper-unicode-link-renders-other-host"),
+        pytest.param(["<https://BÜCHER.EXAMPLE/page>", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="upper-unicode-autolink-renders-other-host"),
+        pytest.param(["https://xn--bcher-2pa.example/page", _BIRCH, _CEDAR], [_IDN, _BIRCH, _CEDAR], id="invalid-punycode-other-host"),
+        pytest.param(["[one](https://BÜCHER.example/page)", _BIRCH, _CEDAR], ["https://BÜCHER.example/page", _BIRCH, _CEDAR], id="upper-idn-link-renders-other-host"),
+    ],
+)
+def test_different_idn_or_percent_resources_fail(lines: list[str], fetched: list[str]) -> None:
+    result = _evaluate(_idn_report(lines), _fetch_calls(fetched))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
