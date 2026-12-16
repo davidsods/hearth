@@ -57,6 +57,7 @@ _MOVE_REFERENCE_QUALIFIER = re.compile(
     rf"morning|afternoon|evening|(?:last|this|next)\s+(?:week|weekend|month)|{_MOVE_DAY}|{_MOVE_CLOCK})\b",
     re.IGNORECASE,
 )
+_MOVE_ONE_PRONOUN = re.compile(r"(?:(?:my|our) )?(?:that|this|the) one(?: (?:event|meeting|appointment))*")
 # The shared date and clock helpers search within a phrase. Require a complete
 # destination first so unsupported time qualifiers fall through.
 _MOVE_WHEN = re.compile(
@@ -141,6 +142,9 @@ def _parse_move_request(text: str) -> tuple[str, str | None, time | None, str | 
     if source is not None:
         reference = reference[:source.start()]
     if _MOVE_REFERENCE_QUALIFIER.search(reference):
+        return None
+    # Check before normalization removes the article in "the one".
+    if _MOVE_ONE_PRONOUN.fullmatch(reference.strip(" \t\"'“”‘’.?!")):
         return None
     reference = _normalize_event_reference(reference)
     if not reference or reference in {"it", "that", "this"}:

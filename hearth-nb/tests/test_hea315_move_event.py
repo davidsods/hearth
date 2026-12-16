@@ -197,6 +197,8 @@ def test_duplicate_title_lists_times(
         ("Could you please shift our 1:1 meeting TO 5pm?", "1:1", None, 17, 0),
         ("Bump my 1:1 to tomorrow at 17:30", "1:1", 1, 17, 30),
         ("Reschedule the Trip to Mars appointment to 5pm", "Trip to Mars", None, 17, 0),
+        ("Move One to tomorrow at 5pm", "One", 1, 17, 0),
+        ("Move That One Thing to tomorrow at 5pm", "That One Thing", 1, 17, 0),
     ],
 )
 def test_move_time_is_relative_to_stored_event(
@@ -272,6 +274,21 @@ def test_move_pronoun_falls_through_with_prior_reply(
     assert ctx.turn_route.turn_intent == TurnIntent.CALENDAR_WRITE
     assert not handler.match(ctx)
     assert asyncio.run(handler.handle(ctx)) is None
+    assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
+
+
+@pytest.mark.parametrize("title", ["That One", "This One", "The One"])
+@pytest.mark.parametrize("suffix", ["", " event", " meeting", " appointment"])
+def test_move_pronoun_falls_through_when_it_matches_stored_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, title: str, suffix: str,
+) -> None:
+    _create(gate, backend, title)
+    ctx = _ctx(
+        f"Move {title.lower()}{suffix} to tomorrow at 5pm",
+        gate,
+        prior_messages=[("assistant", "Your dentist appointment is tomorrow at 2pm.")],
+    )
+    assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
     assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
 
 
