@@ -20,6 +20,7 @@ def test_dotenv_path_and_cutover_overrides_are_ignored(tmp_path: Path) -> None:
                 "HEARTH_NB_CUTOVER=1",
                 "HEARTH_NB_TEST_DAEMON=1",
                 "HEARTH_NB_MAIL_FIXTURE=/evil/mailbox.json",
+                "HEARTH_NB_RESEARCH_FIXTURE=/evil/research.json",
                 "PATH=/evil/bin",
                 "PYTHONPATH=/evil/py",
                 "HOME=/evil/home",
@@ -68,6 +69,7 @@ printf 'MODEL=%s\\n' "$HEARTH_OLLAMA_MODEL"
 if [[ -n "${{HEARTH_NB_CUTOVER+x}}" ]]; then printf 'CUTOVER_SET\\n'; else printf 'CUTOVER_UNSET\\n'; fi
 if [[ -n "${{HEARTH_NB_TEST_DAEMON+x}}" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi
 if [[ -n "${{HEARTH_NB_MAIL_FIXTURE+x}}" ]]; then printf 'MAILFIXTURE_SET\\n'; else printf 'MAILFIXTURE_UNSET\\n'; fi
+if [[ -n "${{HEARTH_NB_RESEARCH_FIXTURE+x}}" ]]; then printf 'RESEARCHFIXTURE_SET\\n'; else printf 'RESEARCHFIXTURE_UNSET\\n'; fi
 if [[ -n "${{DYLD_FRAMEWORK_PATH+x}}" ]]; then printf 'FRAMEWORK_SET\\n'; else printf 'FRAMEWORK_UNSET\\n'; fi
 printf 'LABEL=%s\\n' "${{HEARTH_LAUNCH_AGENT_LABEL-}}"
 printf 'IDS=%s\\n' "${{HEARTH_ALLOWED_TEST_BOT_IDS-}}"
@@ -101,6 +103,7 @@ if [[ -n "${{HEARTH_ALLOWED_TEST_BOT_IDS+x}}" ]]; then printf 'IDS_SET\\n'; else
     assert "CUTOVER_UNSET" in flags
     assert "TESTDAEMON_UNSET" in flags
     assert "MAILFIXTURE_UNSET" in flags
+    assert "RESEARCHFIXTURE_UNSET" in flags
     assert "FRAMEWORK_UNSET" in flags
     assert "OPTIN_UNSET" in flags
     assert lines["LABEL"] == "com.hearth.nb-test"
@@ -140,6 +143,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
                 "HEARTH_NB_CUTOVER=1",
                 "HEARTH_NB_TEST_DAEMON=1",
                 "HEARTH_NB_MAIL_FIXTURE=/evil/mailbox.json",
+                "HEARTH_NB_RESEARCH_FIXTURE=/evil/research.json",
                 "PATH=/evil/bin",
                 "HOME=/evil/home",
                 "_hearth_saved_PATH=/evil/bin",
@@ -173,6 +177,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
         "if [[ -n \"${HEARTH_NB_CUTOVER+x}\" ]]; then printf 'CUTOVER_SET\\n'; else printf 'CUTOVER_UNSET\\n'; fi\n"
         "if [[ -n \"${HEARTH_NB_TEST_DAEMON+x}\" ]]; then printf 'TESTDAEMON_SET\\n'; else printf 'TESTDAEMON_UNSET\\n'; fi\n"
         "if [[ -n \"${HEARTH_NB_MAIL_FIXTURE+x}\" ]]; then printf 'MAILFIXTURE_SET\\n'; else printf 'MAILFIXTURE_UNSET\\n'; fi\n"
+        "if [[ -n \"${HEARTH_NB_RESEARCH_FIXTURE+x}\" ]]; then printf 'RESEARCHFIXTURE_SET\\n'; else printf 'RESEARCHFIXTURE_UNSET\\n'; fi\n"
         "if [[ -n \"${HEARTH_NB_PRODUCTION_TOKEN+x}\" ]]; then printf 'OPTIN_SET\\n'; else printf 'OPTIN_UNSET\\n'; fi\n"
         "if [[ -n \"${_hearth_saved_PATH+x}\" ]]; then printf 'SAVED_SET\\n'; else printf 'SAVED_UNSET\\n'; fi\n"
         "if [[ -n \"${hearth_nb_cutover_path_vars+x}\" ]]; then printf 'NBVAR_SET\\n'; else printf 'NBVAR_UNSET\\n'; fi\n"
@@ -211,6 +216,7 @@ def test_launch_wrapper_ignores_dotenv_path_and_cutover(tmp_path: Path) -> None:
     assert "CUTOVER_UNSET" in flags
     assert "TESTDAEMON_UNSET" in flags
     assert "MAILFIXTURE_UNSET" in flags
+    assert "RESEARCHFIXTURE_UNSET" in flags
     assert "OPTIN_UNSET" in flags
     assert "SAVED_UNSET" in flags
     assert "NBVAR_UNSET" in flags

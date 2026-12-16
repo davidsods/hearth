@@ -129,3 +129,4 @@ def test_env_config_strips_mail_fixture_lane_keys():
     env = REPO_ROOT / "HearthApp/Hearth/EnvConfigStore.swift"
     content = env.read_text(encoding="utf-8")
     assert '"HEARTH_NB_TEST_DAEMON" || key == "HEARTH_NB_MAIL_FIXTURE"' in content
+    assert '|| key == "HEARTH_NB_RESEARCH_FIXTURE"' in content

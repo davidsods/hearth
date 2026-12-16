@@ -274,7 +274,7 @@ final class DaemonManager {
               fi
               if [[ "${_hearth_pass}" -eq 1 ]]; then
                 case "${_hearth_key}" in
-                  PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
+                  PATH|PYTHONPATH|PYTHONHOME|PYTHONEXECUTABLE|HOME|LD_LIBRARY_PATH|LD_PRELOAD|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|http_proxy|https_proxy|all_proxy|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|BASH_ENV|PYTHONSTARTUP|HEARTH_NB_CUTOVER|HEARTH_NB_TEST_DAEMON|HEARTH_NB_MAIL_FIXTURE|HEARTH_NB_RESEARCH_FIXTURE|HEARTH_NB_PRODUCTION_TOKEN|HEARTH_LAUNCH_AGENT_LABEL|HEARTH_ALLOWED_TEST_BOT_IDS|DYLD_*|LD_*|_hearth_*|hearth_nb_*)
                     continue
                     ;;
                   *[!A-Za-z0-9_]*|[0-9]*)
@@ -295,6 +295,7 @@ final class DaemonManager {
         unset HEARTH_NB_CUTOVER
         unset HEARTH_NB_TEST_DAEMON
         unset HEARTH_NB_MAIL_FIXTURE
+        unset HEARTH_NB_RESEARCH_FIXTURE
         unset HEARTH_NB_PRODUCTION_TOKEN
         # Existing data directory. hearth-nb writes under $HEARTH_DATA_DIR/nb.
         export HEARTH_DATA_DIR="${SUP}/data"
@@ -1246,6 +1247,7 @@ final class DaemonManager {
             "PYTHONSTARTUP",
             "HEARTH_NB_TEST_DAEMON",
             "HEARTH_NB_MAIL_FIXTURE",
+            "HEARTH_NB_RESEARCH_FIXTURE",
             "HEARTH_NB_CUTOVER",
             "HEARTH_NB_PRODUCTION_TOKEN",
             "HEARTH_LAUNCH_AGENT_LABEL",

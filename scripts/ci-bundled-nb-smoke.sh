@@ -14,6 +14,7 @@ unset HEARTH_NB_CUTOVER || true
 unset HEARTH_NB_TOKEN_FILE || true
 unset HEARTH_NB_TEST_DAEMON || true
 unset HEARTH_NB_MAIL_FIXTURE || true
+unset HEARTH_NB_RESEARCH_FIXTURE || true
 
 BUNDLE="${WORK}/hearth-nb-bundle"
 mkdir -p "${BUNDLE}/wheels" "${BUNDLE}/scripts/lib" \

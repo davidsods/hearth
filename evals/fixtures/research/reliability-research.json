@@ -1,0 +1,102 @@
+[
+  {
+    "anchors": "airline airlines airfare",
+    "keywords": "budget checked bag bags baggage luggage fees fee carry",
+    "pages": {
+      "https://alder-air.example.com/baggage": {"title": "Alder Air checked baggage fees", "body": "Alder Air charges $32 for the first checked bag booked online. The first checked bag costs $50 at the airport. The standard weight limit is 50 pounds."},
+      "https://cove-jet.example.net/baggage": {"title": "Cove Jet checked baggage fees", "body": "Cove Jet charges $38 for the first checked bag booked online. The first checked bag costs $55 at the airport. The standard weight limit is 45 pounds."},
+      "https://fen-air.example.org/baggage": {"title": "Fen Air checked baggage fees", "body": "Fen Air charges $28 for the first checked bag booked online. The first checked bag costs $48 at the airport. The standard weight limit is 50 pounds."},
+      "https://fare-desk.example.com/baggage-survey": {"title": "Budget airline baggage survey", "body": "Fen Air has the lowest online first checked bag fee at $28. Alder Air charges $32 online for the first checked bag. Cove Jet charges $38 online for the first checked bag."}
+    }
+  },
+  {
+    "anchors": "ev charging charger",
+    "keywords": "home electric vehicle vehicles electricity utility overnight kwh monthly costs tariffs plan plans rates",
+    "pages": {
+      "https://alder-grid.example.com/night-ev": {"title": "Alder Grid Night EV plan", "body": "The Alder Grid Night EV plan has an $8 monthly fee. Overnight charging costs $0.09 per kWh from midnight to 6 a.m. At 200 kWh of overnight charging, the monthly charging cost including the fee is $26."},
+      "https://cove-energy.example.net/ev-flat": {"title": "Cove Energy EV Flat plan", "body": "The Cove Energy EV Flat plan costs $30 per month and includes 250 kWh of home EV charging. Additional charging costs $0.14 per kWh. The plan requires a compatible home charger."},
+      "https://fen-power.example.org/ev-saver": {"title": "Fen Power EV Saver plan", "body": "The Fen Power EV Saver plan has no monthly fee. Off-peak home charging costs $0.12 per kWh. Charging 200 kWh off peak costs $24 per month."},
+      "https://charge-desk.example.com/home-plan-survey": {"title": "Home EV charging plan cost survey", "body": "At 200 kWh of overnight charging, Fen Power costs $24 per month. Alder Grid costs $26 per month at the same usage. Cove Energy costs $30 per month and includes up to 250 kWh."}
+    }
+  },
+  {
+    "anchors": "burr grinder grinders grinding",
+    "keywords": "coffee beans noise noisy quiet quietest quieter loud loudness decibel decibels db 200",
+    "pages": {
+      "https://alder-mill.example.com/burr-40": {"title": "Alder Mill 40 burr grinder specifications", "body": "The Alder Mill 40 costs $149. It measures 68 dBA while grinding coffee beans at a distance of 1 meter. Its steel burrs have 40 grind settings."},
+      "https://cove-coffee.example.net/burr-24": {"title": "Cove Burr 24 coffee grinder specifications", "body": "The Cove Burr 24 costs $119. It measures 74 dBA while grinding coffee beans at a distance of 1 meter. It has 24 grind settings."},
+      "https://fen-kitchen.example.org/quiet-burr": {"title": "Fen Quiet Burr grinder specifications", "body": "The Fen Quiet Burr costs $189. It measures 62 dBA while grinding coffee beans at a distance of 1 meter. It has 32 grind settings."},
+      "https://grind-desk.example.com/noise-test": {"title": "Burr grinder noise test under $200", "body": "The Fen Quiet Burr was the quietest grinder tested at 62 dBA. The Alder Mill 40 measured 68 dBA. The Cove Burr 24 was the loudest at 74 dBA. All measurements were taken 1 meter from the grinder."}
+    }
+  },
+  {
+    "anchors": "coworking workspace workspaces",
+    "keywords": "austin day passes pass drop desks desk spaces shared pricing downtown",
+    "pages": {
+      "https://alder-desks.example.com/austin-day-pass": {"title": "Alder Desks Austin day pass", "body": "Alder Desks charges $22 for a coworking day pass in downtown Austin. Day passes include a shared desk and Wi-Fi. Day pass hours are 8 a.m. to 6 p.m. on weekdays."},
+      "https://cove-work.example.net/austin-drop-in": {"title": "Cove Workroom Austin day pass", "body": "Cove Workroom charges $29 for a coworking day pass in East Austin. The pass includes 1 hour in a phone booth. Visitors can use the shared desks from 9 a.m. to 5 p.m."},
+      "https://fen-studios.example.org/austin-passes": {"title": "Fen Studios Austin day pass", "body": "Fen Studios charges $19 for a coworking day pass in South Austin. The price includes Wi-Fi and parking. The space has 16 desks available for day pass visitors."},
+      "https://workspace-desk.example.com/austin-price-survey": {"title": "Austin coworking day pass price survey", "body": "Fen Studios has the lowest day pass price at $19. Alder Desks charges $22 for a day pass. Cove Workroom charges $29 for a day pass."}
+    }
+  },
+  {
+    "anchors": "password passwords vault vaults",
+    "keywords": "manager managers family families sharing shared share credentials logins members",
+    "pages": {
+      "https://alder-vault.example.com/family": {"title": "Alder Vault family sharing", "body": "Alder Vault Family costs $5 per month for up to 5 people. Each family member gets a private vault. Members can share logins in 3 shared vaults."},
+      "https://cove-lock.example.net/family": {"title": "Cove Lockfamily sharing", "body": "Cove Lockfamily costs $7 per month for up to 6 people. It offers unlimited shared folders. Owners can give family members read-only or editing access to each folder."},
+      "https://fen-key.example.org/family": {"title": "Fen Key family sharing", "body": "Fen Key Household costs $4 per month for up to 4 people. Each member gets a private vault and access to 1 household vault. Members can share a login through a link that expires after 24 hours."},
+      "https://vault-desk.example.com/family-plan-survey": {"title": "Family password manager sharing survey", "body": "Alder Vault includes 3 shared vaults for up to 5 family members. Cove Lockfamily supports up to 6 people and unlimited shared folders. Fen Key sharing links expire after 24 hours."}
+    }
+  },
+  {
+    "anchors": "trainer trainers shoes running marathon",
+    "keywords": "neutral daily training foam foams midsole cushioning peba eva tpu",
+    "pages": {
+      "https://alder-run.example.com/mile-8": {"title": "Alder Mile 8 neutral running shoe", "body": "The Alder Mile 8 is a neutral daily trainer with a compression-molded EVA foam midsole. It has an 8 mm heel-to-toe drop. The shoe weighs 258 grams in the reference size."},
+      "https://cove-stride.example.net/long-run-6": {"title": "Cove Long Run 6 neutral running shoe", "body": "The Cove Long Run 6 is a neutral daily trainer with a supercritical TPU foam midsole. It has a 6 mm heel-to-toe drop. The shoe weighs 272 grams in the reference size."},
+      "https://fen-run.example.org/pace-5": {"title": "Fen Pace 5 neutral running shoe", "body": "The Fen Pace 5 is a neutral daily trainer with a PEBA foam midsole. It has a 5 mm heel-to-toe drop. The shoe weighs 244 grams in the reference size."},
+      "https://stride-desk.example.com/training-foam-survey": {"title": "Marathon daily trainer foam survey", "body": "Alder Mile 8 uses compression-molded EVA foam. Cove Long Run 6 uses supercritical TPU foam. Fen Pace 5 uses PEBA foam and weighs 244 grams in the reference size."}
+    }
+  },
+  {
+    "anchors": "solar storage rebate rebates incentives",
+    "keywords": "home battery batteries california 2026 incentive credit credits sgip kwh eligibility",
+    "pages": {
+      "https://alder-utility.example.com/ca-storage": {"title": "Alder Utility 2026 California battery rebate", "body": "In this synthetic program, Alder Utility pays $180 per kWh of qualifying home battery capacity in 2026. The rebate is capped at 10 kWh. A qualifying 10 kWh battery earns $1,800."},
+      "https://cove-energy.example.net/ca-resilience": {"title": "Cove Energy 2026 California resilience incentive", "body": "In this synthetic program, Cove Energy offers a $1,200 home battery rebate in 2026. The battery must have at least 8 kWh of usable capacity. The program is limited to California households in designated outage zones."},
+      "https://fen-power.example.org/ca-paired-storage": {"title": "Fen Power 2026 California paired storage credit", "body": "In this synthetic program, Fen Power offers a $900 credit for a new California home battery in 2026. The home battery must be paired with rooftop solar. Eligible batteries must have at least 6 kWh of usable capacity."},
+      "https://storage-desk.example.com/ca-incentive-survey": {"title": "Synthetic 2026 California solar battery incentive survey", "body": "Alder Utility offers $180 per kWh for up to 10 kWh. Cove Energy offers $1,200 in designated outage zones. Fen Power offers $900 when the battery is paired with rooftop solar."}
+    }
+  },
+  {
+    "anchors": "language languages speaking pronunciation",
+    "keywords": "learning app apps practice conversation lessons speech feedback tutor roleplay",
+    "pages": {
+      "https://alder-lingo.example.com/speaking": {"title": "Alder Lingo speaking practice", "body": "Alder Lingo includes 20 speaking drills per language. Its speech recognition gives feedback on individual words. The standard plan costs $8 per month."},
+      "https://cove-tongue.example.net/speaking": {"title": "Cove Tongue speaking practice", "body": "Cove Tongue includes 12 conversation scenarios per language. It gives feedback on pronunciation after each conversation. The standard plan costs $11 per month."},
+      "https://fen-phrase.example.org/speaking": {"title": "Fen Phrase speaking practice", "body": "Fen Phrase includes 4 live group speaking sessions per month. Each session lasts 15 minutes. The standard plan costs $14 per month."},
+      "https://language-desk.example.com/speaking-survey": {"title": "Language learning app speaking practice survey", "body": "Alder Lingo offers 20 recorded speaking drills per language. Cove Tongue offers 12 conversation scenarios per language. Fen Phrase offers 4 live group speaking sessions per month."}
+    }
+  },
+  {
+    "anchors": "meal vegetarian",
+    "keywords": "kit kits meals delivery fees shipping recipes menu subscription services servings",
+    "pages": {
+      "https://alder-table.example.com/vegetarian": {"title": "Alder Table vegetarian meal kit", "body": "Alder Table offers 7 vegetarian meal kit recipes each week. Delivery costs $8.99 per box. Vegetarian meals start at $9 per serving."},
+      "https://cove-kitchen.example.net/vegetarian": {"title": "Cove Kitchen vegetarian meal kit", "body": "Cove Kitchen offers 5 vegetarian meal kit recipes each week. Delivery costs $6.99 per box. Vegetarian meals start at $10 per serving."},
+      "https://fen-pantry.example.org/vegetarian": {"title": "Fen Pantry vegetarian meal kit", "body": "Fen Pantry offers 9 vegetarian meal kit recipes each week. Delivery costs $10.99 for orders under $60. Delivery is free for orders of $60 or more."},
+      "https://meal-desk.example.com/vegetarian-delivery-survey": {"title": "Vegetarian meal kit delivery fee survey", "body": "Alder Table charges $8.99 per delivery. Cove Kitchen charges $6.99 per delivery. Fen Pantry charges $10.99 for orders under $60 and offers free delivery on larger orders."}
+    }
+  },
+  {
+    "anchors": "headphones headphone anc",
+    "keywords": "over ear noise cancelling canceling cancellation battery life hours wireless playback",
+    "pages": {
+      "https://alder-audio.example.com/hush-35": {"title": "Alder Audio Hush 35 battery life", "body": "Alder Audio claims the Hush 35 headphones last 35 hours with active noise cancellation on. Battery life is rated at 48 hours with noise cancellation off. A 10-minute charge provides 4 hours of playback."},
+      "https://cove-sound.example.net/calm-42": {"title": "Cove Sound Calm 42 battery life", "body": "Cove Sound claims the Calm 42 headphones last 42 hours with active noise cancellation on. Battery life is rated at 55 hours with noise cancellation off. A full charge takes 2 hours."},
+      "https://fen-audio.example.org/still-30": {"title": "Fen Audio Still 30 battery life", "body": "Fen Audio claims the Still 30 headphones last 30 hours with active noise cancellation on. Battery life is rated at 45 hours with noise cancellation off. A 15-minute charge provides 5 hours of playback."},
+      "https://audio-desk.example.com/noise-cancelling-battery-survey": {"title": "Over-ear noise cancelling headphone battery claims", "body": "With active noise cancellation on, Cove Calm 42 claims 42 hours. Alder Hush 35 claims 35 hours in the same mode. Fen Still 30 claims 30 hours in the same mode."}
+    }
+  }
+]

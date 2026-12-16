@@ -202,6 +202,7 @@ class HearthSettings:
 
 def load_settings() -> HearthSettings:
     from hearth_nb.mail.fixture import validate_mail_fixture_env
+    from hearth_nb.research_fixture import validate_research_fixture_env
 
     raw_base_url = os.environ.get("HEARTH_OLLAMA_BASE_URL")
     if raw_base_url is None or not raw_base_url.strip():
@@ -222,6 +223,7 @@ def load_settings() -> HearthSettings:
     )
     data_dir = Path(os.environ.get("HEARTH_DATA_DIR", "data")).expanduser()
     validate_mail_fixture_env(data_dir=data_dir)
+    validate_research_fixture_env(data_dir=data_dir)
     return HearthSettings(
         ollama_base_url=require_loopback_ollama_url(raw_base_url),
         ollama_model=ollama_model,
