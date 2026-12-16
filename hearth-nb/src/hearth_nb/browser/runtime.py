@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 from dataclasses import dataclass
 
@@ -48,4 +49,9 @@ async def close_browser_turn_session() -> None:
     if close is not None:
         maybe = close()
         if hasattr(maybe, "__await__"):
-            await maybe
+            closing = asyncio.ensure_future(maybe)
+            try:
+                await asyncio.shield(closing)
+            except asyncio.CancelledError:
+                await asyncio.shield(closing)
+                raise

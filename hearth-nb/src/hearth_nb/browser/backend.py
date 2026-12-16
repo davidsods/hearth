@@ -39,7 +39,6 @@ class BrowserPageState:
     html: str = ""
     text: str = ""
     links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
-    prefetched_from: str | None = None
 
 
 def _redirect_chain_urls(response: Any) -> list[str]:
@@ -476,10 +475,6 @@ async def ensure_browser_page(
     if not scope.may_open_url(url)[0]:
         scope.finish_open(success=False)
         return page_fetch_failed_tool_message(url)
-    if (page := backend.page) is not None and page.prefetched_from and url in (
-        page.prefetched_from, page.url
-    ):
-        return page
     committed = False
     try:
         state = await backend.open_url(url, tool=tool, scope=scope)

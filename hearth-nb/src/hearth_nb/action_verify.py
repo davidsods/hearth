@@ -474,10 +474,14 @@ def _wrapped_research_page(text: str) -> bool:
     return low.startswith("content from ") and "hearth_untrusted_page_start" in low
 
 
+_BROWSER_NO_TEXT_REPLIES = {
+    PAGE_EMPTY_TOOL_ERROR: "The page had no readable text.",
+    PAGE_FILTERED_TOOL_ERROR: "The page had no usable text after filtering.",
+}
+
+
 def browser_opened_without_text(text: str) -> bool:
-    return text.startswith("Opened ") and text.partition("\n\n")[2] in (
-        PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
-    )
+    return text.startswith("Opened ") and text.partition("\n\n")[2] in _BROWSER_NO_TEXT_REPLIES
 
 
 def classify_tool_result(
@@ -993,17 +997,26 @@ def _user_wants_files(text: str) -> bool:
     )
 
 
+def _browser_no_text_reply(records: Sequence[ToolResultRecord]) -> str | None:
+    # Reading a page can also return just its links. The last open still describes its text.
+    record = next(
+        (
+            rec for rec in reversed(records)
+            if rec.name == "browser_open" or (rec.name == "browser_read" and rec.status != "ok")
+        ),
+        None,
+    )
+    if record is None or record.outcome != "success":
+        return None
+    if record.name == "browser_open":
+        if record.status == "ok" and browser_opened_without_text(record.content):
+            return _BROWSER_NO_TEXT_REPLIES[record.content.partition("\n\n")[2]]
+    elif record.status == "error":
+        return _BROWSER_NO_TEXT_REPLIES.get(record.content)
+    return None
+
+
 def _lookup_result_failed(record: ToolResultRecord) -> bool:
-    if (
-        record.name == "browser_open"
-        and record.status == "ok"
-        and browser_opened_without_text(record.content)
-    ):
-        return False
-    if record.name == "browser_read" and record.content in (
-        PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
-    ):
-        return False
     return record.status in {"error", "skipped"} or (
         record.status == "ok"
         and (
@@ -1296,7 +1309,9 @@ def verify_claimed_actions(
     if web_lookup_turn or _user_wants_files(user_text) or user_message_needs_mac_tools(user_text):
         page_claimed = _claim_present(text, _PAGE_CLAIM)
         found_claimed = _claim_present(text, _LOOKUP_CLAIM) or _bare_done(text)
-        if page_claimed and lookup_ok and not page_ok and not _honest(text, "lookup"):
+        if no_text_reply := _browser_no_text_reply(tool_results):
+            corrections.append(("lookup", no_text_reply, "browser_page_without_text"))
+        elif page_claimed and lookup_ok and not page_ok and not _honest(text, "lookup"):
             corrections.append(("lookup", MSG_PAGE, "no_page_text"))
         elif (found_claimed or page_claimed) and not lookup_ok and not _honest(text, "lookup"):
             if web_lookup_turn:

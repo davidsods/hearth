@@ -8,9 +8,7 @@ import time
 from typing import TYPE_CHECKING
 
 from hearth_nb.action_verify import classify_tool_result
-from hearth_nb.browser.backend import BrowserBackend
 from hearth_nb.browser.flags import nb_browser_enabled
-from hearth_nb.browser.runtime import browser_session
 from hearth_nb.context_budget import FETCH_TRUNCATION_NOTE, page_fetch_char_budget
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -21,18 +19,31 @@ if TYPE_CHECKING:
 _NAMED_URL = re.compile(r"\bhttps?://[^\s<>\"'`“”‘’«»]+", re.IGNORECASE)
 _BROWSER = r"(?:your|the)\s+(?:read-only\s+)?browser"
 _OPEN = r"(?:open|read|visit|check|browse\s+to|go\s+to)"
-_TARGET = r"(?:\(\x00\)|<\x00>|\x00)"
+_TARGET = r"(?:this\s+page\s*:\s*)?(?:\(\x00\)|<\x00>|\x00)"
+# Allow one read-only follow-up and a short answer format.
+_READ_FOLLOWUP = (
+    r"(?:,?\s+(?:(?:and\s+)?then|and)\s+"
+    r"(?:read|tell|report|list|summarize|describe|extract|find)\s+"
+    r"(?![^\r\n]*\b(?:and|or|then)\b)[^,.!?;:\r\n]+"
+    r"(?:,\s+(?:briefly|in\s+(?:a\s+few|\w+)\s+words))?)"
+)
 _DIRECT_REQUEST = re.compile(
     rf"^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:"
     rf"use\s+{_BROWSER}(?:\s+tools)?(?:\s*\(browser_[a-z_, ]+\))?"
     rf"(?:\s*:\s*|\s+(?:to\s+)?)(?:{_OPEN}\s+)?{_TARGET}"
     rf"|{_OPEN}\s+{_TARGET}\s+(?:in|with|using|via)\s+{_BROWSER}"
     rf"|(?:(?:call|run|use)\s+)?browser_open\s+(?:on\s+)?{_TARGET}"
-    r")(?=$|[,.!?;]|\s+(?:and|then)\b)",
+    rf"){_READ_FOLLOWUP}?\s*[,.!?;]*",
     re.IGNORECASE,
 )
 _NON_REQUEST = re.compile(
-    r"\b(?:not|never|without|avoid|cannot|dont|if|unless|instead\s+of|rather\s+than)\b"
+    r"\b(?:not|never|without|avoid|cannot|dont|instead\s+of|rather\s+than"
+    r"|but|if|unless|until|after|before|once|when(?:ever)?|assuming|provided"
+    r"|subject\s+to|in\s+case|as\s+long\s+as"
+    r"|wait|hold\s+off|later|tomorrow|tonight|defer|delay|postpone|pending"
+    r"|confirmation|approval|permission|go[- ]ahead"
+    r"|said|asked|told|wrote|instructed|suggested|quoted|reported|requested|according\s+to"
+    r"|(?:email|message|note|instructions?)\s+(?:says?|reads?))\b"
     r"|n['’]t\b|\bwhat\s+(?:does|did)\s+(?:that|this|it)\s+mean\b",
     re.IGNORECASE,
 )
@@ -51,6 +62,12 @@ def _requested_url(text: str) -> str | None:
 
     def mask_url(match: re.Match[str]) -> str:
         raw = match[0]
+        if (
+            text[match.start() - 1:match.start()] == "<"
+            and text[match.end():match.end() + 1] == ">"
+        ):
+            urls.add(raw)
+            return "\0"
         url = raw.rstrip(".,;?!")
         while url.endswith(")") and url.count(")") > url.count("("):
             url = url[:-1].rstrip(".,;?!")
@@ -58,7 +75,7 @@ def _requested_url(text: str) -> str | None:
         return "\0" + raw[len(url):]
 
     command = _NAMED_URL.sub(mask_url, text).strip()
-    if len(urls) == 1 and _DIRECT_REQUEST.match(command) and not _NON_REQUEST.search(command):
+    if len(urls) == 1 and not _NON_REQUEST.search(command) and _DIRECT_REQUEST.fullmatch(command):
         return urls.pop()
     return None
 
@@ -90,10 +107,6 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     record = classify_tool_result(
         tool.name, result, source="browser_prefetch", outcome=outcome, research_url=target
     )
-    if record.status == "ok":
-        session = browser_session()
-        if isinstance(session, BrowserBackend) and session.page is not None:
-            session.page.prefetched_from = target
     assert ctx.tracing_hook is not None
     ctx.tracing_hook.record_code_invoked_tool(
         tool.name,
