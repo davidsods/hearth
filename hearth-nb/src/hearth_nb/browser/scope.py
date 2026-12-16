@@ -20,76 +20,68 @@ _APOSTROPHE_TRANSLATION = str.maketrans("‘’ʼ´", "''''")
 _ADDRESS_CHARS = r"[^\s<>\"'“”«»‹›`]"
 _INTENT_ADDRESS = re.compile(
     rf"\b[a-z][a-z0-9+.-]*://{_ADDRESS_CHARS}+"
-    rf"|(?<![\w.。．｡-])(?:[\w-]+[.。．｡])+[\w-]+(?::\d+)?(?:[/?#]{_ADDRESS_CHARS}*)?",
+    rf"|(?<![\w.。．｡-])(?:[\w-]+[.。．｡])+[a-z][\w-]*(?::\d+)?(?:[/?#]{_ADDRESS_CHARS}*)?",
     re.IGNORECASE,
 )
-_LIST_ITEM = re.compile(r" {0,3}(?:[0-9]{1,9}[.)]|[-*+]) {1,4}(?=\S|$)")
-_FENCE_LINE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
-_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
-_QUOTED_SPAN = re.compile(
-    r'"[^"]*"|“[^”]*”|«[^»]*»|‹[^›]*›' r"|(?<!\w)'.*?'(?!\w)",
-    re.DOTALL,
-)
-_QUOTED_LINE = re.compile(r"^ {0,3}>[^\n]*", re.MULTILINE)
+_LIST_MARKER = r"(?:[0-9]{1,9}[.)]|[-*+•])[ \t]+"
+_NON_PLAIN_TEXT = re.compile(rf"`|^(?: {{4}}| *\t|[ \t]*(?:{_LIST_MARKER})*(?:~~~|>))", re.MULTILINE)
+_LEADING_LIST_MARKER = re.compile(rf"^ {{0,3}}{_LIST_MARKER}")
 _PROHIBITION = re.compile(
     r"\b(?:not|never|no|nobody|without|avoid|ignore|refrain|stop|forbid(?:den)?|dont"
-    r"|refuse[sd]?|decline[sd]?|cannot|unable|prohibit(?:s|ed|ion)?|off[ -]limits)\b|n't\b",
-    re.IGNORECASE,
+    r"|refuse[sd]?|decline[sd]?|cannot|unable|prohibit(?:s|ed|ion)?|off(?:\s+|-)limits)\b|n't\b"
 )
-_ATTRIBUTION = re.compile(
-    r"\b(?:says|said|reads|text|banner|message|it|page|\w+\s+(?:was|is))\s*:"
-    r"|\b(?:said|says|told|wrote|asked)\b.*\bto\b",
-    re.IGNORECASE,
+_UNIT_BREAK = re.compile(r"[.!;…]+")
+
+_INTENT_PREFIX = re.compile(
+    r"(?:(?:please|now|then|ok|okay|first|next|finally|go ahead and"
+    r"|use (?:your|the) browser(?: to)?"
+    r"|(?:after|before) (?:reading|summarizing) the (?:article|page))(?:[,:] *| ))*"
 )
-_NON_DIRECTIVE_START = re.compile(
-    r"(?:should|could|can (?:you|i)|would you|will you|do you think|whether|is it)\b",
-    re.IGNORECASE,
+_ACTION_JOIN = re.compile(r" *, *(?:and )?(?:then )?| and (?:then )?| then ")
+_FOLLOW_VERB = r"(?:follow|open|click(?: on)?|tap(?: on)?|visit|go to|navigate to)"
+_LINK_DETERMINER = r"(?:the|a|an|that|this|these|those|(?:one|any|each|some|either|all|both) of the|all the|both)"
+_LINK_ORDINAL = r"(?:first|second|third|fourth|fifth|last|next|top|bottom|other|main|external|1st|2nd|3rd|[45]th)"
+_QUOTED_LABEL = r"""(?:"[^"]{1,80}"|'[^']{1,80}'|“[^”]{1,80}”)"""
+# A fixed set of link descriptors keeps a different noun phrase from becoming a lookup.
+_LINK_DESCRIPTOR = rf"(?:docs|documentation|pricing|partner|open source|step (?:one|two|three)|{_QUOTED_LABEL})"
+_LINK_QUALIFIERS = rf"(?:{_LINK_DETERMINER} (?:{_LINK_ORDINAL} )?|{_LINK_ORDINAL} )(?:{_LINK_DESCRIPTOR} )?"
+_PAGE_LOCATION = (
+    r"(?:\0|(?:the|this|that) (?:page|site|article|post|email)"
+    r"|(?:the|your) browser"
+    r"|the (?:top|bottom|end|sidebar|footer|header|menu|navigation)(?: of (?:the|this) page)?)"
 )
-_CONDITIONAL = re.compile(
-    r"\b(?:if|unless|assuming|provided|providing|suppose|supposing|in case|as long as"
-    r"|maybe|perhaps|hypothetically|possibly)\b",
-    re.IGNORECASE,
+# Unquoted labels and topics are short noun phrases. Keep conjunctions,
+# subordinate clauses and postmodifier boundaries out of their word slots.
+_TOPIC_WORD = (
+    r"(?!(?:and|or|but|then|which|who|whom|that|whose|where|when|while|if|unless|once|until"
+    r"|i|we|me|my|our|us|you|your|he|she|they|it|them|their|his|her|will|would|should|could|might"
+    r"|can|may|must|myself|ourselves|yourself|later|tomorrow|after|before|because|so|as"
+    r"|is|was|are|were|be|been|do|does|did|said|says|told|tell|asked|wrote"
+    r"|the|a|an|this|these|those|about|at|for|from|in|on|to|with"
+    r"|labeled|labelled|named|called|titled)\b)[a-z0-9][a-z0-9'-]*"
 )
-_SELF_DIRECTED = re.compile(r"\b(?:myself|ourselves|on my own)\b", re.IGNORECASE)
-_FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
-# Keep the link as the object head. Relative clauses and prepositional phrases
-# can describe another target, and a noun after "link" can make it a modifier.
-_LINK_OBJECT = (
-    r"(?:that\s+)?"
-    r"(?:(?!(?:links?|and|or|but|then|that|which|where|whose|whom?"
-    r"|about|above|after|among|as|at|before|behind|below|beside|between|by|for|from"
-    r"|in|inside|into|near|of|on|onto|over|through|to|under|via|with|within"
-    r"|contain(?:s|ed|ing)?|mention(?:s|ed|ing)?|list(?:s|ed|ing)?|includ(?:e[sd]?|ing)"
-    r"|show(?:s|ed|ing|n)?|featur(?:e[sd]?|ing)|display(?:s|ed|ing)?|referenc(?:e[sd]?|ing)"
-    r"|has|have|having)\b)[\w'’-]+\s+)*?"
-    r"(?:(?:one|any|some|each|either)\s+of\s+the\s+)?links?\b"
-    r"(?=\s*(?:$|[.,!?;:)\]}…–—])|\s+(?:on|in|at|from|to|for|labeled|labelled|named|called"
-    r"|titled|about|whose|that|which|now|and|then|please)(?![\w'’-]))"
+_TOPIC = rf"{_TOPIC_WORD}(?: {_TOPIC_WORD}){{0,3}}"
+_LABEL = rf"(?:{_QUOTED_LABEL}|{_TOPIC})"
+_LINK_POSTMODIFIERS = (
+    rf"(?: (?:(?:on|in|at|from) {_PAGE_LOCATION}"
+    rf"|(?:to|for|about) (?:(?:the|a|an) )?(?:{_TOPIC}|\0)"
+    rf"|(?:labeled|labelled|named|called|titled|whose label is) {_LABEL})){{0,2}}"
 )
-_FOLLOW_LINK = re.compile(rf"{_FOLLOW_VERB}\s+{_LINK_OBJECT}", re.IGNORECASE)
-_LINK_LOOKUP = re.compile(rf"(?:find|get)\s+{_LINK_OBJECT}", re.IGNORECASE)
-_NUMBERED_ITEM = re.compile(r"(?<![^\s([{])([0-9]{1,9})\.(?=\s)")
-_SENTENCE = re.compile(r"[^.!?]+[.!?]*")
-_SENTENCE_PREFIX = re.compile(r"^(?:[\s\0\x01([{]+|[-*+•]\s+|\d+[.)]\s*)*")
-_COORDINATOR = r"(?:and(?:\s+then)?|then)"
-_CLAUSE_BREAK = re.compile(
-    rf",\s*{_COORDINATOR}\s+|[,;:]|\s+{_COORDINATOR}\s+|\s+\x01\s+"
-    r"|(?<![^\s([{])[0-9]{1,9}\)\s+",
-    re.IGNORECASE,
-)
-_DIRECTIVE_PREFIX = re.compile(r"^(?:(?:please|and|then|now)\s+)*", re.IGNORECASE)
-_SEQUENCE_START = re.compile(r"(?:after|before|first|next|finally)\b", re.IGNORECASE)
-_PERSONAL_PRONOUN = re.compile(r"\b(?:i|we|you|he|she|they|me|us)\b", re.IGNORECASE)
-_COMMAND_START = re.compile(
-    rf"(?:{_FOLLOW_VERB}|find|get|list|show|run|read|use|summarize|explain)(?=\s|$)",
-    re.IGNORECASE,
-)
-_FOLLOW_PRONOUN = re.compile(rf"{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
-# A list item or an action line with an explicit object starts a new clause.
-_EXPLICIT_ACTION_LINE = re.compile(
-    rf"\n[ \t]*(?:[-*+•][ \t]+|(?=(?:please\s+)?{_FOLLOW_VERB}\s+"
-    r"(?:a|an|the|that|one|any|some|each|either|it|them)\b))",
-    re.IGNORECASE,
+_IN_BROWSER = r"(?: in (?:the|your) browser)?"
+_INTENT_ACTION = re.compile(
+    rf"(?:(?P<follow>(?:{_FOLLOW_VERB}|(?:find|get|locate) and {_FOLLOW_VERB}) "
+    rf"{_LINK_QUALIFIERS}links?{_LINK_POSTMODIFIERS})"
+    rf"|{_FOLLOW_VERB} (?P<pronoun>it|them)"
+    rf"|(?:open|visit|go to|navigate to|load) \0{_IN_BROWSER}"
+    rf"|(?:find|get) {_LINK_QUALIFIERS}(?P<lookup>links?){_LINK_POSTMODIFIERS}"
+    rf"|(?:find|locate) the (?:{_TOPIC_WORD} ){{0,3}}section"
+    r"|(?:(?:run|use|call) )?browser_[a-z_]+"
+    r"|use only the read-only browser tools \(browser_open, browser_find_links, browser_read\)"
+    r"|(?:read|summarize) (?:the (?:page|article)|it|them)"
+    r"|thanks|thank you|hi|hello"
+    # A report consumes its remaining unit, so text inside it cannot grant.
+    r"|(?:tell me|reply|respond|answer|report|give me|show me|let me know)\b[^:\0]*$"
+    rf")(?=$|{_ACTION_JOIN.pattern})"
 )
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
@@ -117,88 +109,46 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
 
 
 def _mask_intent_address(match: re.Match[str]) -> str:
-    address = match[0].rstrip(".!?,;)]}")
+    address = match[0].rstrip(".!?,;:)]}…")
     # Keep punctuation for sentence detection and an opaque target for verbs.
     return "\0" + match[0][len(address):]
 
 
-def _remove_fenced_code(text: str) -> str:
-    lines: list[str] = []
-    fence = ""
-    list_indent = 0
-    for line in text.split("\n"):
-        # Both fence markers use indentation relative to the list content.
-        content = line.expandtabs(4)
-        if content.startswith(" " * list_indent):
-            content = content[list_indent:]
-        elif fence:
-            continue
-        elif content.strip():
-            list_indent = 0
-        while not fence and (item := _LIST_ITEM.match(content)):
-            list_indent += item.end()
-            content = content[item.end():]
-        marker = _FENCE_LINE.fullmatch(content)
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
-                fence = ""
-        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
-            fence = marker[1]
-            lines.append("")
-        else:
-            lines.append(line)
-    return "\n".join(lines)
-
-
-def _keep_line_breaks(match: re.Match[str]) -> str:
-    return "\n" * match[0].count("\n") or " "
-
-
-def _directive_clauses(sentence: str) -> Iterable[str]:
-    lead = True
-    for part in _CLAUSE_BREAK.split(sentence):
-        clause = _DIRECTIVE_PREFIX.sub("", _SENTENCE_PREFIX.sub("", part)).rstrip()
-        if not clause:
-            continue
-        yield clause
-        # Only a command or a leading sequence phrase can introduce another command.
-        if not _COMMAND_START.match(clause) and not (
-            lead and _SEQUENCE_START.match(clause) and not _PERSONAL_PRONOUN.search(clause)
-        ):
-            return
-        lead = False
-
-
 def user_turn_requests_link_follow(text: str) -> bool:
-    """Recognize plain affirmative link-follow instructions in the user's own message."""
+    """Grant link-follow intent only when the whole turn parses as allowed actions."""
     body = (text or "").replace("\r\n", "\n").replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION)
-    body = _INTENT_ADDRESS.sub(_mask_intent_address, body)
-    code_free = _INLINE_CODE.sub(_keep_line_breaks, _remove_fenced_code(body))
-    own_text = _QUOTED_SPAN.sub(_keep_line_breaks, _QUOTED_LINE.sub(" ", code_free))
-    own_text = _EXPLICIT_ACTION_LINE.sub(" \x01 ", own_text)
-    # Keep a numbered item inside its sentence so the sentence-level vetoes apply.
-    own_text = _NUMBERED_ITEM.sub(r"\1)", own_text)
-    own_text = " ".join(own_text.split())
-    # Quoted prohibitions still veto the turn. Unpaired backticks can be apostrophes.
-    if _PROHIBITION.search(" ".join(code_free.replace("`", "'").split())):
+    if "\0" in body or _NON_PLAIN_TEXT.search(body):
         return False
 
-    found_link = False
-    for match in _SENTENCE.finditer(own_text):
-        sentence = _SENTENCE_PREFIX.sub("", match[0])
-        if _ATTRIBUTION.search(sentence) or _CONDITIONAL.search(sentence):
-            # Reported or conditional instructions can continue in later sentences.
-            break
-        if "?" in sentence or _NON_DIRECTIVE_START.match(sentence) or _SELF_DIRECTED.search(sentence):
-            found_link = False
-            continue
-        for clause in _directive_clauses(sentence):
-            if _FOLLOW_LINK.match(clause):
-                return True
-            if found_link and _FOLLOW_PRONOUN.match(clause):
-                return True
-            found_link = bool(_LINK_LOOKUP.match(clause))
-    return False
+    masked = _INTENT_ADDRESS.sub(_mask_intent_address, body.lower())
+    if "?" in masked or _PROHIBITION.search(masked):
+        return False
+
+    found_follow = False
+    previous_lookup = None
+    for line in masked.split("\n"):
+        line = _LEADING_LIST_MARKER.sub("", line, count=1)
+        for part in _UNIT_BREAK.split(line):
+            unit = " ".join(part.split())
+            position = 0
+            while position < len(unit):
+                start = _INTENT_PREFIX.match(unit, position).end()
+                action = _INTENT_ACTION.match(unit, start)
+                if action is None:
+                    return False
+                if pronoun := action["pronoun"]:
+                    if previous_lookup != ("link" if pronoun == "it" else "links"):
+                        return False
+                    found_follow = True
+                elif action["follow"]:
+                    found_follow = True
+                previous_lookup = action["lookup"]
+                position = action.end()
+                if position < len(unit):
+                    position = _ACTION_JOIN.match(unit, position).end()
+                    if position == len(unit):
+                        return False
+    return found_follow
 
 
 def _idna_host(host: str) -> str:
