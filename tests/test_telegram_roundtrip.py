@@ -1629,6 +1629,31 @@ def test_deny_accepts_gate_replies(tmp_path: Path, reply: str) -> None:
     assert _run_deny(tmp_path, reply=reply, regex="Cancelled|said no") == (EXIT_OK, [])
 
 
+def test_send_deny_requires_the_original_record(tmp_path: Path) -> None:
+    from hearth_daemon.telegram_roundtrip import SqliteApprovalSource
+    from hearth_nb.approvals_store import ApprovalsStore
+
+    db = tmp_path / "hearth.db"
+    store = ApprovalsStore.open(db_path=db)
+    source = SqliteApprovalSource(db)
+    action = "send_outbound_message"
+    request = {
+        "tool": action, "args": {}, "description": "send hi", "impact": "outbound",
+        "chat_id": "42", "user_id": "42", "ttl_seconds": 300,
+    }
+
+    earlier = source.pending(action)
+    asked_since = time.time()
+    original = store.insert_pending(**request)
+    before = source.pending(action)
+    replacement = store.insert_pending(**request)
+    assert store.claim_for_deny(replacement, chat_id="42", user_id="42")[0] == "ok"
+    with sqlite3.connect(db) as conn:
+        conn.execute("DELETE FROM approvals WHERE id=?", (original,))
+
+    assert source.deny_outcome(before, action, earlier=earlier, asked_since=asked_since) is None
+
+
 def test_require_trace_without_trace_still_fails() -> None:
     case = RoundtripCase("n", "hi", "ok", 5.0, require_trace=True)
     assert "no HEA-77 trace" in grade_attempt(case, "ok", 0.1, None)[0]

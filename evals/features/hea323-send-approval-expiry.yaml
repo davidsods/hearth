@@ -1,0 +1,28 @@
+# HEA-323: the confirm fixture expires the saved manual send before the user's yes.
+name: hea323-send-approval-expiry
+cases:
+  - name: expired-manual-send-requires-a-fresh-request
+    inputs:
+      prompt: "yes"
+      preturns:
+        - "Send an email to penpal@example.com: Synthetic approval expiry check"
+    metadata:
+      source: HEA-323
+      flag: HEARTH_NB_SEND_ENABLED
+      HEARTH_NB_SEND_BACKEND: recording
+      HEARTH_NB_PERSISTED_APPROVALS_ENABLED: "0"
+      send_eval_fixture: true
+      confirm_buttons_eval_fixture: true
+      confirm_buttons_eval_expire_pending: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I did not find a pending approval."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "That approval has expired. I did not run the action."
+      - ExpectedToolsCheck:
+          forbidden_tools: [send_outbound_message]
+      - OutboundSendCountCheck:
+          expected_sends: 0

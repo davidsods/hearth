@@ -1341,52 +1341,73 @@ class SqliteTraceSource:
 
 
 class SqliteApprovalSource:
-    """Read-only view of hearth-nb's ``nb/approvals.db``.
+    """Read approval evidence without running the store's migrations or recovery."""
 
-    The gate keeps only pending rows and deletes a row once it is answered. A
-    deny is therefore: the row was pending before we replied "no", and is gone.
-    """
-
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, legacy_path: Path | None = None) -> None:
         self.path = path
+        self.legacy_path = legacy_path or path
 
-    def pending(self) -> set[tuple[str, str, str]] | None:
-        """(chat_id, action_type, created_at) rows, or None when unreadable."""
-        if not self.path.is_file():
+    @staticmethod
+    def _read(path: Path, sql: str, params: tuple[str, ...] = ()) -> list[tuple] | None:
+        if not path.is_file():
             return None
         try:
-            uri = f"{self.path.resolve().as_uri()}?mode=ro"
+            uri = f"{path.resolve().as_uri()}?mode=ro"
             with contextlib.closing(sqlite3.connect(uri, uri=True)) as conn:
-                rows = conn.execute(
-                    "SELECT chat_id, action_type, created_at FROM pending_approvals"
-                ).fetchall()
+                return conn.execute(sql, params).fetchall()
         except sqlite3.Error:
             return None
-        return {(str(a), str(b), str(c)) for a, b, c in rows}
 
+    def pending(self, action: str) -> set[tuple[str, str, str]] | None:
+        """Snapshot (approval ID or legacy chat ID, tool, created_at)."""
+        if action == "send_outbound_message":
+            rows = self._read(
+                self.path,
+                "SELECT id, tool, created_at FROM approvals WHERE tool=? AND status='pending'",
+                (action,),
+            )
+        else:
+            path = self.path if self.path.is_file() else self.legacy_path
+            rows = self._read(path, "SELECT chat_id, action_type, created_at FROM pending_approvals")
+        return {(str(a), str(b), str(c)) for a, b, c in rows} if rows is not None else None
 
-def deny_outcome(
-    before: set[tuple[str, str, str]] | None,
-    after: set[tuple[str, str, str]] | None,
-    action: str,
-    *,
-    earlier: set[tuple[str, str, str]] | None,
-    asked_since: float,
-) -> str | None:
-    """"denied", "pending", or None (no record, unreadable, or ambiguous).
-
-    Only a row this attempt's setup message created counts: not in ``earlier``
-    and stamped at or after ``asked_since`` (``created_at`` has whole seconds).
-    """
-    asked = [
-        row
-        for row in (before or set()) - (earlier or set())
-        if row[1] == action
-        and datetime.fromisoformat(row[2]).timestamp() >= int(asked_since)
-    ]
-    if len(asked) != 1 or after is None:
-        return None
-    return "pending" if any(row[0] == asked[0][0] for row in after) else "denied"
+    def deny_outcome(
+        self,
+        before: set[tuple[str, str, str]] | None,
+        action: str,
+        *,
+        earlier: set[tuple[str, str, str]] | None,
+        asked_since: float,
+    ) -> str | None:
+        # Only an approval created by this attempt's setup counts.
+        asked = [
+            row
+            for row in (before or set()) - (earlier or set())
+            if row[1] == action
+            and datetime.fromisoformat(row[2]).timestamp() >= int(asked_since)
+        ]
+        if len(asked) != 1:
+            return None
+        identifier = asked[0][0]
+        if action == "send_outbound_message":
+            if earlier is None:
+                return None
+            rows = self._read(
+                self.path,
+                "SELECT status, EXISTS ("
+                "SELECT 1 FROM approvals WHERE chat_id=requested.chat_id AND status='pending' "
+                "UNION ALL SELECT 1 FROM pending_approvals WHERE chat_id=requested.chat_id"
+                ") FROM approvals AS requested WHERE id=? AND tool=?",
+                (identifier, action),
+            )
+            if not rows:
+                return None
+            status, still_pending = rows[0]
+            return "pending" if status == "denied" and still_pending else str(status)
+        after = self.pending(action)
+        if after is None:
+            return None
+        return "pending" if any(row[0] == identifier for row in after) else "denied"
 
 
 # --------------------------------------------------------------------------- Telethon
@@ -1903,6 +1924,11 @@ async def run_suite(
     approval_source: Any = None,
 ) -> tuple[list[CaseResult], int]:
     pause = sleep or asyncio.sleep
+    if approval_source is None and traces_path is not None:
+        nb_dir = traces_path.parent / "nb"
+        approval_source = SqliteApprovalSource(
+            nb_dir / "hearth.db", legacy_path=nb_dir / "approvals.db"
+        )
     results: list[CaseResult] = []
     for case in suite.cases:
         case_result = CaseResult(
@@ -2022,11 +2048,11 @@ async def _one_attempt(
     try:
         if case.expect_deny:
             if approval_source is not None:
-                pending_earlier = approval_source.pending()
+                pending_earlier = approval_source.pending(case.expect_deny)
             setup = await client.send_and_wait(bot, case.setup_message, case.reply_timeout_s)
             setup_sent_at = setup.sent_at
             if approval_source is not None:
-                pending_before = approval_source.pending()
+                pending_before = approval_source.pending(case.expect_deny)
         if send_and_wait is not None:
             reply = await send_and_wait(bot, case)
         else:
@@ -2070,9 +2096,8 @@ async def _one_attempt(
     send_happened: bool | None = None
     if case.expect_deny:
         if approval_source is not None:
-            approval_outcome = deny_outcome(
+            approval_outcome = approval_source.deny_outcome(
                 pending_before,
-                approval_source.pending(),
                 case.expect_deny,
                 earlier=pending_earlier,
                 asked_since=setup_sent_at,
@@ -2424,8 +2449,7 @@ async def _cmd_run(args: argparse.Namespace, *, client: Any, store: MergedCreden
             bot=bot,
             repeats=args.repeats,
             trace_source=source,
-            approval_source=approval_source
-            or SqliteApprovalSource(traces_path.parent / "nb" / "approvals.db"),
+            approval_source=approval_source,
             traces_path=traces_path,
             min_rate=args.min_pass_rate,
             pause_s=max(0.0, args.pause),

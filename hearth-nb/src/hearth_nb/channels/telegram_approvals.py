@@ -10,9 +10,8 @@ from hearth_nb.approvals import (
     persisted_approvals_enabled,
     uses_bound_approval_id,
 )
-from hearth_nb.approvals_store import ApprovalsStore
 from hearth_nb.app import HearthSettings
-from hearth_nb.store.db import get_hearth_db, resolve_hearth_db_path
+from hearth_nb.store.db import resolve_hearth_db_path
 
 _GATES: dict[str, ApprovalGate] = {}
 
@@ -21,7 +20,6 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
     key = str(settings.data_dir.resolve())
     gate = _GATES.get(key)
     if gate is None:
-        get_hearth_db(settings.data_dir)
         db = resolve_hearth_db_path(settings.data_dir)
         from hearth_nb.apple_reminders import (
             nb_apple_reminders_enabled,
@@ -29,6 +27,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         )
         from hearth_nb.apple_reminders_turn import register_apple_reminders_gate_executor
         from hearth_nb.calendar_write import nb_calendar_write_enabled
+        from hearth_nb.send.flags import nb_send_enabled
         from hearth_nb.tools.shortcuts import (
             nb_shortcuts_enabled,
             register_shortcut_gate_executor,
@@ -36,7 +35,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
         )
 
         if persisted_approvals_enabled():
-            gate = ApprovalGate(ApprovalsStore.open(db_path=db))
+            gate = ApprovalGate(PendingApprovalStore(db))
         else:
             side_store = None
             if nb_shortcuts_enabled():
@@ -66,11 +65,17 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             # Approval replies can arrive before a turn builds its tool registry.
             for tool in calendar_write_tools():
                 wrap_tool(tool, gate=gate, chat_id="")
+        if nb_send_enabled() and gate._organize_store is not None:
+            from hearth_nb.tools.outbound_send import SendOutboundMessageTool
+            from hearth_nb.tools.registry import wrap_tool
+
+            wrap_tool(SendOutboundMessageTool(), gate=gate, chat_id="")
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():
             register_skill_enable_executor(gate, Path(settings.data_dir))
-        _GATES[key] = gate
+        if gate._organize_store is not None or gate._memory is not None:
+            _GATES[key] = gate
     return gate
 
 
