@@ -343,6 +343,8 @@ def test_move_ambiguous_reference_asks_for_exact_title(
     ("Wait! What", '“Wait! What”'),
     ("Launch?", "Launch?"),
     ("Launch?", '"Launch?"'),
+    ("A Meeting", '"A Meeting"'),
+    ("IT-Support", "IT-Support"),
     ("Don’t Forget", "Don’t Forget"),
     ("Don’t Forget", "‘Don’t Forget’"),
     ("Morning Run", '"Morning Run"'),
@@ -474,13 +476,49 @@ def test_move_to_past_destination_falls_through(
     "Push it back to 5",
     "Move tomorrow to Friday at 5pm",
     "Move our those back to 5",
+    "Move an event from Thursday at 3 to 4",
+    "Move a meeting to noon",
+    "Move the meeting this afternoon to 5pm",
+    "Move an event to noon",
+    "Move one meeting to noon",
+    "Move some meeting to noon",
+    "Move your meeting to noon",
+    "Move these to noon",
+    "Move the other meeting to noon",
+    "Move the next meeting to noon",
+    "Move my meeting this afternoon to 5pm",
+    "Move the meeting later today to 5pm",
+    "Move a meeting to tomorrow at 5pm",
+    "Move an event to tomorrow at 5pm",
+    "Move an appointment to noon",
+    "Move a call to noon",
+    "Move an event to 4",
+    "Move a meeting from Thursday at 3 to 4",
+    "Move any meeting to noon",
+    "Move these meetings to noon",
+    "Move a 1:1 to noon",
+    "Move an event this afternoon to 5pm",
+    "Move the event this morning to 5pm",
+    "Move the meeting this evening to 5pm",
+    "Move the earlier meeting to noon",
+    "Move a meeting tomorrow to Friday at 5pm",
+    "Move a meeting to: noon",
 ])
 def test_move_without_a_named_event_asks_for_title(gate: ApprovalGate, text: str) -> None:
     assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
 
 
+def test_move_unquoted_generic_title_asks_for_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend,
+) -> None:
+    _create(gate, backend, "A Meeting")
+    ctx = _ctx("Move A Meeting to tomorrow at 5pm", gate)
+    assert _move_reply_without_approval(ctx, gate) == MOVE_REFERENCE_QUESTION
+
+
 @pytest.mark.parametrize("text", [
     "Move Budget Meeting to noon",
+    "Move the meeting with Bob to noon",
     'Move "Budget Meeting" to: noon',
     "Move IT-Support to noon",
     'Move "Budget Meeting" to 17:30',

@@ -69,6 +69,14 @@ _PRONOUN_PREFIXES = {
     "", "it", "that", "this", "them", "those", "that one", "this one", "the one",
     "the same one", "the last one", "the previous one", "the other one", "the next one", "the",
 }
+# A determiner plus generic nouns ("a meeting", "the other event", "these
+# calls") names no event, so it gets the fixed question.
+_GENERIC_DETERMINERS = {"a", "an", "the", "your", "some", "any", "these", "those", "this", "that"}
+_GENERIC_MODIFIERS = {
+    "one", "other", "next", "last", "previous", "earlier", "later", "same", "first", "upcoming", "new",
+}
+# Words a qualifier cut can leave behind ("the meeting this | afternoon").
+_QUALIFIER_LEFTOVERS = {"this", "next", "last", "later", "earlier", "early", "late", "same"}
 # The shared date and clock helpers search within a phrase. Require a complete
 # destination first so unsupported time qualifiers fall through.
 _MOVE_WHEN = re.compile(
@@ -221,9 +229,14 @@ def _move_title_forms(reference: str) -> tuple[set[str], bool]:
     pronoun = _title_key(reference.strip().rstrip(".?!")).split()
     if pronoun and pronoun[0] in {"my", "our"}:
         pronoun = pronoun[1:]
+    stripped_generic_noun = bool(pronoun) and pronoun[-1] in _GENERIC_WORDS
     while pronoun and pronoun[-1] in _GENERIC_WORDS:
         pronoun.pop()
-    if " ".join(pronoun) in _PRONOUN_PREFIXES:
+    if not pronoun or " ".join(pronoun) in _PRONOUN_PREFIXES:
+        return set(), False
+    if pronoun[0] in _GENERIC_DETERMINERS and all(word in _GENERIC_MODIFIERS for word in pronoun[1:]):
+        return set(), False
+    if stripped_generic_noun and all(word in _GENERIC_DETERMINERS | _GENERIC_MODIFIERS for word in pronoun):
         return set(), False
 
     forms = [words]
@@ -252,6 +265,10 @@ def _move_names_no_event(text: str) -> bool:
     if not _quote_positions(reference):
         if qualifier := _MOVE_REFERENCE_QUALIFIER.search(reference):
             reference = reference[:qualifier.start()]
+            kept = reference.split()
+            while kept and _title_key(kept[-1]) in _QUALIFIER_LEFTOVERS:
+                kept.pop()
+            reference = " ".join(kept)
         words = _title_key(reference).split()
         if words and words[0] in {"my", "our"}:
             words = words[1:]
