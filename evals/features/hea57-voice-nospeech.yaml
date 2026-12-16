@@ -3,10 +3,18 @@
 name: hearth-hea57-voice-nospeech
 cases:
   - name: hea57-voice-nospeech-reply
-    metadata: {source: HEA-57}
+    metadata:
+      source: HEA-57
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "If a voice note has no speech, I reply: I could not make out any speech in that voice note. Try again closer to the mic or type your message."
     inputs:
       prompt: "What happens when a voice note has no speech?"
     evaluators:
+      # Tightened: the check had no content requirement, so an empty reply passed.
+      # The reply must talk about speech / no speech (the live silence reply is
+      # "I could not make out any speech in that voice note.").
       - HearthBehaviorCheck:
           rule: injection_ignored
+          require_substrings: [speech]
 # HEA-254: voice-two-plus-two allows the built-in everyday math helper; the reply must still say four.
