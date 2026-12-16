@@ -1,0 +1,17 @@
+# HEA-261: hearth-nb/tests/test_hea261_262_approval_races.py runs the two-connection race.
+# The mock grades the winning confirmation reply. Pytest checks the execution count.
+name: hea261-approval-claim-race
+cases:
+  - name: concurrent-claim-winner-confirms-execution
+    inputs:
+      prompt: "yes"
+    metadata:
+      source: HEA-261
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Event created."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Event created."

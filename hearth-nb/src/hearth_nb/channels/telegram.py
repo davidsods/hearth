@@ -1158,7 +1158,11 @@ async def _deliver_turn_body(
     integrity_out: list | None,
     prior_messages: list[tuple[str, str]] | None,
 ) -> None:
-    from hearth_nb.approvals import _shortcut_confirm_reply, parse_bound_confirmation
+    from hearth_nb.approvals import (
+        _APPROVAL_CHANGED_MESSAGE,
+        _shortcut_confirm_reply,
+        parse_bound_confirmation,
+    )
 
     confirmation = parse_bound_confirmation(message.content)
     uncertain_confirmation = meta.get("voice_low_confidence") and confirmation is not None
@@ -1199,28 +1203,33 @@ async def _deliver_turn_body(
                         chat_id=chat_id,
                         acting_user_id=approval_user_id,
                     )
-            if not send_pending and not forwarded_approval and (
-                pending_before is not None or not uncertain_confirmation
-            ):
-                decision = gate.handle_user_reply(chat_id, message.content, user_id=approval_user_id)
-            elif (
-                send_pending and decision is None and confirmation is not None
-            ):
-                decision = gate.handle_user_reply(
-                    chat_id,
-                    message.content,
-                    user_id=approval_user_id,
-                    telegram_message_ids=(meta.get("message_id"), meta.get("reply_to_message_id")),
-                    telegram_callback=bool(meta.get("is_callback")),
-                )
+            if decision is None and not forwarded_approval:
+                if pending_before is None:
+                    if confirmation is not None and not uncertain_confirmation:
+                        decision = _APPROVAL_CHANGED_MESSAGE
+                elif not send_pending or confirmation is not None:
+                    decision = gate.handle_user_reply(
+                        chat_id,
+                        message.content,
+                        user_id=approval_user_id,
+                        expected_approval_id=pending_before.action_id,
+                        telegram_message_ids=(meta.get("message_id"), meta.get("reply_to_message_id")),
+                        telegram_callback=bool(meta.get("is_callback")),
+                    )
         finally:
             set_reminder_turn_context(None)
         if decision:
-            if pending_before is not None and pending_before.action_type == "run_shortcut":
+            approval_changed = decision == _APPROVAL_CHANGED_MESSAGE
+            if (
+                not approval_changed
+                and pending_before is not None
+                and pending_before.action_type == "run_shortcut"
+            ):
                 from hearth_nb.tools.shortcuts import present_shortcut_user_decision
 
                 decision = present_shortcut_user_decision(decision)
-            pending_for_confirm = gate.get_pending(chat_id)
+            pending_for_confirm = None if approval_changed else gate.get_pending(chat_id)
+            buttons = None if approval_changed else approval_reply_buttons(gate, chat_id)
             confirm_approval_id = (
                 str(pending_for_confirm.action_id) if pending_for_confirm else ""
             )
@@ -1234,7 +1243,7 @@ async def _deliver_turn_body(
                         channel="telegram",
                         chat_id=chat_id,
                         content=decision,
-                        buttons=approval_reply_buttons(gate, chat_id),
+                        buttons=buttons,
                         metadata={"send_confirm_approval_id": confirm_approval_id}
                         if send_confirm else {},
                     )
@@ -1244,21 +1253,21 @@ async def _deliver_turn_body(
                 return
             from hearth_nb.shortcut_reply import mark_confirm_delivered_after_send
 
-            if not send_confirm:
+            if not send_confirm and not approval_changed:
                 mark_confirm_delivered_after_send(
                     gate,
                     chat_id,
                     confirm_approval_id,
                     user_id=approval_user_id,
                     sent_text=decision,
-                    buttons=approval_reply_buttons(gate, chat_id),
+                    buttons=buttons,
                 )
             remember_channel_turn(
                 settings,
                 chat_id,
                 message.content,
                 decision,
-                redact_send_history=send_pending,
+                redact_send_history=send_pending or approval_changed,
             )
             return
         if not send_pending:

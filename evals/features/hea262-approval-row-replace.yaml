@@ -1,0 +1,19 @@
+# HEA-262: hearth-nb/tests/test_hea261_262_approval_races.py replaces the delivered
+# calendar approval at gate entry and at claim. The mock grades the normal reply.
+name: hea262-approval-row-replace
+cases:
+  - name: queued-calendar-yes-requires-fresh-confirmation
+    inputs:
+      prompt: "yes"
+    metadata:
+      source: HEA-262
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "That approval changed. Please review the current request and confirm again."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "That approval changed. Please review the current request and confirm again."
+      - ExpectedToolsCheck:
+          forbidden_tools: [create_event, send_outbound_message]
