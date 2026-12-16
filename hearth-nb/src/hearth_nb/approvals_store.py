@@ -265,7 +265,7 @@ class ApprovalsStore:
 
     @contextmanager
     def supersede_calendar_on_legacy_save(self, chat_id: str) -> Iterator[None]:
-        """Invalidate calendar approvals in the shared SQLite write for a legacy request."""
+        """Invalidate calendar approvals before saving a legacy request under the same lock."""
         with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?)",
@@ -276,6 +276,8 @@ class ApprovalsStore:
                     *CALENDAR_APPROVAL_TOOLS,
                 ),
             )
+            # The legacy store may save on a separate connection.
+            self._conn.commit()
             yield
 
     def _legacy_upsert_pending(

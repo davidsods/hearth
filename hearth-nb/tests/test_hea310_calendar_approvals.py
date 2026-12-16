@@ -85,6 +85,13 @@ def _request_calendar(
     return pending
 
 
+def _request_clear_list(gate: ApprovalGate) -> None:
+    gate.request(
+        CHAT_ID, action_type="clear_list", impact=ImpactTag.DESTRUCTIVE,
+        summary="Clear shopping list", payload={"list_name": "shopping"}, user_id=USER_ID,
+    )
+
+
 @pytest.mark.parametrize("tool_name", ["create_event", "update_event"])
 def test_calendar_approval_uses_persisted_store_with_flag_unset(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, tmp_path: Path, tool_name: str
@@ -316,6 +323,80 @@ def test_calendar_cleanup_preserves_newer_legacy_clear_list(
     replacement = gate.get_pending(CHAT_ID)
     assert replacement is not None and replacement.action_type == "clear_list"
     assert replacement.payload["list_name"] == "shopping"
+
+
+def test_in_memory_legacy_request_supersedes_calendar(
+    backend: FakeCalendarWriteBackend,
+) -> None:
+    gate = ApprovalGate(PendingApprovalStore())
+    _request_calendar(gate, backend)
+    simulate_confirm_prompt_delivered_for_test(gate, CHAT_ID)
+    calendar_executor = Mock(return_value="Created calendar event.")
+    legacy_executor = Mock(return_value="List cleared.")
+    gate.register_executor("create_event", calendar_executor)
+    gate.register_executor("clear_list", legacy_executor)
+
+    _request_clear_list(gate)
+    simulate_confirm_prompt_delivered_for_test(gate, CHAT_ID)
+
+    assert gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID) == "List cleared."
+    legacy_executor.assert_called_once()
+    calendar_executor.assert_not_called()
+
+
+def test_in_memory_calendar_supersede_commit_failure_skips_legacy_save(
+    backend: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = PendingApprovalStore()
+    gate = ApprovalGate(store)
+    pending = _request_calendar(gate, backend)
+    assert store.organize_store is not None and store._legacy is not None
+    save = Mock(wraps=store._legacy.save_pending_approval)
+    monkeypatch.setattr(store._legacy, "save_pending_approval", save)
+    conn = store.organize_store._conn
+
+    def deny_commit(action: int, operation: str | None, *_: str | None) -> int:
+        if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(deny_commit)
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            _request_clear_list(gate)
+    finally:
+        conn.set_authorizer(None)
+
+    save.assert_not_called()
+    assert store._legacy.get_pending_approval(CHAT_ID) is None
+    assert gate.get_pending(CHAT_ID) == pending
+
+
+def test_in_memory_legacy_save_failure_leaves_calendar_denied(
+    backend: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = PendingApprovalStore()
+    gate = ApprovalGate(store)
+    pending = _request_calendar(gate, backend)
+    simulate_confirm_prompt_delivered_for_test(gate, CHAT_ID)
+    calendar_executor = Mock(return_value="Created calendar event.")
+    legacy_executor = Mock(return_value="List cleared.")
+    gate.register_executor("create_event", calendar_executor)
+    gate.register_executor("clear_list", legacy_executor)
+    assert store._legacy is not None and store.organize_store is not None
+    monkeypatch.setattr(
+        store._legacy, "save_pending_approval",
+        Mock(side_effect=sqlite3.OperationalError("legacy save failed")),
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match="legacy save failed"):
+        _request_clear_list(gate)
+
+    row = store.organize_store.get_by_id(pending.action_id)
+    assert row is not None and row.status == "denied"
+    assert gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID) is None
+    calendar_executor.assert_not_called()
+    legacy_executor.assert_not_called()
 
 
 @pytest.mark.parametrize("reply", ["no", "bound no", "clear"])
