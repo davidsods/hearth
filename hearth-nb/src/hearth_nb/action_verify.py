@@ -35,6 +35,7 @@ from hearth_nb.turn_policy import (
     user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
+from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 
 logger = logging.getLogger(__name__)
 
@@ -473,6 +474,12 @@ def _wrapped_research_page(text: str) -> bool:
     return low.startswith("content from ") and "hearth_untrusted_page_start" in low
 
 
+def browser_opened_without_text(text: str) -> bool:
+    return text.startswith("Opened ") and text.partition("\n\n")[2] in (
+        PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
+    )
+
+
 def classify_tool_result(
     name: str,
     content: str,
@@ -517,8 +524,10 @@ def classify_tool_result(
         )
     if _wrapped_research_page(text) or (
         name == "browser_open"
-        and low.startswith("opened ")
-        and _wrapped_research_page(text.partition("\n\n")[2])
+        and (
+            browser_opened_without_text(text)
+            or (low.startswith("opened ") and _wrapped_research_page(text.partition("\n\n")[2]))
+        )
     ):
         return ToolResultRecord(
             name,
@@ -985,6 +994,16 @@ def _user_wants_files(text: str) -> bool:
 
 
 def _lookup_result_failed(record: ToolResultRecord) -> bool:
+    if (
+        record.name == "browser_open"
+        and record.status == "ok"
+        and browser_opened_without_text(record.content)
+    ):
+        return False
+    if record.name == "browser_read" and record.content in (
+        PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
+    ):
+        return False
     return record.status in {"error", "skipped"} or (
         record.status == "ok"
         and (

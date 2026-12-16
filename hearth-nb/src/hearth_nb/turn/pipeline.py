@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hearth_nb.browser.runtime import browser_session, close_browser_turn_session
 from hearth_nb.turn.completion import complete_approval_pending_path, complete_handler_path
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.registry import registered_handlers
@@ -169,19 +170,18 @@ async def run_handler_pipeline(ctx: TurnContext) -> str:
         if early is not None:
             return early
 
-        await prefetch_urls_for_turn(ctx)
+        try:
+            await prefetch_urls_for_turn(ctx)
 
-        for handler in handlers:
-            if handler.name in _PRE_TRACE_HANDLER_NAMES | _BEFORE_FETCH_HANDLER_NAMES:
-                continue
-            if not handler.match(ctx):
-                continue
-            outcome = await handler.handle(ctx)
-            if outcome is None:
-                continue
-            if outcome.skip_turn_completion:
-                return outcome.reply
-            return await complete_handler_path(ctx, outcome, handler_name=handler.name)
+            for handler in handlers:
+                if handler.name in _PRE_TRACE_HANDLER_NAMES | _BEFORE_FETCH_HANDLER_NAMES:
+                    continue
+                reply = await _run_matched_handler(ctx, handler)
+                if reply is not None:
+                    return reply
+        finally:
+            if browser_session() is not None:
+                await close_browser_turn_session()
     return ""
 
 
