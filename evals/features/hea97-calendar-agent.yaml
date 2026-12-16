@@ -1,3 +1,4 @@
+# HEA-309: rebased HEA-97 stack (#395-#397).
 # HEA-97: calendar-write turns are routed to create_event/update_event, clear
 # create requests reach the approval prompt, and the agent never claims a
 # booking it did not make. Runs the full nb agent: the
