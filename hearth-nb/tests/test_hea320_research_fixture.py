@@ -191,6 +191,40 @@ def test_fixture_rejects_production_hearth_db_override(monkeypatch):
         load_settings()
 
 
+@pytest.mark.parametrize("link_name", ["nb", "nb/hearth.db"])
+@pytest.mark.parametrize("explicit_data_dir", [False, True])
+def test_fixture_rejects_default_hearth_db_symlink(
+    monkeypatch, tmp_path, link_name, explicit_data_dir,
+):
+    monkeypatch.setenv(_MARKER, "1")
+    monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")
+    monkeypatch.setenv("HEARTH_HEARTH_DB", "")
+
+    prod_dir = (tmp_path / "prod").resolve()
+    prod_nb = prod_dir / "nb"
+    prod_nb.mkdir(parents=True)
+    prod_db = prod_nb / "hearth.db"
+    prod_db.touch()
+    monkeypatch.setattr(
+        "hearth_nb.mail.fixture.prod_hearth_app_support_dirs", lambda: (prod_dir,),
+    )
+
+    data_dir = tmp_path / "linked-data"
+    link = data_dir / link_name
+    link.parent.mkdir(parents=True)
+    if link_name == "nb":
+        link.symlink_to(prod_nb, target_is_directory=True)
+    else:
+        link.symlink_to(prod_db)
+    if not explicit_data_dir:
+        monkeypatch.setenv("HEARTH_DATA_DIR", str(data_dir))
+
+    with pytest.raises(
+        ValueError, match=r"hearth\.db in production Application Support Hearth",
+    ):
+        validate_research_fixture_env(data_dir=data_dir if explicit_data_dir else None)
+
+
 def test_sync_web_helpers_serve_fixture_without_live_web(monkeypatch):
     monkeypatch.setenv(_MARKER, "1")
     monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")

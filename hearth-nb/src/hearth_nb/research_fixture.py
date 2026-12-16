@@ -99,13 +99,13 @@ def validate_research_fixture_env(*, data_dir: Path | None = None) -> None:
         )
     if data_dir is not None:
         _assert_outside_production(data_dir.expanduser(), label="HEARTH_DATA_DIR")
-    # Use the same resolver the store opens (cached, case-insensitive settings),
-    # so any spelling of the override is checked. Fall back to a case-insensitive
-    # environment scan if settings cannot be loaded.
+    from hearth_nb.settings import get_settings
+    from hearth_nb.store.db import resolve_hearth_db_path
+
+    # Use the store's case-insensitive settings for the override check.
+    # Fall back to an environment scan if settings cannot be loaded.
     db_override = ""
     try:
-        from hearth_nb.settings import get_settings
-
         db_override = (get_settings().hearth_db or "").strip()
     except Exception:
         for key, value in os.environ.items():
@@ -114,6 +114,9 @@ def validate_research_fixture_env(*, data_dir: Path | None = None) -> None:
                 break
     if db_override:
         _assert_outside_production(Path(db_override).expanduser(), label="HEARTH_HEARTH_DB")
+    if data_dir is None:
+        data_dir = get_settings().data_dir
+    _assert_outside_production(resolve_hearth_db_path(data_dir), label="hearth.db")
     _assert_outside_production(_fixture_path(raw), label="the research fixture file")
 
 
