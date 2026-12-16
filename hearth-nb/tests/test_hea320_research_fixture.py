@@ -165,6 +165,44 @@ def test_fixture_rejects_production_paths(monkeypatch, env_key):
         load_settings()
 
 
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("HEARTH_LAUNCH_AGENT_LABEL", "com.hearth.nb"), ("HEARTH_NB_PRODUCTION_TOKEN", "1")],
+)
+def test_fixture_refused_for_production_caller_even_with_marker(monkeypatch, key, value):
+    monkeypatch.setenv(_MARKER, "1")
+    monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")
+    monkeypatch.delenv("HEARTH_LAUNCH_AGENT_LABEL", raising=False)
+    monkeypatch.delenv("HEARTH_NB_PRODUCTION_TOKEN", raising=False)
+    monkeypatch.setenv(key, value)
+    assert not research_fixture_active()
+    with pytest.raises(ValueError, match="production daemon"):
+        load_settings()
+
+
+def test_fixture_rejects_production_hearth_db_override(monkeypatch):
+    monkeypatch.setenv(_MARKER, "1")
+    monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")
+    monkeypatch.setenv(
+        "HEARTH_HEARTH_DB",
+        str(prod_hearth_app_support_dir() / "data" / "nb" / "hearth.db"),
+    )
+    with pytest.raises(ValueError, match="HEARTH_HEARTH_DB"):
+        load_settings()
+
+
+def test_sync_web_helpers_serve_fixture_without_live_web(monkeypatch):
+    monkeypatch.setenv(_MARKER, "1")
+    monkeypatch.setenv(RESEARCH_FIXTURE_ENV, "1")
+    monkeypatch.setattr(socket, "getaddrinfo", _unexpected_network)
+    sync_urls = web.search_web_sync(_QUERY).splitlines()
+    assert sync_urls[0] == "Search results:" and sync_urls[1] == _URL and len(sync_urls) >= 4
+    assert web.search_web_sync("laptop battery life") == "Search returned no URLs."
+    fetched = web.fetch_https_page_sync_result(_URL)
+    assert fetched.ok and _URL == fetched.final_url
+    assert not web.fetch_https_page_sync_result(_UNKNOWN).ok
+
+
 def test_missing_fixture_file_fails_closed(monkeypatch, tmp_path):
     monkeypatch.setenv(_MARKER, "1")
     monkeypatch.setenv(RESEARCH_FIXTURE_ENV, str(tmp_path / "missing.json"))

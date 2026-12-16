@@ -230,6 +230,11 @@ def search_web_sync(query: str, *, max_results: int = 5) -> str:
     """Sync search: optional Tavily slot, then no-account engines."""
     from hearth_nb.tavily_search import tavily_enabled, tavily_search_urls
 
+    if research_fixture_active():
+        urls = fixture_search_urls(query)[: max(0, max_results)]
+        if urls:
+            return "Search results:\n" + "\n".join(urls)
+        return "Search returned no URLs."
     q = (query or "").strip()
     if not q:
         return "TOOL_ERROR: empty search query"
@@ -373,6 +378,11 @@ def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResul
 
 
 def fetch_https_page_sync_result(url: str, *, max_bytes: int = 32_000) -> HttpsFetchResult:
+    if research_fixture_active():
+        text = fixture_page_text(url)
+        if text is None:
+            return HttpsFetchResult(ok=False)
+        return HttpsFetchResult(ok=True, text=text[:max_bytes], final_url=url)
     try:
         if web_step_timeout() <= 0:
             return HttpsFetchResult(ok=False)

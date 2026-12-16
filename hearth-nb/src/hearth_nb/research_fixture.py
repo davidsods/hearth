@@ -41,8 +41,24 @@ def _configured_fixture() -> str:
     return os.environ.get(RESEARCH_FIXTURE_ENV, "").strip()
 
 
+_LAUNCH_AGENT_LABEL_ENV = "HEARTH_LAUNCH_AGENT_LABEL"
+_PROD_LAUNCH_AGENT_LABEL = "com.hearth.nb"
+_PRODUCTION_OPT_IN_ENV = "HEARTH_NB_PRODUCTION_TOKEN"
+
+
+def production_caller_active() -> bool:
+    """Mirror telegram_token_source.production_caller_opted_in without importing token code."""
+    if os.environ.get(_LAUNCH_AGENT_LABEL_ENV, "").strip() == _PROD_LAUNCH_AGENT_LABEL:
+        return True
+    return (os.environ.get(_PRODUCTION_OPT_IN_ENV) or "").strip().lower() in _TRUTHY
+
+
 def research_fixture_active() -> bool:
-    return bool(_configured_fixture()) and test_lane_marker_active()
+    return (
+        bool(_configured_fixture())
+        and test_lane_marker_active()
+        and not production_caller_active()
+    )
 
 
 def _fixture_path(raw: str) -> Path:
@@ -76,8 +92,16 @@ def validate_research_fixture_env(*, data_dir: Path | None = None) -> None:
             f"{RESEARCH_FIXTURE_ENV} is set but this process is not on a test lane. "
             "Run under the test daemon (HEARTH_NB_TEST_DAEMON). Refusing to start."
         )
+    if production_caller_active():
+        raise ValueError(
+            f"{RESEARCH_FIXTURE_ENV} cannot run in the production daemon "
+            f"({_PROD_LAUNCH_AGENT_LABEL} or {_PRODUCTION_OPT_IN_ENV}). Refusing to start."
+        )
     if data_dir is not None:
         _assert_outside_production(data_dir.expanduser(), label="HEARTH_DATA_DIR")
+    db_override = (os.environ.get("HEARTH_HEARTH_DB") or "").strip()
+    if db_override:
+        _assert_outside_production(Path(db_override).expanduser(), label="HEARTH_HEARTH_DB")
     _assert_outside_production(_fixture_path(raw), label="the research fixture file")
 
 
