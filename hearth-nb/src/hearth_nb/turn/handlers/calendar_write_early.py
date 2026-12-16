@@ -1,15 +1,23 @@
-"""Deterministic calendar create requests (HEA-97).
-
-"Book haircut Saturday 11am" parses to one event, so Hearth calls the gated
-create_event itself and relays the approval question. Small models often skip
-the tool and claim the booking. An ambiguous clock time gets one question.
-Moves, multi-part requests and other unresolved requests still go to the model.
-"""
+"""Send clear calendar creates and moves through the gated calendar tools."""
 
 from __future__ import annotations
 
 import re
+from datetime import datetime, time
 
+from hearth_nb.calendar_read import (
+    _RE_NAMED_MONTH_DAY,
+    _RE_NEXT_WEEK,
+    _RE_SLASH_DATE,
+    _RE_THE_ORDINAL,
+    _WD,
+    _prepare_calendar_text,
+)
+from hearth_nb.calendar_write_routing import (
+    _MOVE,
+    user_message_requests_calendar_create,
+    user_message_requests_calendar_move,
+)
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn.protocol import HandlerResult
 
@@ -29,6 +37,24 @@ _CALLED = re.compile(
     r"^(?:an?\s+|the\s+)?(?:new\s+)?(?:event|appointment|meeting|entry)?\s*(?:called|named|titled)\s+",
     re.IGNORECASE,
 )
+_MOVE_DAY = "|".join((
+    r"today|tomorrow|(?:next\s+|this\s+)?(?:" + "|".join(_WD) + r")",
+    _RE_NEXT_WEEK.pattern,
+    _RE_NAMED_MONTH_DAY.pattern,
+    _RE_SLASH_DATE.pattern,
+    _RE_THE_ORDINAL.pattern,
+))
+_MOVE_CLOCK = (
+    r"(?P<meridiem_clock>(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?\s*[ap]\.?m\.?)"
+    r"|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|noon|midnight"
+)
+# The shared date and clock helpers search within a phrase. Require a complete
+# destination first so unsupported time qualifiers fall through.
+_MOVE_WHEN = re.compile(
+    rf"(?:(?:on\s+)?(?P<day>{_MOVE_DAY})(?:\s+|$))?"
+    rf"(?:(?:at\s+)?(?P<clock>{_MOVE_CLOCK}))?",
+    re.IGNORECASE,
+)
 
 
 def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | None:
@@ -38,10 +64,6 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | No
         CalendarWriteClarify,
         CalendarWriteValidationError,
         parse_schedule_phrase,
-    )
-    from hearth_nb.calendar_write_routing import (
-        user_message_requests_calendar_create,
-        user_message_requests_calendar_move,
     )
 
     if not text or _BLOCKED.search(text):
@@ -76,6 +98,76 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | No
     return args
 
 
+def _parse_move_request(text: str) -> tuple[str, str | None, time | None] | None:
+    from hearth_nb.calendar_write import _parse_clock
+
+    if _BLOCKED.search(text) or not user_message_requests_calendar_move(text):
+        return None
+    prepared = _prepare_calendar_text(text).lower()
+    clauses = re.split(r"\s+(?:and|or|then)\s+|[;,\n]|[.?!]\s+", prepared)
+    if any(
+        user_message_requests_calendar_create(clause) or user_message_requests_calendar_move(clause)
+        for clause in clauses[1:]
+    ):
+        return None
+
+    prepared = " ".join(prepared.split())
+    verb = _MOVE.match(prepared)
+    if verb is None:
+        return None
+    reference, _, when = prepared[verb.end():].strip().rpartition(" to ")
+    if len(clauses) > 1 and " to " in reference and user_message_requests_calendar_move(clauses[0]):
+        return None
+    timing = _MOVE_WHEN.fullmatch(when.rstrip(" .?!"))
+    if not reference or timing is None or not (timing["day"] or timing["meridiem_clock"]):
+        return None
+    clock = None
+    if timing["clock"]:
+        parsed_clock = _parse_clock(timing["clock"])
+        clock = time(*parsed_clock) if parsed_clock else time.fromisoformat(timing["clock"].zfill(5))
+    return reference, timing["day"], clock
+
+
+def _normalize_event_reference(text: str) -> str:
+    text = re.sub(r"\b(?:my|the|our)\b", "", text.lower()).strip(" \t\"'“”‘’.?!")
+    text = re.sub(r"(?:^|\s)(?:event|appointment|meeting)(?:\s+(?:event|appointment|meeting))*$", "", text)
+    return " ".join(text.split())
+
+
+def _event_title_matches(reference: str, title: str) -> bool:
+    shorter, longer = sorted((reference, _normalize_event_reference(title)), key=len)
+    return bool(shorter and re.search(rf"(?<!\w){re.escape(shorter)}(?!\w)", longer))
+
+
+def _resolve_move_request(
+    request: tuple[str, str | None, time | None], *, tz_name: str
+) -> dict | str | None:
+    from hearth_nb.calendar_event_registry import list_stored_calendar_events
+    from hearth_nb.calendar_write import _MSG_UNKNOWN_EVENT_ID, _default_tz, _format_when_range, _resolve_day_phrase
+
+    reference, day_phrase, clock = request
+    reference = _normalize_event_reference(reference)
+    candidates = [
+        event for event in list_stored_calendar_events()
+        if reference in {"it", "that", "this"} or _event_title_matches(reference, event.title)
+    ]
+    tz = _default_tz(tz_name)
+    now = datetime.now(tz)
+    start = candidates[0].start.astimezone(tz) if candidates else now
+    day = _resolve_day_phrase(day_phrase, now.date()) if day_phrase else start.date()
+    if day is None:
+        return None
+    if not candidates:
+        return _MSG_UNKNOWN_EVENT_ID
+    if len(candidates) > 1:
+        options = [f"{event.title!r} ({_format_when_range(event.start, event.end)})" for event in candidates]
+        return f"Which event should I move? {', '.join(options[:-1])} or {options[-1]}"
+    return {
+        "event_id": candidates[0].event_id,
+        "start": datetime.combine(day, clock or start.time(), tzinfo=tz).isoformat(),
+    }
+
+
 def _approval_user_reply(content: str) -> str:
     marker = "Tell the user: "
     if marker in content:
@@ -97,25 +189,38 @@ class CalendarWriteEarlyHandler:
             return False
         if getattr(ctx.turn_route, "turn_intent", None) != TurnIntent.CALENDAR_WRITE:
             return False
-        if ctx.registry is None or ctx.registry.get("create_event") is None:
+        if ctx.registry is None:
             return False
-        return parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone()) is not None
+        if ctx.registry.get("update_event") is not None and _parse_move_request(ctx.user_text) is not None:
+            return True
+        return (
+            ctx.registry.get("create_event") is not None
+            and parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone()) is not None
+        )
 
     async def handle(self, ctx: TurnContext) -> HandlerResult | None:
         from hearth_nb.action_verify import classify_tool_result
         from hearth_nb.reminders.runtime import default_user_timezone
 
-        request = parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone())
-        tool = ctx.registry.get("create_event") if ctx.registry is not None else None
+        if ctx.registry is None:
+            return None
+        tz_name = default_user_timezone()
+        if (move := _parse_move_request(ctx.user_text)) is not None:
+            tool_name = "update_event"
+            request = _resolve_move_request(move, tz_name=tz_name)
+        else:
+            tool_name = "create_event"
+            request = parse_calendar_create_request(ctx.user_text, tz_name=tz_name)
+        tool = ctx.registry.get(tool_name)
         if request is None or tool is None:
             return None
         if isinstance(request, str):
             return HandlerResult(reply=request)
         content = str(await tool.execute(**request))
         ctx.state.tool_results.append(
-            classify_tool_result("create_event", content, source="deterministic_calendar")
+            classify_tool_result(tool_name, content, source="deterministic_calendar")
         )
         if ctx.tracing_hook is not None:
-            ctx.tracing_hook.record_deterministic_tool("create_event", result=content)
+            ctx.tracing_hook.record_deterministic_tool(tool_name, result=content)
         reply = _approval_user_reply(content) if "APPROVAL_REQUIRED" in content else content
-        return HandlerResult(reply=reply, run_finalize_reply=True, tools_invoked=["create_event"])
+        return HandlerResult(reply=reply, run_finalize_reply=True, tools_invoked=[tool_name])
