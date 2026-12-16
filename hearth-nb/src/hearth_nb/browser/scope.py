@@ -21,24 +21,32 @@ _QUOTED_OR_FENCED = re.compile(
     r"|(?<!\w)'.*?'(?!\w)|(?<!\w)‘.*?’(?!\w)|^[ \t]*>[^\n]*",
     re.DOTALL | re.MULTILINE,
 )
-_ATTRIBUTION = re.compile(r"\b(?:says|said|reads|text|banner|message|it|page)\s*:", re.IGNORECASE)
+_PROHIBITION = re.compile(
+    r"\b(?:not|never|no|without|avoid|ignore|refrain|stop|forbid(?:den)?|dont)\b|n['’]t\b",
+    re.IGNORECASE,
+)
+_ATTRIBUTION = re.compile(
+    r"\b(?:says|said|reads|text|banner|message|it|page|\w+\s+(?:was|is))\s*:"
+    r"|\b(?:said|says|told|wrote|asked)\b.*\bto\b",
+    re.IGNORECASE,
+)
+_NON_DIRECTIVE_START = re.compile(
+    r"(?:[-*+]\s+|\d+[.)]\s+)?(?:should|could|can\s+i|do\s+you\s+think|whether|if|is\s+it)\b",
+    re.IGNORECASE,
+)
 _FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
 # A link mentioned in a description of the target page isn't the target itself.
 _FOLLOW_LINK = re.compile(
     rf"\b{_FOLLOW_VERB}\s+(?:that\s+)?"
-    r"(?:(?!(?:and|or|then|that|which|where|whose|with|containing|of|in|on|from|to)\b)[\w'’-]+\s+)*links?\b",
+    r"(?:(?!(?:and|or|but|then|that|which|where|whose|with|containing|of|in|on|from|to)\b)[\w'’-]+\s+)*"
+    r"(?:(?:one|any|some|each|either)\s+of\s+the\s+)?links?\b",
     re.IGNORECASE,
 )
-_NEGATION = r"(?:don['’]?t|do\s+not|never|without)"
-_NEGATED_FOLLOW = re.compile(rf"\b{_NEGATION}\s+(?:\w+\s+){{0,2}}{_FOLLOW_VERB}\b", re.IGNORECASE)
 _LINK_LOOKUP = re.compile(
-    rf"\b(find|get|list|show)\s+(?:(?!\b(?:and|then)\s+{_FOLLOW_VERB}\b)[^,;.!?\n])*?\blinks?\b",
+    rf"\b(find|get|list|show)\s+(?:(?!\b(?:but\b|(?:and|then)\s+{_FOLLOW_VERB}\b))[^,;.!?\n])*?\blinks?\b",
     re.IGNORECASE,
 )
-_CLAUSE_END = re.compile(
-    rf"[.!?](?=\s|$)|[\n;]|\bbut\b|(?:,|\band\b)\s*(?={_NEGATION}\b)|,\s+(?=then\b)",
-    re.IGNORECASE,
-)
+_CLAUSE_END = re.compile(r"(?<=[.!?])(?=\s|$)|[\n;]")
 _FOLLOW_PRONOUN = re.compile(rf"\b{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
@@ -70,17 +78,16 @@ def user_turn_requests_link_follow(text: str) -> bool:
     body = _QUOTED_OR_FENCED.sub(" ", text or "")
     # Keep sentence punctuation following an address, and ignore words inside URLs.
     body = _USER_HOST.sub(lambda match: " " + match[0][len(match[0].rstrip(".!?,;")):], body)
-    body = _ATTRIBUTION.split(body, maxsplit=1)[0]
-    # A soft line break between a negation and its verb stays inside the clause.
-    body = _NEGATED_FOLLOW.sub(lambda match: " ".join(match[0].split()), body)
+    if _PROHIBITION.search(body):
+        return False
     found_link = False
     requests_follow = False
     for clause in _CLAUSE_END.split(body):
-        if negation := _NEGATED_FOLLOW.search(clause):
-            if _FOLLOW_LINK.search(clause, negation.start()) or (
-                (found_link or requests_follow) and _FOLLOW_PRONOUN.search(clause, negation.start())
-            ):
-                return False
+        clause = clause.strip()
+        if _ATTRIBUTION.search(clause):
+            # Attributed text can continue on later lines.
+            break
+        if clause.endswith("?") or _NON_DIRECTIVE_START.match(clause):
             continue
         if found_link and _FOLLOW_PRONOUN.search(clause):
             requests_follow = True

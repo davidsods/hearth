@@ -205,6 +205,31 @@ def test_p3_chromium_link_snapshot_ignores_page_script_overrides(serve, tls, mon
     asyncio.run(run())
 
 
+def test_p3_chromium_refuses_shown_link_when_user_prohibits_following(serve, tls, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    source, linked = serve(tls=tls), serve(1, tls=tls)
+    start, target = f"{source.url}/start", f"{linked.url}/docs"
+    source.pages["/start"] = (200, {}, f'<a href="{target}">Documentation</a>')
+    linked.pages["/docs"] = (200, {}, "Linked page")
+
+    async def run():
+        async with _browser() as backend:
+            begin_browser_turn(f"Open {start} and summarize it. You must not follow links.")
+            set_browser_session(backend)
+            assert str(await BrowserOpenTool().execute(start)).startswith(f"Opened {start}")
+            tool = BrowserFindLinksTool()
+            listed = str(await tool.execute())
+            assert target in listed
+            browser_host_scope().confirm_link_listings([{"role": "tool", "name": tool.name, "content": listed}])
+
+            result = await BrowserOpenTool().execute(target)
+            assert source.hits["/start"] == 1
+            assert not linked.hits
+            assert str(result) == page_fetch_failed_tool_message(target)
+
+    asyncio.run(run())
+
+
 def test_fourth_host_is_never_sent(serve):
     servers = [serve(i) for i in range(4)]
     urls = [f"{server.url}/page" for server in servers]
