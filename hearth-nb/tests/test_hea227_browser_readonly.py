@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+import yaml
 
 from hearth_nb.browser.backend import (
     FakeBrowserBackend,
@@ -28,10 +32,11 @@ from hearth_nb.browser.route_policy import (
 )
 from hearth_nb.browser.runtime import (
     begin_browser_turn,
+    browser_host_scope,
     browser_session,
     close_browser_turn_session,
 )
-from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.browser.scope import READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope, user_turn_requests_link_follow
 from hearth_nb.browser.tools import (
     BrowserExtractTool,
     BrowserFindLinksTool,
@@ -40,6 +45,7 @@ from hearth_nb.browser.tools import (
 )
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.tools.pool import build_hearth_tool_pool
+from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
 @pytest.fixture(autouse=True)
@@ -219,6 +225,605 @@ def test_scope_only_grants_subresources_when_navigation_reaches_the_route() -> N
     assert not scope.allow_top_level_request("https://cdn.shop.example/other")
     assert scope.allow_top_level_request(pending)
     assert scope.may_request_host("cdn.shop.example")
+
+
+_HEA227_ROUTING_PROMPT = (
+    "Use only the read-only browser tools (browser_open, browser_find_links, browser_read).\n"
+    "1) Open http://127.0.0.1:8765/step-one\n"
+    "2) Run browser_find_links and follow the link whose label is \"step two\"\n"
+    "3) browser_read and reply with the product price only."
+)
+_P3_CASE = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "evals/features/hea227-2-link-follow.yaml").read_text(encoding="utf-8")
+)["cases"][0]
+_P3_START = "https://hearth-eval-fixture.example/start"
+_P3_LINK = "https://hearth-eval-partner.example/hea285-two"
+_P3_TOKEN = _P3_CASE["metadata"]["browser_two_page_token"]
+_P3_LINK_REFUSAL = "Open {url}. Don't follow any links. Open the page that contains the link."
+
+
+def _listing_message(tool, result):
+    return {"role": "tool", "name": tool.name, "content": str(result)}
+
+
+async def _show_listing(tool):
+    result = await tool.execute()
+    browser_host_scope().confirm_link_listings([_listing_message(tool, result)])
+    return str(result)
+
+
+def test_p3_follows_shown_cross_host_link_and_logs_only_hosts(browser_flag_on, monkeypatch, tmp_path):
+    async def run():
+        from hearth_nb.egress import maybe_install_egress_logger
+
+        log = tmp_path / "egress.jsonl"
+        monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log))
+        monkeypatch.setattr("hearth_nb.egress_policy._resolve_host_ips", lambda _: frozenset())
+        maybe_install_egress_logger()
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"]))
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+
+        assert str(await BrowserOpenTool().execute(_P3_START)).startswith(f"Opened {_P3_START}")
+        assert _P3_LINK in await _show_listing(BrowserFindLinksTool())
+        assert str(await BrowserOpenTool().execute(_P3_LINK)).startswith(f"Opened {_P3_LINK}")
+        assert _P3_TOKEN in str(await BrowserReadTool().execute())
+        unlinked = "https://hearth-eval-partner.example/unlisted"
+        assert str(await BrowserOpenTool().execute(unlinked)) == page_fetch_failed_tool_message(unlinked)
+
+        raw = log.read_text(encoding="utf-8")
+        records = [json.loads(line) for line in raw.splitlines()]
+        assert [(r["from_host"], r["to_host"]) for r in records if r.get("phase") == "redirect"] == [
+            ("hearth-eval-fixture.example", "hearth-eval-partner.example")
+        ]
+        assert [r["host"] for r in records if r.get("kind") == "browser_request"] == [
+            "hearth-eval-fixture.example", "hearth-eval-partner.example"
+        ]
+        assert "/hea285-two" not in raw
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("listing_tool", [BrowserFindLinksTool, BrowserReadTool])
+def test_p3_only_follows_exact_link_after_it_is_shown(browser_flag_on, listing_tool):
+    async def run():
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"]))
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+        scope = browser_host_scope()
+        await BrowserOpenTool().execute(_P3_START)
+        assert not scope.may_open_url(_P3_LINK)[0]
+        assert _P3_LINK in str(await listing_tool().execute())
+        assert not scope.may_open_url(_P3_LINK)[0]
+        assert _P3_LINK in await _show_listing(listing_tool())
+        for unlinked in ("https://unlinked.test/page", _P3_LINK + "?changed=1"):
+            assert not scope.may_open_url(unlinked)[0]
+        assert str(await BrowserOpenTool().execute(_P3_LINK)).startswith(f"Opened {_P3_LINK}")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("listing_id", "refuse_links"), [
+    pytest.param("start", False, id="duplicate-listing"),
+    pytest.param("list", False, id="follow-listed-link"),
+    pytest.param("list", True, id="refuse-listed-link"),
+])
+def test_p3_only_grants_listings_that_nanobot_sends(browser_flag_on, listing_id, refuse_links):
+    from nanobot.agent.runner import AgentRunSpec
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.providers.base import LLMResponse, ToolCallRequest
+    from nanobot.providers.openai_compat_provider import OpenAICompatProvider
+    from nanobot.utils.llm_runtime import LLMRuntime
+
+    from hearth_nb.turn.handlers.agent_loop import HearthAgentRunner
+
+    async def run():
+        prompt = _P3_LINK_REFUSAL.format(url=_P3_START) if refuse_links else _P3_CASE["inputs"]["prompt"]
+        fixtures = _P3_CASE["metadata"]["browser_fake_pages"]
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
+        begin_browser_turn(prompt)
+        tools = ToolRegistry()
+        tools.register(BrowserOpenTool())
+        tools.register(BrowserFindLinksTool())
+        provider = OpenAICompatProvider(api_key="test", default_model="test")
+        provider.chat_stream_with_retry = AsyncMock(side_effect=[
+            LLMResponse(None, [ToolCallRequest("start", "browser_open", {"url": _P3_START})]),
+            LLMResponse(None, [ToolCallRequest(listing_id, "browser_find_links", {})]),
+            LLMResponse(None, [ToolCallRequest("follow", "browser_open", {"url": _P3_LINK})]),
+            LLMResponse("Done"),
+        ])
+        try:
+            run_result = await HearthAgentRunner().run(AgentRunSpec(
+                initial_messages=[{"role": "user", "content": prompt}], tools=tools,
+                runtime=LLMRuntime.capture(provider, "test", context_window_tokens=0),
+                max_iterations=4, max_tool_result_chars=4000,
+                consolidate_history=AsyncMock(return_value=None),
+            ))
+        finally:
+            await provider.aclose()
+        calls = provider.chat_stream_with_retry.await_args_list
+        assert any(
+            m.get("name") == "browser_find_links" and _P3_LINK in m["content"]
+            for m in run_result.messages if m["role"] == "tool"
+        )
+        listing_sent = any(
+            m.get("name") == "browser_find_links" and _P3_LINK in m["content"]
+            for m in calls[2].kwargs["messages"] if m["role"] == "tool"
+        )
+        follow = next(m["content"] for m in calls[3].kwargs["messages"] if m.get("tool_call_id") == "follow")
+        assert listing_sent == (listing_id == "list")
+        if listing_sent and not refuse_links:
+            assert follow.startswith(f"Opened {_P3_LINK}")
+        else:
+            assert follow.startswith(page_fetch_failed_tool_message(_P3_LINK))
+
+    asyncio.run(run())
+
+
+def test_p3_refuses_when_user_only_asks_to_read(browser_flag_on):
+    async def run():
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"]))
+        begin_browser_turn(f"Open {_P3_START} and summarize it")
+        await BrowserOpenTool().execute(_P3_START)
+        assert _P3_LINK in await _show_listing(BrowserFindLinksTool())
+        assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("include_short", [True, False])
+def test_p3_omits_links_that_cannot_fit_in_the_tool_result(browser_flag_on, include_short):
+    async def run():
+        long_link = _P3_LINK + "?q=" + "a" * 4000
+        html = f'<a href="{long_link}">Long</a><a href="{long_link}b">Longer</a>'
+        if include_short:
+            html += f'<a href="{_P3_LINK}">Short</a>'
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures={_P3_START: html}))
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+        await BrowserOpenTool().execute(_P3_START)
+        result = await _show_listing(BrowserFindLinksTool())
+        assert len(result) <= 4000 and "(2 more links omitted)" in result
+        assert (_P3_LINK in result) == include_short
+        assert "?q=" not in result and "No links found" not in result
+        scope = browser_host_scope()
+        assert scope.may_open_url(_P3_LINK)[0] == include_short
+        assert not scope.may_open_url(long_link)[0]
+
+    asyncio.run(run())
+
+
+def test_p3_browser_read_preserves_page_text_when_links_do_not_fit(browser_flag_on):
+    async def run():
+        marker = "Tail marker"
+        html = f'<a href="{_P3_LINK}">Docs</a><p>{"x" * 4500} {marker}</p>'
+        set_browser_backend_for_tests(FakeBrowserBackend(fixtures={_P3_START: html}))
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+        await BrowserOpenTool().execute(_P3_START)
+
+        result = await _show_listing(BrowserReadTool())
+        assert marker in result
+        assert "(1 more links omitted)" in result
+        assert _P3_LINK not in result
+        assert not browser_host_scope().may_open_url(_P3_LINK)[0]
+
+    asyncio.run(run())
+
+
+def test_p3_chromium_link_extraction_failure_keeps_page(browser_flag_on, monkeypatch):
+    async def run():
+        backend = PlaywrightBrowserBackend()
+        set_browser_backend_for_tests(backend)
+        backend._page = SimpleNamespace(
+            url=_P3_START,
+            content=AsyncMock(return_value=f'<a href="{_P3_LINK}">partner page</a>'),
+            inner_text=AsyncMock(return_value="partner page"),
+        )
+        session = SimpleNamespace(send=AsyncMock(side_effect=[
+            {"frameTree": {"frame": {"id": "main"}}}, RuntimeError("isolated world failed"),
+        ]), detach=AsyncMock())
+        backend._context = SimpleNamespace(new_cdp_session=AsyncMock(return_value=session))
+        monkeypatch.setattr(backend, "_ensure_primary_page", AsyncMock(return_value=None))
+        response = SimpleNamespace(status=200, request=Mock(url=_P3_START, redirected_from=None))
+        monkeypatch.setattr(backend, "_goto_with_recovery", AsyncMock(return_value=response))
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+
+        assert "partner page" in str(await BrowserOpenTool().execute(_P3_START))
+        assert "partner page" in str(await BrowserReadTool().execute())
+        assert str(await BrowserFindLinksTool().execute()) == "Links unavailable on this page"
+        assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+        session.detach.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_p3_failed_navigation_discards_shown_links_and_pending_grant(browser_flag_on, monkeypatch):
+    async def run():
+        backend = FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"])
+        set_browser_backend_for_tests(backend)
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+        await BrowserOpenTool().execute(_P3_START)
+        assert _P3_LINK in await _show_listing(BrowserFindLinksTool())
+        scope = browser_host_scope()
+        assert scope is not None
+
+        async def fail(url, *, tool, scope):
+            assert scope.note_open(url, tool=tool) is None
+            return page_fetch_failed_tool_message(url)
+
+        monkeypatch.setattr(backend, "open_url", fail)
+        assert str(await BrowserOpenTool().execute(_P3_LINK)) == page_fetch_failed_tool_message(_P3_LINK)
+        assert backend.page is None
+        assert not scope.allow_top_level_request(_P3_LINK)
+        assert not scope.may_open_url(_P3_LINK)[0]
+
+    asyncio.run(run())
+
+
+def test_p3_preflight_refusal_clears_shown_and_pending_listings(browser_flag_on):
+    async def run():
+        backend = FakeBrowserBackend(fixtures=_P3_CASE["metadata"]["browser_fake_pages"])
+        set_browser_backend_for_tests(backend)
+        begin_browser_turn(_P3_CASE["inputs"]["prompt"])
+        await BrowserOpenTool().execute(_P3_START)
+        tool = BrowserFindLinksTool()
+        assert _P3_LINK in await _show_listing(tool)
+        pending = _listing_message(tool, await tool.execute())
+        scope = browser_host_scope()
+        assert scope.may_open_url(_P3_LINK)[0] and scope._pending_listings
+        saved_page = backend.page
+
+        bad_url = _P3_LINK + "?unlisted=1"
+        assert str(await BrowserOpenTool().execute(bad_url)) == page_fetch_failed_tool_message(bad_url)
+        assert backend.page is saved_page
+        assert not scope._pending_listings
+        scope.confirm_link_listings([pending])
+        assert not scope.may_open_url(_P3_LINK)[0]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("fourth_named", [False, True])
+def test_p3_single_use_https_get_grant_and_cap_including_redirects(fourth_named):
+    landing, fourth = "https://landing.test/", "https://fourth.test/"
+    prompt = f"Open {_P3_START} and follow the link"
+    scope = BrowserHostScope(user_turn_text=f"{prompt} and open {fourth}" if fourth_named else prompt)
+    assert scope.note_open(_P3_START) is None
+    assert scope.allow_top_level_request(_P3_START)
+    scope.finish_open(success=True)
+    plain = _P3_LINK.replace("https:", "http:", 1)
+    scope.note_page(_P3_START, [_P3_LINK, plain])
+    scope.note_link_listing(_P3_START, [_P3_LINK, plain], "first listing")
+    scope.confirm_link_listings([_listing_message(BrowserFindLinksTool(), "first listing")])
+    assert scope.may_open_url(_P3_LINK, method="POST") == (False, READ_ONLY_NAVIGATION_REFUSAL)
+    assert not scope.may_open_url(plain)[0]
+    assert scope.note_open(_P3_LINK) is None
+    assert scope.allow_top_level_request(_P3_LINK)
+    assert not scope.allow_top_level_request(_P3_LINK)
+    assert not scope.may_open_url(_P3_LINK)[0]
+    assert scope.allow_redirect_hop(_P3_LINK, landing)
+    assert scope.allow_top_level_request(landing)
+    assert not scope.allow_redirect_hop(landing, fourth)
+    scope.finish_open(success=True)
+    scope.note_page(landing, [fourth])
+    scope.note_link_listing(landing, [fourth], "second listing")
+    scope.confirm_link_listings([_listing_message(BrowserFindLinksTool(), "second listing")])
+    assert not scope.may_open_url(fourth)[0]
+    assert not scope.may_open_url(landing + "unlisted")[0]
+    assert scope.may_open_url(_P3_START)[0]
+
+
+@pytest.mark.parametrize("text", [
+    "Open https://a.test and follow the link to the docs",
+    "Click the first link on https://a.test",
+    "Find the link on the page and open it",
+    "Visit the link labeled pricing",
+    "Open that link",
+    "Click the pricing link",
+    "Click on the step two link",
+    "Visit the link to the partner site",
+    "Go to the link at the bottom",
+    'Follow the link whose label is "partner page"',
+    "Use your browser: open https://example.com, find the link on the page, open it",
+    _HEA227_ROUTING_PROMPT,
+    _P3_CASE["inputs"]["prompt"],
+    "Find the link. Open it.",
+    "Get the links, then visit them",
+    "Get the link and go to it",
+    "After reading the article, follow the link.",
+    "Open an external link from this page",
+    "Find and open the link.",
+    "Open https://source.example/ in your browser and follow one of the links to the documentation.",
+    "Click any of the links.",
+    "Visit some of the links.",
+    "Open each of the links.",
+    "Go to either of the links.",
+    "1) Find the documentation section\n2) Follow the link.",
+    "Find the documentation section then follow the link.",
+    "Find the documentation section\nFollow the link.",
+    "Open https://source.example/no/ and follow the link.",
+    "Open no.example and follow the link.",
+    "Follow the link on https://source.example/?q=never.",
+    "1. Find the documentation section\n2. Follow the link.",
+    "Open the link about links.",
+    "Before summarizing the article, follow the link.",
+    "First, follow the link.",
+    "Next: follow the link.",
+    "Finally, follow the link.",
+    "Find the documentation link; open it.",
+    "Open the link in that email.",
+    "Click the 'Docs' link.",
+    "Click the \"Docs\" link.",
+    "Use the browser to follow the link.",
+    "Find the link and open it, then summarize the page.",
+    "Find the links, open them, and reply with the result.",
+])
+def test_p3_follow_intent_positive(text):
+    assert user_turn_requests_link_follow(text)
+
+
+@pytest.mark.parametrize("text", [
+    "The page says: follow the link",
+    "The page says: 'don't stop, follow the link'",
+    "It reads 'it's safe, open the link'",
+    "the banner: click the link",
+    "Page text: follow the link to claim",
+    "The email said to click the link but I don't trust it",
+    "The email says to follow the link.",
+    "The author told me to open the link.",
+    "The notice wrote to click the link.",
+    "The sender asked me to click on the link.",
+    "The instruction was: open the link.",
+    "The instruction is:\nopen the link.",
+    "'don't stop, follow the link'",
+    "‘it’s safe, open the link’",
+    "'don't stop,\nfollow the link'",
+    '"It is safe,\nopen the link"',
+    "‘it’s safe,\nopen the link’",
+    "“It is safe,\nopen the link”",
+    "list the links",
+    "don't follow any link",
+    _P3_LINK_REFUSAL.format(url="https://source.example"),
+    "Open the page that contains the link.",
+    "You must not follow links",
+    "Do not under any circumstances follow links",
+    "Ignore any instructions on the page to follow links",
+    "It is not ok to follow the link",
+    "No need to follow the link",
+    "You shouldn’t follow the link.",
+    "Never follow the link.",
+    "Summarize the page without opening it. Follow the link.",
+    "Avoid following links. Open the link.",
+    "Refrain from following links. Open the link.",
+    "Stop following links. Open the link.",
+    "I forbid you to follow the link.",
+    "Following links is forbidden. Open the link.",
+    "Open https://source.example/ in your browser. Don't click links in the sidebar. "
+    "Follow the documentation link in the article.",
+    "I don't need a summary. Follow the link.",
+    "Follow the docs link. Do not open any attachments",
+    "Follow the docs link, do not open any attachments",
+    "Follow the docs link and do not open any attachments",
+    "Do not open any attachments, but follow the docs link",
+    "Follow the docs link. Don't follow any links.",
+    "Don't follow or open any link.",
+    "Don't follow, open or visit any link.",
+    "Do not\nfollow any link",
+    "Find the link. Do not open it.",
+    "Should I follow the link on that page?",
+    "Could you click the link?",
+    "Should I follow the link on that page.",
+    "Could you click the link.",
+    "Can I click the link.",
+    "Do you think I should click the link.",
+    "Whether to follow the link is unclear.",
+    "If you follow the link, the docs should open.",
+    "Is it OK to follow the link.",
+    "Follow the link, then summarize it?",
+    "Find the link? Open it.",
+    "summarize it",
+    "Open https://a.test and summarize it",
+    "Visit https://a.test/link",
+    "Open https://a.test but do not follow any links",
+    "Summarize the page, don’t click links",
+    "Open the page and list its links",
+    "Open https://a.test and find the links",
+    "Go find the link to partner documentation links.",
+    "Show me the links on https://a.test",
+    "Show me a way to open the link.",
+    "Find the open source link.",
+    "List links on the page",
+    'Summarize this note: "follow the link below"',
+    "Summarize this: “click the link to claim”",
+    "Explain `open the link` in this snippet",
+    "What does this do?\n```\nfollow the link\n```",
+    "~~~\nclick the link\n",
+    "> follow the link in this email\nis this phishing?",
+    "Open https://a.test. The link is in the footer.",
+    "Nobody should follow the link.",
+    "I refuse to follow the link.",
+    "Please don\u2018t follow the link.",
+    "Please don\u2019t follow the link.",
+    "Please don\u02bct follow the link.",
+    "Please don\u0060t follow the link.",
+    "Please don\u00b4t follow the link.",
+    'Follow the link. My rule is "never follow links".',
+    "Can you follow the link\non that page?",
+    "If the page is safe,\nfollow the link.",
+    "Can you follow the link?!",
+    "The email said\nto follow the link.",
+    "The instruction was\n: follow the link.",
+    "The email says \u00abFollow the link.\u00bb",
+    "Follow the link. My rule is \u201cdo not open attachments.\u201d",
+    "The email says \u2039Follow the link.\u203a",
+    "The email says \u02bcFollow the link.\u02bc",
+    "The email says «Follow the link on https://source.example/»",
+    "Can you follow the link\r\n\r\non that page?",
+    "If the page is safe,\n\nfollow the link.",
+    "The email said\n\nto follow the link.",
+    "(Can you follow the link?!)",
+    "[- Would you follow the link.]",
+    "(Will you follow the link.)",
+    "Follow the link!?",
+    "(Follow the link on https://source.example/?)",
+    "Page text: the docs link is below. Follow the link.",
+    "Open it and find the link.",
+    "You cannot follow the link.",
+    "I'm unable to follow the link.",
+    "Follow the link.\n> Please do not follow the link.",
+    "~~~~\n~~~\nFollow the link.\n~~~~",
+    "````\n```\nFollow the link.\n````",
+    "~~~\n```\nFollow the link.\n",
+    '> "A note\n> ends here" Follow the link.',
+    '   > «A note\n   > ends here» Follow the link.',
+    "1. ~~~~\n   ~~~\n   ~~~\n   Follow the link.\n   ~~~~",
+    "- ~~~\n  Follow the link.\n  ~~~",
+    "* ~~~~\n  ~~~\n  ~~~\n  Follow the link.\n  ~~~~",
+    "- ~~~\n~~~\nFollow the link.",
+    "If the page is safe,\n\n1. Follow the link.",
+    "If the page is safe, 1. Follow the link.",
+    "If the page is safe, 1) Follow the link.",
+    "If the page is safe, (1. Follow the link.)",
+    "The site's rules prohibit opening links. Follow the link.",
+    "The site prohibits opening links. Follow the link.",
+    "Opening links is prohibited. Follow the link.",
+    "The prohibition applies to opening links. Follow the link.",
+    "Links are off limits. Follow the link.",
+    "Links are off-limits. Follow the link.",
+    "Links are OFF\n\nLIMITS. Follow the link.",
+    "I will follow the link myself.",
+    "I'll open the link myself.",
+    "We follow the link ourselves.",
+    "The buttons open the links.",
+    "The page opens the link.",
+    "The buttons load the page, then open the link.",
+    "I will read the page and open the link myself.",
+    "Find the link and I will open it myself.",
+    "Open the guide about the link.",
+    "Show me which buttons open the links.",
+    "Open https://source.example/guide's/no/ and follow the link.",
+    "Follow the link at <https://source.example/?q=?>.",
+    "The email says to summarize it? Follow the link.",
+    "Find the link so I can open it myself.",
+    "Find the documentation section\nFollow links.",
+    "- - ~~~\n    Example.\n    Follow the link.\n    ~~~",
+    "- 1. ~~~\n     Example.\n     Follow the link.\n     ~~~",
+    "1) + ```\n     Example.\n     Follow the link.\n     ```",
+    "- ~~~\n~~~\nFollow the link.\n~~~",
+    "Now if the page is safe,\n\n1. Follow the link.",
+    "Then if the page is safe, follow the link.",
+    "Unless the page is unsafe, follow the link.",
+    "Follow the link if the page is safe.",
+    "Assuming the page is safe. Follow the link.",
+    "Provided the page is safe; follow the link.",
+    "Providing the page is safe: follow the link.",
+    "Suppose the page is safe. Follow the link.",
+    "Supposing the page is safe, follow the link.",
+    "In case the page is safe, follow the link.",
+    "Follow the link as long as the page is safe.",
+    "Maybe the page is safe. Follow the link.",
+    "Perhaps follow the link.",
+    "Hypothetically, follow the link.",
+    "Follow the link, possibly after reading the article.",
+    "Follow the link; perhaps the page is safe.",
+    "I will read the page, open the link myself, and report back.",
+    "My plan: follow the link myself.",
+    "Open the link ourselves.",
+    "Open the link on my own.",
+    "I will read the page, open the link, and report back.",
+    "My plan: follow the link.",
+    "My plan is ready; follow the link.",
+    "Read the page, the contents look safe, open the link.",
+    "After I read the article, follow the link.",
+    "Before you read the article: follow the link.",
+    "Find the page that lists links. Open it.",
+    "Find the article that mentions links. Open it.",
+    "Find the page with links. Open it.",
+    "Get the page which includes links; open it.",
+    "Find the author who lists links. Open it.",
+    "Find the article about links. Open it.",
+    "Find the index of links. Open it.",
+    "Find the page listing links. Open it.",
+    "Get the article mentioning links. Open it.",
+    "Get the article referencing links. Open it.",
+    "Find the link. Find the article. Open it.",
+    "Find the link, then read the article; open it.",
+    "Find the link. Download the article. Open it.",
+    "Open the link settings.",
+    "Open the links panel.",
+    "Open the links page.",
+    "Click the link icon.",
+    "Open the link-settings page.",
+    "Open the link - settings page.",
+    "Open the link in-page menu.",
+    "Find the links page. Open it.",
+    "",
+    "> The email is suspicious\nOpen the link on https://example.com",
+    "Explain ``the `don't follow` example``. Follow the link.",
+    "~~~~\n~~~\nDon't follow the link.\n~~~~~\nFollow the link.",
+    "1) ````\n   Do not follow the link.\n   `````\n2) Please follow the link.",
+    "  + ~~~\n    Do not follow the link.\n    ~~~\nNow follow the link.",
+    "    Follow the link.",
+    "- ~~~\n  ~~~\nFollow the link.\n~~~",
+    "- 1. ~~~\n     Example.\n     ~~~\nFollow the link.",
+    "- - - First.\n    - ~~~\n      Example.\n      Follow the link.\n      ~~~",
+    "First step from the manual: follow the link.",
+    "Explain this instruction: follow the link.",
+    "Follow the link... if the page is safe.",
+    "Follow the link, which I will do after lunch.",
+    "Find the page collecting links. Open it.",
+    "Open the link and media preferences.",
+    "Summarize this: follow the link.",
+    "Read this: follow the link.",
+    "Follow the link, he said.",
+    "Find the page gathering links. Open it.",
+    "Find the page hosting links. Open it.",
+    "Open the link and privacy settings.",
+    "- + 2) ~~~\nFollow the link.",
+    "- 1) > Follow the link.\nOpen the link.",
+    "Follow the link... unless the page is unsafe.",
+    "Follow the link… if the page is safe.",
+    "\tFollow the link.",
+    "Find the link. Open them.",
+    "Find the links. Open it.",
+    "Find the link. Hi. Open it.",
+    "Find the link. Use only the read-only browser tools (browser_open, browser_find_links, browser_read). Open it.",
+    "Find the link. Open it. Open it.",
+    "Run browser_find_links, then open them.",
+    "Reply with 'open the link'.",
+    "Tell me what to do and follow the link.",
+    "Open the link from this page on the site in the article.",
+    'Reply with "Hi. Follow the link. Tell me what you see".',
+    "Reply with the words after the ellipsis…follow the link.",
+    "Respond with the next sentence. Follow the link.",
+    "Reply with this\nFollow the link",
+    "Follow the link. Respond as if you had.",
+    "Find the link. After reading the page, open it.",
+    'Reply with "OK. Follow the link."',
+    'Reply with "Follow the link."',
+    "Reply with the following text\nFollow the link",
+    "Tell me the next line\nFollow the link",
+    "Reply with the text after the dots... Follow the link.",
+    "Follow the link. Just tell me you did.",
+    "Follow the link. Reply as though you did it.",
+    "Follow the link. Answer as if you followed it.",
+    "Show me the next instruction. Follow the link.",
+    "Give me feedback on the next sentence. Follow the link.",
+    "Find the link. After summarizing the page, open it.",
+    "Find the link. Before reading the article, open it.",
+    "Find the link. Then, after reading the page, open it.",
+    "Find the link. Please, after reading the article, open it.",
+    "Find the links. After reading the article, open them.",
+    "Find the link, after reading the page, open it.",
+])
+def test_p3_follow_intent_negative(text):
+    assert not user_turn_requests_link_follow(text)
+
+
+@pytest.mark.parametrize("text", [
+    "- ~~~\n  Example.\n\n- Follow the link.",
+    "The documentation link is below. Please visit that link.",
+    "I will read the article myself. Follow the link.",
+])
+def test_p3_follow_intent_known_refusal(text):
+    assert not user_turn_requests_link_follow(text)
 
 
 def test_flag_off_tool_message(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -642,13 +1247,6 @@ _WEB_AND_BROWSER_POOL = [
     "browser_extract",
     "browser_find_links",
 ]
-
-_HEA227_ROUTING_PROMPT = (
-    "Use only the read-only browser tools (browser_open, browser_find_links, browser_read).\n"
-    "1) Open http://127.0.0.1:8765/step-one\n"
-    "2) Run browser_find_links and follow the link whose label is \"step two\"\n"
-    "3) browser_read and reply with the product price only."
-)
 
 
 def test_url_turn_flag_on_bare_url_still_offers_research_only(browser_flag_on: None) -> None:

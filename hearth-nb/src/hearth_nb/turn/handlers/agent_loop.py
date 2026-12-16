@@ -2,20 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 _log = logging.getLogger(__name__)
 
+from nanobot.agent.context_governance import ModelRequestState
 from nanobot.agent.hook import CompositeHook
 from nanobot.agent.runner import AgentRunSpec, AgentRunner
+from nanobot.providers.base import LLMResponse
 from nanobot.utils.llm_runtime import LLMRuntime
 
+from hearth_nb.browser.flags import nb_browser_enabled
+from hearth_nb.browser.runtime import browser_host_scope
 from hearth_nb.context_budget import effective_turn_budget_tokens, estimated_tokens_to_chars
 from hearth_nb.prompts.loader import (
     compose_hearth_system_prompt,
     estimate_turn_prompt_tokens,
     log_turn_system_prompt,
 )
+from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
 from hearth_nb.tools.registry import offered_tool_names
 from hearth_nb.turn.completion import cleanup_agent_loop_turn
 from hearth_nb.turn.context import TurnContext
@@ -27,6 +33,19 @@ from hearth_nb.why_command import record_why_for_completed_turn, record_why_hand
 async def _keep_history(messages: list[dict[str, Any]], summary: str | None) -> str | None:
     del messages, summary
     return None
+
+
+class HearthAgentRunner(AgentRunner):
+    async def _invoke_model(
+        self, spec: AgentRunSpec, state: ModelRequestState, kwargs: dict[str, Any],
+        *, record_timing: Callable[[LLMResponse], None] | None = None,
+    ) -> LLMResponse:
+        response = await super()._invoke_model(spec, state, kwargs, record_timing=record_timing)
+        # The prepared provider input excludes duplicates and offloaded results.
+        scope = browser_host_scope()
+        if scope is not None and response.finish_reason != "error":
+            scope.confirm_link_listings(kwargs["messages"])
+        return response
 
 
 class AgentLoopHandler:
@@ -51,6 +70,9 @@ class AgentLoopHandler:
         loop_token = bind_agent_event_loop(asyncio.get_running_loop())
         ctx.loop_token = loop_token
         hook = CompositeHook([integrity, tracing_hook])
+        runner_type = AgentRunner
+        if nb_browser_enabled() and not BROWSER_READ_INTENT_TOOLS.isdisjoint(registry.tool_names):
+            runner_type = HearthAgentRunner
         runtime = LLMRuntime.capture(
             ctx.provider,
             ctx.config.agents.defaults.model,
@@ -127,7 +149,7 @@ class AgentLoopHandler:
                     replay = replay_text_messages(ctx.prior_messages or (), system_prompt=composed)
             if replay:
                 messages[1:1] = replay
-            result = await AgentRunner().run(spec)
+            result = await runner_type().run(spec)
             if ctx.doc_view is not None and result.final_content:
                 from hearth_nb.documents.grounding import (
                     document_grounding_strict_retry_message,
@@ -159,7 +181,7 @@ class AgentLoopHandler:
                         workspace=ctx.config.workspace_path,
                         session_key="hearth-nb",
                     )
-                    result = await AgentRunner().run(retry_spec)
+                    result = await runner_type().run(retry_spec)
                     if result.final_content:
                         grounded, _ = enforce_document_answer_grounding(
                             result.final_content,

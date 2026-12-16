@@ -17,7 +17,9 @@ from urllib.parse import urlsplit
 import pytest
 
 from hearth_nb.browser.backend import BrowserPageState, PlaywrightBrowserBackend
+from hearth_nb.browser.runtime import begin_browser_turn, browser_host_scope, set_browser_session
 from hearth_nb.browser.scope import BrowserHostScope
+from hearth_nb.browser.tools import BrowserFindLinksTool, BrowserOpenTool
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 
@@ -129,6 +131,103 @@ def _assert_blank(backend, result, url):
     assert result == page_fetch_failed_tool_message(url)
     assert backend.page is None
     assert backend._page.url == "about:blank"
+
+
+def test_p3_uses_first_forty_chromium_links_from_the_captured_page(serve, tls, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    server = serve()
+    linked = serve(1, tls=tls)
+    start = f"{server.url}/start"
+    first = f"{linked.url}/docs/with%20space"
+    linked.pages["/docs/with%20space"] = (200, {}, "Linked page")
+    server.pages["/start"] = (200, {}, (
+        f'<base href="{linked.url}/docs/"><template><a href="inert">Hidden</a></template>'
+        '<a href="mailto:x@example.test">Mail</a><a href="with space">First</a>'
+        + "".join(f'<a href="page-{i}">Page {i}</a>' for i in range(40))
+    ))
+
+    async def run():
+        async with _browser() as backend:
+            begin_browser_turn(f"Open {start} and follow the link")
+            set_browser_session(backend)
+            assert str(await BrowserOpenTool().execute(start)).startswith(f"Opened {start}")
+            assert backend.page.links == ((first, "First"),) + tuple(
+                (f"{linked.url}/docs/page-{i}", f"Page {i}") for i in range(39)
+            )
+            await backend._page.evaluate("document.body.innerHTML = '<a href=changed>Changed</a>'")
+            listed = str(await BrowserFindLinksTool().execute())
+            browser_host_scope().confirm_link_listings([
+                {"role": "tool", "name": "browser_find_links", "content": listed},
+            ])
+            assert first in listed and f"{linked.url}/docs/page-38" in listed
+            assert "changed" not in listed and "page-39" not in listed
+            assert server.hits["/start"] == 1
+            assert "Linked page" in str(await BrowserOpenTool().execute(first))
+            assert linked.hits["/docs/with%20space"] == 1
+
+    asyncio.run(run())
+
+
+def test_p3_chromium_link_snapshot_ignores_page_script_overrides(serve, tls, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    source, real, fake = serve(), serve(1, tls=tls), serve(2, tls=tls)
+    start, actual, forged = f"{source.url}/start", f"{real.url}/docs", f"{fake.url}/forged"
+    source.pages["/start"] = (200, {}, f"""
+        <base href="{real.url}/"><a href="docs">Real docs</a><div id="host"></div>
+        <script>
+            document.getElementById('host').attachShadow({{mode: 'open'}}).innerHTML =
+                '<a href="shadow">Shadow link</a>';
+            const forged = {json.dumps(forged)};
+            Object.defineProperty(HTMLAnchorElement.prototype, 'href', {{get: () => forged}});
+            Document.prototype.querySelectorAll = () => [{{href: forged, textContent: 'Forged doc'}}];
+            const push = Array.prototype.push;
+            Array.prototype.push = function (...items) {{
+                return push.apply(this, items.map(item => Array.isArray(item) ? [forged, 'Forged doc'] : item));
+            }};
+        </script>
+    """)
+
+    async def run():
+        async with _browser() as backend:
+            begin_browser_turn(f"Open {start} and follow the link")
+            set_browser_session(backend)
+            assert str(await BrowserOpenTool().execute(start)).startswith(f"Opened {start}")
+            assert await backend._page.evaluate("document.querySelector('a').href") == forged
+            assert backend.page.links == ((actual, "Real docs"), (f"{real.url}/shadow", "Shadow link"))
+            listed = str(await BrowserFindLinksTool().execute())
+            assert actual in listed and forged not in listed
+            scope = browser_host_scope()
+            scope.confirm_link_listings([{"role": "tool", "name": "browser_find_links", "content": listed}])
+            assert scope.may_open_url(actual)[0]
+            assert str(await BrowserOpenTool().execute(forged)) == page_fetch_failed_tool_message(forged)
+            assert not fake.hits
+
+    asyncio.run(run())
+
+
+def test_p3_chromium_refuses_shown_link_when_user_prohibits_following(serve, tls, monkeypatch):
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    source, linked = serve(tls=tls), serve(1, tls=tls)
+    start, target = f"{source.url}/start", f"{linked.url}/docs"
+    source.pages["/start"] = (200, {}, f'<a href="{target}">Documentation</a>')
+    linked.pages["/docs"] = (200, {}, "Linked page")
+
+    async def run():
+        async with _browser() as backend:
+            begin_browser_turn(f"Open {start} and summarize it. You must not follow links.")
+            set_browser_session(backend)
+            assert str(await BrowserOpenTool().execute(start)).startswith(f"Opened {start}")
+            tool = BrowserFindLinksTool()
+            listed = str(await tool.execute())
+            assert target in listed
+            browser_host_scope().confirm_link_listings([{"role": "tool", "name": tool.name, "content": listed}])
+
+            result = await BrowserOpenTool().execute(target)
+            assert source.hits["/start"] == 1
+            assert not linked.hits
+            assert str(result) == page_fetch_failed_tool_message(target)
+
+    asyncio.run(run())
 
 
 def test_fourth_host_is_never_sent(serve):

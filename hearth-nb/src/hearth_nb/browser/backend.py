@@ -28,6 +28,7 @@ from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _NAV_TIMEOUT_MS = 25_000
 _MAX_PAGE_BYTES = 2_000_000
+_MAX_PAGE_LINKS = 40
 
 _TEST_BACKEND: BrowserBackend | None = None
 
@@ -37,6 +38,7 @@ class BrowserPageState:
     url: str
     html: str = ""
     text: str = ""
+    links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
 
 
 def _redirect_chain_urls(response: Any) -> list[str]:
@@ -86,10 +88,7 @@ def visible_text_from_html(html: str) -> str:
 
 def extract_links(url: str, html: str) -> list[tuple[str, str]]:
     parser = _LinkParser()
-    try:
-        parser.feed(html or "")
-    except Exception:  # noqa: BLE001
-        return []
+    parser.feed(html or "")
     out: list[tuple[str, str]] = []
     for href, label in parser.links:
         if not href or href.startswith("#"):
@@ -103,6 +102,8 @@ def extract_links(url: str, html: str) -> list[tuple[str, str]]:
 
 
 class BrowserBackend(ABC):
+    page: BrowserPageState | None = None
+
     @abstractmethod
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         ...
@@ -122,7 +123,7 @@ class FakeBrowserBackend(BrowserBackend):
         if self._post_blocks:
             self._post_blocks -= 1
             return READ_ONLY_NAVIGATION_REFUSAL
-        err = scope.note_open(url)
+        err = scope.note_open(url, tool=tool)
         if err:
             return err
         if not scope.allow_top_level_request(url):
@@ -140,7 +141,11 @@ class FakeBrowserBackend(BrowserBackend):
         if not html:
             html = f"<html><body><p>No fixture for {url}</p></body></html>"
         text = visible_text_from_html(html)
-        self.page = BrowserPageState(url=url, html=html, text=text)
+        try:
+            links = tuple(extract_links(url, html)[:_MAX_PAGE_LINKS])
+        except Exception:  # noqa: BLE001
+            links = None
+        self.page = BrowserPageState(url=url, html=html, text=text, links=links)
         return self.page
 
     async def close(self) -> None:
@@ -320,7 +325,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._scope = scope
         success = False
         try:
-            if scope.note_open(url):
+            if scope.note_open(url, tool=tool):
                 return page_fetch_failed_tool_message(url)
             boot = await self._ensure_primary_page()
             if boot:
@@ -355,7 +360,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
             text = await self._page.inner_text("body")
             text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
             final_url = str(self._page.url or current)
-            self.page = BrowserPageState(url=final_url, html=html, text=text)
+            links = await self._capture_links()
+            self.page = BrowserPageState(url=final_url, html=html, text=text, links=links)
             success = True
             return self.page
         except Exception:  # noqa: BLE001
@@ -366,6 +372,43 @@ class PlaywrightBrowserBackend(BrowserBackend):
             if not success:
                 self.page = None
                 await self._blank_page()
+
+    async def _capture_links(self) -> tuple[tuple[str, str], ...] | None:
+        try:
+            session = await self._context.new_cdp_session(self._page)
+            try:
+                frames = await session.send("Page.getFrameTree")
+                world = await session.send("Page.createIsolatedWorld", {
+                    "frameId": frames["frameTree"]["frame"]["id"],
+                })
+                snapshot = await session.send("Runtime.evaluate", {
+                    "contextId": world["executionContextId"],
+                    "returnByValue": True,
+                    "expression": """(limit => {
+                        const links = [];
+                        function collect(root) {
+                            for (const anchor of root.querySelectorAll('a[href]')) {
+                                const href = anchor.href;
+                                if (typeof href !== 'string' || !/^https?:[/][/]/.test(href)) continue;
+                                links.push([href, (anchor.textContent || '').trim().slice(0, 200)]);
+                                if (links.length === limit) return;
+                            }
+                            for (const element of root.querySelectorAll('*')) {
+                                if (element.shadowRoot) collect(element.shadowRoot);
+                                if (links.length === limit) return;
+                            }
+                        }
+                        collect(document);
+                        return links;
+                    })(%d)""" % _MAX_PAGE_LINKS,
+                })
+                if "exceptionDetails" not in snapshot:
+                    return tuple((href, label) for href, label in snapshot["result"]["value"])
+            finally:
+                await session.detach()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
     async def _blank_page(self) -> None:
         if self._primary_page_closed():
@@ -424,9 +467,22 @@ async def ensure_browser_page(
     scope: BrowserHostScope,
     url: str | None,
 ) -> BrowserPageState | str:
-    existing = getattr(backend, "page", None)
-    if existing is not None and not url:
-        return existing
-    if not url:
+    if url is None:
+        if backend.page is not None:
+            return backend.page
         return "TOOL_ERROR: browser_open must run before other browser tools"
-    return await backend.open_url(url, tool=tool, scope=scope)
+    # A refusal here leaves the already captured page available for inspection.
+    if not scope.may_open_url(url)[0]:
+        scope.finish_open(success=False)
+        return page_fetch_failed_tool_message(url)
+    committed = False
+    try:
+        state = await backend.open_url(url, tool=tool, scope=scope)
+        if isinstance(state, BrowserPageState):
+            scope.note_page(state.url, (href for href, _ in state.links or ()))
+            committed = True
+        return state
+    finally:
+        if not committed:
+            scope.finish_open(success=False)
+            backend.page = None

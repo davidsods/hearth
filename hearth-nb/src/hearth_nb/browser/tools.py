@@ -8,8 +8,8 @@ from typing import Any
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.browser.backend import (
+    BrowserPageState,
     ensure_browser_page,
-    extract_links,
     get_browser_backend,
     visible_text_from_html,
 )
@@ -20,6 +20,7 @@ from hearth_nb.browser.runtime import (
     browser_session,
     set_browser_session,
 )
+from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
@@ -30,6 +31,9 @@ _BROWSER_TOOL_NAMES = frozenset({
     "browser_extract",
     "browser_find_links",
 })
+
+# AgentRunner offloads results above 4,000 chars, showing only a preview to the model.
+_MODEL_RESULT_LIMIT = 4_000
 
 
 async def _session_for_turn() -> tuple[object | None, str | None]:
@@ -49,6 +53,36 @@ def _declared_hosts() -> tuple[str, ...]:
     if scope is None:
         return ()
     return tuple(sorted(scope.allowed_hosts()))
+
+
+def _list_page_links(state: BrowserPageState, scope: BrowserHostScope, *, text: str = "") -> str | None:
+    if not state.links:
+        return None
+    prefix = f"{text}\n\nLinks:\n" if text else ""
+    remaining = _MODEL_RESULT_LIMIT - len(wrap_browser_page_for_tool(state.url, "-")) + 1
+    remaining -= len(prefix)
+    max_notice = f"({len(state.links)} more links omitted)"
+    if remaining < len(max_notice):
+        if text:
+            return f"{wrap_browser_page_for_tool(state.url, text)}\n\n{max_notice}"
+        return max_notice
+    remaining -= len(max_notice) + 1
+    lines: list[str] = []
+    shown: list[str] = []
+    for href, label in state.links:
+        safe_label = " ".join(sanitize_document_text(label).split()) or "(link)"
+        line = f"- {safe_label}: {href}"
+        if len(line) + 1 > remaining or sanitize_document_text(line) != line:
+            continue
+        remaining -= len(line) + 1
+        lines.append(line)
+        shown.append(href)
+    if omitted := len(state.links) - len(shown):
+        lines.append(f"({omitted} more links omitted)")
+    body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
+    if shown:
+        scope.note_link_listing(state.url, shown, body)
+    return body
 
 
 class BrowserOpenTool(Tool):
@@ -104,13 +138,13 @@ class BrowserReadTool(Tool):
             return ToolResult(err)
         scope = browser_host_scope()
         assert scope is not None
-        page = getattr(session, "page", None)
-        url = page.url if page is not None else ""
         with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=url or None)
+            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=None)
         if isinstance(state, str):
             return ToolResult(state)
-        body = wrap_browser_page_for_tool(state.url, state.text)
+        body = _list_page_links(state, scope, text=sanitize_document_text(state.text))
+        if body is None:
+            body = wrap_browser_page_for_tool(state.url, state.text)
         return ToolResult(body)
 
 
@@ -141,10 +175,8 @@ class BrowserExtractTool(Tool):
             return ToolResult(err)
         scope = browser_host_scope()
         assert scope is not None
-        page = getattr(session, "page", None)
-        url = page.url if page is not None else ""
         with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=url or None)
+            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=None)
         if isinstance(state, str):
             return ToolResult(state)
         fragment = _extract_fragment(state.html, state.text, query=query, selector=selector)
@@ -175,22 +207,13 @@ class BrowserFindLinksTool(Tool):
             return ToolResult(err)
         scope = browser_host_scope()
         assert scope is not None
-        page = getattr(session, "page", None)
-        url = page.url if page is not None else ""
         with user_egress_tool(self.name, declared_hosts=_declared_hosts()):
-            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=url or None)
+            state = await ensure_browser_page(session, tool=self.name, scope=scope, url=None)
         if isinstance(state, str):
             return ToolResult(state)
-        links = extract_links(state.url, state.html)[:40]
-        if not links:
-            return ToolResult("No links found on the page.")
-        lines: list[str] = []
-        for href, label in links:
-            safe_label = sanitize_document_text(label or "") or "(link)"
-            safe_href = sanitize_document_text(href or "") or "[link]"
-            lines.append(f"- {safe_label}: {safe_href}")
-        body = wrap_browser_page_for_tool(state.url, "\n".join(lines))
-        return ToolResult(body)
+        if state.links is None:
+            return ToolResult("Links unavailable on this page")
+        return ToolResult(_list_page_links(state, scope) or "No links found on the page.")
 
 
 def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> str:

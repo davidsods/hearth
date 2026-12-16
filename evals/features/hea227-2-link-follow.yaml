@@ -2,6 +2,7 @@
 # The partner host is NOT named in the prompt; it is reachable only because the
 # user asked to follow a link and the exact href is on the page the browser returned.
 # HEA-285 P1: main-frame, redirect-hop and subresource requests are authorized before Chromium sends them.
+# HEA-285 P3: links are followable only when shown from the current page this turn.
 name: hea227-2-link-follow
 cases:
   - name: hea227-browser-link-follow-cross-host
