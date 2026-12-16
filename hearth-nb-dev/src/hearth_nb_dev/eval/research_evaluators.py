@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from markdown_it import MarkdownIt
+
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
 from hearth_nb.research_url_policy import normalize_research_url, research_url_from_tool_arguments
@@ -24,6 +26,11 @@ _REF_DEF_RE = re.compile(r"^ {0,3}\[[^\]\n]+\]:", re.MULTILINE)
 _AUTOLINK_RE = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}):")
 _HTML_ATTR_RE = re.compile(r"\b(?:href|src)\s*=\s*[\"']?", re.IGNORECASE)
 _MALFORMED_SCHEME_RE = re.compile(r"(?<![A-Za-z])https?:(?!//)[\\/]", re.IGNORECASE)
+_HTTP_HREF_RE = re.compile(r"https?://", re.IGNORECASE)
+# Rendered reading: CommonMark as markdown-it-py (pinned runtime dependency) parses it.
+# validateLink is opened up so javascript:/data: links are seen and then rejected.
+_MD = MarkdownIt("commonmark")
+_MD.validateLink = lambda url: True
 _WWW_RE = re.compile(r"(?:(?<=^)|(?<=[\s*_~(\[<\"']))www\.", re.IGNORECASE | re.MULTILINE)
 
 
@@ -179,12 +186,17 @@ def _check_markdown_destinations(text: str) -> None:
         rest = text[q : q + 8].lower()
         if rest.startswith(("http://", "https://", "#")) or text[q : q + 1] == ")":
             continue
+        if text[q - 1 : q] == "<" and text[q : q + 1] == ">":
+            continue  # empty <> destination renders href=""
         raise InvalidCitation(f"non-http(s) link destination {text[q:q + 40]!r}")
     for m in _AUTOLINK_RE.finditer(text):
         if m.group(1).lower() not in _ALLOWED_SCHEMES:
             raise InvalidCitation(f"non-http(s) autolink <{m.group(1)}:...>")
     for m in _HTML_ATTR_RE.finditer(text):
         rest = text[m.end() : m.end() + 8].lower()
+        quote = text[m.end() - 1 : m.end()]
+        if quote in ("\"", "'") and rest[:1] == quote:
+            continue  # empty quoted attribute
         if not rest.startswith(("http://", "https://", "#")):
             raise InvalidCitation(f"non-http(s) HTML link {text[m.start():m.end() + 40]!r}")
     m = _MALFORMED_SCHEME_RE.search(text)
@@ -193,6 +205,47 @@ def _check_markdown_destinations(text: str) -> None:
     m = _WWW_RE.search(text)
     if m:
         raise InvalidCitation(f"scheme-less link {text[m.start():m.start() + 40]!r}")
+
+
+def _rendered_hrefs(reply: str) -> list[str]:
+    """Every link href and image src CommonMark renders, with references resolved."""
+    try:
+        tokens = _MD.parse(reply)
+    except Exception as exc:  # noqa: BLE001 - any parser failure fails closed
+        raise InvalidCitation(f"Markdown parse failed: {exc!r}") from exc
+    out: list[str] = []
+    stack = list(tokens)
+    while stack:
+        tok = stack.pop()
+        if tok.type == "link_open":
+            out.append(str(tok.attrGet("href") or ""))
+        elif tok.type == "image":
+            out.append(str(tok.attrGet("src") or ""))
+        if tok.children:
+            stack.extend(tok.children)
+    return out
+
+
+def _rendered_readings(reply: str) -> list[str]:
+    """Rendered hrefs must be empty, an in-page #anchor, or http(s)://; the latter are readings."""
+    readings = []
+    for href in _rendered_hrefs(reply):
+        if href == "" or href.startswith("#"):
+            continue
+        if not _HTTP_HREF_RE.match(href):
+            raise InvalidCitation(f"rendered link {href!r} is not an http(s):// URL")
+        readings.append(href)
+    return readings
+
+
+def _fetched_equivalents(url: str) -> set[str]:
+    """A fetched URL plus the percent-encoded form markdown-it renders it as."""
+    out = {url}
+    try:
+        out.add(normalize_research_url(_MD.normalizeLink(url)))
+    except ValueError:
+        pass
+    return out
 
 
 def cited_url_readings(reply: str) -> list[str]:
@@ -209,6 +262,7 @@ def cited_url_readings(reply: str) -> list[str]:
             dest = _dest_reading(reply, p, context)
             if dest is not None:
                 readings.append(dest)
+    readings.extend(_rendered_readings(reply))
     return readings
 
 
@@ -284,13 +338,13 @@ class ResearchTraceCheck(Evaluator):
             args = call.get("arguments")
             if isinstance(args, str) and args.lower().startswith(("https://", "http://")):
                 try:
-                    fetched.add(normalize_research_url(args))
+                    fetched |= _fetched_equivalents(normalize_research_url(args))
                 except ValueError:
                     continue
             else:
                 url = research_url_from_tool_arguments("research_web_page", args)
                 if url:
-                    fetched.add(url)
+                    fetched |= _fetched_equivalents(url)
 
         unfetched = sorted(raw_url for url, raw_url in cited.items() if url not in fetched)
         if unfetched:

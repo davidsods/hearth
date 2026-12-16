@@ -402,3 +402,90 @@ def test_passing_replies_render_only_fetched_commonmark_links() -> None:
                 continue
             if destination and not destination.startswith("#"):
                 assert normalize_research_url(unquote(destination)) in fetched, (line, destination)
+
+
+_FAB_REL = "//fabricated.example/x"
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        pytest.param("[extra][id]\n\n> [id]: " + _FAB_REL, _FAB_REL, id="refdef-in-quote"),
+        pytest.param("[extra][id]\n\n- [id]: " + _FAB_REL, _FAB_REL, id="refdef-in-list"),
+        pytest.param("[extra][id]\n\n1. [id]: " + _FAB_REL, _FAB_REL, id="refdef-in-olist"),
+        pytest.param("[extra][id]\n\n1.  a\n\n    [id]: " + _FAB_REL, _FAB_REL, id="refdef-indented-in-list"),
+        pytest.param("[extra][id]\n\n- > [id]: " + _FAB_REL, _FAB_REL, id="refdef-quote-in-list"),
+        pytest.param("[extra][id]\n\n> - [id]: " + _FAB_REL, _FAB_REL, id="refdef-list-in-quote"),
+        pytest.param("[extra][a b]\n\n[a\nb]: " + _FAB_REL, _FAB_REL, id="refdef-multiline-label"),
+        pytest.param("[extra][a\\]b]\n\n[a\\]b]: " + _FAB_REL, _FAB_REL, id="refdef-escaped-bracket-label"),
+        pytest.param("![extra][id]\n\n> [id]: " + _FAB_REL + ' "t"', _FAB_REL, id="image-refdef-in-quote-title"),
+        pytest.param("# [s][1]\n\n> [1]: " + _FAB_REL, _FAB_REL, id="heading-refdef-in-quote"),
+        pytest.param("[extra][id]\n\n- > [id]: " + _AMBER + ".", _AMBER + ".", id="refdef-in-container-dotted"),
+        pytest.param("[extra][id]\n\n> [id]: mailto:x@fabricated.example", "mailto:x@fabricated.example", id="refdef-in-quote-mailto"),
+        pytest.param("[extra][id]\n\n> [id]: javascript:alert(1)", "javascript:alert(1)", id="refdef-in-quote-javascript"),
+        pytest.param("<https:fabricated.example/x>", "https:fabricated.example/x", id="autolink-https-no-slashes"),
+        pytest.param("<http:fabricated.example/x>", "http:fabricated.example/x", id="autolink-http-no-slashes"),
+        pytest.param("<HtTpS:fabricated.example/x>", "HtTpS:fabricated.example/x", id="autolink-mixed-case"),
+        pytest.param("<https:.fabricated.example>", "https:.fabricated.example", id="autolink-https-dot"),
+        pytest.param("| a |\n|---|\n| <https:fabricated.example/x> |", "https:fabricated.example/x", id="autolink-in-table"),
+        pytest.param("<x@fabricated.example>", "mailto:x@fabricated.example", id="email-autolink"),
+    ],
+)
+def test_rendered_link_in_any_container_must_be_fetched(line: str, named: str) -> None:
+    result = _evaluate(_report(_URLS) + "\n" + line, _fetch_calls(_URLS))
+    assert isinstance(result, EvaluationReason)
+    assert result.value is False
+    assert named in result.reason
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        pytest.param("[A][1]\n\n> [1]: " + _AMBER, id="refdef-in-quote-fetched"),
+        pytest.param("[A][1]\n\n- [1]: <" + _AMBER + ">", id="refdef-in-list-fetched"),
+        pytest.param("[extra](<>)", id="empty-angle-destination"),
+        pytest.param("[x][id]\n\n[id]: <>", id="empty-refdef-destination"),
+        pytest.param('<a href="">x</a>', id="empty-href"),
+        pytest.param("[top](#sources)", id="in-page-anchor"),
+    ],
+)
+def test_rendered_fetched_or_empty_links_pass(line: str) -> None:
+    assert _evaluate(_report(_URLS) + "\n" + line, _fetch_calls(_URLS)) is True
+
+
+def test_passing_replies_render_only_fetched_links_in_containers() -> None:
+    markdown_it = pytest.importorskip("markdown_it")
+    markdown = markdown_it.MarkdownIt("commonmark")
+    markdown.validateLink = lambda url: True
+    rng = random.Random(4592)
+    containers = ["", "> ", "> > ", "- ", "1. ", "- > ", "> - ", "1.  a\n\n    ", "# "]
+    destinations = [
+        _AMBER, _AMBER + ".", "<" + _AMBER + ">", "<>", "", _FABRICATED, _FAB_REL, "fabricated.example/x",
+        "https:fabricated.example/x", "mailto:x@fabricated.example", "javascript:alert(1)", "#sources",
+    ]
+    autolinks = ["<" + _AMBER + ">", "<https:fabricated.example/x>", "<x@fabricated.example>", "<" + _FABRICATED + ">"]
+    labels = ["id", "a b", "a\nb", "a\\]b"]
+    report = _report(_URLS)
+    calls = _fetch_calls(_URLS)
+    fetched = {normalize_research_url(url) for url in _URLS}
+    for _ in range(2_000):
+        label = rng.choice(labels)
+        if rng.random() < 0.6:
+            line = "[s][" + label + "]\n\n" + rng.choice(containers) + "[" + label + "]: " + rng.choice(destinations)
+        else:
+            line = rng.choice(containers) + rng.choice(autolinks)
+        reply = report + "\n\n" + line
+        if _evaluate(reply, calls) is not True:
+            continue
+        tokens = markdown.parse(reply)
+        while tokens:
+            token = tokens.pop()
+            tokens.extend(token.children or [])
+            if token.type == "link_open":
+                destination = token.attrGet("href")
+            elif token.type == "image":
+                destination = token.attrGet("src")
+            else:
+                continue
+            if destination and not destination.startswith("#"):
+                assert normalize_research_url(destination) in fetched, (line, destination)
