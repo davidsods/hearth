@@ -531,7 +531,6 @@ def test_move_unquoted_generic_title_asks_for_title(
     "Move Dentist from Thursday at 3 to tomorrow at 5pm",
     "Move Dentist to tomorrow and book lunch to Friday at 3pm",
     "Move Dentist to tomorrow. Book lunch to Friday at 3pm",
-    "Move Dentist to tomorrow and lunch to Friday at 3pm",
 ])
 def test_named_move_falls_through(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
@@ -543,6 +542,14 @@ def test_named_move_falls_through(
     assert not CalendarWriteEarlyHandler().match(ctx)
     assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
     assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
+
+
+def test_move_with_two_destinations_asks_for_exact_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend,
+) -> None:
+    _create(gate, backend, "Dentist")
+    ctx = _ctx("Move Dentist to tomorrow and lunch to Friday at 3pm", gate)
+    assert _move_reply_without_approval(ctx, gate) == MOVE_REFERENCE_QUESTION
 
 
 @pytest.mark.parametrize("text", [

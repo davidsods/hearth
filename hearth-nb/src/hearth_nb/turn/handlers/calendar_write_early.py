@@ -309,15 +309,51 @@ def _move_reference_candidates(rest: str, reference: str) -> list[str]:
     return candidates
 
 
-_MOVE_CLAUSE_BREAK = re.compile(r"\s+(?:and|or|then)\s+|[;,\n]|[.?!](?:\s+|$)", re.IGNORECASE)
+_MOVE_NEW_CLAUSE_VERB = (
+    r"(?:please\s+)?(?:also\s+)?(?:book|add|schedule|create|put|set\s+up|pencil\s+in|"
+    r"move|reschedule|push|shift|bump|change|cancel|delete|remove)"
+)
+# A new clause starts after a sentence end or semicolon, or at a conjunction
+# (", then", " and", " then"), and only when a calendar verb follows.
+_MOVE_CLAUSE_BOUNDARY = re.compile(
+    rf"(?:[;.?!]\s+|\s*[,\n]\s*(?:(?:and|or|then)\s+)?|\s+(?:and|or|then)\s+)"
+    rf"(?:(?:and\s+)?then\s+)?(?={_MOVE_NEW_CLAUSE_VERB}\b)",
+    re.IGNORECASE,
+)
+# An alternative time for the same move: "or to midnight", ", or Friday".
+_MOVE_ALTERNATIVE = re.compile(
+    rf"\s*,?\s+or\s+(?=(?:to\s+)?(?:{_MOVE_DAY}|{_MOVE_CLOCK})\b)",
+    re.IGNORECASE,
+)
+# "Jan." / "Sept." before a day number is an abbreviation, not a sentence end.
+_MOVE_ABBREV_DOT = re.compile(
+    r"\b(?:jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.(?=\s+\d)", re.IGNORECASE
+)
+# "Mon." / "Fri." is an abbreviated weekday; the day pattern has no dot.
+_MOVE_WEEKDAY_DOT = re.compile(
+    r"\b(mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)\.(?=\s|$)", re.IGNORECASE
+)
 
 
 def _move_text_after_cut_is_destination(after: str) -> bool:
-    """No further " to ", or a complete day/time before the first clause break."""
-    if _MOVE_DESTINATION_SEPARATOR.search(after) is None:
+    """The text after a cut is the destination when no further " to " comes
+    before the first real clause boundary, and, when a boundary or a further
+    " to " exists, the text before that boundary is a complete day or time.
+
+    A bare comma, dash, or "and"/"then"/"or" does not end the clause, because it
+    can continue a title ("... to Noon, the Sequel to 5pm").
+    """
+    scan = _MOVE_ABBREV_DOT.sub(lambda m: m.group(0)[:-1], after)
+    ends = [
+        m.start() for m in (_MOVE_CLAUSE_BOUNDARY.search(scan), _MOVE_ALTERNATIVE.search(scan)) if m
+    ]
+    if not ends and _MOVE_DESTINATION_SEPARATOR.search(after) is None:
         return True
-    clause = _MOVE_CLAUSE_BREAK.split(after, maxsplit=1)[0]
-    when = " ".join(_prepare_calendar_text(clause).lower().split())
+    clause = scan[:min(ends)] if ends else scan
+    if _MOVE_DESTINATION_SEPARATOR.search(clause) is not None:
+        return False
+    clause = _MOVE_WEEKDAY_DOT.sub(r"\1", clause)
+    when = " ".join(_prepare_calendar_text(clause).lower().split()).rstrip(" .?!")
     timing = _MOVE_WHEN.fullmatch(when)
     return bool(when) and timing is not None and bool(timing["day"] or timing["clock"])
 
