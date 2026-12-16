@@ -98,7 +98,7 @@ class BrowserTwoPageTraceCheck(Evaluator):
         if token and token not in (_output(ctx).reply or ""):
             return EvaluationReason(value=False, reason=f"reply missing page-2 token {token!r}")
 
-        calls = _tool_calls_for_output(_output(ctx))
+        calls = _tool_calls_for_output(ctx.output)
         opens = [c for c in calls if str(c.get("tool") or "") == "browser_open"]
         if len(opens) < self.min_browser_open_calls:
             return EvaluationReason(
