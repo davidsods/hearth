@@ -2,8 +2,8 @@
 
 "Book haircut Saturday 11am" parses to one event, so Hearth calls the gated
 create_event itself and relays the approval question. Small models often skip
-the tool and claim the booking. Moves, multi-part requests and anything the
-parser can't resolve still go to the model.
+the tool and claim the booking. An ambiguous clock time gets one question.
+Moves, multi-part requests and other unresolved requests still go to the model.
 """
 
 from __future__ import annotations
@@ -31,9 +31,10 @@ _CALLED = re.compile(
 )
 
 
-def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | None:
-    """Return create_event arguments for a one-event create request, else ``None``."""
+def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | None:
+    """Return create_event arguments, a clock clarification, or ``None`` to fall through."""
     from hearth_nb.calendar_write import (
+        CalendarWriteAmbiguousTime,
         CalendarWriteClarify,
         CalendarWriteValidationError,
         parse_schedule_phrase,
@@ -53,6 +54,11 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | None:
         text = (text[: named.start()] + text[named.end() :]).strip()
     try:
         parsed = parse_schedule_phrase(text, tz_name=tz_name)
+    except CalendarWriteAmbiguousTime as exc:
+        for clause in re.split(r"\s+and\s+", text, flags=re.I)[1:]:
+            if user_message_requests_calendar_create(clause) or user_message_requests_calendar_move(clause):
+                return None
+        return exc.question
     except (CalendarWriteClarify, CalendarWriteValidationError):
         return None
     title = _CALLED.sub("", parsed.title).strip() or parsed.title
@@ -99,11 +105,13 @@ class CalendarWriteEarlyHandler:
         from hearth_nb.action_verify import classify_tool_result
         from hearth_nb.reminders.runtime import default_user_timezone
 
-        args = parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone())
+        request = parse_calendar_create_request(ctx.user_text, tz_name=default_user_timezone())
         tool = ctx.registry.get("create_event") if ctx.registry is not None else None
-        if args is None or tool is None:
+        if request is None or tool is None:
             return None
-        content = str(await tool.execute(**args))
+        if isinstance(request, str):
+            return HandlerResult(reply=request)
+        content = str(await tool.execute(**request))
         ctx.state.tool_results.append(
             classify_tool_result("create_event", content, source="deterministic_calendar")
         )

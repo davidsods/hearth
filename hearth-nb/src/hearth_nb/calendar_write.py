@@ -69,6 +69,10 @@ class CalendarWriteClarify(Exception):
         self.question = question
 
 
+class CalendarWriteAmbiguousTime(CalendarWriteClarify):
+    """The request gives a clock time without a meridiem."""
+
+
 @dataclass(frozen=True)
 class CalendarWriteRequest:
     start: datetime
@@ -412,6 +416,20 @@ def _merged_request_after_update(
 _SCHEDULE_VERBS = re.compile(
     r"\b(?:put|add|schedule|book|set up|create|make)\b", re.I
 )
+_CLOCK_DAY = "|".join((
+    r"\b(?:today|tomorrow|" + "|".join(_WD) + r")\b",
+    _RE_NEXT_WEEK.pattern,
+    _RE_NAMED_MONTH_DAY.pattern,
+    _RE_SLASH_DATE.pattern,
+    _RE_THE_ORDINAL.pattern,
+))
+_AMBIGUOUS_CLOCK = re.compile(
+    rf"(?:\bat\s+|(?P<day>{_CLOCK_DAY})\s+)"
+    r"(?:0?[1-9]|1[0-2])(?::[0-5]\d)?"
+    rf"(?=\s*(?:$|[?!,]|\.(?!\d))|\s+(?:at|on|in|to|for|please)\b|\s+(?:{_CLOCK_DAY})"
+    r"|\s+(?P<conjunction>and|or)\b)",
+    re.I,
+)
 
 
 def _next_weekday(day_index: int, ref: date) -> date:
@@ -572,6 +590,15 @@ def parse_schedule_phrase(
         raise CalendarWriteClarify(_CLARIFY_DAY)
     clock = _parse_clock(prepared)
     if clock is None:
+        ambiguous = _AMBIGUOUS_CLOCK.search(prepared)
+        if ambiguous and not ambiguous["conjunction"]:
+            without_clock = (
+                prepared[: ambiguous.start()]
+                + (ambiguous["day"] or "")
+                + prepared[ambiguous.end() :]
+            )
+            if _sanitize_calendar_field(_extract_title(without_clock)) not in (None, "Event"):
+                raise CalendarWriteAmbiguousTime(_CLARIFY_TIME)
         raise CalendarWriteClarify(_CLARIFY_TIME)
     hour, minute = clock
     start = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
