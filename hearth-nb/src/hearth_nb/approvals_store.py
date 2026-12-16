@@ -7,6 +7,8 @@ import os
 import secrets
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -191,6 +193,11 @@ class ApprovalRow:
     extra: dict[str, Any]
 
 
+def approval_deadline_elapsed(row: ApprovalRow) -> bool:
+    deadline, now = _parse_iso(row.expires_at), _utc_now()
+    return now > deadline or (now == deadline and row.tool in CALENDAR_APPROVAL_TOOLS)
+
+
 def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
     args = json.loads(str(raw["args_json"]))
     if not isinstance(args, dict):
@@ -255,6 +262,21 @@ class ApprovalsStore:
         else:
             with self._lock:
                 _run()
+
+    @contextmanager
+    def supersede_calendar_on_legacy_save(self, chat_id: str) -> Iterator[None]:
+        """Invalidate calendar approvals in the shared SQLite write for a legacy request."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?)",
+                (
+                    ApprovalStatus.DENIED.value,
+                    str(chat_id),
+                    ApprovalStatus.PENDING.value,
+                    *CALENDAR_APPROVAL_TOOLS,
+                ),
+            )
+            yield
 
     def _legacy_upsert_pending(
         self,
@@ -492,7 +514,7 @@ class ApprovalsStore:
     def _expire_if_needed(self, row: ApprovalRow, *, locked: bool = False) -> ApprovalRow:
         if row.status != ApprovalStatus.PENDING.value:
             return row
-        if _parse_iso(row.expires_at) >= _utc_now():
+        if not approval_deadline_elapsed(row):
             return row
 
         def _mark() -> None:
@@ -500,7 +522,8 @@ class ApprovalsStore:
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.EXPIRED.value, row.id, ApprovalStatus.PENDING.value),
             )
-            self._legacy_clear_chat(row.chat_id, locked=True)
+            if row.tool not in CALENDAR_APPROVAL_TOOLS:
+                self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
 
         if locked:
@@ -571,7 +594,7 @@ class ApprovalsStore:
     def mark_executed(self, approval_id: str, outcome_message: str) -> bool:
         with self._lock:
             row = self._conn.execute(
-                "SELECT chat_id FROM approvals WHERE id=?", (str(approval_id),)
+                "SELECT chat_id, tool FROM approvals WHERE id=?", (str(approval_id),)
             ).fetchone()
             cur = self._conn.execute(
                 "UPDATE approvals SET status=?, outcome_message=? WHERE id=? AND status=?",
@@ -585,7 +608,7 @@ class ApprovalsStore:
             if cur.rowcount != 1:
                 self._conn.commit()
                 return False
-            if row is not None:
+            if row is not None and row["tool"] not in CALENDAR_APPROVAL_TOOLS:
                 self._legacy_clear_chat(str(row["chat_id"]), locked=True)
             self._conn.commit()
             return True
@@ -621,7 +644,8 @@ class ApprovalsStore:
             if cur.rowcount != 1:
                 self._conn.commit()
                 return "gone", self.get_by_id(approval_id)
-            self._legacy_clear_chat(row.chat_id, locked=True)
+            if row.tool not in CALENDAR_APPROVAL_TOOLS:
+                self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
             return "ok", self.get_by_id(row.id)
 

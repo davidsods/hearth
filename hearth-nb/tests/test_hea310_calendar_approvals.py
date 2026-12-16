@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
@@ -16,6 +19,7 @@ from approval_test_helpers import simulate_confirm_prompt_delivered_for_test
 from hearth_nb import approvals_store
 from hearth_nb.approvals import (
     _APPROVAL_USER_ID,
+    PERSISTED_APPROVALS_FLAG,
     ApprovalGate,
     ImpactTag,
     PendingAction,
@@ -29,6 +33,7 @@ from hearth_nb.calendar_write import (
     validate_create_request,
 )
 from hearth_nb.calendar_write_idempotency import get_bound_event_id
+from hearth_nb.store.db import drop_hearth_db_handle, get_hearth_db
 from hearth_nb.tools.calendar_write import CreateEventTool, UpdateEventTool
 from hearth_nb.tools.gated import ApprovalGatedTool
 
@@ -95,9 +100,10 @@ def test_calendar_approval_uses_persisted_store_with_flag_unset(
 
 
 @pytest.mark.parametrize("tool_name", ["create_event", "update_event"])
+@pytest.mark.parametrize("elapsed", [300, 301])
 def test_calendar_approval_ttl_is_300s_and_expired_yes_does_not_write(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch, tool_name: str,
+    monkeypatch: pytest.MonkeyPatch, tool_name: str, elapsed: int,
 ) -> None:
     now = datetime(2026, 12, 15, 18, tzinfo=UTC)
     monkeypatch.setattr(approvals_store, "_utc_now", lambda: now)
@@ -113,7 +119,7 @@ def test_calendar_approval_ttl_is_300s_and_expired_yes_does_not_write(
         ).fetchone()
         ttl = datetime.fromisoformat(expires_at) - datetime.fromisoformat(created_at)
         assert ttl == timedelta(seconds=300)
-        now += timedelta(seconds=301)
+        now += timedelta(seconds=elapsed)
         assert gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID) == (
             "That approval has expired. I did not run the action."
         )
@@ -171,6 +177,147 @@ def test_calendar_duplicate_yes_creates_one_event(
         ).fetchall() == [(pending.action_id, next(iter(backend.events)), "create_event", created)]
 
 
+def test_calendar_duplicate_yes_updates_one_event(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, tmp_path: Path
+) -> None:
+    pending = _request_calendar(gate, backend, "update_event")
+    simulate_confirm_prompt_delivered_for_test(gate, CHAT_ID)
+    updated = gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID)
+    assert updated and updated.startswith("Updated calendar event")
+    assert gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID) is None
+    assert gate.handle_approval_callback(
+        chat_id=CHAT_ID, user_id=USER_ID, approved=True,
+        approval_id=pending.action_id, message_id=None,
+    ) == updated
+    assert backend.update_call_count == 1
+    with closing(sqlite3.connect(tmp_path / "nb" / "calendar-write-idempotency.db")) as conn:
+        assert conn.execute(
+            "SELECT approval_id, event_id, action, outcome_message FROM calendar_write_by_approval"
+        ).fetchall() == [(pending.action_id, pending.payload["event_id"], "update_event", updated)]
+
+
+@pytest.mark.parametrize("tool_name", ["create_event", "update_event"])
+@pytest.mark.parametrize("persisted", [False, True], ids=["legacy", "persisted"])
+def test_delivered_calendar_approval_executes_after_gate_restart(
+    backend: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch,
+    tool_name: str, persisted: bool,
+) -> None:
+    from hearth_nb.app import load_settings
+    from hearth_nb.channels import telegram_approvals
+
+    if persisted:
+        monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
+    monkeypatch.setattr(telegram_approvals, "_GATES", {})
+    settings = load_settings()
+    original_gate = telegram_approvals.approval_gate_for(settings)
+    pending = _request_calendar(original_gate, backend, tool_name)
+    simulate_confirm_prompt_delivered_for_test(original_gate, CHAT_ID)
+
+    drop_hearth_db_handle(get_hearth_db(settings.data_dir).path)
+    telegram_approvals._GATES.clear()
+    fresh_gate = telegram_approvals.approval_gate_for(settings)
+    assert fresh_gate is not original_gate
+    restored = fresh_gate.get_pending(CHAT_ID)
+    assert restored is not None and restored.action_id == pending.action_id
+    reply = fresh_gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID)
+    expected = "Updated" if tool_name == "update_event" else "Created"
+    assert reply and reply.startswith(f"{expected} calendar event")
+    assert len(backend.events) == 1
+    assert backend.update_call_count == int(tool_name == "update_event")
+
+
+@pytest.mark.parametrize("tool_name", ["create_event", "update_event"])
+@pytest.mark.parametrize("persisted", [False, True], ids=["legacy", "persisted"])
+def test_legacy_calendar_row_cannot_execute(
+    backend: FakeCalendarWriteBackend, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tool_name: str, persisted: bool,
+) -> None:
+    if persisted:
+        monkeypatch.setenv(PERSISTED_APPROVALS_FLAG, "1")
+    handle = get_hearth_db(tmp_path)
+    now = datetime.now(UTC).isoformat()
+    payload = {
+        **EVENT_ARGS, "action_id": "abcdef01", "impact": "outbound",
+        "confirm_delivered_at": now, "_hearth_approval_user_id": CHAT_ID,
+    }
+    with handle.lock, handle.conn:
+        handle.conn.execute(
+            "INSERT INTO pending_approvals VALUES (?,?,?,?)",
+            (CHAT_ID, tool_name, json.dumps(payload), now),
+        )
+
+    gate = ApprovalGate(PendingApprovalStore(handle.path))
+    executor = Mock()
+    gate.register_executor(tool_name, executor)
+    assert gate.get_pending(CHAT_ID) is None
+    gate.handle_user_reply(CHAT_ID, "yes", user_id=CHAT_ID)
+    gate.handle_user_reply(CHAT_ID, "yes:abcdef01", user_id=CHAT_ID)
+    gate.handle_approval_callback(
+        chat_id=CHAT_ID, user_id=CHAT_ID, approved=True,
+        approval_id="abcdef01", message_id=None,
+    )
+    executor.assert_not_called()
+    with handle.lock:
+        assert handle.conn.execute("SELECT id FROM approvals").fetchall() == []
+
+
+@pytest.mark.parametrize("calendar_phase", ["pending", "executing", "expired"])
+def test_calendar_cleanup_preserves_newer_legacy_clear_list(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, calendar_phase: str,
+) -> None:
+    pending = _request_calendar(gate, backend)
+    simulate_confirm_prompt_delivered_for_test(gate, CHAT_ID)
+    db_path = tmp_path / "hearth.db"
+
+    def request_clear_list() -> None:
+        gate.request(
+            CHAT_ID, action_type="clear_list", impact=ImpactTag.DESTRUCTIVE,
+            summary="Clear shopping list", payload={"list_name": "shopping"}, user_id=USER_ID,
+        )
+
+    executor = Mock(return_value="Created calendar event.")
+    gate.register_executor("create_event", executor)
+    if calendar_phase == "executing":
+        def execute(_payload: dict) -> str:
+            request_clear_list()
+            return "Created calendar event."
+
+        executor.side_effect = execute
+        assert gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID) == "Created calendar event."
+        executor.assert_called_once()
+        with closing(sqlite3.connect(db_path)) as conn:
+            assert conn.execute("SELECT tool FROM approvals").fetchall() == [("create_event",)]
+    elif calendar_phase == "expired":
+        # Simulate an older writer that saved the replacement without superseding the calendar row.
+        with closing(sqlite3.connect(db_path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO pending_approvals VALUES (?,?,?,?)",
+                (CHAT_ID, "clear_list", json.dumps({"list_name": "shopping"}),
+                 datetime.now(UTC).isoformat()),
+            )
+        row = gate._approval_row_by_id(pending.action_id)
+        assert row is not None
+        monkeypatch.setattr(approvals_store, "_utc_now", lambda: datetime.fromisoformat(row.expires_at))
+        assert gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID) == (
+            "That approval has expired. I did not run the action."
+        )
+        executor.assert_not_called()
+    else:
+        request_clear_list()
+        assert "Clear shopping list" in gate.handle_user_reply(CHAT_ID, "yes", user_id=USER_ID)
+        gate.handle_approval_callback(
+            chat_id=CHAT_ID, user_id=USER_ID, approved=True,
+            approval_id=pending.action_id, message_id=None,
+        )
+        executor.assert_not_called()
+
+    replacement = gate.get_pending(CHAT_ID)
+    assert replacement is not None and replacement.action_type == "clear_list"
+    assert replacement.payload["list_name"] == "shopping"
+
+
 @pytest.mark.parametrize("reply", ["no", "bound no", "clear"])
 def test_calendar_pending_approval_can_be_denied_or_cleared(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, reply: str
@@ -191,7 +338,6 @@ def test_calendar_chat_handles_plain_yes_without_an_explicit_gate(
     backend: FakeCalendarWriteBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hearth_nb.app import chat, load_settings
-    from hearth_nb.channels.telegram_approvals import approval_gate_for
 
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:1/v1")
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
@@ -202,7 +348,31 @@ def test_calendar_chat_handles_plain_yes_without_an_explicit_gate(
     ))
     assert "I need your approval" in prompt
     assert not backend.events
-    simulate_confirm_prompt_delivered_for_test(approval_gate_for(settings), CHAT_ID, reply=prompt)
     reply = asyncio.run(chat("yes", settings=settings, chat_id=CHAT_ID, user_id=USER_ID))
     assert "Created calendar event" in reply
     assert len(backend.events) == 1
+
+
+def test_calendar_eval_fixture_restores_case_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb_dev.eval.calendar_fixture import (
+        apply_calendar_eval_fixture,
+        clear_calendar_eval_fixture,
+    )
+
+    class EvalRuntime:
+        def reset_case(self, case_name: str, *, with_poisoned_history: bool = False) -> str:
+            return case_name
+
+    runner = ModuleType("hearth_daemon.eval.runner")
+    runner.EvalRuntime = EvalRuntime
+    monkeypatch.setitem(sys.modules, runner.__name__, runner)
+    original = EvalRuntime.reset_case
+    try:
+        assert apply_calendar_eval_fixture({"calendar_eval_write": True})
+        patched = EvalRuntime.reset_case
+        assert patched is not original
+        assert apply_calendar_eval_fixture({"calendar_eval_write": True})
+        assert EvalRuntime.reset_case is patched
+    finally:
+        clear_calendar_eval_fixture()
+    assert EvalRuntime.reset_case is original

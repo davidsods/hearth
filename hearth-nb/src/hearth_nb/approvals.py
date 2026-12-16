@@ -25,6 +25,7 @@ from hearth_nb.approvals_store import (
     ApprovalsStore,
     ApprovalStatus,
     ClaimKind,
+    approval_deadline_elapsed,
 )
 from hearth_nb.flags import flag_env_value
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
@@ -830,7 +831,8 @@ class ApprovalGate:
                 user_id=user_id,
                 store=store,
             )
-        if not self._persisted:
+        # Side-store execution temporarily sets _persisted on a legacy gate.
+        if self._memory is not None:
             return self._legacy_request(
                 chat_id,
                 action_type=action_type,
@@ -924,7 +926,11 @@ class ApprovalGate:
             )
             if requires_confirm_delivery(action_type):
                 body["confirm_prompt"] = prompt
-        self._memory.save_pending_approval(chat_id, action_type, body)
+        if self._organize_store is None:
+            self._memory.save_pending_approval(chat_id, action_type, body)
+        else:
+            with self._organize_store.supersede_calendar_on_legacy_save(chat_id):
+                self._memory.save_pending_approval(chat_id, action_type, body)
         return prompt
 
     def _persisted_request(
@@ -1129,7 +1135,7 @@ class ApprovalGate:
         ):
             return _FORGED_MESSAGE
         uid = str(user_id or current_approval_user_id(chat_id))
-        if pending is not None:
+        if pending is not None and pending.action_type not in CALENDAR_APPROVAL_TOOLS:
             blocked = self._confirm_delivery_block_reply(
                 pending, user_id=uid, chat_id=str(chat_id)
             )
@@ -1143,7 +1149,8 @@ class ApprovalGate:
             checked = pending
 
             def _run() -> str:
-                uid = str(user_id or current_approval_user_id(chat_id))
+                if checked.action_type in CALENDAR_APPROVAL_TOOLS:
+                    return self._handle_bound_reply(chat_id, checked, "yes", user_id=uid)
                 return self._claim_pending(chat_id, checked, user_id=uid)
 
             return self._with_persisted_store(store, _run)
@@ -1260,6 +1267,15 @@ class ApprovalGate:
                 if not self._persisted:
                     return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
                 return self._handle_bound_reply(chat_id, pending, text, user_id=uid)
+        if (
+            not self._persisted
+            and pending is not None
+            and pending.action_type in CALENDAR_APPROVAL_TOOLS
+            and parse_confirmation(text) is True
+        ):
+            return self.execute_approved(
+                chat_id, user_id=user_id, expected_approval_id=pending.action_id
+            )
         if pending is not None and _side_store_binding(pending.action_type):
             store = self._approval_store_for(pending.action_type)
             if store is None:
@@ -1401,9 +1417,7 @@ class ApprovalGate:
             return _stale_approval_reply(pending) if pending else _FORGED_MESSAGE
         subject = pending if pending is not None else self._pending_from_row(row)
         if row.status == ApprovalStatus.PENDING.value:
-            from hearth_nb.approvals_store import _parse_iso, _utc_now
-
-            if _parse_iso(row.expires_at) < _utc_now():
+            if approval_deadline_elapsed(row):
                 kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
                     approval_id,
                     chat_id=str(chat_id),
@@ -1459,9 +1473,7 @@ class ApprovalGate:
             if not approved:
                 return self._deny_row(row, user_id=user_id)
             if row.status == ApprovalStatus.PENDING.value:
-                from hearth_nb.approvals_store import _parse_iso, _utc_now
-
-                if _parse_iso(row.expires_at) < _utc_now():
+                if approval_deadline_elapsed(row):
                     kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
                         bound_id,
                         chat_id=str(chat_id),
@@ -1493,9 +1505,7 @@ class ApprovalGate:
             )
         row = self._store.get_by_id(pending.action_id)  # type: ignore[union-attr]
         if row is not None and row.status == ApprovalStatus.PENDING.value:
-            from hearth_nb.approvals_store import _parse_iso, _utc_now
-
-            if _parse_iso(row.expires_at) < _utc_now():
+            if approval_deadline_elapsed(row):
                 kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
                     pending.action_id,
                     chat_id=str(chat_id),

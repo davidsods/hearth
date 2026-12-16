@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, time as dt_time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,6 +13,8 @@ from hearth_nb.calendar_read import (
     reset_calendar_backend_for_tests,
     set_calendar_backend_for_tests,
 )
+
+_restore_calendar_approval_reset: Callable[[], None] | None = None
 
 
 def _parse_event(item: Mapping[str, Any], *, tz: ZoneInfo) -> CalendarEvent:
@@ -76,11 +78,12 @@ def _apply_calendar_write_fixture(meta: Mapping[str, Any]) -> bool:
 
 
 def _install_calendar_eval_approval_reset() -> None:
+    global _restore_calendar_approval_reset
     from hearth_daemon.eval.runner import EvalRuntime
     from hearth_nb.store.db import lookup_hearth_handle
     from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
 
-    if getattr(EvalRuntime, "_calendar_eval_approval_reset", False):
+    if _restore_calendar_approval_reset is not None:
         return
     reset_case = EvalRuntime.reset_case
 
@@ -100,12 +103,19 @@ def _install_calendar_eval_approval_reset() -> None:
                     )
         return chat_id
 
+    def restore_reset_case() -> None:
+        EvalRuntime.reset_case = reset_case
+
     EvalRuntime.reset_case = reset_with_calendar_approvals
-    EvalRuntime._calendar_eval_approval_reset = True  # type: ignore[attr-defined]
+    _restore_calendar_approval_reset = restore_reset_case
 
 
 def clear_calendar_eval_fixture() -> None:
+    global _restore_calendar_approval_reset
     from hearth_nb.calendar_write import reset_calendar_write_backend_for_tests
 
     reset_calendar_backend_for_tests()
     reset_calendar_write_backend_for_tests()
+    if _restore_calendar_approval_reset is not None:
+        _restore_calendar_approval_reset()
+        _restore_calendar_approval_reset = None
