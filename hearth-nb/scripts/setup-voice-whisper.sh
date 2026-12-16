@@ -2,7 +2,13 @@
 # HEA-57: one-time Mac setup — whisper.cpp (MIT) via Homebrew; model via Hugging Face.
 set -euo pipefail
 MODEL_DIR="${HEARTH_NB_WHISPER_MODEL_DIR:-$HOME/.hearth/models}"
-MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-$MODEL_DIR/ggml-base.en.bin}"
+RAM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || true)"
+TIER_MODEL=ggml-base.en.bin
+# Match whisper_model_name_for_ram() and the HEA-46 24 GiB tier.
+if [[ "$RAM_BYTES" =~ ^[1-9][0-9]*$ ]] && (( RAM_BYTES >= 24 * 1024 * 1024 * 1024 )); then
+  TIER_MODEL=ggml-small.en.bin
+fi
+MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-$MODEL_DIR/$TIER_MODEL}"
 MODEL_NAME="${MODEL_FILE##*/}"
 
 # SHA-256 digests from the upstream Hugging Face LFS objects (HEA-295).
@@ -53,4 +59,10 @@ if ! command -v whisper-cli >/dev/null; then
   command -v brew >/dev/null || { echo "Install Homebrew first: https://brew.sh" >&2; exit 1; }
   brew install whisper-cpp
 fi
+printf 'RAM tier selects %s.\n' "$TIER_MODEL"
+perl -e '
+  my $bytes = -s $ARGV[0];
+  defined $bytes or die "Cannot read model size: $ARGV[0]\n";
+  printf "Model download size (%s): %d bytes (%.2f MiB).\n", $ARGV[1], $bytes, $bytes / 1048576;
+' -- "$MODEL_FILE" "$MODEL_NAME"
 printf '\nexport HEARTH_NB_VOICE_ENABLED=1\nexport HEARTH_NB_WHISPER_MODEL=%q\n' "$MODEL_FILE"
