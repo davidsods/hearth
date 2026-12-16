@@ -836,7 +836,7 @@ async def chat(
     if undo_immediate_reply is not None:
         await reset_prepare_turn_installations(ctx)
         _mark_direct_chat_confirm_delivered_if_outbound(
-            approval_gate,
+            ctx.approval_gate,
             chat_id,
             undo_immediate_reply,
             trace_channel=trace_channel,
@@ -851,7 +851,7 @@ async def chat(
             redact_send_history=approval_redact_send_history,
         )
         _mark_direct_chat_confirm_delivered_if_outbound(
-            approval_gate,
+            ctx.approval_gate,
             chat_id,
             reply,
             trace_channel=trace_channel,
@@ -866,7 +866,7 @@ async def chat(
     ctx.provider = provider
     reply = await run_chat_handler_pipeline(ctx)
     _mark_direct_chat_confirm_delivered_if_outbound(
-        approval_gate,
+        ctx.approval_gate,
         chat_id,
         reply,
         trace_channel=trace_channel,

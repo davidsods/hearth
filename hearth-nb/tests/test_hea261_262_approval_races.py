@@ -29,6 +29,16 @@ def _request_calendar(gate, title):
     return pending
 
 
+def _request_list_clear(gate, name):
+    gate.request(
+        CHAT_ID, action_type="clear_list", impact=ImpactTag.DESTRUCTIVE,
+        summary=name, payload={"list_name": name}, user_id=USER_ID,
+    )
+    pending = gate.get_pending(CHAT_ID)
+    assert pending is not None
+    return pending
+
+
 @pytest.fixture
 def legacy_gates(tmp_path, monkeypatch):
     monkeypatch.setenv(approvals.PERSISTED_APPROVALS_FLAG, "0")
@@ -47,9 +57,9 @@ def legacy_gates(tmp_path, monkeypatch):
 
 def test_hea261_concurrent_legacy_claim_executes_once(legacy_gates):
     first, second = legacy_gates
-    pending = _request_calendar(first, "Synthetic standup")
+    pending = _request_list_clear(first, "Synthetic list")
     assert first.mark_confirm_delivered(pending.action_id, chat_id=CHAT_ID, user_id=USER_ID)
-    executors = [Mock(return_value="Event created."), Mock(return_value="Event created.")]
+    executors = [Mock(return_value="List cleared."), Mock(return_value="List cleared.")]
     before_delete = Barrier(2, timeout=5)
 
     def wait_for_other_claim(sql):
@@ -70,24 +80,24 @@ def test_hea261_concurrent_legacy_claim_executes_once(legacy_gates):
         for gate in legacy_gates:
             gate._memory._conn.set_trace_callback(None)
     assert not before_delete.broken
-    assert replies.count("Event created.") == 1
+    assert replies.count("List cleared.") == 1
     assert [executor.call_count for executor in executors] == [
-        int(reply == "Event created.") for reply in replies
+        int(reply == "List cleared.") for reply in replies
     ]
     assert first.get_pending(CHAT_ID) is None
 
 
 def test_hea261_legacy_claim_leaves_replacement_pending(legacy_gates):
     first, writer = legacy_gates
-    original = _request_calendar(first, "Original event")
+    original = _request_list_clear(first, "Original list")
     assert first.mark_confirm_delivered(original.action_id, chat_id=CHAT_ID, user_id=USER_ID)
-    executor = Mock(return_value="Event created.")
+    executor = Mock(return_value="List cleared.")
     first.register_executor(original.action_type, executor)
     replacements = []
 
     def replace_before_delete(sql):
         if sql.startswith("DELETE FROM pending_approvals"):
-            replacements.append(_request_calendar(writer, "Replacement event"))
+            replacements.append(_request_list_clear(writer, "Replacement list"))
 
     first._memory._conn.set_trace_callback(replace_before_delete)
     try:
@@ -101,12 +111,12 @@ def test_hea261_legacy_claim_leaves_replacement_pending(legacy_gates):
 
 def test_hea261_legacy_delivery_cannot_restore_replaced_draft(legacy_gates, monkeypatch):
     first, writer = legacy_gates
-    original = _request_calendar(first, "Original event")
+    original = _request_list_clear(first, "Original list")
     record = ApprovalsStore.record_confirm_delivery
     replacements = []
 
     def replace_before_delivery_write(payload, delivered_at, message_ids):
-        replacements.append(_request_calendar(writer, "Replacement event"))
+        replacements.append(_request_list_clear(writer, "Replacement list"))
         return record(payload, delivered_at, message_ids)
 
     monkeypatch.setattr(

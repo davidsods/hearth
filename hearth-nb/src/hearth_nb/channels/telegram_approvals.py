@@ -28,6 +28,7 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             try_open_apple_reminders_approvals_store,
         )
         from hearth_nb.apple_reminders_turn import register_apple_reminders_gate_executor
+        from hearth_nb.calendar_write import nb_calendar_write_enabled
         from hearth_nb.tools.shortcuts import (
             nb_shortcuts_enabled,
             register_shortcut_gate_executor,
@@ -58,6 +59,13 @@ def approval_gate_for(settings: HearthSettings) -> ApprovalGate:
             gate, "_apple_reminders_store_unavailable", False
         ):
             register_apple_reminders_gate_executor(gate)
+        if nb_calendar_write_enabled():
+            from hearth_nb.tools.calendar_write import calendar_write_tools
+            from hearth_nb.tools.registry import wrap_tool
+
+            # Approval replies can arrive before a turn builds its tool registry.
+            for tool in calendar_write_tools():
+                wrap_tool(tool, gate=gate, chat_id="")
         from hearth_nb.skills.loader import register_skill_enable_executor, skills_enabled_from_env
 
         if skills_enabled_from_env():

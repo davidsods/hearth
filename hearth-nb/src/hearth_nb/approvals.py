@@ -19,7 +19,14 @@ from hearth_nb.approval_prompt import (
     approval_summary_for_gated_tool,
     format_gate_approval_prompt,
 )
-from hearth_nb.approvals_store import ApprovalRow, ApprovalsStore, ApprovalStatus, ClaimKind
+from hearth_nb.approvals_store import (
+    CALENDAR_APPROVAL_TOOLS,
+    ApprovalRow,
+    ApprovalsStore,
+    ApprovalStatus,
+    ClaimKind,
+    approval_deadline_elapsed,
+)
 from hearth_nb.flags import flag_env_value
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 from hearth_nb.store.migrate import apply_migrations
@@ -106,9 +113,10 @@ def _bound_confirmation_pattern() -> re.Pattern[str]:
     if persisted_approvals_enabled():
         return _BOUND_CONFIRMATION_PERSISTED
     from hearth_nb.apple_reminders import nb_apple_reminders_enabled
+    from hearth_nb.calendar_write import nb_calendar_write_enabled
     from hearth_nb.tools.shortcuts import nb_shortcuts_enabled
 
-    if nb_shortcuts_enabled() or nb_apple_reminders_enabled():
+    if nb_shortcuts_enabled() or nb_apple_reminders_enabled() or nb_calendar_write_enabled():
         return _BOUND_CONFIRMATION_PERSISTED
     return _BOUND_CONFIRMATION_LEGACY
 
@@ -150,7 +158,7 @@ def approvable_tool_names() -> frozenset[str]:
 
 
 def uses_bound_approval_id(action_type: str) -> bool:
-    if _organize_binding(action_type):
+    if _organize_binding(action_type) or action_type in CALENDAR_APPROVAL_TOOLS:
         return True
     if persisted_approvals_enabled():
         if action_type in approvable_tool_names():
@@ -191,6 +199,7 @@ def _legacy_bound_reply(action_type: str) -> bool:
         _run_shortcut_binding(action_type)
         or _apple_reminders_binding(action_type)
         or _organize_binding(action_type)
+        or action_type in CALENDAR_APPROVAL_TOOLS
     )
 
 
@@ -235,12 +244,8 @@ def should_block_undelivered_confirm(
 
 
 def _side_store_binding(action_type: str) -> bool:
-    """Tools that always use the shared persisted ApprovalsStore (organize + shortcuts)."""
-    return (
-        _organize_binding(action_type)
-        or _run_shortcut_binding(action_type)
-        or _apple_reminders_binding(action_type)
-    )
+    """Tools that use the shared persisted ApprovalsStore with the global flag off."""
+    return _legacy_bound_reply(action_type)
 
 
 def _approval_prompt_text(
@@ -538,10 +543,7 @@ class ApprovalGate:
         self._executors[action_type] = executor
 
     def has_pending(self, chat_id: str) -> bool:
-        if self._persisted:
-            return self._store.has_pending(str(chat_id))  # type: ignore[union-attr]
-        assert self._memory is not None
-        return self._memory.get_pending_approval(chat_id) is not None
+        return self.get_pending(chat_id) is not None
 
     def get_pending(self, chat_id: str) -> PendingAction | None:
         if self._organize_store is not None:
@@ -562,6 +564,8 @@ class ApprovalGate:
         if raw is None:
             return None
         action_type, payload = raw
+        if action_type in CALENDAR_APPROVAL_TOOLS:
+            return None
         try:
             impact = ImpactTag(str(payload.get("impact", ImpactTag.OUTBOUND.value)))
         except ValueError:
@@ -814,7 +818,21 @@ class ApprovalGate:
                 user_id=user_id,
                 store=store,
             )
-        if not self._persisted:
+        if action_type in CALENDAR_APPROVAL_TOOLS:
+            store = self._approval_store_for(action_type)
+            if store is None:
+                return "I can't save a calendar approval right now. I did not change your calendar."
+            return self._persisted_request(
+                chat_id,
+                action_type=action_type,
+                impact=impact,
+                summary=summary,
+                payload=payload,
+                user_id=user_id,
+                store=store,
+            )
+        # Side-store execution temporarily sets _persisted on a legacy gate.
+        if self._memory is not None:
             return self._legacy_request(
                 chat_id,
                 action_type=action_type,
@@ -889,7 +907,7 @@ class ApprovalGate:
             )
             body["confirm_prompt"] = prompt
         else:
-            if action_type in {"update_event", "apply_file_organize_plan"}:
+            if action_type == "apply_file_organize_plan":
                 body["action_id"] = secrets.token_hex(8)
             elif requires_confirm_delivery(action_type):
                 body["action_id"] = secrets.token_hex(8)
@@ -908,14 +926,11 @@ class ApprovalGate:
             )
             if requires_confirm_delivery(action_type):
                 body["confirm_prompt"] = prompt
-        self._memory.save_pending_approval(chat_id, action_type, body)
-        if action_type == "update_event":
-            from hearth_nb.calendar_write import reserve_calendar_update_approval
-
-            reserve_calendar_update_approval(
-                str(body.get("action_id") or ""),
-                str(body.get("event_id") or ""),
-            )
+        if self._organize_store is None:
+            self._memory.save_pending_approval(chat_id, action_type, body)
+        else:
+            with self._organize_store.supersede_calendar_on_legacy_save(chat_id):
+                self._memory.save_pending_approval(chat_id, action_type, body)
         return prompt
 
     def _persisted_request(
@@ -978,6 +993,10 @@ class ApprovalGate:
             from hearth_nb.apple_reminders import _APPROVAL_TTL_SECONDS
 
             ttl_seconds = _APPROVAL_TTL_SECONDS
+        if action_type in CALENDAR_APPROVAL_TOOLS:
+            from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
+
+            ttl_seconds = _CALENDAR_APPROVAL_TTL_SECONDS
         approval_id = store.insert_pending(
             tool=action_type,
             args=tool_args,
@@ -999,12 +1018,11 @@ class ApprovalGate:
             from hearth_nb.apple_reminders_idempotency import reserve_apple_reminder_approval
 
             reserve_apple_reminder_approval(approval_id)
-            final_prompt = _approval_prompt_text(
-                impact, description, replaced_summary=replaced, approval_id=approval_id
-            )
-            store.update_extra(approval_id, {**extra, "confirm_prompt": final_prompt})
-            return final_prompt
-        if _organize_binding(action_type):
+        if (
+            _organize_binding(action_type)
+            or action_type == "apple_reminders_add"
+            or action_type in CALENDAR_APPROVAL_TOOLS
+        ):
             final_prompt = _approval_prompt_text(
                 impact, description, replaced_summary=replaced, approval_id=approval_id
             )
@@ -1117,7 +1135,7 @@ class ApprovalGate:
         ):
             return _FORGED_MESSAGE
         uid = str(user_id or current_approval_user_id(chat_id))
-        if pending is not None:
+        if pending is not None and pending.action_type not in CALENDAR_APPROVAL_TOOLS:
             blocked = self._confirm_delivery_block_reply(
                 pending, user_id=uid, chat_id=str(chat_id)
             )
@@ -1131,7 +1149,8 @@ class ApprovalGate:
             checked = pending
 
             def _run() -> str:
-                uid = str(user_id or current_approval_user_id(chat_id))
+                if checked.action_type in CALENDAR_APPROVAL_TOOLS:
+                    return self._handle_bound_reply(chat_id, checked, "yes", user_id=uid)
                 return self._claim_pending(chat_id, checked, user_id=uid)
 
             return self._with_persisted_store(store, _run)
@@ -1248,6 +1267,15 @@ class ApprovalGate:
                 if not self._persisted:
                     return self._legacy_handle_plain_reply(chat_id, pending, text, user_id=uid)
                 return self._handle_bound_reply(chat_id, pending, text, user_id=uid)
+        if (
+            not self._persisted
+            and pending is not None
+            and pending.action_type in CALENDAR_APPROVAL_TOOLS
+            and parse_confirmation(text) is True
+        ):
+            return self.execute_approved(
+                chat_id, user_id=user_id, expected_approval_id=pending.action_id
+            )
         if pending is not None and _side_store_binding(pending.action_type):
             store = self._approval_store_for(pending.action_type)
             if store is None:
@@ -1389,9 +1417,7 @@ class ApprovalGate:
             return _stale_approval_reply(pending) if pending else _FORGED_MESSAGE
         subject = pending if pending is not None else self._pending_from_row(row)
         if row.status == ApprovalStatus.PENDING.value:
-            from hearth_nb.approvals_store import _parse_iso, _utc_now
-
-            if _parse_iso(row.expires_at) < _utc_now():
+            if approval_deadline_elapsed(row):
                 kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
                     approval_id,
                     chat_id=str(chat_id),
@@ -1447,9 +1473,7 @@ class ApprovalGate:
             if not approved:
                 return self._deny_row(row, user_id=user_id)
             if row.status == ApprovalStatus.PENDING.value:
-                from hearth_nb.approvals_store import _parse_iso, _utc_now
-
-                if _parse_iso(row.expires_at) < _utc_now():
+                if approval_deadline_elapsed(row):
                     kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
                         bound_id,
                         chat_id=str(chat_id),
@@ -1481,9 +1505,7 @@ class ApprovalGate:
             )
         row = self._store.get_by_id(pending.action_id)  # type: ignore[union-attr]
         if row is not None and row.status == ApprovalStatus.PENDING.value:
-            from hearth_nb.approvals_store import _parse_iso, _utc_now
-
-            if _parse_iso(row.expires_at) < _utc_now():
+            if approval_deadline_elapsed(row):
                 kind, _ = self._store.claim_for_execution(  # type: ignore[union-attr]
                     pending.action_id,
                     chat_id=str(chat_id),

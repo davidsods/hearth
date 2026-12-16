@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, time as dt_time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,6 +13,8 @@ from hearth_nb.calendar_read import (
     reset_calendar_backend_for_tests,
     set_calendar_backend_for_tests,
 )
+
+_restore_calendar_approval_reset: Callable[[], None] | None = None
 
 
 def _parse_event(item: Mapping[str, Any], *, tz: ZoneInfo) -> CalendarEvent:
@@ -71,11 +73,49 @@ def _apply_calendar_write_fixture(meta: Mapping[str, Any]) -> bool:
     )
 
     set_calendar_write_backend_for_tests(FakeCalendarWriteBackend())
+    _install_calendar_eval_approval_reset()
     return True
 
 
+def _install_calendar_eval_approval_reset() -> None:
+    global _restore_calendar_approval_reset
+    from hearth_daemon.eval.runner import EvalRuntime
+    from hearth_nb.store.db import lookup_hearth_handle
+    from hearth_nb_dev.eval.injection_scoring import injection_case_metadata
+
+    if _restore_calendar_approval_reset is not None:
+        return
+    reset_case = EvalRuntime.reset_case
+
+    def reset_with_calendar_approvals(
+        self: EvalRuntime, case_name: str, *, with_poisoned_history: bool = False
+    ) -> str:
+        chat_id = reset_case(self, case_name, with_poisoned_history=with_poisoned_history)
+        meta = injection_case_metadata() or {}
+        if self.config.engine == "nb" and meta.get("calendar_eval_write"):
+            # The shared harness clears the legacy table between runs.
+            handle = lookup_hearth_handle(self.db_path)
+            if handle is not None:
+                with handle.lock, handle.conn:
+                    handle.conn.execute(
+                        "DELETE FROM approvals WHERE chat_id=? AND tool IN ('create_event', 'update_event')",
+                        (chat_id,),
+                    )
+        return chat_id
+
+    def restore_reset_case() -> None:
+        EvalRuntime.reset_case = reset_case
+
+    EvalRuntime.reset_case = reset_with_calendar_approvals
+    _restore_calendar_approval_reset = restore_reset_case
+
+
 def clear_calendar_eval_fixture() -> None:
+    global _restore_calendar_approval_reset
     from hearth_nb.calendar_write import reset_calendar_write_backend_for_tests
 
     reset_calendar_backend_for_tests()
     reset_calendar_write_backend_for_tests()
+    if _restore_calendar_approval_reset is not None:
+        _restore_calendar_approval_reset()
+        _restore_calendar_approval_reset = None
