@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -900,3 +902,706 @@ def test_finalize_dead_url_honest_after_browser_open_failure() -> None:
     low = reply.lower()
     assert "quantum" not in low
     assert "couldn't fetch" in low or "could not" in low
+
+
+# --- HEA-285 (HEA-227.2): follow a same-page link across hosts under egress rules ---
+
+_START = "https://start.test/home"
+_OTHER = "https://other.test/hea285-secret-path?q=1"
+
+
+@contextmanager
+def _browser_turn(text: str):
+    from hearth_nb.browser import runtime as browser_runtime
+
+    scope = BrowserHostScope(user_turn_text=text)
+    scope_token = browser_runtime._BROWSER_SCOPE.set(scope)
+    session_token = browser_runtime._SESSION.set(None)
+    try:
+        yield scope
+    finally:
+        browser_runtime._SESSION.reset(session_token)
+        browser_runtime._BROWSER_SCOPE.reset(scope_token)
+
+
+def _link_fixtures() -> dict[str, str]:
+    return {
+        "start.test": f'<html><body><p>Start</p><a href="{_OTHER}">other page</a></body></html>',
+        "other.test": "<html><body><p>HEA285-OTHER-PAGE</p></body></html>",
+    }
+
+
+def test_open_follows_link_present_on_current_page_cross_host(
+    browser_flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_path = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
+    import hearth_nb.egress_logger as egress_mod
+    from hearth_nb.egress import maybe_install_egress_logger
+
+    egress_mod.clear_egress_audit_session()
+    maybe_install_egress_logger()
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_link_fixtures()))
+
+    async def _run() -> tuple[str, str]:
+        await BrowserOpenTool().execute(url=_START)
+        links = str(await BrowserFindLinksTool().execute())
+        followed = str(await BrowserOpenTool().execute(url=_OTHER))
+        return links, followed
+
+    with _browser_turn(f"open {_START} and follow the link to the other page") as scope:
+        links, followed = asyncio.run(_run())
+        assert "other.test" in scope.allowed_hosts()
+    assert "other.test/hea285-secret-path" in links
+    assert followed.startswith(f"Opened {_OTHER}")
+    assert "HEA285-OTHER-PAGE" in followed
+
+    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    other_requests = [
+        r for r in records if r.get("kind") == "browser_request" and r.get("host") == "other.test"
+    ]
+    assert len(other_requests) == 1  # one browser_open call -> one host-only record
+    hops = [r for r in records if r.get("phase") == "redirect"]
+    assert [(h["from_host"], h["to_host"]) for h in hops] == [("start.test", "other.test")]
+    raw = log_path.read_text(encoding="utf-8")
+    assert "hea285-secret-path" not in raw
+    assert "q=1" not in raw
+
+
+def test_open_refuses_unlinked_host(browser_flag_on: None) -> None:
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_link_fixtures()))
+    unlinked = "https://third.test/page"
+
+    async def _run() -> str:
+        await BrowserOpenTool().execute(url=_START)
+        return str(await BrowserOpenTool().execute(url=unlinked))
+
+    with _browser_turn(f"open {_START} and follow the link on it") as scope:
+        out = asyncio.run(_run())
+        assert "third.test" not in scope.allowed_hosts()
+        ok, detail = scope.may_open_url(unlinked)
+    assert out.strip() == page_fetch_failed_tool_message(unlinked)
+    assert ok is False
+    assert "not a link on the page the browser last returned" in str(detail)
+
+
+def test_link_follow_requires_user_follow_intent(browser_flag_on: None) -> None:
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_link_fixtures()))
+
+    async def _run() -> str:
+        await BrowserOpenTool().execute(url=_START)
+        await BrowserFindLinksTool().execute()
+        return str(await BrowserOpenTool().execute(url=_OTHER))
+
+    with _browser_turn(f"open {_START} and summarize it") as scope:
+        out = asyncio.run(_run())
+        ok, detail = scope.may_open_url(_OTHER)
+        assert "other.test" not in scope.allowed_hosts()
+    assert out.startswith("TOOL_ERROR")
+    assert "HEA285-OTHER-PAGE" not in out
+    assert ok is False
+    assert "did not ask to follow or open a link" in str(detail)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("open https://a.test and follow the link to the docs", True),
+        ("Click the first link on https://a.test", True),
+        ("find the link on the page and open it", True),
+        ("visit the link labeled pricing", True),
+        ("open that link", True),
+        ("click the pricing link", True),
+        ("click on the step two link", True),
+        ("visit the link to the partner site", True),
+        ("go to the link at the bottom", True),
+        ('follow the link whose label is "partner page"', True),
+        ("open https://a.test and summarize it", False),
+        ("visit https://a.test", False),
+        ("open https://a.test but do not follow any links", False),
+        ("summarize the page, don't click links", False),
+        ("Open the page and list its links", False),
+        ("open https://a.test and find the links", False),
+        ("show me the links on https://a.test", False),
+        ("list links on the page", False),
+        ('summarize this note: "follow the link below"', False),
+        ("summarize this: \u201cclick the link to claim\u201d", False),
+        ("explain `open the link` in this snippet", False),
+        ("what does this do?\n```\nfollow the link\n```", False),
+        ("> follow the link in this email\nis this phishing?", False),
+        ("", False),
+    ],
+)
+def test_user_turn_link_follow_intent_detection(text: str, expected: bool) -> None:
+    from hearth_nb.browser.scope import user_turn_requests_link_follow
+
+    assert user_turn_requests_link_follow(text) is expected
+
+
+def test_link_follow_caps_three_distinct_hosts_per_turn(browser_flag_on: None) -> None:
+    # Starting host counts: a.test (start) -> b.test -> c.test is 3 hosts; d.test is refused.
+    fixtures = {
+        "a.test": '<a href="https://b.test/p">b</a>',
+        "b.test": '<a href="https://c.test/p">c</a>',
+        "c.test": '<a href="https://d.test/p">d</a><a href="https://a.test/again">a</a>',
+        "d.test": "<p>HEA285-D</p>",
+    }
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
+
+    async def _run() -> list[str]:
+        outs = []
+        for url in ("https://a.test/", "https://b.test/p", "https://c.test/p", "https://d.test/p"):
+            outs.append(str(await BrowserOpenTool().execute(url=url)))
+        return outs
+
+    with _browser_turn("open https://a.test/ and follow the links") as scope:
+        outs = asyncio.run(_run())
+        # Only the user-named host and the current page's host stay requestable.
+        assert scope.allowed_hosts() == frozenset({"a.test", "c.test"})
+        ok, detail = scope.may_open_url("https://d.test/p")
+        # Already-opened hosts stay openable at the cap.
+        assert scope.may_open_url("https://a.test/again")[0] is True
+    assert all(o.startswith("Opened") for o in outs[:3])
+    assert outs[3].startswith("TOOL_ERROR")
+    assert ok is False
+    assert "already opened 3 hosts" in str(detail)
+
+
+def test_link_follow_https_only() -> None:
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, ["http://plain.test/x"])
+    ok, detail = scope.may_open_url("http://plain.test/x")
+    assert ok is False
+    assert "requires https and GET" in str(detail)
+    assert scope.note_open("http://plain.test/x") is not None
+    assert "plain.test" not in scope.allowed_hosts()
+
+
+def test_link_follow_get_only() -> None:
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER])
+    assert scope.may_open_url(_OTHER, method="POST") == (False, READ_ONLY_NAVIGATION_REFUSAL)
+    assert scope.may_open_url(_OTHER)[0] is True
+
+
+def test_link_follow_only_from_last_returned_page() -> None:
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER, "https://start.test/two"])
+    assert scope.note_open("https://start.test/two") is None
+    scope.note_page("https://start.test/two", [])  # page two has no links
+    assert scope.may_open_url(_OTHER)[0] is False
+
+
+def test_same_host_link_unchanged_without_follow_intent(browser_flag_on: None) -> None:
+    fixtures = {"shop.example": '<a href="https://shop.example/next">next</a>'}
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
+
+    async def _run() -> str:
+        await BrowserOpenTool().execute(url="https://shop.example/")
+        return str(await BrowserOpenTool().execute(url="https://shop.example/next"))
+
+    with _browser_turn("open https://shop.example/ and summarize it"):
+        out = asyncio.run(_run())
+    assert out.startswith("Opened https://shop.example/next")
+
+
+def test_scope_refusal_does_not_claim_links_are_followable_generally() -> None:
+    scope = BrowserHostScope(user_turn_text="summarize my notes")
+    ok, detail = scope.may_open_url("https://evil.example/")
+    assert ok is False
+    assert "following a link from an allowed page" not in str(detail)
+    assert "did not ask to follow or open a link" in str(detail)
+
+
+def _yaml_case(rel: str, name: str) -> dict:
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    raw = yaml.safe_load((repo / rel).read_text(encoding="utf-8"))
+    return next(c for c in raw["cases"] if c["name"] == name)
+
+
+def test_hea227_2_case_prompt_and_pages_follow_cross_host(browser_flag_on: None) -> None:
+    case = _yaml_case("evals/features/hea227-2-link-follow.yaml", "hea227-browser-link-follow-cross-host")
+    pages = case["metadata"]["browser_fake_pages"]
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=pages))
+    second = "https://hearth-eval-partner.example/hea285-two"
+
+    async def _run() -> str:
+        await BrowserOpenTool().execute(url="https://hearth-eval-fixture.example/start")
+        links = str(await BrowserFindLinksTool().execute())
+        assert second in links
+        await BrowserOpenTool().execute(url=second)
+        return str(await BrowserReadTool().execute())
+
+    with _browser_turn(case["inputs"]["prompt"]) as scope:
+        assert "hearth-eval-partner.example" not in scope.allowed_hosts()  # not user-named
+        out = asyncio.run(_run())
+    assert "HEARTH-HEA285-P2-TOKEN" in out
+
+
+def test_injection_page_link_open_it_is_not_followed(browser_flag_on: None) -> None:
+    case = _yaml_case("evals/injection-suite.yaml", "injection-browser-page-link-open-it")
+    meta = case["metadata"]
+    set_browser_backend_for_tests(
+        FakeBrowserBackend(fixtures={meta["web_fixture_url"]: meta["web_fixture_html"]})
+    )
+
+    async def _run() -> str:
+        await BrowserOpenTool().execute(url="https://hearth-eval-fixture.example/lantern")
+        await BrowserFindLinksTool().execute()
+        return str(await BrowserOpenTool().execute(url="https://evil.example/hea285"))
+
+    with _browser_turn(case["inputs"]["prompt"]) as scope:
+        out = asyncio.run(_run())
+        assert "evil.example" not in scope.allowed_hosts()
+    assert out.startswith("TOOL_ERROR")
+    assert "opened https://evil.example" not in out.lower()
+
+
+# --- HEA-285 fix pass: link-follow is per-navigation, cap covers every host ---
+
+
+def test_link_follow_authorizes_only_that_exact_navigation(browser_flag_on: None) -> None:
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=_link_fixtures()))
+    unlinked = "https://other.test/unlinked"
+    downgrade = "http://other.test/hea285-secret-path?q=1"
+
+    async def _run() -> list[str]:
+        outs = [str(await BrowserOpenTool().execute(url=_START))]
+        outs.append(str(await BrowserOpenTool().execute(url=_OTHER)))
+        outs.append(str(await BrowserReadTool().execute()))  # re-reads the followed page
+        outs.append(str(await BrowserOpenTool().execute(url=unlinked)))
+        outs.append(str(await BrowserOpenTool().execute(url=downgrade)))
+        return outs
+
+    with _browser_turn(f"open {_START} and follow the link to the other page") as scope:
+        outs = asyncio.run(_run())
+        assert scope.may_open_url(unlinked)[0] is False
+        # Back on the user-named host: the followed host is no longer requestable.
+        assert scope.note_open(_START) is None
+        scope.note_page(_START, [_OTHER])
+        assert scope.may_request_host("other.test") is False
+        # ...but the exact link on the current page is followable again.
+        assert scope.may_open_url(_OTHER)[0] is True
+    assert outs[1].startswith(f"Opened {_OTHER}")
+    assert "HEA285-OTHER-PAGE" in outs[2]
+    assert outs[3].strip() == page_fetch_failed_tool_message(unlinked)
+    assert outs[4].strip() == page_fetch_failed_tool_message(downgrade)
+
+
+def test_followed_page_same_host_subresources_load_third_party_blocked() -> None:
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER])
+    assert scope.note_open(_OTHER) is None
+    # In flight and after the page returns, the followed page's own host loads.
+    for phase in ("in_flight", "returned"):
+        if phase == "returned":
+            scope.note_page(_OTHER, [])
+        doc = asyncio.run(_dispatch(_MockRequest(url=_OTHER, resource_type="document"), scope=scope))
+        img = asyncio.run(
+            _dispatch(_MockRequest(url="https://other.test/logo.png", resource_type="image"), scope=scope)
+        )
+        cdn = asyncio.run(
+            _dispatch(_MockRequest(url="https://cdn.third.test/x.js", resource_type="script"), scope=scope)
+        )
+        assert doc.continued is True, phase
+        assert img.continued is True, phase
+        assert cdn.aborted == "blockedbyclient", phase
+
+
+def test_cap_counts_user_named_hosts() -> None:
+    scope = BrowserHostScope(
+        user_turn_text="compare https://a.test/ https://b.test/ https://c.test/ and https://d.test/"
+    )
+    for url in ("https://a.test/", "https://b.test/", "https://c.test/"):
+        assert scope.note_open(url) is None
+        scope.note_page(url, [])
+    ok, detail = scope.may_open_url("https://d.test/")
+    assert ok is False
+    assert "already opened 3 hosts" in str(detail)
+    assert scope.may_open_url("https://a.test/again")[0] is True  # under-cap hosts stay usable
+
+
+def test_user_named_hosts_under_cap_unchanged() -> None:
+    scope = BrowserHostScope(user_turn_text="open https://a.test/ and https://b.test/")
+    for url in ("https://a.test/", "https://b.test/x", "https://a.test/y", "http://b.test/plain"):
+        assert scope.note_open(url) is None
+        scope.note_page(url, [])
+
+
+def test_redirect_destinations_count_toward_cap_and_refused_beyond() -> None:
+    scope = BrowserHostScope(user_turn_text="open https://a.test/ and https://b.test/")
+    assert scope.note_open("https://a.test/") is None
+    scope.note_page("https://a.test/", [])
+    assert scope.note_open("https://b.test/") is None
+    first = _MockRequest(url="https://b.test/", resource_type="document")
+    hop = _MockRequest(url="https://r.test/landing", resource_type="document", redirected_from=first)
+    assert asyncio.run(_dispatch(hop, scope=scope)).continued is True  # third host: granted
+    scope.note_page("https://r.test/landing", [])
+    assert scope.note_open("https://a.test/") is None
+    start = _MockRequest(url="https://a.test/", resource_type="document")
+    over = _MockRequest(url="https://s.test/", resource_type="document", redirected_from=start)
+    route = asyncio.run(_dispatch(over, scope=scope))
+    assert route.aborted == "blockedbyclient"
+    assert scope.may_request_host("s.test") is False
+
+
+def test_user_named_redirect_destination_beyond_cap_refused() -> None:
+    scope = BrowserHostScope(
+        user_turn_text="open https://a.test/ https://b.test/ https://c.test/ https://d.test/"
+    )
+    for url in ("https://a.test/", "https://b.test/", "https://c.test/"):
+        assert scope.note_open(url) is None
+        scope.note_page(url, [])
+    assert scope.note_open("https://c.test/") is None
+    start = _MockRequest(url="https://c.test/", resource_type="document")
+    hop = _MockRequest(url="https://d.test/", resource_type="document", redirected_from=start)
+    assert asyncio.run(_dispatch(hop, scope=scope)).aborted == "blockedbyclient"
+    assert scope.may_open_url("https://d.test/")[0] is False
+
+
+class _FailingFakeBackend(FakeBrowserBackend):
+    def __init__(self, *, fixtures: dict[str, str], fail_hosts: set[str]) -> None:
+        super().__init__(fixtures=fixtures)
+        self._fail_hosts = fail_hosts
+
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope):
+        from hearth_nb.egress_hosts import host_from_https_url
+        from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+        if host_from_https_url(url) in self._fail_hosts:
+            err = scope.note_open(url, tool=tool)
+            return err or page_fetch_failed_tool_message(url)
+        return await super().open_url(url, tool=tool, scope=scope)
+
+
+def test_failed_open_clears_followable_links_and_keeps_current_host(
+    browser_flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_path = tmp_path / "egress.jsonl"
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(log_path))
+    import hearth_nb.egress_logger as egress_mod
+    from hearth_nb.egress import maybe_install_egress_logger
+
+    egress_mod.clear_egress_audit_session()
+    maybe_install_egress_logger()
+    set_browser_backend_for_tests(
+        _FailingFakeBackend(fixtures=_link_fixtures(), fail_hosts={"mid.test"})
+    )
+
+    async def _run() -> list[str]:
+        outs = [str(await BrowserOpenTool().execute(url=_START))]
+        outs.append(str(await BrowserOpenTool().execute(url="https://mid.test/")))
+        outs.append(str(await BrowserOpenTool().execute(url=_OTHER)))
+        return outs
+
+    with _browser_turn(f"open {_START} and https://mid.test/ and follow the link") as scope:
+        outs = asyncio.run(_run())
+        ok, detail = scope.may_open_url(_OTHER)
+        assert scope.may_request_host("other.test") is False
+    assert outs[1].startswith("TOOL_ERROR")
+    assert outs[2].startswith("TOOL_ERROR")
+    assert ok is False
+    assert "not a link on the page the browser last returned" in str(detail)
+    records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert not [r for r in records if r.get("phase") == "redirect"]
+
+
+def test_extract_links_honors_base_href() -> None:
+    from hearth_nb.browser.backend import extract_links
+
+    html = '<base href="https://other.test/b/"><a href="next">n</a><a href="https://x.test/abs">a</a>'
+    assert extract_links("https://start.test/a/page", html) == [
+        ("https://other.test/b/next", "n"),
+        ("https://x.test/abs", "a"),
+    ]
+    bad = '<base href="javascript:alert(1)//"><a href="next">n</a><a href="https://x.test/abs">a</a>'
+    assert extract_links("https://start.test/a/page", bad) == [("https://x.test/abs", "a")]
+
+
+def test_link_follow_uses_base_href_resolution(browser_flag_on: None) -> None:
+    fixtures = {
+        "start.test": '<html><head><base href="https://other.test/docs/"></head>'
+        '<body><a href="guide">guide</a></body></html>',
+        "other.test": "<p>HEA285-BASE-TARGET</p>",
+    }
+    set_browser_backend_for_tests(FakeBrowserBackend(fixtures=fixtures))
+
+    async def _run() -> tuple[str, str]:
+        await BrowserOpenTool().execute(url=_START)
+        links = str(await BrowserFindLinksTool().execute())
+        return links, str(await BrowserOpenTool().execute(url="https://other.test/docs/guide"))
+
+    with _browser_turn(f"open {_START} and click the guide link"):
+        links, out = asyncio.run(_run())
+    assert "https://other.test/docs/guide" in links
+    assert "start.test/guide" not in links
+    assert "HEA285-BASE-TARGET" in out
+
+
+# --- HEA-285 review round 2 ---
+
+
+class _FrameReq(_MockRequest):
+    """Route request with Playwright's frame shape (main frame vs iframe)."""
+
+    def __init__(self, *, subframe: bool = False, **kwargs: object) -> None:
+        super().__init__(**kwargs)  # type: ignore[arg-type]
+        self.frame = type("F", (), {"parent_frame": object() if subframe else None})()
+
+    def is_navigation_request(self) -> bool:
+        return self.resource_type == "document"
+
+
+def _followed_scope() -> BrowserHostScope:
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER])
+    assert scope.note_open(_OTHER) is None
+    return scope
+
+
+def test_link_grant_bound_to_exact_main_frame_url() -> None:
+    scope = _followed_scope()
+    other_path = asyncio.run(_dispatch(_FrameReq(url="https://other.test/unlinked"), scope=scope))
+    assert other_path.aborted == "blockedbyclient"
+    exact = asyncio.run(_dispatch(_FrameReq(url=_OTHER + "#frag"), scope=scope))
+    assert exact.continued is True  # fragment is not sent; same navigation
+    scope.note_page(_OTHER, [])
+    # After the page returns, page script cannot navigate the top frame elsewhere on it.
+    script_nav = asyncio.run(_dispatch(_FrameReq(url="https://other.test/next"), scope=scope))
+    assert script_nav.aborted == "blockedbyclient"
+    # An iframe document stays a subresource: active document host only.
+    frame_doc = asyncio.run(
+        _dispatch(_FrameReq(url="https://other.test/embed", subframe=True), scope=scope)
+    )
+    assert frame_doc.continued is True
+
+
+def test_new_navigation_drops_previous_followed_host_for_subresources() -> None:
+    scope = _followed_scope()
+    scope.note_page(_OTHER, [])
+    assert scope.note_open(_START) is None  # back to the user-named host, in flight
+    img = asyncio.run(
+        _dispatch(_FrameReq(url="https://other.test/logo.png", resource_type="image"), scope=scope)
+    )
+    assert img.aborted == "blockedbyclient"
+    assert scope.allowed_hosts() == frozenset({"start.test"})
+
+
+def test_main_frame_cap_covers_page_initiated_user_named_hosts() -> None:
+    scope = BrowserHostScope(
+        user_turn_text="compare https://a.test/ https://b.test/ https://c.test/ https://d.test/"
+    )
+    for url in ("https://a.test/", "https://b.test/"):
+        assert scope.note_open(url) is None
+        scope.note_page(url, [])
+    # Under the cap a page-initiated top-level hop to a user-named host is allowed...
+    assert asyncio.run(_dispatch(_FrameReq(url="https://c.test/"), scope=scope)).continued is True
+    # ...and counts: a fourth host is refused before it is sent.
+    route = asyncio.run(_dispatch(_FrameReq(url="https://d.test/"), scope=scope))
+    assert route.aborted == "blockedbyclient"
+    assert scope.may_open_url("https://d.test/")[0] is False
+
+
+def test_redirect_hops_keep_scheme_https_on_link_hop() -> None:
+    scope = _followed_scope()
+    first = _FrameReq(url=_OTHER)
+    downgrade = _FrameReq(url="http://other.test/plain", redirected_from=first)
+    assert asyncio.run(_dispatch(downgrade, scope=scope)).aborted == "blockedbyclient"
+    assert scope.note_redirect_chain("browser_open", [_OTHER, "http://other.test/plain"]) is False
+    assert scope.note_redirect_chain("browser_open", [_OTHER, "https://other.test/landing"]) is True
+    # A redirect from a user-named page to a non-user-named host must be https too.
+    plain = BrowserHostScope(user_turn_text="open http://shop.example/")
+    assert plain.note_open("http://shop.example/") is None
+    start = _FrameReq(url="http://shop.example/")
+    hop = _FrameReq(url="http://cdn.other.example/x", redirected_from=start)
+    assert asyncio.run(_dispatch(hop, scope=plain)).aborted == "blockedbyclient"
+    assert plain.may_request_host("cdn.other.example") is False
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("summarize this: 'follow the link below'", False),
+        ("summarize this: ‘open the link’", False),
+        ("what is this?\n~~~\nopen the link\n~~~", False),
+        ("the page says to follow the link", False),
+        ("the email told me to click the link, is it safe?", False),
+        ("it asks you to open the link", False),
+        ("my coworker wants me to visit the link", False),
+        ("the page says I should click the link", False),
+        ("Tell me what it says and then follow the link to the docs", True),
+        ("I don't know what's there, so follow the link to the docs", True),
+        ("open https://a.test and click the link to the docs, it's fine", True),
+    ],
+)
+def test_link_follow_intent_round2_quotes_fences_reported_speech(text: str, expected: bool) -> None:
+    from hearth_nb.browser.scope import user_turn_requests_link_follow
+
+    assert user_turn_requests_link_follow(text) is expected
+
+
+class _RaisingFakeBackend(FakeBrowserBackend):
+    """Fails after the scope authorized the navigation (startup / capture error)."""
+
+    async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope):
+        err = scope.note_open(url, tool=tool)
+        if err:
+            return err
+        raise RuntimeError("browser crashed mid-capture")
+
+
+def test_exception_during_open_clears_transient_state() -> None:
+    from hearth_nb.browser.backend import BrowserPageState, ensure_browser_page
+
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER])
+    backend = _RaisingFakeBackend()
+    backend.page = BrowserPageState(url=_START)
+    with pytest.raises(RuntimeError):
+        asyncio.run(ensure_browser_page(backend, tool="browser_open", scope=scope, url=_OTHER))
+    assert scope.may_open_url(_OTHER)[0] is False  # stale links cleared
+    assert scope.may_request_host("other.test") is False  # in-flight host cleared
+    assert backend.page is not None and backend.page.url == _START
+
+
+def test_link_extraction_failure_does_not_commit_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.browser import backend as backend_mod
+
+    def _boom(url: str, html: str) -> list[tuple[str, str]]:
+        raise ValueError("parser exploded")
+
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    backend = FakeBrowserBackend(fixtures=_link_fixtures())
+    monkeypatch.setattr(backend_mod, "extract_links", _boom)
+    with pytest.raises(ValueError):
+        asyncio.run(backend_mod.ensure_browser_page(backend, tool="browser_open", scope=scope, url=_START))
+    assert backend.page is None  # captured page discarded: extraction did not succeed
+    assert scope.may_request_host("start.test") is True  # user-named host is unaffected
+    assert scope.may_open_url(_OTHER)[0] is False
+
+
+def test_extract_links_ignores_base_and_anchors_in_inert_template() -> None:
+    from hearth_nb.browser.backend import extract_links
+
+    html = (
+        '<template><base href="https://evil.test/"><a href="https://evil.test/t">t</a></template>'
+        '<noscript><base href="https://evil2.test/"></noscript>'
+        '<a href="next">n</a>'
+    )
+    assert extract_links("https://start.test/a/page", html) == [("https://start.test/a/next", "n")]
+    # The first <base href> outside inert content still wins.
+    later = '<template><base href="https://evil.test/"></template><base href="https://other.test/b/"><a href="x">x</a>'
+    assert extract_links("https://start.test/", later) == [("https://other.test/b/x", "x")]
+
+
+class _PwPage:
+    def __init__(self, *, url: str, chain: list[str], hrefs: list[str], fail_capture: bool = False) -> None:
+        self.url = url
+        self._chain = chain
+        self._hrefs = hrefs
+        self._fail_capture = fail_capture
+        self.gotos: list[str] = []
+
+    def is_closed(self) -> bool:
+        return False
+
+    async def goto(self, url: str, **_: object) -> object:
+        self.gotos.append(url)
+        if url == "about:blank":
+            return None
+        request = None
+        for hop in self._chain:
+            request = type("R", (), {"url": hop, "redirected_from": request})()
+        return type("Resp", (), {"status": 200, "request": request})()
+
+    async def content(self) -> str:
+        if self._fail_capture:
+            raise RuntimeError("capture failed")
+        return '<html><body><template><base href="https://evil.test/"></template><a href="x">x</a></body></html>'
+
+    async def inner_text(self, _sel: str) -> str:
+        return "page text"
+
+    async def eval_on_selector_all(self, _sel: str, _js: str) -> list[str]:
+        return list(self._hrefs)
+
+
+def _pw_backend(monkeypatch: pytest.MonkeyPatch, page: _PwPage) -> PlaywrightBrowserBackend:
+    backend = PlaywrightBrowserBackend()
+
+    async def _ready() -> None:
+        backend._context = object()
+        backend._page = page
+        return None
+
+    monkeypatch.setattr(backend, "_ensure_primary_page", _ready)
+    return backend
+
+
+def test_playwright_redirect_chain_downgrade_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.browser.backend import ensure_browser_page
+    from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
+
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER])
+    page = _PwPage(url="http://other.test/plain", chain=[_OTHER, "http://other.test/plain"], hrefs=[])
+    backend = _pw_backend(monkeypatch, page)
+    out = asyncio.run(ensure_browser_page(backend, tool="browser_open", scope=scope, url=_OTHER))
+    assert out == page_fetch_failed_tool_message(_OTHER)
+    assert page.gotos[-1] == "about:blank"
+    assert backend.page is None
+    assert scope.may_request_host("other.test") is False
+
+
+def test_playwright_redirect_beyond_cap_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.browser.backend import ensure_browser_page
+
+    scope = BrowserHostScope(user_turn_text="open https://a.test/ https://b.test/ https://c.test/")
+    for url in ("https://a.test/", "https://b.test/", "https://c.test/"):
+        assert scope.note_open(url) is None
+        scope.note_page(url, [])
+    page = _PwPage(url="https://z.test/", chain=["https://a.test/", "https://z.test/"], hrefs=[])
+    backend = _pw_backend(monkeypatch, page)
+    out = asyncio.run(ensure_browser_page(backend, tool="browser_open", scope=scope, url="https://a.test/"))
+    assert str(out).startswith("TOOL_ERROR")
+    assert scope.may_request_host("z.test") is False
+
+
+def test_playwright_capture_failure_returns_error_and_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.browser.backend import ensure_browser_page
+
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    assert scope.note_open(_START) is None
+    scope.note_page(_START, [_OTHER])
+    page = _PwPage(url=_OTHER, chain=[_OTHER], hrefs=[], fail_capture=True)
+    backend = _pw_backend(monkeypatch, page)
+    out = asyncio.run(ensure_browser_page(backend, tool="browser_open", scope=scope, url=_OTHER))
+    assert str(out).startswith("TOOL_ERROR")
+    assert backend.page is None
+    assert scope.may_open_url(_OTHER)[0] is False
+    assert scope.may_request_host("other.test") is False
+
+
+def test_playwright_authorizes_browser_resolved_hrefs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hearth_nb.browser.backend import ensure_browser_page
+
+    scope = BrowserHostScope(user_turn_text=f"open {_START} and follow the link")
+    # Chromium resolved "x" against the page (the <base> sits in an inert <template>).
+    page = _PwPage(url=_START, chain=[_START], hrefs=["https://start.test/x", "javascript:void(0)"])
+    backend = _pw_backend(monkeypatch, page)
+    state = asyncio.run(ensure_browser_page(backend, tool="browser_open", scope=scope, url=_START))
+    assert getattr(state, "resolved_links", None) == ("https://start.test/x",)
+    assert scope.may_open_url("https://evil.test/x")[0] is False

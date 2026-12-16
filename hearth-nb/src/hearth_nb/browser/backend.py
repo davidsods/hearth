@@ -37,16 +37,40 @@ class BrowserPageState:
     url: str
     html: str = ""
     text: str = ""
+    # Absolute anchor hrefs as the browser resolved them (None: derive from ``html``).
+    resolved_links: tuple[str, ...] | None = None
+
+
+# Content of these elements is inert or raw text in a browser (template contents are
+# a detached fragment; noscript is raw text with scripting on; svg/math are foreign),
+# so a <base> or <a> inside them never affects navigation (HEA-285).
+_INERT_TAGS = frozenset(
+    {"template", "noscript", "svg", "math", "textarea", "title", "xmp", "iframe", "noembed", "noframes"}
+)
 
 
 class _LinkParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.links: list[tuple[str, str]] = []
+        self.base_href: str | None = None
         self._href: str | None = None
         self._parts: list[str] = []
+        self._inert: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _INERT_TAGS:
+            self._inert.append(tag.lower())
+            return
+        if self._inert:
+            return
+        if tag.lower() == "base" and self.base_href is None:
+            # Browsers resolve relative links against the first <base href> (HEA-285).
+            for key, value in attrs:
+                if key.lower() == "href" and value is not None:
+                    self.base_href = value.strip()
+                    break
+            return
         if tag.lower() != "a":
             return
         self._href = None
@@ -57,15 +81,36 @@ class _LinkParser(HTMLParser):
                 break
 
     def handle_data(self, data: str) -> None:
-        if self._href is not None:
+        if self._href is not None and not self._inert:
             self._parts.append(data)
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _INERT_TAGS:
+            return  # self-closing (<svg/>): nothing inside to ignore
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
     def handle_endtag(self, tag: str) -> None:
+        if self._inert:
+            if tag.lower() == self._inert[-1]:
+                self._inert.pop()
+            return
         if tag.lower() == "a" and self._href:
             text = " ".join("".join(self._parts).split())
             self.links.append((self._href, text))
             self._href = None
             self._parts = []
+
+
+def _redirect_chain_urls(response: Any) -> list[str]:
+    """URLs of the redirect chain that produced ``response`` (first .. last request)."""
+    request = getattr(response, "request", None) if response is not None else None
+    urls: list[str] = []
+    while request is not None and len(urls) < 32:
+        urls.append(str(getattr(request, "url", "") or ""))
+        request = getattr(request, "redirected_from", None)
+    urls.reverse()
+    return urls
 
 
 def visible_text_from_html(html: str) -> str:
@@ -81,11 +126,21 @@ def extract_links(url: str, html: str) -> list[tuple[str, str]]:
         parser.feed(html or "")
     except Exception:  # noqa: BLE001
         return []
+    base: str | None = url
+    if parser.base_href is not None:
+        base = urljoin(url, parser.base_href)
+        if urlparse(base).scheme not in {"http", "https"}:
+            base = None  # unusable <base href>: drop relative links rather than guess
     out: list[tuple[str, str]] = []
     for href, label in parser.links:
         if not href or href.startswith("#"):
             continue
-        absolute = urljoin(url, href)
+        if base is None:
+            if not urlparse(href).scheme:
+                continue
+            absolute = href
+        else:
+            absolute = urljoin(base, href)
         parsed = urlparse(absolute)
         if parsed.scheme not in {"http", "https"}:
             continue
@@ -113,7 +168,7 @@ class FakeBrowserBackend(BrowserBackend):
         if self._post_blocks:
             self._post_blocks -= 1
             return READ_ONLY_NAVIGATION_REFUSAL
-        err = scope.note_open(url)
+        err = scope.note_open(url, tool=tool)
         if err:
             return err
         host = host_from_https_url(url)
@@ -291,28 +346,51 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         self._active_tool = tool
         self._scope = scope
-        err = scope.note_open(url)
+        err = scope.note_open(url, tool=tool)
         if err:
             return page_fetch_failed_tool_message(url)
-        boot = await self._ensure_primary_page()
-        if boot:
-            return boot
-        assert self._page is not None
+        # HEA-285: any failure below (startup, navigation, capture) returns an error so
+        # the caller clears the scope's transient state; ``self.page`` is only replaced
+        # once the page is fully captured.
         try:
+            boot = await self._ensure_primary_page()
+            if boot:
+                return boot
+            assert self._page is not None
             response = await self._goto_with_recovery(url)
+            if response is not None and response.status >= 400:
+                return page_fetch_failed_tool_message(url)
+            final_url = str(self._page.url or url)
+            # Playwright follows redirects without routing them, so check the whole
+            # chain (cap, https, link-hop downgrade) after the fact and fail closed.
+            if not scope.note_redirect_chain(tool, [*_redirect_chain_urls(response), final_url]):
+                await self._blank_page()
+                return page_fetch_failed_tool_message(url)
+            html = await self._page.content()
+            if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
+                html = html[:_MAX_PAGE_BYTES]
+            text = await self._page.inner_text("body")
+            text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
+            # Authorize link-follows against the hrefs Chromium resolved (honors the
+            # real <base>, ignores inert <template> content).
+            resolved = await self._page.eval_on_selector_all(
+                "a[href]", "els => els.map(e => e.href)"
+            )
         except Exception as exc:  # noqa: BLE001
             del exc
             return page_fetch_failed_tool_message(url)
-        if response is not None and response.status >= 400:
-            return page_fetch_failed_tool_message(url)
-        html = await self._page.content()
-        if len(html.encode("utf-8", errors="ignore")) > _MAX_PAGE_BYTES:
-            html = html[:_MAX_PAGE_BYTES]
-        text = await self._page.inner_text("body")
-        text = cap_browser_visible_text(str(text or visible_text_from_html(html)))
-        final_url = str(self._page.url or url)
-        self.page = BrowserPageState(url=final_url, html=html, text=text)
+        links = tuple(
+            str(h) for h in (resolved or []) if urlparse(str(h)).scheme in {"http", "https"}
+        )
+        self.page = BrowserPageState(url=final_url, html=html, text=text, resolved_links=links)
         return self.page
+
+    async def _blank_page(self) -> None:
+        try:
+            if self._page is not None:
+                await self._page.goto("about:blank")
+        except Exception:  # noqa: BLE001
+            pass
 
     async def close(self) -> None:
         try:
@@ -360,4 +438,23 @@ async def ensure_browser_page(
         return existing
     if not url:
         return "TOOL_ERROR: browser_open must run before other browser tools"
-    return await backend.open_url(url, tool=tool, scope=scope)
+    committed = False
+    try:
+        state = await backend.open_url(url, tool=tool, scope=scope)
+        if isinstance(state, BrowserPageState):
+            # HEA-285: only links on the page the browser last returned are followable.
+            if state.resolved_links is not None:
+                hrefs = list(state.resolved_links)
+            else:
+                hrefs = [href for href, _ in extract_links(state.url, state.html)]
+            scope.note_page(state.url, hrefs)
+            committed = True
+        return state
+    finally:
+        if not committed:
+            # Every failed exit (error result or exception) fails closed: no followable
+            # links, no in-flight host, and no half-committed page.
+            scope.note_open_failed()
+            if url and isinstance(getattr(backend, "page", None), BrowserPageState):
+                if backend.page is not existing:
+                    backend.page = None  # type: ignore[attr-defined]

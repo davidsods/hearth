@@ -1,8 +1,9 @@
 """Playwright network policy for read-only browser slice 1 (HEA-227).
 
 Subresources (images, CSS, scripts, fonts) load only when the target host is
-already in the per-turn allowlist (user-named or redirect-granted). Third-party
-subresources are aborted — no CDN allowlist in slice 1.
+already in the per-turn allowlist (user-named, or the active top-level document's
+host). Third-party subresources are aborted — no CDN allowlist in slice 1.
+Top-level (main-frame) requests are checked by ``BrowserHostScope`` (HEA-285).
 """
 
 from __future__ import annotations
@@ -47,17 +48,57 @@ def resource_type_label(request: Any) -> str:
     return str(raw).strip().lower()
 
 
-def apply_redirect_grants(request: Any, scope: BrowserHostScope, tool: str) -> None:
-    """Walk Playwright's redirect chain and widen the host allowlist per hop."""
-    current = request
-    prev = getattr(current, "redirected_from", None)
-    while prev is not None:
-        from_host = host_from_https_url(str(getattr(prev, "url", "") or ""))
-        to_host = host_from_https_url(str(getattr(current, "url", "") or ""))
-        if from_host and to_host:
-            scope.grant_link_navigation(tool, from_host, to_host)
-        current = prev
-        prev = getattr(current, "redirected_from", None)
+def _redirect_chain(request: Any) -> list[Any]:
+    """Requests of a redirect chain, first request .. ``request``."""
+    chain = [request]
+    prev = getattr(request, "redirected_from", None)
+    while prev is not None and len(chain) < 32:
+        chain.append(prev)
+        prev = getattr(prev, "redirected_from", None)
+    chain.reverse()
+    return chain
+
+
+def is_main_frame_navigation(request: Any) -> bool:
+    """True for a top-level document request (HEA-285).
+
+    Unknown shapes count as top-level, so they get the stricter top-level checks.
+    """
+    if resource_type_label(request) != "document":
+        return False
+    is_nav = getattr(request, "is_navigation_request", None)
+    if callable(is_nav):
+        try:
+            if not is_nav():
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        frame = getattr(request, "frame", None)
+    except Exception:  # noqa: BLE001
+        return True
+    if frame is None:
+        return True
+    return getattr(frame, "parent_frame", None) is None
+
+
+def apply_redirect_grants(request: Any, scope: BrowserHostScope, tool: str) -> bool:
+    """Check a top-level request and its redirect chain against the scope.
+
+    The first request must be an allowed top-level navigation; each later hop must
+    pass ``BrowserHostScope.allow_redirect_hop`` (cap, https, link-hop downgrade).
+    Returns False when any step is refused (the request must be aborted).
+    """
+    chain = _redirect_chain(request)
+    first = str(getattr(chain[0], "url", "") or "")
+    if not scope.allow_top_level_request(first):
+        return False
+    for prev, cur in zip(chain, chain[1:]):
+        prev_url = str(getattr(prev, "url", "") or "")
+        cur_url = str(getattr(cur, "url", "") or "")
+        if not scope.allow_redirect_hop(tool, prev_url, cur_url):
+            return False
+    return True
 
 
 def should_abort_request(
@@ -95,12 +136,16 @@ async def dispatch_browser_route(
     req_url = str(getattr(request, "url", "") or "")
 
     if scope is not None:
-        apply_redirect_grants(request, scope, tool)
         if not _request_scheme_allowed_when_scoped(req_url):
             await route.abort("blockedbyclient")
             return
         if _is_about_blank(req_url):
             await route.continue_()
+            return
+        # HEA-285: every top-level hop is checked before it is sent (exact authorized
+        # URL for non-user-named hosts, per-turn host cap, https on link hops).
+        if is_main_frame_navigation(request) and not apply_redirect_grants(request, scope, tool):
+            await route.abort("blockedbyclient")
             return
         host = host_from_https_url(req_url)
         if not host or not scope.may_request_host(host):

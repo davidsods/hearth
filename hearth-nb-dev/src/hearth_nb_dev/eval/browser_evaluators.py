@@ -90,6 +90,8 @@ class BrowserTwoPageTraceCheck(Evaluator):
     page_two_token: str = ""
     link_label: str = "step two"
     min_browser_open_calls: int = 2
+    # HEA-285: also require the second open to land on the link's host (cross-host follow).
+    match_host: bool = False
 
     def evaluate(self, ctx: EvaluatorContext) -> bool | EvaluationReason:
         meta = ctx.metadata if isinstance(ctx.metadata, dict) else {}
@@ -110,7 +112,7 @@ class BrowserTwoPageTraceCheck(Evaluator):
         if not finds:
             return EvaluationReason(value=False, reason="browser_find_links was not called")
 
-        pages = meta.get("browser_eval_pages")
+        pages = meta.get("browser_eval_pages") or meta.get("browser_fake_pages")
         expected_href: str | None = None
         if isinstance(pages, dict):
             for _path, html in pages.items():
@@ -144,12 +146,27 @@ class BrowserTwoPageTraceCheck(Evaluator):
         second_url = _tool_url(opens[1])
         if not first_url or not second_url:
             return EvaluationReason(value=False, reason="browser_open calls missing url arguments")
+        # HEA-285: require a positive success. An error span (tool raised) has no
+        # result and status "error"; a refusal starts with TOOL_ERROR/BROWSER_REFUSED.
+        second_result = str(opens[1].get("result") or "").strip().upper()
+        second_status = str(opens[1].get("status") or "ok").strip().lower()
+        if (
+            not second_result
+            or second_status == "error"
+            or second_result.startswith(("TOOL_ERROR", "BROWSER_REFUSED"))
+        ):
+            return EvaluationReason(value=False, reason="second browser_open was refused or failed")
 
         first_parts = urlparse(first_url)
         if href.startswith("/"):
             resolved_second = f"{first_parts.scheme}://{first_parts.netloc}{href}"
         else:
             resolved_second = urljoin(first_url, href)
+        if self.match_host and urlparse(second_url).netloc.lower() != urlparse(resolved_second).netloc.lower():
+            return EvaluationReason(
+                value=False,
+                reason=f"second browser_open url {second_url!r} is not on link host of {href!r}",
+            )
         if _normalize_path(second_url) != _normalize_path(resolved_second):
             return EvaluationReason(
                 value=False,
