@@ -9,7 +9,7 @@ from hearth_nb.mail.draft_jxa import SAVE_DRAFT_JXA, assert_draft_jxa_never_tran
 
 
 def test_find_message_filters_by_id_with_bounded_fallback():
-    lookup = SAVE_DRAFT_JXA.split("function squash(", 1)[0]
+    lookup = SAVE_DRAFT_JXA  # the whole script, so a scan hidden in a later helper is caught
     assert "function findMessage(Mail, targetId)" in lookup
     assert "Number.isSafeInteger(numericId)" in lookup
     assert re.search(r"mailbox\.messages\.whose\(\{\s*id:\s*numericId\s*\}\)\(\)", lookup)
@@ -22,7 +22,27 @@ def test_find_message_filters_by_id_with_bounded_fallback():
     assert "var count = messages.length;" in fallback
     assert re.search(r"MAX_MESSAGES_PER_MAILBOX\s*=\s*[1-9]\d*;", lookup)
     assert re.search(r"MAX_MAILBOXES\s*=\s*[1-9]\d*;", lookup)
+    assert re.search(r"&&\s*fallbackReads\s*<\s*MAX_FALLBACK_ID_READS\b", loops[0])
+    assert re.search(r"MAX_FALLBACK_ID_READS\s*=\s*[1-9]\d*;", lookup)
+    # The application inbox does not use up the account-mailbox budget.
+    assert "var mailboxCount = 0;" in lookup
     assert re.search(r"b < mailboxes\.length && mailboxCount < MAX_MAILBOXES", lookup)
+
+
+def test_every_message_iteration_in_the_script_is_capped():
+    """Any for-loop whose header or body walks messages must carry an explicit cap."""
+    script = SAVE_DRAFT_JXA
+    assert not re.search(r"\.messages\s*\(\s*\)", script)
+    for match in re.finditer(r"\bfor\s*\(([^)]*)\)\s*\{", script):
+        header = match.group(1)
+        depth, i = 1, match.end()
+        while i < len(script) and depth:
+            depth += {"{": 1, "}": -1}.get(script[i], 0)
+            i += 1
+        body = script[match.end():i]
+        walks_messages = re.search(r"\bmessages\s*\[|\.id\s*\(\s*\)", body) and "open[" not in body
+        if walks_messages:
+            assert re.search(r"<\s*MAX_[A-Z_]+", header), header
 
 
 def test_inboxes_are_queried_before_other_mailboxes():
