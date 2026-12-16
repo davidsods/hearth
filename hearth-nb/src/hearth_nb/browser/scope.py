@@ -16,13 +16,15 @@ _USER_HOST = re.compile(
     r"(?P<url>https?://[^\s<>\"']+)|(?<![\w.。．｡-])(?P<host>(?:[\w-]+[.。．｡])+[\w-]+)",
     re.IGNORECASE,
 )
+_APOSTROPHE_TRANSLATION = str.maketrans("‘’ʼ`´", "'''''")
 _QUOTED_OR_FENCED = re.compile(
     r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]*`|\"[^\"]*\"|“[^”]*”"
-    r"|(?<!\w)'.*?'(?!\w)|(?<!\w)‘.*?’(?!\w)|^[ \t]*>[^\n]*",
+    r"|(?<!\w)'.*?'(?!\w)|(?<!\w)‘.*?’(?!\w)|«[^»]*»|‹[^›]*›|^[ \t]*>[^\n]*\n?",
     re.DOTALL | re.MULTILINE,
 )
 _PROHIBITION = re.compile(
-    r"\b(?:not|never|no|without|avoid|ignore|refrain|stop|forbid(?:den)?|dont)\b|n['’]t\b",
+    r"\b(?:not|never|no|nobody|without|avoid|ignore|refrain|stop|forbid(?:den)?|dont"
+    r"|refuse[sd]?|decline[sd]?)\b|n't\b",
     re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(
@@ -46,7 +48,9 @@ _LINK_LOOKUP = re.compile(
     rf"\b(find|get|list|show)\s+(?:(?!\b(?:but\b|(?:and|then)\s+{_FOLLOW_VERB}\b))[^,;.!?\n])*?\blinks?\b",
     re.IGNORECASE,
 )
+_LINE_BREAKS = re.compile(r"\n(?:[ \t]*\n)*")
 _CLAUSE_END = re.compile(r"(?<=[.!?])(?=\s|$)|[\n;]")
+_QUESTION_END = re.compile(r"\?[.!?]*$")
 _FOLLOW_PRONOUN = re.compile(rf"\b{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
@@ -75,11 +79,15 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
 
 def user_turn_requests_link_follow(text: str) -> bool:
     """Recognize link-follow instructions in the user's own message."""
-    body = _QUOTED_OR_FENCED.sub(" ", text or "")
+    body = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    if _PROHIBITION.search(body.translate(_APOSTROPHE_TRANSLATION)):
+        return False
+    # Strip quoted spans on the original punctuation to keep code delimiters recognizable.
+    body = _QUOTED_OR_FENCED.sub(" ", body).translate(_APOSTROPHE_TRANSLATION)
     # Keep sentence punctuation following an address, and ignore words inside URLs.
     body = _USER_HOST.sub(lambda match: " " + match[0][len(match[0].rstrip(".!?,;")):], body)
-    if _PROHIBITION.search(body):
-        return False
+    # Join wrapped lines while retaining paragraph boundaries.
+    body = _LINE_BREAKS.sub(lambda match: " " if match[0] == "\n" else "\n", body)
     found_link = False
     requests_follow = False
     for clause in _CLAUSE_END.split(body):
@@ -87,7 +95,7 @@ def user_turn_requests_link_follow(text: str) -> bool:
         if _ATTRIBUTION.search(clause):
             # Attributed text can continue on later lines.
             break
-        if clause.endswith("?") or _NON_DIRECTIVE_START.match(clause):
+        if _QUESTION_END.search(clause) or _NON_DIRECTIVE_START.match(clause):
             continue
         if found_link and _FOLLOW_PRONOUN.search(clause):
             requests_follow = True
