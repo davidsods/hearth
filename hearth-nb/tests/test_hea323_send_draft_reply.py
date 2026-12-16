@@ -63,6 +63,7 @@ def mailbox(monkeypatch, tmp_path):
 @pytest.mark.parametrize("phrase", [
     "send that reply", "SEND THAT DRAFT!", "send the reply please.",
     "send the draft, please", "send this reply, please!", "Send this draft?",
+    "Send that reply now.", "send the draft now, please", "send this reply now!",
 ])
 def test_supported_phrases_queue_the_saved_reply(mailbox, phrase):
     settings = load_settings()
@@ -87,6 +88,8 @@ def test_supported_phrases_queue_the_saved_reply(mailbox, phrase):
 
 @pytest.mark.parametrize("phrase", [
     "don't send that reply", "send that reply to Sam", '"send the draft"', "send it",
+    "don't send that reply now", "send that reply now to Sam", "send that reply later",
+    "Send that reply right now.", "please send that reply now",
 ])
 def test_narrow_match(mailbox, phrase):
     assert not user_message_is_nb_outbound_send_request(phrase)
@@ -230,16 +233,24 @@ def test_group_drafts_and_reply_targets(telegram_turn, target):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("flag", ["HEARTH_NB_SEND_ENABLED", "HEARTH_NB_MAIL_DRAFT_ENABLED"])
-def test_flag_off_preserves_route_and_fallback(telegram_turn, monkeypatch, flag):
+@pytest.mark.parametrize(("flag", "phrase"), [
+    ("HEARTH_NB_SEND_ENABLED", SEND),
+    ("HEARTH_NB_MAIL_DRAFT_ENABLED", SEND),
+    ("HEARTH_NB_SEND_ENABLED", "Send that reply now."),
+])
+def test_flag_off_preserves_route_and_fallback(telegram_turn, monkeypatch, flag, phrase):
     from hearth_nb import intent_router_ollama
 
+    _, gate = telegram_turn
+    assert "Saved a draft" in asyncio.run(chat(DRAFT, chat_id=CHAT_ID))
     monkeypatch.setenv(flag, "0")
     classify = AsyncMock(return_value=TurnIntent.QUESTION_NO_TOOLS)
     monkeypatch.setattr(intent_router_ollama, "classify_turn_intent_ollama", classify)
     settings = replace(load_settings(), intent_router_mode="ollama")
-    route = asyncio.run(resolve_turn_route(SEND, settings))
+    assert not user_message_is_nb_outbound_send_request(phrase)
+    route = asyncio.run(resolve_turn_route(phrase, settings))
     assert route.turn_intent == TurnIntent.QUESTION_NO_TOOLS
     classify.assert_awaited_once()
-    assert asyncio.run(chat(SEND, chat_id=CHAT_ID, settings=settings)) == "Okay."
+    assert asyncio.run(chat(phrase, chat_id=CHAT_ID, settings=settings)) == "Okay."
+    assert gate.get_pending(CHAT_ID) is None
     assert not recording_backend().attempts

@@ -21,7 +21,7 @@ _SEND_TO = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _SEND_DRAFT = re.compile(
-    r"send\s+(?:that|the|this)\s+(?:reply|draft)(?:,?\s+please)?[.!?]*",
+    r"send\s+(?:that|the|this)\s+(?:reply|draft)(?:\s+now)?(?:,?\s+please)?[.!?]*",
     re.IGNORECASE,
 )
 
