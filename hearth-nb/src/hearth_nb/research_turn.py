@@ -39,6 +39,11 @@ HEARTH_NB_RESEARCH_ENABLED_ENV = "HEARTH_NB_RESEARCH_ENABLED"
 MAX_SEARCHES = 8
 MAX_FETCHES = 12
 MAX_WALL_SECONDS = 300.0
+PLAN_STEP_TIMEOUT_SECONDS = 30.0
+SEARCH_STEP_TIMEOUT_SECONDS = 20.0
+FETCH_STEP_TIMEOUT_SECONDS = 15.0
+EXTRACT_STEP_TIMEOUT_SECONDS = 25.0
+STOP_AFTER_DISTINCT_SOURCES = 3
 REPORT_INLINE_MAX_CHARS = 3500
 
 _RESEARCH_PREFIX = re.compile(r"^\s*research\b[:\s-]*", re.IGNORECASE)
@@ -221,41 +226,41 @@ def _fallback_plan(topic: str) -> list[str]:
     ]
 
 
-async def _await_with_budget(budget: ResearchBudget, coro: Any) -> Any:
+async def _await_with_budget(
+    budget: ResearchBudget, coro: Any, *, step_timeout: float | None = None
+) -> Any:
     remaining = budget.remaining_seconds()
-    if remaining <= 0:
-        budget.exhausted = True
-        raise asyncio.TimeoutError
+    timeout = remaining if step_timeout is None else min(remaining, step_timeout)
     try:
-        return await asyncio.wait_for(coro, timeout=remaining)
+        return await asyncio.wait_for(coro, timeout=timeout)
     except asyncio.TimeoutError:
-        budget.exhausted = True
+        if step_timeout is None or budget.timed_out():
+            budget.exhausted = True
         raise
 
 
 async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget) -> list[str]:
-    hook = _PLAN_HOOK.get()
-    try:
+    async def _run() -> list[str]:
+        hook = _PLAN_HOOK.get()
         if hook is not None:
-            planned = await _await_with_budget(budget, hook(topic, settings))
+            planned = await hook(topic, settings)
             if planned:
                 return planned[:6]
-        parsed = await _await_with_budget(
-            budget,
-            ollama_json_chat(
-                settings,
-                system=_PLAN_SYSTEM,
-                user=f"User research topic:\n{topic}",
-                schema=research_plan_json_schema(),
-                model_cls=ResearchPlanOutput,
-                timeout_seconds=budget.remaining_seconds(),
-            ),
+        parsed = await ollama_json_chat(
+            settings,
+            system=_PLAN_SYSTEM,
+            user=f"User research topic:\n{topic}",
+            schema=research_plan_json_schema(),
+            model_cls=ResearchPlanOutput,
+            timeout_seconds=min(PLAN_STEP_TIMEOUT_SECONDS, budget.remaining_seconds()),
         )
+        return parsed.sub_questions[:6] if parsed is not None else []
+
+    try:
+        planned = await _await_with_budget(budget, _run(), step_timeout=PLAN_STEP_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         return _fallback_plan(topic)
-    if parsed is not None and parsed.sub_questions:
-        return parsed.sub_questions[:6]
-    return _fallback_plan(topic)
+    return planned or _fallback_plan(topic)
 
 
 def _fenced_fetched_page_for_extract(url: str, plain: str) -> str | None:
@@ -280,12 +285,10 @@ async def _extract_facts(
     settings: Any,
     budget: ResearchBudget,
 ) -> list[tuple[str, str]]:
-    hook = _EXTRACT_HOOK.get()
-    try:
+    async def _run() -> list[tuple[str, str]]:
+        hook = _EXTRACT_HOOK.get()
         if hook is not None:
-            extracted = await _await_with_budget(
-                budget, hook(sub_question, source.url, source.plain, settings)
-            )
+            extracted = await hook(sub_question, source.url, source.plain, settings)
             if extracted is not None:
                 return _filter_safe_claims(extracted)
         fenced_page = _fenced_fetched_page_for_extract(source.url, source.plain)
@@ -296,34 +299,33 @@ async def _extract_facts(
             f"Source URL (must appear on every claim): {source.url}\n\n"
             f"{fenced_page}"
         )
-        parsed = await _await_with_budget(
-            budget,
-            ollama_json_chat(
-                settings,
-                system=_EXTRACT_SYSTEM,
-                user=page_block,
-                schema=fact_extraction_json_schema(),
-                model_cls=FactExtractionOutput,
-                max_ctx=8192,
-                timeout_seconds=budget.remaining_seconds(),
-            ),
+        parsed = await ollama_json_chat(
+            settings,
+            system=_EXTRACT_SYSTEM,
+            user=page_block,
+            schema=fact_extraction_json_schema(),
+            model_cls=FactExtractionOutput,
+            max_ctx=8192,
+            timeout_seconds=min(EXTRACT_STEP_TIMEOUT_SECONDS, budget.remaining_seconds()),
         )
+        out: list[tuple[str, str]] = []
+        if parsed is not None:
+            for fact in parsed.facts:
+                claim = fact.claim.strip()
+                url = fact.source_url.strip()
+                if not claim or not url.startswith("https://"):
+                    continue
+                try:
+                    url = normalize_research_url(url)
+                except ValueError:
+                    continue
+                out.append((claim, url))
+        return _filter_safe_claims(out)
+
+    try:
+        return await _await_with_budget(budget, _run(), step_timeout=EXTRACT_STEP_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         return []
-    if parsed is None:
-        return []
-    out: list[tuple[str, str]] = []
-    for fact in parsed.facts:
-        claim = fact.claim.strip()
-        url = fact.source_url.strip()
-        if not claim or not url.startswith("https://"):
-            continue
-        try:
-            url = normalize_research_url(url)
-        except ValueError:
-            continue
-        out.append((claim, url))
-    return _filter_safe_claims(out)
 
 
 def _claim_supported(claim: str, plain: str) -> bool:
@@ -579,7 +581,7 @@ async def _search_step(
             return sanitize_search_web_tool_body(raw)
 
         try:
-            body = await _await_with_budget(budget, _run())
+            body = await _await_with_budget(budget, _run(), step_timeout=SEARCH_STEP_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             body = SEARCH_ALL_BACKENDS_FAILED_MESSAGE
         except Exception as exc:  # noqa: BLE001 — user-facing path
@@ -616,7 +618,7 @@ async def _fetch_step(
             return result_body
 
         try:
-            body = await _await_with_budget(budget, _run())
+            body = await _await_with_budget(budget, _run(), step_timeout=FETCH_STEP_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
             body = RESEARCH_FETCH_FAILED_MESSAGE
         except Exception:  # noqa: BLE001 — user-facing path
@@ -675,6 +677,8 @@ async def run_research_turn(
 
     fetched_by_url: dict[str, FetchedSource] = {}
     verified_claims: list[tuple[str, str]] = []
+    verified_source_urls: set[str] = set()
+    enough_sources = False
     total = len(sub_questions)
 
     for idx, question in enumerate(sub_questions, start=1):
@@ -711,11 +715,17 @@ async def run_research_turn(
                 if not _claim_supported(normalized_claim, sanitized_plain or source.plain):
                     continue
                 verified_claims.append((normalized_claim, claim_url))
+                verified_source_urls.add(claim_url)
+            enough_sources = len(verified_source_urls) >= STOP_AFTER_DISTINCT_SOURCES
+            if enough_sources:
+                break
+        if enough_sources:
+            break
 
     titles = {src.url: src.title for src in fetched_by_url.values()}
     unique_source_urls = list(fetched_by_url.keys())
     body = _format_inline_report(topic, verified_claims, titles)
-    partial = budget.exhausted or budget.timed_out()
+    partial = budget.timed_out() or (budget.exhausted and not enough_sources)
 
     if not body:
         msg = _BUDGET_EMPTY if partial else "I couldn't find cited sources for that research question."
