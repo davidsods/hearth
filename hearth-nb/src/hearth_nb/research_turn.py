@@ -11,7 +11,7 @@ import time
 from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, TypeVar
 
 from hearth_nb.research_models import (
     FactExtractionOutput,
@@ -66,6 +66,8 @@ _EXTRACT_SYSTEM = (
 
 _ResearchPlanHook = Callable[[str, Any], Awaitable[list[str] | None]]
 _ResearchExtractHook = Callable[[str, str, str, Any], Awaitable[list[tuple[str, str]] | None]]
+_StepResult = TypeVar("_StepResult")
+_DETACHED_STEPS: set[asyncio.Task[Any]] = set()
 
 _PLAN_HOOK: contextvars.ContextVar[_ResearchPlanHook | None] = contextvars.ContextVar(
     "hearth_nb_research_plan_hook", default=None
@@ -152,6 +154,7 @@ class FetchedSource:
     url: str
     title: str
     plain: str
+    final_url: str = ""
 
 
 @dataclass
@@ -230,9 +233,19 @@ def _fallback_plan(topic: str) -> list[str]:
     ]
 
 
+def _finish_detached_step(task: asyncio.Task[Any]) -> None:
+    _DETACHED_STEPS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 async def _await_with_budget(
-    budget: ResearchBudget, coro: Any, *, step_timeout: float | None = None, web_step: bool = False
-) -> Any:
+    budget: ResearchBudget,
+    coro: Coroutine[Any, Any, _StepResult],
+    *,
+    step_timeout: float | None = None,
+    web_step: bool = False,
+) -> _StepResult:
     remaining = budget.remaining_seconds()
     timeout = remaining if step_timeout is None else min(remaining, step_timeout)
     deadline = time.monotonic() + timeout
@@ -241,12 +254,21 @@ async def _await_with_budget(
         if timeout <= 0:
             coro.close()
             raise asyncio.TimeoutError
-        timer = asyncio.timeout(timeout)
-        async with timer:
-            result = await coro
-        if timer.expired() or time.monotonic() >= deadline:
-            raise asyncio.TimeoutError
-        return result
+        task = asyncio.create_task(coro)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=max(0, deadline - time.monotonic()))
+            if not done or time.monotonic() >= deadline:
+                raise asyncio.TimeoutError
+            return task.result()
+        finally:
+            # A hook can suppress cancellation. Let it finish without holding up the turn.
+            if task.done():
+                if not task.cancelled():
+                    task.exception()
+            else:
+                _DETACHED_STEPS.add(task)
+                task.add_done_callback(_finish_detached_step)
+                task.cancel()
     except asyncio.TimeoutError:
         if step_timeout is None or budget.timed_out():
             budget.exhausted = True
@@ -257,8 +279,8 @@ async def _await_with_budget(
 
 
 async def _run_with_web_egress(
-    tool: str, hosts: Iterable[str], run: Callable[[], Coroutine[Any, Any, str]]
-) -> str:
+    tool: str, hosts: Iterable[str], run: Callable[[], Coroutine[Any, Any, _StepResult]]
+) -> _StepResult:
     from hearth_nb.egress_policy import user_egress_tool
 
     span = user_egress_tool(tool, declared_hosts=hosts)
@@ -672,21 +694,21 @@ async def _fetch_step(
         return None
     budget.note_fetch()
 
-    async def _run() -> str:
+    async def _run() -> tuple[str, str]:
         fetched = await fetch_https_page_result(url)
         if fetched.ok:
-            return adopt_research_page_for_tool(url, fetched.text)
-        return RESEARCH_FETCH_FAILED_MESSAGE
+            return adopt_research_page_for_tool(url, fetched.text), fetched.final_url
+        return RESEARCH_FETCH_FAILED_MESSAGE, ""
 
     try:
-        body = await _await_with_budget(
+        body, final_url = await _await_with_budget(
             budget,
             _run_with_web_egress("research_web_page", (host,), _run),
             step_timeout=FETCH_STEP_TIMEOUT_SECONDS,
             web_step=True,
         )
     except Exception:  # noqa: BLE001 — user-facing path (includes step timeouts)
-        body = RESEARCH_FETCH_FAILED_MESSAGE
+        body, final_url = RESEARCH_FETCH_FAILED_MESSAGE, ""
     if tracing_hook is not None:
         tracing_hook.record_code_invoked_tool(
             "research_web_page",
@@ -700,7 +722,7 @@ async def _fetch_step(
         return None
     title, page_body = split_displayed_page(url, plain)
     shown = page_body or plain
-    return FetchedSource(url=url, title=title, plain=shown)
+    return FetchedSource(url=url, title=title, plain=shown, final_url=final_url)
 
 
 async def run_research_turn(
@@ -770,6 +792,11 @@ async def run_research_turn(
             sanitized_plain = page_plaintext_from_tool_payload(
                 adopt_research_page_for_tool(source.url, source.plain)
             )
+            distinct_url = source.final_url or source.url
+            try:
+                distinct_url = normalize_research_url(distinct_url)
+            except ValueError:
+                pass
             for claim, claim_url in await _extract_facts(question, source, settings, budget):
                 if claim_url != source.url or claim_url not in fetched_by_url:
                     continue
@@ -779,7 +806,7 @@ async def run_research_turn(
                 if not _claim_supported(normalized_claim, sanitized_plain or source.plain):
                     continue
                 verified_claims.append((normalized_claim, claim_url))
-                verified_source_urls.add(claim_url)
+                verified_source_urls.add(distinct_url)
             enough_sources = len(verified_source_urls) >= STOP_AFTER_DISTINCT_SOURCES
             if enough_sources:
                 break

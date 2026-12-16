@@ -59,6 +59,7 @@ class HttpsFetchResult:
     ok: bool
     text: str = ""
     status_code: int | None = None
+    final_url: str = ""
 
 _EVAL_SEARCH: contextvars.ContextVar[_SearchHook | None] = contextvars.ContextVar(
     "hearth_nb_eval_search", default=None
@@ -316,7 +317,7 @@ def _fetch_https_page_legacy(url: str, *, max_bytes: int) -> HttpsFetchResult:
     text = response.text
     if len(text) > max_bytes:
         text = text[:max_bytes]
-    return HttpsFetchResult(ok=True, text=text or "(empty page)")
+    return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=str(response.url))
 
 
 def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResult:
@@ -357,7 +358,7 @@ def _fetch_https_page_proxy_hops(url: str, *, max_bytes: int) -> HttpsFetchResul
             text = response.text
             if len(text) > max_bytes:
                 text = text[:max_bytes]
-            return HttpsFetchResult(ok=True, text=text or "(empty page)")
+            return HttpsFetchResult(ok=True, text=text or "(empty page)", final_url=current)
     return HttpsFetchResult(ok=False)
 
 

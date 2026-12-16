@@ -183,6 +183,79 @@ def test_hook_result_after_cancellation_is_ignored(settings, monkeypatch, step):
     assert cancelled == [True]
 
 
+@pytest.mark.parametrize("step", ["plan", "extract"])
+def test_turn_returns_while_cancelled_hook_keeps_running(settings, model_hooks, monkeypatch, step):
+    step_timeout = 0.03
+    monkeypatch.setattr(research, f"{step.upper()}_STEP_TIMEOUT_SECONDS", step_timeout)
+    original_extract = research._EXTRACT_HOOK.get()
+    hook_tasks = []
+
+    async def search(query, *, max_results=5):
+        return "\n".join(URLS[:4])
+
+    async def run():
+        release = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def hook(*args):
+            if step == "extract" and args[1] != URLS[0]:
+                return await original_extract(*args)
+            hook_tasks.append(asyncio.current_task())
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError:
+                cancelled.set()
+                await asyncio.wait_for(release.wait(), timeout=1)
+                if step == "plan":
+                    return QUESTIONS
+                return [(CLAIM, URLS[0])]
+
+        hook_var = research._PLAN_HOOK if step == "plan" else research._EXTRACT_HOOK
+        token = hook_var.set(hook)
+        try:
+            started = time.monotonic()
+            result = await research.run_research_turn(f"research {TOPIC}", settings=settings)
+            assert time.monotonic() - started < step_timeout + 0.3
+            assert cancelled.is_set()
+            assert not hook_tasks[0].done()
+            _assert_report(result, URLS[:3] if step == "plan" else URLS[1:4])
+        finally:
+            hook_var.reset(token)
+            release.set()
+            if hook_tasks and hook_tasks[0] is not asyncio.current_task():
+                await asyncio.wait(hook_tasks)
+
+    install_eval_web_transport(search, _fetch_page)
+    asyncio.run(run())
+
+
+def test_plan_hook_context_is_isolated(settings, model_hooks):
+    original_extract = research._EXTRACT_HOOK.get()
+
+    async def plan(topic, settings):
+        assert research._EXTRACT_HOOK.get() is original_extract
+        research._EXTRACT_HOOK.set(None)
+        return QUESTIONS
+
+    async def search(query, *, max_results=5):
+        assert research._EXTRACT_HOOK.get() is original_extract
+        assert runtime.web_step_timeout() <= research.SEARCH_STEP_TIMEOUT_SECONDS
+        return "\n".join(URLS[:3])
+
+    async def run():
+        result = await research.run_research_turn(f"research {TOPIC}", settings=settings)
+        assert research._EXTRACT_HOOK.get() is original_extract
+        assert runtime.WEB_STEP_DEADLINE.get() is None
+        _assert_report(result, URLS[:3])
+
+    install_eval_web_transport(search, _fetch_page)
+    token = research._PLAN_HOOK.set(plan)
+    try:
+        asyncio.run(run())
+    finally:
+        research._PLAN_HOOK.reset(token)
+
+
 def test_threaded_search_stops_rotating_at_deadline(monkeypatch):
     step_timeout = 0.1
     monkeypatch.setattr(research, "SEARCH_STEP_TIMEOUT_SECONDS", step_timeout)
@@ -345,6 +418,38 @@ def test_stop_after_three_distinct_sources(settings, model_hooks, monkeypatch, f
     assert fetches == URLS[:3]
     _assert_report(result, URLS[:3])
     assert result.reply.count(SECOND_CLAIM) == 3
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+@pytest.mark.parametrize("shared_target", [False, True])
+def test_stop_counts_final_redirect_urls(settings, model_hooks, monkeypatch, proxy, shared_target):
+    monkeypatch.setattr(runtime, "_egress_proxy_fetch_enabled", lambda: proxy)
+    client_class = httpx.Client
+    fetches = []
+    targets = [f"https://hearth-eval-fixture.example/article-{i}" for i in range(5)]
+    if shared_target:
+        targets[1:3] = [targets[0] + "/", targets[0] + "#section"]
+    redirects = dict(zip(URLS[:5], targets))
+
+    def request_handler(request):
+        url = str(request.url)
+        if url in redirects:
+            fetches.append(url)
+            return httpx.Response(302, headers={"Location": redirects[url]})
+        return httpx.Response(200, text=f"{CLAIM}\n{SECOND_CLAIM}")
+
+    def client(**kwargs):
+        return client_class(transport=httpx.MockTransport(request_handler), **kwargs)
+
+    async def search(query, *, max_results=5):
+        return "\n".join(URLS[:5])
+
+    monkeypatch.setattr(httpx, "Client", client)
+    install_eval_web_transport(search, None)
+    result = _run(settings)
+    expected_urls = URLS[:5] if shared_target else URLS[:3]
+    assert fetches == expected_urls
+    _assert_report(result, expected_urls)
 
 
 @pytest.mark.parametrize("prior_evidence", [False, True])
