@@ -6,7 +6,9 @@ import asyncio
 import contextvars
 import logging
 import re
+import threading
 import time
+from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
@@ -28,8 +30,10 @@ from hearth_nb.web_content_sanitize import (
 from hearth_nb.web_search_runtime import (
     RESEARCH_FETCH_FAILED_MESSAGE,
     SEARCH_ALL_BACKENDS_FAILED_MESSAGE,
+    WEB_STEP_DEADLINE,
     fetch_https_page_result,
     search_web,
+    web_step_timeout,
 )
 
 logger = logging.getLogger(__name__)
@@ -227,16 +231,75 @@ def _fallback_plan(topic: str) -> list[str]:
 
 
 async def _await_with_budget(
-    budget: ResearchBudget, coro: Any, *, step_timeout: float | None = None
+    budget: ResearchBudget, coro: Any, *, step_timeout: float | None = None, web_step: bool = False
 ) -> Any:
     remaining = budget.remaining_seconds()
     timeout = remaining if step_timeout is None else min(remaining, step_timeout)
+    deadline = time.monotonic() + timeout
+    token = WEB_STEP_DEADLINE.set(deadline) if web_step else None
     try:
-        return await asyncio.wait_for(coro, timeout=timeout)
+        if timeout <= 0:
+            coro.close()
+            raise asyncio.TimeoutError
+        timer = asyncio.timeout(timeout)
+        async with timer:
+            result = await coro
+        if timer.expired() or time.monotonic() >= deadline:
+            raise asyncio.TimeoutError
+        return result
     except asyncio.TimeoutError:
         if step_timeout is None or budget.timed_out():
             budget.exhausted = True
         raise
+    finally:
+        if token is not None:
+            WEB_STEP_DEADLINE.reset(token)
+
+
+async def _run_with_web_egress(
+    tool: str, hosts: Iterable[str], run: Callable[[], Coroutine[Any, Any, str]]
+) -> str:
+    from hearth_nb.egress_policy import user_egress_tool
+
+    span = user_egress_tool(tool, declared_hosts=hosts)
+    context = contextvars.copy_context()
+    lock = threading.Lock()
+    opened = closing = False
+
+    def enter_span() -> None:
+        if web_step_timeout() <= 0:
+            raise asyncio.TimeoutError
+        span.__enter__()
+
+    def open_span() -> None:
+        nonlocal opened
+        context.run(enter_span)
+        with lock:
+            if not closing:
+                opened = True
+                return
+        # DNS finished after cancellation. Close here even if the event loop has stopped.
+        context.run(span.__exit__, None, None, None)
+
+    loop = asyncio.get_running_loop()
+    cancelled = False
+    try:
+        await loop.run_in_executor(None, open_span)
+        if web_step_timeout() <= 0:
+            raise asyncio.TimeoutError
+        return await asyncio.create_task(run(), context=context.copy())
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    finally:
+        with lock:
+            closing = True
+            close_here = opened
+        if close_here:
+            # The span's ContextVar tokens belong to the context used to open it.
+            close = loop.run_in_executor(None, context.run, span.__exit__, None, None, None)
+            if not cancelled:
+                await asyncio.shield(close)
 
 
 async def _plan_sub_questions(topic: str, settings: Any, budget: ResearchBudget) -> list[str]:
@@ -569,23 +632,25 @@ async def _search_step(
     tracing_hook: Any | None,
 ) -> str:
     from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
-    from hearth_nb.egress_policy import user_egress_tool
     from hearth_nb.web_content_sanitize import sanitize_search_web_tool_body
 
     budget.note_search()
-    body = SEARCH_ALL_BACKENDS_FAILED_MESSAGE
-    with user_egress_tool("search_web", declared_hosts=SEARCH_WEB_BACKEND_HOSTS):
 
-        async def _run() -> str:
-            raw = await search_web(query)
-            return sanitize_search_web_tool_body(raw)
+    async def _run() -> str:
+        raw = await search_web(query)
+        return sanitize_search_web_tool_body(raw)
 
-        try:
-            body = await _await_with_budget(budget, _run(), step_timeout=SEARCH_STEP_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            body = SEARCH_ALL_BACKENDS_FAILED_MESSAGE
-        except Exception as exc:  # noqa: BLE001 — user-facing path
-            body = f"TOOL_ERROR: search_web failed ({type(exc).__name__})"
+    try:
+        body = await _await_with_budget(
+            budget,
+            _run_with_web_egress("search_web", SEARCH_WEB_BACKEND_HOSTS, _run),
+            step_timeout=SEARCH_STEP_TIMEOUT_SECONDS,
+            web_step=True,
+        )
+    except asyncio.TimeoutError:
+        body = SEARCH_ALL_BACKENDS_FAILED_MESSAGE
+    except Exception as exc:  # noqa: BLE001 — user-facing path
+        body = f"TOOL_ERROR: search_web failed ({type(exc).__name__})"
     if tracing_hook is not None:
         tracing_hook.record_code_invoked_tool(
             "search_web",
@@ -601,28 +666,27 @@ async def _fetch_step(
     tracing_hook: Any | None,
 ) -> FetchedSource | None:
     from hearth_nb.egress_hosts import host_from_https_url
-    from hearth_nb.egress_policy import user_egress_tool
 
     host = host_from_https_url(url)
     if not host or not url.startswith("https://"):
         return None
     budget.note_fetch()
-    body = RESEARCH_FETCH_FAILED_MESSAGE
-    with user_egress_tool("research_web_page", declared_hosts=(host,)):
 
-        async def _run() -> str:
-            result_body = RESEARCH_FETCH_FAILED_MESSAGE
-            fetched = await fetch_https_page_result(url)
-            if fetched.ok:
-                result_body = adopt_research_page_for_tool(url, fetched.text)
-            return result_body
+    async def _run() -> str:
+        fetched = await fetch_https_page_result(url)
+        if fetched.ok:
+            return adopt_research_page_for_tool(url, fetched.text)
+        return RESEARCH_FETCH_FAILED_MESSAGE
 
-        try:
-            body = await _await_with_budget(budget, _run(), step_timeout=FETCH_STEP_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            body = RESEARCH_FETCH_FAILED_MESSAGE
-        except Exception:  # noqa: BLE001 — user-facing path
-            body = RESEARCH_FETCH_FAILED_MESSAGE
+    try:
+        body = await _await_with_budget(
+            budget,
+            _run_with_web_egress("research_web_page", (host,), _run),
+            step_timeout=FETCH_STEP_TIMEOUT_SECONDS,
+            web_step=True,
+        )
+    except Exception:  # noqa: BLE001 — user-facing path (includes step timeouts)
+        body = RESEARCH_FETCH_FAILED_MESSAGE
     if tracing_hook is not None:
         tracing_hook.record_code_invoked_tool(
             "research_web_page",
