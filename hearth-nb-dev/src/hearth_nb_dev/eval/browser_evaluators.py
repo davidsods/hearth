@@ -146,6 +146,9 @@ class BrowserTwoPageTraceCheck(Evaluator):
         second_url = _tool_url(opens[1])
         if not first_url or not second_url:
             return EvaluationReason(value=False, reason="browser_open calls missing url arguments")
+        second_result = str(opens[1].get("result") or "").strip().upper()
+        if second_result.startswith(("TOOL_ERROR", "BROWSER_REFUSED")):
+            return EvaluationReason(value=False, reason="second browser_open was refused or failed")
 
         first_parts = urlparse(first_url)
         if href.startswith("/"):

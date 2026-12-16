@@ -43,10 +43,18 @@ class _LinkParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.links: list[tuple[str, str]] = []
+        self.base_href: str | None = None
         self._href: str | None = None
         self._parts: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "base" and self.base_href is None:
+            # Browsers resolve relative links against the first <base href> (HEA-285).
+            for key, value in attrs:
+                if key.lower() == "href" and value is not None:
+                    self.base_href = value.strip()
+                    break
+            return
         if tag.lower() != "a":
             return
         self._href = None
@@ -81,11 +89,21 @@ def extract_links(url: str, html: str) -> list[tuple[str, str]]:
         parser.feed(html or "")
     except Exception:  # noqa: BLE001
         return []
+    base: str | None = url
+    if parser.base_href is not None:
+        base = urljoin(url, parser.base_href)
+        if urlparse(base).scheme not in {"http", "https"}:
+            base = None  # unusable <base href>: drop relative links rather than guess
     out: list[tuple[str, str]] = []
     for href, label in parser.links:
         if not href or href.startswith("#"):
             continue
-        absolute = urljoin(url, href)
+        if base is None:
+            if not urlparse(href).scheme:
+                continue
+            absolute = href
+        else:
+            absolute = urljoin(base, href)
         parsed = urlparse(absolute)
         if parsed.scheme not in {"http", "https"}:
             continue
@@ -363,5 +381,7 @@ async def ensure_browser_page(
     state = await backend.open_url(url, tool=tool, scope=scope)
     if isinstance(state, BrowserPageState):
         # HEA-285: only links on the page the browser last returned are followable.
-        scope.note_page_links(href for href, _ in extract_links(state.url, state.html))
+        scope.note_page(state.url, (href for href, _ in extract_links(state.url, state.html)))
+    else:
+        scope.note_open_failed()
     return state

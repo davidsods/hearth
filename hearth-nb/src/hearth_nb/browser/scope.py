@@ -16,14 +16,21 @@ _BARE_HOST = re.compile(
 )
 
 # HEA-285 (HEA-227.2): a page link to a new host is followable only when the user
-# turn itself asks to follow/open/click/visit a link. Page text never grants intent.
+# turn itself gives an explicit directive to follow/open/click/visit a link. Asking to
+# list/find/show links is not enough, and quoted or fenced text in the turn never
+# counts. Page text never grants intent.
+_LINK_BRIDGE_WORD = r"(?!(?:and|or|then|but|page|site|list|find|show)\b)[\w'-]+"
 _LINK_FOLLOW_INTENT = (
+    # "follow the link", "open that link", "click the pricing link", "visit the link to ..."
     re.compile(
-        r"\b(?:follow|click|tap|open|visit|go\s+to|navigate\s+to)\b[^.?!\n]{0,40}?\blinks?\b",
+        r"\b(?:follow|click(?:\s+on)?|tap(?:\s+on)?|open|visit|(?:go|navigate)\s+to)\s+"
+        rf"(?:{_LINK_BRIDGE_WORD}\s+){{0,3}}links?\b",
         re.IGNORECASE,
     ),
+    # "find the link on the page and open it"
     re.compile(
-        r"\blinks?\b[^.?!\n]{0,40}?\b(?:follow|click|tap|open|visit)\b",
+        r"\blinks?\b[^.?!\n,;]{0,40}?\band\s+(?:then\s+)?"
+        r"(?:follow|click|tap|open|visit)\s+(?:it|them)\b",
         re.IGNORECASE,
     ),
 )
@@ -32,10 +39,14 @@ _NEGATED_LINK_FOLLOW = re.compile(
     r"(?:follow|click|tap|open|visit|go\s+to|navigate\s+to)",
     re.IGNORECASE,
 )
+_QUOTED_OR_FENCED = re.compile(
+    r"```.*?(?:```|\Z)|`[^`\n]*`|\"[^\"\n]*\"|\u201c[^\u201d\n]*\u201d|^[ \t]*>[^\n]*",
+    re.DOTALL | re.MULTILINE,
+)
 
-# Distinct hosts opened per turn, *including* the starting host: user-named start
-# plus at most two link-follow hops to new hosts. The cap gates link-follow grants
-# only; hosts the user named are still allowed (they count toward the cap).
+# Distinct top-level hosts a turn may navigate to, *including* the starting host:
+# every user-named host opened, link-followed host, and redirect destination counts.
+# A new host beyond the cap is refused, whether user-named, followed, or redirected.
 MAX_BROWSER_HOSTS_PER_TURN = 3
 
 READ_ONLY_NAVIGATION_REFUSAL = (
@@ -56,8 +67,8 @@ def hosts_named_in_user_turn(text: str) -> frozenset[str]:
 
 
 def user_turn_requests_link_follow(text: str) -> bool:
-    """True when the user's own message asks to follow/open/click/visit a link."""
-    body = text or ""
+    """True when the user's own message explicitly asks to follow/open/click/visit a link."""
+    body = _QUOTED_OR_FENCED.sub(" ", text or "")
     if _NEGATED_LINK_FOLLOW.search(body):
         return False
     return any(pattern.search(body) for pattern in _LINK_FOLLOW_INTENT)
@@ -66,29 +77,60 @@ def user_turn_requests_link_follow(text: str) -> bool:
 class BrowserHostScope:
     """Single place for the per-turn browser host rule (HEA-227 / HEA-285).
 
-    A host is openable when the user named it, a redirect from an allowed host
-    reached it, or it was granted by following a link. A link to a *new* host is
-    followable only when all hold: (i) the exact absolute href was a link on the
-    page the browser tool last returned, (ii) the user turn asked to follow or open
-    a link, (iii) https + GET, (iv) the turn stays within
-    ``MAX_BROWSER_HOSTS_PER_TURN`` distinct opened hosts. Each hop is logged
-    host-only via ``log_tool_redirect``.
+    ``browser_open`` may navigate to a URL when (a) its host was named in the user
+    turn, (b) it is the exact URL of the page the browser last returned (re-read), or
+    (c) it follows a link: (i) the exact absolute href was a link on the page the
+    browser tool last returned, (ii) the user turn explicitly asked to follow or open
+    a link, (iii) https + GET. A link-follow authorizes only that one navigation; it
+    is not a standing grant for its host. In every case (iv) the turn stays within
+    ``MAX_BROWSER_HOSTS_PER_TURN`` distinct top-level hosts. Each hop to a host that
+    is neither user-named nor the current page's host is logged host-only via
+    ``log_tool_redirect``.
+
+    Subresources (``may_request_host``) load from user-named hosts, in-scope redirect
+    destinations, and the host of the top-level page being shown or navigated to.
     """
 
     def __init__(self, *, user_turn_text: str) -> None:
         self._user_hosts = hosts_named_in_user_turn(user_turn_text)
-        self._link_hosts: set[str] = set()
-        self._current_host: str | None = None
+        self._redirect_hosts: set[str] = set()
         self._follow_intent = user_turn_requests_link_follow(user_turn_text)
+        # Last page the browser successfully returned (only advanced on success).
+        self._page_url: str | None = None
+        self._page_host: str | None = None
         self._page_links: frozenset[str] = frozenset()
+        # Top-level host of the navigation in flight (authorized by ``note_open``).
+        self._nav_host: str | None = None
         self._opened_hosts: set[str] = set()
+        self._capped_hosts: set[str] = set()
 
     def allowed_hosts(self) -> frozenset[str]:
-        return frozenset(self._user_hosts | self._link_hosts)
+        """Hosts the browser may request right now (declared egress for browser tools)."""
+        hosts = set(self._user_hosts | self._redirect_hosts)
+        for extra in (self._nav_host, self._page_host):
+            if extra:
+                hosts.add(extra)
+        return frozenset(hosts - self._capped_hosts)
 
-    def note_page_links(self, hrefs: Iterable[str]) -> None:
-        """Replace followable links with those of the page the browser last returned."""
+    def note_page(self, url: str, hrefs: Iterable[str]) -> None:
+        """Record the page the browser just returned: its URL, host, and links."""
+        self._page_url = (url or "").strip() or None
+        self._page_host = host_from_https_url(url) or None
+        self._nav_host = self._page_host
         self._page_links = frozenset(h.strip() for h in hrefs if h and h.strip())
+
+    def note_open_failed(self) -> None:
+        """A navigation did not return a page: fail closed on followable links."""
+        self._page_links = frozenset()
+        self._nav_host = None
+
+    def _cap_refusal(self, host: str) -> str | None:
+        if host in self._opened_hosts or len(self._opened_hosts) < MAX_BROWSER_HOSTS_PER_TURN:
+            return None
+        return (
+            f"TOOL_ERROR: this turn already opened {MAX_BROWSER_HOSTS_PER_TURN} hosts, "
+            f"the most a turn may reach; {host!r} is refused."
+        )
 
     def _link_follow_refusal(self, url: str, host: str, method: str) -> str | None:
         prefix = f"TOOL_ERROR: host {host!r} was not named in the user's message"
@@ -104,11 +146,6 @@ class BrowserHostScope:
             )
         if urlparse(url.strip()).scheme.lower() != "https" or method.upper() != "GET":
             return f"{prefix}; following a link to another host requires https and GET."
-        if host not in self._opened_hosts and len(self._opened_hosts) >= MAX_BROWSER_HOSTS_PER_TURN:
-            return (
-                f"{prefix}; this turn already opened {MAX_BROWSER_HOSTS_PER_TURN} hosts, "
-                "the most a turn may reach by following links."
-            )
         return None
 
     def may_open_url(self, url: str, *, method: str = "GET") -> tuple[bool, str | None]:
@@ -117,7 +154,12 @@ class BrowserHostScope:
             return False, "TOOL_ERROR: browser requires an http(s) URL with a host"
         if method.upper() != "GET":
             return False, READ_ONLY_NAVIGATION_REFUSAL
-        if host in self.allowed_hosts():
+        cap = self._cap_refusal(host)
+        if cap:
+            return False, cap
+        if host in self._user_hosts:
+            return True, host
+        if self._page_url and url.strip() == self._page_url:
             return True, host
         refusal = self._link_follow_refusal(url, host, method)
         if refusal:
@@ -129,27 +171,34 @@ class BrowserHostScope:
         if not ok:
             return detail
         assert detail is not None
-        if detail not in self.allowed_hosts():
-            # Link-follow hop to a new host: grant it and log host-only (no path/query).
-            src = self._current_host or ""
-            self._link_hosts.add(detail)
+        if detail not in self._user_hosts and detail != self._page_host:
+            # Link-follow hop to another host: log host-only (no path/query).
+            src = self._page_host or ""
             if src:
                 log_tool_redirect(tool, src, detail)
-        self._current_host = detail
+        self._nav_host = detail
         self._opened_hosts.add(detail)
         return None
 
     def grant_link_navigation(self, tool: str, from_host: str, to_host: str) -> None:
         src = normalize_egress_host(from_host)
         dst = normalize_egress_host(to_host)
-        if not dst or dst in self.allowed_hosts():
+        if not dst or dst in self._opened_hosts:
             return
         if src not in self.allowed_hosts():
             return
-        self._link_hosts.add(dst)
-        if self._current_host == src:
-            self._current_host = dst
-        log_tool_redirect(tool, src, dst)
+        if self._cap_refusal(dst):
+            # Redirect destination beyond the per-turn host cap: refused for the turn,
+            # even if the user named it.
+            self._capped_hosts.add(dst)
+            return
+        already_allowed = dst in self.allowed_hosts()
+        self._redirect_hosts.add(dst)
+        self._opened_hosts.add(dst)
+        if self._nav_host == src:
+            self._nav_host = dst
+        if not already_allowed:
+            log_tool_redirect(tool, src, dst)
 
     def may_request_host(self, host: str) -> bool:
         label = normalize_egress_host(host)
