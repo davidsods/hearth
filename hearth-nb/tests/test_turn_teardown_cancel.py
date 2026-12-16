@@ -116,6 +116,9 @@ def test_cancel_again_during_close(provider, browser_backend, monkeypatch, resou
             await asyncio.wait_for(closing.wait(), timeout=5)
             task.cancel()
             await asyncio.sleep(0)  # Deliver the second cancellation while close is blocked.
+            if resource == "browser":
+                assert not closed.is_set()
+                provider.aclose.assert_not_called()
         finally:
             release_close.set()
 

@@ -59,5 +59,11 @@ async def close_browser_turn_session() -> None:
                     cancelled = True
                     if closing.done():
                         break
+                except BaseException:
+                    if not cancelled:
+                        raise
+                    break
             if cancelled:
+                if not closing.cancelled():
+                    closing.exception()
                 raise asyncio.CancelledError

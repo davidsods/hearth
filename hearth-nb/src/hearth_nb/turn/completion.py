@@ -78,7 +78,13 @@ async def teardown_browser_then_provider(
                         cancelled = True
                         if closing.done():
                             break
+                    except BaseException:
+                        if not cancelled:
+                            raise
+                        break
                 if cancelled:
+                    if not closing.cancelled():
+                        closing.exception()
                     raise asyncio.CancelledError
         finally:
             if reset_fetch and ctx.fetch_ctx is not None:
