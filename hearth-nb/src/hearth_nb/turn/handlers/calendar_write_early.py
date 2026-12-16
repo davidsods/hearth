@@ -286,14 +286,40 @@ def _move_names_no_event(text: str) -> bool:
 
 
 def _move_reference_candidates(rest: str, reference: str) -> list[str]:
-    """The cut reference, plus each prefix before a " to " (titles can contain "to")."""
-    candidates = [reference]
-    if not _quote_positions(rest):
-        candidates += [rest[:match.start()] for match in _MOVE_DESTINATION_SEPARATOR.finditer(rest)]
-        for candidate in list(candidates[1:]):
-            if source := _MOVE_SOURCE.search(candidate):
-                candidates.append(candidate[:source.start()])
+    """The cut reference, plus each prefix before a " to " (titles can contain "to").
+
+    A cut counts only when the text after its " to " is the destination, so a
+    shorter stored title ("Trip") does not match a longer reference ("Trip to
+    Mars to noon", "Trip to-do review to noon").
+    """
+    if _quote_positions(reference):
+        return [reference]
+    candidates: list[str] = []
+    for index, match in enumerate(_MOVE_DESTINATION_SEPARATOR.finditer(rest)):
+        if not _move_text_after_cut_is_destination(rest[match.end():]):
+            continue
+        prefix = rest[:match.start()]
+        if index == 0:
+            candidates.append(reference)
+        candidates.append(prefix)
+        if source := _MOVE_SOURCE.search(prefix):
+            candidates.append(prefix[:source.start()])
+    if not candidates and _MOVE_DESTINATION_SEPARATOR.search(rest) is None:
+        candidates.append(reference)
     return candidates
+
+
+_MOVE_CLAUSE_BREAK = re.compile(r"\s+(?:and|or|then)\s+|[;,\n]|[.?!](?:\s+|$)", re.IGNORECASE)
+
+
+def _move_text_after_cut_is_destination(after: str) -> bool:
+    """No further " to ", or a complete day/time before the first clause break."""
+    if _MOVE_DESTINATION_SEPARATOR.search(after) is None:
+        return True
+    clause = _MOVE_CLAUSE_BREAK.split(after, maxsplit=1)[0]
+    when = " ".join(_prepare_calendar_text(clause).lower().split())
+    timing = _MOVE_WHEN.fullmatch(when)
+    return bool(when) and timing is not None and bool(timing["day"] or timing["clock"])
 
 
 def _resolve_move_request(

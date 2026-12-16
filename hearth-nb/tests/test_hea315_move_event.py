@@ -524,6 +524,7 @@ def test_move_unquoted_generic_title_asks_for_title(
     'Move "Budget Meeting" to 17:30',
     'Move "Trip to Mars" to noon',
     'Move "Trip to Mars" to noon, or to midnight',
+    'Move Trip to Mars to noon, then book "Lunch" to Friday at 3pm',
     "Move Trip to Mars to noon",
     'Move my "Launch" event to noon',
     "Move Dentist from Thursday at 3pm to noon",
@@ -636,4 +637,19 @@ def test_move_loose_stored_title_asks_for_exact_title(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
 ) -> None:
     _create(gate, backend, "Budget Meeting")
+    assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
+
+
+@pytest.mark.parametrize("text", [
+    "Move Trip to Mars to noon",
+    "Move Trip to-do review to noon",
+    "Move Trip to Mars, the sequel to noon",
+    "Move Trip to-do review this afternoon to 5pm",
+    "Move Trip to Mars from Thursday at 3 to 4",
+    'Move Trip to Mars to noon, then book "Lunch" to Friday at 3pm',
+])
+def test_move_shorter_stored_title_does_not_match_longer_reference(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str,
+) -> None:
+    _create(gate, backend, "Trip")
     assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
