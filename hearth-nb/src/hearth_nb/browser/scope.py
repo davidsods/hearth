@@ -23,16 +23,17 @@ _INTENT_ADDRESS = re.compile(
     rf"|(?<![\w.。．｡-])(?:[\w-]+[.。．｡])+[\w-]+(?::\d+)?(?:[/?#]{_ADDRESS_CHARS}*)?",
     re.IGNORECASE,
 )
+_LIST_ITEM = re.compile(r" {0,3}(?:[0-9]{1,9}[.)]|[-*+]) {1,4}(?=\S|$)")
 _FENCE_LINE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
 _QUOTED_SPAN = re.compile(
     r'"[^"]*"|“[^”]*”|«[^»]*»|‹[^›]*›' r"|(?<!\w)'.*?'(?!\w)",
     re.DOTALL,
 )
-_QUOTED_LINE = re.compile(r"^[ \t]*>[^\n]*", re.MULTILINE)
+_QUOTED_LINE = re.compile(r"^ {0,3}>[^\n]*", re.MULTILINE)
 _PROHIBITION = re.compile(
     r"\b(?:not|never|no|nobody|without|avoid|ignore|refrain|stop|forbid(?:den)?|dont"
-    r"|refuse[sd]?|decline[sd]?|cannot|unable)\b|n't\b",
+    r"|refuse[sd]?|decline[sd]?|cannot|unable|prohibit(?:s|ed|ion)?|off[ -]limits)\b|n't\b",
     re.IGNORECASE,
 )
 _ATTRIBUTION = re.compile(
@@ -47,24 +48,33 @@ _NON_DIRECTIVE_START = re.compile(
 _FOLLOW_VERB = r"(?:follow|open|click(?:\s+on)?|visit|go\s+to)"
 # A link mentioned in a description of the target page isn't the target itself.
 _FOLLOW_LINK = re.compile(
-    rf"\b{_FOLLOW_VERB}\s+(?:that\s+)?"
-    r"(?:(?!(?:and|or|but|then|that|which|where|whose|with|containing|of|in|on|from|to)\b)[\w'’-]+\s+)*"
+    rf"(?P<verb>{_FOLLOW_VERB})\s+(?:that\s+)?"
+    r"(?:(?!(?:and|or|but|then|that|which|where|whose|with|containing|of|in|on|from|to)\b)[\w'’-]+\s+)*?"
     r"(?:(?:one|any|some|each|either)\s+of\s+the\s+)?links?\b",
     re.IGNORECASE,
 )
-# A later command ends a lookup. Keep noun modifiers such as "open source"
-# and infinitives such as "show me a way to open the link" inside the lookup.
-_FOLLOW_ACTION = (
-    rf"\b(?:and |or |then |\d+\) *)(?:please )?{_FOLLOW_VERB}\b"
-    rf"|(?<!\bto )\b{_FOLLOW_VERB} (?:a|an|the|that|one|any|some|each|either|it|them)\b"
-)
-_LINK_LOOKUP = re.compile(
-    rf"\b(find|get|list|show)\s+(?:(?!\bbut\b|{_FOLLOW_ACTION})[^,])*?\blinks?\b",
+_ABOUT = re.compile(r"\babout\b", re.IGNORECASE)
+_LINK_LOOKUP = re.compile(r"(?:find|get)\s+(?:(?!\bbut\b).)*?\blinks?\b", re.IGNORECASE)
+_NUMBERED_ITEM = re.compile(r"(?<![^\s([{])([0-9]{1,9})\.(?=\s)")
+_SENTENCE = re.compile(r"[^.!?;]+[.!?;]*")
+_SENTENCE_PREFIX = re.compile(r"^(?:[\s\0\x01([{]+|[-*+•]\s+|\d+[.)]\s*)*")
+_COORDINATOR = r"(?:and(?:\s+then)?|then)"
+_CLAUSE_BREAK = re.compile(
+    rf",(?!\s*{_COORDINATOR}\s)|" r":|(?<![^\s([{])(?:[0-9]{1,9}\)|[-*+•])\s+",
     re.IGNORECASE,
 )
-_SENTENCE = re.compile(r"[^.!?;]+[.!?;]*")
-_SENTENCE_PREFIX = re.compile(r"^(?:[\s\0([{]+|[-*+•]\s+|\d+[.)]\s*)*")
-_FOLLOW_PRONOUN = re.compile(rf"\b{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
+_DIRECTIVE_PREFIX = re.compile(r"^(?:(?:please|and|then|now)\s+)*", re.IGNORECASE)
+_COMMAND_START = re.compile(
+    rf"(?:{_FOLLOW_VERB}|find|get|list|show|run|read|use|summarize|explain)(?=\s|$)",
+    re.IGNORECASE,
+)
+_FOLLOW_PRONOUN = re.compile(rf"{_FOLLOW_VERB}\s+(?:it|them)\b", re.IGNORECASE)
+# An unpunctuated new line marks a follow clause only with an explicit object.
+_EXPLICIT_ACTION_LINE = re.compile(
+    rf"\n[ \t]*(?=(?:please\s+)?{_FOLLOW_VERB}\s+(?:a|an|the|that|one|any|some|each|either|it|them)\b)",
+    re.IGNORECASE,
+)
+_CONTINUATION = re.compile(rf"(?:,\s*|\s+){_COORDINATOR}\s+|\s+\x01\s+", re.IGNORECASE)
 
 MAX_BROWSER_HOSTS_PER_TURN = 3
 MAX_REDIRECT_HOPS = 5
@@ -99,8 +109,20 @@ def _mask_intent_address(match: re.Match[str]) -> str:
 def _remove_fenced_code(text: str) -> str:
     lines: list[str] = []
     fence = ""
+    list_indent = 0
     for line in text.split("\n"):
-        marker = _FENCE_LINE.fullmatch(line)
+        # Both fence markers use indentation relative to the list content.
+        content = line.expandtabs(4)
+        if content.startswith(" " * list_indent):
+            content = content[list_indent:]
+        elif fence:
+            continue
+        elif content.strip():
+            list_indent = 0
+        if not fence and (item := _LIST_ITEM.match(content)):
+            list_indent += item.end()
+            content = content[item.end():]
+        marker = _FENCE_LINE.fullmatch(content)
         if fence:
             if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
                 fence = ""
@@ -116,12 +138,25 @@ def _keep_line_breaks(match: re.Match[str]) -> str:
     return "\n" * match[0].count("\n") or " "
 
 
+def _directive_clauses(sentence: str) -> Iterable[str]:
+    for phrase in _CLAUSE_BREAK.split(sentence):
+        for part in _CONTINUATION.split(phrase.strip()):
+            clause = _DIRECTIVE_PREFIX.sub("", _SENTENCE_PREFIX.sub("", part))
+            yield clause
+            # A coordinated verb inherits an instruction only from a command.
+            if not _COMMAND_START.match(clause):
+                break
+
+
 def user_turn_requests_link_follow(text: str) -> bool:
     """Recognize plain affirmative link-follow instructions in the user's own message."""
     body = (text or "").replace("\r\n", "\n").replace("\r", "\n").translate(_APOSTROPHE_TRANSLATION)
     body = _INTENT_ADDRESS.sub(_mask_intent_address, body)
     code_free = _INLINE_CODE.sub(_keep_line_breaks, _remove_fenced_code(body))
-    own_text = _QUOTED_LINE.sub(" ", _QUOTED_SPAN.sub(_keep_line_breaks, code_free))
+    own_text = _QUOTED_SPAN.sub(_keep_line_breaks, _QUOTED_LINE.sub(" ", code_free))
+    own_text = _EXPLICIT_ACTION_LINE.sub(" \x01 ", own_text)
+    # Keep a numbered item inside its sentence so the sentence-level vetoes apply.
+    own_text = _NUMBERED_ITEM.sub(r"\1)", own_text)
     own_text = " ".join(own_text.split())
     # Quoted prohibitions still veto the turn. Unpaired backticks can be apostrophes.
     if _PROHIBITION.search(" ".join(code_free.replace("`", "'").split())):
@@ -135,16 +170,14 @@ def user_turn_requests_link_follow(text: str) -> bool:
             break
         if "?" in sentence or _NON_DIRECTIVE_START.match(sentence):
             continue
-        # A lookup ends before a later follow action. Keep a boundary in its place.
-        if _FOLLOW_LINK.search(_LINK_LOOKUP.sub(",", sentence)):
-            return True
-        if found_link and _FOLLOW_PRONOUN.search(sentence):
-            return True
-        for lookup in _LINK_LOOKUP.finditer(sentence):
-            if lookup[1].lower() in {"find", "get"}:
-                found_link = True
-                if _FOLLOW_PRONOUN.search(sentence, lookup.end()):
+        for clause in _directive_clauses(sentence):
+            if follow := _FOLLOW_LINK.match(clause):
+                if follow["verb"].lower() != "open" or not _ABOUT.search(follow[0]):
                     return True
+            if found_link and _FOLLOW_PRONOUN.match(clause):
+                return True
+            if _LINK_LOOKUP.match(clause):
+                found_link = True
     return False
 
 
