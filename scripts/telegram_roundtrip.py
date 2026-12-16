@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """CLI entry for the HEA-94 Telegram round-trip harness.
 
-Exit codes: 0 pass, 1 graded failure, 2 usage, 3 no user session, 4 transport.
+Exit codes: 0 pass, 1 graded failure, 2 usage, 3 no user session,
+4 transport or missing Whisper prerequisites.
 A JSON report path is printed as ``REPORT: <path>``. See docs/telegram-roundtrip.md.
 """
 
