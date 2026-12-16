@@ -2,20 +2,52 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
 from hearth_nb.send.delivery import NEEDS_APPROVAL_MESSAGE, deliver_outbound
 from hearth_nb.send.flags import nb_send_enabled
-from hearth_nb.send.schema import SendValidationError, parse_send_request
+from hearth_nb.send.schema import SendRequest, SendValidationError, parse_send_request
 
 _TOOL_NAME = "send_outbound_message"
+_ATOM = r"[A-Z0-9!#$%&'*+/=?^_`{|}~-]+"
+_LABEL = r"[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?"
+_ADDRESS = re.compile(rf"{_ATOM}(?:\.{_ATOM})*@(?:{_LABEL}\.)+{_LABEL}", re.ASCII | re.I)
 
 
 def send_tool_enabled() -> bool:
     return nb_send_enabled()
+
+
+def read_draft_for_send(draft_id: str) -> tuple[SendRequest, dict[str, str]] | None:
+    from hearth_nb.documents.sanitize import sanitize_document_text
+    from hearth_nb.mail.drafts import read_draft
+    from hearth_nb.secret_redaction import redact_credentials
+
+    snapshot = read_draft(draft_id)
+    addresses, subject, body = (snapshot.get(key) for key in ("to", "subject", "body"))
+    if (snapshot.get("cc") != [] or snapshot.get("bcc") != []
+            or not isinstance(addresses, list) or len(addresses) != 1):
+        return None
+    recipient = addresses[0]
+    if not isinstance(recipient, str) or not _ADDRESS.fullmatch(recipient):
+        return None
+    if not isinstance(subject, str) or len(subject.splitlines()) != 1 or not isinstance(body, str):
+        return None
+    text = "\n".join(body.splitlines()).strip()
+    if any(sanitize_document_text(value) != value or redact_credentials(value) != value
+           for value in (recipient, subject, text)):
+        return None
+    try:
+        req = parse_send_request(recipient=recipient, channel="email", text=text, subject=subject)
+    except SendValidationError:
+        return None
+    digest = hashlib.sha256(json.dumps([recipient, subject, body]).encode()).hexdigest()
+    return req, {"draft_id": draft_id, "revision": digest}
 
 
 class SendOutboundMessageTool(Tool):
@@ -77,6 +109,16 @@ class SendOutboundMessageTool(Tool):
             )
         except SendValidationError as exc:
             return ToolResult(exc.user_message)
+        if "mail_draft" in kwargs:
+            from hearth_nb.egress_policy import to_thread_with_context
+
+            binding = kwargs["mail_draft"]
+            current = None
+            draft_id = binding.get("draft_id") if isinstance(binding, dict) else None
+            if isinstance(draft_id, str) and draft_id:
+                current = await to_thread_with_context(read_draft_for_send, draft_id)
+            if current != (req, binding):
+                return ToolResult("The Mail draft changed or is unavailable. I did not send anything.")
         token = kwargs.get("_hearth_send_delivery_token")
         outcome = deliver_outbound(req, delivery_token=str(token) if token else None)
         if outcome.ok:

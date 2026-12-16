@@ -500,8 +500,10 @@ async def resolve_turn_route(
     stripped = user_text.strip()
     if urls_from_user_text(stripped):
         return route_from_intent(user_text, reply_target_text=reply_target_text)
+    from hearth_nb.send.routing import user_message_requests_draft_send
+
     mode = (getattr(settings, "intent_router_mode", "hybrid") or "hybrid").lower()
-    if mode == "deterministic":
+    if mode == "deterministic" or user_message_requests_draft_send(stripped):
         return route_from_intent(user_text, reply_target_text=reply_target_text)
     try:
         det = classify_turn_intent(user_text, reply_target_text=reply_target_text)

@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from hearth_nb.intent_router import TurnIntent
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from nanobot.agent.tools.registry import ToolRegistry
 
     from hearth_nb.approvals import PendingAction
@@ -135,6 +137,8 @@ async def redraft_pending_send_from_edit(
     if not acting_user_may_change_pending_send(pending, acting_user_id):
         return MSG_SEND_EDIT_DENIED
     args = dict(_tool_args_from_payload(pending.payload))
+    if "mail_draft" in args:
+        return "Edit the draft in Mail, then ask me to send it again."
     if not str(args.get("recipient") or "").strip():
         return None
     args["text"] = new_text
@@ -155,18 +159,33 @@ async def apply_send_turn_before_agent(
     registry: ToolRegistry | None,
     state: TurnIntegrityState,
     tracing_hook: TracingHook,
+    chat_id: str | None = None,
+    data_dir: Path | None = None,
 ) -> SendTurnSetup:
     from hearth_nb.send.flags import nb_send_enabled
-    from hearth_nb.send.routing import parse_user_send_phrase
+    from hearth_nb.send.routing import parse_user_send_phrase, user_message_requests_draft_send
 
     if not nb_send_enabled():
         return SendTurnSetup()
-    if turn_route.turn_intent != TurnIntent.GATED_SEND:
+    draft_send = user_message_requests_draft_send(user_text)
+    if turn_route.turn_intent != TurnIntent.GATED_SEND and not draft_send:
         return SendTurnSetup()
     if registry is None or "send_outbound_message" not in registry.tool_names:
         return SendTurnSetup()
-    req = parse_user_send_phrase(user_text)
-    if req is None:
+
+    draft_args = {}
+    if draft_send:
+        from hearth_nb.egress_policy import to_thread_with_context
+        from hearth_nb.mail.drafts import active_draft_for_chat
+        from hearth_nb.tools.outbound_send import read_draft_for_send
+
+        if chat_id is None or data_dir is None:
+            return SendTurnSetup(early_reply="There's no draft to send.")
+        draft_id = await to_thread_with_context(active_draft_for_chat, chat_id, data_dir)
+        if not draft_id or (draft := await to_thread_with_context(read_draft_for_send, draft_id)) is None:
+            return SendTurnSetup(early_reply="There's no draft to send.")
+        req, draft_args["mail_draft"] = draft
+    elif (req := parse_user_send_phrase(user_text)) is None:
         return SendTurnSetup()
     tool = registry.get("send_outbound_message")
     out = await tool.execute(
@@ -174,6 +193,7 @@ async def apply_send_turn_before_agent(
         channel=req.channel,
         text=req.text,
         subject=req.subject,
+        **draft_args,
     )
     content = str(out)
     from hearth_nb.action_verify import classify_tool_result
@@ -198,5 +218,9 @@ async def apply_send_turn_before_agent(
         text_len=len(req.text),
     )
     if "APPROVAL_REQUIRED" in content:
-        return SendTurnSetup(early_reply=_approval_reply_from_tool_content(content))
+        reply = _approval_reply_from_tool_content(content)
+        if draft_send:
+            # The send backend creates an outgoing message from the approved fields.
+            reply += "\n\nApproval will send a new email using the details above."
+        return SendTurnSetup(early_reply=reply)
     return SendTurnSetup(early_reply=content)

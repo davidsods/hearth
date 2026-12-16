@@ -20,6 +20,17 @@ _SEND_TO = re.compile(
     r"^\s*send\s+(?:an?\s+)?(?:email|message)\s+to\s+(.+?)[:\s]+(.+)\s*$",
     re.IGNORECASE | re.DOTALL,
 )
+_SEND_DRAFT = re.compile(
+    r"send\s+(?:that|the|this)\s+(?:reply|draft)(?:,?\s+please)?[.!?]*",
+    re.IGNORECASE,
+)
+
+
+def user_message_requests_draft_send(text: str) -> bool:
+    from hearth_nb.mail.flags import nb_mail_draft_enabled
+    from hearth_nb.send.flags import nb_send_enabled
+
+    return bool(_SEND_DRAFT.fullmatch(text.strip()) and nb_send_enabled() and nb_mail_draft_enabled())
 
 
 def parse_user_send_phrase(text: str) -> SendRequest | None:
@@ -106,7 +117,7 @@ def user_message_requests_nb_send(text: str) -> bool:
         return True
     if _EMAIL_THAT.match(stripped):
         return True
-    if _SEND_TO.match(stripped):
+    if _SEND_TO.match(stripped) or user_message_requests_draft_send(stripped):
         return True
     if "send a message" in low or "send message" in low:
         return True

@@ -9,12 +9,14 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from hearth_nb.mail.runtime import (
     MailListResult,
     MailMessageRow,
     _row_with_snippet,
     _truncate_body,
+    fixture_reply_headers,
 )
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -300,36 +302,26 @@ class FixtureMailBackend:
                 break
         return MailListResult(tuple(hits), "granted")
 
+    def read_draft(self, draft_id: str) -> dict[str, Any]:
+        draft = _read_outbox(self._outbox_path)["drafts"].get(draft_id)
+        return draft if isinstance(draft, dict) else {}
+
     def save_draft(
         self, *, message_id: str, draft_id: str | None, body: str
     ) -> dict[str, Any]:
-        known_ids = {r.message_id for r in self._messages() if r.message_id}
-        if message_id not in known_ids:
+        row = next((r for r in self._messages() if r.message_id == message_id), None)
+        if row is None:
             return {"error": "message_not_found"}
         outbox = _read_outbox(self._outbox_path)
         drafts: dict[str, Any] = outbox["drafts"]
         if draft_id is not None and draft_id not in drafts:
             return {"error": "draft_gone"}
         if draft_id is None:
-            for key, entry in drafts.items():
-                if isinstance(entry, dict) and entry.get("message_id") == message_id:
-                    drafts[key] = {"message_id": message_id, "body": body}
-                    _write_outbox(self._outbox_path, outbox)
-                    return {"draft_id": key}
-            draft_id = self._new_draft_id(drafts)
-            drafts[draft_id] = {"message_id": message_id, "body": body}
-        else:
-            drafts[draft_id] = {"message_id": message_id, "body": body}
+            draft_id = uuid4().hex
+            drafts[draft_id] = {"message_id": message_id, **fixture_reply_headers(row)}
+        drafts[draft_id]["body"] = body
         _write_outbox(self._outbox_path, outbox)
         return {"draft_id": draft_id}
-
-    @staticmethod
-    def _new_draft_id(drafts: dict[str, Any]) -> str:
-        n = len(drafts) + 1
-        while f"draft-{n}" in drafts:
-            n += 1
-        return f"draft-{n}"
-
 
 _SEND_LIKE = re.compile(r"(send|transmit|deliver|outgoing)", re.IGNORECASE)
 
