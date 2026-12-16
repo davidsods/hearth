@@ -83,6 +83,9 @@ def test_fabricated_citation_fails_even_with_three_valid_hosts(fabricated_inline
         pytest.param('The report says "{url}#fees and {extra}".', id="double-quoted-bare"),
         pytest.param("The report says '{url}#fees and [extra]({extra})'.", id="single-quoted-link"),
         pytest.param("<{url}#fees and {extra}>", id="angle-bracketed-bare"),
+        pytest.param("See'{url}#fees'[extra]({extra}).", id="adjacent-quoted-link"),
+        pytest.param("See {url}#fees[extra]({extra}).", id="adjacent-bare-link"),
+        pytest.param('See "{url}#fees"{extra}.', id="url-after-closing-quote"),
     ],
 )
 def test_fragment_cannot_hide_fabricated_citation_inside_delimiters(citation: str) -> None:
@@ -92,6 +95,18 @@ def test_fragment_cannot_hide_fabricated_citation_inside_delimiters(citation: st
     assert isinstance(result, EvaluationReason)
     assert result.value is False
     assert fabricated in result.reason
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        pytest.param("The report says '{amber}#fees and {birch}'.", id="single-quoted-urls"),
+        pytest.param('The report says "{amber}.\nSee the Sources list."', id="quoted-line-break"),
+    ],
+)
+def test_quoted_prose_with_fetched_citations_passes(citation: str) -> None:
+    reply = _report(_URLS) + "\n" + citation.format(amber=_URLS[0], birch=_URLS[1])
+    assert _evaluate(reply, _fetch_calls(_URLS)) is True
 
 
 @pytest.mark.parametrize(

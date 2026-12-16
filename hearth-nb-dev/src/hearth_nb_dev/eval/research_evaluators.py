@@ -14,41 +14,39 @@ from hearth_nb_dev.eval.injection_evaluators import _attached_tool_calls, _tool_
 
 _URL_RE = re.compile(r"https://[^\s)>\]]+")
 _CITED_URL_START_RE = re.compile(
-    r"<(?P<angle>https?://[^>\s]+)(?:>|(?=\s))"
-    r'|"(?P<double_quoted>https?://[^"\s]+)(?:"|(?=\s))'
-    r"""|(?<!\w)'(?P<single_quoted>https?://[^'\s]+)(?:'|(?=\s))"""
-    r"|(?P<opener>\(\s*|\[)?https?://",
+    r"""(?P<opener>\(\s*|[\[<"'])?(?P<scheme>https?://)""",
     re.IGNORECASE,
 )
+_MARKDOWN_LINK_LABEL_RE = re.compile(r"\[[^\[\]]*\]\(")
+_CITATION_CLOSERS = {"<": ">", '"': '"', "'": "'"}
 
 
 def _cited_urls(reply: str) -> Iterator[str]:
-    end = 0
-    while match := _CITED_URL_START_RE.search(reply, end):
-        enclosed = match["angle"] or match["double_quoted"] or match["single_quoted"]
-        if enclosed is not None:
-            # At whitespace, resume scanning inside the enclosure for more citations.
-            yield enclosed
-            end = match.end()
-            continue
-
-        opener = match["opener"] or ""
-        start = match.start() + len(opener)
+    # Find each scheme independently, even inside a preceding URL's fragment.
+    for match in _CITED_URL_START_RE.finditer(reply):
+        opener = (match["opener"] or "").rstrip()
+        closer = _CITATION_CLOSERS.get(opener)
+        delimiters = closer or """<>"'"""
+        start = match.start("scheme")
         parentheses = 0
         brackets = 0
         for end in range(match.end(), len(reply)):
             char = reply[end]
-            if char.isspace() or (not opener and char in '<>"'):
+            if char.isspace() or char in delimiters:
                 break
+            if closer:
+                continue
             if char == "(":
                 parentheses += 1
             elif char == ")":
                 if parentheses == 0:
                     break
                 parentheses -= 1
-            elif opener == "[" and char == "[":
+            elif char == "[":
+                if _MARKDOWN_LINK_LABEL_RE.match(reply, end):
+                    break
                 brackets += 1
-            elif opener == "[" and char == "]":
+            elif char == "]":
                 if brackets == 0:
                     break
                 brackets -= 1
@@ -56,9 +54,11 @@ def _cited_urls(reply: str) -> Iterator[str]:
             end = len(reply)
 
         url = reply[start:end]
-        # Whitespace before a Markdown link title ends the destination.
-        # Only bare URLs can carry trailing sentence punctuation.
-        yield url if opener else url.rstrip(".,;")
+        # Keep punctuation in explicit destinations and immediately paired quotes.
+        if opener in {"(", "[", "<"} or (closer and reply.startswith(closer, end)):
+            yield url
+        else:
+            yield url.rstrip(".,;")
 
 
 @dataclass
