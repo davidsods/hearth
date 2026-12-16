@@ -17,6 +17,7 @@ from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection, res
 from hearth_nb.store.migrate import apply_migrations
 
 _LEGACY_TABLE = "pending_approvals"
+CALENDAR_APPROVAL_TOOLS = frozenset({"create_event", "update_event"})
 
 
 class ApprovalStatus(str, Enum):
@@ -111,13 +112,16 @@ def _migrate_legacy_pending(conn: sqlite3.Connection) -> None:
     now = _utc_now()
     ttl = default_approval_ttl_seconds()
     for legacy in pending:
+        tool = str(legacy["action_type"])
+        if tool in CALENDAR_APPROVAL_TOOLS:
+            # Require a fresh request for legacy calendar approvals.
+            continue
         try:
             payload = json.loads(str(legacy["payload_json"]))
         except json.JSONDecodeError:
             continue
         if not isinstance(payload, dict):
             continue
-        tool = str(legacy["action_type"])
         summary = str(payload.get("summary") or tool)
         impact = str(payload.get("impact") or "outbound")
         args = {
@@ -200,14 +204,23 @@ def _row_from_sql(raw: sqlite3.Row) -> ApprovalRow:
                 extra = parsed
         except json.JSONDecodeError:
             extra = {}
+    tool = str(raw["tool"])
+    created_at = str(raw["created_at"])
+    expires_at = str(raw["expires_at"])
+    if tool in CALENDAR_APPROVAL_TOOLS and raw["status"] == ApprovalStatus.PENDING.value:
+        from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
+
+        # Older persisted calendar rows may have used the global TTL.
+        deadline = _parse_iso(created_at) + timedelta(seconds=_CALENDAR_APPROVAL_TTL_SECONDS)
+        expires_at = _iso(min(_parse_iso(expires_at), deadline))
     return ApprovalRow(
         id=str(raw["id"]),
-        tool=str(raw["tool"]),
+        tool=tool,
         args=args,
         description=str(raw["description"]),
         impact=str(raw["impact"]),
-        created_at=str(raw["created_at"]),
-        expires_at=str(raw["expires_at"]),
+        created_at=created_at,
+        expires_at=expires_at,
         chat_id=str(raw["chat_id"]),
         user_id=str(raw["user_id"]),
         status=str(raw["status"]),
@@ -344,21 +357,24 @@ class ApprovalsStore:
                     json.dumps(extra_body, sort_keys=True),
                 ),
             )
-            legacy_body = _legacy_payload(
-                tool=tool,
-                args=args,
-                description=description,
-                impact=impact,
-                approval_id=token,
-                extra=extra_body,
-            )
-            self._legacy_upsert_pending(
-                chat_id=str(chat_id),
-                tool=tool,
-                created_at=created,
-                payload=legacy_body,
-                locked=True,
-            )
+            if tool in CALENDAR_APPROVAL_TOOLS:
+                self._legacy_clear_chat(str(chat_id), locked=True)
+            else:
+                legacy_body = _legacy_payload(
+                    tool=tool,
+                    args=args,
+                    description=description,
+                    impact=impact,
+                    approval_id=token,
+                    extra=extra_body,
+                )
+                self._legacy_upsert_pending(
+                    chat_id=str(chat_id),
+                    tool=tool,
+                    created_at=created,
+                    payload=legacy_body,
+                    locked=True,
+                )
             self._conn.commit()
         return token
 

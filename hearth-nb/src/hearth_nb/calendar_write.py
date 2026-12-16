@@ -42,6 +42,7 @@ from hearth_nb.flags import flag_env_value
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_CALENDAR_WRITE_ENABLED = "HEARTH_NB_CALENDAR_WRITE_ENABLED"
+_CALENDAR_APPROVAL_TTL_SECONDS = 300
 
 _MSG_DENIED = (
     "Calendar write access isn't granted yet. Open System Settings → Privacy & Security → "
