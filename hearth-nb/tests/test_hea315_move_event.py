@@ -455,24 +455,51 @@ def test_move_to_past_destination_falls_through(
     'Move "Budget Meeting to 17:30',
     "Move it from Thursday at 3pm to noon",
     "Move  to noon",
+    "Move my 1:1 from Thursday at 3 to tomorrow at 5pm",
+    "Move my 1:1 to tomorrow and book lunch to Friday at 3pm",
+    "Move my 1:1 to tomorrow. Book lunch to Friday at 3pm",
+    "Move my 1:1 to tomorrow and lunch to Friday at 3pm",
+    "Move it to as close as possible to noon",
+    'Move "Budget Meeting to noon, or to midnight',
+    "Move it from Thursday at 3 to 4",
+    'Move "" to noon',
+    'Move "" to tomorrow at 5pm',
+    "Move “” to tomorrow at 5pm",
+    "Move '' to tomorrow at 5pm",
+    "Move it to 5 to 6",
+    "Move it from 3pm to 5pm",
+    "Move it tomorrow to Friday at 5pm",
+    "Move it to tomorrow and lunch to Friday at 3pm",
+    "Push it back to 5",
+    "Move tomorrow to Friday at 5pm",
+    "Move our those back to 5",
 ])
-def test_move_with_ambiguous_reference_and_unsupported_destination_asks_for_title(
-    gate: ApprovalGate, text: str,
-) -> None:
+def test_move_without_a_named_event_asks_for_title(gate: ApprovalGate, text: str) -> None:
     assert _move_reply_without_approval(_ctx(text, gate), gate) == MOVE_REFERENCE_QUESTION
 
 
 @pytest.mark.parametrize("text", [
     "Move Budget Meeting to noon",
     'Move "Budget Meeting" to 17:30',
-    "Move my 1:1 from Thursday at 3 to tomorrow at 5pm",
+    'Move "Trip to Mars" to noon, or to midnight',
+    "Move Dentist from Thursday at 3 to tomorrow at 5pm",
+    "Move Dentist to tomorrow and book lunch to Friday at 3pm",
+    "Move Dentist to tomorrow. Book lunch to Friday at 3pm",
+    "Move Dentist to tomorrow and lunch to Friday at 3pm",
+])
+def test_named_move_falls_through(gate: ApprovalGate, text: str) -> None:
+    ctx = _ctx(text, gate)
+    assert ctx.turn_route.turn_intent == TurnIntent.CALENDAR_WRITE
+    assert not CalendarWriteEarlyHandler().match(ctx)
+    assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
+    assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
+
+
+@pytest.mark.parametrize("text", [
     "Move my 1:1",
     "Move my 1:1 to tomorrow at 5pm and also remind me",
-    "Move my 1:1 to tomorrow and book lunch to Friday at 3pm",
-    "Move my 1:1 to tomorrow. Book lunch to Friday at 3pm",
-    "Move my 1:1 to tomorrow and lunch to Friday at 3pm",
 ])
-def test_unresolved_or_compound_move_falls_through(gate: ApprovalGate, text: str) -> None:
+def test_non_calendar_move_falls_through(gate: ApprovalGate, text: str) -> None:
     ctx = _ctx(text, gate)
     assert not CalendarWriteEarlyHandler().match(ctx)
     assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None

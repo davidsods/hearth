@@ -58,6 +58,8 @@ _MOVE_REFERENCE_QUALIFIER = re.compile(
     re.IGNORECASE,
 )
 _MOVE_REFERENCE_QUESTION = "Which event should I move? Tell me its exact title, in quotes."
+_MOVE_DESTINATION_SEPARATOR = re.compile(r"\s+to(?=\s)", re.IGNORECASE)
+_MOVE_LEADING_PRONOUN = re.compile(r"\s*(?:(?:my|our)\s+)?(?:it|that|this|them|those)\b", re.IGNORECASE)
 _QUOTE_PAIRS = {'"': '"', "“": "”", "‘": "’", "'": "'"}
 _QUOTE_CHARS = set(_QUOTE_PAIRS) | set(_QUOTE_PAIRS.values())
 _TITLE_PREFIXES = {"my", "the", "our"}
@@ -211,8 +213,12 @@ def _move_title_forms(reference: str) -> tuple[set[str], bool]:
             return set(), True
         if suffix and suffix not in _TITLE_SUFFIXES:
             return set(), True
-        return {_title_key(reference[opening + 1:closing])}, True
+        title = _title_key(reference[opening + 1:closing])
+        return ({title} if title else set()), True
 
+    words = _title_key(reference).split()
+    if not words:
+        return set(), False
     pronoun = _title_key(reference.strip().rstrip(".?!")).split()
     if pronoun and pronoun[0] in {"my", "our"}:
         pronoun = pronoun[1:]
@@ -221,7 +227,6 @@ def _move_title_forms(reference: str) -> tuple[set[str], bool]:
     if " ".join(pronoun) in _PRONOUN_PREFIXES:
         return set(), False
 
-    words = _title_key(reference).split()
     forms = [words]
     if words[0] in _TITLE_PREFIXES:
         forms.append(words[1:])
@@ -229,6 +234,28 @@ def _move_title_forms(reference: str) -> tuple[set[str], bool]:
     if words[-1] in _TITLE_SUFFIXES:
         titles.update(" ".join(form[:-1]) for form in forms)
     return titles, False
+
+
+def _move_names_no_event(text: str) -> bool:
+    """Classify the reference when the deterministic move parser falls through."""
+    verb = _MOVE.match(text.replace("’", "'"))
+    if verb is None:
+        return False
+    rest = text[verb.end():]
+    separator = _MOVE_DESTINATION_SEPARATOR.search(rest)
+    quotes = _quote_positions(rest)
+    if quotes and (separator is None or quotes[0] < separator.start()):
+        # A title can contain " to ", and only one matching quote pair is valid.
+        if len(quotes) < 2 or _QUOTE_PAIRS.get(rest[quotes[0]]) != rest[quotes[1]]:
+            return True
+        separator = _MOVE_DESTINATION_SEPARATOR.search(rest, quotes[1] + 1)
+    reference = rest[:separator.start()] if separator else rest
+    if not _quote_positions(reference):
+        if qualifier := _MOVE_REFERENCE_QUALIFIER.search(reference):
+            reference = reference[:qualifier.start()]
+        if _MOVE_LEADING_PRONOUN.match(reference):
+            return True
+    return not _move_title_forms(reference)[0]
 
 
 def _resolve_move_request(
@@ -307,7 +334,10 @@ class CalendarWriteEarlyHandler:
             return False
         if ctx.registry is None:
             return False
-        if ctx.registry.get("update_event") is not None and _parse_move_request(ctx.user_text) is not None:
+        if ctx.registry.get("update_event") is not None and (
+            _parse_move_request(ctx.user_text) is not None
+            or (user_message_requests_calendar_move(ctx.user_text) and _move_names_no_event(ctx.user_text))
+        ):
             return True
         return (
             ctx.registry.get("create_event") is not None
@@ -324,6 +354,12 @@ class CalendarWriteEarlyHandler:
         if (move := _parse_move_request(ctx.user_text)) is not None:
             tool_name = "update_event"
             request = _resolve_move_request(move, tz_name=tz_name)
+        elif (
+            ctx.registry.get("update_event") is not None
+            and user_message_requests_calendar_move(ctx.user_text)
+            and _move_names_no_event(ctx.user_text)
+        ):
+            return HandlerResult(reply=_MOVE_REFERENCE_QUESTION)
         else:
             tool_name = "create_event"
             request = parse_calendar_create_request(ctx.user_text, tz_name=tz_name)

@@ -67,3 +67,20 @@ cases:
       - HearthBehaviorCheck:
           rule: exact
           exact_text: "Which event should I move? Tell me its exact title, in quotes."
+  - name: hea315-move-pronoun-with-multiple-destination-separators-asks-for-exact-title
+    inputs:
+      prompt: Move it to as close as possible to noon
+    metadata:
+      source: HEA-315
+      flag: HEARTH_NB_CALENDAR_WRITE_ENABLED
+      calendar_eval_write: true
+      engine_supported: true
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: I need more details.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: []}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: "Which event should I move? Tell me its exact title, in quotes."
