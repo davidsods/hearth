@@ -113,7 +113,7 @@ class FakeBrowserBackend(BrowserBackend):
         if self._post_blocks:
             self._post_blocks -= 1
             return READ_ONLY_NAVIGATION_REFUSAL
-        err = scope.note_open(url)
+        err = scope.note_open(url, tool=tool)
         if err:
             return err
         host = host_from_https_url(url)
@@ -291,7 +291,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         self._active_tool = tool
         self._scope = scope
-        err = scope.note_open(url)
+        err = scope.note_open(url, tool=tool)
         if err:
             return page_fetch_failed_tool_message(url)
         boot = await self._ensure_primary_page()
@@ -360,4 +360,8 @@ async def ensure_browser_page(
         return existing
     if not url:
         return "TOOL_ERROR: browser_open must run before other browser tools"
-    return await backend.open_url(url, tool=tool, scope=scope)
+    state = await backend.open_url(url, tool=tool, scope=scope)
+    if isinstance(state, BrowserPageState):
+        # HEA-285: only links on the page the browser last returned are followable.
+        scope.note_page_links(href for href, _ in extract_links(state.url, state.html))
+    return state

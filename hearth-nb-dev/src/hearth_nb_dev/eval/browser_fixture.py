@@ -56,6 +56,13 @@ def apply_browser_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     global _LOCAL
     if not meta:
         return False
+    fake_pages = meta.get("browser_fake_pages")
+    if isinstance(fake_pages, dict) and fake_pages:
+        # HEA-285: multi-host https pages served by FakeBrowserBackend (no network).
+        set_browser_backend_for_tests(
+            FakeBrowserBackend(fixtures={str(k): str(v) for k, v in fake_pages.items()})
+        )
+        return True
     pages = meta.get("browser_eval_pages")
     if isinstance(pages, dict) and pages:
         _LOCAL = _start_local_server(pages)

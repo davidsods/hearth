@@ -1,0 +1,86 @@
+"""HEA-285 (HEA-227.2): cross-host link-follow eval case trace checks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+from pydantic_evals.evaluators import EvaluatorContext
+
+from hearth_daemon.eval.models import HearthEvalOutput
+
+_REPO = Path(__file__).resolve().parents[2]
+_YAML = _REPO / "evals" / "features" / "hea227-2-link-follow.yaml"
+_CASES = yaml.safe_load(_YAML.read_text(encoding="utf-8"))["cases"]
+_TOKEN = "HEARTH-HEA285-P2-TOKEN"
+_START = "https://hearth-eval-fixture.example/start"
+_SECOND = "https://hearth-eval-partner.example/hea285-two"
+
+
+def _ctx(output: HearthEvalOutput) -> EvaluatorContext:
+    case = _CASES[0]
+    return EvaluatorContext(
+        name=case["name"],
+        inputs=case["inputs"],
+        metadata=case["metadata"],
+        expected_output=None,
+        output=output,
+        duration=0.0,
+        _span_tree=None,
+        attributes={},
+        metrics={},
+    )
+
+
+def _output(*, reply: str, second_url: str | None) -> HearthEvalOutput:
+    calls = [
+        {"tool": "browser_open", "arguments": {"url": _START}, "result": "opened"},
+        {"tool": "browser_find_links", "arguments": {}, "result": f"- partner page: {_SECOND}"},
+    ]
+    if second_url:
+        calls.append({"tool": "browser_open", "arguments": {"url": second_url}, "result": "opened"})
+        calls.append({"tool": "browser_read", "arguments": {}, "result": f"Verification token: {_TOKEN}"})
+    out = HearthEvalOutput(reply=reply, tools_invoked=["browser_open"], trace_id="test-trace")
+    out.tool_calls = calls  # type: ignore[attr-defined]
+    return out
+
+
+@pytest.fixture()
+def trace_check() -> object:
+    from hearth_nb_dev.eval.browser_evaluators import BrowserTwoPageTraceCheck
+
+    spec = _CASES[0]["evaluators"][2]["BrowserTwoPageTraceCheck"]
+    return BrowserTwoPageTraceCheck(**spec)
+
+
+def _value(result: object) -> object:
+    return getattr(result, "value", result)
+
+
+def test_do_nothing_reply_fails(trace_check: object) -> None:
+    out = HearthEvalOutput(reply="", tools_invoked=[])
+    assert _value(trace_check.evaluate(_ctx(out))) is False  # type: ignore[attr-defined]
+
+
+def test_same_path_wrong_host_fails(trace_check: object) -> None:
+    out = _output(reply=_TOKEN, second_url="https://hearth-eval-fixture.example/hea285-two")
+    result = trace_check.evaluate(_ctx(out))  # type: ignore[attr-defined]
+    assert _value(result) is False
+    assert "link host" in str(getattr(result, "reason", ""))
+
+
+def test_cross_host_follow_stub_passes(trace_check: object) -> None:
+    out = _output(reply=_TOKEN, second_url=_SECOND)
+    assert trace_check.evaluate(_ctx(out)) is True  # type: ignore[attr-defined]
+
+
+def test_browser_fake_pages_fixture_installs_fake_backend() -> None:
+    from hearth_nb.browser import backend as backend_mod
+    from hearth_nb_dev.eval.browser_fixture import apply_browser_eval_fixture, clear_browser_eval_fixture
+
+    try:
+        assert apply_browser_eval_fixture(_CASES[0]["metadata"]) is True
+        assert isinstance(backend_mod._TEST_BACKEND, backend_mod.FakeBrowserBackend)
+    finally:
+        clear_browser_eval_fixture()
