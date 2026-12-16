@@ -117,6 +117,7 @@ def validate_research_fixture_env(*, data_dir: Path | None = None) -> None:
     if data_dir is None:
         data_dir = get_settings().data_dir
     _assert_outside_production(resolve_hearth_db_path(data_dir), label="hearth.db")
+    _assert_outside_production(data_dir.expanduser() / "nb", label="nb workspace")
     _assert_outside_production(_fixture_path(raw), label="the research fixture file")
 
 
