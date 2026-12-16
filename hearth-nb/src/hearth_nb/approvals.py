@@ -77,6 +77,7 @@ _EXPIRED_MESSAGE = "That approval has expired. I did not run the action."
 _TELEGRAM_EXPIRED_MESSAGE = "That request expired, ask me again."
 _FORGED_MESSAGE = "That confirmation does not match a pending approval. I did not run anything."
 _IN_FLIGHT_MESSAGE = "That action is already running."
+_APPROVAL_CHANGED_MESSAGE = "That approval changed. Please review the current request and confirm again."
 
 
 def persisted_approvals_enabled() -> bool:
@@ -413,13 +414,8 @@ class _LegacyPendingApprovalStore:
     def claim_pending_approval(
         self, chat_id: str, action_type: str, expected: dict[str, Any]
     ) -> tuple[str, dict[str, Any]] | None:
-        """Atomically pop the pending row only if it is still the expected approval.
-
-        Matches on ``action_id`` when present, otherwise on the full payload. A
-        replacement written by another writer is left in place and ``None`` is returned.
-        """
-        expected_id = str(expected.get("action_id") or "")
-        with self._lock:
+        """Delete only the checked approval, including its id and content in payload_json."""
+        with self._lock, self._conn:
             row = self._conn.execute(
                 "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=?",
                 (str(chat_id),),
@@ -427,17 +423,45 @@ class _LegacyPendingApprovalStore:
             if not row or str(row["action_type"]) != action_type:
                 return None
             payload = json.loads(str(row["payload_json"]))
-            if not isinstance(payload, dict):
+            if not isinstance(payload, dict) or (
+                json.dumps(payload, sort_keys=True) != json.dumps(expected, sort_keys=True)
+            ):
                 return None
-            current_id = str(payload.get("action_id") or "")
-            if expected_id:
-                if current_id != expected_id:
-                    return None
-            elif current_id or payload != expected:
-                return None
-            self._conn.execute("DELETE FROM pending_approvals WHERE chat_id=?", (str(chat_id),))
-            self._conn.commit()
-        return str(row["action_type"]), payload
+            cur = self._conn.execute(
+                "DELETE FROM pending_approvals WHERE chat_id=? AND action_type=? AND payload_json=?",
+                (str(chat_id), action_type, row["payload_json"]),
+            )
+            return (action_type, payload) if cur.rowcount == 1 else None
+
+    def mark_confirm_delivered_if_pending(
+        self,
+        approval_id: str,
+        *,
+        chat_id: str,
+        user_id: str,
+        delivered_at: str,
+        message_ids: list[int] | None,
+    ) -> bool:
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT action_type,payload_json FROM pending_approvals WHERE chat_id=?",
+                (str(chat_id),),
+            ).fetchone()
+            if row is None:
+                return False
+            payload = json.loads(str(row["payload_json"]))
+            if not isinstance(payload, dict) or str(payload.get("action_id") or "") != approval_id:
+                return False
+            if str(payload.get("_hearth_approval_user_id") or user_id) != user_id:
+                return False
+            if not ApprovalsStore.record_confirm_delivery(payload, delivered_at, message_ids):
+                return False
+            cur = self._conn.execute(
+                "UPDATE pending_approvals SET payload_json=? "
+                "WHERE chat_id=? AND action_type=? AND payload_json=?",
+                (json.dumps(payload), str(chat_id), row["action_type"], row["payload_json"]),
+            )
+            return cur.rowcount == 1
 
 
 class PendingApprovalStore:
@@ -661,10 +685,9 @@ class ApprovalGate:
                 if current.status == ApprovalStatus.PENDING.value:
                     return self._deny_row(current, user_id=uid)
                 return _FORGED_MESSAGE
-            bound = f"yes:{approval_id}"
             outcome = self._handle_direct_bound_id(
                 str(chat_id),
-                bound,
+                self.get_pending(chat_id),
                 approved=True,
                 approval_id=str(approval_id),
                 user_id=uid,
@@ -678,7 +701,9 @@ class ApprovalGate:
             return wrapped if wrapped is not None else _FORGED_MESSAGE
         if not self._persisted and store is None:
             text = f"{'yes' if approved else 'no'}:{approval_id}"
-            legacy = self._legacy_handle_user_reply(str(chat_id), text, user_id=uid)
+            legacy = self._legacy_handle_user_reply(
+                str(chat_id), self.get_pending(chat_id), text, user_id=uid
+            )
             return legacy or _FORGED_MESSAGE
         return _finish()
 
@@ -714,19 +739,13 @@ class ApprovalGate:
                 return True
         if not self._persisted:
             assert self._memory is not None
-            with self._memory._lock:
-                raw = self._memory.get_pending_approval(chat_id)
-                if raw is None:
-                    return False
-                action_type, payload = raw
-                if str(payload.get("action_id") or "") != str(approval_id):
-                    return False
-                if str(payload.get("_hearth_approval_user_id") or uid) != uid:
-                    return False
-                if not ApprovalsStore.record_confirm_delivery(payload, delivered_at, message_ids):
-                    return False
-                self._memory.save_pending_approval(chat_id, action_type, payload)
-                return True
+            return self._memory.mark_confirm_delivered_if_pending(
+                str(approval_id),
+                chat_id=chat_id,
+                user_id=uid,
+                delivered_at=delivered_at,
+                message_ids=message_ids,
+            )
         return False
 
     def mark_confirm_shown(self, chat_id: str) -> None:
@@ -1195,10 +1214,15 @@ class ApprovalGate:
         text: str,
         *,
         user_id: str | None = None,
+        expected_approval_id: str | None = None,
         telegram_message_ids: tuple[int | None, int | None] | None = None,
         telegram_callback: bool = False,
     ) -> str | None:
         pending = self.get_pending(chat_id)
+        if expected_approval_id is not None and (
+            not expected_approval_id or pending is None or pending.action_id != expected_approval_id
+        ):
+            return _APPROVAL_CHANGED_MESSAGE
         if (
             telegram_message_ids is not None
             and pending is not None
@@ -1236,11 +1260,12 @@ class ApprovalGate:
 
                 return MSG_APPROVALS_STORE_UNAVAILABLE
             return self._with_persisted_store(
-                store, lambda: self._persisted_handle_user_reply(chat_id, text, user_id=user_id)
+                store,
+                lambda: self._persisted_handle_user_reply(chat_id, pending, text, user_id=user_id),
             )
         if not self._persisted:
-            return self._legacy_handle_user_reply(chat_id, text, user_id=user_id)
-        return self._persisted_handle_user_reply(chat_id, text, user_id=user_id)
+            return self._legacy_handle_user_reply(chat_id, pending, text, user_id=user_id)
+        return self._persisted_handle_user_reply(chat_id, pending, text, user_id=user_id)
 
     def _with_persisted_store(self, store: ApprovalsStore, fn: Callable[[], str | None]) -> str | None:
         if self._persisted and self._store is store:
@@ -1254,10 +1279,9 @@ class ApprovalGate:
             self._store, self._persisted = old_store, old_persisted
 
     def _legacy_handle_user_reply(
-        self, chat_id: str, text: str, *, user_id: str | None = None
+        self, chat_id: str, pending: PendingAction | None, text: str, *, user_id: str | None
     ) -> str | None:
         uid = str(user_id or current_approval_user_id(chat_id))
-        pending = self.get_pending(chat_id)
         if pending is None:
             return None
         if not _legacy_bound_reply(pending.action_type):
@@ -1279,7 +1303,7 @@ class ApprovalGate:
             )
         if not approved:
             return self._legacy_deny_pending(chat_id, pending)
-        return self.execute_approved(chat_id, user_id=uid)
+        return self.execute_approved(chat_id, user_id=uid, expected_approval_id=pending.action_id)
 
     def _legacy_handle_plain_reply(
         self, chat_id: str, pending: PendingAction, text: str, *, user_id: str
@@ -1324,6 +1348,7 @@ class ApprovalGate:
     def _persisted_handle_user_reply(
         self,
         chat_id: str,
+        pending: PendingAction | None,
         text: str,
         *,
         user_id: str | None,
@@ -1333,12 +1358,11 @@ class ApprovalGate:
         if parsed is not None and parsed[1] is not None:
             return self._handle_direct_bound_id(
                 chat_id,
-                text,
+                pending,
                 approved=parsed[0],
                 approval_id=parsed[1],
                 user_id=uid,
             )
-        pending = self.get_pending(chat_id)
         if pending is None:
             return None
         if uses_bound_approval_id(pending.action_type):
@@ -1348,13 +1372,12 @@ class ApprovalGate:
     def _handle_direct_bound_id(
         self,
         chat_id: str,
-        text: str,
+        pending: PendingAction | None,
         *,
         approved: bool,
         approval_id: str,
         user_id: str,
     ) -> str:
-        pending = self.get_pending(chat_id)
         if pending is not None and approval_id != pending.action_id:
             return _stale_approval_reply(pending)
         row = self._store.get_by_id(approval_id)  # type: ignore[union-attr]
@@ -1390,9 +1413,7 @@ class ApprovalGate:
             user_id=user_id,
         )
         if kind == "gone":
-            if pending is not None:
-                return _stale_approval_reply(pending)
-            return _FORGED_MESSAGE
+            return _APPROVAL_CHANGED_MESSAGE if pending is not None else _FORGED_MESSAGE
         return self._handle_claim_execute(kind, claimed)
 
     def _handle_bound_reply(
@@ -1447,7 +1468,7 @@ class ApprovalGate:
                 user_id=user_id,
             )
             if kind == "gone":
-                return _stale_approval_reply(pending)
+                return _APPROVAL_CHANGED_MESSAGE
             return self._handle_claim_execute(kind, claimed)
 
         if not approved:
@@ -1483,9 +1504,7 @@ class ApprovalGate:
             pending.action_id, chat_id=str(chat_id), user_id=user_id
         )
         if kind == "gone":
-            current = self.get_pending(chat_id)
-            if current is not None:
-                return _shortcut_confirm_reply(current)
+            return _APPROVAL_CHANGED_MESSAGE
         return self._handle_claim_execute(kind, row)
 
     def _handle_plain_reply(
@@ -1545,7 +1564,8 @@ class ApprovalGate:
         *,
         user_id: str,
     ) -> str:
-        kind, row = self._store.claim_latest_for_deny(  # type: ignore[union-attr]
+        kind, _ = self._store.claim_for_deny(  # type: ignore[union-attr]
+            pending.action_id,
             chat_id=str(chat_id),
             user_id=user_id,
         )
@@ -1553,8 +1573,6 @@ class ApprovalGate:
             return _EXPIRED_MESSAGE
         if kind == "forged":
             return _FORGED_MESSAGE
-        if kind != "ok":
-            return self._denied_copy(pending)
         return self._denied_copy(pending)
 
     def _denied_copy(self, pending: PendingAction) -> str:

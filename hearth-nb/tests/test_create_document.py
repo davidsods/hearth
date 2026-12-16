@@ -298,7 +298,7 @@ def test_oversized_input_is_refused(harness, text, source):
 
 
 @pytest.mark.parametrize("reply", ["yes", "change the wording"])
-def test_pending_approval_reply_is_never_classified(harness, monkeypatch, reply):
+def test_disappearing_approval_reply_is_never_classified(harness, monkeypatch, reply):
     classify = AsyncMock()
     monkeypatch.setattr(draft_turn, "draft_document", classify)
     gate = NS(has_pending=lambda _: True, get_pending=lambda _: None,
@@ -310,7 +310,12 @@ def test_pending_approval_reply_is_never_classified(harness, monkeypatch, reply)
         meta=message.metadata, approval_user_id="42", integrity_out=[], prior_messages=None,
     ))
     classify.assert_not_awaited()
-    gate.handle_user_reply.assert_called_once_with("42", reply, user_id="42")
+    gate.handle_user_reply.assert_not_called()
+    if reply == "yes":
+        harness.channel.send.assert_awaited_once()
+        assert "confirm again" in harness.channel.send.await_args.args[0].content
+    else:
+        harness.channel.send.assert_not_awaited()
 
 
 def test_default_off_passes_request_quote_and_reply_through_normal_chat(harness, monkeypatch, tmp_path):
