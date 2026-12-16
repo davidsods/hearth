@@ -1,0 +1,16 @@
+# HEA-296 (HEA-57.4). Acceptance proof: hearth-nb/tests/test_hea296_voice_privacy.py
+name: hearth-hea57-4-voice-privacy
+cases:
+  - name: hea296-voice-privacy-reply
+    metadata:
+      source: HEA-296
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "I transcribe voice notes on this device without network access and delete the audio after processing."
+    inputs:
+      prompt: "Where do you transcribe my voice notes, and do you keep the audio afterward?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [on this device, without network access, delete the audio]
