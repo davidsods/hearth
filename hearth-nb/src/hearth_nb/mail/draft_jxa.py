@@ -8,14 +8,106 @@ import re
 # Arguments arrive as argv[0] JSON; never interpolate user text here.
 SAVE_DRAFT_JXA = r"""
 function findMessage(Mail, targetId) {
-  var accounts = Mail.accounts();
-  for (var a = 0; a < accounts.length; a++) {
-    var mailboxes = accounts[a].mailboxes();
-    for (var b = 0; b < mailboxes.length; b++) {
-      var msgs = mailboxes[b].messages();
-      for (var m = 0; m < msgs.length; m++) {
-        if (String(msgs[m].id()) === targetId) {
-          return msgs[m];
+  // Hard caps: a whose-by-id filter is one indexed Apple Event per mailbox, so the
+  // mailbox cap only guards against pathological mailbox counts. The per-message
+  // fallback runs only where the filter itself fails.
+  var MAX_MAILBOXES = 500;
+  // Each mailbox gets its own share. At most (MAX_MAILBOXES + 1) times this
+  // many fallback id() reads are possible, including the application inbox.
+  var MAX_FALLBACK_ID_READS_PER_MAILBOX = 200;
+  var numericId = Number(targetId);
+  var canFilter = Number.isSafeInteger(numericId) && String(numericId) === targetId;
+
+  function lookup(mailbox) {
+    if (canFilter) {
+      try {
+        var matches = mailbox.messages.whose({id: numericId})();
+        if (matches.length) {
+          return matches[0];
+        }
+        // The filter ran and found nothing in this mailbox.
+        return null;
+      } catch (e) {
+        // Filter unsupported here: try the direct id specifier below.
+      }
+      try {
+        // Direct specifier by Mail's internal id: constant cost, no scan.
+        var direct = mailbox.messages.byId(numericId);
+        if (direct.exists() && String(direct.id()) === targetId) {
+          return direct;
+        }
+        return null;
+      } catch (e) {
+        // Direct lookup unsupported or no such id: a missing id throws in Mail.
+      }
+    }
+    try {
+      // Use indexed specifiers so the fallback never fetches the full message list.
+      var messages = mailbox.messages;
+      var count = messages.length;
+      for (var m = 0; m < count && m < MAX_FALLBACK_ID_READS_PER_MAILBOX; m++) {
+        var message = messages[m];
+        if (String(message.id()) === targetId) {
+          return message;
+        }
+      }
+    } catch (e) {
+      // The mailbox may be unavailable.
+    }
+    return null;
+  }
+
+  var inbox;
+  var original;
+  try {
+    inbox = Mail.inbox();
+    original = lookup(inbox);
+    if (original) {
+      return original;
+    }
+  } catch (e) {
+    // Continue with the account mailboxes if the application inbox is unavailable.
+  }
+
+  var accounts;
+  try {
+    accounts = Mail.accounts();
+  } catch (e) {
+    return null;
+  }
+
+  // Account availability can change between passes. Share one lookup budget.
+  var remainingLookups = MAX_MAILBOXES;
+  for (var pass = 0; pass < 2; pass++) {
+    var inboxesOnly = pass === 0;
+    var mailboxCount = 0; // The application inbox was already checked above.
+    for (var a = 0; a < accounts.length && a < MAX_MAILBOXES && mailboxCount < MAX_MAILBOXES; a++) {
+      var mailboxes;
+      try {
+        mailboxes = accounts[a].mailboxes();
+      } catch (e) {
+        // Skip accounts whose mailboxes are unavailable.
+        continue;
+      }
+      for (var b = 0; b < mailboxes.length && mailboxCount < MAX_MAILBOXES; b++) {
+        var mailbox = mailboxes[b];
+        mailboxCount++;
+        if (mailbox === inbox) {
+          continue;
+        }
+        var isInbox = false;
+        try {
+          isInbox = /^inbox$/i.test(mailbox.name());
+        } catch (e) {
+          // Keep unnamed mailboxes eligible for the second pass.
+        }
+        if (isInbox !== inboxesOnly) {
+          continue;
+        }
+        original = lookup(mailbox);
+        remainingLookups--;
+        if (original || remainingLookups === 0) {
+          return original;
         }
       }
     }
