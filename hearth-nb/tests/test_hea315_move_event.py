@@ -118,9 +118,9 @@ def _create(gate: ApprovalGate, backend: FakeCalendarWriteBackend, title: str = 
 
 
 def _request_move(
-    gate: ApprovalGate, event: StoredCalendarEvent, text: str = MOVE, *, previous_reply: str | None = None,
+    gate: ApprovalGate, event: StoredCalendarEvent, text: str = MOVE,
 ) -> PendingAction:
-    ctx = _ctx(text, gate, prior_messages=[("assistant", previous_reply)] if previous_reply else None)
+    ctx = _ctx(text, gate)
     result = _handle(ctx)
     assert "I'll move" in result.reply and "yes" in result.reply
     assert "APPROVAL_REQUIRED" not in result.reply
@@ -173,18 +173,17 @@ def test_unknown_event_refuses_without_approval(
     assert backend.update_call_count == 0
 
 
-@pytest.mark.parametrize("reference", ["it", "that event"])
-def test_ambiguous_reference_lists_titles_and_times(
-    gate: ApprovalGate, backend: FakeCalendarWriteBackend, reference: str,
+def test_duplicate_title_lists_times(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend,
 ) -> None:
     _create(gate, backend)
-    _create(gate, backend, "Hearth Test Lunch", "1pm")
-    ctx = _ctx(f"Move {reference} to tomorrow at 5pm", gate)
+    _create(gate, backend, when="1pm")
+    ctx = _ctx(MOVE, gate)
     result = _handle(ctx)
     assert result.reply.startswith("Which event should I move?")
     assert result.reply.count("?") == 1
     assert "'Hearth Test Move' (" in result.reply and "3:00 PM" in result.reply
-    assert "'Hearth Test Lunch' (" in result.reply and "1:00 PM" in result.reply
+    assert result.reply.count("'Hearth Test Move' (") == 2 and "1:00 PM" in result.reply
     assert not result.tools_invoked and not ctx.state.tool_results
     assert not gate.has_pending(CHAT_ID)
     assert backend.update_call_count == 0
@@ -193,13 +192,10 @@ def test_ambiguous_reference_lists_titles_and_times(
 @pytest.mark.parametrize(
     ("text", "title", "day_offset", "hour", "minute"),
     [
-        ("Move it to tomorrow at 5pm", "Hearth Test Move", 1, 17, 0),
         ("Move my Hearth Eval Move event to tomorrow at 4pm", "Hearth Eval Move", 1, 16, 0),
-        ("Move my Hearth Test Move event on Thursday at 3pm to tomorrow at 5pm", "Hearth Test Move", 1, 17, 0),
         ("Push the 1:1 to tomorrow", "1:1", 1, 15, 0),
         ("Could you please shift our 1:1 meeting TO 5pm?", "1:1", None, 17, 0),
         ("Bump my 1:1 to tomorrow at 17:30", "1:1", 1, 17, 30),
-        ("Change this to 5:30pm", "1:1", None, 17, 30),
         ("Reschedule the Trip to Mars appointment to 5pm", "Trip to Mars", None, 17, 0),
     ],
 )
@@ -210,7 +206,7 @@ def test_move_time_is_relative_to_stored_event(
     event = _create(gate, backend, title)
     today = NOW.date()
     assert event.start.date() == today + timedelta(days=1)
-    pending = _request_move(gate, event, text, previous_reply=f"You have {title} tomorrow.")
+    pending = _request_move(gate, event, text)
     start = datetime.fromisoformat(pending.payload["start"])
     expected_day = event.start.date() if day_offset is None else today + timedelta(days=day_offset)
     assert start.date() == expected_day
@@ -219,8 +215,22 @@ def test_move_time_is_relative_to_stored_event(
     assert backend.update_call_count == 0
 
 
-@pytest.mark.parametrize("reference", ["my Hearth Test Move event from Friday", "my Test Move event"])
-def test_move_refuses_wrong_source_day_or_partial_title(
+@pytest.mark.parametrize("source", ["from Thursday at 3:15pm", "on tomorrow at 15:15"])
+def test_source_clock_disambiguates_duplicate_title(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, source: str,
+) -> None:
+    _create(gate, backend)
+    event = _create(gate, backend, when="3:15pm")
+    _request_move(gate, event, f"Move my Hearth Test Move event {source} to tomorrow at 5pm")
+
+
+@pytest.mark.parametrize("reference", [
+    "my Hearth Test Move event from Friday",
+    "my Hearth Test Move event from Thursday at 9am",
+    "my Hearth Test Move event on tomorrow at 3:15pm",
+    "my Test Move event",
+])
+def test_move_refuses_wrong_source_day_or_clock_or_partial_title(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, reference: str,
 ) -> None:
     _create(gate, backend)
@@ -245,32 +255,49 @@ def test_move_with_leftover_qualifier_falls_through(
     assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
 
 
-@pytest.mark.parametrize("prior_messages", [
-    None,
-    [("user", "Hearth Test Move"), ("assistant", "You have a dentist appointment tomorrow.")],
-    [("assistant", "You have Hearth Test Move tomorrow."), ("assistant", "Your next event is Dentist.")],
-    [("assistant", "Created calendar event 'Hearth Test Move Followup' (other-id).")],
+@pytest.mark.parametrize(("text", "prior_reply", "duplicate"), [
+    ("Move it to tomorrow at 5pm", "Created calendar event 'Hearth Test Move' (other-id).", False),
+    ("Move this meeting to tomorrow at 5pm", "Tomorrow you have Hearth Test Move and Dentist.", False),
+    ("Change this to 5:30pm", "You have Hearth Test Move tomorrow.", False),
+    ("Move that event to tomorrow at 5pm", "You have Hearth Test Move tomorrow.", True),
 ])
-def test_single_event_pronoun_requires_latest_assistant_mention(
-    gate: ApprovalGate, backend: FakeCalendarWriteBackend, prior_messages: list[tuple[str, str]] | None,
+def test_move_pronoun_falls_through_with_prior_reply(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, text: str, prior_reply: str, duplicate: bool,
 ) -> None:
     _create(gate, backend)
-    ctx = _ctx("Move it to tomorrow at 5pm", gate, prior_messages=prior_messages)
-    assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
+    if duplicate:
+        _create(gate, backend, when="1pm")
+    ctx = _ctx(text, gate, prior_messages=[("assistant", prior_reply)])
+    handler = CalendarWriteEarlyHandler()
+    assert ctx.turn_route.turn_intent == TurnIntent.CALENDAR_WRITE
+    assert not handler.match(ctx)
+    assert asyncio.run(handler.handle(ctx)) is None
     assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
 
 
-def test_move_pronoun_can_use_persisted_approval_result(
+def test_move_pronoun_falls_through_with_persisted_approval_result(
     gate: ApprovalGate, backend: FakeCalendarWriteBackend, tmp_path: Path,
 ) -> None:
     event = _create(gate, backend)
     ctx = _ctx("Move that event to tomorrow at 5pm", gate)
     ctx.history = ThreadHistory(tmp_path, CHAT_ID, 8192)
     ctx.history.append("yes", f"Created calendar event {event.title!r} ({event.event_id}).")
-    result = _handle(ctx)
-    assert result.tools_invoked == ["update_event"]
-    pending = gate.get_pending(CHAT_ID)
-    assert pending is not None and get_bound_event_id(pending.action_id) == event.event_id
+    handler = CalendarWriteEarlyHandler()
+    assert not handler.match(ctx)
+    assert asyncio.run(handler.handle(ctx)) is None
+    assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
+
+
+@pytest.mark.parametrize("destination", ["3/14/2027 at 2:30am", "11/7/2027 at 1:30am"])
+def test_move_to_dst_gap_or_fold_falls_through(
+    gate: ApprovalGate, backend: FakeCalendarWriteBackend, destination: str,
+) -> None:
+    _create(gate, backend)
+    ctx = _ctx(f"Move my Hearth Test Move event to {destination}", gate)
+    handler = CalendarWriteEarlyHandler()
+    assert handler.match(ctx)
+    assert asyncio.run(handler.handle(ctx)) is None
+    assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
 
 
 @pytest.mark.parametrize(("day", "month", "day_of_month"), [
@@ -295,21 +322,23 @@ def test_move_to_past_destination_falls_through(
 
 
 @pytest.mark.parametrize("text", [
-    "Move it to 4",
-    "Move it to 5:30",
-    "Move it to Wednesday at 4",
-    "Move it to Wednesday at 25:30",
-    "Move it to tomorrow morning",
-    "Move it",
-    "Move it to tomorrow at 5pm and also remind me",
-    "Move it to tomorrow and book lunch to Friday at 3pm",
-    "Move it to tomorrow. Book lunch to Friday at 3pm",
-    "Move it to tomorrow and lunch to Friday at 3pm",
+    "Move my 1:1 to 4",
+    "Move my 1:1 to 5:30",
+    "Move my 1:1 to Wednesday at 4",
+    "Move my 1:1 to Wednesday at 25:30",
+    "Move my 1:1 to tomorrow morning",
+    "Move my 1:1 from Thursday at 3 to tomorrow at 5pm",
+    "Move my 1:1",
+    "Move my 1:1 to tomorrow at 5pm and also remind me",
+    "Move my 1:1 to tomorrow and book lunch to Friday at 3pm",
+    "Move my 1:1 to tomorrow. Book lunch to Friday at 3pm",
+    "Move my 1:1 to tomorrow and lunch to Friday at 3pm",
 ])
 def test_unresolved_or_compound_move_falls_through(gate: ApprovalGate, text: str) -> None:
     ctx = _ctx(text, gate)
     assert not CalendarWriteEarlyHandler().match(ctx)
     assert asyncio.run(CalendarWriteEarlyHandler().handle(ctx)) is None
+    assert not ctx.state.tool_results and not gate.has_pending(CHAT_ID)
 
 
 def test_move_flag_off(gate: ApprovalGate, monkeypatch: pytest.MonkeyPatch) -> None:

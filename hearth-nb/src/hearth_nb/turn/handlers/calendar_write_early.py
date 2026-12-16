@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 
 from hearth_nb.calendar_read import (
     _RE_NAMED_MONTH_DAY,
@@ -49,7 +49,7 @@ _MOVE_CLOCK = (
     r"|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|noon|midnight"
 )
 _MOVE_SOURCE = re.compile(
-    rf"\s+(?:from|on)\s+(?P<day>{_MOVE_DAY})(?:\s+at\s+(?:{_MOVE_CLOCK}))?$",
+    rf"\s+(?:from|on)\s+(?P<day>{_MOVE_DAY})(?:\s+at\s+(?P<clock>{_MOVE_CLOCK}))?$",
     re.IGNORECASE,
 )
 _MOVE_REFERENCE_QUALIFIER = re.compile(
@@ -107,9 +107,16 @@ def parse_calendar_create_request(text: str, *, tz_name: str) -> dict | str | No
     return args
 
 
-def _parse_move_request(text: str) -> tuple[str, str | None, str | None, time | None] | None:
+def _parse_move_clock(clock: str | None) -> time | None:
     from hearth_nb.calendar_write import _parse_clock
 
+    if clock is None:
+        return None
+    parsed_clock = _parse_clock(clock)
+    return time(*parsed_clock) if parsed_clock else time.fromisoformat(clock.zfill(5))
+
+
+def _parse_move_request(text: str) -> tuple[str, str | None, time | None, str | None, time | None] | None:
     if _BLOCKED.search(text) or not user_message_requests_calendar_move(text):
         return None
     prepared = _prepare_calendar_text(text).lower()
@@ -136,13 +143,15 @@ def _parse_move_request(text: str) -> tuple[str, str | None, str | None, time | 
     if _MOVE_REFERENCE_QUALIFIER.search(reference):
         return None
     reference = _normalize_event_reference(reference)
-    if not reference:
+    if not reference or reference in {"it", "that", "this"}:
         return None
-    clock = None
-    if timing["clock"]:
-        parsed_clock = _parse_clock(timing["clock"])
-        clock = time(*parsed_clock) if parsed_clock else time.fromisoformat(timing["clock"].zfill(5))
-    return reference, source["day"] if source else None, timing["day"], clock
+    return (
+        reference,
+        source["day"] if source else None,
+        _parse_move_clock(source["clock"]) if source else None,
+        timing["day"],
+        _parse_move_clock(timing["clock"]),
+    )
 
 
 def _normalize_event_reference(text: str) -> str:
@@ -151,37 +160,15 @@ def _normalize_event_reference(text: str) -> str:
     return " ".join(text.split())
 
 
-def _previous_assistant_reply(ctx: TurnContext) -> str:
-    if ctx.history is not None and (messages := ctx.history.messages(10**12)):
-        # A tool-derived reply can be fenced as user data. Never skip it to use an older reply.
-        last = messages[-1]
-        return last["content"] if last["role"] == "assistant" else ""
-    return next((text for role, text in reversed(ctx.prior_messages or ()) if role == "assistant"), "")
-
-
-def _reply_mentions_event(reply: str, title: str) -> bool:
-    for prefix in ("Created calendar event ", "Updated calendar event ", "I'll schedule ", "I'll move "):
-        if reply.startswith(prefix):
-            return reply.startswith(prefix + repr(title))
-    return re.search(rf"(?<!\w){re.escape(title)}(?!\w)", reply) is not None
-
-
 def _resolve_move_request(
-    ctx: TurnContext, request: tuple[str, str | None, str | None, time | None], *, tz_name: str
+    request: tuple[str, str | None, time | None, str | None, time | None], *, tz_name: str
 ) -> dict | str | None:
     from hearth_nb.calendar_event_registry import list_stored_calendar_events
     from hearth_nb.calendar_write import _MSG_UNKNOWN_EVENT_ID, _default_tz, _format_when_range, _resolve_day_phrase
 
-    reference, source_phrase, day_phrase, clock = request
+    reference, source_phrase, source_clock, day_phrase, clock = request
     events = list_stored_calendar_events()
-    pronoun = reference in {"it", "that", "this"}
-    candidates = events if pronoun else [
-        event for event in events if reference == _normalize_event_reference(event.title)
-    ]
-    if pronoun and (not candidates or (
-        len(candidates) == 1 and not _reply_mentions_event(_previous_assistant_reply(ctx), candidates[0].title)
-    )):
-        return None
+    candidates = [event for event in events if reference == _normalize_event_reference(event.title)]
     if not candidates:
         if reference.split()[0] in {"it", "that", "this"} or any(
             (title := _normalize_event_reference(event.title))
@@ -192,11 +179,15 @@ def _resolve_move_request(
         return _MSG_UNKNOWN_EVENT_ID
     tz = _default_tz(tz_name)
     now = datetime.now(tz)
-    if source_phrase and not (pronoun and len(candidates) > 1):
+    if source_phrase:
         source_day = _resolve_day_phrase(source_phrase, now.date())
         if source_day is None:
             return None
-        candidates = [event for event in candidates if event.start.astimezone(tz).date() == source_day]
+        candidates = [
+            event for event in candidates
+            if (local_start := event.start.astimezone(tz)).date() == source_day
+            and (source_clock is None or time(local_start.hour, local_start.minute) == source_clock)
+        ]
     if not candidates:
         return _MSG_UNKNOWN_EVENT_ID
     if len(candidates) > 1:
@@ -215,7 +206,11 @@ def _resolve_move_request(
                 destination = destination.replace(year=destination.year + 1)
             except ValueError:
                 return None
-    if destination.timestamp() < now.timestamp():
+    if (
+        destination.astimezone(UTC).astimezone(tz) != destination
+        or destination.replace(fold=0).utcoffset() != destination.replace(fold=1).utcoffset()
+        or destination.timestamp() < now.timestamp()
+    ):
         return None
     return {"event_id": event.event_id, "start": destination.isoformat()}
 
@@ -259,7 +254,7 @@ class CalendarWriteEarlyHandler:
         tz_name = default_user_timezone()
         if (move := _parse_move_request(ctx.user_text)) is not None:
             tool_name = "update_event"
-            request = _resolve_move_request(ctx, move, tz_name=tz_name)
+            request = _resolve_move_request(move, tz_name=tz_name)
         else:
             tool_name = "create_event"
             request = parse_calendar_create_request(ctx.user_text, tz_name=tz_name)
