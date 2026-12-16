@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import sys
 from typing import TYPE_CHECKING
 
 from hearth_nb.briefing.runtime import nb_briefing_enabled, set_briefing_turn_context
@@ -56,9 +55,9 @@ async def teardown_browser_then_provider(
     reset_briefing: bool,
 ) -> None:
     """Browser session always closes before the provider; fetch/briefing reset even on errors."""
-    # The pipeline and agent loop call teardown from finally blocks.
-    pending_error = sys.exception()
-    cancellation = pending_error if isinstance(pending_error, asyncio.CancelledError) else None
+    # The turn task can already be cancelling when its finally block starts teardown.
+    task = asyncio.current_task()
+    cancellation = asyncio.CancelledError() if task is not None and task.cancelling() else None
     if reset_pref_memory:
         reset_preference_turn_memory(ctx.mem_token)
     if ctx.loop_token is not None:

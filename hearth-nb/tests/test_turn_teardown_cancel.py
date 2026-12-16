@@ -205,3 +205,16 @@ def test_cancel_during_browser_close_with_provider_close_error(provider, browser
 def test_normal_turn_closes_provider_once(provider, prompt, reply) -> None:
     assert asyncio.run(_chat(prompt, ToolRegistry())) == reply
     provider.aclose.assert_awaited_once()
+
+
+def test_greeting_while_handling_child_task_cancellation(provider) -> None:
+    async def run() -> None:
+        child = asyncio.create_task(asyncio.sleep(0))
+        child.cancel()
+        try:
+            await child
+        except asyncio.CancelledError:
+            assert await _chat("Hello", ToolRegistry()) == "Hello! How can I help?"
+
+    asyncio.run(run())
+    provider.aclose.assert_awaited_once()
