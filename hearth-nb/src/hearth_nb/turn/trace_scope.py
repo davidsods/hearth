@@ -69,6 +69,13 @@ async def bind_trace_hooks(ctx: TurnContext) -> None:
 
 async def prefetch_urls_for_turn(ctx: TurnContext) -> None:
     if ctx.model_user_text is None and ctx.doc_view is None:
+        if "browser_open" in (ctx.turn_route.tool_allowlist or ()):
+            from hearth_nb.browser.prefetch import prefetch_browser_for_turn
+
+            if browser_text := await prefetch_browser_for_turn(ctx):
+                ctx.user_message_for_model = browser_text
+                return
+
         from hearth_nb.prompts.loader import web_research_enabled_from_env
         from hearth_nb.url_prefetch import url_prefetch_enabled, url_prefetch_user_message
 
