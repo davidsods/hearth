@@ -17,10 +17,12 @@ from hearth_nb import approvals_store
 from hearth_nb.approvals import ImpactTag, persisted_approvals_enabled
 from hearth_nb.channels import telegram, telegram_approvals
 from hearth_nb.channels.telegram_approvals import approval_gate_for
+from hearth_nb.lists.runtime import get_lists_store
 from hearth_nb.send.backend import recording_backend
 from hearth_nb.send.delivery_approval import payload_hash_for_tool_args
 from hearth_nb.send_turn import MSG_SEND_APPROVAL_OWNER_ONLY
 from hearth_nb.store.db import drop_hearth_db_handle, get_hearth_db
+from hearth_nb.tools.lists import named_list_tools
 from hearth_nb.tools.outbound_send import SendOutboundMessageTool
 from hearth_nb.tools.registry import wrap_tool
 from test_hea53_send_binding import CHAT_ID, OWNER_ID, send_setup, telegram_turn  # noqa: F401
@@ -307,3 +309,45 @@ def test_side_store_failure_keeps_legacy_executor(send_setup, telegram_turn, mon
     result = asyncio.run(tool.execute(**ARGS))
     assert "I can't save a send approval right now. I did not send anything." in str(result)
     assert not recording_backend().attempts
+
+
+@pytest.mark.parametrize("send_setup", ["legacy"], indirect=True)
+def test_clear_list_saved_during_outage_supersedes_send(send_setup, telegram_turn, monkeypatch):
+    settings, _, draft = send_setup
+    turn, sent = telegram_turn
+    monkeypatch.setenv("HEARTH_NB_LISTS_ENABLED", "1")
+    lists = get_lists_store()
+    lists.add_items(chat_id=CHAT_ID, list_name="sandbox", items=["test item"])
+    clear_list = next(tool for tool in named_list_tools() if tool.name == "clear_list")
+
+    async def run():
+        pending, confirm_id = await _deliver_draft(draft, telegram_turn)
+        with monkeypatch.context() as outage:
+            outage.setattr(telegram_approvals, "_GATES", {})
+            outage.setattr(approvals_store.ApprovalsStore, "open", Mock(side_effect=OSError))
+            gate = approval_gate_for(settings)
+            clear = wrap_tool(clear_list, gate=gate, chat_id=CHAT_ID)
+            await clear.execute(list_name="sandbox")
+            clear_pending = gate.get_pending(CHAT_ID)
+            assert clear_pending.action_type == "clear_list"
+            assert gate.mark_confirm_delivered(
+                clear_pending.action_id, chat_id=CHAT_ID, user_id=OWNER_ID
+            )
+            assert lists.items_for_list(chat_id=CHAT_ID, list_name="sandbox")[0] == ["test item"]
+
+        monkeypatch.setattr(telegram_approvals, "_GATES", {})
+        recovered = approval_gate_for(settings)
+        wrap_tool(clear_list, gate=recovered, chat_id=CHAT_ID)
+        await turn(confirm_id + 1, "yes", chat_type="group")
+        assert len(recording_backend().attempts) == 0
+        assert sent[-1].text == "Cleared 1 item(s) from sandbox."
+        assert lists.items_for_list(chat_id=CHAT_ID, list_name="sandbox")[0] == []
+
+        store = recovered._approval_store_for(pending.action_type)
+        assert store.get_by_id(pending.action_id).status == "denied"
+        assert recovered.handle_user_reply(
+            CHAT_ID, f"yes:{pending.action_id}", user_id=OWNER_ID
+        ) == REFUSED
+        assert len(recording_backend().attempts) == 0
+
+    asyncio.run(run())

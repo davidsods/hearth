@@ -399,14 +399,20 @@ class _LegacyPendingApprovalStore:
 
     def save_pending_approval(self, chat_id: str, action_type: str, payload: dict[str, Any]) -> None:
         ts = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 "INSERT INTO pending_approvals VALUES (?,?,?,?) "
                 "ON CONFLICT(chat_id) DO UPDATE SET action_type=excluded.action_type,"
                 "payload_json=excluded.payload_json, created_at=excluded.created_at",
                 (str(chat_id), action_type, json.dumps(payload), ts),
             )
-            self._conn.commit()
+            # Both tables share hearth.db even if ApprovalsStore could not open.
+            # Supersede sends in the same transaction as the legacy request.
+            self._conn.execute(
+                "UPDATE approvals SET status=? WHERE chat_id=? AND tool=? AND status=?",
+                (ApprovalStatus.DENIED.value, str(chat_id), "send_outbound_message",
+                 ApprovalStatus.PENDING.value),
+            )
 
     def get_pending_approval(self, chat_id: str) -> tuple[str, dict[str, Any]] | None:
         with self._lock:
