@@ -97,6 +97,7 @@ async def dispatch_browser_route(
     tool: str,
     navigation_frame: Any,
     record_redirect: Callable[[Any, str], None],
+    scope_active: Callable[[], bool] = lambda: True,
 ) -> None:
     deny = should_abort_request(request, scope=scope)
     if deny == "non_get":
@@ -135,6 +136,8 @@ async def dispatch_browser_route(
     fetch_options: dict[str, Any] = {"max_redirects": 0}
     try:
         for hop in range(MAX_REDIRECT_HOPS + 1):
+            if not scope_active():
+                return await route.abort("blockedbyclient")
             log_browser_request_host(tool, host)
             response = await route.fetch(**fetch_options)
             try:

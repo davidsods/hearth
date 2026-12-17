@@ -63,6 +63,7 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     first = messages[0]
     combined = join_inbound_text(messages)
     meta = dict(first.metadata or {})
+    meta["telegram_batched"] = len(messages) > 1
     # A batched turn is never one allowlisted message, so it never prefetches.
     meta["prefetch_eligible"] = len(messages) == 1 and telegram_prefetch_eligible(meta)
     ids: list[object] = []

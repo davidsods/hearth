@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.browser.content import browser_display_url
 from hearth_nb.flags import nb_browser_actions_enabled
 
 if TYPE_CHECKING:
@@ -138,6 +140,35 @@ def _page_host(url: str) -> str:
     return parsed.hostname
 
 
+async def execute_claimed_action(store, approval_id: str, key: tuple[str, str], plan: dict) -> str:
+    from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED
+    from hearth_nb.browser.runtime import hold_browser_session, take_browser_session
+    session = take_browser_session(key)
+    message = BROWSER_NOT_EXECUTED
+    try:
+        with suppress(Exception):  # Browser exceptions may contain private values.
+            kind, args = plan["kind"], plan["args"]
+            live = await session.action_snapshot(args["target"]) if session and nb_browser_actions_enabled() else None
+            if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled():
+                message = "TOOL_ERROR: Browser action completion could not be verified."
+                if (outcome := await session.perform_action(kind, args, live)) is False:
+                    message = BROWSER_NOT_EXECUTED
+                elif outcome is True:
+                    link = kind == "click" and plan["link"]
+                    message = "Link request succeeded. Open a page to start a new session." if link else "Browser action completed."
+                    if kind != "submit" and not link:
+                        hold_browser_session(key, session)
+                        session = None
+    finally:
+        try:
+            store.record_browser_outcome(approval_id, message)
+        finally:
+            if session:
+                with suppress(Exception):
+                    await session.close()
+    return message
+
+
 class _BrowserActionTool(Tool):
     kind: ActionKind
 
@@ -169,7 +200,7 @@ class _BrowserActionTool(Tool):
 
     async def execute_with_gate(self, gate: ApprovalGate | None, chat_id: str, args: dict) -> ToolResult:
         from hearth_nb.approvals import ImpactTag, current_approval_user_id
-        from hearth_nb.browser.runtime import browser_session
+        from hearth_nb.browser.runtime import browser_session, hold_browser_session
         from hearth_nb.documents.sanitize import sanitize_document_text
         from hearth_nb.secret_redaction import redact_secrets
 
@@ -192,15 +223,12 @@ class _BrowserActionTool(Tool):
             return ToolResult.error(ACTION_REFUSAL)
         form, value = element.form, args.get("value", "")
         fields = form.fields if form else ()
-        history = gate._browser_fill_values.setdefault(chat_id, set())
-        history.update(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
-        values = history.copy()
+        values = tuple(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
 
         def overlaps(text: str) -> bool:
             text = " ".join(text.casefold().split())
             for value in values:
-                size = min(3, len(value))
-                if any(text[i:i + size] in value for i in range(len(text) - size + 1)):
+                if value in text or value[:4] in text or value[-4:] in text:
                     return True
             return False
 
@@ -211,7 +239,7 @@ class _BrowserActionTool(Tool):
             return "" if overlaps(clean) or overlaps(clean[:240]) else clean[:240]
 
         def redact_url(url: str) -> str:
-            return "" if overlaps(url) else redact(urlsplit(url)._replace(query="", fragment="").geturl())
+            return redact(browser_display_url(url))
 
         try:
             page = snapshot.url
@@ -226,18 +254,28 @@ class _BrowserActionTool(Tool):
                 "value_length": len(value) if self.kind == "fill" else None,
             }
             summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
+            destination = browser_display_url(action)
             if form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
+            elif element.tag == "a":
+                summary += f"\nLink {destination}"
+            if (not destination or redact_url(action) != destination or overlaps(summary)
+                    or self.kind == "submit" and not form or element.tag == "a" and not element.navigation_url):
+                raise ValueError("Browser summary cannot be displayed")
+            user_id = current_approval_user_id("")
             prompt = gate.request(
-                chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=current_approval_user_id(""),
-                summary="" if overlaps(summary) else summary, payload=metadata,
-                private_plan={"kind": self.kind, "args": args, "page": page, "element": asdict(element)},
+                chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=user_id,
+                summary=summary, payload=metadata, private_plan={
+                    "kind": self.kind, "args": dict(args), "link": element.tag == "a",
+                    "snapshot": asdict(snapshot), "values": {chat_id: values}},
             )
         except Exception:
             prompt = ACTION_REFUSAL
         result = f"APPROVAL_REQUIRED — do not claim the action completed. Tell the user: {prompt}"
         if not prompt or any(raw in " ".join(result.casefold().split()) for raw in values):
             return ToolResult("" if any(raw in "approval_required" for raw in values) else "APPROVAL_REQUIRED")
+        if prompt.startswith("I need your approval") and snapshot.document_id and snapshot.revision:
+            hold_browser_session((chat_id, user_id), browser_session())
         return ToolResult(result) if prompt.startswith("I need your approval") else ToolResult.error(prompt)
 
 

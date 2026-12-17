@@ -122,7 +122,7 @@ _NO_TEXT = "The page had no readable text."
 _NO_USABLE_TEXT = "The page had no usable text after filtering."
 _OUT_OF_SCOPE = "https://other.example/"
 _LONG_REDIRECT = _BROWSER_URL + "/result?q=" + "x" * 2_000
-_HIDDEN_REDIRECT = _BROWSER_URL + "/result?q=" + "x" * 3_100
+_HIDDEN_REDIRECT = _BROWSER_URL + "/result/" + "x" * 3_100
 _HIDDEN_PAGE = _HEADING + "\n" + " " * MAX_BROWSER_VISIBLE_TEXT_CHARS + "\nExtra"
 _LONG_PAGE = _HEADING + "\n" + " " * 4_000 + "\nExtra"
 _IMAGE = '<img src="/picture.png">'
@@ -208,9 +208,11 @@ def test_browser_page_ledger_finalizes_model_reply(
                 m["content"] for m in messages if m["role"] == "tool" and m["tool_call_id"] == calls[-1].id
             )
             _, marker, preview = result.partition("\nPreview:\n")
-            assert marker
-            assert (_HEADING in preview) == (html != _HIDDEN_PAGE)
-            assert ("Extra" in preview) == (html == _LONG_PAGE)
+            assert "?q=" not in result
+            assert marker or redirect == _LONG_REDIRECT
+            page_text = preview if marker else result
+            assert (_HEADING in page_text) == (html != _HIDDEN_PAGE)
+            assert ("Extra" in page_text) == (html == _LONG_PAGE)
         return response
 
     monkeypatch.setattr(HearthOllamaProvider, "chat", respond)

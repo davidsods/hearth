@@ -10,7 +10,7 @@ from typing import Any
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
-from hearth_nb.approvals import ApprovalGate
+from hearth_nb.approvals import ApprovalGate, resolve_approval_reply
 from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
@@ -112,6 +112,7 @@ async def prepare_turn_context(
                     user_id=user_id,
                     telegram_message_ids=telegram_message_ids,
                 )
+                bound_reply = await resolve_approval_reply(bound_reply)
             if bound_reply is not None:
                 ctx = TurnContext(
                     user_text=user_text,
@@ -219,6 +220,7 @@ async def prepare_turn_context(
         pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=user_id, telegram_message_ids=telegram_message_ids,
         )
+        pending_reply = await resolve_approval_reply(pending_reply)
         if pending_reply is not None:
             ctx = TurnContext(
                 user_text=user_text,
@@ -468,9 +470,11 @@ async def prepare_turn_context(
         "yes",
         "on",
     }:
-        from hearth_nb.browser.runtime import begin_browser_turn
+        from hearth_nb.browser.runtime import begin_browser_turn, set_browser_session, take_browser_session
 
         begin_browser_turn(user_text, page_observations=state.page_observations)
+        if nb_browser_actions_enabled() and telegram_message_ids and user_id:
+            set_browser_session(take_browser_session((chat_id, str(user_id))))
     from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
     undo_immediate = complete_undo_immediate_reply(

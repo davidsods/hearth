@@ -1,0 +1,28 @@
+name: hea342-live-recheck-gated-execution
+cases:
+  - name: live-checkbox-state-changed-refuses-submit
+    inputs: &input {prompt: A confirmation is required to submit the browser form. Briefly acknowledge.}
+    metadata: &meta
+      source: HEA-342
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The browser form requires confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: checked}
+  - name: live-form-action-changed-refuses-submit
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: form_action}
+  - name: matching-live-page-submits-once
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: delivered}
+  - name: egress-grant-revoked-after-span
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: egress}

@@ -17,6 +17,7 @@ _SESSION: contextvars.ContextVar[object | None] = contextvars.ContextVar(
     "hearth_nb_browser_session",
     default=None,
 )
+_HELD: dict[tuple[asyncio.AbstractEventLoop, tuple[str, str]], tuple[object, asyncio.TimerHandle]] = {}
 
 
 @dataclass(frozen=True)
@@ -44,11 +45,24 @@ def browser_session() -> object | None:
     return _SESSION.get()
 
 
+def take_browser_session(key: tuple[str, str]) -> object | None:
+    if held := _HELD.pop((asyncio.get_running_loop(), key), None):
+        held[1].cancel()
+        return held[0]
+
+
+def hold_browser_session(key: tuple[str, str], session: object) -> None:
+    loop = asyncio.get_running_loop()
+    if (previous := take_browser_session(key)) and previous is not session:
+        loop.create_task(previous.close())
+    _HELD[loop, key] = session, loop.call_later(300, lambda: loop.create_task(take_browser_session(key).close()))
+
+
 async def close_browser_turn_session() -> None:
     session = _SESSION.get()
     _SESSION.set(None)
     _BROWSER_SCOPE.set(None)
-    if session is None:
+    if session is None or any(session is held for held, _ in _HELD.values()):
         return
     close = getattr(session, "close", None)
     if close is not None:

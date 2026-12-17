@@ -10,7 +10,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
+from uuid import uuid4
 
+from hearth_nb.approvals_store import _plan_hash
 from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
@@ -31,6 +33,7 @@ from hearth_nb.browser.route_policy import (
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -160,35 +163,93 @@ class FakeBrowserBackend(BrowserBackend):
         self.page = None
 
 
+_ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
+    const nodes = doc.querySelectorAll(target);
+    if (doc !== document || nodes.length !== 1 || nodes[0].type === 'image') return null;
+    const el = nodes[0], form = el.form || el.closest('form');
+    const submitter = el.form && el.type === 'submit' ? el : null;
+    const url = new URL(submitter?.hasAttribute('formaction') ? submitter.formAction : form?.action ?? el.href ?? doc.URL, doc.baseURI);
+    const method = (submitter?.getAttribute('formmethod') || form?.method || 'GET').toUpperCase();
+    const fields = form ? [...new FormData(form, submitter || undefined)] : [];
+    if (fields.some(([, v]) => typeof v !== 'string')) return null;
+    const ids = doc.__hearthTargets ??= {next: 0, elements: new WeakMap()};
+    if (!ids.elements.has(el)) ids.elements.set(el, ++ids.next);
+    const facts = {page: doc.URL, origin: location.origin, html: doc.documentElement.outerHTML,
+        tag: el.localName, attrs: [...el.attributes].map(a => [a.name, a.value]),
+        id: ids.elements.get(el), href: el.href || null, checked: el.checked ?? null,
+        radios: !el.form && el.type === 'radio' && el.name ? [...doc.querySelectorAll('input[type=radio]')]
+            .filter(peer => !peer.form && peer.name === el.name).map(peer => peer.checked) : null,
+        label: el.labels?.[0]?.textContent || '',
+        form: form ? [url.href, method, [...form.elements].flatMap(f =>
+            Array.from(f.selectedOptions || [f], item => [f.name, item.value ?? '', f.checked ?? null]))] : null, fields};
+    if (!expected) return facts;
+    if (JSON.stringify(facts) !== JSON.stringify(expected) || el.matches(':disabled')) return null;
+    if (kind === 'fill') {
+        if (!el.name || el.readOnly || !['text','search','email','tel','url','password','textarea'].includes(el.type)) return null;
+        if (Object.assign(el.cloneNode(), {value}).value !== value) return null;
+        return Reflect.set(el, 'value', value);
+    }
+    if (kind === 'click' && el.localName === 'input' && ['checkbox','radio'].includes(el.type)) {
+        el.click();
+        return true;
+    }
+    url.hash = '';
+    if (!form) return kind === 'click' && el.localName === 'a' && el.href && !el.hasAttribute('download')
+        && !el.hasAttribute('ping') && (el.target || '_self') === '_self' ? [url.href, 'GET', null] : null;
+    if ((kind !== 'submit' && !submitter) || (submitter?.getAttribute('formtarget') || form.target || '_self') !== '_self' ||
+        (submitter?.getAttribute('formenctype') || form.enctype) !== 'application/x-www-form-urlencoded' ||
+        !['GET','POST'].includes(method) || !form.checkValidity()) return null;
+    const body = new URLSearchParams(fields.map(pair => pair.map(s => s.replace(/\r\n?|\n/g, '\r\n')))).toString();
+    if (method === 'GET') url.search = body;
+    return [url.href, method, method === 'POST' ? body : null];
+}"""
+
+
 class PlaywrightBrowserBackend(BrowserBackend):
     async def action_snapshot(self, target: str):
         from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, FormSnapshot
 
-        if not self.page or self._primary_page_closed():
+        if not self.page or self._primary_page_closed() or not self._inert:
             return None
-        facts = await self._page.evaluate("""target => {
-            const nodes = document.querySelectorAll(target);
-            if (nodes.length !== 1) return null;
-            const el = nodes[0], form = el.form || el.closest('form');
-            const submitter = el.form && ['submit', 'image'].includes(el.type) ? el : null;
-            return {
-                page: location.href, tag: el.localName, name: el.name || '', href: el.href || null,
-                label: el.labels?.[0]?.textContent || el.getAttribute('aria-label') || '',
-                form: form ? [submitter?.hasAttribute('formaction') ? submitter.formAction : form.action,
-                    (submitter?.getAttribute('formmethod') || form.method).toUpperCase(),
-                    Array.from(form.elements).filter(field => field.name).map(field =>
-                        [field.name, field.value || ''])] : null
-            };
-        }""", target)
+        self._action_doc = self._action_doc or (await self._page.evaluate_handle("document"), uuid4().hex)
+        doc, identity = self._action_doc
+        facts = await doc.evaluate(_ACTION_DOM, {"target": target})
         if not facts or facts["page"] != self.page.url:
             return None
         form = facts["form"]
         element = ElementSnapshot(
-            target, facts["tag"], (("name", facts["name"]),),
-            FormSnapshot(form[0], form[1], tuple(map(tuple, form[2]))) if form else None,
+            target, facts["tag"], tuple(map(tuple, facts["attrs"])),
+            FormSnapshot(form[0], form[1], tuple((name, value) for name, value, _ in form[2])) if form else None,
             facts["label"], facts["href"],
         )
-        return BrowserActionSnapshot(facts["page"], "", (element,))
+        return BrowserActionSnapshot(facts["page"], _plan_hash(facts), (element,), document_id=identity)
+
+    async def perform_action(self, kind, args, expected) -> bool | None:
+        import httpx
+        from hearth_nb.browser.actions import _page_host
+        from hearth_nb.egress_proxy_client import browser_action_proxy
+        doc, identity = self._action_doc
+        facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
+        if not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision):
+            return False
+        destination = facts["form"][0] if facts["form"] else facts["href"] or facts["page"]
+        host, parsed = _page_host(destination), urlparse(destination)
+        if parsed.scheme != "https" or parsed.port not in (None, 443) or not nb_browser_actions_enabled():
+            return False
+        with browser_action_proxy(host) as proxy:
+            self._scope = None  # Chromium cannot attach the grant to its subresource requests.
+            result = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts})
+            if not isinstance(result, list):
+                return result is True
+            url, method, body = result
+            headers = {"content-type": "application/x-www-form-urlencoded"} if body is not None else {}
+            if parsed[:2] == urlparse(expected.url)[:2] and (cookies := await self._context.cookies([url])):
+                headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
+            if urlparse(url)[:2] != parsed[:2] or await doc.evaluate(_ACTION_DOM, {"target": args["target"]}) != facts:
+                return False
+            async with (httpx.AsyncClient(proxy=proxy, trust_env=False, timeout=8, follow_redirects=False) as client,
+                        client.stream(method, url, content=body, headers=headers) as response):
+                return response.is_success or None
 
     def __init__(self) -> None:
         self._playwright: Any = None
@@ -204,6 +265,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._popup_handler_installed = False
         self._primary_adopt_next_page = False
         self._profile_dir: Path | None = None
+        self._action_doc = None
+        self._inert = False
 
     async def _ensure(self) -> str | None:
         if self._context is not None:
@@ -223,12 +286,14 @@ class PlaywrightBrowserBackend(BrowserBackend):
             from hearth_nb.http_egress import egress_http_proxy_url
 
             self._playwright = await async_playwright().start()
+            self._inert = nb_browser_actions_enabled()
             launch_kwargs: dict[str, object] = {
                 "user_data_dir": str(self._profile_dir),
                 "headless": True,
                 "viewport": {"width": 1280, "height": 720},
                 "accept_downloads": False,
                 "service_workers": "block",
+                "java_script_enabled": not self._inert,
             }
             proxy_url = egress_http_proxy_url()
             if proxy_url is not None:
@@ -267,6 +332,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 tool=self._tool_name(),
                 navigation_frame=self._navigation_frame,
                 record_redirect=self._pending_redirects.__setitem__,
+                scope_active=lambda scope=self._scope: self._scope is scope,
             )
 
         async def _block_web_socket(route: Any) -> None:
@@ -358,6 +424,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
         raise last_exc
 
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        self._action_doc = None  # Navigation invalidates the previous document handle.
         self._active_tool = tool
         self._scope = scope
         success = False

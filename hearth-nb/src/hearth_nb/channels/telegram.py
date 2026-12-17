@@ -51,7 +51,7 @@ from hearth_nb.app import (
 )
 from hearth_nb.briefing.runtime import get_briefing_service, stop_briefing_cron
 from hearth_nb.reminders.runtime import ensure_reminder_delivery, stop_reminder_cron
-from hearth_nb.approvals import ApprovalGate, pending_approval_owner_user_id
+from hearth_nb.approvals import ApprovalGate, _TELEGRAM_REPLY_IDS, pending_approval_owner_user_id, resolve_approval_reply
 from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
 from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.channels.telegram_approvals import approval_gate_for, approval_reply_buttons
@@ -507,6 +507,10 @@ class HearthTelegramChannel(TelegramChannel):
         await super()._start_app()
         if self._app is None:
             return
+        if nb_browser_actions_enabled() and self.config.mode == "polling":
+            self._app.add_handler(MessageHandler(filters.UpdateType.EDITED_MESSAGE, self._on_message), group=-1)
+            await self._app.updater.stop()
+            await self._app.updater.start_polling(allowed_updates=["message", "callback_query", "edited_message"], error_callback=self._on_polling_error)
         self._app.add_handler(CommandHandler("badreply", self._hearth_on_badreply), group=0)
         self._app.add_handler(CommandHandler("traces", self._hearth_on_traces), group=0)
         if why_enabled():
@@ -609,7 +613,7 @@ class HearthTelegramChannel(TelegramChannel):
                 "is_callback": True,
                 "telegram_forwarded": forwarded,
                 "button_label": label,
-                "reply_to_message_id": getattr(message, "message_id", 0),
+                "reply_to_message_id": getattr(message, "message_id", None),
                 "user_id": getattr(user, "id", None),
             },
             is_dm=getattr(getattr(message, "chat", None), "type", "private") == "private",
@@ -732,6 +736,18 @@ class HearthTelegramChannel(TelegramChannel):
             )
         )
         return True
+
+    async def _on_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if (edit := getattr(update, "edited_message", None)) is None:
+            return await super()._on_message(update, context)
+        if nb_browser_actions_enabled() and self.is_allowed(str(edit.chat_id)):
+            gate = approval_gate_for(self._settings)
+            pending = gate.get_pending(str(edit.chat_id))
+            if pending and pending.action_type in BROWSER_APPROVAL_TOOLS and update.effective_user:
+                ids = pending.payload.get("send_confirm_message_ids", ())
+                start = pending.payload.get("request_message_id") or 0
+                if edit.message_id in ids or (str(update.effective_user.id) == pending.user_id and edit.message_id >= start):
+                    gate.handle_user_reply(str(edit.chat_id), "no", user_id=pending.user_id, expected_approval_id=pending.action_id)
 
     async def _process_message_update(self, update: object) -> None:
         message = getattr(update, "message", None)
@@ -1182,6 +1198,8 @@ async def deliver_turn(
     gate_token = _TELEGRAM_DELIVERY_GATE.set(gate)
     draft_turn = TelegramDraftTurn(meta.get("reply_to_message_id")) if nb_send_enabled() else None
     draft_token = telegram_draft_turn.set(draft_turn)
+    typed = not any(meta.get(key) for key in ("telegram_forwarded", "is_callback", "inbound_voice", "inbound_audio", "telegram_batched"))
+    proof = _TELEGRAM_REPLY_IDS.set((meta.get("message_id"), meta.get("reply_to_message_id")) if typed else None)
     try:
         await _deliver_turn_body(
             channel,
@@ -1201,6 +1219,7 @@ async def deliver_turn(
         _TELEGRAM_DELIVERY_GATE.reset(gate_token)
         _APPROVAL_USER_ID.reset(user_token)
         telegram_draft_turn.reset(draft_token)
+        _TELEGRAM_REPLY_IDS.reset(proof)
 
 
 async def _deliver_turn_body(
@@ -1218,7 +1237,6 @@ async def _deliver_turn_body(
 ) -> None:
     from hearth_nb.approvals import (
         _APPROVAL_CHANGED_MESSAGE,
-        _TELEGRAM_REPLY_IDS,
         _shortcut_confirm_reply,
         parse_bound_confirmation,
     )
@@ -1233,7 +1251,8 @@ async def _deliver_turn_body(
     pending_before = getattr(gate, "get_pending", lambda _: None)(chat_id)
     message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
     browser_reply = getattr(gate, "browser_reply_id", lambda *_: None)(chat_id, message.content, pending_before, message_ids[1])
-    if gate.has_pending(chat_id) or pending_before or forwarded_approval or browser_reply:
+    unverified_thread = confirmation and message_ids[1] is not None and _TELEGRAM_REPLY_IDS.get() is None
+    if gate.has_pending(chat_id) or pending_before or forwarded_approval or browser_reply or unverified_thread:
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1278,6 +1297,7 @@ async def _deliver_turn_body(
                         telegram_message_ids=message_ids,
                         telegram_callback=bool(meta.get("is_callback")),
                     )
+                    decision = await resolve_approval_reply(decision)
         finally:
             set_reminder_turn_context(None)
         if decision:
@@ -1348,7 +1368,6 @@ async def _deliver_turn_body(
         await progress.start()
     progress_token = bind_telegram_turn_progress(progress) if progress is not None else None
     meta = dict(message.metadata or {})
-    proof_token = None
     try:
         from hearth_nb.integrity_hook import TurnIntegrityState
 
@@ -1384,8 +1403,6 @@ async def _deliver_turn_body(
         await ensure_reminder_delivery(
             settings, _proactive_deliver, **_goal_delivery_kwargs(channel)
         )
-        if browser_enabled and not (forwarded_approval or meta.get("is_callback")):
-            proof_token = _TELEGRAM_REPLY_IDS.set(message_ids)
         reply = await chat(
             message.content,
             settings=settings,
@@ -1404,8 +1421,6 @@ async def _deliver_turn_body(
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
     finally:
-        if proof_token is not None:
-            _TELEGRAM_REPLY_IDS.reset(proof_token)
         if progress_token is not None:
             reset_telegram_turn_progress(progress_token)
         if progress is not None:

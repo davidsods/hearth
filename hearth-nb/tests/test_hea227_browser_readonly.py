@@ -471,7 +471,7 @@ def test_p3_preflight_refusal_clears_shown_and_pending_listings(browser_flag_on)
         saved_page = backend.page
 
         bad_url = _P3_LINK + "?unlisted=1"
-        assert str(await BrowserOpenTool().execute(bad_url)) == page_fetch_failed_tool_message(bad_url)
+        assert str(await BrowserOpenTool().execute(bad_url)) == page_fetch_failed_tool_message(_P3_LINK)
         assert backend.page is saved_page
         assert not scope._pending_listings
         scope.confirm_link_listings([pending])

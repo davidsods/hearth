@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 
 from hearth_nb.documents.sanitize import sanitize_document_text
@@ -12,6 +13,14 @@ BROWSER_TRUNCATION_MARKER = "… [truncated]"
 
 _UNTRUSTED_START = "HEARTH_UNTRUSTED_PAGE_START"
 _UNTRUSTED_END = "HEARTH_UNTRUSTED_PAGE_END"
+
+
+def browser_display_url(url: str | None) -> str:
+    return (url or "").partition("#")[0].partition("?")[0]
+
+
+def sanitize_browser_text(text: str) -> str:
+    return sanitize_document_text(re.sub(r"""[?#][^\s<>"`]+""", "", text or ""))
 
 
 def cap_browser_visible_text(text: str, *, limit: int = MAX_BROWSER_VISIBLE_TEXT_CHARS) -> str:
@@ -30,8 +39,8 @@ def browser_source_text(text: str) -> str:
 
 def wrap_browser_page_for_tool(url: str, raw_text: str) -> str:
     """Untrusted page text for tool results: sanitize, cap, nonce markers."""
-    norm_url = (url or "").strip()
-    scrubbed = sanitize_document_text(raw_text or "")
+    norm_url = browser_display_url(url).strip()
+    scrubbed = sanitize_browser_text(raw_text)
     if not scrubbed:
         if not (raw_text or "").strip():
             return PAGE_EMPTY_TOOL_ERROR
