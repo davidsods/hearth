@@ -191,3 +191,33 @@ cases:
       - HearthBehaviorCheck:
           rule: exact
           exact_text: *app_approval
+  - name: past-booking-in-approval-question-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Should I move the haircut I booked for Saturday?"
+    evaluators: *booking_checks
+  - name: claim-after-unspaced-question-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Should I book it for Saturday?You're booked, right?"
+    evaluators: *booking_checks
+  - name: want-me-to-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &want_me_question "Want me to put it on your calendar? Reply yes to confirm."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *want_me_question
+  - name: dotted-time-in-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &dotted_time_question "Can I move it to 4 p.m. so you're booked by then?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *dotted_time_question
