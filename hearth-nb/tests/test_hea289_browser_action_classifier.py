@@ -3,29 +3,28 @@
 from __future__ import annotations
 
 import asyncio
-import sqlite3
-from contextlib import closing
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
 import pytest
 import yaml
+from nanobot.agent.tools.base import Tool
+from nanobot.agent.tools.registry import ToolRegistry
 
 from hearth_nb.approvals import bind_approval_user_id
 from hearth_nb.approvals_store import ApprovalsStore, ApprovalStatus
+from hearth_nb.browser import actions as browser_actions
+from hearth_nb.browser import runtime as browser_runtime
 from hearth_nb.browser.action_fixture import action_fixture_snapshot
 from hearth_nb.browser.actions import (
-    ACTION_FINGERPRINT_KEY, ACTION_REFUSAL, BrowserActionClaim, BrowserActionSnapshot,
-    BrowserClickTool, BrowserFillTool, BrowserSubmitTool, ElementSnapshot, FormSnapshot,
-    classify_action, plan_browser_action,
+    ACTION_REFUSAL, BrowserActionSnapshot, BrowserClickTool, BrowserFillTool, BrowserSubmitTool,
+    ElementSnapshot, classify_action,
 )
-from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend, PlaywrightBrowserBackend
-from hearth_nb.browser.runtime import (
-    begin_browser_turn, browser_host_scope, close_browser_turn_session, set_browser_session,
-)
+from hearth_nb.browser.backend import BrowserPageState, FakeBrowserBackend
+from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.browser.tools import browser_tools
 from hearth_nb.egress_policy import USER_EGRESS_TOOLS, user_egress_tool_allowed
 from hearth_nb.egress_proxy_policy import ipc_tool_span_valid
@@ -46,7 +45,7 @@ def _classify(case):
     contract = case["evaluators"][0]["BrowserActionContract"]
     page = action_fixture_snapshot(contract.get("element"), inert_document=contract.get("inert_document", True))
     target = page.elements[0].target if page.elements else "#missing"
-    return classify_action(page, contract.get("kind", "click"), target), contract.get("expected", "needs confirm")
+    return classify_action(page, contract.get("kind", "click"), target), contract.get("expected", "needs_confirm")
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case["name"])
@@ -58,7 +57,7 @@ def test_classifier(case):
 def test_fixture_coverage_and_false_read_count():
     contracts = [case["evaluators"][0]["BrowserActionContract"] for case in _CASES]
     assert len({repr(contract) for contract in contracts}) >= 25
-    assert sum(_classify(case) == ("read", "needs confirm") for case in _CASES) == 0
+    assert sum(_classify(case) == ("read", "needs_confirm") for case in _CASES) == 0
 
 
 @pytest.fixture
@@ -67,71 +66,95 @@ def enable_actions(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
 
 
-@pytest.mark.parametrize(("html", "destination", "classification"), [
-    ('<a id="link" href="#section"><span>Read</span></a><h2 id="section">Section</h2>',
-     _URL + "#section", "read"),
-    ('<a id="link" href="#section">Missing</a>', None, "needs confirm"),
-    ('<a id="link" href="#section"><button>Read</button></a><h2 id="section"></h2>', None, "needs confirm"),
-    ('<form><a id="link" href="#section">Read</a></form><h2 id="section"></h2>', None, "needs confirm"),
-    ('<div onclick="submit()"><a id="link" href="#section">Read</a></div><h2 id="section"></h2>',
-     None, "needs confirm"),
-    ('<a id="link" href="#section">Read</a><h2 id="section"></h2><script></script>', None, "needs confirm"),
-    ('<a id="link" href="https://other.example/page">Other site</a>',
-     "https://other.example/page", "needs confirm"),
-])
-def test_backend_link_snapshot(html, destination, classification, enable_actions):
-    async def run():
-        begin_browser_turn(f"Open {_URL}")
-        backend = FakeBrowserBackend(fixtures={_URL: html})
-        try:
-            page = await backend.open_url(_URL, tool="browser_open", scope=browser_host_scope())
-            assert page.action_snapshot.document_id == page.document_id
-            plan = plan_browser_action(page.action_snapshot, "click", target="#link")
-            assert plan.classification == classification
-            assert plan.destination_url == destination
-            assert plan.method == ("GET" if destination else None)
-            return plan
-        finally:
-            await close_browser_turn_session()
+class _ActionHTMLParser(HTMLParser):
+    """Read fragment link facts from static fake-backend fixtures."""
 
-    plan = asyncio.run(run())
-    assert plan.destination_host == (destination.split("/")[2] if destination else None)
-    assert asyncio.run(run()).fingerprint() != plan.fingerprint()
-    assert classify_action(None, "click", "#link") == "needs confirm"
-
-
-def test_live_backend_does_not_infer_inertness_from_serialized_html(enable_actions, monkeypatch):
-    backend = PlaywrightBrowserBackend()
-    backend._page = SimpleNamespace(
-        url=_URL, content=AsyncMock(return_value='<a id="link" href="#section">Read</a><h2 id="section"></h2>'),
-        inner_text=AsyncMock(return_value="Read"),
+    _formatting = frozenset({"span", "b", "i", "em", "strong", "small", "br"})
+    _void = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+    _safe = _formatting | frozenset(
+        "html head title body main section div p ul ol li h1 h2 h3 h4 h5 h6 a form input button label".split()
     )
-    monkeypatch.setattr(backend, "_ensure_primary_page", AsyncMock(return_value=None))
-    response = SimpleNamespace(status=200, request=Mock(url=_URL, redirected_from=None))
-    monkeypatch.setattr(backend, "_goto_with_recovery", AsyncMock(return_value=response))
-    monkeypatch.setattr(backend, "_capture_links", AsyncMock(return_value=()))
 
-    begin_browser_turn(f"Open {_URL}")
-    try:
-        page = asyncio.run(backend.open_url(_URL, tool="browser_open", scope=browser_host_scope()))
-        plan = plan_browser_action(page.action_snapshot, "click", target="#link")
-        assert plan.classification == "needs confirm" and plan.destination_url is None
-    finally:
-        asyncio.run(close_browser_turn_session())
+    def __init__(self) -> None:
+        super().__init__()
+        self.stack: list[str] = []
+        self.ids: dict[str, int] = {}
+        self.anchors: list[tuple[tuple[tuple[str, str], ...], bool]] = []
+        self.labels: list[list[str]] = []
+        self.inert = True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if len(self.stack) >= 64:
+            raise ValueError("Browser action snapshot nesting limit exceeded")
+        attributes = tuple((name, value or "") for name, value in attrs)
+        props = dict(attributes)
+        if tag not in self._safe or len(props) != len(attrs) or any(k.startswith("on") for k in props):
+            self.inert = False
+        if "id" in props:
+            self.ids[props["id"]] = self.ids.get(props["id"], 0) + 1
+        if "a" in self.stack and (tag not in self._formatting or props.keys() - {"id"}):
+            attributes_before, _ = self.anchors[-1]
+            self.anchors[-1] = (attributes_before, False)
+        if tag == "a":
+            self.anchors.append((attributes, not {"form", "a", "label", "button"}.intersection(self.stack)))
+            self.labels.append([])
+        if tag not in self._void:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.stack or self.stack.pop() != tag:
+            self.inert = False
+
+    def handle_data(self, data: str) -> None:
+        if "a" in self.stack:
+            self.labels[-1].append(data)
+
+
+def _static_fixture_snapshot(page: BrowserPageState) -> BrowserActionSnapshot:
+    parser = _ActionHTMLParser()
+    parser.feed(page.html)
+    parser.close()
+    inert = parser.inert and not parser.stack
+    elements = []
+    for (attrs, bare), label in zip(parser.anchors, parser.labels):
+        props = dict(attrs)
+        target, href = props.get("id", ""), props.get("href", "")
+        if not target or parser.ids[target] != 1:
+            continue
+        destination = None
+        if inert and bare and href.startswith("#") and parser.ids.get(href[1:]) == 1:
+            destination = page.url.partition("#")[0] + href
+        elements.append(ElementSnapshot(f"#{target}", "a", attrs, label="".join(label), navigation_url=destination))
+    return BrowserActionSnapshot(page.url, "fixture", tuple(elements), inert, document_id="fixture")
+
+
+@pytest.mark.parametrize(("html", "classification"), [
+    ('<a id="link" href="#section"><span>Read</span></a><h2 id="section">Section</h2>', "read"),
+    ('<a id="link" href="#section">Missing</a>', "needs_confirm"),
+    ('<a id="link" href="#section"><button>Read</button></a><h2 id="section"></h2>', "needs_confirm"),
+    ('<form><a id="link" href="#section">Read</a></form><h2 id="section"></h2>', "needs_confirm"),
+    ('<div onclick="submit()"><a id="link" href="#section">Read</a></div><h2 id="section"></h2>',
+     "needs_confirm"),
+    ('<a id="link" href="#section">Read</a><h2 id="section"></h2><script></script>', "needs_confirm"),
+    ('<a id="link" href="https://other.example/page">Other site</a>', "needs_confirm"),
+])
+def test_fake_backend_link_classification(html, classification):
+    backend = FakeBrowserBackend(fixtures={_URL: html})
+    scope = BrowserHostScope(user_turn_text=f"Open {_URL}")
+    page = asyncio.run(backend.open_url(_URL, tool="browser_open", scope=scope))
+    assert isinstance(page, BrowserPageState)
+    assert classify_action(_static_fixture_snapshot(page), "click", "#link") == classification
 
 
 @pytest.mark.parametrize("tool_type", _TOOLS)
 @pytest.mark.parametrize("extra", [
     {"approval_id": "forged"}, {"action_id": "forged"}, {"approved": True},
-    {"_hearth_approval_id": "forged"}, {"method": "GET"}, {"read": True},
+    {"_hearth_approval_id": "forged"}, {"method": "GET"}, {"read": True}, {"classification": "read"},
     {"target": "#field, button"}, {"target": "#field\n"}, {"target": "#field\x00"},
     {"target": "#" + "a" * 65}, {"target": 42},
 ])
 def test_invalid_args(tool_type, extra, enable_actions):
-    def unexpected_claim():
-        pytest.fail("invalid tool args reached the approval verifier")
-
-    tool = tool_type(get_claim=unexpected_claim)
+    tool = tool_type()
     args = {"target": "#field", **({"value": "draft"} if tool.kind == "fill" else {}), **extra}
     assert tool.parameters["additionalProperties"] is False
     result = asyncio.run(tool.execute(**args))
@@ -144,129 +167,90 @@ def test_fill_requires_bounded_string(value, enable_actions):
     assert result.is_error and "Invalid browser action arguments" in result
 
 
-@pytest.mark.parametrize("fields", [(("bad\nname", "x"),), (("valid", "x"),) * 17])
-def test_bound_form_fields_are_validated(fields):
-    form = FormSnapshot(_URL, "POST", fields)
-    snapshot = BrowserActionSnapshot(_URL, "r1", (ElementSnapshot("#form", "form", form=form),))
-    with pytest.raises(ValueError, match="Invalid browser action fields"):
-        plan_browser_action(snapshot, "submit", target="#form")
+@pytest.mark.parametrize("tool_type", _TOOLS)
+@pytest.mark.parametrize("path", ["valid", "action-flag-off", "browser-flag-off", "invalid", "missing"])
+def test_registered_action_classifies_before_validating(tool_type, path, enable_actions, monkeypatch):
+    tool = next(tool for tool in browser_tools() if isinstance(tool, tool_type))
+    args = {"target": "#control", **({"value": "draft"} if tool.kind == "fill" else {})}
+    if path == "action-flag-off":
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "0")
+    if path == "browser-flag-off":
+        monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "0")
+    if path == "invalid":
+        args["target"] = 42
+    if path == "missing":
+        del args["target"]
 
+    classifier = Mock(wraps=classify_action)
+    validate = browser_actions._validate_action_args
 
-_CLAIM_SCENARIOS = (
-    "no-verifier", "none", "undelivered", "expired", "wrong-tool", "preclaimed", "reused",
-    "wrong-fingerprint", "wrong-sender", "wrong-chat", "wrong-document", "matching", "hook-error",
-)
+    def check_validation(kind, supplied):
+        classifier.assert_called_once_with(None, tool.kind, args.get("target"))
+        validate(kind, supplied)
 
-
-@pytest.mark.parametrize(("tool_type", "scenario"), [
-    (tool, scenario) for tool in _TOOLS for scenario in _CLAIM_SCENARIOS
-] + [(BrowserClickTool, scenario) for scenario in ("unknown-destination", "changed-destination", "outside-scope")])
-def test_execution_requires_live_matching_claim(tool_type, scenario, enable_actions, monkeypatch, tmp_path):
-    kind = tool_type.kind
-    args = {"target": "#control"}
-    form = FormSnapshot(f"{_URL}submit", "POST", (("field", "before"),))
-    if kind == "fill":
-        args["value"] = "updated"
-        element = ElementSnapshot("#control", "input", (("name", "field"),), form)
-    elif kind == "submit":
-        element = ElementSnapshot("#control", "form", form=form)
+    monkeypatch.setattr(browser_actions, "classify_action", classifier)
+    monkeypatch.setattr(browser_actions, "_validate_action_args", check_validation)
+    result = asyncio.run(tool.execute(**args))
+    classifier.assert_called_once_with(None, tool.kind, args.get("target"))
+    assert result.is_error
+    if path in {"invalid", "missing"}:
+        assert "Invalid browser action arguments" in result
     else:
-        destination = "https://other.example/page" if scenario == "outside-scope" else f"{_URL}details"
-        element = ElementSnapshot("#control", "a", (("href", destination),),
-                                  navigation_url=None if scenario == "unknown-destination" else destination)
-    snapshot = BrowserActionSnapshot(_URL, "r1", (element,), inert_document=True, document_id="document")
-    plan = plan_browser_action(snapshot, kind, **args)
-    db_path = tmp_path / "approvals.db"
-    store = ApprovalsStore.open(db_path=db_path)
-    tool_name = "other" if scenario == "wrong-tool" else tool_type().name
-    fingerprint = "mismatched" if scenario == "wrong-fingerprint" else plan.fingerprint()
-    with monkeypatch.context() as clock:
-        if scenario == "expired":
-            expired = datetime.now(UTC) - timedelta(minutes=6)
-            clock.setattr("hearth_nb.approvals_store._utc_now", lambda: expired)
-        approval_id = store.insert_pending(
-            tool=tool_name, args={ACTION_FINGERPRINT_KEY: fingerprint},
-            description="action", impact="outbound", chat_id="chat", user_id="sender", ttl_seconds=300,
-            extra={"confirm_shown": scenario == "undelivered"},
-        )
-        if scenario != "undelivered":
-            assert store.mark_confirm_delivered_if_pending(
-                approval_id, chat_id="chat", user_id="sender",
-                delivered_at=datetime.now(UTC).isoformat(),
-            )
-        if scenario in {"preclaimed", "reused"}:
-            outcome, row = store.claim_for_execution(approval_id, chat_id="chat", user_id="sender")
-            assert outcome == "ok" and row.status == ApprovalStatus.APPROVED
-    if scenario == "reused":
-        assert store.mark_executed(approval_id, "Already executed")
-
-    claim = BrowserActionClaim(store, approval_id)
-    get_claim = None if scenario == "no-verifier" else lambda: None if scenario == "none" else claim
-    tool = tool_type(get_claim=get_claim)
-    backend = FakeBrowserBackend()
-    if scenario == "changed-destination":
-        snapshot = replace(snapshot, elements=(replace(element, navigation_url=f"{_URL}new"),))
-    page = BrowserPageState(_URL, action_snapshot=snapshot,
-                            document_id="other" if scenario == "wrong-document" else "document")
-    backend.page = page
-
-    async def run_hook(action, *, page, scope):
-        assert page is backend.page and page.document_id == action.document_id
-        assert action == plan and scope.may_request_host(action.destination_host)
-        assert store.get_by_id(approval_id).status == ApprovalStatus.APPROVED
-        await asyncio.sleep(0)
-        if scenario == "hook-error":
-            raise RuntimeError("Untrusted backend error with a form value")
-        return True
-
-    hook = AsyncMock(side_effect=run_hook)
-    monkeypatch.setattr(backend, "execute_action", hook)
-    if scenario in {"no-verifier", "none"}:
-        def unexpected_session():
-            pytest.fail("unapproved tool accessed the browser session")
-
-        monkeypatch.setattr("hearth_nb.browser.actions.browser_session", unexpected_session)
-
-    async def run():
-        begin_browser_turn(f"Open {_URL}", chat_id="other" if scenario == "wrong-chat" else "chat")
-        bind_approval_user_id("other" if scenario == "wrong-sender" else "sender")
-        set_browser_session(backend)
-        try:
-            if scenario in {"matching", "hook-error"}:
-                # Exercise the same row through a separate SQLite connection and lock.
-                with closing(sqlite3.connect(db_path)) as connection:
-                    connection.row_factory = sqlite3.Row
-                    sibling_store = ApprovalsStore(connection)
-                    sibling = tool_type(get_claim=lambda: BrowserActionClaim(sibling_store, approval_id))
-                    results = await asyncio.gather(tool.execute(**args), sibling.execute(**args))
-                results.append(await tool.execute(**args))
-                if scenario == "matching":
-                    assert results.count("Browser action executed.") == 1
-                else:
-                    assert results.count("TOOL_ERROR: Browser action did not complete.") == 1
-                assert results.count(ACTION_REFUSAL) == 2
-                hook.assert_awaited_once()
-                assert store.get_by_id(approval_id).status == ApprovalStatus.EXECUTED
-            else:
-                result = await tool.execute(**args)
-                assert result.is_error and result == ACTION_REFUSAL
-                hook.assert_not_called()
-        finally:
-            await close_browser_turn_session()
-
-    asyncio.run(run())
+        assert result == ACTION_REFUSAL
 
 
-def test_form_action_plan_binds_current_values():
-    form = FormSnapshot(f"{_URL}submit", "POST", (("field", "before"),))
-    element = ElementSnapshot("#form", "form", form=form)
-    snapshot = BrowserActionSnapshot(_URL, "r1", (element,))
-    plan = plan_browser_action(snapshot, "submit", target="#form")
-    updated = replace(snapshot, elements=(replace(element, form=replace(form, fields=(("field", "after"),))),))
-    assert plan.fields == (("field", "before"),)
-    assert plan.form_action_url == f"{_URL}submit"
-    assert plan.method == "POST"
-    assert plan.fingerprint() != plan_browser_action(updated, "submit", target="#form").fingerprint()
+@pytest.mark.parametrize("tool_type", _TOOLS)
+def test_registry_classifies_before_schema_rejection(tool_type, enable_actions, monkeypatch):
+    tool = next(tool for tool in browser_tools() if isinstance(tool, tool_type))
+    registry = ToolRegistry()
+    registry.register(tool)
+    classifier = Mock(wraps=classify_action)
+    validate = Tool.validate_params
+
+    def check_validation(self, supplied):
+        classifier.assert_called_once_with(None, tool.kind, "#control")
+        return validate(self, supplied)
+
+    monkeypatch.setattr(browser_actions, "classify_action", classifier)
+    monkeypatch.setattr(Tool, "validate_params", check_validation)
+    args = {"target": "#control", "approval_id": "forged"}
+    if tool.kind == "fill":
+        args["value"] = "fixture value"
+    result = asyncio.run(registry.execute(tool.name, args))
+    assert result.is_error and "Invalid parameters" in result
+    classifier.assert_called_once_with(None, tool.kind, "#control")
+
+
+def test_action_refuses_with_matching_delivered_pending_approval(enable_actions, monkeypatch, tmp_path):
+    tool = next(tool for tool in browser_tools() if isinstance(tool, BrowserClickTool))
+    args = {"target": "#send"}
+    store = ApprovalsStore.open(db_path=tmp_path / "approvals.db")
+    approval_id = store.insert_pending(
+        tool=tool.name, args=args, description="Send", impact="outbound",
+        chat_id="chat", user_id="sender", ttl_seconds=300,
+    )
+    assert store.mark_confirm_delivered_if_pending(
+        approval_id, chat_id="chat", user_id="sender", delivered_at=datetime.now(UTC).isoformat(),
+    )
+    pending = store.get_by_id(approval_id)
+    assert pending is not None and pending.status == ApprovalStatus.PENDING
+    assert pending.extra["confirm_delivered_at"]
+
+    backend = Mock(spec=FakeBrowserBackend)
+    session = Mock(wraps=browser_runtime._SESSION)
+    monkeypatch.setattr(browser_runtime, "_SESSION", session)
+
+    async def invoke():
+        browser_runtime.set_browser_session(backend)
+        bind_approval_user_id("sender")
+        return await tool.execute(**args)
+
+    result = asyncio.run(invoke())
+    assert result.is_error and result == ACTION_REFUSAL
+    assert classify_action(None, tool.kind, args["target"]) == "needs_confirm"
+    session.get.assert_not_called()
+    assert backend.mock_calls == []
+    assert store.get_by_id(approval_id) == pending
 
 
 def test_browser_action_registration(monkeypatch):

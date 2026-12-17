@@ -29,7 +29,7 @@ from hearth_nb.browser.evidence import (
     tool_result_reference_overhead,
     visible_char_count,
 )
-from hearth_nb.browser.flags import browser_disabled_message, nb_browser_actions_enabled, nb_browser_enabled
+from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.runtime import (
     browser_host_scope,
     browser_session,
@@ -38,6 +38,7 @@ from hearth_nb.browser.runtime import (
 from hearth_nb.browser.scope import BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_policy import user_egress_tool
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _BROWSER_TOOL_NAMES = frozenset({

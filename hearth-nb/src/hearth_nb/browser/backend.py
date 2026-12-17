@@ -6,12 +6,10 @@ import re
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urljoin, urlparse
-from uuid import uuid4
 
 from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
@@ -21,7 +19,6 @@ from hearth_nb.browser.evidence import (
     PageOutcome,
     visible_char_count,
 )
-from hearth_nb.browser.flags import nb_browser_actions_enabled
 from hearth_nb.browser.profile import (
     new_ephemeral_browser_profile_dir,
     remove_ephemeral_browser_profile_dir,
@@ -37,9 +34,6 @@ from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
-if TYPE_CHECKING:
-    from hearth_nb.browser.actions import BrowserActionSnapshot, PlannedBrowserAction
-
 _NAV_TIMEOUT_MS = 25_000
 _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
@@ -53,87 +47,6 @@ class BrowserPageState:
     html: str = ""
     text: str = ""
     links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
-    action_snapshot: BrowserActionSnapshot | None = None
-    document_id: str = ""
-
-
-class _ActionHTMLParser(HTMLParser):
-    """Read a small, unambiguous subset of serialized HTML for link plans."""
-
-    _formatting = frozenset({"span", "b", "i", "em", "strong", "small", "br"})
-    _void = frozenset("area base br col embed hr img input link meta param source track wbr".split())
-    _safe = _formatting | frozenset(
-        "html head title body main section div p ul ol li h1 h2 h3 h4 h5 h6 a form input button label".split()
-    )
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.stack: list[str] = []
-        self.ids: dict[str, int] = {}
-        self.anchors: list[tuple[tuple[tuple[str, str], ...], bool]] = []
-        self.labels: list[list[str]] = []
-        self.inert = True
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if len(self.stack) >= 64:
-            raise ValueError("Browser action snapshot nesting limit exceeded")
-        attributes = tuple((name, value or "") for name, value in attrs)
-        props = dict(attributes)
-        if tag not in self._safe or len(props) != len(attrs) or any(k.startswith("on") for k in props):
-            self.inert = False
-        if "id" in props:
-            self.ids[props["id"]] = self.ids.get(props["id"], 0) + 1
-        if "a" in self.stack and (tag not in self._formatting or props.keys() - {"id"}):
-            attributes_before, _ = self.anchors[-1]
-            self.anchors[-1] = (attributes_before, False)
-        if tag == "a":
-            self.anchors.append((attributes, not {"form", "a", "label", "button"}.intersection(self.stack)))
-            self.labels.append([])
-        if tag not in self._void:
-            self.stack.append(tag)
-
-    def handle_endtag(self, tag: str) -> None:
-        if not self.stack or self.stack.pop() != tag:
-            self.inert = False
-
-    def handle_data(self, data: str) -> None:
-        if "a" in self.stack:
-            self.labels[-1].append(data)
-
-
-def _attach_action_snapshot(page: BrowserPageState, *, scriptless: bool = False) -> None:
-    if not nb_browser_actions_enabled() or len(page.html) >= _MAX_PAGE_BYTES:
-        return
-    from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, _page_host
-
-    parser = _ActionHTMLParser()
-    try:
-        parser.feed(page.html)
-        parser.close()
-    except (AssertionError, ValueError):
-        return
-    inert = scriptless and parser.inert and not parser.stack
-    elements = []
-    for (attrs, bare), label in zip(parser.anchors, parser.labels):
-        props = dict(attrs)
-        target, href = props.get("id", ""), props.get("href", "")
-        if not target or parser.ids[target] != 1:
-            continue
-        destination = None
-        if inert and bare and href and props.keys() <= {"id", "href"}:
-            try:
-                if href.startswith("#") and parser.ids.get(href[1:]) == 1:
-                    destination = page.url.partition("#")[0] + href
-                elif not href.startswith(("#", "///")) and not any(c.isspace() or ord(c) < 32 for c in href):
-                    destination = urljoin(page.url, href)
-                if destination:
-                    _page_host(destination)
-            except ValueError:
-                destination = None
-        elements.append(ElementSnapshot(f"#{target}", "a", attrs, label="".join(label), navigation_url=destination))
-    page.document_id = uuid4().hex
-    revision = sha256(page.html.encode("utf-8", errors="replace")).hexdigest()
-    page.action_snapshot = BrowserActionSnapshot(page.url, revision, tuple(elements), inert, page.document_id)
 
 
 def _redirect_chain_urls(response: Any) -> list[str]:
@@ -199,15 +112,6 @@ def extract_links(url: str, html: str) -> list[tuple[str, str]]:
 class BrowserBackend(ABC):
     page: BrowserPageState | None = None
 
-    async def execute_action(
-        self, action: PlannedBrowserAction, *, page: BrowserPageState, scope: BrowserHostScope,
-    ) -> bool:
-        """Recheck the bound live document, effect and route policy before acting.
-
-        A read plan may only navigate to the verified fragment without dispatching a DOM click.
-        """
-        return False
-
     @abstractmethod
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
         ...
@@ -250,7 +154,6 @@ class FakeBrowserBackend(BrowserBackend):
         except Exception:  # noqa: BLE001
             links = None
         self.page = BrowserPageState(url=url, html=html, text=text, links=links)
-        _attach_action_snapshot(self.page, scriptless=True)
         return self.page
 
     async def close(self) -> None:
@@ -467,8 +370,6 @@ class PlaywrightBrowserBackend(BrowserBackend):
             final_url = str(self._page.url or current)
             links = await self._capture_links()
             self.page = BrowserPageState(url=final_url, html=html, text=text, links=links)
-            # Serialized DOM does not prove the absence of live script handlers.
-            _attach_action_snapshot(self.page)
             success = True
             return self.page
         except Exception:  # noqa: BLE001

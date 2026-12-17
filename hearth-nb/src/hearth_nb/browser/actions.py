@@ -1,36 +1,22 @@
-"""Snapshot-bound browser action plans and execution guards (HEA-289)."""
+"""Fail-closed browser action classification and tool schemas (HEA-289)."""
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
-import sqlite3
-from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
-from hearth_nb.approvals import current_approval_user_id
-from hearth_nb.approvals_store import ApprovalsStore, ApprovalStatus
-from hearth_nb.browser.backend import BrowserBackend
-from hearth_nb.browser.flags import nb_browser_actions_enabled
-from hearth_nb.browser.runtime import browser_chat_id, browser_host_scope, browser_session
-from hearth_nb.egress_policy import user_egress_tool
-
 ActionKind = Literal["click", "fill", "submit"]
-ActionClassification = Literal["read", "needs confirm"]
-ACTION_REFUSAL = "TOOL_ERROR: Browser action requires a claimed approval. No action was run."
-ACTION_FINGERPRINT_KEY = "browser_action_fingerprint"
+ActionClassification = Literal["read", "needs_confirm"]
+ACTION_REFUSAL = (
+    "TOOL_ERROR: Browser action needs confirmation, which is not available yet. No action was run."
+)
 _TARGET_PATTERN = r"^#[A-Za-z][A-Za-z0-9_-]{0,63}$"
 _TARGET = re.compile(_TARGET_PATTERN)
-_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.:\[\]-]{0,63}")
 _MAX_VALUE = 2048
-_MAX_FIELDS = 16
-_ACTION_TTL = timedelta(minutes=5)
 _SENSITIVE_LINK = re.compile(
     r"submit|purchas|checkout|pay|buy|order|send|post|reply|share|delet|remov|"
     r"unsubscrib|cancel|log[ -]?in|sign[ -]?in|password",
@@ -62,11 +48,7 @@ class ElementSnapshot:
 
 @dataclass(frozen=True)
 class BrowserActionSnapshot:
-    """Backend-owned DOM snapshot. Its revision must change when the DOM changes.
-
-    Inert means the backend verified the absence of scripts, listeners (including
-    delegated handlers), base URL overrides and other active document behavior.
-    """
+    """Action facts from a known document, with an explicit inertness attestation."""
 
     url: str
     revision: str
@@ -79,36 +61,15 @@ class BrowserActionSnapshot:
         return matches[0] if len(matches) == 1 else None
 
 
-@dataclass(frozen=True)
-class PlannedBrowserAction:
-    kind: ActionKind
-    target: str
-    page_url: str
-    host: str
-    form_action_url: str | None
-    method: str | None
-    fields: tuple[tuple[str, str], ...] = field(repr=False)
-    snapshot_revision: str
-    element_digest: str
-    classification: ActionClassification
-    document_id: str
-    destination_url: str | None
-    destination_host: str | None
-
-    def fingerprint(self) -> str:
-        return _fingerprint(asdict(self))
-
-
-def _fingerprint(data: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
-
-
 def classify_action(
-    snapshot: BrowserActionSnapshot | None, kind: ActionKind, target: str
+    snapshot: BrowserActionSnapshot | None, kind: ActionKind, target: object
 ) -> ActionClassification:
     """Only bare fragment links on proven inert documents qualify as read."""
-    if snapshot is None or not snapshot.document_id or not snapshot.revision:
-        return "needs confirm"
+    if (
+        snapshot is None or not snapshot.document_id or not snapshot.revision
+        or not isinstance(target, str)
+    ):
+        return "needs_confirm"
     element = snapshot.find(target)
     if (
         kind == "click"
@@ -134,7 +95,7 @@ def classify_action(
                 pass
             else:
                 return "read"
-    return "needs confirm"
+    return "needs_confirm"
 
 
 def _valid_value(value: object) -> bool:
@@ -145,7 +106,7 @@ def _valid_value(value: object) -> bool:
     )
 
 
-def _action_args(kind: ActionKind, args: dict[str, Any]) -> tuple[str, str | None]:
+def _validate_action_args(kind: ActionKind, args: dict[str, Any]) -> None:
     target, value = args.get("target"), args.get("value")
     required = {"target", "value"} if kind == "fill" else {"target"}
     if (
@@ -156,7 +117,6 @@ def _action_args(kind: ActionKind, args: dict[str, Any]) -> tuple[str, str | Non
         or (kind == "fill" and not _valid_value(value))
     ):
         raise ValueError("Invalid browser action arguments")
-    return target, value
 
 
 def _page_host(url: str) -> str:
@@ -173,64 +133,8 @@ def _page_host(url: str) -> str:
     return parsed.hostname
 
 
-def plan_browser_action(
-    snapshot: BrowserActionSnapshot, kind: ActionKind, **args: Any
-) -> PlannedBrowserAction:
-    """Bind the validated tool arguments to an element on the current page."""
-    target, value = _action_args(kind, args)
-    element = snapshot.find(target)
-    if element is None or not snapshot.revision:
-        raise ValueError("Browser action target is unavailable")
-    form = element.form
-    fields = form.fields if form else ()
-    if kind == "submit" and (element.tag != "form" or form is None):
-        raise ValueError("Browser submit requires a form target")
-    if form:
-        _page_host(form.action_url)
-        if form.method not in {"GET", "POST"}:
-            raise ValueError("Unsupported browser form method")
-    if len(fields) > _MAX_FIELDS or any(
-        not _FIELD_NAME.fullmatch(name) or not _valid_value(text) for name, text in fields
-    ):
-        raise ValueError("Invalid browser action fields")
-    if kind == "fill":
-        name = dict(element.attrs).get("name", "")
-        if element.tag not in {"input", "textarea"} or value is None or not _FIELD_NAME.fullmatch(name):
-            raise ValueError("Browser fill requires a named input or textarea")
-        fields = ((name, value),)
-    destination = None
-    method = None
-    input_type = dict(element.attrs).get("type", "").lower()
-    submits_form = (
-        (element.tag == "button" and input_type in {"", "submit"})
-        or (element.tag == "input" and input_type == "submit")
-    )
-    if form and (kind != "click" or submits_form):
-        destination, method = form.action_url, form.method
-    elif kind == "click" and element.tag == "a" and form is None:
-        destination = element.navigation_url
-        method = "GET" if destination else None
-    return PlannedBrowserAction(
-        kind, target, snapshot.url, _page_host(snapshot.url),
-        form.action_url if form else None, method, fields,
-        snapshot.revision, _fingerprint(asdict(element)), classify_action(snapshot, kind, target),
-        snapshot.document_id, destination, _page_host(destination) if destination else None,
-    )
-
-
-@dataclass(frozen=True)
-class BrowserActionClaim:
-    """Approval reference from a code-side verifier. The tool must win the SQLite claim."""
-
-    store: ApprovalsStore
-    approval_id: str
-
-
 class _BrowserActionTool(Tool):
     kind: ActionKind
-
-    def __init__(self, *, get_claim: Callable[[], BrowserActionClaim | None] | None = None):
-        self._get_claim = get_claim
 
     @property
     def name(self) -> str:
@@ -250,90 +154,33 @@ class _BrowserActionTool(Tool):
             "additionalProperties": False,
         }
 
+    def validate_params(self, params: dict[str, Any]) -> list[str]:
+        # The registry can reject arguments before reaching execute.
+        classify_action(None, self.kind, params.get("target") if isinstance(params, dict) else None)
+        return super().validate_params(params)
+
     async def execute(self, **kwargs: Any) -> ToolResult:
+        # Live sessions supply no code-checkable snapshot for action classification.
+        classification = classify_action(None, self.kind, kwargs.get("target"))
         try:
-            _action_args(self.kind, kwargs)
+            _validate_action_args(self.kind, kwargs)
         except ValueError:
             return ToolResult.error("TOOL_ERROR: Invalid browser action arguments.")
-        if not nb_browser_actions_enabled() or self._get_claim is None:
+        if classification == "needs_confirm":
             return ToolResult.error(ACTION_REFUSAL)
-        try:
-            claim = self._get_claim()
-            if not isinstance(claim, BrowserActionClaim):
-                return ToolResult.error(ACTION_REFUSAL)
-            chat_id = browser_chat_id()
-            # Require the authenticated sender binding, even in chats with a missing sender.
-            user_id = current_approval_user_id("")
-            if not chat_id or not user_id:
-                return ToolResult.error(ACTION_REFUSAL)
-            row = claim.store.get_by_id(claim.approval_id)
-            if (
-                row is None or row.status != ApprovalStatus.PENDING.value or row.tool != self.name
-                or row.chat_id != chat_id or row.user_id != user_id
-                or not row.extra.get("confirm_delivered_at")
-            ):
-                return ToolResult.error(ACTION_REFUSAL)
-            expiry = min(
-                datetime.fromisoformat(row.expires_at),
-                datetime.fromisoformat(row.created_at) + _ACTION_TTL,
-            )
-            if datetime.now(UTC) >= expiry:
-                return ToolResult.error(ACTION_REFUSAL)
-            session, scope = browser_session(), browser_host_scope()
-            if not isinstance(session, BrowserBackend) or session.page is None or scope is None:
-                return ToolResult.error(ACTION_REFUSAL)
-            page = session.page
-            snapshot = page.action_snapshot
-            if (
-                snapshot is None or snapshot.url != page.url
-                or not page.document_id or snapshot.document_id != page.document_id
-            ):
-                return ToolResult.error(ACTION_REFUSAL)
-            plan = plan_browser_action(snapshot, self.kind, **kwargs)
-            if (
-                not plan.destination_url or not plan.destination_host or not plan.method
-                or plan.fingerprint() != row.args.get(ACTION_FINGERPRINT_KEY)
-                or not scope.may_request_host(plan.host)
-                or not scope.may_request_host(plan.destination_host)
-            ):
-                return ToolResult.error(ACTION_REFUSAL)
-            result, claimed = claim.store.claim_for_execution(row.id, chat_id=chat_id, user_id=user_id)
-            if result != "ok":
-                return ToolResult.error(ACTION_REFUSAL)
-        except (ValueError, TypeError, OverflowError, sqlite3.Error):
-            return ToolResult.error(ACTION_REFUSAL)
-
-        outcome = ToolResult.error("TOOL_ERROR: Browser action did not complete.")
-        try:
-            if (
-                claimed != replace(row, status=ApprovalStatus.APPROVED.value)
-                or datetime.now(UTC) >= expiry or session.page is not page
-                or page.action_snapshot is not snapshot or page.document_id != plan.document_id
-            ):
-                outcome = ToolResult.error(ACTION_REFUSAL)
-                return outcome
-            with user_egress_tool(self.name, declared_hosts=(plan.host, plan.destination_host)):
-                if await session.execute_action(plan, page=page, scope=scope) is True:
-                    outcome = ToolResult("Browser action executed.")
-        except Exception:
-            # Backend errors can contain form values or page content.
-            pass
-        finally:
-            # An interrupted or failed hook may have already changed the page. Consume it too.
-            claim.store.mark_executed(row.id, str(outcome))
-        return outcome
+        return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
 
 
 class BrowserClickTool(_BrowserActionTool):
     kind = "click"
-    description = "Click an element reference on the current browser page with claimed approval."
+    description = "Click an element reference on the current browser page."
 
 
 class BrowserFillTool(_BrowserActionTool):
     kind = "fill"
-    description = "Fill a named browser field by element reference with claimed approval."
+    description = "Fill a named browser field by element reference."
 
 
 class BrowserSubmitTool(_BrowserActionTool):
     kind = "submit"
-    description = "Submit a form by element reference on the current browser page with claimed approval."
+    description = "Submit a form by element reference on the current browser page."

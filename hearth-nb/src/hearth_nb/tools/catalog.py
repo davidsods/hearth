@@ -256,9 +256,9 @@ HEARTH_TOOL_CATALOG: tuple[ToolCatalogEntry, ...] = (
 _CATALOG_BY_NAME: dict[str, ToolCatalogEntry] = {e.name: e for e in HEARTH_TOOL_CATALOG}
 _BROWSER_ACTION_CATALOG = {
     entry.name: entry for entry in (
-        ToolCatalogEntry("browser_click", "disabled", "Browser click with claimed approval."),
-        ToolCatalogEntry("browser_fill", "disabled", "Browser field fill with claimed approval."),
-        ToolCatalogEntry("browser_submit", "disabled", "Browser form submit with claimed approval."),
+        ToolCatalogEntry("browser_click", "disabled", "Browser click."),
+        ToolCatalogEntry("browser_fill", "disabled", "Browser field fill."),
+        ToolCatalogEntry("browser_submit", "disabled", "Browser form submit."),
     )
 }
 
