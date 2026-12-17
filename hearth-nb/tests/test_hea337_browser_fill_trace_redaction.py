@@ -188,3 +188,133 @@ def test_structured_fill_arguments_are_redacted_in_turn_row_and_history(tmp_path
     history = ThreadHistory(workspace, "fill", 4096)
     history.append("Fill.", payload)
     assert json.loads(history.messages(4096)[-1]["content"]) == expected
+
+
+def _fake_span(name, attributes, trace_id, events=()):
+    return SimpleNamespace(
+        name=name, attributes=attributes, events=list(events), parent=None, status=None,
+        start_time=0, end_time=0, context=SimpleNamespace(trace_id=int(trace_id, 16), span_id=1),
+    )
+
+
+def _all_spans(runtime):
+    with closing(sqlite3.connect(runtime.db_path)) as db:
+        db.row_factory = sqlite3.Row
+        rows = [dict(r) for r in db.execute("SELECT * FROM spans")]
+    for row in rows:
+        row["attrs"] = json.loads(row["attrs"] or "{}")
+    return rows
+
+
+def _capture_exports(runtime, monkeypatch):
+    """Record the spans the redacting processor forwards to the exporter."""
+    seen = []
+    if runtime.tracer is not None:
+        exporter = runtime.span_processors()[0].span_exporter
+        export = exporter.export
+
+        def capture(spans):
+            seen.extend(spans)
+            return export(spans)
+
+        monkeypatch.setattr(exporter, "export", capture)
+    return seen
+
+
+def _emit_span(runtime, name, attributes, trace_id, record=None):
+    if runtime.tracer is not None:
+        span = runtime.tracer.start_span(name, attributes=attributes)
+        if record is not None:
+            span.record_exception(record)
+        span.end()
+    else:
+        events = [] if record is None else [SimpleNamespace(name="exception", attributes={
+            "exception.type": type(record).__name__, "exception.message": str(record),
+            "exception.stacktrace": f"Traceback ...\n{type(record).__name__}: {record}",
+        })]
+        span = _fake_span(name, attributes, trace_id, events)
+        runtime.store.insert_span(tracing.summarize_span(span, runtime.redactor))
+
+
+def test_malformed_nested_fill_arguments_are_replaced_as_a_blob():
+    nested = {"target": "#field", "payload": {"value": _FILL}}
+    for args in (nested, json.dumps(nested)):
+        assert tracing.redact_tool_call_args("browser_fill", args) == "[REDACTED]"
+    assert tracing.redact_tool_call_args("browser_fill", {"value": _FILL}) == "[REDACTED]"
+    assert tracing.redact_tool_call_args("browser_fill", {**_ARGS, "extra": 1}) == "[REDACTED]"
+    assert tracing.redact_tool_call_args("browser_fill", _ARGS) == _REDACTED_ARGS
+
+
+def test_approval_run_never_exports_raw_fill_value(tmp_path, monkeypatch):
+    runtime = tracing.TracingRuntime(tmp_path / "traces.db")
+    entry = {
+        "tool_name": "browser_fill", "args": dict(_ARGS), "tool_call_id": "a1",
+        "part_kind": "tool-call",
+    }
+    other = {"tool_name": "browser_open", "args": {"url": "https://example.com"},
+             "tool_call_id": "c1", "part_kind": "tool-call"}
+    final_result = json.dumps({
+        "calls": [other], "approvals": [entry], "metadata": {},
+        "validated_args": {"a1": dict(_ARGS)},
+    })
+    attributes = {"gen_ai.operation.name": "invoke_agent", "final_result": final_result}
+    with closing(runtime.store):
+        exported = _capture_exports(runtime, monkeypatch)
+        with runtime.turn(source="test", channel="cli", chat_id="fill", user_message="Fill.") as turn:
+            pass
+        _emit_span(runtime, "invoke_agent agent", attributes, turn.trace_id)
+        if runtime.tracer is not None:
+            assert _FILL not in repr([s.attributes for s in exported])
+            clean = json.loads([s for s in exported if s.name == "invoke_agent agent"][0].attributes["final_result"])
+        [row] = [r for r in _all_spans(runtime) if r["kind"] == "agent"]
+        if runtime.tracer is None:
+            clean = json.loads(row["attrs"]["final_result"])
+        redacted = {**entry, "args": _REDACTED_ARGS}
+        assert clean["approvals"] == [redacted]
+        assert clean["calls"] == [other]
+        assert clean["validated_args"] == {"a1": _REDACTED_ARGS}
+        _assert_clean_db(runtime, _FILL)
+
+
+def test_overlong_fill_validation_error_is_redacted_everywhere(tmp_path, monkeypatch):
+    overlong = _FILL + "x" * 3000
+    message = (
+        "1 validation error for browser_fill\nvalue\n  String should have at most 2048 "
+        f"characters [type=string_too_long, input_value='{overlong}', input_type=str]"
+    )
+    errors = [{"type": "string_too_long", "loc": ["value"],
+               "msg": "String should have at most 2048 characters", "input": overlong}]
+    tool_attrs = {
+        "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "browser_fill",
+        "gen_ai.tool.call.arguments": json.dumps({"target": "#field", "value": overlong}),
+        "gen_ai.tool.call.result": json.dumps(errors),
+    }
+    retry_input = json.dumps([
+        {"role": "assistant", "parts": [{"type": "tool_call", "id": "f1",
+                                          "name": "browser_fill", "arguments": {
+                                              "target": "#field", "value": overlong}}]},
+        {"role": "user", "parts": [{"type": "tool_call_response", "id": "f1",
+                                     "name": "browser_fill", "result": errors}]},
+    ])
+    model_attrs = {"gen_ai.operation.name": "chat", "gen_ai.input.messages": retry_input}
+    runtime = tracing.TracingRuntime(tmp_path / "traces.db")
+    with closing(runtime.store):
+        with runtime.turn(source="test", channel="cli", chat_id="fill", user_message="Fill.") as turn:
+            pass
+        exported = _capture_exports(runtime, monkeypatch)
+        _emit_span(runtime, "execute_tool browser_fill", tool_attrs, turn.trace_id,
+                   ValueError(message))
+        _emit_span(runtime, "chat test", model_attrs, turn.trace_id)
+        for out in exported:
+            assert overlong not in repr(out.attributes)
+            for ev in out.events:
+                assert overlong not in repr(dict(ev.attributes or {}))
+                if ev.name == "exception":
+                    assert ev.attributes["exception.type"] == "ValueError"
+                    assert ev.attributes["exception.message"] == "[REDACTED]"
+                    assert ev.attributes["exception.stacktrace"] == "[REDACTED]"
+        rows = _all_spans(runtime)
+        [model_row] = [r for r in rows if r["kind"] == "model"]
+        retry = json.loads(model_row["attrs"]["input_messages"])[1]["parts"][0]
+        assert retry["result"] == [{"type": "string_too_long"}]
+        _assert_clean_db(runtime, _FILL, overlong)

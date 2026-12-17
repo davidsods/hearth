@@ -431,10 +431,12 @@ def redact_tool_call_args(name: str, args: Any) -> Any:
         fields = _loads(args, None) if encoded else args
     except RecursionError:
         return "[REDACTED]"
-    if not isinstance(fields, Mapping):
+    if (
+        not isinstance(fields, Mapping)
+        or fields.keys() != {"target", "value"}
+        or not all(v is None or isinstance(v, (str, int, float, bool)) for v in fields.values())
+    ):
         return "[REDACTED]"
-    if "value" not in fields:
-        return args
     redacted = {**fields, "value": "[REDACTED]"}
     return _to_json(redacted) if encoded else redacted
 
@@ -458,6 +460,24 @@ def redact_message_tool_calls(value: Any) -> Any:
             args = value["arguments"]
             redacted = redact_tool_call_args("browser_fill", args)
             return value if redacted is args else {**value, "arguments": redacted}
+        # Retry prompts and tool results sent back to the model for a browser_fill call.
+        if value.get("name") == "browser_fill" and value.get("type") == "tool_call_response":
+            result = value.get("result")
+            if isinstance(result, list):  # validation errors: keep only each error type
+                result = [
+                    {"type": item["type"]} if isinstance(item, dict) and "type" in item
+                    else "[REDACTED]"
+                    for item in result
+                ]
+            elif "result" in value:
+                result = "[REDACTED]"
+            if "result" in value:
+                value = {**value, "result": result}
+        elif (
+            value.get("part_kind") == "retry-prompt" and value.get("tool_name") == "browser_fill"
+        ) or (value.get("role") == "tool" and value.get("name") == "browser_fill"):
+            if "content" in value:
+                value = {**value, "content": "[REDACTED]"}
         for key in ("tool_calls", "parts", "function"):
             child = value.get(key)
             if isinstance(child, (list, dict)):
@@ -510,11 +530,52 @@ def _tool_names_from_request_params(raw: Any) -> list[str]:
     return [str(n) for n in names if n]
 
 
+def _redact_deferred_calls(raw: Any) -> Any:
+    """Redact deferred/approval tool-call arguments in an agent span's final_result."""
+    encoded = isinstance(raw, str)
+    try:
+        data = _loads(raw, None) if encoded else raw
+    except RecursionError:
+        return raw
+    if not isinstance(data, dict):
+        return raw
+    clean = dict(data)
+    fill_ids: set[Any] = set()
+    for key in ("approvals", "calls"):
+        entries = data.get(key)
+        if not isinstance(entries, list):
+            continue
+        redacted = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                name = entry.get("tool_name", entry.get("name"))
+                if name == "browser_fill":
+                    fill_ids.add(entry.get("tool_call_id"))
+                for arg_key in ("args", "arguments"):
+                    if isinstance(name, str) and arg_key in entry:
+                        args = redact_tool_call_args(name, entry[arg_key])
+                        if args is not entry[arg_key]:
+                            entry = {**entry, arg_key: args}
+            redacted.append(entry)
+        clean[key] = redacted
+    validated = data.get("validated_args")
+    if isinstance(validated, dict):
+        clean["validated_args"] = {
+            call_id: redact_tool_call_args("browser_fill", args) if call_id in fill_ids else args
+            for call_id, args in validated.items()
+        }
+    if clean == data:
+        return raw
+    return _to_json(clean) if encoded else clean
+
+
 def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
     clean = {key: value for key, value in attrs.items() if key not in _DROP_ATTRS}
     for key in ("gen_ai.input.messages", "gen_ai.output.messages"):
         if key in clean:
             clean[key] = redact_message_tool_calls(clean[key])
+    if "final_result" in clean:
+        clean["final_result"] = _redact_deferred_calls(clean["final_result"])
     if clean.get("gen_ai.tool.name") == "browser_fill":
         for key in ("gen_ai.tool.call.arguments", "tool_arguments"):
             if key in clean:
@@ -589,9 +650,12 @@ def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
             error = span.status.description or None
     except Exception:  # pragma: no cover
         pass
+    fill_tied = _fill_exception_tied(span)
     for ev in getattr(span, "events", None) or []:
         if ev.name == "exception":
             ea = dict(ev.attributes or {})
+            if fill_tied:
+                ea = _redact_fill_exception_attrs(ea)
             status = "error"
             error = f"{ea.get('exception.type', 'Exception')}: {ea.get('exception.message', '')}"
     start = (span.start_time or 0) / 1e9
@@ -610,20 +674,53 @@ def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
     }
 
 
+def _fill_exception_tied(span: Any) -> bool:
+    attrs = span.attributes or {}
+    return attrs.get("gen_ai.tool.name") == "browser_fill" or any(
+        ev.name == "exception"
+        and any(
+            "browser_fill" in str(dict(ev.attributes or {}).get(key, ""))
+            for key in ("exception.message", "exception.stacktrace")
+        )
+        for ev in getattr(span, "events", None) or []
+    )
+
+
+def _redact_fill_exception_attrs(attrs: Mapping[str, Any]) -> dict[str, Any]:
+    clean = dict(attrs)
+    for key in ("exception.message", "exception.stacktrace"):
+        if key in clean:
+            clean[key] = "[REDACTED]"
+    return clean
+
+
 class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-type]
     """Serialize safe attributes before forwarding an ended span to the exporter."""
 
     def on_end(self, span: ReadableSpan) -> None:
         try:
             attrs = _redact_span_attributes(span.attributes or {})
-            if attrs != span.attributes:
+            events = span.events
+            if events and _fill_exception_tied(span):
+                from opentelemetry.sdk.trace import Event
+
+                events = tuple(
+                    Event(
+                        ev.name,
+                        attributes=_redact_fill_exception_attrs(ev.attributes or {}),
+                        timestamp=ev.timestamp,
+                    )
+                    if ev.name == "exception" else ev
+                    for ev in events
+                )
+            if attrs != span.attributes or events != span.events:
                 span = ReadableSpan(
                     name=span.name,
                     context=span.context,
                     parent=span.parent,
                     resource=span.resource,
                     attributes=attrs,
-                    events=span.events,
+                    events=events,
                     links=span.links,
                     kind=span.kind,
                     status=span.status,
