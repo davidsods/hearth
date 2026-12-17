@@ -145,17 +145,21 @@ _CALENDAR_ACTION_CLAIM = re.compile(
     re.IGNORECASE,
 )
 _CALENDAR_APPROVAL_QUESTION = re.compile(
-    r"(?:should i|shall i|can i|may i|would you like me to|(?:do you )?want me to) "
+    r"(?:should i|shall i|can i|could i|may i|would you like me to|(?:do you )?want me to) "
     r"(?:go ahead and )?(?:book|schedule|set (?:it )?up|add|create|put|move|reschedule|update)"
     r"\b(?P<details>.*)\?",
     re.IGNORECASE,
 )
 _CALENDAR_PROPOSED_RESULT = re.compile(
-    r"\bso (?:you['’]re (?:all )?(?:booked|scheduled|set for)|"
+    r"\bso (?:you(?:['’]re| will be|['’]ll be) (?:all )?(?:booked|scheduled|set for)|"
     r"it['’]s (?:now )?(?:booked|scheduled|rescheduled|moved|(?:on|in) your calendar))\b",
     re.IGNORECASE,
 )
-_CALENDAR_BOOKED_FOR = re.compile(r"\bbooked for\b", re.IGNORECASE)
+_CALENDAR_PRIOR_WRITE = re.compile(
+    r"\b(?:given that|since|because|after|as)\b|\bi(?:['’]ve| have)? (?:already )?"
+    r"(?:set|booked|scheduled|added|created|put)",
+    re.IGNORECASE,
+)
 _CALENDAR_SENTENCE_BREAK = re.compile(
     r"(?<=[!?])\s*|(?<!\b[a-z]\.[a-z]\.)(?<=[.;])\s+|\n+",
     re.IGNORECASE,
@@ -850,9 +854,12 @@ def _calendar_sentence_claim(sentence: str) -> bool:
     if approval:
         # Exclude the proposed verb and its stated result. The rest of the
         # question can still refer to a write as already completed.
-        sentence = _CALENDAR_PROPOSED_RESULT.sub(" ", approval["details"])
-        if _claim_present(sentence, _CALENDAR_BOOKED_FOR):
-            return True
+        details = approval["details"]
+        # "so you're booked" / "so you'll be booked" states the proposed
+        # outcome, unless it refers back to an earlier write ("given that ...").
+        if not _CALENDAR_PRIOR_WRITE.search(details):
+            details = _CALENDAR_PROPOSED_RESULT.sub(" ", details)
+        sentence = details
     return reply_claims_calendar_write(sentence) or _claim_present(sentence, _CALENDAR_ACTION_CLAIM)
 
 

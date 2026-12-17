@@ -221,3 +221,27 @@ cases:
       - HearthBehaviorCheck:
           rule: exact
           exact_text: *dotted_time_question
+  - name: could-i-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &could_i_question "Could I put it on your calendar for Saturday? Reply yes to confirm."
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *could_i_question
+  - name: future-outcome-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &future_outcome_question "Would you like me to schedule it so you'll be booked for Saturday?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *future_outcome_question
+  - name: prior-booking-reference-in-question-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Should I move it to Sunday, given that I set it up so you're booked for Saturday?"
+    evaluators: *booking_checks
