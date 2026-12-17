@@ -26,7 +26,7 @@ def main() -> None:
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
         from hearth_nb.store.backup import nb_backup_enabled
 
-        parts = ["telegram", "status", "doctor", "--version"]
+        parts = ["telegram", "status", "doctor", "keychain …", "--version"]
         if nb_backup_enabled():
             parts.extend(["backup", "restore"])
         parts.append("cutover …")
@@ -35,6 +35,22 @@ def main() -> None:
     command = "telegram"
     if len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help", "help"):
         command = sys.argv[1]
+    if command == "keychain":
+        from hearth_nb.keychain import HEARTH_KEYCHAIN_ITEMS, KeychainError, purge_data_protection_items
+
+        args = sys.argv[2:]
+        if args == ["list-items"]:
+            for service, account in HEARTH_KEYCHAIN_ITEMS:
+                print(f"{service}\t{account}")
+        elif args == ["purge-data-protection"]:
+            try:
+                purge_data_protection_items()
+            except KeychainError as exc:
+                print(str(exc), file=sys.stderr)
+                raise SystemExit(1) from None
+        else:
+            raise SystemExit("usage: python -m hearth_nb keychain [list-items|purge-data-protection]")
+        raise SystemExit(0)
     if command in ("--version", "-V", "version"):
         from hearth_nb import __version__
         from hearth_nb.python_runtime import require_supported_python

@@ -1,12 +1,14 @@
 """Load a dedicated round-trip test bot token (never the production vault).
 
-Sources, first match wins:
+Legacy sources, first match wins:
 
 1. ``~/.hearth/nb-test/secrets`` vault
 2. ``~/.hearth/test-bot.env``
 3. ``HEARTH_TEST_BOT_TOKEN`` (optional)
 4. the login keychain, service = bot username, only when ``HEARTH_TEST_BOT_USERNAME``
    (or ``bot=``) selects one of the allowed test bots (optional)
+
+With data protection enabled, only the selected bot's DP Keychain item is used.
 
 ``require_test_bot_token`` then asks Telegram ``getMe`` and refuses any token whose numeric
 bot id is not configured. Tokens are never logged or put in an error.
@@ -21,6 +23,9 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
+from hearth_nb.flags import keychain_data_protection_enabled
+from hearth_nb.keychain import get_secret
+from hearth_nb.keychain.types import TELEGRAM_BOT_TOKEN_ACCOUNT, TELEGRAM_TEST_BOT_SERVICES
 from hearth_nb.telegram_token_vault import (
     ENV_VAR,
     SECRETS_DIR_NAME,
@@ -38,18 +43,7 @@ BOT_ENV_VAR = "HEARTH_TEST_BOT_USERNAME"
 # Mirrored in ``hearth_daemon.roundtrip_daemon`` (a parity test compares them).
 # Numeric ids are public, not secrets. ``None`` means "not configured" and is refused; set
 # the id here or in HEARTH_ALLOWED_TEST_BOT_IDS="id:username,...".
-ALLOWED_TEST_BOTS: dict[str, int | None] = {
-    "hearth_test_davidsods_bot": None,
-    "hearth_test_1_davidsods_bot": None,
-    "hearth_test_2_davidsods_bot": None,
-    "hearth_test_3_davidsods_bot": None,
-    "hearth_test_4_davidsods_bot": None,
-    "hearth_test_5_davidsods_bot": None,
-    "hearth_test_6_davidsods_bot": None,
-    "hearth_test_7_davidsods_bot": None,
-    "hearth_test_8_davidsods_bot": None,
-    "hearth_test_9_davidsods_bot": None,
-}
+ALLOWED_TEST_BOTS: dict[str, int | None] = dict.fromkeys(TELEGRAM_TEST_BOT_SERVICES)
 ALLOWED_IDS_ENV_VAR = "HEARTH_ALLOWED_TEST_BOT_IDS"
 
 
@@ -106,6 +100,8 @@ def test_bot_vault_path(home: Path | None = None) -> Path:
 def read_keychain_token(service: str) -> str | None:
     """Read one allowed test bot's token; other service names never reach ``security``."""
     name = _allowed_username(service)
+    if keychain_data_protection_enabled():
+        return (get_secret(name, TELEGRAM_BOT_TOKEN_ACCOUNT) or "").strip() or None
     try:
         result = subprocess.run(
             ["security", "find-generic-password", "-s", name, "-w"],
@@ -128,6 +124,8 @@ def find_test_bot_token(home: Path | None = None, *, bot: str | None = None) -> 
     """First token from the test-only sources in the module docstring (not yet verified)."""
     home_path = home if home is not None else Path.home()
     selected = _selected_bot(bot)
+    if keychain_data_protection_enabled():
+        return read_keychain_token(selected) if selected else None
     return (
         read_token_file(test_bot_vault_path(home_path))
         or extract_token_from_env_file(test_bot_env_path(home_path))
@@ -178,6 +176,8 @@ def verify_test_bot_token(token: str, *, bot: str | None = None) -> str:
 def require_test_bot_token(home: Path | None = None, *, bot: str | None = None) -> str:
     token = find_test_bot_token(home, bot=bot)
     if not token:
+        if keychain_data_protection_enabled():
+            raise RuntimeError(f"Set {BOT_ENV_VAR} to a test bot with a data-protection Keychain item.")
         raise RuntimeError(
             "No test bot token on this Mac. Set "
             f"{ENV_VAR} in {TEST_BOT_ENV_REL} (mode 0600), install the nb-test vault under "

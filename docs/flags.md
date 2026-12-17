@@ -35,6 +35,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_GOOGLE_CONNECT_ENABLED` | off | HEA-258 |  |
 | `HEARTH_NB_HISTORY_ENABLED` | off | HEA-48 |  |
 | `HEARTH_NB_IMPORTANT_DATES_ENABLED` | off | HEA-234 |  |
+| `HEARTH_NB_KEYCHAIN_DATA_PROTECTION` | off | HEA-353 |  |
 | `HEARTH_NB_LISTS_ENABLED` | on | HEA-220 | PR #239 (Product: David Sotir) |
 | `HEARTH_NB_MAIL_DRAFT_ENABLED` | off | HEA-99 |  |
 | `HEARTH_NB_MAIL_READ_ENABLED` | off | HEA-58 |  |

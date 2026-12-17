@@ -6,7 +6,8 @@ import os
 import sys
 from typing import Any
 
-from hearth_nb.keychain.types import KeychainError
+from hearth_nb.flags import keychain_data_protection_enabled
+from hearth_nb.keychain.types import HEARTH_KEYCHAIN_ITEMS, KeychainError, validate_access_group
 
 _ERR_SEC_SUCCESS = 0
 _ERR_SEC_ITEM_NOT_FOUND = -25300
@@ -108,6 +109,22 @@ def _base_query(Security: Any, service: str, account: str) -> dict[Any, Any]:
     }
 
 
+def _data_protection_attributes(Security: Any) -> dict[Any, Any]:
+    task = Security.SecTaskCreateFromSelf(None)
+    groups = None
+    if task is not None:
+        groups, _ = Security.SecTaskCopyValueForEntitlement(task, "keychain-access-groups", None)
+    return {
+        Security.kSecUseDataProtectionKeychain: True,
+        Security.kSecAttrAccessGroup: validate_access_group(groups),
+    }
+
+
+def _sec_item_add(Security: Any, attrs: dict[Any, Any]) -> int:
+    result = Security.SecItemAdd(attrs, None)
+    return result[0] if isinstance(result, tuple) else result
+
+
 def _add_attributes(
     Security: Any,
     *,
@@ -127,16 +144,18 @@ def _add_attributes(
 class SecurityFrameworkBackend:
     """``SecItem*`` generic password backend (no subprocess)."""
 
-    __slots__ = ("_security_module", "_trusted_executable_path")
+    __slots__ = ("_security_module", "_trusted_executable_path", "_force_data_protection")
 
     def __init__(
         self,
         *,
         trusted_executable_path: str | None = None,
         security_module: Any | None = None,
+        force_data_protection: bool = False,
     ) -> None:
         self._trusted_executable_path = trusted_executable_path
         self._security_module = security_module
+        self._force_data_protection = force_data_protection
 
     def _security(self) -> Any:
         return _security_bindings(self._security_module)
@@ -144,15 +163,24 @@ class SecurityFrameworkBackend:
     def _trusted_path(self) -> str:
         return resolve_trusted_executable_path(self._trusted_executable_path)
 
+    def _use_data_protection(self) -> bool:
+        return self._force_data_protection or keychain_data_protection_enabled()
+
     def get(self, service: str, account: str) -> bytes | None:
         Security = self._security()
         query = _base_query(Security, service, account)
+        if self._use_data_protection():
+            if not all(hasattr(Security, attr) for attr in ("kSecUseAuthenticationUI", "kSecUseAuthenticationUIFail")):
+                raise KeychainError(
+                    operation="get", service=service, account=account, detail="kSecUseAuthenticationUIFail unavailable",
+                )
+            query.update(_data_protection_attributes(Security))
         query[Security.kSecReturnData] = True
         query[Security.kSecMatchLimit] = Security.kSecMatchLimitOne
         if hasattr(Security, "kSecUseAuthenticationUIFail"):
             query[Security.kSecUseAuthenticationUI] = Security.kSecUseAuthenticationUIFail
 
-        result, status = Security.SecItemCopyMatching(query, None)
+        status, result = Security.SecItemCopyMatching(query, None)
         if status == _ERR_SEC_ITEM_NOT_FOUND:
             return None
         if status != _ERR_SEC_SUCCESS:
@@ -161,8 +189,10 @@ class SecurityFrameworkBackend:
             return None
         if isinstance(result, (bytes, bytearray)):
             return bytes(result)
-        if isinstance(result, memoryview):
-            return result.tobytes()
+        try:
+            return memoryview(result).tobytes()  # PyObjC bridges CFData as an NSData buffer.
+        except TypeError:
+            pass
         raise KeychainError(
             operation="get",
             service=service,
@@ -172,6 +202,25 @@ class SecurityFrameworkBackend:
 
     def set(self, service: str, account: str, value: bytes) -> None:
         Security = self._security()
+        if self._use_data_protection():
+            if (service, account) not in HEARTH_KEYCHAIN_ITEMS:
+                raise KeychainError(
+                    operation="set", service=service, account=account,
+                    detail="item not registered for data-protection Keychain",
+                )
+            query = _base_query(Security, service, account) | _data_protection_attributes(Security)
+            attrs = {
+                Security.kSecValueData: value,
+                Security.kSecAttrAccessible: Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            }
+            status = _sec_item_add(Security, query | attrs)
+            detail = "SecItemAdd failed"
+            if status == _ERR_SEC_DUPLICATE_ITEM:
+                status = Security.SecItemUpdate(query, attrs)
+                detail = "SecItemUpdate failed"
+            _raise_on_status(status, operation="set", service=service, account=account, detail=detail)
+            return
+
         trusted_path = self._trusted_path()
         descriptor = f"hearth:{service}"
         access = create_trusted_app_access(Security, trusted_path, descriptor=descriptor)
@@ -183,7 +232,7 @@ class SecurityFrameworkBackend:
             access=access,
         )
 
-        status = Security.SecItemAdd(attrs, None)
+        status = _sec_item_add(Security, attrs)
         if status == _ERR_SEC_DUPLICATE_ITEM:
             delete_query = _base_query(Security, service, account)
             del_status = Security.SecItemDelete(delete_query)
@@ -194,7 +243,7 @@ class SecurityFrameworkBackend:
                 account=account,
                 detail="SecItemDelete failed before ACL re-add",
             )
-            status = Security.SecItemAdd(attrs, None)
+            status = _sec_item_add(Security, attrs)
         _raise_on_status(
             status,
             operation="set",
@@ -206,6 +255,8 @@ class SecurityFrameworkBackend:
     def delete(self, service: str, account: str) -> bool:
         Security = self._security()
         query = _base_query(Security, service, account)
+        if self._use_data_protection():
+            query.update(_data_protection_attributes(Security))
         status = Security.SecItemDelete(query)
         if status == _ERR_SEC_ITEM_NOT_FOUND:
             return False
