@@ -212,7 +212,7 @@ async def run_nb_full_agent_turn(
             block_non_loopback_connects(),
             enable_eval_file_search(runtime),
             doc_env,
-            use_research_eval_fixture(research_fixture),
+            use_research_eval_fixture(research_fixture) as fixture,
         ):
             nb_settings = load_settings()
             if nb_settings.thread_history_enabled:
@@ -228,7 +228,7 @@ async def run_nb_full_agent_turn(
             bind_eval_web_fixtures(
                 runtime,
                 search_urls_only=bool(meta.get("nb_search_urls_only")),
-                research_pages=research_fixture["pages"] if research_fixture is not None else None,
+                research_pages=fixture["pages"] if fixture is not None else None,
             )
             gate = approval_gate_for(nb_settings)
             _seed_meeting_prep_eval_notebook(nb_settings.data_dir, meta)
