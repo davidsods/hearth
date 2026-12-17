@@ -40,6 +40,9 @@ _APPROVAL_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
     "hearth_nb_approval_user_id",
     default="",
 )
+_TELEGRAM_REPLY_IDS: contextvars.ContextVar[tuple[int | None, int | None] | None] = (
+    contextvars.ContextVar("hearth_nb_telegram_reply_ids", default=None)
+)
 
 
 class ImpactTag(str, Enum):
@@ -293,6 +296,8 @@ def _approval_prompt_text(
 
 def _shortcut_confirm_reply(pending: "PendingAction") -> str:
     prompt = str(pending.payload.get("confirm_prompt") or "").strip()
+    if pending.action_type in BROWSER_APPROVAL_TOOLS:
+        return prompt or _FORGED_MESSAGE
     if prompt:
         return prompt
     return format_gate_approval_prompt(pending)
@@ -521,6 +526,7 @@ class PendingApprovalStore:
 class ApprovalGate:
     def __init__(self, memory: PendingApprovalStore | ApprovalsStore) -> None:
         self._executors: dict[str, ActionExecutor] = {}
+        self._browser_fill_values: dict[str, set[str]] = {}
         self._organize_store: ApprovalsStore | None = None
         # A concurrent reply may still be claiming or recording its outcome.
         self._active_side_store: contextvars.ContextVar[ApprovalsStore | None] = (
@@ -805,6 +811,13 @@ class ApprovalGate:
             user_id=pending.user_id or None,
         )
 
+    def _browser_prompt(self, chat_id: str, impact: ImpactTag, summary: str, args: dict, approval_id: str) -> str:
+        if args.get("value_length") is not None:
+            summary += f"\n{args['field_label']}: <{args['value_length']} characters>"
+        prompt = _approval_prompt_text(impact, summary.strip(), replaced_summary=None, approval_id=approval_id)
+        normalized = " ".join(prompt.casefold().split())
+        return "" if any(value in normalized for value in self._browser_fill_values.get(chat_id, ())) else prompt
+
     def request(
         self,
         chat_id: str,
@@ -823,7 +836,7 @@ class ApprovalGate:
                 tool=action_type, args=payload or {}, description=summary, impact=impact.value,
                 chat_id=chat_id, user_id=user_id, private_plan=private_plan,
             )
-            return _approval_prompt_text(impact, summary, replaced_summary=None, approval_id=approval_id)
+            return self._browser_prompt(chat_id, impact, summary, payload or {}, approval_id)
         if _organize_binding(action_type):
             store = self._approval_store_for(action_type)
             if store is None:
@@ -1101,7 +1114,9 @@ class ApprovalGate:
         payload.setdefault("confirm_shown", False)
         payload.setdefault("confirm_delivered_at", "")
         payload.setdefault("confirm_prompt", "")
-        if _organize_binding(row.tool) or row.tool in BROWSER_APPROVAL_TOOLS:
+        if row.tool in BROWSER_APPROVAL_TOOLS:
+            payload["confirm_prompt"] = self._browser_prompt(row.chat_id, impact, row.description, row.args, row.id)
+        elif _organize_binding(row.tool):
             payload["confirm_prompt"] = _approval_prompt_text(
                 impact, row.description, replaced_summary=None, approval_id=row.id
             )
@@ -1338,6 +1353,8 @@ class ApprovalGate:
                     browser_id, str(chat_id), str(user_id), bound=bound_id is not None,
                     message_id=message_id, reply_to_message_id=reply_to,
                 )
+            if reply_to is not None and (pending is None or reply_to not in pending.payload.get("send_confirm_message_ids", ())):
+                return _FORGED_MESSAGE
             kind, row = store.claim_for_deny(browser_id, chat_id=chat_id, user_id=user_id)
             return "Cancelled. No browser action was run." if kind == "ok" and row else _FORGED_MESSAGE
         if (
@@ -1400,6 +1417,11 @@ class ApprovalGate:
             target = store.browser_confirmation_id(chat_id, reply_to)
             if target:
                 return target
+            if pending and pending.action_type in BROWSER_APPROVAL_TOOLS:
+                return pending.action_id
+            if pending is None or (reply_to not in pending.payload.get("send_confirm_message_ids", ())
+                                   and str(reply_to) != str(pending.payload.get("confirm_message_id"))):
+                return store.browser_confirmation_id(chat_id, None, replaced=True)
         if not nb_browser_actions_enabled():
             return None
         if decision and decision[1]:

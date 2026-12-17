@@ -191,45 +191,54 @@ class _BrowserActionTool(Tool):
         if element is None or gate is None:
             return ToolResult.error(ACTION_REFUSAL)
         form, value = element.form, args.get("value", "")
-        values = {value, *(raw for _, raw in (form.fields if form else ()))}
-        values = (values | {" ".join(raw.split()) for raw in values}) - {""}
-        placeholder = "" if any(raw in "[redacted]" for raw in values) else "[redacted]"
+        fields = form.fields if form else ()
+        history = gate._browser_fill_values.setdefault(chat_id, set())
+        history.update(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
+        values = history.copy()
 
-        def mask(text: str) -> str:
-            return placeholder if any(raw in text for raw in values) else text
+        def overlaps(text: str) -> bool:
+            text = " ".join(text.casefold().split())
+            for value in values:
+                size = min(3, len(value))
+                if any(text[i:i + size] in value for i in range(len(text) - size + 1)):
+                    return True
+            return False
 
         def redact(text: str) -> str:
-            return mask(redact_secrets(" ".join(sanitize_document_text(text).split()))[:240])
+            if overlaps(text):
+                return ""
+            clean = redact_secrets(" ".join(sanitize_document_text(text).split()))
+            return "" if overlaps(clean) or overlaps(clean[:240]) else clean[:240]
+
+        def redact_url(url: str) -> str:
+            return "" if overlaps(url) else redact(urlsplit(url)._replace(query="", fragment="").geturl())
 
         try:
             page = snapshot.url
             action = form.action_url if form else element.navigation_url or page
             _page_host(page)
             metadata = {
-                "kind": self.kind, "host": redact(_page_host(action)), "target": redact(target),
-                "page": redact(urlsplit(page)._replace(query="", fragment="").geturl()),
-                "form_action": redact(urlsplit(action)._replace(query="", fragment="").geturl()) if form else None,
+                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
+                "page": redact_url(page), "form_action": redact_url(action) if form else None,
                 "method": redact(form.method) if form else None,
-                "fields": [(redact(name), len(raw)) for name, raw in form.fields] if form else [],
-                "field_label": redact(element.label or dict(element.attrs).get("name") or target),
+                "fields": [(redact(name), len(raw)) for name, raw in fields],
+                "field_label": redact(dict(element.attrs).get("name") or target),
                 "value_length": len(value) if self.kind == "fill" else None,
             }
             summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
             if form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
-            if self.kind == "fill":
-                summary += f"\n{metadata['field_label']}: <{len(value)} characters>"
             prompt = gate.request(
                 chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=current_approval_user_id(""),
-                summary=mask(summary), payload=metadata,
+                summary="" if overlaps(summary) else summary, payload=metadata,
                 private_plan={"kind": self.kind, "args": args, "page": page, "element": asdict(element)},
             )
         except Exception:
             prompt = ACTION_REFUSAL
-        if not prompt.startswith("I need your approval"):
-            return ToolResult.error(mask(prompt))
         result = f"APPROVAL_REQUIRED — do not claim the action completed. Tell the user: {prompt}"
-        return ToolResult(mask("APPROVAL_REQUIRED") if any(raw in result for raw in values) else result)
+        if not prompt or any(raw in " ".join(result.casefold().split()) for raw in values):
+            return ToolResult("" if any(raw in "approval_required" for raw in values) else "APPROVAL_REQUIRED")
+        return ToolResult(result) if prompt.startswith("I need your approval") else ToolResult.error(prompt)
 
 
 class BrowserClickTool(_BrowserActionTool):

@@ -83,8 +83,8 @@ async def prepare_turn_context(
         from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
 
         parsed_bound = parse_bound_confirmation(user_text)
-        pending = approval_gate.get_pending(chat_id)
-        browser_reply = approval_gate.browser_reply_id(chat_id, user_text, pending, (telegram_message_ids or (None, None))[1])
+        pending = getattr(approval_gate, "get_pending", lambda _: None)(chat_id)
+        browser_reply = getattr(approval_gate, "browser_reply_id", lambda *_: None)(chat_id, user_text, pending, (telegram_message_ids or (None, None))[1])
         if browser_reply or (parsed_bound is not None and parsed_bound[1] is not None):
             redact_send_history = (
                 pending is not None and pending.action_type == "send_outbound_message"

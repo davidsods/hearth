@@ -54,8 +54,8 @@ class TracingHook(AgentHook):
         self._model_name = model_name
         self._num_ctx = num_ctx
         self._registry = registry
-        self.browser_fill_private = nb_browser_actions_enabled() and "browser_fill" in registry.tool_names
-        turn.browser_fill_private = self.browser_fill_private
+        self.browser_fill_private = nb_browser_actions_enabled() and "browser_fill" in getattr(registry, "tool_names", ())
+        if turn is not None: turn.browser_fill_private = self.browser_fill_private
         self._tool_profile = tool_profile
         self._intent = intent
         self.tools_invoked: list[str] = []

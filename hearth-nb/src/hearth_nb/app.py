@@ -783,12 +783,12 @@ async def chat(
     prefetch_eligible: bool = False,
     telegram_message_ids: tuple[int | None, int | None] | None = None,
 ) -> str:
-    """One turn. Returns assistant text after sanitize + action_verify."""
+    """One turn after sanitize + action_verify. Caller-supplied Telegram IDs are ignored."""
     from hearth_nb.turn.pipeline import run_chat_handler_pipeline
     from hearth_nb.turn.prepare import prepare_turn_context
 
     settings, config = bootstrap_hearth_nb(settings)
-    from hearth_nb.approvals import bind_approval_user_id
+    from hearth_nb.approvals import _TELEGRAM_REPLY_IDS, bind_approval_user_id
     from hearth_nb.flags import nb_browser_actions_enabled
 
     bind_approval_user_id(str(user_id if user_id is not None else "" if nb_browser_actions_enabled() else chat_id))
@@ -836,7 +836,7 @@ async def chat(
             reply_target_text=reply_target_text,
             user_id=user_id,
             prefetch_eligible=prefetch_eligible,
-            telegram_message_ids=telegram_message_ids,
+            telegram_message_ids=_TELEGRAM_REPLY_IDS.get(),
         )
     )
     from hearth_nb.turn.completion import (

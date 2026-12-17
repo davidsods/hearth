@@ -1218,6 +1218,7 @@ async def _deliver_turn_body(
 ) -> None:
     from hearth_nb.approvals import (
         _APPROVAL_CHANGED_MESSAGE,
+        _TELEGRAM_REPLY_IDS,
         _shortcut_confirm_reply,
         parse_bound_confirmation,
     )
@@ -1229,10 +1230,10 @@ async def _deliver_turn_body(
     )
     # chat() checks approvals again, even if there is no pending approval here.
     browser_enabled = nb_browser_actions_enabled()
-    pending_before = gate.get_pending(chat_id)
+    pending_before = getattr(gate, "get_pending", lambda _: None)(chat_id)
     message_ids = (meta.get("message_id"), meta.get("reply_to_message_id"))
-    browser_reply = gate.browser_reply_id(chat_id, message.content, pending_before, message_ids[1])
-    if pending_before or forwarded_approval or browser_reply:
+    browser_reply = getattr(gate, "browser_reply_id", lambda *_: None)(chat_id, message.content, pending_before, message_ids[1])
+    if gate.has_pending(chat_id) or pending_before or forwarded_approval or browser_reply:
         from hearth_nb.reminders.runtime import ReminderTurnContext, set_reminder_turn_context
 
         set_reminder_turn_context(
@@ -1347,6 +1348,7 @@ async def _deliver_turn_body(
         await progress.start()
     progress_token = bind_telegram_turn_progress(progress) if progress is not None else None
     meta = dict(message.metadata or {})
+    proof_token = None
     try:
         from hearth_nb.integrity_hook import TurnIntegrityState
 
@@ -1382,6 +1384,8 @@ async def _deliver_turn_body(
         await ensure_reminder_delivery(
             settings, _proactive_deliver, **_goal_delivery_kwargs(channel)
         )
+        if browser_enabled and not (forwarded_approval or meta.get("is_callback")):
+            proof_token = _TELEGRAM_REPLY_IDS.set(message_ids)
         reply = await chat(
             message.content,
             settings=settings,
@@ -1395,12 +1399,13 @@ async def _deliver_turn_body(
             prior_messages=prior_messages,
             user_id=meta.get("user_id") if browser_enabled else approval_user_id,
             prefetch_eligible=telegram_prefetch_eligible(meta),
-            telegram_message_ids=message_ids if browser_enabled else None,
         )
     except Exception:
         logger.exception("telegram turn failed")
         reply = "Sorry, I could not complete that turn."
     finally:
+        if proof_token is not None:
+            _TELEGRAM_REPLY_IDS.reset(proof_token)
         if progress_token is not None:
             reset_telegram_turn_progress(progress_token)
         if progress is not None:
