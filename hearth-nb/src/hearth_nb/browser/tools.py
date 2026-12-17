@@ -29,7 +29,7 @@ from hearth_nb.browser.evidence import (
     tool_result_reference_overhead,
     visible_char_count,
 )
-from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
+from hearth_nb.browser.flags import browser_disabled_message, nb_browser_actions_enabled, nb_browser_enabled
 from hearth_nb.browser.runtime import (
     browser_host_scope,
     browser_session,
@@ -307,12 +307,17 @@ def _extract_fragment(html: str, text: str, *, query: str, selector: str) -> tup
 
 
 def browser_tools() -> list[Tool]:
-    return [
+    tools: list[Tool] = [
         BrowserOpenTool(),
         BrowserReadTool(),
         BrowserExtractTool(),
         BrowserFindLinksTool(),
     ]
+    if nb_browser_actions_enabled():
+        from hearth_nb.browser.actions import BrowserClickTool, BrowserFillTool, BrowserSubmitTool
+
+        tools.extend([BrowserClickTool(), BrowserFillTool(), BrowserSubmitTool()])
+    return tools
 
 
 __all__ = ["_BROWSER_TOOL_NAMES", "browser_tools"]

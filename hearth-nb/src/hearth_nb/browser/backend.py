@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
 from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
@@ -34,6 +34,9 @@ from hearth_nb.egress_hosts import host_from_https_url
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
+if TYPE_CHECKING:
+    from hearth_nb.browser.actions import BrowserActionSnapshot, PlannedBrowserAction
+
 _NAV_TIMEOUT_MS = 25_000
 _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
@@ -47,6 +50,7 @@ class BrowserPageState:
     html: str = ""
     text: str = ""
     links: tuple[tuple[str, str], ...] | None = None  # None means extraction failed.
+    action_snapshot: BrowserActionSnapshot | None = None
 
 
 def _redirect_chain_urls(response: Any) -> list[str]:
@@ -111,6 +115,10 @@ def extract_links(url: str, html: str) -> list[tuple[str, str]]:
 
 class BrowserBackend(ABC):
     page: BrowserPageState | None = None
+
+    async def execute_action(self, action: PlannedBrowserAction, *, scope: BrowserHostScope) -> bool:
+        """Backend hook. Implementations must recheck the live snapshot and route policy."""
+        return False
 
     @abstractmethod
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:

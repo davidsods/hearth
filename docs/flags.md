@@ -14,6 +14,7 @@ environment variable is unset (see each flag's parsing kind in code).
 | `HEARTH_NB_BACKUP_ENABLED` | off | HEA-105 |  |
 | `HEARTH_NB_BAKEOFF_EXTENDED_CANDIDATES_ENABLED` | off | HEA-46 |  |
 | `HEARTH_NB_BRIEFING_ENABLED` | off | HEA-61 |  |
+| `HEARTH_NB_BROWSER_ACTIONS_ENABLED` | off | HEA-289 |  |
 | `HEARTH_NB_BROWSER_ENABLED` | off | HEA-227 |  |
 | `HEARTH_NB_CALENDAR_READ_ENABLED` | off | HEA-91 |  |
 | `HEARTH_NB_CALENDAR_WRITE_ENABLED` | off | HEA-97 |  |
