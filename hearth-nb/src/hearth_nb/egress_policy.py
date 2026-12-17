@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
-from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
+from hearth_nb.flags import flag_env_value
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
@@ -62,11 +62,8 @@ LOCAL_ONLY_EGRESS_TOOLS = frozenset({
     "search_nearby",
 })
 TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
-_BROWSER_ACTION_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
-
-
 def user_egress_tool_allowed(tool: str) -> bool:
-    return tool in USER_EGRESS_TOOLS or (tool in _BROWSER_ACTION_TOOLS and nb_browser_actions_enabled())
+    return tool in USER_EGRESS_TOOLS
 
 
 def _tracked_egress_tool(tool: str) -> bool:

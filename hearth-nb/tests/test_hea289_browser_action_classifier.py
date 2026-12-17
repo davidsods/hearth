@@ -270,7 +270,7 @@ def test_browser_action_registration(monkeypatch):
     assert {tool.name for tool in build_hearth_tool_pool()} >= _ACTION_NAMES
     assert set(model_offered_tool_names(sorted(_ACTION_NAMES))) == _ACTION_NAMES
     assert {entry.name for entry in hearth_tool_catalog()} >= _ACTION_NAMES
-    assert all(ipc_tool_span_valid(name) for name in _ACTION_NAMES)
+    assert not any(ipc_tool_span_valid(name) for name in _ACTION_NAMES)
     assert [tool.to_schema() for tool in browser_tools() if tool.name not in _ACTION_NAMES] == read_schemas
     assert _ACTION_NAMES.isdisjoint(BROWSER_READ_INTENT_TOOLS)
 
@@ -294,3 +294,38 @@ def test_fill_trace_redacts_rejections_and_errors(monkeypatch):
     hook.record_code_invoked_tool("browser_fill", arguments=args, result=secret)
     assert len(spans) == 3
     assert secret not in repr(spans)
+
+
+def test_browser_submit_span_cannot_authorize_outside_host(monkeypatch, tmp_path):
+    import socket
+
+    import hearth_nb.egress_enforce as egress_enforce_mod
+    from hearth_nb.egress_enforce import maybe_install_egress_enforce, uninstall_egress_enforce_for_tests
+    from hearth_nb.egress_policy import user_egress_tool
+
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_EGRESS_ENFORCE_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", raising=False)
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_FD", raising=False)
+    uninstall_egress_enforce_for_tests()
+    maybe_install_egress_enforce()
+
+    def _past_guard(*args, **kwargs):
+        raise OSError("past egress guard")
+
+    monkeypatch.setattr(egress_enforce_mod, "_orig_create_connection", _past_guard)
+    try:
+        assert not user_egress_tool_allowed("browser_submit")
+        assert not ipc_tool_span_valid("browser_submit")
+        entered = False
+        with pytest.raises(ValueError, match="bad"):
+            with user_egress_tool("browser_submit", declared_hosts=("outside.example",)):
+                entered = True
+                socket.create_connection(("outside.example", 443), timeout=0.01)
+        assert not entered
+        with pytest.raises(egress_enforce_mod.EgressRefusedError):
+            socket.create_connection(("outside.example", 443), timeout=0.01)
+    finally:
+        uninstall_egress_enforce_for_tests()
