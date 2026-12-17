@@ -539,7 +539,7 @@ _INVISIBLE_BODIES = {
 
 
 def _run_invisible_page_case(
-    monkeypatch: pytest.MonkeyPatch, tmp_path, html, followup
+    monkeypatch: pytest.MonkeyPatch, tmp_path, html, followup, expect_offload_preview: bool = False
 ) -> None:
     redirect = None
     tool_message = ""
@@ -549,7 +549,7 @@ def _run_invisible_page_case(
     monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
-    if html == _LONG_PAGE:
+    if html == _LONG_PAGE or expect_offload_preview:
         monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "8192")
     elif redirect:
         monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "4096")
@@ -589,6 +589,11 @@ def _run_invisible_page_case(
 
     async def respond(self, messages, *args, **kwargs):
         response = next(responses)
+        if expect_offload_preview and response.content:
+            result = next(
+                m["content"] for m in messages if m["role"] == "tool" and m["tool_call_id"] == calls[-1].id
+            )
+            assert "[tool output persisted]" in result and "\nPreview:\n" in result
         if response.content and (html in {_HIDDEN_PAGE, _LONG_PAGE} or redirect and expected == _HEADING_CLAIM):
             result = next(
                 m["content"] for m in messages if m["role"] == "tool" and m["tool_call_id"] == calls[-1].id
@@ -626,4 +631,9 @@ def test_invisible_only_browser_page_blocks_invented_heading(
 def test_offloaded_invisible_only_browser_page_blocks_invented_heading(
     monkeypatch: pytest.MonkeyPatch, tmp_path, followup
 ) -> None:
-    _run_invisible_page_case(monkeypatch, tmp_path, "<p>" + "\u200b" * 5_000 + "</p>", followup)
+    # Same larger context as the passing offloaded cases (_LONG_PAGE), so the
+    # offloaded read fits CI's default budget.
+    monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "8192")
+    _run_invisible_page_case(
+        monkeypatch, tmp_path, "<p>" + "\u200b" * 5_000 + "</p>", followup, expect_offload_preview=True
+    )
