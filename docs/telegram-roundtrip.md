@@ -77,6 +77,12 @@ python3 scripts/hea298-voice-rt-rows.py \
 
 Combined mode requires `--since` and a different lane database for each case.
 
+For one exit code covering the three round trips, the SQL rows and leftover
+audio, run `scripts/hea298-voice-rt-acceptance.py` with one
+`--lane CASE=BOT,DATA_DIR` per case. With `--skip-run --report-dir DIR --since TIME`
+it grades reports already produced (for example by rtpool). The checker requires
+exactly two rows since `--since`, and checks each report is for that case and passed.
+
 **List suites** on the test bot can clear stale `groceries` rows before cases run.
 Set `suite_setup: reset_groceries_list` in the case YAML, or pass
 `--suite-setup reset_groceries_list` on `scripts/telegram_roundtrip.py run`, or set

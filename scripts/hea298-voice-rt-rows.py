@@ -64,13 +64,31 @@ def check_turn(
         else:
             session_key = f"hearth-nb:{chat_id}"
         rows = conn.execute(
-            "SELECT record FROM messages WHERE session_key = ? ORDER BY position DESC LIMIT 2",
+            "SELECT record FROM messages WHERE session_key = ? ORDER BY position",
             (session_key,),
         ).fetchall()
 
-    if len(rows) != 2:
-        raise ValueError("expected two stored messages in the chat")
-    user, assistant = (json.loads(row[0]) for row in reversed(rows))
+    records = [json.loads(row[0]) for row in rows]
+    if since is not None:
+        from datetime import timezone
+
+        cutoff = _parse_since(since)
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.astimezone()
+        cutoff = cutoff.astimezone(timezone.utc)
+        recent = []
+        for record in records:
+            when = _row_time(record) if isinstance(record, dict) else None
+            if when is None:
+                raise ValueError("stored row has no readable timestamp")
+            if when >= cutoff:
+                recent.append(record)
+        records = recent
+    if len(records) != 2:
+        raise ValueError(
+            f"expected exactly 2 stored rows (1 user + 1 assistant) for this round trip, found {len(records)}"
+        )
+    user, assistant = records
     for record, role in ((user, "user"), (assistant, "assistant")):
         if not isinstance(record, dict) or record.get("role") != role:
             raise ValueError("expected the final two messages to be user followed by assistant")
@@ -98,23 +116,42 @@ def check_turn(
         )
         if not matches:
             raise ValueError("stored assistant row differs from the reply the round trip observed")
-    if since is not None:
-        from datetime import timezone
-
-        cutoff = _parse_since(since)
-        if cutoff.tzinfo is None:
-            cutoff = cutoff.astimezone()
-        cutoff = cutoff.astimezone(timezone.utc)
-        for record in (user, assistant):
-            when = _row_time(record)
-            if when is None:
-                raise ValueError("stored row has no readable timestamp")
-            if when < cutoff:
-                raise ValueError("stored pair is older than --since (stale rows)")
 
 
 def _normalize(text: str) -> str:
     return " ".join((text or "").split())
+
+
+def reply_from_report(report: Path, case: str) -> str:
+    """Observed reply for `case` from a round-trip report; the report must be for that case and passed."""
+    data = json.loads(report.expanduser().read_text())
+    suite = str(data.get("suite") or "")
+    want = f"voice-{case.replace('_', '-')}"
+    names = [str(c.get("name") or "") for c in data.get("cases", []) if isinstance(c, dict)]
+    if suite != want and not any(n.replace("_", "-") == want for n in names):
+        raise ValueError(f"report {report.name} is for suite {suite or '?'}, not {want}")
+    if data.get("passed") is not True:
+        raise ValueError(f"report {report.name}: round trip did not pass")
+    attempts = [
+        attempt
+        for case_result in data.get("cases", [])
+        if isinstance(case_result, dict)
+        for attempt in case_result.get("attempts", [])
+        if isinstance(attempt, dict)
+    ]
+    if not attempts or attempts[-1].get("ok") is not True:
+        raise ValueError(f"report {report.name}: last attempt did not pass")
+    excerpt = attempts[-1].get("reply_excerpt")
+    if not excerpt:
+        raise ValueError(f"report {report.name}: no reply_excerpt")
+    return str(excerpt)
+
+
+def parse_report_check(value: str) -> tuple[str, Path]:
+    case, separator, path = value.partition("=")
+    if not separator or case not in CASES or not path:
+        raise argparse.ArgumentTypeError("expected CASE=REPORT")
+    return case, Path(path)
 
 
 def parse_check(value: str) -> tuple[str, Path, Path | None]:
@@ -144,6 +181,13 @@ def main() -> int:
         type=Path,
         help="Round-trip JSON report for this case; uses its attempt reply_excerpt as --reply",
     )
+    parser.add_argument(
+        "--report-check",
+        type=parse_report_check,
+        action="append",
+        metavar="CASE=REPORT",
+        help="Combined mode: round-trip report for one case (give one per case)",
+    )
     args = parser.parse_args()
     if args.check:
         if args.db is not None or args.case is not None or args.data_dir is not None:
@@ -163,17 +207,26 @@ def main() -> int:
         if args.since is None:
             parser.error("combined mode requires --since (start of the round trips) so stale rows cannot pass")
     reply = args.reply
+    replies: dict[str, str] = {}
     if args.report is not None:
-        data = json.loads(args.report.expanduser().read_text())
-        excerpts = [
-            attempt.get("reply_excerpt")
-            for case_result in data.get("cases", [])
-            for attempt in case_result.get("attempts", [])
-            if attempt.get("reply_excerpt")
-        ]
-        if not excerpts:
-            parser.error("report has no reply_excerpt")
-        reply = excerpts[-1]
+        if args.check:
+            parser.error("use --report-check in combined mode")
+        try:
+            reply = reply_from_report(args.report, args.case)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    if args.check:
+        reports = dict(args.report_check or [])
+        if sorted(reports) != sorted(CASES):
+            parser.error("combined mode requires one --report-check CASE=REPORT for each of the three cases")
+        for case, report in reports.items():
+            try:
+                replies[case] = reply_from_report(report, case)
+            except (OSError, ValueError) as exc:
+                print(f"FAIL {case} ({report}): {exc}")
+                return 1
+    elif args.report_check:
+        parser.error("--report-check is only for combined mode")
 
     failed = False
     for case, db, data_dir in checks:
@@ -182,7 +235,7 @@ def main() -> int:
             db = db.expanduser().resolve()
             if data_dir is None:
                 data_dir = db.parent.parent if db.parent.name == "nb" else db.parent
-            check_turn(db, case, args.chat_id, args.since, None if args.check else reply)
+            check_turn(db, case, args.chat_id, args.since, replies.get(case) if args.check else reply)
             inbound = data_dir.expanduser() / "inbound-tmp"
             audio_count = sum(
                 path.suffix.lower() in AUDIO_EXTENSIONS and path.is_file()

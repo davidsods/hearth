@@ -92,7 +92,7 @@ def test_inbound_voice_stores_the_delivered_turn(
     assert list((settings.data_dir / "inbound-tmp").iterdir()) == []
 
 
-def _seed(db, messages, *, session=SESSION):
+def _seed(db, messages, *, session=SESSION, timestamp="2026-12-16T12:00:00"):
     db.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute(
@@ -106,12 +106,30 @@ def _seed(db, messages, *, session=SESSION):
                     session,
                     idx,
                     json.dumps(
-                        {"role": role, "content": content, "timestamp": "2026-12-16T12:00:00"}
+                        {"role": role, "content": content, "timestamp": timestamp}
                     ),
                 )
                 for idx, (role, content) in enumerate(messages)
             ],
         )
+
+
+def _seed_append(db, messages, *, session=SESSION):
+    with closing(sqlite3.connect(db)) as conn, conn:
+        start = conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM messages WHERE session_key = ?", (session,)).fetchone()[0]
+        conn.executemany(
+            "INSERT INTO messages VALUES (?, ?, ?)",
+            [
+                (session, start + idx, json.dumps({"role": role, "content": content, "timestamp": "2026-12-16T12:00:00"}))
+                for idx, (role, content) in enumerate(messages)
+            ],
+        )
+
+
+def _report(path, case, reply, *, ok=True, passed=True):
+    suite = "voice-" + case.replace("_", "-")
+    path.write_text(json.dumps({"suite": suite, "passed": passed, "cases": [{"name": suite, "ok": ok, "attempts": [{"ok": ok, "reply_excerpt": reply}]}]}))
+    return path
 
 
 def _run(*args):
@@ -121,25 +139,26 @@ def _run(*args):
 def test_cli_checks_latest_pair_for_the_selected_chat(tmp_path):
     db = tmp_path / "lane #1" / "nb" / "hearth.db"
     math_pair = [("user", "What's two plus two?"), ("assistant", MATH_REPLY)]
-    _seed(db, [("user", "old transcript"), ("assistant", "old reply"), *math_pair])
+    _seed(db, [("user", "old transcript"), ("assistant", "old reply")], timestamp="2026-12-15T12:00:00")
+    _seed_append(db, math_pair)
     _seed(db, [("user", "unrelated transcript"), ("assistant", "unrelated reply")], session="hearth-nb:2")
     args = ("--case", "two_plus_two", "--db", db)
 
     ambiguous = _run(*args)
     assert ambiguous.returncode == 1 and "specify --chat-id" in ambiguous.stdout
-    good = _run(*args, "--chat-id", CHAT_ID)
+    good = _run(*args, "--chat-id", CHAT_ID, "--since", "2026-12-16T00:00:00+00:00")
     assert good.returncode == 0 and good.stdout.startswith("PASS two_plus_two")
     assert "unrelated" not in good.stdout and "old transcript" not in good.stdout
 
     leftover = db.parent.parent / "inbound-tmp" / "voice.ogg"
     leftover.parent.mkdir()
     leftover.touch()
-    failed = _run(*args, "--chat-id", CHAT_ID)
+    failed = _run(*args, "--chat-id", CHAT_ID, "--since", "2026-12-16T00:00:00+00:00")
     assert failed.returncode == 1 and "1 audio file(s) remain" in failed.stdout
     leftover.unlink()
 
     _seed(db, [*math_pair, ("user", "new transcript without a reply")])
-    failed = _run(*args, "--chat-id", CHAT_ID)
+    failed = _run(*args, "--chat-id", CHAT_ID, "--since", "2026-12-16T00:00:00+00:00")
     assert failed.returncode == 1 and failed.stdout.startswith("FAIL two_plus_two")
 
 
@@ -160,6 +179,8 @@ def test_cli_combines_three_lanes_and_detects_leftover_audio(tmp_path):
         db = tmp_path / case / "nb" / "hearth.db"
         _seed(db, [("user", user), ("assistant", assistant)])
         args.extend(("--check", f"{case}={db}:{tmp_path / case}-data"))
+        reply = MATH_REPLY if case == "two_plus_two" else VOICE_EMPTY_TRANSCRIPT_REPLY
+        args.extend(("--report-check", f"{case}={_report(tmp_path / f'{case}-report.json', case, reply)}"))
 
     good = _run(*args, "--since", "2000-01-01T00:00:00+00:00")
     assert good.returncode == 0 and good.stdout.count("PASS ") == 3
@@ -190,7 +211,7 @@ def test_cli_rejects_wrong_answer_nonempty_no_speech_user_and_stale_rows(tmp_pat
     _seed(db, [("user", ""), ("assistant", VOICE_EMPTY_TRANSCRIPT_REPLY)])
     assert _run("--case", "noise", "--db", db).returncode == 0
     stale = _run("--case", "noise", "--db", db, "--since", "2999-01-01T00:00:00+00:00")
-    assert stale.returncode == 1 and "older than --since" in stale.stdout
+    assert stale.returncode == 1 and "found 0" in stale.stdout
     fresh = _run("--case", "noise", "--db", db, "--since", "2000-01-01T00:00:00+00:00")
     assert fresh.returncode == 0
 
@@ -240,6 +261,8 @@ def test_cli_combined_requires_since_and_distinct_databases(tmp_path):
         reply = MATH_REPLY if case == "two_plus_two" else VOICE_EMPTY_TRANSCRIPT_REPLY
         _seed(db, [("user", user), ("assistant", reply)])
         args.extend(("--check", f"{case}={db}"))
+        reply = MATH_REPLY if case == "two_plus_two" else VOICE_EMPTY_TRANSCRIPT_REPLY
+        args.extend(("--report-check", f"{case}={_report(tmp_path / f'{case}-report.json', case, reply)}"))
     missing_since = _run(*args)
     assert missing_since.returncode == 2 and "requires --since" in missing_since.stderr
     ok = _run(*args, "--since", "2000-01-01T00:00:00+00:00")
@@ -256,7 +279,22 @@ def test_cli_compares_stored_reply_with_observed_round_trip_reply(tmp_path):
     mismatch = _run("--case", "two_plus_two", "--db", db, "--reply", "2 + 2 = 4")
     assert mismatch.returncode == 1 and "differs from the reply" in mismatch.stdout
     _seed(db, [("user", "What's 2 plus 2?"), ("assistant", MATH_REPLY)])
-    report = tmp_path / "report.json"
-    report.write_text(json.dumps({"cases": [{"attempts": [{"reply_excerpt": MATH_REPLY}]}]}))
+    report = _report(tmp_path / "report.json", "two_plus_two", MATH_REPLY)
     good = _run("--case", "two_plus_two", "--db", db, "--report", report)
     assert good.returncode == 0 and good.stdout.startswith("PASS two_plus_two")
+
+
+def test_cli_rejects_duplicate_pair_failed_attempt_and_wrong_case_report(tmp_path):
+    db = tmp_path / "lane" / "nb" / "hearth.db"
+    pair = [("user", ""), ("assistant", VOICE_EMPTY_TRANSCRIPT_REPLY)]
+    _seed(db, pair + pair)
+    dup = _run("--case", "silence", "--db", db, "--since", "2000-01-01T00:00:00+00:00")
+    assert dup.returncode == 1 and "found 4" in dup.stdout
+
+    _seed(db, pair)
+    failed_report = _report(tmp_path / "failed.json", "silence", VOICE_EMPTY_TRANSCRIPT_REPLY, ok=False, passed=False)
+    bad = _run("--case", "silence", "--db", db, "--report", failed_report)
+    assert bad.returncode == 2 and "did not pass" in bad.stderr
+    other = _report(tmp_path / "other.json", "noise", VOICE_EMPTY_TRANSCRIPT_REPLY)
+    wrong_case = _run("--case", "silence", "--db", db, "--report", other)
+    assert wrong_case.returncode == 2 and "not voice-silence" in wrong_case.stderr

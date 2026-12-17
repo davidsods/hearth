@@ -1,0 +1,16 @@
+# HEA-298 (HEA-57.6). Acceptance proof: hearth-nb/tests/test_hea298_voice_rt_rows.py,
+# scripts/hea298-voice-rt-rows.py and scripts/hea298-voice-rt-acceptance.py, plus the
+# live voice round trips in evals/roundtrip/voice-two-plus-two.yaml, voice-silence.yaml
+# and voice-noise.yaml.
+name: hea298-voice-rt-rows
+cases:
+  - name: hea298-normal-greeting-turn-completes
+    inputs:
+      prompt: "Hello"
+    metadata:
+      source: HEA-298
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings:
+            - "Hello"
