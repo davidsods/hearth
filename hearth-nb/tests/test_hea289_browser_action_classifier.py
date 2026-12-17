@@ -310,6 +310,14 @@ def test_browser_submit_span_cannot_authorize_outside_host(monkeypatch, tmp_path
     monkeypatch.setenv("HEARTH_EGRESS_LOG", str(tmp_path / "egress.jsonl"))
     monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_SOCKET", raising=False)
     monkeypatch.delenv("HEARTH_NB_EGRESS_PERMIT_FD", raising=False)
+    # Remember the process state so this test leaves the socket hooks as it found them.
+    guard_was_installed = egress_enforce_mod._guard_installed
+    if guard_was_installed:
+        real_create_connection = egress_enforce_mod._orig_create_connection
+        real_socket_connect = egress_enforce_mod._orig_socket_connect
+    else:
+        real_create_connection = socket.create_connection
+        real_socket_connect = socket.socket.connect
     uninstall_egress_enforce_for_tests()
     maybe_install_egress_enforce()
 
@@ -329,4 +337,10 @@ def test_browser_submit_span_cannot_authorize_outside_host(monkeypatch, tmp_path
         with pytest.raises(egress_enforce_mod.EgressRefusedError):
             socket.create_connection(("outside.example", 443), timeout=0.01)
     finally:
+        # uninstall restores _orig_create_connection, which is the stub here; put the
+        # real hooks back, then reinstall the guard only if it was installed before.
         uninstall_egress_enforce_for_tests()
+        socket.create_connection = real_create_connection
+        socket.socket.connect = real_socket_connect
+        if guard_was_installed:
+            maybe_install_egress_enforce()

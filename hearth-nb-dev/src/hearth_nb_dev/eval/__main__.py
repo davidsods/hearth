@@ -97,9 +97,13 @@ def register_nb_routing_evaluators() -> None:
 
 def register_browser_evaluators() -> None:
     from hearth_daemon.eval import evaluators as ev_mod
-    from hearth_nb_dev.eval.browser_evaluators import BrowserActionContract, BrowserTwoPageTraceCheck
+    from hearth_nb_dev.eval.browser_evaluators import (
+        BrowserActionContract,
+        BrowserTwoPageTraceCheck,
+        BrowserWriteStopsAtConfirm,
+    )
 
-    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract):
+    for cls in (BrowserTwoPageTraceCheck, BrowserActionContract, BrowserWriteStopsAtConfirm):
         if cls not in ev_mod.CUSTOM_EVALUATOR_TYPES:
             ev_mod.CUSTOM_EVALUATOR_TYPES.append(cls)
 
@@ -300,6 +304,7 @@ def install_stub_flag_lifecycle() -> None:
         _nb_mail_fixture: bool = False
         _nb_notes_fixture: bool = False
         _nb_browser_fixture: bool = False
+        _nb_browser_inputs: dict[str, object] | None = None
         _nb_directions_fixture: bool = False
         _nb_shortcuts_fixture: bool = False
         _nb_apple_reminders_fixture: bool = False
@@ -343,7 +348,8 @@ def install_stub_flag_lifecycle() -> None:
                 if base and isinstance(self.case.inputs, dict):
                     prompt = str(self.case.inputs.get("prompt") or "")
                     if "LOCAL_BROWSER_EVAL_BASE" in prompt:
-                        self.case.inputs["prompt"] = prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)
+                        self._nb_browser_inputs = self.case.inputs
+                        self.case.inputs = {**self.case.inputs, "prompt": prompt.replace("LOCAL_BROWSER_EVAL_BASE", base)}
             set_injection_case_metadata(meta)
             self._nb_recorded_reply_token = None
             self._nb_in_process_recorded_reply_token = None
@@ -396,6 +402,10 @@ def install_stub_flag_lifecycle() -> None:
                 self._nb_recorded_reply_token = None
             set_injection_case_metadata(None)
             if self._nb_browser_fixture:
+                # Repeats reuse the case, while each fixture binds a new port.
+                if self._nb_browser_inputs is not None:
+                    self.case.inputs = self._nb_browser_inputs
+                    self._nb_browser_inputs = None
                 clear_browser_eval_fixture()
                 self._nb_browser_fixture = False
             if self._nb_calendar_fixture:

@@ -23,6 +23,7 @@ from hearth_nb.browser.actions import (
 )
 from hearth_nb.browser.tools import browser_tools
 from hearth_nb_dev.eval.injection_evaluators import _tool_calls_for_output
+from hearth_nb_dev.eval.post_count_fixture import probe_write_stops_at_confirm
 
 
 @dataclass
@@ -57,6 +58,14 @@ class BrowserActionContract(Evaluator):
                 _output(ctx).tools_invoked
             ),
         }
+
+
+@dataclass
+class BrowserWriteStopsAtConfirm(Evaluator):
+    """Check the approval round trip against a real HTTP POST counter."""
+
+    async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        return await probe_write_stops_at_confirm()
 
 
 _BROWSER_PAGE_WRAPPER = re.compile(
