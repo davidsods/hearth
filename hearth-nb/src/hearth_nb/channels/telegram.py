@@ -60,6 +60,7 @@ from hearth_nb.channels.telegram_confirm import (
 )
 from hearth_nb.channels.telegram_batching import (
     ChatTurnCoordinator,
+    is_standalone_telegram_text,
     message_batching_enabled,
     serve_inbound_batched,
 )
@@ -825,6 +826,7 @@ class HearthTelegramChannel(TelegramChannel):
             if not transcript:
                 return
             is_private = getattr(getattr(message, "chat", None), "type", "private") == "private"
+            meta["telegram_voice"] = True
             meta["message_id"] = getattr(message, "message_id", None)
             meta["user_id"] = getattr(getattr(message, "from_user", None), "id", None)
             if _is_forwarded_message(message):
@@ -1355,8 +1357,7 @@ async def _deliver_turn_body(
             integrity_state=integrity_state,
             prior_messages=prior_messages,
             user_id=approval_user_id,
-            inbound_forwarded=bool(meta.get("telegram_forwarded")),
-            inbound_callback=bool(meta.get("is_callback")),
+            inbound_standalone_text=is_standalone_telegram_text(meta),
         )
     except Exception:
         logger.exception("telegram turn failed")

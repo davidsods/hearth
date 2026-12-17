@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from nanobot.providers.base import CONTEXT_SAFETY_BUFFER
 
 from hearth_nb.action_verify import classify_tool_result
-from hearth_nb.browser.content import wrap_browser_page_for_tool
+from hearth_nb.browser.content import BROWSER_TRUNCATION_MARKER, wrap_browser_page_for_tool
 from hearth_nb.browser.evidence import PageObservation, visible_char_count
 from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.runtime import browser_host_scope
@@ -130,23 +130,33 @@ def _remaining_prompt_chars(ctx: TurnContext) -> int:
     return estimated_tokens_to_chars(min(input_budget, effective_turn_budget_tokens(num_ctx)) - used)
 
 
-def _cap_page_result(result: str, num_ctx: int, max_chars: int) -> str | None:
+def _cap_page_result(result: str, num_ctx: int, max_chars: int) -> tuple[str, int | None] | None:
+    """Return the displayed result and visible page characters, if it contains a page block."""
     block = _PAGE_BLOCK.search(result)
     if block is None:
-        return result if len(result) <= max_chars else None
-    overhead = len(result) - len(block["body"])
+        return (result, None) if len(result) <= max_chars else None
+    body = block["body"]
+    # Exclude generated notices even when the excerpt ends partway through one.
+    page_text = body.removesuffix(FETCH_TRUNCATION_NOTE).removesuffix(BROWSER_TRUNCATION_MARKER)
+    overhead = len(result) - len(body)
     budget = min(page_fetch_char_budget(num_ctx), max_chars - overhead)
-    if len(block["body"]) <= budget:
-        return result
+    if len(body) <= budget:
+        return result, visible_char_count(page_text)
     room = budget - len(FETCH_TRUNCATION_NOTE)
-    if room <= 0 or not (excerpt := block["body"][:room].rstrip()):
+    if room <= 0 or not (excerpt := body[:room].rstrip()):
         return None
-    return result[:block.start("body")] + excerpt + FETCH_TRUNCATION_NOTE + result[block.end("body"):]
+    display = result[:block.start("body")] + excerpt + FETCH_TRUNCATION_NOTE + result[block.end("body"):]
+    return display, visible_char_count(page_text[:len(excerpt)])
 
 
 async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     """Run the routed browser tool and return its model-facing turn text."""
-    if ctx.inbound_forwarded or ctx.reply_target_text is not None or ctx.inbound_callback:
+    if (
+        not ctx.inbound_standalone_text
+        or ctx.inbound_forwarded
+        or ctx.reply_target_text is not None
+        or ctx.inbound_callback
+    ):
         return None
     if not nb_browser_enabled() or (target := _requested_url(ctx.user_text)) is None:
         return None
@@ -188,15 +198,11 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
         observation = replace(observation, outcome="not_shown", text_chars=0)
         result = "TOOL_ERROR: browser page result did not fit the turn context."
     else:
-        if block := _PAGE_BLOCK.search(capped):
-            body = block["body"]
-            if capped != result:
-                body = body.removesuffix(FETCH_TRUNCATION_NOTE)
-            text_chars = visible_char_count(body)
+        result, text_chars = capped
+        if text_chars is not None:
             observation = replace(
                 observation, outcome="text" if text_chars else "not_shown", text_chars=text_chars
             )
-        result = capped
     ledger.append(observation)
     outcome = "success" if result.startswith("Opened ") else "failed"
     # A display failure should not mark the requested URL as unreachable.

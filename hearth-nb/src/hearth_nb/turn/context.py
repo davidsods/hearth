@@ -57,3 +57,4 @@ class TurnContext:
     turn_torn_down: bool = False
     inbound_forwarded: bool = False
     inbound_callback: bool = False
+    inbound_standalone_text: bool = True

@@ -52,6 +52,17 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def is_standalone_telegram_text(meta: dict) -> bool:
+    """Whether every part of the turn is typed, first-hand, standalone text."""
+    return not (
+        meta.get("telegram_forwarded")
+        or "reply_to_message_id" in meta
+        or meta.get("is_callback")
+        or meta.get("telegram_voice")
+        or meta.get("telegram_batch_has_non_standalone_text")
+    )
+
+
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
     if not messages:
         raise ValueError("merge_inbound_messages requires at least one message")
@@ -60,7 +71,10 @@ def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage
     meta = dict(first.metadata or {})
     ids: list[object] = []
     for msg in messages:
-        raw = (msg.metadata or {}).get("message_id")
+        msg_meta = msg.metadata or {}
+        if not is_standalone_telegram_text(msg_meta):
+            meta["telegram_batch_has_non_standalone_text"] = True
+        raw = msg_meta.get("message_id")
         if raw is not None:
             ids.append(raw)
     if ids:
