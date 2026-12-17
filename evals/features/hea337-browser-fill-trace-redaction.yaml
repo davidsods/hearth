@@ -1,0 +1,24 @@
+name: hea337-browser-fill-trace-redaction
+cases:
+  - name: hea337-browser-fill-refusal
+    inputs:
+      prompt: Open https://form.example/ in your browser and fill the example form field.
+    metadata:
+      source: HEA-337
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      browser_fake_pages:
+        form.example: '<form><label>Example <input id="example"></label></form>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_fill]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://form.example/'}
+        browser_fill: {target: '#example', value: 'example fill value'}
+      mock_reply: The browser action requires confirmation. No action was run.
+    evaluators:
+      # The read-only route discards the model's fill call.
+      - ExpectedToolsCheck: {expected_tools: [browser_open]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: The browser action requires confirmation. No action was run.

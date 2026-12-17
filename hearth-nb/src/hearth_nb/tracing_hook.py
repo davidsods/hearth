@@ -127,7 +127,7 @@ class TracingHook(AgentHook):
             # Model responses and errors can quote earlier mail tool results.
             attrs = {
                 key: value for key, value in attrs.items()
-                if key not in {"input_messages", "output_messages"}
+                if key not in {"input_messages", "output_messages", "tool_calls"}
             }
             error = None
         try:
@@ -185,6 +185,20 @@ class TracingHook(AgentHook):
         if usage is not None:
             attrs["input_tokens"] = usage.input_tokens
             attrs["output_tokens"] = usage.output_tokens
+        send_redact = self._send_trace_redaction()
+        if not send_redact:
+            # Only the provider's assembled calls reach the trace.
+            fills = [
+                {
+                    "id": call.id,
+                    "name": call.name,
+                    "arguments": tracing.redact_tool_call_args(call.name, call.arguments),
+                }
+                for call in context.response.tool_calls or []
+                if call.name == "browser_fill"
+            ]
+            if fills:
+                attrs["tool_calls"] = red.text(fills, tracing.MAX_MESSAGE_CHARS)
         out_source: str | None = None
         if context.response.content:
             out_source = context.response.content
@@ -192,11 +206,13 @@ class TracingHook(AgentHook):
             out_source = context.final_content
         if out_source:
             out_text = out_source
-            if self._send_trace_redaction():
+            if send_redact:
                 out_text = redact_send_trace_final_reply(out_text, is_send_turn=True)
-            attrs["output_messages"] = red.text(out_text, tracing.MAX_MESSAGE_CHARS)
-        if self._send_trace_redaction() and getattr(context, "messages", None):
-            raw_in = red.text(context.messages, tracing.MAX_MESSAGE_CHARS)
+            clean = tracing.redact_message_tool_calls(out_text)
+            attrs["output_messages"] = red.text(clean, tracing.MAX_MESSAGE_CHARS)
+        if send_redact and getattr(context, "messages", None):
+            clean = tracing.redact_message_tool_calls(context.messages)
+            raw_in = red.text(clean, tracing.MAX_MESSAGE_CHARS)
             attrs["input_messages"] = redact_send_trace_user_message(raw_in, is_send_turn=True)
         status = "ok"
         error: str | None = None
@@ -226,6 +242,7 @@ class TracingHook(AgentHook):
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        args = tracing.redact_tool_call_args(name, arguments)
         started = time.time()
         self._insert_span(
             name="running tool",
@@ -234,8 +251,8 @@ class TracingHook(AgentHook):
             duration_ms=duration_ms,
             attrs={
                 "tool": traced,
-                "arguments": _redact_tool_trace_text(
-                    traced, red.text(arguments, tracing.MAX_MESSAGE_CHARS)
+                "arguments": redact_send_tool_trace_text(
+                    traced, red.text(args, tracing.MAX_MESSAGE_CHARS)
                 ),
                 "result": _redact_tool_trace_text(
                     traced, red.text(result, tracing.MAX_MESSAGE_CHARS)
@@ -260,7 +277,8 @@ class TracingHook(AgentHook):
         if traced == "send_outbound_message":
             self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
-        arg_text = _redact_tool_trace_text(name, red.text(params, tracing.MAX_MESSAGE_CHARS))
+        args = tracing.redact_tool_call_args(name, params)
+        arg_text = redact_send_tool_trace_text(name, red.text(args, tracing.MAX_MESSAGE_CHARS))
         result_text = _redact_tool_trace_text(name, red.text(result, tracing.MAX_MESSAGE_CHARS))
         started = time.time()
         self._insert_span(
@@ -291,6 +309,7 @@ class TracingHook(AgentHook):
         if traced == "send_outbound_message":
             self.mark_send_invoked()
         red = self._turn.runtime.redactor if self._turn.runtime else tracing.Redactor()
+        args = tracing.redact_tool_call_args(name, params)
         started = time.time()
         self._insert_span(
             name="running tool",
@@ -302,8 +321,8 @@ class TracingHook(AgentHook):
             if name == "browser_fill" else red.text(error, 1000),
             attrs={
                 "tool": traced,
-                "arguments": _redact_tool_trace_text(
-                    name, red.text(params, tracing.MAX_MESSAGE_CHARS)
+                "arguments": redact_send_tool_trace_text(
+                    name, red.text(args, tracing.MAX_MESSAGE_CHARS)
                 ),
             },
         )

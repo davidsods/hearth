@@ -22,6 +22,7 @@ from hearth_nb.store.session_store import HearthThreadSessionStore
 
 from hearth_nb.flags import flag_env_value
 from hearth_nb.secret_redaction import redact_secrets
+from hearth_nb.tracing import redact_message_tool_calls
 
 HISTORY_FLAG = "HEARTH_NB_HISTORY_ENABLED"
 LEGACY_THREAD_HISTORY_FLAG = "HEARTH_NB_THREAD_HISTORY_ENABLED"
@@ -176,7 +177,7 @@ def _untrusted_parts(reply: str, tool_outputs: Sequence[str]) -> tuple[str, str]
     Any reply from a turn that produced tool output is untrusted, including a
     partial quote. A reply that is itself tool output is untrusted too.
     """
-    outputs = [redact_secrets(raw).strip() for raw in tool_outputs]
+    outputs = [redact_secrets(redact_message_tool_calls(raw)).strip() for raw in tool_outputs]
     outputs = [text for text in outputs if text]
     cleaned = redact_secrets(reply).strip()
     if outputs:
@@ -359,8 +360,8 @@ class ThreadHistory:
         tool_outputs: Sequence[str] | None = None,
         untrusted: bool = False,
     ) -> None:
-        user_text = redact_secrets(user_text)
-        reply = redact_secrets(reply)
+        user_text = redact_secrets(redact_message_tool_calls(user_text))
+        reply = redact_secrets(redact_message_tool_calls(reply))
         parts = _untrusted_parts(reply, tool_outputs or ())
         if parts is None and untrusted:
             parts = ("", reply.strip())
