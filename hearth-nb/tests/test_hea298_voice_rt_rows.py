@@ -19,6 +19,11 @@ from test_hea296_voice_privacy import CHAT_ID, VOICE_FIXTURES, _stub_local_comma
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts/hea298-voice-rt-rows.py"
 SESSION = f"hearth-nb:{CHAT_ID}"
+
+
+# Same isolation as test_nb_voice_telegram.py: earlier tests may import nanobot.webui,
+# which build_telegram_channel refuses.
+from test_nb_voice_telegram import _clear_nanobot_webui_import  # noqa: E402,F401
 MATH_TRANSCRIPT = "What is 2 + 2?"
 MATH_REPLY = "2 + 2 = 4"
 
@@ -97,7 +102,13 @@ def _seed(db, messages, *, session=SESSION):
         conn.executemany(
             "INSERT OR REPLACE INTO messages VALUES (?, ?, ?)",
             [
-                (session, idx, json.dumps({"role": role, "content": content}))
+                (
+                    session,
+                    idx,
+                    json.dumps(
+                        {"role": role, "content": content, "timestamp": "2026-12-16T12:00:00"}
+                    ),
+                )
                 for idx, (role, content) in enumerate(messages)
             ],
         )
@@ -144,7 +155,7 @@ def test_cli_combines_three_lanes_and_detects_leftover_audio(tmp_path):
     for case, user, assistant in (
         ("two_plus_two", "What's 2 plus 2?", MATH_REPLY),
         ("silence", "", VOICE_EMPTY_TRANSCRIPT_REPLY),
-        ("noise", "[noise]", VOICE_EMPTY_TRANSCRIPT_REPLY),
+        ("noise", "", VOICE_EMPTY_TRANSCRIPT_REPLY),
     ):
         db = tmp_path / case / "nb" / "hearth.db"
         _seed(db, [("user", user), ("assistant", assistant)])
@@ -164,3 +175,59 @@ def test_cli_combines_three_lanes_and_detects_leftover_audio(tmp_path):
     _seed(tmp_path / "noise" / "nb" / "hearth.db", [("user", ""), ("assistant", "Wrong reply")])
     failed = _run(*args)
     assert failed.returncode == 1 and "does not match the no-speech reply" in failed.stdout
+
+
+def test_cli_rejects_wrong_answer_nonempty_no_speech_user_and_stale_rows(tmp_path):
+    db = tmp_path / "lane" / "nb" / "hearth.db"
+    _seed(db, [("user", "What's 2 plus 2?"), ("assistant", "The answer is five")])
+    wrong = _run("--case", "two_plus_two", "--db", db)
+    assert wrong.returncode == 1 and "four" in wrong.stdout
+
+    _seed(db, [("user", "unrelated text"), ("assistant", VOICE_EMPTY_TRANSCRIPT_REPLY)])
+    nonempty = _run("--case", "silence", "--db", db)
+    assert nonempty.returncode == 1 and "not empty" in nonempty.stdout
+
+    _seed(db, [("user", ""), ("assistant", VOICE_EMPTY_TRANSCRIPT_REPLY)])
+    assert _run("--case", "noise", "--db", db).returncode == 0
+    stale = _run("--case", "noise", "--db", db, "--since", "2999-01-01T00:00:00+00:00")
+    assert stale.returncode == 1 and "older than --since" in stale.stdout
+    fresh = _run("--case", "noise", "--db", db, "--since", "2000-01-01T00:00:00+00:00")
+    assert fresh.returncode == 0
+
+
+def test_history_write_failure_sends_one_reply_and_cleans_up(tmp_path, monkeypatch):
+    settings = HearthSettings(
+        ollama_base_url="http://127.0.0.1:1/v1",
+        ollama_model="llama3.2",
+        ollama_num_ctx=4096,
+        ollama_api_key="ollama",
+        ollama_keep_alive="30m",
+        ollama_preload_on_startup=False,
+        ollama_reasoning_effort=None,
+        data_dir=tmp_path / "data",
+        tracing_enabled=False,
+        telegram_allowed_chat_ids=(CHAT_ID,),
+        thread_history_enabled=True,
+    )
+    channel = build_telegram_channel(settings, "123456789:AAFakeTelegramTokenValue_abcdefghijk")
+    _stub_local_commands(monkeypatch, tmp_path, transcript="")
+    audio = (VOICE_FIXTURES / "silence.ogg").read_bytes()
+
+    async def download(*, custom_path: str) -> None:
+        Path(custom_path).write_bytes(audio)
+
+    tg_file = SimpleNamespace(download_to_drive=AsyncMock(side_effect=download))
+    channel._app = SimpleNamespace(bot=SimpleNamespace(get_file=AsyncMock(return_value=tg_file)))
+    channel.send = AsyncMock()
+
+    def boom(*_args, **_kwargs):
+        raise sqlite3.OperationalError("synthetic history write failure")
+
+    monkeypatch.setattr("hearth_nb.channels.telegram.remember_channel_turn", boom)
+    message = SimpleNamespace(message_id=1, chat=SimpleNamespace(type="private"))
+    voice = SimpleNamespace(file_id="synthetic-voice", duration=2, file_size=len(audio))
+    asyncio.run(channel._process_inbound_voice(message, CHAT_ID, voice))
+
+    channel.send.assert_awaited_once()
+    assert channel.send.call_args.args[0].content == VOICE_EMPTY_TRANSCRIPT_REPLY
+    assert list((settings.data_dir / "inbound-tmp").iterdir()) == []

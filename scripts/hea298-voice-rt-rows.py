@@ -11,6 +11,7 @@ from pathlib import Path
 CASES = ("two_plus_two", "silence", "noise")
 AUDIO_EXTENSIONS = {".ogg", ".wav", ".oga", ".mp3", ".m4a"}
 MATH_TRANSCRIPT = re.compile(r"\b(?:two\s+plus\s+two|2\s+plus\s+2|2\s*\+\s*2)\b", re.I)
+MATH_ANSWER = re.compile(r"\b(?:four|4)\b", re.I)
 # Exact product reply, kept here so the checker needs only the standard library.
 NO_SPEECH_REPLY = (
     "I could not make out any speech in that voice note. "
@@ -18,7 +19,30 @@ NO_SPEECH_REPLY = (
 )
 
 
-def check_turn(db: Path, case: str, chat_id: int | None) -> None:
+def _parse_since(value: str):
+    from datetime import datetime
+
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed
+
+
+def _row_time(record: dict):
+    from datetime import datetime, timezone
+
+    raw = record.get("timestamp")
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        # Stored as local wall-clock time.
+        parsed = parsed.astimezone()
+    return parsed.astimezone(timezone.utc)
+
+
+def check_turn(db: Path, case: str, chat_id: int | None, since: str | None = None) -> None:
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
         if chat_id is None:
@@ -51,8 +75,27 @@ def check_turn(db: Path, case: str, chat_id: int | None) -> None:
             raise ValueError("user transcript does not mention two plus two")
         if not assistant["content"].strip():
             raise ValueError("assistant reply is empty")
-    elif assistant["content"] != NO_SPEECH_REPLY:
-        raise ValueError("assistant reply does not match the no-speech reply")
+        elif not MATH_ANSWER.search(assistant["content"]):
+            raise ValueError("assistant reply does not contain the answer four")
+    else:
+        if assistant["content"] != NO_SPEECH_REPLY:
+            raise ValueError("assistant reply does not match the no-speech reply")
+        # No-speech turns store an empty user row (the transcript is dropped).
+        if user["content"].strip():
+            raise ValueError("no-speech user row is not empty")
+    if since is not None:
+        from datetime import timezone
+
+        cutoff = _parse_since(since)
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.astimezone()
+        cutoff = cutoff.astimezone(timezone.utc)
+        for record in (user, assistant):
+            when = _row_time(record)
+            if when is None:
+                raise ValueError("stored row has no readable timestamp")
+            if when < cutoff:
+                raise ValueError("stored pair is older than --since (stale rows)")
 
 
 def parse_check(value: str) -> tuple[str, Path, Path | None]:
@@ -70,6 +113,9 @@ def main() -> int:
     parser.add_argument("--chat-id", type=int, help="Telegram chat ID (applies to every check)")
     parser.add_argument("--data-dir", type=Path, help="lane data directory holding inbound-tmp")
     parser.add_argument("--check", type=parse_check, action="append", metavar="CASE=DB[:DATA_DIR]")
+    parser.add_argument(
+        "--since", help="ISO time; fail if the stored pair was written before it (guards against stale rows)"
+    )
     args = parser.parse_args()
     if args.check:
         if args.db is not None or args.case is not None or args.data_dir is not None:
@@ -89,7 +135,7 @@ def main() -> int:
             db = db.expanduser().resolve()
             if data_dir is None:
                 data_dir = db.parent.parent if db.parent.name == "nb" else db.parent
-            check_turn(db, case, args.chat_id)
+            check_turn(db, case, args.chat_id, args.since)
             inbound = data_dir.expanduser() / "inbound-tmp"
             audio_count = sum(
                 path.suffix.lower() in AUDIO_EXTENSIONS and path.is_file()
