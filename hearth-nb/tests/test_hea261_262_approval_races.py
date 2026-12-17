@@ -138,7 +138,8 @@ def test_hea262_telegram_calendar_yes_cannot_claim_delivered_replacement(
     path = tmp_path / "hearth.db"
     gate = ApprovalGate(PendingApprovalStore(path))
     calendar = _request_calendar(gate, "Synthetic standup")
-    assert gate.mark_confirm_delivered(calendar.action_id, chat_id=CHAT_ID, user_id=USER_ID)
+    # The yes (reply_to_message_id=99) replies to the delivered confirm, so record its message id.
+    assert gate.mark_confirm_delivered(calendar.action_id, chat_id=CHAT_ID, user_id=USER_ID, message_ids=[99])
     calendar_executor = Mock(return_value="Event created.")
     send_executor = Mock(return_value="Email sent.")
     gate.register_executor("create_event", calendar_executor)
