@@ -315,17 +315,18 @@ def test_browser_submit_span_cannot_authorize_outside_host(monkeypatch, tmp_path
     def _past_guard(*args, **kwargs):
         raise OSError("past egress guard")
 
-    monkeypatch.setattr(egress_enforce_mod, "_orig_create_connection", _past_guard)
     try:
-        assert not user_egress_tool_allowed("browser_submit")
-        assert not ipc_tool_span_valid("browser_submit")
-        entered = False
-        with pytest.raises(ValueError, match="bad"):
-            with user_egress_tool("browser_submit", declared_hosts=("outside.example",)):
-                entered = True
+        with monkeypatch.context() as guard:
+            guard.setattr(egress_enforce_mod, "_orig_create_connection", _past_guard)
+            assert not user_egress_tool_allowed("browser_submit")
+            assert not ipc_tool_span_valid("browser_submit")
+            entered = False
+            with pytest.raises(ValueError, match="bad"):
+                with user_egress_tool("browser_submit", declared_hosts=("outside.example",)):
+                    entered = True
+                    socket.create_connection(("outside.example", 443), timeout=0.01)
+            assert not entered
+            with pytest.raises(egress_enforce_mod.EgressRefusedError):
                 socket.create_connection(("outside.example", 443), timeout=0.01)
-        assert not entered
-        with pytest.raises(egress_enforce_mod.EgressRefusedError):
-            socket.create_connection(("outside.example", 443), timeout=0.01)
     finally:
         uninstall_egress_enforce_for_tests()

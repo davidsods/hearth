@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
+from unittest.mock import patch
 
 from hearth_nb.tools import shortcuts as shortcuts_mod
 
@@ -41,6 +43,11 @@ class _EvalShortcutsRunner:
 
 _RUNNER: _EvalShortcutsRunner | None = None
 _MULTITURN_PATCHED = False
+
+
+def shortcut_fixture_uses_mock(meta: Mapping[str, Any]) -> bool:
+    return bool(meta.get("shortcuts_eval_fixture") and meta.get("mock_reply") is not None
+                and not meta.get("mock_call_tools"))
 
 
 def ensure_shortcuts_eval_multiturn_allowed() -> None:
@@ -130,15 +137,32 @@ def install_shortcuts_eval_run_turn_hook() -> None:
     _orig_run_turn = runner.EvalRuntime.run_turn
 
     async def _wrapped_run_turn(self, chat_id: str, prompt: str, *, inbound_document: Any | None = None):
+        if _RUNNER is None:
+            return await _orig_run_turn(self, chat_id, prompt, inbound_document=inbound_document)
         expanded = _expand_prompt_placeholders(prompt, chat_id=str(chat_id))
-        if _RUNNER is not None:
+        track_approval = bool(_RUNNER._meta.get("shortcuts_eval_track_approval_id"))
+        if track_approval:
             bound_out = _try_bound_shortcut_approval_reply(str(chat_id), expanded)
             if bound_out is not None:
                 self.memory.append_message(chat_id, "user", expanded)
                 self.memory.append_message(chat_id, "assistant", bound_out.reply)
                 return bound_out
-        out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
-        _remember_shortcut_approval_id(str(chat_id))
+        config = self.config
+        if config.test_model is not None and shortcut_fixture_uses_mock(_RUNNER._meta):
+            from hearth_nb_dev.eval.nb_mock_replay import arm_in_process_recorded_reply, reset_in_process_recorded_reply
+
+            token = arm_in_process_recorded_reply({**_RUNNER._meta, "nb_recorded_reply": True})
+            self.config = replace(config, test_model=None)
+            try:
+                with patch.dict(os.environ, {"HEARTH_DATA_DIR": str(self.db_path.parent / "nb-shortcuts")}):
+                    out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
+            finally:
+                self.config = config
+                reset_in_process_recorded_reply(token)
+        else:
+            out = await _orig_run_turn(self, chat_id, expanded, inbound_document=inbound_document)
+        if track_approval:
+            _remember_shortcut_approval_id(str(chat_id))
         return out
 
     runner.EvalRuntime.run_turn = _wrapped_run_turn  # type: ignore[method-assign]
@@ -147,12 +171,7 @@ def install_shortcuts_eval_run_turn_hook() -> None:
 
 
 def clear_shortcuts_eval_run_turn_hook() -> None:
-    global _HOOK_INSTALLED, _LAST_APPROVAL_ID
-    import hearth_daemon.eval.runner as runner
-
-    if getattr(runner.EvalRuntime, "_hearth_shortcuts_eval_wrap", False):
-        # restore original by reinstalling nb mock (same as other fixtures)
-        _HOOK_INSTALLED = False
+    global _LAST_APPROVAL_ID
     _LAST_APPROVAL_ID = ""
 
 
@@ -167,7 +186,7 @@ def apply_shortcuts_eval_fixture(meta: Mapping[str, Any] | None) -> bool:
     _RUNNER = _EvalShortcutsRunner(meta)
     shortcuts_mod.set_shortcuts_runner_for_tests(_RUNNER)
     ensure_shortcuts_eval_multiturn_allowed()
-    if meta.get("shortcuts_eval_track_approval_id"):
+    if meta.get("shortcuts_eval_track_approval_id") or shortcut_fixture_uses_mock(meta):
         install_shortcuts_eval_run_turn_hook()
     return True
 

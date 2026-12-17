@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sys
 from abc import ABC, abstractmethod
@@ -10,7 +11,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
+from uuid import uuid4
 
+from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, FormSnapshot, _digest
 from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
 from hearth_nb.browser.evidence import (
@@ -31,6 +34,7 @@ from hearth_nb.browser.route_policy import (
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
 from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
@@ -39,6 +43,50 @@ _MAX_PAGE_BYTES = 2_000_000
 _MAX_PAGE_LINKS = 40
 
 _TEST_BACKEND: BrowserBackend | None = None
+
+# Capture and compare in the same browser task as the mutation. The document
+# handle becomes unusable on replacement, even when the new URL is identical.
+_ACTION_DOM = """(doc, {target, expected, kind, value}) => {
+    const nodes = doc.querySelectorAll(target);
+    if (doc !== document || nodes.length !== 1) return null;
+    const el = nodes[0], form = el.form || el.closest('form');
+    const submitter = el.form && ['submit', 'image'].includes(el.type) ? el : null;
+    const method = (submitter?.getAttribute('formmethod') || form?.method || 'GET').toUpperCase();
+    const url = new URL(submitter?.hasAttribute('formaction')
+        ? submitter.formAction : form ? form.action : el.href || doc.URL, doc.baseURI);
+    const fields = form ? [...(submitter ? new FormData(form, submitter) : new FormData(form))] : [];
+    if (fields.some(([, value]) => typeof value !== 'string') ||
+        (form && ((submitter?.getAttribute('formtarget') || form.target || '_self') !== '_self' ||
+        (submitter?.getAttribute('formenctype') || form.enctype) !== 'application/x-www-form-urlencoded' ||
+        !['GET', 'POST'].includes(method)))) return null;
+    const payload = new URLSearchParams(fields).toString();
+    const request = new URL(url); request.hash = '';
+    if (form && method === 'GET') request.search = payload;
+    const ids = doc.__hearthActionIds ??= {next: 0, elements: new WeakMap()};
+    if (!ids.elements.has(el)) ids.elements.set(el, ++ids.next);
+    const facts = {page: doc.URL, html: doc.documentElement.outerHTML, tag: el.localName, id: ids.elements.get(el),
+        attrs: [...el.attributes].map(a => [a.name, a.value]), value: el.value ?? '', label: el.textContent,
+        form: form ? [url.href, method, fields] : null, href: el.href || null,
+        request: [request.href, method, method === 'POST' ? payload : null],
+        inert: !form && el.localName === 'a' && !el.closest('button,label') &&
+            !doc.querySelector('base,meta[http-equiv]') && el.getAttribute('href')?.startsWith('#') &&
+            !!doc.getElementById(el.getAttribute('href').slice(1))};
+    if (!expected) return facts;
+    if (JSON.stringify(facts) !== JSON.stringify(expected)) return false;
+    if (kind === 'fill') {
+        if (!el.name || el.disabled || el.readOnly ||
+            !['text', 'search', 'email', 'tel', 'url', 'password', 'textarea'].includes(el.type)) return false;
+        const copy = el.cloneNode();
+        copy.value = value;
+        if (copy.value !== value) return false;
+        el.value = value;
+        return true;
+    }
+    if (kind === 'submit' && form) HTMLFormElement.prototype.requestSubmit.call(form, submitter || undefined);
+    else if (kind === 'click') el.click();
+    else return false;
+    return true;
+}"""
 
 
 @dataclass
@@ -175,6 +223,48 @@ class PlaywrightBrowserBackend(BrowserBackend):
         self._popup_handler_installed = False
         self._primary_adopt_next_page = False
         self._profile_dir: Path | None = None
+        self._action_doc = None
+        self._action_request = None
+
+    async def action_snapshot(self, target: str) -> BrowserActionSnapshot | None:
+        if self.page is None or self._primary_page_closed():
+            return None
+        if self._action_doc is None:
+            self._action_doc = (await self._page.evaluate_handle("document"), uuid4().hex)
+        doc, identity = self._action_doc
+        facts = await doc.evaluate(_ACTION_DOM, {"target": target})
+        if not facts or facts["page"] != self.page.url:
+            return None
+        form = facts["form"]
+        element = ElementSnapshot(target, facts["tag"], tuple(map(tuple, facts["attrs"])),
+                                  FormSnapshot(form[0], form[1], tuple(map(tuple, form[2]))) if form else None,
+                                  label=facts["label"], navigation_url=facts["href"])
+        return BrowserActionSnapshot(facts["page"], _digest(facts), (element,), facts["inert"], identity)
+
+    async def perform_action(self, kind, args, expected) -> bool:
+        from hearth_nb.browser.actions import classify_action
+        from hearth_nb.egress_policy import user_egress_tool_allowed
+
+        read = classify_action(expected, kind, args["target"]) == "read"
+        if not read and not user_egress_tool_allowed(f"browser_{kind}"):
+            return False
+        doc, identity = self._action_doc
+        facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
+        if (self._action_request is not None or not facts or identity != expected.document_id
+                or _digest(facts) != expected.revision):
+            return False
+        href = facts["href"] or ""
+        external_link = href and href.partition("#")[0] != facts["page"].partition("#")[0]
+        network = not read and kind != "fill" and (facts["form"] or external_link)
+        result = asyncio.get_running_loop().create_future()
+        self._action_request = (facts["request"] if network else None, result)
+        try:
+            acted = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts})
+            if read and acted:
+                self.page = replace(self.page, url=self._page.url)
+            return bool(acted and (not network or await asyncio.wait_for(result, 10)))
+        finally:
+            self._action_request = None
 
     async def _ensure(self) -> str | None:
         if self._context is not None:
@@ -201,6 +291,8 @@ class PlaywrightBrowserBackend(BrowserBackend):
                 "accept_downloads": False,
                 "service_workers": "block",
             }
+            if nb_browser_actions_enabled():
+                launch_kwargs["java_script_enabled"] = False
             proxy_url = egress_http_proxy_url()
             if proxy_url is not None:
                 launch_kwargs["proxy"] = {"server": proxy_url}
@@ -231,6 +323,21 @@ class PlaywrightBrowserBackend(BrowserBackend):
             return
 
         async def _route(route: Any, request: Any) -> None:
+            if self._action_request is not None:
+                expected, result = self._action_request
+                if (not result.done() and expected == [request.url, request.method, request.post_data]
+                        and request.is_navigation_request() and request.frame is self._page.main_frame):
+                    self._action_request = (None, result)
+                    try:
+                        response = await route.fetch(max_redirects=0, max_retries=0, timeout=8_000)
+                        if not result.done():
+                            result.set_result(response.ok)
+                        await response.dispose()
+                    finally:
+                        await route.fulfill(status=204, body="")  # Keep the originating document.
+                else:
+                    await route.abort("blockedbyclient")
+                return
             await dispatch_browser_route(
                 route,
                 request,
@@ -329,6 +436,9 @@ class PlaywrightBrowserBackend(BrowserBackend):
         raise last_exc
 
     async def open_url(self, url: str, *, tool: str, scope: BrowserHostScope) -> BrowserPageState | str:
+        if self._action_doc is not None:
+            await self._action_doc[0].dispose()
+            self._action_doc = None
         self._active_tool = tool
         self._scope = scope
         success = False
@@ -448,6 +558,7 @@ class PlaywrightBrowserBackend(BrowserBackend):
             self._playwright = None
             self._page = None
             self.page = None
+            self._action_doc = None
             self._route_policy_installed = False
             self._popup_handler_installed = False
             self._primary_adopt_next_page = False

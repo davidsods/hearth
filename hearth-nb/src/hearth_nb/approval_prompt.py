@@ -270,6 +270,10 @@ def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str)
     if pending.action_type == "run_shortcut":
         return deliver_pending_shortcut_confirm(gate, chat_id, reply)
     stored = str(pending.payload.get("confirm_prompt") or "").strip()
+    from hearth_nb.flags import BROWSER_ACTION_TOOLS
+
+    if stored and pending.action_type in BROWSER_ACTION_TOOLS:
+        return stored
     prompt = stored or format_gate_approval_prompt(pending)
     text = reply or ""
     if prompt and prompt not in text:

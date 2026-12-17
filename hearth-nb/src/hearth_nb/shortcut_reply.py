@@ -170,6 +170,12 @@ def mark_confirm_delivered_after_send(
     """Record confirm delivery only when the outbound send carried the confirm or its buttons."""
     if not approval_id:
         return
+    from hearth_nb.flags import BROWSER_ACTION_TOOLS, nb_browser_actions_enabled
+
+    pending = gate.get_pending(chat_id) if nb_browser_actions_enabled() else None
+    if pending and pending.action_type in BROWSER_ACTION_TOOLS:
+        if pending.action_id != approval_id or not outbound_reply_shows_pending_confirm(gate, chat_id, sent_text):
+            return
     if sent_text or buttons:
         from hearth_nb.channels.telegram_confirm import callback_proves_confirm_delivery
 
@@ -219,4 +225,5 @@ def mark_confirm_delivered_for_outbound_reply(
         chat_id,
         pending.action_id,
         user_id=user_id or pending.user_id or current_approval_user_id(chat_id),
+        sent_text=reply,
     )

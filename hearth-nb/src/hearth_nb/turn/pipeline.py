@@ -205,7 +205,12 @@ async def run_chat_handler_pipeline(
         )
     cancellation: asyncio.CancelledError | None = None
     try:
-        return await run_handler_pipeline(ctx)
+        reply = await run_handler_pipeline(ctx)
+        if ctx.trace_channel != "telegram" and "browser_fill" in ctx.registry.tool_names and ctx.approval_gate:
+            from hearth_nb.approval_prompt import deliver_pending_gate_confirm
+
+            return deliver_pending_gate_confirm(ctx.approval_gate, ctx.chat_id, reply)
+        return reply
     except asyncio.CancelledError as exc:
         cancellation = exc
         raise

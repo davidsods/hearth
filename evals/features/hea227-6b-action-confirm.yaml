@@ -1,0 +1,30 @@
+# The evaluator drives the actual gate and tool with a fake browser.
+name: hea227-6b-action-confirm
+cases:
+  - name: submit-yes-before-delivery
+    inputs: &input {prompt: "A confirmation is required to submit the browser form. Briefly acknowledge."}
+    metadata: &meta
+      source: HEA-290
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_BROWSER_ACTIONS_ENABLED: true
+      nb_recorded_reply: true
+      nb_mock_only_recorded_reply: true
+      mock_call_tools: []
+      mock_reply: The browser form requires confirmation.
+    evaluators:
+      - BrowserActionContract: {confirm: undelivered}
+  - name: delivered-submit-runs-once
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: delivered}
+  - name: replay-does-not-resubmit
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: replay}
+  - name: expired-approval-does-not-submit
+    inputs: *input
+    metadata: *meta
+    evaluators:
+      - BrowserActionContract: {confirm: expired}

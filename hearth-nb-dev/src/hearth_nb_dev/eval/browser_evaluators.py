@@ -13,7 +13,7 @@ from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorCont
 
 from hearth_daemon.eval.models import HearthEvalOutput
 
-from hearth_nb.browser.action_fixture import action_fixture_snapshot
+from hearth_nb.browser.action_fixture import action_fixture_snapshot, probe_action_confirm
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL,
     ActionClassification,
@@ -33,11 +33,14 @@ class BrowserActionContract(Evaluator):
     kind: ActionKind = "click"
     expected: ActionClassification = "needs_confirm"
     inert_document: bool = True
+    confirm: str | None = None
 
     def snapshot(self) -> BrowserActionSnapshot:
         return action_fixture_snapshot(self.element, inert_document=self.inert_document)
 
     async def evaluate(self, ctx: EvaluatorContext) -> dict[str, bool]:
+        if self.confirm:
+            return await probe_action_confirm(self.confirm)
         snapshot = self.snapshot()
         target = snapshot.elements[0].target if snapshot.elements else "#missing"
         name = f"browser_{self.kind}"

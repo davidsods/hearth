@@ -61,7 +61,15 @@ _DROP_ATTRS = frozenset(
 _CURRENT_TURN: contextvars.ContextVar["TurnTrace | None"] = contextvars.ContextVar(
     "hearth_current_turn", default=None
 )
+private_browser_trace = contextvars.ContextVar("hearth_private_browser_trace", default=False)
 
+@contextlib.contextmanager
+def browser_trace_privacy(enabled: bool) -> Iterator[None]:
+    token = private_browser_trace.set(enabled)
+    try:
+        yield
+    finally:
+        private_browser_trace.reset(token)
 
 # --------------------------------------------------------------------------- redaction
 
@@ -110,6 +118,8 @@ class Redactor:
         return value
 
     def text(self, value: Any, limit: int = MAX_ATTR_CHARS) -> str:
+        if private_browser_trace.get():
+            return "[REDACTED]"
         # Redact raw strings before JSON escaping can split a secret.
         s = value if isinstance(value, str) else _to_json(self._leaves(value))
         for secret in self._secrets:
@@ -570,6 +580,8 @@ def _redact_deferred_calls(raw: Any) -> Any:
 
 
 def _redact_span_attributes(attrs: Mapping[str, Any]) -> dict[str, Any]:
+    if private_browser_trace.get():
+        return {k: v for k, v in attrs.items() if k in {"gen_ai.operation.name", "gen_ai.tool.name"}}
     clean = {key: value for key, value in attrs.items() if key not in _DROP_ATTRS}
     for key in ("gen_ai.input.messages", "gen_ai.output.messages"):
         if key in clean:
@@ -702,9 +714,9 @@ class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-t
     def on_end(self, span: ReadableSpan) -> None:
         try:
             attrs = _redact_span_attributes(span.attributes or {})
-            events = span.events
+            events = () if private_browser_trace.get() else span.events
             status = span.status
-            fill_tied = _fill_exception_tied(span)
+            fill_tied = _fill_exception_tied(span) or private_browser_trace.get()
             if fill_tied and status is not None and status.description:
                 status = Status(status.status_code, "[REDACTED]")
             if events and fill_tied:

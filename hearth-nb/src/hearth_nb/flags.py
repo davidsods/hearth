@@ -445,6 +445,9 @@ def goals_enabled() -> bool:
     return flag_env_value("HEARTH_NB_GOALS_ENABLED")
 
 
+BROWSER_ACTION_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
+
+
 def nb_browser_actions_enabled() -> bool:
     return flag_env_value("HEARTH_NB_BROWSER_ENABLED") and flag_env_value("HEARTH_NB_BROWSER_ACTIONS_ENABLED")
 

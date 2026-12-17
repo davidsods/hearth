@@ -200,12 +200,14 @@ def install_nb_engine_gap_overrides() -> None:
         return _orig_allowed(meta, parsed, label)
 
     def nb_engine_gap_reason(*, case_inputs: Any, case_metadata: Any, config: Any) -> str | None:
+        from hearth_nb_dev.eval.shortcuts_fixture import shortcut_fixture_uses_mock
+
         meta = case_metadata if isinstance(case_metadata, dict) else {}
         patched = config
         if (
             config.engine == "nb"
             and config.test_model is not None
-            and meta.get("nb_recorded_reply")
+            and (meta.get("nb_recorded_reply") or shortcut_fixture_uses_mock(meta))
             and meta.get("mock_reply") is not None
         ):
             patched = SimpleNamespace(

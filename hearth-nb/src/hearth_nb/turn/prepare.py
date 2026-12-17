@@ -10,7 +10,8 @@ from typing import Any
 from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 
-from hearth_nb.approvals import ApprovalGate
+from hearth_nb.approvals import ApprovalGate, current_approval_user_id
+from hearth_nb.flags import BROWSER_ACTION_TOOLS, nb_browser_actions_enabled
 from hearth_nb.integrity_hook import TurnIntegrityState
 from hearth_nb.reminders.runtime import (
     ReminderTurnContext,
@@ -21,6 +22,7 @@ from hearth_nb.reminders.runtime import (
 )
 from hearth_nb.skill_turn import augment_turn_route_for_enabled_skill
 from hearth_nb.thread_history import ThreadHistory
+from hearth_nb.tools.gated import dispatch_approval_reply
 from hearth_nb.turn.context import TurnContext
 from hearth_nb.turn_policy import TurnRoute
 
@@ -72,12 +74,13 @@ async def prepare_turn_context(
             or nb_apple_reminders_enabled()
             or nb_calendar_write_enabled()
             or persisted_approvals_enabled()
+            or nb_browser_actions_enabled()
         ):
             from hearth_nb.channels.telegram_approvals import approval_gate_for
 
             approval_gate = approval_gate_for(settings)
     if approval_gate is not None:
-        from hearth_nb.approvals import current_approval_user_id, parse_bound_confirmation
+        from hearth_nb.approvals import parse_bound_confirmation
 
         parsed_bound = parse_bound_confirmation(user_text)
         if parsed_bound is not None and parsed_bound[1] is not None:
@@ -102,7 +105,7 @@ async def prepare_turn_context(
                     _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
                 )
             else:
-                bound_reply = approval_gate.handle_user_reply(
+                bound_reply = await dispatch_approval_reply(approval_gate.handle_user_reply,
                     chat_id,
                     user_text,
                     user_id=str(user_id or current_approval_user_id(chat_id)),
@@ -132,8 +135,6 @@ async def prepare_turn_context(
                 )
                 return ctx, bound_reply, redact_send_history, None
     if approval_gate is not None and approval_gate.has_pending(chat_id):
-        from hearth_nb.approvals import current_approval_user_id
-
         pending_before = approval_gate.get_pending(chat_id)
         send_approval_turn = (
             pending_before is not None
@@ -211,7 +212,7 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, reask, send_approval_turn, None
-        pending_reply = approval_gate.handle_user_reply(
+        pending_reply = await dispatch_approval_reply(approval_gate.handle_user_reply,
             chat_id, user_text, user_id=approval_user
         )
         if pending_reply is not None:
@@ -413,6 +414,14 @@ async def prepare_turn_context(
             turn_route = await hearth_app.resolve_turn_route(
                 user_text, settings, reply_target_text=reply_target_text
             )
+    if nb_browser_actions_enabled() and not (doc_view or file_context):
+        pending = approval_gate.get_pending(chat_id) if approval_gate else None
+        if (pending and pending.action_type in BROWSER_ACTION_TOOLS
+                or re.search(r"\bbrowser_(?:click|fill|submit)\b|\bbrowser\b.*\b(?:click|fill|submit)\b"
+                             r"|\b(?:click|fill|submit)\b.*\bbrowser\b", user_text, re.I)):
+            from hearth_nb.tool_prepare import BROWSER_READ_INTENT_TOOLS
+
+            turn_route = TurnRoute(tool_allowlist=BROWSER_READ_INTENT_TOOLS | BROWSER_ACTION_TOOLS)
     from hearth_nb.documents.pipeline import (
         document_text_tool_route,
         document_turn_route,
@@ -464,8 +473,8 @@ async def prepare_turn_context(
         "on",
     }:
         from hearth_nb.browser.runtime import begin_browser_turn
-
-        begin_browser_turn(user_text, page_observations=state.page_observations)
+        begin_browser_turn(user_text, page_observations=state.page_observations,
+                           approval_key=(approval_gate, chat_id, user_id or current_approval_user_id(chat_id)))
     from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
     undo_immediate = complete_undo_immediate_reply(

@@ -54,6 +54,14 @@ def bind_agent_event_loop(loop: asyncio.AbstractEventLoop | None) -> contextvars
     return _AGENT_LOOP.set(loop)
 
 
+async def dispatch_approval_reply(handler, *args, **kwargs):
+    from hearth_nb.flags import nb_browser_actions_enabled
+
+    if nb_browser_actions_enabled():
+        return await asyncio.to_thread(handler, *args, **kwargs)
+    return handler(*args, **kwargs)
+
+
 _UNTRUSTED_HEARTH_TOOL_KEYS = frozenset({
     "_hearth_chat_id",
     "_hearth_user_turn_text",
@@ -102,6 +110,11 @@ class ApprovalGatedTool(Tool):
     @property
     def parameters(self) -> dict[str, Any]:
         return self._inner.parameters
+
+    def validate_params(self, params: dict[str, Any]) -> list[str]:
+        if hasattr(self._inner, "execute_with_gate"):
+            return self._inner.validate_params(params)
+        return super().validate_params(params)
 
     def _impact_for(self, kwargs: dict[str, Any]) -> ImpactTag | None:
         if self._inner.name == "run_shortcut":
@@ -191,6 +204,8 @@ class ApprovalGatedTool(Tool):
     async def execute(self, **kwargs: Any) -> ToolResult:
         from hearth_nb.channels.telegram_progress import notify_telegram_tool_start
 
+        if hasattr(self._inner, "execute_with_gate"):
+            return await self._inner.execute_with_gate(self._gate, self._chat_id, kwargs)
         kwargs = dict(kwargs)
         self._inject_server_hearth_kwargs(kwargs)
         await notify_telegram_tool_start(self._inner.name)

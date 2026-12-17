@@ -15,12 +15,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
+from hearth_nb.flags import BROWSER_ACTION_TOOLS
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection, resolve_hearth_db_path
 from hearth_nb.store.migrate import apply_migrations
 
 _LEGACY_TABLE = "pending_approvals"
 CALENDAR_APPROVAL_TOOLS = frozenset({"create_event", "update_event"})
-PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message"}
+PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message"} | BROWSER_ACTION_TOOLS
 SEND_APPROVAL_TTL_SECONDS = 300
 _SEND_APPROVAL_TTL_KEY = "send_approval_ttl_seconds"
 
@@ -280,7 +281,8 @@ class ApprovalsStore:
         """Invalidate persisted-only approvals before saving a legacy request."""
         with self._lock, self._conn:
             self._conn.execute(
-                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?,?)",
+                "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN ("
+                + ",".join("?" for _ in PERSISTED_ONLY_APPROVAL_TOOLS) + ")",
                 (
                     ApprovalStatus.DENIED.value,
                     str(chat_id),
@@ -575,6 +577,8 @@ class ApprovalsStore:
             if row.status == ApprovalStatus.APPROVED.value:
                 return "in_flight", row
             if row.status != ApprovalStatus.PENDING.value:
+                return "gone", row
+            if row.tool in BROWSER_ACTION_TOOLS and not row.extra.get("confirm_delivered_at"):
                 return "gone", row
             if row.tool == "send_outbound_message" and not send_executor_available:
                 return "send_unavailable", row

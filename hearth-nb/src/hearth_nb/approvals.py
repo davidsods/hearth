@@ -29,7 +29,7 @@ from hearth_nb.approvals_store import (
     ClaimKind,
     approval_deadline_elapsed,
 )
-from hearth_nb.flags import flag_env_value
+from hearth_nb.flags import BROWSER_ACTION_TOOLS, flag_env_value, nb_browser_actions_enabled
 from hearth_nb.store.db import lookup_hearth_handle, open_hearth_connection
 from hearth_nb.store.migrate import apply_migrations
 
@@ -158,7 +158,7 @@ def approvable_tool_names() -> frozenset[str]:
     from hearth_nb.tools.tool_impact import TOOL_IMPACT_BY_NAME
 
     gated_tags = {ImpactTag.DESTRUCTIVE.value, ImpactTag.OUTBOUND.value}
-    return frozenset(
+    return (BROWSER_ACTION_TOOLS if nb_browser_actions_enabled() else frozenset()) | frozenset(
         name
         for name, tag in TOOL_IMPACT_BY_NAME.items()
         if tag in gated_tags
@@ -166,6 +166,8 @@ def approvable_tool_names() -> frozenset[str]:
 
 
 def uses_bound_approval_id(action_type: str) -> bool:
+    if action_type in BROWSER_ACTION_TOOLS:
+        return nb_browser_actions_enabled()
     if _organize_binding(action_type) or action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
         return True
     if persisted_approvals_enabled():
@@ -253,7 +255,7 @@ def should_block_undelivered_confirm(
 
 def _side_store_binding(action_type: str) -> bool:
     """Tools that use the shared persisted ApprovalsStore with the global flag off."""
-    return action_type == "send_outbound_message" or _legacy_bound_reply(action_type)
+    return action_type in BROWSER_ACTION_TOOLS | {"send_outbound_message"} or _legacy_bound_reply(action_type)
 
 
 def _approval_prompt_text(
@@ -574,6 +576,8 @@ class ApprovalGate:
         if self._organize_store is not None:
             row = self._organize_store.get_pending_for_chat(str(chat_id))
             if row is not None and row.status == ApprovalStatus.PENDING.value:
+                if row.tool in BROWSER_ACTION_TOOLS and not nb_browser_actions_enabled():
+                    return None
                 if _side_store_binding(row.tool):
                     return self._pending_from_row(row)
         if not self._persisted:
@@ -687,7 +691,7 @@ class ApprovalGate:
         ):
             current = self.get_pending(chat_id)
             return _shortcut_confirm_reply(current) if current is not None else _FORGED_MESSAGE
-        if not send:
+        if not send and pending.action_type not in BROWSER_ACTION_TOOLS:
             stored_mid = str(pending.payload.get("confirm_message_id") or "").strip()
             if stored_mid and (message_id is None or str(message_id) != stored_mid):
                 return _FORGED_MESSAGE
@@ -846,8 +850,12 @@ class ApprovalGate:
                 store=store,
             )
         if action_type in PERSISTED_ONLY_APPROVAL_TOOLS:
+            if action_type in BROWSER_ACTION_TOOLS and not nb_browser_actions_enabled():
+                return "Browser actions are disabled."
             store = self._approval_store_for(action_type)
             if store is None:
+                if action_type in BROWSER_ACTION_TOOLS:
+                    return "I can't save an approval for that browser action."
                 if action_type == "send_outbound_message":
                     return "I can't save a send approval right now. I did not send anything."
                 return "I can't save a calendar approval right now. I did not change your calendar."
@@ -979,7 +987,7 @@ class ApprovalGate:
         body.pop("_hearth_shortcut_approved", None)
         uid = str(user_id or current_approval_user_id(chat_id))
         tool_args = _tool_args_from_payload(body)
-        if action_type == "apple_reminders_add":
+        if action_type in BROWSER_ACTION_TOOLS | {"apple_reminders_add"}:
             description = summary
         else:
             description = approval_summary_for_gated_tool(action_type, tool_args) or summary
@@ -1028,7 +1036,7 @@ class ApprovalGate:
             from hearth_nb.calendar_write import _CALENDAR_APPROVAL_TTL_SECONDS
 
             ttl_seconds = _CALENDAR_APPROVAL_TTL_SECONDS
-        elif action_type == "send_outbound_message":
+        elif action_type in BROWSER_ACTION_TOOLS | {"send_outbound_message"}:
             ttl_seconds = SEND_APPROVAL_TTL_SECONDS
         approval_id = store.insert_pending(
             tool=action_type,
@@ -1053,6 +1061,7 @@ class ApprovalGate:
             reserve_apple_reminder_approval(approval_id)
         if (
             _organize_binding(action_type)
+            or action_type in BROWSER_ACTION_TOOLS
             or action_type == "apple_reminders_add"
             or action_type in CALENDAR_APPROVAL_TOOLS
         ):
@@ -1107,7 +1116,12 @@ class ApprovalGate:
         return self._executors[tool]
 
     def _run_executor(self, row: ApprovalRow) -> str:
-        executor = self._executor_for(row.tool)
+        if row.tool in BROWSER_ACTION_TOOLS:
+            from hearth_nb.browser.actions import _execute_claimed_action
+
+            executor = lambda _: _execute_claimed_action(self, row)
+        else:
+            executor = self._executor_for(row.tool)
         if executor is None:
             self._store.mark_executed(row.id, "")  # type: ignore[union-attr]
             raise RuntimeError(f"No executor for {row.tool!r}")
@@ -1246,6 +1260,8 @@ class ApprovalGate:
                 return row.outcome_message
             return _IN_FLIGHT_MESSAGE
         if kind == "replay" and row and row.outcome_message is not None:
+            if row.tool in BROWSER_ACTION_TOOLS:
+                return "That browser approval has already been used."
             return row.outcome_message
         if kind != "ok" or row is None:
             raise RuntimeError("No pending approval to execute")
@@ -1287,6 +1303,11 @@ class ApprovalGate:
         telegram_callback: bool = False,
     ) -> str | None:
         pending = self.get_pending(chat_id)
+        if pending is not None and pending.action_type in BROWSER_ACTION_TOOLS:
+            if pending.user_id != str(user_id or current_approval_user_id(chat_id)):
+                return _FORGED_MESSAGE
+            if parse_bound_confirmation(text) is None:
+                return None  # Let an edit produce a fresh plan and confirmation.
         if expected_approval_id is not None and (
             not expected_approval_id or pending is None or pending.action_id != expected_approval_id
         ):
@@ -1337,7 +1358,7 @@ class ApprovalGate:
                 parsed = parse_bound_confirmation(text)
                 if parsed is not None and parsed[1] is not None:
                     row = self._organize_store.get_by_id(parsed[1])
-                    if row is not None and row.tool == "send_outbound_message":
+                    if row is not None and row.tool in BROWSER_ACTION_TOOLS | {"send_outbound_message"}:
                         return _FORGED_MESSAGE
             return self._legacy_handle_user_reply(chat_id, pending, text, user_id=user_id)
         return self._persisted_handle_user_reply(chat_id, pending, text, user_id=user_id)
@@ -1457,6 +1478,10 @@ class ApprovalGate:
             return _stale_approval_reply(pending)
         row = self._store.get_by_id(approval_id)  # type: ignore[union-attr]
         if row is None:
+            return _FORGED_MESSAGE
+        if row.tool in BROWSER_ACTION_TOOLS and (
+            not nb_browser_actions_enabled() or row.chat_id != str(chat_id) or row.user_id != user_id
+        ):
             return _FORGED_MESSAGE
         if not approved:
             if pending is not None and approval_id == pending.action_id:
@@ -1661,6 +1686,8 @@ class ApprovalGate:
         return self._denied_copy(pending)
 
     def _denied_copy(self, pending: PendingAction) -> str:
+        if pending.action_type in BROWSER_ACTION_TOOLS:
+            return "Browser action cancelled."
         from hearth_nb.approval_outcome_reply import (
             approval_denied_reply_for_action,
             denied_reply_enabled,

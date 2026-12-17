@@ -297,6 +297,11 @@ def _guarded_create_connection(*args: Any, **kwargs: Any) -> socket.socket:
 
 
 def _declared_hosts_for_tool(tool: str, declared_hosts: Iterable[str] | None) -> frozenset[str]:
+    from hearth_nb.egress_policy import _APPROVED_BROWSER_EGRESS
+
+    approved_tool, host = _APPROVED_BROWSER_EGRESS.get()
+    if tool == approved_tool:
+        return frozenset({normalize_egress_host(host)})
     if tool == "search_web":
         return frozenset(SEARCH_WEB_BACKEND_HOSTS)
     hosts = {normalize_egress_host(h) for h in (declared_hosts or ()) if normalize_egress_host(h)}
@@ -402,6 +407,10 @@ def channel_enforce_context(
 
 
 def note_tool_redirect(tool: str, to_host: str) -> None:
+    from hearth_nb.flags import BROWSER_ACTION_TOOLS
+
+    if tool in BROWSER_ACTION_TOOLS:
+        return
     if not egress_enforce_enabled():
         return
     live = _ACTIVE_TOOL.get()

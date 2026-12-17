@@ -7,6 +7,7 @@ from contextlib import contextmanager
 
 from hearth_nb import tracing as trace_db
 from hearth_nb.fetch_relevance import bind_fetch_turn_context
+from hearth_nb.flags import BROWSER_ACTION_TOOLS, nb_browser_actions_enabled
 from hearth_nb.integrity_hook import HearthIntegrityHook
 from hearth_nb.tracing_hook import TracingHook
 from hearth_nb.turn.context import TurnContext
@@ -21,7 +22,8 @@ def trace_chat_turn(ctx: TurnContext) -> Iterator[trace_db.TurnTrace]:
     )
 
     trace_user_line = trace_user_message_for_privacy(ctx.user_text)
-    with trace_db.turn_trace(
+    private = nb_browser_actions_enabled() and not BROWSER_ACTION_TOOLS.isdisjoint(ctx.registry.tool_names)
+    with trace_db.browser_trace_privacy(private), trace_db.turn_trace(
         ctx.settings,
         source="hearth-nb",
         channel=ctx.trace_channel,

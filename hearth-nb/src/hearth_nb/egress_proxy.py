@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hearth_nb.egress_hosts import normalize_egress_host
+from hearth_nb.flags import BROWSER_ACTION_TOOLS, nb_browser_actions_enabled
 from hearth_nb.egress_proxy_permits import remove_legacy_permits_file
 from hearth_nb.egress_proxy_policy import ConnectVerdict
 from hearth_nb.egress_proxy_policy import evaluate_connect_destination
@@ -122,14 +123,22 @@ class PermitRegistry:
                 return f"tool:{span.name}"
             return f"channel:{span.name}"
 
-    def open_tool(self, span_id: str, tool: str, _requested: list[str]) -> bool:
-        if not ipc_tool_span_valid(tool):
+    def open_tool(self, span_id: str, tool: str, requested: list[str], *, claimed: bool = False) -> bool:
+        hosts = set()
+        if tool in BROWSER_ACTION_TOOLS:
+            if not claimed or not nb_browser_actions_enabled() or len(requested) != 1:
+                return False
+            host = normalize_egress_host(requested[0])
+            if not host:
+                return False
+            hosts.add(host)
+        elif claimed or not ipc_tool_span_valid(tool):
             return False
         with self._lock:
             if span_id in self._spans:
                 return False
             self._spans[span_id] = _SpanRecord(
-                span_id, "tool", tool, set(), time.monotonic()
+                span_id, "tool", tool, hosts, time.monotonic()
             )
         return True
 
@@ -154,7 +163,7 @@ class PermitRegistry:
             return False
         with self._lock:
             span = self._spans.get(span_id)
-            if span is None:
+            if span is None or span.name in BROWSER_ACTION_TOOLS:
                 return False
             span.redirect_hosts.add(label)
             return True
@@ -197,7 +206,9 @@ def evaluate_connect_for_proxy(hostname: str, port: int) -> ConnectVerdict:
         hostname,
         has_active_span=registry.has_active_span(),
         research_redirect_hosts=registry.active_redirect_hosts(research_redirect_tool_names()),
-        browser_redirect_hosts=registry.active_redirect_hosts(browser_redirect_tool_names()),
+        browser_redirect_hosts=registry.active_redirect_hosts(
+            browser_redirect_tool_names() | (BROWSER_ACTION_TOOLS if nb_browser_actions_enabled() else frozenset())
+        ),
     )
 
 
@@ -392,12 +403,13 @@ def _handle_permit_request(payload: dict[str, Any], *, authenticated: bool) -> d
         return {"ok": False, "error": "unauthorized"}
     registry = _get_registry()
     span_id = str(payload.get("span_id") or "")
-    if op == "open_tool":
+    if op in {"open_tool", "open_browser_action"}:
+        # Only the daemon's authenticated IPC carries a claimed action span.
         tool = str(payload.get("tool") or "")
         hosts = payload.get("hosts")
         if not isinstance(hosts, list):
             return {"ok": False, "error": "bad hosts"}
-        ok = registry.open_tool(span_id, tool, [str(item) for item in hosts])
+        ok = registry.open_tool(span_id, tool, [str(item) for item in hosts], claimed=op == "open_browser_action")
         return {"ok": ok}
     if op == "open_channel":
         channel = str(payload.get("channel") or "")

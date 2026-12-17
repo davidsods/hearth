@@ -87,6 +87,8 @@ from hearth_nb.channels.telegram_progress import (
     reset_telegram_turn_progress,
 )
 from hearth_nb import tracing as trace_db
+from hearth_nb.flags import BROWSER_ACTION_TOOLS
+from hearth_nb.tools.gated import dispatch_approval_reply
 
 logger = logging.getLogger(__name__)
 
@@ -568,7 +570,8 @@ class HearthTelegramChannel(TelegramChannel):
             if parsed is not None:
                 approved, approval_id = parsed
                 gate = approval_gate_for(self._settings)
-                reply = gate.handle_approval_callback(
+                reply = await dispatch_approval_reply(
+                    gate.handle_approval_callback,
                     chat_id=str(chat_id),
                     user_id=tapping_user,
                     approved=approved,
@@ -1237,6 +1240,7 @@ async def _deliver_turn_body(
             )
         )
         pending_before = gate.get_pending(chat_id)
+        browser_pending = pending_before is not None and pending_before.action_type in BROWSER_ACTION_TOOLS
         send_pending = (
             pending_before is not None
             and pending_before.action_type == "send_outbound_message"
@@ -1263,8 +1267,9 @@ async def _deliver_turn_body(
                 if pending_before is None:
                     if confirmation is not None and not uncertain_confirmation:
                         decision = _APPROVAL_CHANGED_MESSAGE
-                elif not send_pending or confirmation is not None:
-                    decision = gate.handle_user_reply(
+                elif (not send_pending or confirmation is not None) and not (browser_pending and uncertain_confirmation):
+                    decision = await dispatch_approval_reply(
+                        gate.handle_user_reply,
                         chat_id,
                         message.content,
                         user_id=approval_user_id,
@@ -1291,7 +1296,7 @@ async def _deliver_turn_body(
             )
             send_confirm = (
                 pending_for_confirm is not None
-                and pending_for_confirm.action_type == "send_outbound_message"
+                and pending_for_confirm.action_type in BROWSER_ACTION_TOOLS | {"send_outbound_message"}
             )
             try:
                 await channel.send(
@@ -1322,11 +1327,11 @@ async def _deliver_turn_body(
                 settings,
                 chat_id,
                 message.content,
-                decision,
+                "[Browser approval reply]" if browser_pending else decision,
                 redact_send_history=send_pending or approval_changed,
             )
             return
-        if not send_pending:
+        if not send_pending and not browser_pending:
             return
     if uncertain_confirmation:
         # chat() checks approvals again. A draft could have arrived in the meantime.
@@ -1411,7 +1416,7 @@ async def _deliver_turn_body(
     )
     send_confirm = (
         pending_for_confirm is not None
-        and pending_for_confirm.action_type == "send_outbound_message"
+        and pending_for_confirm.action_type in BROWSER_ACTION_TOOLS | {"send_outbound_message"}
     )
     heard = (meta or {}).get("voice_heard_for_note")
     if isinstance(heard, str) and heard.strip():

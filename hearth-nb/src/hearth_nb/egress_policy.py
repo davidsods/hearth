@@ -25,7 +25,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
-from hearth_nb.flags import flag_env_value
+from hearth_nb.flags import BROWSER_ACTION_TOOLS, flag_env_value, nb_browser_actions_enabled
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.egress_hosts import TELEGRAM_API_HOSTS
 from hearth_nb.egress_hosts import normalize_egress_host
@@ -62,8 +62,13 @@ LOCAL_ONLY_EGRESS_TOOLS = frozenset({
     "search_nearby",
 })
 TRACKED_EGRESS_TOOLS = USER_EGRESS_TOOLS | LOCAL_ONLY_EGRESS_TOOLS
+_APPROVED_BROWSER_EGRESS = contextvars.ContextVar("approved_browser_egress", default=("", ""))
+
+
 def user_egress_tool_allowed(tool: str) -> bool:
-    return tool in USER_EGRESS_TOOLS
+    return tool in USER_EGRESS_TOOLS or (
+        tool in BROWSER_ACTION_TOOLS and tool == _APPROVED_BROWSER_EGRESS.get()[0] and nb_browser_actions_enabled()
+    )
 
 
 def _tracked_egress_tool(tool: str) -> bool:
@@ -243,6 +248,8 @@ def log_tool_phase(
 
 
 def log_tool_redirect(tool: str, from_host: str, to_host: str) -> None:
+    if tool in BROWSER_ACTION_TOOLS:
+        return  # An approved action grants one destination for the whole span.
     if not user_egress_tool_allowed(tool):
         raise ValueError(f"bad tool redirect {tool!r}")
     call_id = current_tool_call_id()
@@ -358,6 +365,11 @@ def user_egress_tool(
     from hearth_nb.egress_enforce import tool_enforce_context
     from hearth_nb.research_fixture import research_fixture_active
 
+    if tool in BROWSER_ACTION_TOOLS:
+        if not user_egress_tool_allowed(tool):
+            raise ValueError(f"bad egress tool {tool!r}")
+        declared_hosts = (_APPROVED_BROWSER_EGRESS.get()[1],)
+
     # Fixture web calls keep the tool span without DNS pinning or a proxy permit.
     local_only = tool in {"search_web", "research_web_page"} and research_fixture_active()
     call_id = secrets.token_hex(8)
@@ -444,7 +456,7 @@ def _load_tool_spans(rows: Iterable[dict[str, object]]) -> dict[str, _ToolCallSp
             or not isinstance(tool, str)
             or not isinstance(call_id, str)
             or not isinstance(pid, int)
-            or not _tracked_egress_tool(tool)
+            or not (_tracked_egress_tool(tool) or (tool in BROWSER_ACTION_TOOLS and nb_browser_actions_enabled()))
             or ts is None
         ):
             continue

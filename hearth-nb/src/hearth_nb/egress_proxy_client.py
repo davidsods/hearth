@@ -179,6 +179,11 @@ def _send(payload: dict[str, object]) -> bool:
 
 
 def span_open_tool(span_id: str, tool: str, hosts: Iterable[str]) -> bool:
+    from hearth_nb.egress_policy import _APPROVED_BROWSER_EGRESS, user_egress_tool_allowed
+
+    approved_tool, host = _APPROVED_BROWSER_EGRESS.get()
+    if tool == approved_tool and user_egress_tool_allowed(tool):
+        return _send({"op": "open_browser_action", "span_id": span_id, "tool": tool, "hosts": [host]})
     return _send(
         {
             "op": "open_tool",
