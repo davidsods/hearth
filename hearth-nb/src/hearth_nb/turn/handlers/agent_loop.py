@@ -277,7 +277,7 @@ class AgentLoopHandler:
             else:
                 ctx.traced.final_reply = result.final_content
             ctx.traced.tools_invoked = list(tracing_hook.tools_invoked)
-        if not send_history_redact:
+        if not send_history_redact and not tracing_hook.browser_fill_private:
             if final.strip():
                 record_why_handler(self.name)
             pref_store = ctx.pref_setup.store if ctx.pref_setup is not None else None
@@ -289,7 +289,7 @@ class AgentLoopHandler:
                 doc_filename=ctx.doc_view.filename if ctx.doc_view is not None else None,
             )
         if result.final_content:
-            if not result.error:
+            if not result.error and not tracing_hook.browser_fill_private:
                 _remember_turn(
                     ctx.history,
                     ctx.user_text,

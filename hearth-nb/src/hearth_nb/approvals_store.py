@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -21,6 +22,11 @@ from hearth_nb.store.migrate import apply_migrations
 _LEGACY_TABLE = "pending_approvals"
 CALENDAR_APPROVAL_TOOLS = frozenset({"create_event", "update_event"})
 PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_message"}
+BROWSER_APPROVAL_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
+_NO_LEGACY_COPY_TOOLS = PERSISTED_ONLY_APPROVAL_TOOLS | BROWSER_APPROVAL_TOOLS
+BROWSER_APPROVAL_TTL = 300
+BROWSER_NOT_EXECUTED = "Browser action execution is not enabled yet. No action was run."
+_BROWSER_PLANS: dict[str, dict[str, Any]] = {}
 SEND_APPROVAL_TTL_SECONDS = 300
 _SEND_APPROVAL_TTL_KEY = "send_approval_ttl_seconds"
 
@@ -49,6 +55,14 @@ def default_approval_ttl_seconds() -> int:
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _browser_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _plan_hash(plan: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _iso(dt: datetime) -> str:
@@ -197,6 +211,8 @@ class ApprovalRow:
 
 
 def approval_deadline_elapsed(row: ApprovalRow) -> bool:
+    if row.tool in BROWSER_APPROVAL_TOOLS:
+        return _browser_now() >= _parse_iso(row.expires_at)
     if row.tool == "send_outbound_message":
         # A legacy copy can have the same TTL, but only the new insert path stamps it.
         if row.extra.get(_SEND_APPROVAL_TTL_KEY) != SEND_APPROVAL_TTL_SECONDS:
@@ -260,6 +276,7 @@ class ApprovalsStore:
         self._conn = conn
         self._lock = lock or threading.RLock()
         with self._lock:
+            conn.create_function("hearth_browser_now", 0, lambda: _browser_now().isoformat(timespec="microseconds"))
             _on_store_open(self._conn)
 
     def _legacy_clear_chat(self, chat_id: str, *, locked: bool = False) -> None:
@@ -279,6 +296,7 @@ class ApprovalsStore:
     def supersede_persisted_on_legacy_save(self, chat_id: str) -> Iterator[None]:
         """Invalidate persisted-only approvals before saving a legacy request."""
         with self._lock, self._conn:
+            self._supersede_browser(chat_id)
             self._conn.execute(
                 "UPDATE approvals SET status=? WHERE chat_id=? AND status=? AND tool IN (?,?,?)",
                 (
@@ -364,6 +382,7 @@ class ApprovalsStore:
         extra: dict[str, Any] | None = None,
         approval_id: str | None = None,
         ttl_seconds: int | None = None,
+        private_plan: dict[str, Any] | None = None,
     ) -> str:
         now = _utc_now()
         ttl = ttl_seconds if ttl_seconds is not None else default_approval_ttl_seconds()
@@ -372,7 +391,11 @@ class ApprovalsStore:
         extra_body.setdefault("confirm_shown", False)
         if tool == "send_outbound_message":
             extra_body[_SEND_APPROVAL_TTL_KEY] = ttl_seconds
-        with self._lock:
+        if private_plan is not None:
+            now, ttl = _browser_now(), BROWSER_APPROVAL_TTL
+            extra_body["plan_hash"] = _plan_hash(private_plan)
+        with self._lock, self._conn:
+            self._supersede_browser(chat_id)
             self._conn.execute(
                 "UPDATE approvals SET status=? WHERE chat_id=? AND status=?",
                 (ApprovalStatus.DENIED.value, str(chat_id), ApprovalStatus.PENDING.value),
@@ -387,7 +410,7 @@ class ApprovalsStore:
                     description,
                     impact,
                     created,
-                    _iso(now + timedelta(seconds=ttl)),
+                    (now + timedelta(seconds=ttl)).isoformat(timespec="microseconds" if private_plan is not None else "auto"),
                     str(chat_id),
                     str(user_id),
                     ApprovalStatus.PENDING.value,
@@ -395,7 +418,7 @@ class ApprovalsStore:
                     json.dumps(extra_body, sort_keys=True),
                 ),
             )
-            if tool in PERSISTED_ONLY_APPROVAL_TOOLS:
+            if tool in _NO_LEGACY_COPY_TOOLS:
                 self._legacy_clear_chat(str(chat_id), locked=True)
             else:
                 legacy_body = _legacy_payload(
@@ -413,8 +436,37 @@ class ApprovalsStore:
                     payload=legacy_body,
                     locked=True,
                 )
-            self._conn.commit()
+            if private_plan is not None:
+                _BROWSER_PLANS[token] = private_plan
+                timer = threading.Timer(ttl, _BROWSER_PLANS.pop, args=(token, None))
+                timer.daemon = True
+                timer.start()
         return token
+
+    def _supersede_browser(self, chat_id: str, approval_id: str | None = None) -> bool:
+        rows = self._conn.execute(
+            "UPDATE approvals SET status='denied', extra_json=json_set(extra_json, '$.invalidated_at', ?) "
+            "WHERE chat_id=? AND status='pending' AND tool IN (?,?,?) AND id=coalesce(?,id) RETURNING id",
+            (_browser_now().isoformat(timespec="microseconds"), str(chat_id), *BROWSER_APPROVAL_TOOLS, approval_id),
+        ).fetchall()
+        for (approval_id,) in rows:
+            _BROWSER_PLANS.pop(approval_id, None)
+        return bool(rows)
+
+    def browser_confirmation_id(self, chat_id: str, reply_to: int | None, *, replaced: bool = False) -> str | None:
+        if reply_to is not None:
+            predicate = "? IN (SELECT value FROM json_each(extra_json, '$.send_confirm_message_ids'))"
+        elif replaced:
+            predicate = "? IS NULL AND status IN ('denied','expired')"
+        else:
+            predicate = ("? IS NULL AND status='denied' AND expires_at>hearth_browser_now() "
+                         "AND json_extract(extra_json, '$.confirm_delivered_at') IS NOT NULL")
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT id FROM approvals WHERE chat_id=? AND tool IN (?,?,?) AND {predicate} ORDER BY rowid DESC LIMIT 1",
+                (str(chat_id), *BROWSER_APPROVAL_TOOLS, reply_to),
+            ).fetchone()
+        return str(row[0]) if row else None
 
     def get_by_id(self, approval_id: str) -> ApprovalRow | None:
         with self._lock:
@@ -495,15 +547,17 @@ class ApprovalsStore:
         delivered_at: str,
         message_ids: list[int] | None = None,
     ) -> bool:
-        with self._lock:
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             raw = self._conn.execute(
-                "SELECT extra_json, status, chat_id, user_id FROM approvals WHERE id=?",
+                "SELECT extra_json, status, chat_id, user_id, tool FROM approvals WHERE id=?",
                 (str(approval_id),),
             ).fetchone()
             if raw is None:
                 return False
+            browser = raw["tool"] in BROWSER_APPROVAL_TOOLS
             if (
-                str(raw["status"]) != ApprovalStatus.PENDING.value
+                (not browser and raw["status"] != ApprovalStatus.PENDING.value)
                 or str(raw["chat_id"]) != str(chat_id)
                 or str(raw["user_id"]) != str(user_id)
             ):
@@ -511,20 +565,24 @@ class ApprovalsStore:
             extra = json.loads(str(raw["extra_json"]))
             if not isinstance(extra, dict):
                 extra = {}
+            if browser:
+                if not message_ids or not user_id:
+                    return False
+                delivered_at = _browser_now().isoformat(timespec="microseconds")
             if not self.record_confirm_delivery(extra, delivered_at, message_ids):
                 return False
             cur = self._conn.execute(
-                "UPDATE approvals SET extra_json=? WHERE id=? AND status=? "
+                "UPDATE approvals SET extra_json=? WHERE id=? AND (status=? OR ?) "
                 "AND chat_id=? AND user_id=?",
                 (
                     json.dumps(extra, sort_keys=True),
                     str(approval_id),
                     ApprovalStatus.PENDING.value,
+                    browser,
                     str(chat_id),
                     str(user_id),
                 ),
             )
-            self._conn.commit()
             return cur.rowcount == 1
 
     def _expire_if_needed(self, row: ApprovalRow, *, locked: bool = False) -> ApprovalRow:
@@ -538,7 +596,8 @@ class ApprovalsStore:
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.EXPIRED.value, row.id, ApprovalStatus.PENDING.value),
             )
-            if row.tool not in PERSISTED_ONLY_APPROVAL_TOOLS:
+            _BROWSER_PLANS.pop(row.id, None)
+            if row.tool not in _NO_LEGACY_COPY_TOOLS:
                 self._legacy_clear_chat(row.chat_id, locked=True)
             self._conn.commit()
 
@@ -564,6 +623,8 @@ class ApprovalsStore:
                 "SELECT * FROM approvals WHERE id=?", (str(approval_id),)
             ).fetchone()
             if raw is None:
+                return "forged", None
+            if raw["tool"] in BROWSER_APPROVAL_TOOLS:
                 return "forged", None
             row = self._expire_if_needed(_row_from_sql(raw), locked=True)
             if row.chat_id != str(chat_id) or row.user_id != str(user_id):
@@ -598,6 +659,59 @@ class ApprovalsStore:
             self._conn.commit()
             approved = self.get_by_id(row.id)
             return "ok", approved
+
+    def claim_browser(
+        self, approval_id: str, chat_id: str, user_id: str, *, bound: bool, message_id: int | None,
+        reply_to_message_id: int | None,
+    ) -> str:
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            plan = _BROWSER_PLANS.get(approval_id)
+            try:
+                digest = _plan_hash(plan) if plan is not None else None
+            except (TypeError, ValueError):
+                digest = None
+            inbound = type(message_id) is int and message_id > 0
+            cur = self._conn.execute(
+                """UPDATE approvals SET status='claimed', outcome_message=?
+                   WHERE id=? AND chat_id=? AND user_id=? AND user_id<>'' AND status='pending' AND tool IN (?,?,?)
+                     AND expires_at>hearth_browser_now() AND json_extract(extra_json, '$.plan_hash')=?
+                     AND json_extract(extra_json, '$.confirm_delivered_at') IS NOT NULL
+                     AND json_extract(extra_json, '$.send_confirm_delivered_message_id')>0
+                     AND ? AND (? IN (SELECT value FROM json_each(extra_json, '$.send_confirm_message_ids'))
+                       OR (? IS NULL AND (? OR (?>json_extract(extra_json, '$.send_confirm_delivered_message_id')
+                       AND NOT EXISTS (SELECT 1 FROM approvals AS changed
+                         WHERE changed.chat_id=approvals.chat_id AND changed.status='denied'
+                           AND json_extract(changed.extra_json, '$.invalidated_at') IS NOT NULL
+                           AND (json_extract(changed.extra_json, '$.confirm_delivered_at') IS NOT NULL
+                                OR json_extract(changed.extra_json, '$.invalidated_at')>
+                                   json_extract(approvals.extra_json, '$.confirm_delivered_at')))))))""",
+                (BROWSER_NOT_EXECUTED, approval_id, chat_id, user_id, *BROWSER_APPROVAL_TOOLS,
+                 digest, inbound, reply_to_message_id, reply_to_message_id, bound, message_id),
+            )
+            if cur.rowcount == 1:
+                if bound:
+                    # Resolve ambiguity while retaining the old confirmations' reply targets.
+                    self._conn.execute(
+                        "UPDATE approvals SET extra_json=json_remove(extra_json, '$.invalidated_at') "
+                        "WHERE chat_id=? AND status='denied' AND json_extract(extra_json, '$.invalidated_at') IS NOT NULL",
+                        (chat_id,),
+                    )
+                _BROWSER_PLANS.pop(approval_id, None)
+                return BROWSER_NOT_EXECUTED
+            row = self.get_by_id(approval_id)
+            if row is None or row.chat_id != chat_id or row.user_id != user_id or not user_id:
+                return "That browser confirmation does not match the requesting sender."
+            row = self._expire_if_needed(row, locked=True)
+            if row.status == ApprovalStatus.EXPIRED.value:
+                return "That browser approval has expired. Request it again."
+            if row.status != ApprovalStatus.PENDING.value:
+                return "That browser approval is no longer pending. Request it again and reply yes:<id>."
+            if digest is None or digest != row.extra.get("plan_hash"):
+                return "That browser plan is missing or has changed. Reply no to cancel it, then request it again."
+            if not row.extra.get("confirm_delivered_at"):
+                return "That browser confirmation has not been delivered."
+            return f"Review the delivered browser confirmation and reply yes:{approval_id} through Telegram."
 
     def claim_latest_for_execution(
         self,
@@ -656,6 +770,10 @@ class ApprovalsStore:
                 return "gone", row
             if row.status != ApprovalStatus.PENDING.value:
                 return "gone", row
+            if row.tool in BROWSER_APPROVAL_TOOLS:
+                denied = self._supersede_browser(row.chat_id, row.id)
+                self._conn.commit()
+                return ("ok" if denied else "gone"), self.get_by_id(approval_id)
             cur = self._conn.execute(
                 "UPDATE approvals SET status=? WHERE id=? AND status=?",
                 (ApprovalStatus.DENIED.value, row.id, ApprovalStatus.PENDING.value),

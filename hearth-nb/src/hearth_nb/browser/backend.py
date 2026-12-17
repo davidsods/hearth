@@ -161,6 +161,35 @@ class FakeBrowserBackend(BrowserBackend):
 
 
 class PlaywrightBrowserBackend(BrowserBackend):
+    async def action_snapshot(self, target: str):
+        from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot, FormSnapshot
+
+        if not self.page or self._primary_page_closed():
+            return None
+        facts = await self._page.evaluate("""target => {
+            const nodes = document.querySelectorAll(target);
+            if (nodes.length !== 1) return null;
+            const el = nodes[0], form = el.form || el.closest('form');
+            const submitter = el.form && ['submit', 'image'].includes(el.type) ? el : null;
+            return {
+                page: location.href, tag: el.localName, name: el.name || '', href: el.href || null,
+                label: el.labels?.[0]?.textContent || el.getAttribute('aria-label') || '',
+                form: form ? [submitter?.hasAttribute('formaction') ? submitter.formAction : form.action,
+                    (submitter?.getAttribute('formmethod') || form.method).toUpperCase(),
+                    Array.from(form.elements).filter(field => field.name).map(field =>
+                        [field.name, field.value || ''])] : null
+            };
+        }""", target)
+        if not facts or facts["page"] != self.page.url:
+            return None
+        form = facts["form"]
+        element = ElementSnapshot(
+            target, facts["tag"], (("name", facts["name"]),),
+            FormSnapshot(form[0], form[1], tuple(map(tuple, form[2]))) if form else None,
+            facts["label"], facts["href"],
+        )
+        return BrowserActionSnapshot(facts["page"], "", (element,))
+
     def __init__(self) -> None:
         self._playwright: Any = None
         self._browser: Any = None

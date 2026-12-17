@@ -801,6 +801,7 @@ class TurnTrace:
     final_reply: str = ""
     status: str = "ok"
     error: str = ""
+    browser_fill_private: bool = False
     retries: int = 0
     label: str = ""
     started_at: float = field(default_factory=time.time)
@@ -828,7 +829,7 @@ class TurnTrace:
     def to_row(self) -> dict[str, Any]:
         red = self.runtime.redactor if self.runtime else Redactor()
         # A completed reply can quote or summarize the mailbox.
-        mail_read_invoked = not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
+        hide_reply = self.browser_fill_private or not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
         return {
             "trace_id": self.trace_id,
             "started_at": self.started_at,
@@ -837,7 +838,7 @@ class TurnTrace:
             "source": self.source,
             "channel": self.channel,
             "chat_ref": self.chat_ref,
-            "user_message": red.text(redact_message_tool_calls(self.user_message), MAX_MESSAGE_CHARS),
+            "user_message": "[redacted browser fill]" if self.browser_fill_private else red.text(redact_message_tool_calls(self.user_message), MAX_MESSAGE_CHARS),
             "intent": self.intent,
             "tool_profile": self.tool_profile,
             "tools_offered": list(self.tools_offered),
@@ -846,11 +847,11 @@ class TurnTrace:
             "num_ctx": self.num_ctx,
             "final_reply": (
                 ""
-                if mail_read_invoked
+                if hide_reply
                 else red.text(redact_message_tool_calls(self.final_reply), MAX_MESSAGE_CHARS)
             ),
             "status": self.status,
-            "error": red.text(self.error, 1000) if self.error and not mail_read_invoked else "",
+            "error": red.text(self.error, 1000) if self.error and not hide_reply else "",
             "retries": self.retries,
             "label": self.label,
         }

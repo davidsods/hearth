@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
+
+from hearth_nb.flags import nb_browser_actions_enabled
+
+if TYPE_CHECKING:
+    from hearth_nb.approvals import ApprovalGate
 
 ActionKind = Literal["click", "fill", "submit"]
 ActionClassification = Literal["read", "needs_confirm"]
@@ -157,18 +162,83 @@ class _BrowserActionTool(Tool):
     def validate_params(self, params: dict[str, Any]) -> list[str]:
         # The registry can reject arguments before reaching execute.
         classify_action(None, self.kind, params.get("target") if isinstance(params, dict) else None)
-        return super().validate_params(params)
+        return ["Invalid browser action arguments."] if super().validate_params(params) else []
 
     async def execute(self, **kwargs: Any) -> ToolResult:
-        # Live sessions supply no code-checkable snapshot for action classification.
-        classification = classify_action(None, self.kind, kwargs.get("target"))
+        return await self.execute_with_gate(None, "", kwargs)
+
+    async def execute_with_gate(self, gate: ApprovalGate | None, chat_id: str, args: dict) -> ToolResult:
+        from hearth_nb.approvals import ImpactTag, current_approval_user_id
+        from hearth_nb.browser.runtime import browser_session
+        from hearth_nb.documents.sanitize import sanitize_document_text
+        from hearth_nb.secret_redaction import redact_secrets
+
+        target = args.get("target")
+        snapshot = None
+        if gate is not None and nb_browser_actions_enabled() and isinstance(target, str) and _TARGET.fullmatch(target):
+            try:
+                snapshot = await browser_session().action_snapshot(target)
+            except Exception:
+                pass  # Inspection errors can include page or field contents.
+        classification = classify_action(snapshot, self.kind, target)
         try:
-            _validate_action_args(self.kind, kwargs)
+            _validate_action_args(self.kind, args)
         except ValueError:
             return ToolResult.error("TOOL_ERROR: Invalid browser action arguments.")
-        if classification == "needs_confirm":
+        if classification != "needs_confirm":
+            return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
+        element = snapshot.find(target) if snapshot is not None else None
+        if element is None or gate is None:
             return ToolResult.error(ACTION_REFUSAL)
-        return ToolResult.error("TOOL_ERROR: Browser action execution is not available yet. No action was run.")
+        form, value = element.form, args.get("value", "")
+        fields = form.fields if form else ()
+        history = gate._browser_fill_values.setdefault(chat_id, set())
+        history.update(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
+        values = history.copy()
+
+        def overlaps(text: str) -> bool:
+            text = " ".join(text.casefold().split())
+            for value in values:
+                size = min(3, len(value))
+                if any(text[i:i + size] in value for i in range(len(text) - size + 1)):
+                    return True
+            return False
+
+        def redact(text: str) -> str:
+            if overlaps(text):
+                return ""
+            clean = redact_secrets(" ".join(sanitize_document_text(text).split()))
+            return "" if overlaps(clean) or overlaps(clean[:240]) else clean[:240]
+
+        def redact_url(url: str) -> str:
+            return "" if overlaps(url) else redact(urlsplit(url)._replace(query="", fragment="").geturl())
+
+        try:
+            page = snapshot.url
+            action = form.action_url if form else element.navigation_url or page
+            _page_host(page)
+            metadata = {
+                "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
+                "page": redact_url(page), "form_action": redact_url(action) if form else None,
+                "method": redact(form.method) if form else None,
+                "fields": [(redact(name), len(raw)) for name, raw in fields],
+                "field_label": redact(dict(element.attrs).get("name") or target),
+                "value_length": len(value) if self.kind == "fill" else None,
+            }
+            summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
+            if form:
+                summary += f"\nForm {metadata['method']} {metadata['form_action']}"
+            prompt = gate.request(
+                chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=current_approval_user_id(""),
+                summary="" if overlaps(summary) else summary, payload=metadata,
+                private_plan={"kind": self.kind, "args": args, "page": page, "element": asdict(element)},
+            )
+        except Exception:
+            prompt = ACTION_REFUSAL
+        result = f"APPROVAL_REQUIRED — do not claim the action completed. Tell the user: {prompt}"
+        if not prompt or any(raw in " ".join(result.casefold().split()) for raw in values):
+            return ToolResult("" if any(raw in "approval_required" for raw in values) else "APPROVAL_REQUIRED")
+        return ToolResult(result) if prompt.startswith("I need your approval") else ToolResult.error(prompt)
 
 
 class BrowserClickTool(_BrowserActionTool):
