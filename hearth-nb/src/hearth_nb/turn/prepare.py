@@ -47,6 +47,7 @@ async def prepare_turn_context(
     reply_target_text: str | None,
     user_id: str | None,
     provider: Any | None = None,
+    prefetch_eligible: bool = False,
 ) -> tuple[TurnContext, str | None, bool, str | None]:
     """Return context and an optional approval-pending reply (handled outside main trace)."""
     from hearth_nb.turn.handlers.list_read import set_turn_document_or_file_context
@@ -552,6 +553,7 @@ async def prepare_turn_context(
         source_message_id=source_message_id,
         reply_target_text=reply_target_text,
         user_id=user_id,
+        prefetch_eligible=prefetch_eligible,
     )
     if file_read_turn is not None:
         ctx.handler_notes["file_read_turn"] = file_read_turn

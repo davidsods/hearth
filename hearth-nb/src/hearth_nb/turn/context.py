@@ -55,3 +55,5 @@ class TurnContext:
     saw_untrusted_history: bool = False
     handler_notes: dict[str, Any] = field(default_factory=dict)
     turn_torn_down: bool = False
+    # Set only by a channel adapter that proved one first-hand typed message.
+    prefetch_eligible: bool = False

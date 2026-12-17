@@ -52,15 +52,23 @@ def join_inbound_text(messages: Sequence[InboundMessage]) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def telegram_prefetch_eligible(meta: dict) -> bool:
+    """Only the Telegram text adapter sets this, and only for one allowlisted message."""
+    return meta.get("prefetch_eligible") is True
+
+
 def merge_inbound_messages(messages: Sequence[InboundMessage]) -> InboundMessage:
     if not messages:
         raise ValueError("merge_inbound_messages requires at least one message")
     first = messages[0]
     combined = join_inbound_text(messages)
     meta = dict(first.metadata or {})
+    # A batched turn is never one allowlisted message, so it never prefetches.
+    meta["prefetch_eligible"] = len(messages) == 1 and telegram_prefetch_eligible(meta)
     ids: list[object] = []
     for msg in messages:
-        raw = (msg.metadata or {}).get("message_id")
+        msg_meta = msg.metadata or {}
+        raw = msg_meta.get("message_id")
         if raw is not None:
             ids.append(raw)
     if ids:

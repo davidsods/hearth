@@ -211,7 +211,7 @@ class TracingHook(AgentHook):
         self,
         name: str,
         *,
-        arguments: str,
+        arguments: str | dict[str, Any],
         result: str,
         duration_ms: float = 0.0,
     ) -> None:

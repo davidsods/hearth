@@ -299,6 +299,7 @@ async def run_nb_full_agent_turn(
                     chat_id=chat_id,
                     prior_messages=prior,
                     source_message_id=source_message_id,
+                    prefetch_eligible=True,
                 )
             elif not nb_settings.document_qa_enabled:
                 # The flag-off stub reply must never be graded.

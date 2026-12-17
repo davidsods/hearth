@@ -51,22 +51,26 @@ def browser_backend(monkeypatch: pytest.MonkeyPatch):
         reset_browser_backend_for_tests()
 
 
-async def _chat(prompt: str, registry: ToolRegistry) -> str:
+async def _chat(
+    prompt: str, registry: ToolRegistry, *, route: TurnRoute = TurnRoute(), prefetch_eligible: bool = False
+) -> str:
     try:
-        return await app.chat(prompt, registry=registry, turn_route=TurnRoute())
+        return await app.chat(prompt, registry=registry, turn_route=route, prefetch_eligible=prefetch_eligible)
     finally:
         # ContextVars must be inspected in the task that ran chat.
         assert get_reminder_turn_context() is None
         assert browser_session() is None
 
 
-def _start_browser_turn(provider: Mock, backend: FakeBrowserBackend, monkeypatch):
+def _start_browser_turn(provider: Mock, backend: FakeBrowserBackend, monkeypatch, *, prefetch: bool):
     opening = asyncio.Event()
 
     async def open_url(url, *, tool, scope):
         assert url == _URL
         assert browser_session() is backend
         assert get_reminder_turn_context() is not None
+        if prefetch:
+            provider.chat_stream_with_retry.assert_not_awaited()
         opening.set()
         await asyncio.Event().wait()
 
@@ -78,13 +82,17 @@ def _start_browser_turn(provider: Mock, backend: FakeBrowserBackend, monkeypatch
     )
     registry = ToolRegistry()
     registry.register(BrowserOpenTool())
-    task = asyncio.create_task(_chat(f"Open {_URL} in your browser", registry))
+    route = TurnRoute(tool_allowlist=frozenset({"browser_open"})) if prefetch else TurnRoute()
+    task = asyncio.create_task(
+        _chat(f"Open {_URL} in your browser", registry, route=route, prefetch_eligible=prefetch)
+    )
     return task, opening
 
 
-def test_cancel_during_browser_open(provider, browser_backend, monkeypatch) -> None:
+@pytest.mark.parametrize("prefetch", [False, True], ids=["model-tool", "prefetch"])
+def test_cancel_during_browser_open(provider, browser_backend, monkeypatch, prefetch) -> None:
     async def run() -> None:
-        task, opening = _start_browser_turn(provider, browser_backend, monkeypatch)
+        task, opening = _start_browser_turn(provider, browser_backend, monkeypatch, prefetch=prefetch)
         await asyncio.wait_for(opening.wait(), timeout=5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -96,7 +104,8 @@ def test_cancel_during_browser_open(provider, browser_backend, monkeypatch) -> N
 
 
 @pytest.mark.parametrize("resource", ["browser", "provider"])
-def test_cancel_again_during_close(provider, browser_backend, monkeypatch, resource) -> None:
+@pytest.mark.parametrize("prefetch", [False, True], ids=["model-tool", "prefetch"])
+def test_cancel_again_during_close(provider, browser_backend, monkeypatch, resource, prefetch) -> None:
     async def run() -> None:
         closing = asyncio.Event()
         release_close = asyncio.Event()
@@ -109,7 +118,7 @@ def test_cancel_again_during_close(provider, browser_backend, monkeypatch, resou
 
         close = browser_backend.close if resource == "browser" else provider.aclose
         close.side_effect = slow_close
-        task, opening = _start_browser_turn(provider, browser_backend, monkeypatch)
+        task, opening = _start_browser_turn(provider, browser_backend, monkeypatch, prefetch=prefetch)
         try:
             await asyncio.wait_for(opening.wait(), timeout=5)
             task.cancel()
