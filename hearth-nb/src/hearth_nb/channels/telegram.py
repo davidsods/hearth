@@ -816,6 +816,11 @@ class HearthTelegramChannel(TelegramChannel):
                 await self.send(
                     OutboundMessage(channel="telegram", chat_id=str(chat_id), content=immediate)
                 )
+                try:
+                    remember_channel_turn(self._settings, str(chat_id), transcript or "", immediate)
+                except Exception:
+                    # The reply is already delivered; a history write failure must not send a second reply.
+                    logger.warning("Telegram voice history write failed", exc_info=True)
                 return
             if not transcript:
                 return
