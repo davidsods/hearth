@@ -149,7 +149,8 @@ class TracingHook(AgentHook):
             tracing.logger.debug("trace span insert failed", exc_info=True)
 
     async def before_run(self, context: AgentRunHookContext) -> None:
-        del context
+        if self._turn.enabled:
+            self._turn.note_browser_fill_messages(context.messages)
         tracing.update_turn(
             model=self._model_name,
             num_ctx=self._num_ctx,
@@ -162,9 +163,14 @@ class TracingHook(AgentHook):
         del context
         self._iter_started = time.perf_counter()
 
+    async def before_execute_tools(self, context: AgentHookContext) -> None:
+        if self._turn.enabled:
+            self._turn.note_browser_fill_calls(context.tool_calls)
+
     async def after_iteration(self, context: AgentHookContext) -> None:
         if not self._turn.enabled or context.response is None:
             return
+        self._turn.note_browser_fill_calls(context.tool_calls or context.response.tool_calls)
         for call in context.tool_calls or []:
             name = str(getattr(call, "name", "") or "")
             if name == "send_outbound_message":
@@ -222,6 +228,8 @@ class TracingHook(AgentHook):
         duration_ms: float = 0.0,
     ) -> None:
         """Record a tool Hearth ran in code before the nanobot loop (URL prefetch, etc.)."""
+        if name == "browser_fill" and self._turn.runtime is not None:
+            self._turn.note_browser_fill(arguments)
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
@@ -254,6 +262,8 @@ class TracingHook(AgentHook):
     ) -> None:
         del context, tool
         name = str(getattr(tool_call, "name", "") or "unknown")
+        if name == "browser_fill" and self._turn.runtime is not None:
+            self._turn.note_browser_fill(params)
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
@@ -285,6 +295,8 @@ class TracingHook(AgentHook):
     ) -> None:
         del context, tool
         name = str(getattr(tool_call, "name", "") or "unknown")
+        if name == "browser_fill" and self._turn.runtime is not None:
+            self._turn.note_browser_fill(params)
         traced = _trace_tool_name(name)
         if traced not in self.tools_invoked:
             self.tools_invoked.append(traced)
