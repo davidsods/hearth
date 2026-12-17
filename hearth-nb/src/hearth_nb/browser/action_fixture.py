@@ -1,11 +1,25 @@
 """Parse HEA-289's synthetic action fixtures without the eval harness."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
 from pydantic import TypeAdapter
 
 from hearth_nb.browser.actions import BrowserActionSnapshot, ElementSnapshot
+
+
+@contextmanager
+def telegram_approval_proof(user_id, message_ids):
+    from hearth_nb.approvals import _APPROVAL_USER_ID, _TELEGRAM_REPLY_IDS
+
+    sender = _APPROVAL_USER_ID.set(str(user_id or ""))
+    proof = _TELEGRAM_REPLY_IDS.set(message_ids)
+    try:
+        yield
+    finally:
+        _TELEGRAM_REPLY_IDS.reset(proof)
+        _APPROVAL_USER_ID.reset(sender)
 
 
 def action_fixture_snapshot(
@@ -29,7 +43,7 @@ async def probe_action_confirm(mode: str) -> dict[str, bool]:
     from urllib.parse import urlsplit
     from unittest.mock import Mock, patch
 
-    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply, telegram_approval_proof
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply
     from hearth_nb.browser.actions import BrowserSubmitTool
     from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
     from hearth_nb.egress_proxy import PermitRegistry, _handle_permit_request

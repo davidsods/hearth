@@ -179,6 +179,8 @@ _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
     const facts = {url: doc.URL, origin: location.origin, html: doc.documentElement.outerHTML,
         tag: el.localName, attrs: [...el.attributes].map(a => [a.name, a.value]),
         id: ids.elements.get(el), href: el.href || null, checked: el.checked ?? null,
+        radios: !el.form && el.type === 'radio' && el.name ? [...doc.querySelectorAll('input[type=radio]')]
+            .filter(peer => !peer.form && peer.name === el.name).map(peer => peer.checked) : null,
         label: el.labels?.[0]?.textContent || '',
         form: form ? [url.href, method, [...form.elements].flatMap(f =>
             Array.from(f.selectedOptions || [f], item => [f.name, item.value ?? '', f.checked ?? null]))] : null, fields};
@@ -232,7 +234,6 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
     async def perform_action(self, kind, args, expected) -> bool | None:
         import httpx
-
         from hearth_nb.browser.actions import _page_host
         from hearth_nb.egress_proxy_client import browser_action_proxy
 
@@ -241,29 +242,27 @@ class PlaywrightBrowserBackend(BrowserBackend):
         if (not facts or not nb_browser_actions_enabled() or identity != expected.document_id
                 or _plan_hash(facts) != expected.revision):
             return False
-        result = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts})
-        if result is None or result is True:
-            return bool(result)
-        url, method, body = result
-        host = _page_host(url)
-        parsed = urlparse(url)
+        destination = facts["form"][0] if facts["form"] else facts["href"] or facts["url"]
+        host, parsed = _page_host(destination), urlparse(destination)
         if parsed.scheme != "https" or parsed.port not in (None, 443):
             return False
-        headers = {"content-type": "application/x-www-form-urlencoded"} if body is not None else {}
-        if parsed[:2] == urlparse(expected.url)[:2] and (cookies := await self._context.cookies([url])):
-            headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
-        if await doc.evaluate(_ACTION_DOM, {"target": args["target"]}) != facts:
-            return False
-        request = httpx.Request(method, url, content=body, headers=headers,
-                                extensions={"timeout": httpx.Timeout(8).as_dict()})
         with browser_action_proxy(host) as proxy:
-            async with httpx.AsyncHTTPTransport(proxy=proxy, trust_env=False) as transport:
-                try:
-                    response = await transport.handle_async_request(request)
-                    await response.aclose()
-                except httpx.HTTPError:
-                    return None
-                return True if response.is_success else None
+            self._scope = None  # Chromium cannot attach the grant to its subresource requests.
+            result = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts})
+            if result is None or result is True:
+                return bool(result)
+            url, method, body = result
+            headers = {"content-type": "application/x-www-form-urlencoded"} if body is not None else {}
+            if parsed[:2] == urlparse(expected.url)[:2] and (cookies := await self._context.cookies([url])):
+                headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
+            if urlparse(url)[:2] != parsed[:2] or await doc.evaluate(_ACTION_DOM, {"target": args["target"]}) != facts:
+                return False
+            try:
+                async with httpx.AsyncClient(proxy=proxy, trust_env=False, timeout=8, follow_redirects=False) as client:
+                    async with client.stream(method, url, content=body, headers=headers) as response:
+                        return response.is_success or None
+            except httpx.HTTPError:
+                return None
 
     def __init__(self) -> None:
         self._playwright: Any = None
@@ -342,10 +341,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await dispatch_browser_route(
                 route,
                 request,
-                scope=self._scope,
+                scope=(scope := self._scope),
                 tool=self._tool_name(),
                 navigation_frame=self._navigation_frame,
                 record_redirect=self._pending_redirects.__setitem__,
+                scope_active=lambda: self._scope is scope,
             )
 
         async def _block_web_socket(route: Any) -> None:

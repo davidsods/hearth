@@ -10,7 +10,6 @@ import re
 import secrets
 import sqlite3
 import threading
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -23,7 +22,6 @@ from hearth_nb.approval_prompt import (
 )
 from hearth_nb.approvals_store import (
     BROWSER_APPROVAL_TOOLS,
-    BROWSER_NOT_EXECUTED,
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
     SEND_APPROVAL_TTL_SECONDS,
@@ -49,24 +47,8 @@ _TELEGRAM_REPLY_IDS: contextvars.ContextVar[tuple[int | None, int | None] | None
 )
 
 
-@contextmanager
-def telegram_approval_proof(user_id, message_ids):
-    sender = _APPROVAL_USER_ID.set(str(user_id or ""))
-    proof = _TELEGRAM_REPLY_IDS.set(message_ids)
-    try:
-        yield
-    finally:
-        _TELEGRAM_REPLY_IDS.reset(proof)
-        _APPROVAL_USER_ID.reset(sender)
-
-
 async def resolve_approval_reply(reply):
     return await reply if inspect.isawaitable(reply) else reply
-
-
-async def dispatch_telegram_approval(handler, *args, proof, **kwargs):
-    with telegram_approval_proof(kwargs.get("user_id"), proof):
-        return await resolve_approval_reply(handler(*args, **kwargs))
 
 
 class ImpactTag(str, Enum):
@@ -713,7 +695,7 @@ class ApprovalGate:
         if row is None:
             return _FORGED_MESSAGE
         if row.tool in BROWSER_APPROVAL_TOOLS:
-            if telegram_forwarded or message_id not in row.extra.get("send_confirm_message_ids", ()):
+            if not nb_browser_actions_enabled() or telegram_forwarded or message_id not in row.extra.get("send_confirm_message_ids", ()):
                 return _FORGED_MESSAGE
             return self.handle_user_reply(
                 chat_id, f"{'yes' if approved else 'no'}:{approval_id}", user_id=user_id,
@@ -1374,25 +1356,23 @@ class ApprovalGate:
             store = self._organize_store
             assert store is not None
             decision = parse_bound_confirmation(text)
-            if decision is None or (decision[1] and decision[1] != browser_id):
+            approved, bound_id = decision or (False, None)
+            if bound_id and bound_id != browser_id:
                 return _shortcut_confirm_reply(pending) if pending else _FORGED_MESSAGE
-            approved, bound_id = decision
+            if (approved or decision is None) and (telegram_callback or type(message_id) is not int or message_id <= 0
+                    or telegram_message_ids != _TELEGRAM_REPLY_IDS.get() or str(user_id) != _APPROVAL_USER_ID.get()):
+                return "Browser approval requires a text reply from the requesting sender through Telegram."
             if approved:
                 from hearth_nb.browser.actions import execute_claimed_action
-
-                verified = (telegram_message_ids is not None and telegram_message_ids == _TELEGRAM_REPLY_IDS.get()
-                            and str(user_id) == _APPROVAL_USER_ID.get())
                 claim = store.claim_browser(
                     browser_id, str(chat_id), str(user_id), bound=bound_id is not None,
                     message_id=message_id, reply_to_message_id=reply_to,
                 )
-                if isinstance(claim, dict):
-                    return execute_claimed_action((str(chat_id), str(user_id)), claim) if verified else BROWSER_NOT_EXECUTED
-                return claim
-            if reply_to is not None and (pending is None or reply_to not in pending.payload.get("send_confirm_message_ids", ())):
+                return execute_claimed_action((str(chat_id), str(user_id)), claim) if isinstance(claim, dict) else claim
+            if decision and reply_to is not None and (pending is None or reply_to not in pending.payload.get("send_confirm_message_ids", ())):
                 return _FORGED_MESSAGE
             kind, row = store.claim_for_deny(browser_id, chat_id=chat_id, user_id=user_id)
-            return "Cancelled. No browser action was run." if kind == "ok" and row else _FORGED_MESSAGE
+            return "Cancelled. Request the browser action again for a new confirmation." if kind == "ok" and row else _FORGED_MESSAGE
         if (
             telegram_message_ids is not None
             and pending is not None

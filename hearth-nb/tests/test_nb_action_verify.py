@@ -122,7 +122,7 @@ _NO_TEXT = "The page had no readable text."
 _NO_USABLE_TEXT = "The page had no usable text after filtering."
 _OUT_OF_SCOPE = "https://other.example/"
 _LONG_REDIRECT = _BROWSER_URL + "/result?q=" + "x" * 2_000
-_HIDDEN_REDIRECT = _BROWSER_URL + "/result?q=" + "x" * 3_100
+_HIDDEN_REDIRECT = _BROWSER_URL + "/result/" + "x" * 3_100
 _HIDDEN_PAGE = _HEADING + "\n" + " " * MAX_BROWSER_VISIBLE_TEXT_CHARS + "\nExtra"
 _LONG_PAGE = _HEADING + "\n" + " " * 4_000 + "\nExtra"
 _IMAGE = '<img src="/picture.png">'

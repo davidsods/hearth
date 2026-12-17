@@ -121,8 +121,7 @@ class PermitRegistry:
 
     def attribution_label(self) -> str | None:
         with self._lock:
-            span = next((span for span in self._spans.values() if span.kind != "action"), None)
-            if span is None:
+            if (span := next((span for span in self._spans.values() if span.kind != "action"), None)) is None:
                 return None
             if span.kind == "tool":
                 return f"tool:{span.name}"
@@ -170,12 +169,10 @@ class PermitRegistry:
 
     def _revoke(self, span_id: str) -> bool:
         span = self._spans.pop(span_id, None)
-        if span is None:
-            return False
-        for sock in span.sockets:
+        for sock in span.sockets if span else ():
             with suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
-        return True
+        return span is not None
 
     def close(self, span_id: str) -> bool:
         with self._lock:
@@ -362,8 +359,7 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 with suppress(ValueError):
                     if len(auth) == 1 and auth[0].startswith(b"Basic "):
                         token = b64decode(auth[0][6:], validate=True).decode("ascii").removeprefix("hearth:")
-                allowed = port == 443 and registry.bind_action_socket(token, label, client)
-                verdict = ConnectVerdict(allowed, False, False, "browser-action")
+                verdict = ConnectVerdict(port == 443 and registry.bind_action_socket(token, label, client), False, False, "browser-action")
             else:
                 verdict = evaluate_connect_for_proxy(host, port)
             if not verdict.allowed:
@@ -394,8 +390,9 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 except OSError:
                     pass
                 return
-            attribution = ("tool:browser_action" if auth else "unattributed" if verdict.unattributed
-                           else registry.attribution_label() or "attributed")
+            attribution = "unattributed" if verdict.unattributed else (registry.attribution_label() or "attributed")
+            if auth:
+                attribution = "tool:browser_action"
             log_egress_connect(
                 host=label,
                 port=port,

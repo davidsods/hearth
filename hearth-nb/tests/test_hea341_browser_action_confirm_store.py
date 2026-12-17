@@ -16,9 +16,10 @@ import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
 from hearth_nb import app, approvals_store, tracing, tracing_hook
-from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, bind_approval_user_id
+from hearth_nb.approvals import ApprovalGate, ImpactTag, PendingApprovalStore, bind_approval_user_id, resolve_approval_reply
 from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED, ApprovalsStore
 from hearth_nb.browser import runtime
+from hearth_nb.browser.action_fixture import telegram_approval_proof
 from hearth_nb.browser.actions import (
     ACTION_REFUSAL,
     BrowserActionSnapshot,
@@ -95,8 +96,14 @@ def status(gate, pending):
     return gate._approval_row_by_id(pending.action_id).status
 
 
-def answer(gate, text, *, sender=USER):
-    return gate.handle_user_reply(CHAT, text, user_id=sender, telegram_message_ids=(50, None))
+def answer(gate, text, *, sender=USER, message_ids=(50, None)):
+    async def reply():
+        with telegram_approval_proof(sender, message_ids):
+            return await resolve_approval_reply(gate.handle_user_reply(
+                CHAT, text, user_id=sender, telegram_message_ids=message_ids,
+            ))
+
+    return asyncio.run(reply())
 
 
 def channel_for(settings, send):
@@ -413,9 +420,7 @@ def test_targeted_yes_and_bound_yes_resolve_ambiguity(setup):
     targeted = request(gate)
     receipt(gate, targeted, 20)
     assert f"yes:{targeted.action_id}" in answer(gate, "yes")
-    assert gate.handle_user_reply(
-        CHAT, "yes", user_id=USER, telegram_message_ids=(50, 20),
-    ) == BROWSER_NOT_EXECUTED
+    assert answer(gate, "yes", message_ids=(50, 20)) == BROWSER_NOT_EXECUTED
 
     bound = request(gate)
     receipt(gate, bound, 21)
@@ -642,7 +647,7 @@ def test_direct_chat_without_delivery_and_photo_caption_fail_closed(setup, text)
     settings, _, gate = setup
     pending = request(gate)
     message = text.format(id=pending.action_id)
-    assert "has not been delivered" in asyncio.run(app.chat(
+    assert "through Telegram" in asyncio.run(app.chat(
         message, settings=settings, chat_id=CHAT, user_id=USER, approval_gate=gate,
     ))
     assert not gate.get_pending(CHAT).payload["confirm_delivered_at"]
@@ -688,9 +693,9 @@ def test_direct_chat_cannot_spoof_telegram_ids_after_receipt(setup, monkeypatch,
     asyncio.run(flow())
 
 
-@pytest.mark.parametrize(("message_id", "sender", "allowed"), [(10, USER, True), (9, USER, False), (10, None, False)])
-def test_telegram_browser_callback_requires_the_delivered_message_and_sender(
-    setup, monkeypatch, message_id, sender, allowed,
+@pytest.mark.parametrize(("message_id", "sender"), [(10, USER), (9, USER), (10, None)])
+def test_telegram_browser_callback_cannot_claim_even_with_delivered_message_and_sender(
+    setup, monkeypatch, message_id, sender,
 ):
     settings, _, gate = setup
     monkeypatch.setenv("HEARTH_NB_CONFIRM_BUTTONS_ENABLED", "1")
@@ -707,8 +712,9 @@ def test_telegram_browser_callback_requires_the_delivered_message_and_sender(
 
     asyncio.run(channel._on_callback_query(update, None))
 
-    assert (channel.send.await_args.args[0].content == BROWSER_NOT_EXECUTED) is allowed
-    assert status(gate, pending) == ("claimed" if allowed else "pending")
+    channel.send.assert_awaited_once()
+    assert status(gate, pending) == "pending"
+    assert pending.action_id in approvals_store._BROWSER_PLANS
 
 
 @pytest.mark.parametrize("problem", ["forwarded", "missing_sender"])

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 from nanobot.agent.tools.base import Tool, ToolResult
 
+from hearth_nb.browser.content import browser_display_url
 from hearth_nb.flags import nb_browser_actions_enabled
 
 if TYPE_CHECKING:
@@ -243,29 +244,31 @@ class _BrowserActionTool(Tool):
             return "" if overlaps(clean) or overlaps(clean[:240]) else clean[:240]
 
         def redact_url(url: str) -> str:
-            return "" if overlaps(url) else redact(urlsplit(url)._replace(query="", fragment="").geturl())
+            return redact(browser_display_url(url))
 
         try:
             page = snapshot.url
-            action = form.action_url if form else element.navigation_url or page
+            action = form.action_url if form else (element.navigation_url if element.tag == "a" else page)
             _page_host(page)
+            destination = browser_display_url(action)
             metadata = {
                 "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
-                "page": redact_url(page), "form_action": redact_url(action) if form else None,
+                "page": redact_url(page), "form_action": destination if form else None,
                 "method": redact(form.method) if form else None,
                 "fields": [(redact(name), len(raw)) for name, raw in fields],
                 "field_label": redact(dict(element.attrs).get("name") or target),
                 "value_length": len(value) if self.kind == "fill" else None,
             }
-            summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
+            summary = f"Browser {self.kind} {metadata['target']} on {metadata['page'] if form else destination}"
             if form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
+            if not destination or redact(destination) != destination or overlaps(summary) or (self.kind == "submit" and form is None):
+                raise ValueError("Browser summary cannot be displayed")
             user_id = current_approval_user_id("")
             prompt = gate.request(
                 chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=user_id,
-                summary="" if overlaps(summary) else summary, payload=metadata,
-                private_plan={"kind": self.kind, "args": dict(args), "element": asdict(element),
-                              "snapshot": asdict(snapshot)},
+                summary=summary, payload=metadata, private_plan={
+                    "kind": self.kind, "args": dict(args), "element": asdict(element), "snapshot": asdict(snapshot)},
             )
         except Exception:
             prompt = ACTION_REFUSAL

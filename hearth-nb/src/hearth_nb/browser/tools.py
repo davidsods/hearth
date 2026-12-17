@@ -21,6 +21,7 @@ from hearth_nb.browser.content import (
     _UNTRUSTED_START,
     browser_source_text,
     cap_browser_visible_text,
+    sanitize_browser_text,
     wrap_browser_page_for_tool,
 )
 from hearth_nb.browser.evidence import (
@@ -58,7 +59,7 @@ def _preview_page_text_chars(
 ) -> int:
     if not visible or bucket is None:
         return 0
-    header = f"{opened_prefix}Content from {url.strip()}:\n\n{_UNTRUSTED_START}:"
+    header = f"{opened_prefix}Content from {browser_display_url(url).strip()}:\n\n{_UNTRUSTED_START}:"
     if not body.startswith(header):
         return 0
     text_start = body.find("\n", len(header)) + 1
@@ -176,7 +177,7 @@ async def _execute_page_tool(
             opened_prefix = f"Opened {safe_url}\n\n"
             body = opened_prefix + body
 
-        visible = sanitize_document_text(source_text).strip()
+        visible = sanitize_browser_text(source_text)
         shown_chars = visible_char_count(visible)
         outcome: PageOutcome = "text" if shown_chars else ("filtered" if raw_text else "no_text")
         text_chars = min(shown_chars, _MODEL_RESULT_LIMIT)
