@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 from hearth_nb.in_chat_reply import user_message_is_in_chat_reply_instruction
 from hearth_nb.lists.runtime import LIST_TOOL_NAMES, user_message_requests_list_action
@@ -35,6 +35,10 @@ from hearth_nb.turn_policy import (
     user_message_requests_stub_capability,
     user_message_requests_web_research,
 )
+from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
+
+if TYPE_CHECKING:
+    from hearth_nb.browser.evidence import PageObservation
 
 logger = logging.getLogger(__name__)
 
@@ -473,6 +477,16 @@ def _wrapped_research_page(text: str) -> bool:
     return low.startswith("content from ") and "hearth_untrusted_page_start" in low
 
 
+_BROWSER_NO_TEXT_REPLIES = {
+    PAGE_EMPTY_TOOL_ERROR: "The page had no readable text.",
+    PAGE_FILTERED_TOOL_ERROR: "The page had no usable text after filtering.",
+}
+
+
+def browser_opened_without_text(text: str) -> bool:
+    return text.startswith("Opened ") and text.partition("\n\n")[2] in _BROWSER_NO_TEXT_REPLIES
+
+
 def classify_tool_result(
     name: str,
     content: str,
@@ -517,8 +531,10 @@ def classify_tool_result(
         )
     if _wrapped_research_page(text) or (
         name == "browser_open"
-        and low.startswith("opened ")
-        and _wrapped_research_page(text.partition("\n\n")[2])
+        and (
+            browser_opened_without_text(text)
+            or (low.startswith("opened ") and _wrapped_research_page(text.partition("\n\n")[2]))
+        )
     ):
         return ToolResultRecord(
             name,
@@ -1078,6 +1094,7 @@ def verify_claimed_actions(
     reply: str,
     *,
     tool_results: Sequence[ToolResultRecord],
+    page_observations: Sequence[PageObservation] = (),
     memory: Any | None = None,
     pattern_saved: tuple[str, str] | None = None,
 ) -> str:
@@ -1274,7 +1291,24 @@ def verify_claimed_actions(
             corrections.append(("save", corrected, "save_value_mismatch"))
 
     web_lookup_turn = last_browser is not None or user_message_requests_web_research(user_text)
-    if web_lookup_turn or _user_wants_files(user_text) or user_message_needs_mac_tools(user_text):
+    if page_observations and not any(
+        obs.outcome == "text" and obs.text_chars > 0 for obs in page_observations
+    ):
+        from hearth_nb.web_turn_reply import _EMPTY_PAGE_REPLY, _PLAIN_FETCH_FAILURE
+
+        canned = {
+            MSG_WEB, MSG_PAGE, _EMPTY_PAGE_REPLY, _PLAIN_FETCH_FAILURE,
+            *_BROWSER_NO_TEXT_REPLIES.values(),
+        }
+        if text.strip() not in canned:
+            if all(obs.outcome in {"refused", "failed"} for obs in page_observations):
+                message = MSG_WEB
+            elif any(obs.outcome == "filtered" for obs in page_observations):
+                message = _BROWSER_NO_TEXT_REPLIES[PAGE_FILTERED_TOOL_ERROR]
+            else:
+                message = _BROWSER_NO_TEXT_REPLIES[PAGE_EMPTY_TOOL_ERROR]
+            corrections.append(("lookup", message, "browser_page_without_text"))
+    elif web_lookup_turn or _user_wants_files(user_text) or user_message_needs_mac_tools(user_text):
         page_claimed = _claim_present(text, _PAGE_CLAIM)
         found_claimed = _claim_present(text, _LOOKUP_CLAIM) or _bare_done(text)
         if page_claimed and lookup_ok and not page_ok and not _honest(text, "lookup"):

@@ -154,6 +154,7 @@ async def complete_handler_path(
             ctx.user_text,
             reply,
             tool_results=ctx.state.tool_results,
+            page_observations=ctx.state.page_observations,
             memory=memory,
             pattern_saved=ctx.state.pattern_saved,
         )

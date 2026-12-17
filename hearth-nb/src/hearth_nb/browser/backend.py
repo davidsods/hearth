@@ -5,14 +5,20 @@ from __future__ import annotations
 import re
 import sys
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from hearth_nb.browser.content import cap_browser_visible_text
+from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
+from hearth_nb.browser.evidence import (
+    BrowserToolName,
+    PageObservation,
+    PageOutcome,
+    visible_char_count,
+)
 from hearth_nb.browser.profile import (
     new_ephemeral_browser_profile_dir,
     remove_ephemeral_browser_profile_dir,
@@ -23,7 +29,9 @@ from hearth_nb.browser.route_policy import (
     dispatch_browser_route,
 )
 from hearth_nb.browser.scope import MAX_REDIRECT_HOPS, READ_ONLY_NAVIGATION_REFUSAL, BrowserHostScope
+from hearth_nb.documents.sanitize import sanitize_document_text
 from hearth_nb.egress_hosts import host_from_https_url
+from hearth_nb.web_content_sanitize import PAGE_EMPTY_TOOL_ERROR, PAGE_FILTERED_TOOL_ERROR
 from hearth_nb.web_search_runtime import page_fetch_failed_tool_message
 
 _NAV_TIMEOUT_MS = 25_000
@@ -463,26 +471,44 @@ def reset_browser_backend_for_tests() -> None:
 async def ensure_browser_page(
     backend: BrowserBackend,
     *,
-    tool: str,
+    tool: BrowserToolName,
     scope: BrowserHostScope,
     url: str | None,
-) -> BrowserPageState | str:
-    if url is None:
-        if backend.page is not None:
-            return backend.page
-        return "TOOL_ERROR: browser_open must run before other browser tools"
-    # A refusal here leaves the already captured page available for inspection.
-    if not scope.may_open_url(url)[0]:
-        scope.finish_open(success=False)
-        return page_fetch_failed_tool_message(url)
+) -> tuple[BrowserPageState | str, PageObservation]:
+    requested_url = url if url is not None else (backend.page.url if backend.page else "")
+    observation = PageObservation(tool, requested_url, None, "failed")
     committed = False
+    navigating = False
     try:
-        state = await backend.open_url(url, tool=tool, scope=scope)
+        if url is None:
+            state = backend.page or "TOOL_ERROR: browser_open must run before other browser tools"
+        elif not scope.may_open_url(url)[0]:
+            # A refusal here leaves the captured page available for inspection.
+            scope.finish_open(success=False)
+            observation = replace(observation, outcome="refused")
+            return page_fetch_failed_tool_message(url), observation
+        else:
+            navigating = True
+            state = await backend.open_url(url, tool=tool, scope=scope)
         if isinstance(state, BrowserPageState):
-            scope.note_page(state.url, (href for href, _ in state.links or ()))
+            if navigating:
+                scope.note_page(state.url, (href for href, _ in state.links or ()))
             committed = True
-        return state
+            outcome: PageOutcome = "no_text"
+            if state.text:
+                # The tool still has to select and render the text for the model.
+                visible = sanitize_document_text(browser_source_text(state.text)).strip()
+                outcome = "not_shown" if visible_char_count(visible) else "filtered"
+            observation = replace(observation, final_url=state.url, outcome=outcome)
+        elif state == READ_ONLY_NAVIGATION_REFUSAL:
+            observation = replace(observation, outcome="refused")
+        elif state == PAGE_EMPTY_TOOL_ERROR:
+            observation = replace(observation, outcome="no_text")
+        elif state == PAGE_FILTERED_TOOL_ERROR:
+            observation = replace(observation, outcome="filtered")
+        return state, observation
     finally:
-        if not committed:
+        scope.page_observations.append(observation)
+        if navigating and not committed:
             scope.finish_open(success=False)
             backend.page = None

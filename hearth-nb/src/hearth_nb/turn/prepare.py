@@ -453,6 +453,9 @@ async def prepare_turn_context(
             source_message_id=turn_source_id,
         )
     )
+    state = integrity_state or TurnIntegrityState(user_text=user_text)
+    if not state.user_text:
+        state.user_text = user_text
     if (os.environ.get("HEARTH_NB_BROWSER_ENABLED") or "").strip().lower() in {
         "1",
         "true",
@@ -461,7 +464,7 @@ async def prepare_turn_context(
     }:
         from hearth_nb.browser.runtime import begin_browser_turn
 
-        begin_browser_turn(user_text)
+        begin_browser_turn(user_text, page_observations=state.page_observations)
     from hearth_nb.turn.undo_shortcut import complete_undo_immediate_reply
 
     undo_immediate = complete_undo_immediate_reply(
@@ -472,7 +475,6 @@ async def prepare_turn_context(
         source_message_id=source_message_id,
     )
     if undo_immediate is not None:
-        state = integrity_state or TurnIntegrityState(user_text=user_text)
         ctx = TurnContext(
             user_text=user_text,
             settings=settings,
@@ -529,9 +531,6 @@ async def prepare_turn_context(
             )
         else:
             registry = ToolRegistry()
-    state = integrity_state or TurnIntegrityState(user_text=user_text)
-    if integrity_state is not None and not integrity_state.user_text:
-        state.user_text = user_text
     ctx = TurnContext(
         user_text=user_text,
         settings=settings,
