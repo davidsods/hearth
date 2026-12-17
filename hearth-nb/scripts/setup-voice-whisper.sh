@@ -8,7 +8,8 @@ TIER_MODEL=ggml-base.en.bin
 if [[ "$RAM_BYTES" =~ ^[1-9][0-9]*$ ]] && (( RAM_BYTES >= 24 * 1024 * 1024 * 1024 )); then
   TIER_MODEL=ggml-small.en.bin
 fi
-MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-$MODEL_DIR/$TIER_MODEL}"
+# Setup keeps installing base.en by default; the voice RT suites pin ggml-base.en.bin.
+MODEL_FILE="${HEARTH_NB_WHISPER_MODEL:-$MODEL_DIR/ggml-base.en.bin}"
 MODEL_NAME="${MODEL_FILE##*/}"
 
 # SHA-256 digests from the upstream Hugging Face LFS objects (HEA-295).

@@ -43,8 +43,8 @@ make the same Whisper binary and model available to the harness process.
 With no model override, Whisper prefers `ggml-small.en.bin` at 24 GiB of RAM
 or more and `ggml-base.en.bin` below 24 GiB or when RAM is unknown. It uses the
 other pinned model under `~/.hearth/models` if the preferred file is missing.
-By default, the [`setup-voice-whisper.sh`](../hearth-nb/scripts/setup-voice-whisper.sh)
-script installs the model for the detected RAM tier. The test daemon also needs
+The [`setup-voice-whisper.sh`](../hearth-nb/scripts/setup-voice-whisper.sh)
+script still installs the base model by default, and prints the RAM-tier choice and the model size. The test daemon also needs
 `ffmpeg` on its PATH if macOS `afconvert` cannot decode the OGG fixtures.
 Missing Whisper prerequisites produce `RESULT: BLOCKED needs_whisper`
 and a JSON report before the CLI connects to Telegram.
