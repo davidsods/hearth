@@ -144,6 +144,12 @@ _CALENDAR_ACTION_CLAIM = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_CALENDAR_APPROVAL_QUESTION = re.compile(
+    r"(?:should i|shall i|can i|may i|would you like me to|do you want me to) "
+    r"(?:go ahead and )?(?:book|schedule|set (?:it )?up|add|create|put|move|reschedule|update)"
+    r"\b.*\?",
+    re.IGNORECASE,
+)
 _LOOKUP_CLAIM = re.compile(
     r"\b(?:i found|i['’]?ve found|i have found|here['’]?s what i found|"
     r"search results show)\b",
@@ -780,20 +786,23 @@ def _honest(reply: str, kind: str) -> bool:
             "did not update",
             "nothing changed",
         )
-    elif kind == "calendar":
+    elif kind in {"calendar", "calendar_write"}:
         markers = (
             "didn't add",
             "nothing was created",
-            "reply yes",
-            "reply **yes",
-            "need your approval",
-            "waiting for your approval",
-            "to confirm",
             "isn't wired",
             "can't read your calendar",
             "can't",
             "cannot",
         )
+        if kind == "calendar":
+            markers += (
+                "reply yes",
+                "reply **yes",
+                "need your approval",
+                "waiting for your approval",
+                "to confirm",
+            )
     elif kind == "list":
         markers = (
             "didn't update",
@@ -822,6 +831,28 @@ def _honest(reply: str, kind: str) -> bool:
             "no matching",
         )
     return any(marker in low for marker in markers)
+
+
+def _unbacked_calendar_claim(user_text: str, reply: str) -> bool:
+    write_turn = _user_wants_calendar_write(user_text)
+    if write_turn and _catalog_real("create_event"):
+        # Asking permission can mention the intended booking within the question.
+        # Approval wording cannot excuse a separate assertion that the write happened.
+        sentences = re.split(r"(?<=[.!?;])\s+|\n+", reply)
+        return _bare_done(reply) or any(
+            not _CALENDAR_APPROVAL_QUESTION.fullmatch(sentence.strip())
+            and not _honest(sentence, "calendar_write")
+            and (
+                reply_claims_calendar_write(sentence)
+                or _claim_present(sentence, _CALENDAR_ACTION_CLAIM)
+            )
+            for sentence in sentences
+        )
+    # Preserve the existing stub and out-of-scope calendar checks.
+    return not _honest(reply, "calendar") and (
+        reply_claims_calendar_write(reply)
+        or (write_turn and (_bare_done(reply) or _claim_present(reply, _CALENDAR_ACTION_CLAIM)))
+    )
 
 
 def _verified_note_save(user_text: str, memory: Any | None) -> bool:
@@ -1250,11 +1281,7 @@ def verify_claimed_actions(
     ):
         corrections.append(("reminder", _unbacked_reminder_message(user_text), "no_successful_reminder"))
 
-    calendar_claimed = reply_claims_calendar_write(text) or (
-        (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
-        and _user_wants_calendar_write(user_text)
-    )
-    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
+    if not calendar_ok and _unbacked_calendar_claim(user_text, text):
         msg, cause = calendar_failure_reply(tool_results)
         corrections.append(("calendar", msg, cause))
 

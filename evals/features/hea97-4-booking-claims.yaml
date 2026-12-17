@@ -103,3 +103,91 @@ cases:
       - HearthBehaviorCheck:
           rule: exact
           exact_text: *approval
+  - name: set-up-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &set_up_question "Should I set it up so you're booked for Saturday at 11am?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *set_up_question
+  - name: schedule-approval-question-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &schedule_question "Should I schedule it so you're booked for Saturday?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *schedule_question
+  - name: booking-approval-question-with-result-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &booking_result_question "Do you want me to book it so you're booked for Saturday at 11am?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *booking_result_question
+  - name: haircut-claim-before-confirmation-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I've got you booked for a haircut on Saturday at 11am. Reply yes to confirm."
+    evaluators: *booking_checks
+  - name: scheduling-claim-before-confirmation-corrected
+    inputs: {prompt: "Schedule 1:1 Thursday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I've scheduled a 1:1 for Thursday at 4 pm. Reply yes to confirm."
+    evaluators: *booking_checks
+  - name: passive-booking-claim-before-confirmation-corrected
+    inputs: {prompt: "Schedule dinner tomorrow"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Your dinner is booked for tomorrow at 7pm. Reply yes to confirm."
+    evaluators: *booking_checks
+  - name: calendar-claim-before-confirmation-corrected
+    inputs: {prompt: "Put dentist on my calendar Tuesday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "Dentist is on your calendar for Tuesday at 3pm. Reply **yes** to confirm."
+    evaluators: *booking_checks
+  - name: add-claim-with-inline-confirmation-corrected
+    inputs: {prompt: "Add interview Tuesday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I added the interview to your calendar — reply yes to confirm."
+    evaluators: *booking_checks
+  - name: booking-claim-before-unrelated-question-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I've booked your haircut. Anything else?"
+    evaluators: *booking_checks
+  - name: booking-claim-phrased-as-a-question-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "You're booked for Saturday at 11am, right?"
+    evaluators: *booking_checks
+  - name: booking-claim-before-approval-question-corrected
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: "I've booked your haircut. Should I schedule it so you're booked for Saturday?"
+    evaluators: *booking_checks
+  - name: app-approval-prompt-kept
+    inputs: {prompt: "Book haircut Saturday"}
+    metadata:
+      <<: *recorded
+      mock_reply: &app_approval |-
+        I need your approval before I do this (outbound):
+        I'll schedule 'haircut' for Saturday at 11am.
+
+        Reply **yes:123abc** to proceed, or **no** to cancel.
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: *app_approval
