@@ -31,6 +31,7 @@ from hearth_nb.turn_policy import (
     _LOOKS_LIKE_FILE_REQUEST,
     _LOOKS_LIKE_SKILL_REQUEST,
     _MODEL_IDENTITY,
+    user_message_asks_page_links,
     user_message_contains_https_url,
     user_message_preference_incomplete,
     user_message_requests_preference_list,
@@ -172,8 +173,11 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if nb_shortcuts_enabled() and user_message_requests_shortcut(stripped):
         return TurnIntent.SHORTCUT
 
+    from hearth_nb.browser.flags import nb_browser_enabled
     from hearth_nb.lists.runtime import nb_lists_enabled, user_message_requests_list_action
 
+    if nb_browser_enabled() and user_message_asks_page_links(stripped):
+        return TurnIntent.WEB_RESEARCH
     if nb_lists_enabled() and user_message_requests_list_action(stripped.replace("’", "'")):
         return TurnIntent.NAMED_LIST
     from hearth_nb.send.flags import nb_send_enabled
@@ -227,7 +231,6 @@ def classify_turn_intent(user_text: str, *, reply_target_text: str | None = None
     if everyday_matches_user_text(stripped, data_dir=None):
         return TurnIntent.EVERYDAY
 
-    from hearth_nb.browser.flags import nb_browser_enabled
     from hearth_nb.turn_policy import user_message_wants_browser_read_turn_no_url
 
     if nb_browser_enabled() and user_message_wants_browser_read_turn_no_url(stripped):

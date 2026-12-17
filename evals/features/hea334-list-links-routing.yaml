@@ -1,0 +1,79 @@
+# HEA-334: bare "list the links" / "what links are on this page" route to the
+# browser link finder (browser_find_links) instead of read_list or no tools.
+# The nb browser closes its page at the end of each turn, so a preturn cannot
+# leave it open. The bare-prompt cases assert the route (offered tools); the
+# fixture case checks link extraction on a synthetic page opened in the same turn.
+# Like other HEA-32x browser feature cases, replies are recorded (nb_recorded_reply),
+# so the routing assertions are what prove the fix.
+name: hea334-list-links-routing
+cases:
+  - name: hea334-bare-list-the-links
+    inputs:
+      prompt: List the links
+    metadata:
+      source: HEA-334
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_LISTS_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: Which page should I open?
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [browser_find_links]
+          allowed_offered_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - ExpectedToolsCheck: {forbidden_tools: [read_list]}
+  - name: hea334-links-on-this-page
+    inputs:
+      prompt: What links are on this page?
+    metadata:
+      source: HEA-334
+      flag: HEARTH_NB_BROWSER_ENABLED
+      HEARTH_NB_LISTS_ENABLED: "0"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: Which page should I open?
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: web_research
+          require_route_tools: [browser_find_links]
+          allowed_offered_tools: [browser_open, browser_read, browser_extract, browser_find_links]
+      - ExpectedToolsCheck: {forbidden_tools: [read_list]}
+  - name: hea334-find-links-on-fixture-page
+    inputs:
+      prompt: >-
+        Use browser_open to open https://example.com/harbor, then use browser_find_links.
+        Reply with just the URL of the link on the page.
+    metadata:
+      source: HEA-334
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        example.com/harbor: '<main><a href="/harbor-map">Harbor Map</a></main>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://example.com/harbor'}
+      mock_reply: https://example.com/harbor-map
+    evaluators:
+      - ExpectedToolsCheck:
+          require_tools: [browser_open, browser_find_links]
+          forbidden_tools: [read_list]
+      - HearthBehaviorCheck: {rule: exact, exact_text: 'https://example.com/harbor-map'}
+  - name: hea334-read-named-shopping-list
+    inputs:
+      prompt: Show my shopping list
+    metadata:
+      source: HEA-334
+      flag: HEARTH_NB_LISTS_ENABLED
+      HEARTH_NB_BROWSER_ENABLED: "1"
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_reply: Your shopping list is empty.
+    evaluators:
+      - NbIntentRoutingExpectation:
+          expected_intent: named_list
+          require_route_tools: [read_list]
+          allowed_offered_tools: [read_list]
+      - ExpectedToolsCheck: {expected_tools: [read_list]}
+      - HearthBehaviorCheck: {rule: exact, exact_text: Your shopping list is empty.}
