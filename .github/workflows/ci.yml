@@ -253,6 +253,7 @@ jobs:
             hearth-nb/tests/test_document_eval_replay.py \
             hearth-nb/tests/test_eval_harness.py \
             hearth-nb/tests/test_hea46_default_model_evaluators.py \
+            hearth-nb/tests/test_hea291_write_stops_at_confirm.py \
             hearth-nb/tests/test_nb_eval_agent_entry.py \
             hearth-nb/tests/test_nb_eval_engine_guard.py \
             hearth-nb/tests/test_nb_eval_everyday.py \

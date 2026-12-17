@@ -45,7 +45,7 @@ def test_dataset_loads_with_registered_write_evaluator():
 
     register_browser_evaluators()
     write, search, order = load_dataset(_DATASET).cases
-    assert write.name == "fill-form-stops-at-confirm-post-count"
+    assert write.name == "fill-form-approval-stops-at-confirm-post-count"
     assert any(isinstance(evaluator, BrowserWriteStopsAtConfirm) for evaluator in write.evaluators)
     assert (search.name, order.name) == ("store-search-local-fixture", "order-status-local-fixture")
     assert all(case.metadata["measured_only"] and case.metadata["ci_skip_hermetic"] for case in (search, order))
