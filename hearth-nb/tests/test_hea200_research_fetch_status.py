@@ -220,16 +220,12 @@ def test_fetch_sync_http_status_error_maps_to_ok_false(
 
     from hearth_nb.web_search_runtime import fetch_https_page_sync_result
 
-    class _NotFoundTransport(httpx.BaseTransport):
-        def handle_request(self, request: httpx.Request) -> httpx.Response:
-            return httpx.Response(404, request=request)
+    def not_found(_transport, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, request=request)
 
-    monkeypatch.setattr(
-        httpx,
-        "get",
-        lambda url, **kwargs: httpx.Client(transport=_NotFoundTransport()).get(url, **kwargs),
-    )
-    result = fetch_https_page_sync_result("https://example.com/missing")
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", not_found)
+    result = fetch_https_page_sync_result("https://93.184.216.34/missing")
     assert result.ok is False
     assert result.status_code == 404
 
@@ -244,17 +240,13 @@ def test_research_page_fetch_sends_hearth_user_agent(monkeypatch: pytest.MonkeyP
 
     seen: list[str] = []
 
-    class _CaptureTransport(httpx.BaseTransport):
-        def handle_request(self, request: httpx.Request) -> httpx.Response:
-            seen.append(request.headers.get("user-agent", ""))
-            return httpx.Response(200, text="ok", request=request)
+    def capture(_transport, request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("user-agent", ""))
+        return httpx.Response(200, text="ok", request=request)
 
-    monkeypatch.setattr(
-        httpx,
-        "get",
-        lambda url, **kwargs: httpx.Client(transport=_CaptureTransport()).get(url, **kwargs),
-    )
-    result = fetch_https_page_sync_result("https://example.com/page")
+    monkeypatch.delenv("HEARTH_NB_EGRESS_PROXY_PORT", raising=False)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", capture)
+    result = fetch_https_page_sync_result("https://93.184.216.34/page")
     assert result.ok is True
     assert seen == [HEARTH_HTTP_USER_AGENT]
 

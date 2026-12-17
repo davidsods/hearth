@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from hearth_nb import egress_policy
 from hearth_nb.action_verify import classify_tool_result
 from hearth_nb.egress_hosts import SEARCH_WEB_BACKEND_HOSTS
 from hearth_nb.finalize_reply import finalize_turn_reply
@@ -97,7 +99,7 @@ def test_search_skips_nonpublic_result_hosts_before_opening_scope(transport, mon
         ]
         yield
 
-    monkeypatch.setattr(web, "user_egress_tool", egress)
+    monkeypatch.setattr(egress_policy, "user_egress_tool", egress)
     result = asyncio.run(web.SearchWebTool().execute(QUERY))
 
     fetch.assert_awaited_once_with(FIRST)
@@ -131,6 +133,21 @@ def test_search_reserves_page_budget_with_long_url_list(transport) -> None:
     assert web_turn_context_from_tool_results(
         [classify_tool_result("search_web", result)]
     ).source_urls == (FIRST,)
+
+
+def test_search_reads_url_longer_than_display_list_budget(transport) -> None:
+    search, fetch = transport
+    url = FIRST + "x" * (1001 - len(FIRST))
+    search.return_value = f"Search results:\n{url}"
+
+    result = asyncio.run(web.SearchWebTool().execute(QUERY))
+
+    fetch.assert_awaited_once_with(url)
+    assert len(result) <= 4000
+    assert FACT in result
+    assert web_turn_context_from_tool_results(
+        [classify_tool_result("search_web", result)]
+    ).source_urls == (url,)
 
 
 @pytest.mark.parametrize("failure", [
@@ -193,6 +210,7 @@ def test_search_declares_separate_host_scope_and_skips_refused_host(
 
     @contextmanager
     def egress(tool: str, *, declared_hosts):
+        assert threading.current_thread() is not threading.main_thread()
         if declared_hosts == ("books.example",):
             raise PermissionError("host refused")
         active.append((tool, declared_hosts))
@@ -209,7 +227,7 @@ def test_search_declares_separate_host_scope_and_skips_refused_host(
         return HttpsFetchResult(ok=True, text=PAGE)
 
     scope = Mock(side_effect=egress)
-    monkeypatch.setattr(web, "user_egress_tool", scope)
+    monkeypatch.setattr(egress_policy, "user_egress_tool", scope)
     fetch.side_effect = fetch_in_scope
 
     result = asyncio.run(web.SearchWebTool().execute(QUERY))
