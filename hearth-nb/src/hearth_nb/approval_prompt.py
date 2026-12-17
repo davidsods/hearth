@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Sequence
 
+from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
+
 if TYPE_CHECKING:
     from hearth_nb.action_verify import ToolResultRecord
     from hearth_nb.approvals import ApprovalGate, PendingAction
@@ -215,8 +217,6 @@ def merge_model_reply_with_approval_prompt(
     prompt = _canonical_approval_prompt_from_results(tool_results)
     if not prompt:
         return reply
-    from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
-
     if any(rec.name in BROWSER_APPROVAL_TOOLS and rec.status == "approval_required" for rec in tool_results):
         return prompt
     body = (reply or "").strip()
@@ -267,7 +267,6 @@ def telegram_outbound_is_literal_approval_confirm(text: str) -> bool:
 def deliver_pending_gate_confirm(gate: "ApprovalGate", chat_id: str, reply: str) -> str:
     """Telegram safety net: pending confirm from gate args, not model wording."""
     from hearth_nb.shortcut_reply import deliver_pending_shortcut_confirm
-    from hearth_nb.approvals_store import BROWSER_APPROVAL_TOOLS
 
     pending = gate.get_pending(str(chat_id))
     if pending is None:

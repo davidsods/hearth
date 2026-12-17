@@ -781,6 +781,7 @@ async def chat(
     reply_target_text: str | None = None,
     user_id: str | None = None,
     prefetch_eligible: bool = False,
+    telegram_message_ids: tuple[int | None, int | None] | None = None,
 ) -> str:
     """One turn. Returns assistant text after sanitize + action_verify."""
     from hearth_nb.turn.pipeline import run_chat_handler_pipeline
@@ -836,6 +837,7 @@ async def chat(
             reply_target_text=reply_target_text,
             user_id=user_id,
             prefetch_eligible=prefetch_eligible,
+            telegram_message_ids=telegram_message_ids,
         )
     )
     from hearth_nb.turn.completion import (

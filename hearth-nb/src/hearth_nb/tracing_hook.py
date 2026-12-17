@@ -11,6 +11,7 @@ from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.providers.base import ToolCallRequest
 
 from hearth_nb import tracing
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.mail import MAIL_READ_TOOL_NAMES
 from hearth_nb.send.privacy import (
     mark_send_trace_user_message_redacted,
@@ -53,6 +54,8 @@ class TracingHook(AgentHook):
         self._model_name = model_name
         self._num_ctx = num_ctx
         self._registry = registry
+        self.browser_fill_private = nb_browser_actions_enabled() and "browser_fill" in registry.tool_names
+        turn.browser_fill_private = self.browser_fill_private
         self._tool_profile = tool_profile
         self._intent = intent
         self.tools_invoked: list[str] = []
@@ -123,7 +126,9 @@ class TracingHook(AgentHook):
             # Arguments, results, and exceptions can all contain mailbox content.
             attrs = {"tool": attrs["tool"]}
             error = None
-        elif kind == "model" and not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked):
+        elif kind == "model" and (
+            self.browser_fill_private or not MAIL_READ_TOOL_NAMES.isdisjoint(self.tools_invoked)
+        ):
             # Model responses and errors can quote earlier mail tool results.
             attrs = {
                 key: value for key, value in attrs.items()

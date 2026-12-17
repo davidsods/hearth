@@ -1332,10 +1332,10 @@ class ApprovalGate:
                 return _shortcut_confirm_reply(pending) if pending else _FORGED_MESSAGE
             approved, bound_id = decision
             if approved:
+                message_id, reply_to_message_id = telegram_message_ids or (None, None)
                 return store.claim_browser(
                     browser_id, str(chat_id), str(user_id), bound=bound_id is not None,
-                    message_id=next(filter(None, reversed(telegram_message_ids)), None)
-                    if telegram_message_ids else None,
+                    message_id=message_id, reply_to_message_id=reply_to_message_id,
                 )
             kind, row = store.claim_for_deny(browser_id, chat_id=chat_id, user_id=user_id)
             return "Cancelled. No browser action was run." if kind == "ok" and row else _FORGED_MESSAGE

@@ -656,8 +656,10 @@ class ApprovalsStore:
 
     def claim_browser(
         self, approval_id: str, chat_id: str, user_id: str, *, bound: bool, message_id: int | None,
+        reply_to_message_id: int | None,
     ) -> str:
         with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
             plan = _BROWSER_PLANS.get(approval_id)
             try:
                 digest = _plan_hash(plan) if plan is not None else None
@@ -670,15 +672,17 @@ class ApprovalsStore:
                      AND expires_at>? AND json_extract(extra_json, '$.plan_hash')=?
                      AND json_extract(extra_json, '$.confirm_delivered_at') IS NOT NULL
                      AND json_extract(extra_json, '$.send_confirm_delivered_message_id')>0
-                     AND (? OR ((? IS NULL OR ?>=json_extract(extra_json, '$.send_confirm_delivered_message_id'))
+                     AND (? OR ((CASE WHEN ? IS NULL
+                       THEN ? IS NULL OR ?>=json_extract(extra_json, '$.send_confirm_delivered_message_id')
+                       ELSE ? IN (SELECT value FROM json_each(extra_json, '$.send_confirm_message_ids')) END)
                        AND NOT EXISTS (SELECT 1 FROM approvals AS changed
                          WHERE changed.chat_id=approvals.chat_id AND changed.status='denied'
-                           AND (json_extract(changed.extra_json, '$.invalidated_at')>
-                                json_extract(approvals.extra_json, '$.confirm_delivered_at')
-                                OR (changed.expires_at>? AND json_extract(changed.extra_json, '$.invalidated_at')>
-                                    json_extract(changed.extra_json, '$.confirm_delivered_at'))))))""",
+                           AND json_extract(changed.extra_json, '$.invalidated_at') IS NOT NULL
+                           AND (json_extract(changed.extra_json, '$.confirm_delivered_at') IS NOT NULL
+                                OR json_extract(changed.extra_json, '$.invalidated_at')>
+                                   json_extract(approvals.extra_json, '$.confirm_delivered_at')))))""",
                 (BROWSER_NOT_EXECUTED, approval_id, chat_id, user_id, *BROWSER_APPROVAL_TOOLS,
-                 now, digest, bound, message_id, message_id, now),
+                 now, digest, bound, reply_to_message_id, message_id, message_id, reply_to_message_id),
             )
             if cur.rowcount == 1:
                 _BROWSER_PLANS.pop(approval_id, None)

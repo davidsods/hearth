@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from nanobot.providers.base import LLMResponse, ToolCallRequest
 
-from hearth_nb import app, approvals_store, tracing_hook
+from hearth_nb import app, approvals_store, tracing, tracing_hook
 from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, bind_approval_user_id
 from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED, ApprovalsStore
 from hearth_nb.browser import runtime
@@ -30,6 +30,7 @@ from hearth_nb.browser.actions import (
 from hearth_nb.browser.backend import FakeBrowserBackend, set_browser_backend_for_tests
 from hearth_nb.channels import telegram
 from hearth_nb.send_turn import media_caption_turn
+from hearth_nb.store.db import resolve_hearth_db_path
 from hearth_nb.tools.registry import wrap_tool
 
 CHAT, USER = "1001", "1002"
@@ -52,13 +53,13 @@ def setup(tmp_path, monkeypatch):
     return settings, db, gate
 
 
-def snapshot():
+def snapshot(label="Example field"):
     return BrowserActionSnapshot(
         f"https://form.example/example?ref={VALUE}", "",
         (ElementSnapshot(
             "#field", "input", (("name", "email"),),
             FormSnapshot(f"https://form.example/submit?ref={OTHER_VALUE}", "POST", (("existing", OTHER_VALUE),)),
-            label="Example field",
+            label=label,
         ),),
     )
 
@@ -117,15 +118,24 @@ async def telegram_turn(channel, settings, text, *, sender=USER, message_id=50, 
     )
 
 
-def test_request_deliver_yes_never_writes_raw_value_to_approvals_db_or_wal(setup, monkeypatch):
+@pytest.mark.parametrize("label_contains_value", [False, True], ids=["plain-label", "nbsp-label"])
+def test_request_deliver_yes_never_writes_raw_value_to_approvals_db_or_wal(
+    setup, monkeypatch, label_contains_value,
+):
     settings, db, gate = setup
+    value = "Private fill example 8374" if label_contains_value else VALUE
+    label = value.replace(" ", "\u00a0") if label_contains_value else "Example field"
+    visible_label = "[redacted]" if label_contains_value else label
     sent = AsyncMock(side_effect=[SimpleNamespace(message_id=10), SimpleNamespace(message_id=51)])
     channel = channel_for(settings, sent)
-    backend = SimpleNamespace(action_snapshot=AsyncMock(return_value=snapshot()),
+    backend = SimpleNamespace(action_snapshot=AsyncMock(return_value=snapshot(label)),
                               perform_action=AsyncMock(side_effect=AssertionError("browser action ran")))
+    tool_results = []
 
     async def chat(*args, **kwargs):
-        return str(await request_action(gate, backend=backend))
+        result = str(await request_action(gate, backend=backend, value=value))
+        tool_results.append(result)
+        return result
 
     monkeypatch.setattr(telegram, "chat", chat)
     monkeypatch.setattr(telegram, "ensure_reminder_delivery", AsyncMock())
@@ -135,10 +145,10 @@ def test_request_deliver_yes_never_writes_raw_value_to_approvals_db_or_wal(setup
         await telegram_turn(channel, settings, "Fill example in the browser", message_id=1)
         pending = gate.get_pending(CHAT)
         confirm = sent.await_args.kwargs["text"]
-        assert f"Example field: <{len(VALUE)} characters>" in confirm
+        assert f"{visible_label}: <{len(value)} characters>" in confirm
         assert f"yes:{pending.action_id}" in confirm
         plan = approvals_store._BROWSER_PLANS[pending.action_id]
-        assert plan["args"]["value"] == VALUE
+        assert plan["args"]["value"] == value
         expected_hash = hashlib.sha256(
             json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -154,20 +164,26 @@ def test_request_deliver_yes_never_writes_raw_value_to_approvals_db_or_wal(setup
         return confirm
 
     confirm = asyncio.run(flow())
+    [tool_result] = tool_results
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     wal = db.with_name(db.name + "-wal")
     assert wal.is_file() and wal.stat().st_size > 0
     paths = [db, wal, db.with_name(db.name + "-shm")]
-    for secret in (VALUE, OTHER_VALUE):
+    for secret in (value, OTHER_VALUE):
         assert secret not in confirm
+        assert secret not in tool_result
         for path in paths:
             if path.exists():
                 assert secret.encode() not in path.read_bytes(), path.name
 
 
 def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delivery(setup, monkeypatch):
-    settings, _, gate = setup
+    monkeypatch.setenv("HEARTH_NB_HISTORY_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_TRACING", "1")
+    settings = app.load_settings()
+    db = resolve_hearth_db_path(settings.data_dir)
+    gate = ApprovalGate(PendingApprovalStore(db))
     backend = FakeBrowserBackend(fixtures={"form.example": '<input id="field">'})
     backend.action_snapshot = AsyncMock(return_value=snapshot())
     set_browser_backend_for_tests(backend)
@@ -175,7 +191,7 @@ def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delive
     url = "https://form.example/example"
     provider = AsyncMock(side_effect=[
         LLMResponse(
-            content=None, finish_reason="tool_calls",
+            content=f"I'll look for a place to enter {VALUE}.", finish_reason="tool_calls",
             tool_calls=[ToolCallRequest(id="open", name="browser_open", arguments={"url": url})],
         ),
         LLMResponse(
@@ -188,7 +204,7 @@ def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delive
     monkeypatch.setattr(app.HearthOllamaProvider, "chat_stream", provider)
     try:
         reply = asyncio.run(app.chat(
-            f"Fill #field in the browser at {url}", settings=settings,
+            f"Fill #field with {VALUE} in the browser at {url}", settings=settings,
             chat_id=CHAT, user_id=USER, approval_gate=gate,
         ))
     finally:
@@ -199,6 +215,13 @@ def test_direct_chat_creates_plan_through_normal_routing_but_cannot_prove_delive
     assert VALUE not in reply
     assert "has not been delivered" in answer(gate, "yes")
     assert status(gate, pending) == "pending"
+    trace = tracing.get_tracing(settings)
+    [turn] = trace.store.recent_turns()
+    assert turn["user_message"] == "[redacted browser fill]"
+    assert any(span["kind"] == "model" for span in trace.store.spans_for(turn["trace_id"]))
+    for path in (db, trace.db_path):
+        for stored in (path, path.with_name(path.name + "-wal")):
+            assert VALUE.encode() not in stored.read_bytes(), stored.name
 
 
 @pytest.mark.parametrize("tool", [BrowserClickTool(), BrowserSubmitTool()])
@@ -294,6 +317,30 @@ def test_replacement_between_observation_and_reply_requires_bound_yes(setup):
     assert status(gate, replacement) == "pending"
 
 
+@pytest.mark.parametrize("predecessor", ["replaced", "denied"])
+def test_bound_yes_required_across_predecessor_deadline(setup, monkeypatch, predecessor):
+    _, _, gate = setup
+    start = datetime(2026, 12, 17, tzinfo=UTC)
+    now = start
+    monkeypatch.setattr(approvals_store, "_browser_now", lambda: now)
+    old = request(gate)
+    now += timedelta(seconds=1)
+    receipt(gate, old)
+    if predecessor == "denied":
+        assert "Cancelled" in answer(gate, "no")
+    now = start + timedelta(seconds=20)
+    current = request(gate)
+    now += timedelta(seconds=1)
+    receipt(gate, current, 20)
+
+    for offset in (299, 300, 301):
+        now = start + timedelta(seconds=offset)
+        assert f"yes:{current.action_id}" in answer(gate, "yes")
+        assert status(gate, current) == "pending"
+    assert "no longer pending" in answer(gate, f"yes:{old.action_id}")
+    assert answer(gate, f"yes:{current.action_id}") == BROWSER_NOT_EXECUTED
+
+
 def test_concurrent_claims_across_sqlite_connections(setup):
     _, db, gate = setup
     pending = request(gate)
@@ -311,6 +358,75 @@ def test_concurrent_claims_across_sqlite_connections(setup):
             results = list(pool.map(claim, [gate, other]))
     assert results.count(BROWSER_NOT_EXECUTED) == 1
     assert sum("no longer pending" in result for result in results) == 1
+
+
+def test_claim_waiting_for_sqlite_writer_expires(setup, monkeypatch):
+    _, db, gate = setup
+    start = datetime(2026, 12, 17, tzinfo=UTC)
+    now = start
+    monkeypatch.setattr(approvals_store, "_browser_now", lambda: now)
+    pending = request(gate)
+    receipt(gate, pending)
+    now += timedelta(seconds=299)
+    acquiring_write_lock = threading.Event()
+
+    def observe_claim(statement):
+        if statement == "BEGIN IMMEDIATE" or statement.startswith("UPDATE approvals SET status='claimed'"):
+            acquiring_write_lock.set()
+
+    claim_conn = gate._organize_store._conn
+    claim_conn.set_trace_callback(observe_claim)
+    try:
+        with ThreadPoolExecutor(1) as pool, closing(sqlite3.connect(db)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            claim = pool.submit(answer, gate, f"yes:{pending.action_id}")
+            assert acquiring_write_lock.wait(timeout=2)
+            assert not claim.done()
+            now = start + timedelta(seconds=300)
+            writer.rollback()
+            assert "expired" in claim.result(timeout=2)
+    finally:
+        claim_conn.set_trace_callback(None)
+    assert status(gate, pending) == "expired"
+
+
+@pytest.mark.parametrize(
+    ("reply_to", "message_id", "allowed"),
+    [(30, 50, False), (0, 50, False), (10, 50, True), (12, 50, True), (None, 9, False), (None, 50, True)],
+)
+def test_telegram_bare_yes_requires_reply_to_confirm_or_fresh_unthreaded_message(
+    setup, reply_to, message_id, allowed,
+):
+    settings, _, gate = setup
+    pending = request(gate)
+    receipt(gate, pending, 10)
+    receipt(gate, pending, 12)
+    channel = SimpleNamespace(send=AsyncMock())
+    asyncio.run(telegram_turn(
+        channel, settings, "yes", message_id=message_id, reply_to_message_id=reply_to,
+    ))
+    reply = channel.send.await_args.args[0].content
+    if allowed:
+        assert reply == BROWSER_NOT_EXECUTED
+        assert status(gate, pending) == "claimed"
+    else:
+        assert f"yes:{pending.action_id}" in reply
+        assert status(gate, pending) == "pending"
+
+
+def test_telegram_reply_target_survives_approval_arriving_during_chat_setup(setup, monkeypatch):
+    settings, _, gate = setup
+
+    async def deliver_confirm(*args, **kwargs):
+        assert "APPROVAL_REQUIRED" in await request_action(gate)
+        receipt(gate, gate.get_pending(CHAT))
+
+    monkeypatch.setattr(telegram, "ensure_reminder_delivery", deliver_confirm)
+    channel = SimpleNamespace(send=AsyncMock())
+    asyncio.run(telegram_turn(channel, settings, "yes", reply_to_message_id=30))
+    pending = gate.get_pending(CHAT)
+    assert pending is not None
+    assert f"yes:{pending.action_id}" in channel.send.await_args.args[0].content
 
 
 @pytest.mark.parametrize("failed", [False, True], ids=["no_message_id", "send_failed"])

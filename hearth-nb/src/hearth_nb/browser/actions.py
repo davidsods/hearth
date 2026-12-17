@@ -195,11 +195,14 @@ class _BrowserActionTool(Tool):
         form = element.form
         value = args.get("value", "")
         values = {value, *(field_value for _, field_value in form.fields)} if form else {value}
+        values = (values | {" ".join(raw.split()) for raw in values}) - {""}
+        placeholder = "" if any(raw in "[redacted]" for raw in values) else "[redacted]"
+
+        def mask(text: str) -> str:
+            return placeholder if any(raw in text for raw in values) else text
 
         def redact(text: str) -> str:
-            for raw in sorted(values - {""}, key=lambda raw: (-len(raw), raw)):
-                text = text.replace(raw, "[redacted]")
-            return redact_secrets(" ".join(sanitize_document_text(text).split()))[:240]
+            return mask(redact_secrets(" ".join(sanitize_document_text(text).split()))[:240])
 
         try:
             page = snapshot.url
@@ -221,7 +224,7 @@ class _BrowserActionTool(Tool):
                 summary += f"\n{metadata['field_label']}: <{len(value)} characters>"
             prompt = gate.request(
                 chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=current_approval_user_id(""),
-                summary=summary, payload=metadata,
+                summary=mask(summary), payload=metadata,
                 private_plan={"kind": self.kind, "args": args, "page": page, "element": asdict(element)},
             )
         except Exception:

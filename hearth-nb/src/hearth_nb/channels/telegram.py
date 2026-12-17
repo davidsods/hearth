@@ -1394,6 +1394,7 @@ async def _deliver_turn_body(
             prior_messages=prior_messages,
             user_id=meta.get("user_id") if browser_enabled else approval_user_id,
             prefetch_eligible=telegram_prefetch_eligible(meta),
+            telegram_message_ids=(raw_msg_id, meta.get("reply_to_message_id")) if browser_enabled else None,
         )
     except Exception:
         logger.exception("telegram turn failed")

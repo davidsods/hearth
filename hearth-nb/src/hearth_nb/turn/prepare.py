@@ -49,6 +49,7 @@ async def prepare_turn_context(
     user_id: str | None,
     provider: Any | None = None,
     prefetch_eligible: bool = False,
+    telegram_message_ids: tuple[int | None, int | None] | None = None,
 ) -> tuple[TurnContext, str | None, bool, str | None]:
     """Return context and an optional approval-pending reply (handled outside main trace)."""
     from hearth_nb.turn.handlers.list_read import set_turn_document_or_file_context
@@ -111,6 +112,7 @@ async def prepare_turn_context(
                     chat_id,
                     user_text,
                     user_id=user_id,
+                    telegram_message_ids=telegram_message_ids,
                 )
             if bound_reply is not None:
                 ctx = TurnContext(
@@ -217,7 +219,7 @@ async def prepare_turn_context(
                 )
                 return ctx, reask, send_approval_turn, None
         pending_reply = approval_gate.handle_user_reply(
-            chat_id, user_text, user_id=user_id
+            chat_id, user_text, user_id=user_id, telegram_message_ids=telegram_message_ids,
         )
         if pending_reply is not None:
             ctx = TurnContext(
