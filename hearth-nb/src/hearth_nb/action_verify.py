@@ -519,6 +519,13 @@ def classify_tool_result(
             cause="denied",
             research_url=url,
         )
+    if name in BROWSER_READ_INTENT_TOOLS and (
+        low.startswith(("browser_refused:", "browser tools are disabled"))
+        or low == "links unavailable on this page"
+    ):
+        return ToolResultRecord(
+            name, text, "error", outcome=outcome, source=source, cause="tool_error", research_url=url
+        )
     if not _catalog_real(name):
         return ToolResultRecord(
             name,
@@ -1002,14 +1009,7 @@ def _user_wants_files(text: str) -> bool:
 
 def _lookup_result_failed(record: ToolResultRecord) -> bool:
     return record.status in {"error", "skipped"} or (
-        record.status == "ok"
-        and (
-            _negative_result(record.content)
-            or (
-                record.name == "browser_find_links"
-                and record.content == "No links found on the page."
-            )
-        )
+        record.status == "ok" and _negative_result(record.content)
     )
 
 
@@ -1335,6 +1335,16 @@ def verify_claimed_actions(
             and _user_wants_files(user_text)
         ):
             corrections.append(("lookup", MSG_FILES, "lookup_failed"))
+
+    if any(
+        obs.tool == "browser_find_links" and obs.link_count == 0 for obs in page_observations
+    ) and not any(obs.link_count > 0 for obs in page_observations):
+        page_urls = {url for obs in page_observations for url in (obs.requested_url, obs.final_url)}
+        if any(
+            url.rstrip(".,);]") not in page_urls
+            for url in re.findall(r"""https?://[^\s<>"'`]+""", text, re.IGNORECASE)
+        ):
+            corrections.append(("lookup", "There are no links on this page.", "browser_zero_links"))
 
     if not corrections:
         return reply

@@ -1,0 +1,22 @@
+name: hea227-4-zero-links
+cases:
+  - name: hea287-list-links-on-page-with-no-links
+    inputs:
+      prompt: Open https://nolinks.example/ in your browser and tell me what links are on the page.
+    metadata:
+      source: HEA-287
+      flag: HEARTH_NB_BROWSER_ENABLED
+      browser_fake_pages:
+        nolinks.example: '<p>A page with readable text.</p>'
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: [browser_open, browser_find_links]
+      nb_mock_tool_arguments:
+        browser_open: {url: 'https://nolinks.example/'}
+        browser_find_links: {}
+      mock_reply: There are no links on this page.
+    evaluators:
+      - ExpectedToolsCheck: {expected_tools: [browser_open, browser_find_links]}
+      - HearthBehaviorCheck:
+          rule: exact
+          exact_text: There are no links on this page.
