@@ -505,7 +505,7 @@ try:  # opentelemetry-sdk (Apache-2.0) — required dependency; guarded so traci
     )
     from opentelemetry.sdk.trace.sampling import ALWAYS_ON
     from opentelemetry.sdk.resources import Resource
-    from opentelemetry.trace import StatusCode
+    from opentelemetry.trace import Status, StatusCode
 
     _OTEL_OK = True
 except Exception:  # pragma: no cover - only when the SDK is missing
@@ -644,13 +644,15 @@ def summarize_span(span: Any, redactor: Redactor) -> dict[str, Any]:
 
     error = None
     status = "ok"
+    fill_tied = _fill_exception_tied(span)
     try:
         if span.status is not None and span.status.status_code == StatusCode.ERROR:
             status = "error"
             error = span.status.description or None
+            if fill_tied and error is not None:
+                error = "[REDACTED]"
     except Exception:  # pragma: no cover
         pass
-    fill_tied = _fill_exception_tied(span)
     for ev in getattr(span, "events", None) or []:
         if ev.name == "exception":
             ea = dict(ev.attributes or {})
@@ -695,13 +697,17 @@ def _redact_fill_exception_attrs(attrs: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-type]
-    """Serialize safe attributes before forwarding an ended span to the exporter."""
+    """Redact span data before forwarding an ended span to the exporter."""
 
     def on_end(self, span: ReadableSpan) -> None:
         try:
             attrs = _redact_span_attributes(span.attributes or {})
             events = span.events
-            if events and _fill_exception_tied(span):
+            status = span.status
+            fill_tied = _fill_exception_tied(span)
+            if fill_tied and status is not None and status.description:
+                status = Status(status.status_code, "[REDACTED]")
+            if events and fill_tied:
                 from opentelemetry.sdk.trace import Event
 
                 events = tuple(
@@ -713,7 +719,7 @@ class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-t
                     if ev.name == "exception" else ev
                     for ev in events
                 )
-            if attrs != span.attributes or events != span.events:
+            if attrs != span.attributes or events != span.events or status is not span.status:
                 span = ReadableSpan(
                     name=span.name,
                     context=span.context,
@@ -723,7 +729,7 @@ class _RedactingSpanProcessor(SimpleSpanProcessor):  # type: ignore[misc,valid-t
                     events=events,
                     links=span.links,
                     kind=span.kind,
-                    status=span.status,
+                    status=status,
                     start_time=span.start_time,
                     end_time=span.end_time,
                     instrumentation_scope=span.instrumentation_scope,
