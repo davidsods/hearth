@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import contextvars
+import inspect
 import json
 import os
 import re
 import secrets
 import sqlite3
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -21,6 +23,7 @@ from hearth_nb.approval_prompt import (
 )
 from hearth_nb.approvals_store import (
     BROWSER_APPROVAL_TOOLS,
+    BROWSER_NOT_EXECUTED,
     CALENDAR_APPROVAL_TOOLS,
     PERSISTED_ONLY_APPROVAL_TOOLS,
     SEND_APPROVAL_TTL_SECONDS,
@@ -28,6 +31,7 @@ from hearth_nb.approvals_store import (
     ApprovalsStore,
     ApprovalStatus,
     ClaimKind,
+    _BROWSER_PLANS,
     approval_deadline_elapsed,
 )
 from hearth_nb.flags import flag_env_value, nb_browser_actions_enabled
@@ -43,6 +47,26 @@ _APPROVAL_USER_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
 _TELEGRAM_REPLY_IDS: contextvars.ContextVar[tuple[int | None, int | None] | None] = (
     contextvars.ContextVar("hearth_nb_telegram_reply_ids", default=None)
 )
+
+
+@contextmanager
+def telegram_approval_proof(user_id, message_ids):
+    sender = _APPROVAL_USER_ID.set(str(user_id or ""))
+    proof = _TELEGRAM_REPLY_IDS.set(message_ids)
+    try:
+        yield
+    finally:
+        _TELEGRAM_REPLY_IDS.reset(proof)
+        _APPROVAL_USER_ID.reset(sender)
+
+
+async def resolve_approval_reply(reply):
+    return await reply if inspect.isawaitable(reply) else reply
+
+
+async def dispatch_telegram_approval(handler, *args, proof, **kwargs):
+    with telegram_approval_proof(kwargs.get("user_id"), proof):
+        return await resolve_approval_reply(handler(*args, **kwargs))
 
 
 class ImpactTag(str, Enum):
@@ -526,7 +550,6 @@ class PendingApprovalStore:
 class ApprovalGate:
     def __init__(self, memory: PendingApprovalStore | ApprovalsStore) -> None:
         self._executors: dict[str, ActionExecutor] = {}
-        self._browser_fill_values: dict[str, set[str]] = {}
         self._organize_store: ApprovalsStore | None = None
         # A concurrent reply may still be claiming or recording its outcome.
         self._active_side_store: contextvars.ContextVar[ApprovalsStore | None] = (
@@ -690,7 +713,7 @@ class ApprovalGate:
         if row is None:
             return _FORGED_MESSAGE
         if row.tool in BROWSER_APPROVAL_TOOLS:
-            if not nb_browser_actions_enabled() or telegram_forwarded or message_id not in row.extra.get("send_confirm_message_ids", ()):
+            if telegram_forwarded or message_id not in row.extra.get("send_confirm_message_ids", ()):
                 return _FORGED_MESSAGE
             return self.handle_user_reply(
                 chat_id, f"{'yes' if approved else 'no'}:{approval_id}", user_id=user_id,
@@ -811,12 +834,16 @@ class ApprovalGate:
             user_id=pending.user_id or None,
         )
 
-    def _browser_prompt(self, chat_id: str, impact: ImpactTag, summary: str, args: dict, approval_id: str) -> str:
+    def _browser_prompt(self, impact: ImpactTag, summary: str, args: dict, approval_id: str) -> str:
+        from hearth_nb.browser.actions import plan_values
+        plan = _BROWSER_PLANS.get(approval_id, {})
+        form = plan.get("element", {}).get("form") or {}
+        values = plan_values(plan.get("args", {}).get("value", ""), form.get("fields", ()))
         if args.get("value_length") is not None:
             summary += f"\n{args['field_label']}: <{args['value_length']} characters>"
         prompt = _approval_prompt_text(impact, summary.strip(), replaced_summary=None, approval_id=approval_id)
         normalized = " ".join(prompt.casefold().split())
-        return "" if any(value in normalized for value in self._browser_fill_values.get(chat_id, ())) else prompt
+        return "" if any(value in normalized for value in values) else prompt
 
     def request(
         self,
@@ -836,7 +863,7 @@ class ApprovalGate:
                 tool=action_type, args=payload or {}, description=summary, impact=impact.value,
                 chat_id=chat_id, user_id=user_id, private_plan=private_plan,
             )
-            return self._browser_prompt(chat_id, impact, summary, payload or {}, approval_id)
+            return self._browser_prompt(impact, summary, payload or {}, approval_id)
         if _organize_binding(action_type):
             store = self._approval_store_for(action_type)
             if store is None:
@@ -1115,7 +1142,7 @@ class ApprovalGate:
         payload.setdefault("confirm_delivered_at", "")
         payload.setdefault("confirm_prompt", "")
         if row.tool in BROWSER_APPROVAL_TOOLS:
-            payload["confirm_prompt"] = self._browser_prompt(row.chat_id, impact, row.description, row.args, row.id)
+            payload["confirm_prompt"] = self._browser_prompt(impact, row.description, row.args, row.id)
         elif _organize_binding(row.tool):
             payload["confirm_prompt"] = _approval_prompt_text(
                 impact, row.description, replaced_summary=None, approval_id=row.id
@@ -1329,6 +1356,8 @@ class ApprovalGate:
         pending = self.get_pending(chat_id)
         message_id, reply_to = telegram_message_ids or (None, None)
         browser_id = self.browser_reply_id(chat_id, text, pending, reply_to)
+        if browser_id and not nb_browser_actions_enabled():
+            return "TOOL_ERROR: Browser actions are disabled. No action was run."
         if browser_id and reply_to is not None and (pending is None or browser_id != pending.action_id):
             expected_approval_id = browser_id
         if expected_approval_id is not None and (
@@ -1349,10 +1378,17 @@ class ApprovalGate:
                 return _shortcut_confirm_reply(pending) if pending else _FORGED_MESSAGE
             approved, bound_id = decision
             if approved:
-                return store.claim_browser(
+                from hearth_nb.browser.actions import execute_claimed_action
+
+                verified = (telegram_message_ids is not None and telegram_message_ids == _TELEGRAM_REPLY_IDS.get()
+                            and str(user_id) == _APPROVAL_USER_ID.get())
+                claim = store.claim_browser(
                     browser_id, str(chat_id), str(user_id), bound=bound_id is not None,
                     message_id=message_id, reply_to_message_id=reply_to,
                 )
+                if isinstance(claim, dict):
+                    return execute_claimed_action((str(chat_id), str(user_id)), claim) if verified else BROWSER_NOT_EXECUTED
+                return claim
             if reply_to is not None and (pending is None or reply_to not in pending.payload.get("send_confirm_message_ids", ())):
                 return _FORGED_MESSAGE
             kind, row = store.claim_for_deny(browser_id, chat_id=chat_id, user_id=user_id)
@@ -1422,8 +1458,6 @@ class ApprovalGate:
             if pending is None or (reply_to not in pending.payload.get("send_confirm_message_ids", ())
                                    and str(reply_to) != str(pending.payload.get("confirm_message_id"))):
                 return store.browser_confirmation_id(chat_id, None, replaced=True)
-        if not nb_browser_actions_enabled():
-            return None
         if decision and decision[1]:
             row = store.get_by_id(decision[1])
             if row and row.tool in BROWSER_APPROVAL_TOOLS:

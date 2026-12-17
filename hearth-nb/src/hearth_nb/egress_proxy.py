@@ -16,10 +16,14 @@ import socket
 import socketserver
 import threading
 import time
-from dataclasses import dataclass
+from base64 import b64decode
+from contextlib import suppress
+from dataclasses import dataclass, field
 from typing import Any
 
 from hearth_nb.egress_hosts import normalize_egress_host
+from hearth_nb.egress_policy import is_model_provider_host
+from hearth_nb.flags import nb_browser_actions_enabled
 from hearth_nb.egress_proxy_permits import remove_legacy_permits_file
 from hearth_nb.egress_proxy_policy import ConnectVerdict
 from hearth_nb.egress_proxy_policy import evaluate_connect_destination
@@ -65,10 +69,11 @@ class _SpanRecord:
     name: str
     redirect_hosts: set[str]
     opened_at: float
+    sockets: set[socket.socket] = field(default_factory=set)
 
 
 class PermitRegistry:
-    """Active spans for CONNECT attribution (not CONNECT authorization)."""
+    """Ordinary attribution spans and credential-bound browser action grants."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -76,7 +81,8 @@ class PermitRegistry:
 
     def clear(self) -> None:
         with self._lock:
-            self._spans.clear()
+            for span_id in list(self._spans):
+                self._revoke(span_id)
 
     def expire_stale(self, *, now: float | None = None) -> int:
         moment = time.monotonic() if now is None else now
@@ -89,14 +95,14 @@ class PermitRegistry:
                 if moment - span.opened_at > ttl
             ]
             for span_id in expired:
-                if self._spans.pop(span_id, None) is not None:
+                if self._revoke(span_id):
                     removed += 1
         return removed
 
     def has_active_span(self) -> bool:
         self.expire_stale()
         with self._lock:
-            return bool(self._spans)
+            return any(span.kind != "action" for span in self._spans.values())
 
     def active_tool_names(self) -> frozenset[str]:
         with self._lock:
@@ -115,9 +121,9 @@ class PermitRegistry:
 
     def attribution_label(self) -> str | None:
         with self._lock:
-            if not self._spans:
+            span = next((span for span in self._spans.values() if span.kind != "action"), None)
+            if span is None:
                 return None
-            span = next(iter(self._spans.values()))
             if span.kind == "tool":
                 return f"tool:{span.name}"
             return f"channel:{span.name}"
@@ -144,9 +150,36 @@ class PermitRegistry:
             )
         return True
 
+    def open_browser_action(self, span_id: str, host: str) -> bool:
+        host = normalize_egress_host(host)
+        with self._lock:
+            if (not nb_browser_actions_enabled() or not host or is_model_provider_host(host)
+                    or len(span_id) != 64 or span_id in self._spans):
+                return False
+            self._spans[span_id] = _SpanRecord(span_id, "action", "browser_action", {host}, time.monotonic())
+            return True
+
+    def bind_action_socket(self, token: str, host: str, sock: socket.socket) -> bool:
+        self.expire_stale()
+        with self._lock:
+            span = self._spans.get(token)
+            if not nb_browser_actions_enabled() or span is None or span.kind != "action" or host not in span.redirect_hosts:
+                return False
+            span.sockets.add(sock)
+            return True
+
+    def _revoke(self, span_id: str) -> bool:
+        span = self._spans.pop(span_id, None)
+        if span is None:
+            return False
+        for sock in span.sockets:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        return True
+
     def close(self, span_id: str) -> bool:
         with self._lock:
-            return self._spans.pop(span_id, None) is not None
+            return self._revoke(span_id)
 
     def redirect(self, span_id: str, host: str) -> bool:
         label = normalize_egress_host(host)
@@ -154,7 +187,7 @@ class PermitRegistry:
             return False
         with self._lock:
             span = self._spans.get(span_id)
-            if span is None:
+            if span is None or span.kind == "action":
                 return False
             span.redirect_hosts.add(label)
             return True
@@ -321,7 +354,18 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 return
             host, port = target
             label = normalize_egress_host(host)
-            verdict = evaluate_connect_for_proxy(host, port)
+            registry = _get_registry()
+            auth = [line.partition(b":")[2].strip() for line in header_block.split(b"\r\n")[1:]
+                    if line.partition(b":")[0].lower() == b"proxy-authorization"]
+            token = ""
+            if auth:
+                with suppress(ValueError):
+                    if len(auth) == 1 and auth[0].startswith(b"Basic "):
+                        token = b64decode(auth[0][6:], validate=True).decode("ascii").removeprefix("hearth:")
+                allowed = port == 443 and registry.bind_action_socket(token, label, client)
+                verdict = ConnectVerdict(allowed, False, False, "browser-action")
+            else:
+                verdict = evaluate_connect_for_proxy(host, port)
             if not verdict.allowed:
                 log_egress_blocked(
                     host=label,
@@ -350,8 +394,8 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 except OSError:
                     pass
                 return
-            registry = _get_registry()
-            attribution = "unattributed" if verdict.unattributed else (registry.attribution_label() or "attributed")
+            attribution = ("tool:browser_action" if auth else "unattributed" if verdict.unattributed
+                           else registry.attribution_label() or "attributed")
             log_egress_connect(
                 host=label,
                 port=port,
@@ -367,6 +411,9 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                     layer="proxy",
                     detail=f"upstream connect failed: {exc}",
                 )
+                return
+            if auth and not registry.bind_action_socket(token, label, remote):
+                remote.close()
                 return
             _relay_sockets(client, remote, left_prefetch=client_bytes)
         except Exception as exc:
@@ -392,6 +439,8 @@ def _handle_permit_request(payload: dict[str, Any], *, authenticated: bool) -> d
         return {"ok": False, "error": "unauthorized"}
     registry = _get_registry()
     span_id = str(payload.get("span_id") or "")
+    if op == "open_browser_action":
+        return {"ok": registry.open_browser_action(span_id, str(payload.get("host") or ""))}
     if op == "open_tool":
         tool = str(payload.get("tool") or "")
         hosts = payload.get("hosts")

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from nanobot.providers.base import CONTEXT_SAFETY_BUFFER
 
 from hearth_nb.action_verify import classify_tool_result
-from hearth_nb.browser.content import BROWSER_TRUNCATION_MARKER, wrap_browser_page_for_tool
+from hearth_nb.browser.content import BROWSER_TRUNCATION_MARKER, browser_display_url, wrap_browser_page_for_tool
 from hearth_nb.browser.evidence import PageObservation, visible_char_count
 from hearth_nb.browser.flags import nb_browser_enabled
 from hearth_nb.browser.runtime import browser_host_scope
@@ -170,7 +170,7 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
     try:
         result = str(await tool.execute(url=target))
     except Exception:  # noqa: BLE001 — keep backend exceptions out of the prompt and trace
-        result = page_fetch_failed_tool_message(target)
+        result = page_fetch_failed_tool_message(browser_display_url(target))
 
     # The tool records acquisition and its own display. Only prefetch knows what
     # will be included in the user message, so replace the display observation.
@@ -180,7 +180,7 @@ async def prefetch_browser_for_turn(ctx: TurnContext) -> str | None:
 
     if result.startswith("Opened "):
         # Keep both URL headers within the budget checked for the requested URL.
-        safe_target = sanitize_document_text(target) or "[page]"
+        safe_target = sanitize_document_text(browser_display_url(target)) or "[page]"
         body = result.partition("\n\n")[2]
         if body.startswith("Content from "):
             page_block = body.partition("\n\n")[2]

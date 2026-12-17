@@ -25,7 +25,7 @@ PERSISTED_ONLY_APPROVAL_TOOLS = CALENDAR_APPROVAL_TOOLS | {"send_outbound_messag
 BROWSER_APPROVAL_TOOLS = frozenset({"browser_click", "browser_fill", "browser_submit"})
 _NO_LEGACY_COPY_TOOLS = PERSISTED_ONLY_APPROVAL_TOOLS | BROWSER_APPROVAL_TOOLS
 BROWSER_APPROVAL_TTL = 300
-BROWSER_NOT_EXECUTED = "Browser action execution is not enabled yet. No action was run."
+BROWSER_NOT_EXECUTED = "TOOL_ERROR: Browser action could not be verified. No action was run."
 _BROWSER_PLANS: dict[str, dict[str, Any]] = {}
 SEND_APPROVAL_TTL_SECONDS = 300
 _SEND_APPROVAL_TTL_KEY = "send_approval_ttl_seconds"
@@ -663,7 +663,7 @@ class ApprovalsStore:
     def claim_browser(
         self, approval_id: str, chat_id: str, user_id: str, *, bound: bool, message_id: int | None,
         reply_to_message_id: int | None,
-    ) -> str:
+    ) -> str | dict[str, Any]:
         with self._lock, self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             plan = _BROWSER_PLANS.get(approval_id)
@@ -698,7 +698,7 @@ class ApprovalsStore:
                         (chat_id,),
                     )
                 _BROWSER_PLANS.pop(approval_id, None)
-                return BROWSER_NOT_EXECUTED
+                return plan or BROWSER_NOT_EXECUTED
             row = self.get_by_id(approval_id)
             if row is None or row.chat_id != chat_id or row.user_id != user_id or not user_id:
                 return "That browser confirmation does not match the requesting sender."
@@ -708,7 +708,7 @@ class ApprovalsStore:
             if row.status != ApprovalStatus.PENDING.value:
                 return "That browser approval is no longer pending. Request it again and reply yes:<id>."
             if digest is None or digest != row.extra.get("plan_hash"):
-                return "That browser plan is missing or has changed. Reply no to cancel it, then request it again."
+                return "TOOL_ERROR: That browser plan is missing or has changed. Cancel it and request it again."
             if not row.extra.get("confirm_delivered_at"):
                 return "That browser confirmation has not been delivered."
             return f"Review the delivered browser confirmation and reply yes:{approval_id} through Telegram."

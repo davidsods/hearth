@@ -7,6 +7,7 @@ import os
 import socket
 import threading
 from collections.abc import Iterable
+from contextlib import contextmanager
 
 from hearth_nb.egress_proxy_handoff import HANDOFF_TOKEN_ENV as _HANDOFF_ENV
 
@@ -202,6 +203,22 @@ def span_open_channel(span_id: str, channel: str, hosts: Iterable[str]) -> bool:
 
 def span_close(span_id: str) -> bool:
     return _send({"op": "close", "span_id": span_id})
+
+
+@contextmanager
+def browser_action_proxy(host: str):
+    from hearth_nb.egress_policy import egress_eval_mode_enabled
+    from hearth_nb.http_egress import egress_http_proxy_port
+    port, token = egress_http_proxy_port(), os.urandom(32).hex()
+    if not port or egress_eval_mode_enabled():
+        raise RuntimeError("Browser action egress unavailable")
+    try:
+        if not _send({"op": "open_browser_action", "span_id": token, "host": host}):
+            raise RuntimeError("Browser action egress refused")
+        yield f"http://hearth:{token}@127.0.0.1:{port}"
+    finally:
+        if not span_close(token):
+            span_close(token)
 
 
 def span_redirect(span_id: str, host: str) -> bool:

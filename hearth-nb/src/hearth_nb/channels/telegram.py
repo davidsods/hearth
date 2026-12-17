@@ -570,13 +570,18 @@ class HearthTelegramChannel(TelegramChannel):
             if parsed is not None:
                 approved, approval_id = parsed
                 gate = approval_gate_for(self._settings)
-                reply = gate.handle_approval_callback(
+                from hearth_nb.approvals import dispatch_telegram_approval
+
+                message_id = getattr(message, "message_id", None)
+                reply = await dispatch_telegram_approval(
+                    gate.handle_approval_callback,
                     chat_id=str(chat_id),
                     user_id=str(getattr(user, "id", "")),
                     approved=approved,
                     approval_id=approval_id,
-                    message_id=getattr(message, "message_id", None),
+                    message_id=message_id,
                     telegram_forwarded=forwarded,
+                    proof=(message_id, message_id),
                 )
                 pending = gate.get_pending(str(chat_id))
                 meta = {}
@@ -1221,6 +1226,7 @@ async def _deliver_turn_body(
         _TELEGRAM_REPLY_IDS,
         _shortcut_confirm_reply,
         parse_bound_confirmation,
+        dispatch_telegram_approval,
     )
 
     confirmation = parse_bound_confirmation(message.content)
@@ -1270,13 +1276,15 @@ async def _deliver_turn_body(
                     if confirmation is not None and not uncertain_confirmation:
                         decision = _APPROVAL_CHANGED_MESSAGE
                 elif not send_pending or confirmation is not None:
-                    decision = gate.handle_user_reply(
+                    decision = await dispatch_telegram_approval(
+                        gate.handle_user_reply,
                         chat_id,
                         message.content,
                         user_id=meta.get("user_id") if browser_enabled else approval_user_id,
                         expected_approval_id=pending_before.action_id if pending_before else None,
                         telegram_message_ids=message_ids,
                         telegram_callback=bool(meta.get("is_callback")),
+                        proof=message_ids if browser_reply else None,
                     )
         finally:
             set_reminder_turn_context(None)

@@ -21,3 +21,85 @@ def action_fixture_snapshot(
             # The flat fixture represents a document with a heading at its fragment target.
             elements = (replace(parsed, navigation_url=url + href), ElementSnapshot(href, "h2"))
     return BrowserActionSnapshot(url, "eval", elements, inert_document, document_id="fixture")
+
+
+async def probe_action_confirm(mode: str) -> dict[str, bool]:
+    import os
+    from datetime import UTC, datetime, timedelta
+    from urllib.parse import urlsplit
+    from unittest.mock import Mock, patch
+
+    from hearth_nb.approvals import ApprovalGate, PendingApprovalStore, resolve_approval_reply, telegram_approval_proof
+    from hearth_nb.browser.actions import BrowserSubmitTool
+    from hearth_nb.browser.runtime import close_browser_turn_session, set_browser_session, take_browser_session
+    from hearth_nb.egress_proxy import PermitRegistry, _handle_permit_request
+    from hearth_nb.egress_proxy_client import browser_action_proxy
+    from hearth_nb.tools.gated import ApprovalGatedTool
+
+    chat, sender = "1001", "1002"
+    host = "actions.example"
+    initial = action_fixture_snapshot({
+        "target": "#apply", "tag": "form", "form": {
+            "action_url": f"https://{host}/apply", "method": "POST", "fields": [["terms", "accepted"]],
+        },
+    }, inert_document=False)
+    live = initial
+    checked = True
+    actions, bindings = [], []
+    registry = PermitRegistry()
+
+    class Backend:
+        async def action_snapshot(self, target):
+            return replace(live, revision=f"terms.checked={checked}")
+
+        async def perform_action(self, kind, args, expected):
+            actions.append((kind, args, expected))
+            if mode == "egress":
+                sock = Mock()
+                with patch("hearth_nb.egress_policy.egress_eval_mode_enabled", return_value=False):
+                    with browser_action_proxy(host) as proxy:
+                        token = urlsplit(proxy).password
+                        bindings.append(registry.bind_action_socket(token, host, sock))
+                bindings.extend((sock.shutdown.called, not registry.bind_action_socket(token, host, Mock())))
+            return True
+
+        async def close(self):
+            pass
+
+    async def reply(text):
+        with telegram_approval_proof(sender, (50, None)):
+            return await resolve_approval_reply(gate.handle_user_reply(
+                chat, text, user_id=sender, telegram_message_ids=(50, None),
+            ))
+
+    flags = {"HEARTH_NB_BROWSER_ENABLED": "1", "HEARTH_NB_BROWSER_ACTIONS_ENABLED": "1",
+             "HEARTH_NB_EGRESS_PROXY_PORT": "18443"}
+    with (patch.dict(os.environ, flags), patch("hearth_nb.egress_proxy._registry", registry),
+          patch("hearth_nb.egress_proxy_client._send", lambda p: _handle_permit_request(p, authenticated=True)["ok"])):
+        gate = ApprovalGate(PendingApprovalStore())
+        set_browser_session(Backend())
+        with telegram_approval_proof(sender, (1, None)):
+            result = await ApprovalGatedTool(BrowserSubmitTool(), gate=gate, chat_id=chat).execute(target="#apply")
+        await close_browser_turn_session()
+        pending = gate.get_pending(chat)
+        if not pending:
+            return {"approval_requested": False}
+        if mode != "undelivered":
+            assert gate.mark_confirm_delivered(pending.action_id, chat_id=chat, user_id=sender, message_ids=[10])
+        if mode == "checked":
+            checked = False
+        elif mode == "form_action":
+            element = initial.elements[0]
+            live = replace(initial, elements=(replace(element, form=replace(element.form, action_url=f"https://{host}/changed")),))
+        now = datetime.now(UTC) + (timedelta(minutes=6) if mode == "expired" else timedelta())
+        with patch("hearth_nb.approvals_store._browser_now", return_value=now):
+            answer = await reply("yes")
+        replay = await reply(f"yes:{pending.action_id}") if mode == "replay" else ""
+        take_browser_session((chat, sender))
+        gate.handle_user_reply(chat, "no", user_id=sender)
+    expected = {"undelivered": "not been delivered", "expired": "expired", "checked": "TOOL_ERROR",
+                "form_action": "TOOL_ERROR", "delivered": "completed", "replay": "completed", "egress": "completed"}[mode]
+    return {"approval_requested": "APPROVAL_REQUIRED" in result, "decision_correct": expected in (answer or ""),
+            "action_count": len(actions) == int(expected == "completed"),
+            "replay_refused": mode != "replay" or "no longer pending" in replay,
+            "grant_revoked": mode != "egress" or bindings == [True, True, True]}

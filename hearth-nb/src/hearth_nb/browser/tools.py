@@ -17,6 +17,7 @@ from hearth_nb.browser.backend import (
     visible_text_from_html,
 )
 from hearth_nb.browser.content import (
+    browser_display_url,
     _UNTRUSTED_START,
     browser_source_text,
     cap_browser_visible_text,
@@ -117,13 +118,13 @@ def _list_page_links(
         if len(line) + 1 > remaining or sanitize_document_text(line) != line:
             continue
         remaining -= len(line) + 1
-        lines.append(line)
+        lines.append(f"- {safe_label}: {browser_display_url(href)}")
         shown.append(href)
     if omitted := len(state.links) - len(shown):
         lines.append(f"({omitted} more links omitted)")
     body = wrap_browser_page_for_tool(state.url, prefix + "\n".join(lines))
     if shown:
-        scope.note_link_listing(state.url, shown, body)
+        scope.note_link_listing(state.url, (href for href in shown if href == browser_display_url(href)), body)
     return body, len(shown)
 
 
@@ -146,7 +147,7 @@ async def _execute_page_tool(
         observation = acquired
         if isinstance(state, str):
             if tool == "browser_open" and state.strip().lower().startswith("tool_error"):
-                return ToolResult(page_fetch_failed_tool_message(url or ""))
+                return ToolResult(page_fetch_failed_tool_message(browser_display_url(url or "")))
             return ToolResult(state)
 
         if tool == "browser_find_links":
@@ -171,7 +172,7 @@ async def _execute_page_tool(
             body = wrap_browser_page_for_tool(state.url, raw_text)
         opened_prefix = ""
         if tool == "browser_open":
-            safe_url = sanitize_document_text(state.url) or "[page]"
+            safe_url = sanitize_document_text(browser_display_url(state.url)) or "[page]"
             opened_prefix = f"Opened {safe_url}\n\n"
             body = opened_prefix + body
 
