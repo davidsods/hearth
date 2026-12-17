@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from hearth_nb.ollama_defaults import RAM_GIB_FOR_GPT_OSS, detect_physical_ram_gib
+
 logger = logging.getLogger(__name__)
 
 HEARTH_NB_WHISPER_CLI_ENV = "HEARTH_NB_WHISPER_CLI"
@@ -23,6 +25,8 @@ MAX_VOICE_BYTES = 20 * 1024 * 1024
 AFCONVERT_PATH = Path("/usr/bin/afconvert")
 CONVERT_TIMEOUT_SEC = 120
 WHISPER_TIMEOUT_SEC = 300
+WHISPER_BASE_MODEL_NAME = "ggml-base.en.bin"
+WHISPER_SMALL_MODEL_NAME = "ggml-small.en.bin"
 
 
 def afconvert_available() -> bool:
@@ -226,6 +230,13 @@ def resolve_whisper_cli() -> Path | None:
     return None
 
 
+def whisper_model_name_for_ram(ram_gib: int) -> str:
+    """Prefer small.en from the HEA-46 24 GiB tier up."""
+    if ram_gib >= RAM_GIB_FOR_GPT_OSS:
+        return WHISPER_SMALL_MODEL_NAME
+    return WHISPER_BASE_MODEL_NAME
+
+
 def resolve_whisper_model() -> Path | None:
     from hearth_nb.settings import get_settings
 
@@ -234,7 +245,9 @@ def resolve_whisper_model() -> Path | None:
         path = Path(raw).expanduser()
         return path if path.is_file() else None
     models = Path.home() / ".hearth" / "models"
-    for name in ("ggml-small.en.bin", "ggml-base.en.bin"):
+    preferred = whisper_model_name_for_ram(detect_physical_ram_gib())
+    fallback = WHISPER_BASE_MODEL_NAME if preferred == WHISPER_SMALL_MODEL_NAME else WHISPER_SMALL_MODEL_NAME
+    for name in (preferred, fallback):
         path = models / name
         if path.is_file():
             return path

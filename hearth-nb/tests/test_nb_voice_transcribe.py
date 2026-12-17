@@ -67,6 +67,7 @@ def test_resolve_whisper_model(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HEARTH_NB_WHISPER_MODEL", override)
+    monkeypatch.setattr("hearth_nb.voice.transcribe.detect_physical_ram_gib", lambda: 24)
     models = tmp_path / ".hearth" / "models"
     models.mkdir(parents=True)
     for name in available:

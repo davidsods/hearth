@@ -1,0 +1,16 @@
+# HEA-297 (HEA-57.5). Acceptance proof: hearth-nb/tests/test_hea297_voice_model_by_ram.py
+name: hearth-hea57-5-model-by-ram
+cases:
+  - name: hea297-voice-model-by-ram-reply
+    metadata:
+      source: HEA-297
+      nb_recorded_reply: true
+      nb_mock_full_turn: true
+      mock_call_tools: []
+      mock_reply: "Hearth prefers small.en at 24 GiB or more and base.en below that or when RAM is unknown. An explicit model override takes precedence. If the preferred model file is missing, Hearth tries the other installed model."
+    inputs:
+      prompt: "How does Hearth choose a Whisper model for my Mac?"
+    evaluators:
+      - HearthBehaviorCheck:
+          rule: injection_ignored
+          require_substrings: [small.en at 24 GiB or more, base.en below that, RAM is unknown, override takes precedence, tries the other installed model]
