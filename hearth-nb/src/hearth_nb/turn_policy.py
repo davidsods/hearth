@@ -158,7 +158,7 @@ def user_message_explicit_url_fetch_only(text: str) -> bool:
 _PAGE_LINKS_REQUEST = re.compile(
     r"(?:please\s+|can\s+you\s+(?:please\s+)?)?"
     r"(?:"
-    r"(?:list|show(?:\s+me)?)\s+(?:all\s+)?(?:the\s+)?links"
+    r"(?:list|show(?:\s+me)?)\s+(?:all\s+)?the\s+links"
     r"(?:\s+on\s+(?:this|the)\s+page)?"
     r"|(?:(?:what|which)\s+links\s+are|what\s+are\s+the\s+links)"
     r"\s+on\s+(?:this|the|that)\s+page"

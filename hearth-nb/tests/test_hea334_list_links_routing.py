@@ -16,7 +16,7 @@ _AVAILABLE_TOOLS = sorted(BROWSER_READ_INTENT_TOOLS | {"read_list", "search_web"
         "List the links",
         "list the links",
         "what links are on this page",
-        "Please list links.",
+        "Please list the links.",
         "Can you list all the links on this page?",
         "Show the links!",
         "Can you please show me the links on the page?",
@@ -56,6 +56,11 @@ def test_browser_disabled_preserves_legacy_route(monkeypatch, lists_enabled, pro
         "list my links",
         "list the links list",
         "show my links list",
+        "Show links",
+        "Show all links",
+        "show me links",
+        "list links",
+        "List all links",
     ],
 )
 def test_named_lists_still_offer_read_list(monkeypatch, prompt):
