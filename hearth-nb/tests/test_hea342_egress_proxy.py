@@ -37,7 +37,11 @@ def test_action_span_revokes_active_tunnel_and_refuses_new_connections(monkeypat
 
     remote, endpoint = socket.socketpair()
     endpoint.settimeout(2)
-    monkeypatch.setattr(egress_proxy, "_upstream_connect", lambda hostname, port: remote)
+    def upstream(hostname, port, token):
+        assert registry.bind_action_socket(token, hostname, remote)
+        return remote
+
+    monkeypatch.setattr(egress_proxy, "_upstream_connect", upstream)
     with remote, endpoint:
         client, proxy, worker = tunnel()
         with client, proxy:
@@ -62,3 +66,36 @@ def test_action_span_revokes_active_tunnel_and_refuses_new_connections(monkeypat
         with rejected, proxy:
             assert b"403" in connect(rejected, host, token)
             worker.join(2)
+
+
+def test_revocation_during_dns_prevents_upstream_tcp_connect(monkeypatch):
+    from unittest.mock import Mock
+
+    host, token = "approved.example", "a" * 64
+    registry = egress_proxy.PermitRegistry()
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
+    monkeypatch.setattr(egress_proxy, "_registry", registry)
+    monkeypatch.setattr(egress_proxy, "log_egress_connect", Mock())
+    monkeypatch.setattr(egress_proxy, "log_egress_blocked", Mock())
+    assert registry.open_browser_action(token, host)
+
+    def resolve(hostname, port):
+        assert (hostname, port) == (host, 443)
+        assert registry.close(token)
+        return "192.0.2.1", port
+
+    connect = Mock(side_effect=AssertionError("revoked browser grant attempted a TCP dial"))
+    monkeypatch.setattr(egress_proxy, "vetted_upstream_peer", resolve)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(egress_proxy, "_STOCK_CREATE_CONNECTION", connect)
+    client, proxy = socket.socketpair()
+    with client, proxy:
+        client.settimeout(2)
+        auth = base64.b64encode(f"hearth:{token}".encode())
+        client.sendall(f"CONNECT {host}:443 HTTP/1.1\r\n".encode() + b"Proxy-Authorization: Basic " + auth
+                       + b"\r\n\r\n" + build_tls_client_hello(host))
+        egress_proxy._ConnectProxyHandler(proxy, None, None)
+        assert b"200" in client.recv(4096)
+        assert client.recv(1) == b""
+    connect.assert_not_called()

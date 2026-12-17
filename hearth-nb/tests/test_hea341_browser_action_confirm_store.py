@@ -189,7 +189,7 @@ def test_replacement_fill_scrubs_current_values_without_reusing_history(setup):
     _, db, gate = setup
     first, second = "ZXQK9_PRIOR_PRIVATE_739XQZ", "QJXK8_REPLACEMENT_648KJQ"
     page = snapshot(first)
-    element = replace(page.elements[0], attrs=(("name", first[-7:].lower()),))
+    element = replace(page.elements[0], attrs=(("name", "replacement_email"),))
     backend = SimpleNamespace(action_snapshot=AsyncMock(side_effect=[
         page, replace(page, elements=(element,)),
     ]))
@@ -202,11 +202,11 @@ def test_replacement_fill_scrubs_current_values_without_reusing_history(setup):
         assert status(gate, old) == "denied"
         assert old.action_id not in approvals_store._BROWSER_PLANS
         assert approvals_store._BROWSER_PLANS[pending.action_id]["args"]["value"] == second
-        assert pending.payload["field_label"] == first[-7:].lower()
+        assert pending.payload["field_label"] == "replacement_email"
         return str(initial), str(result), pending.payload["confirm_prompt"]
 
     rendered = asyncio.run(flow())
-    for leak in (first, second, first[:7]):
+    for leak in (first, second, first[:7], first[-7:]):
         assert all(leak.lower() not in text.lower() for text in rendered)
         for path in (db, db.with_name(db.name + "-wal")):
             assert leak.lower().encode() not in path.read_bytes().lower(), path.name

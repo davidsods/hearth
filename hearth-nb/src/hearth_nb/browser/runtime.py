@@ -49,16 +49,13 @@ def take_browser_session(key: tuple[str, str]) -> object | None:
     if held := _HELD.pop((asyncio.get_running_loop(), key), None):
         held[1].cancel()
         return held[0]
-    return None
 
 
 def hold_browser_session(key: tuple[str, str], session: object) -> None:
     loop = asyncio.get_running_loop()
-    if (previous := take_browser_session(key)) is not None and previous is not session:
+    if (previous := take_browser_session(key)) and previous is not session:
         loop.create_task(previous.close())
-    def expire() -> None:
-        loop.create_task(_HELD.pop((loop, key))[0].close())
-    _HELD[loop, key] = (session, loop.call_later(300, expire))
+    _HELD[loop, key] = session, loop.call_later(300, lambda: loop.create_task(take_browser_session(key).close()))
 
 
 async def close_browser_turn_session() -> None:

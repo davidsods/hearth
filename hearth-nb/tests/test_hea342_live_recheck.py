@@ -26,7 +26,7 @@ def test_playwright_snapshot_revision_includes_live_checked_state(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ACTIONS_ENABLED", "1")
     url = "https://actions.example/form"
     facts = {
-        "url": url, "origin": "https://actions.example", "html": '<input type="checkbox" checked>',
+        "page": url, "origin": "https://actions.example", "html": '<input type="checkbox" checked>',
         "tag": "form", "attrs": [["id", "form"]], "id": 1, "label": "", "href": None,
         "form": [url, "POST", [["terms", "on", True]]],
     }
@@ -85,7 +85,7 @@ def test_standalone_radio_peer_change_invalidates_revision(monkeypatch):
         backend = PlaywrightBrowserBackend()
         backend._inert = True
         backend._page = SimpleNamespace(is_closed=lambda: False)
-        backend.page = BrowserPageState(before["url"])
+        backend.page = BrowserPageState(before["page"])
         backend._action_doc = (SimpleNamespace(evaluate=evaluate), "document-id")
         first = await backend.action_snapshot("#target")
         second = await backend.action_snapshot("#target")
@@ -123,7 +123,7 @@ def test_page_mutation_requires_active_grant_and_cannot_use_read_scope(control, 
         backend._context = SimpleNamespace(route=AsyncMock(), route_web_socket=AsyncMock())
         await backend._install_route_policy()
         route_callback = backend._context.route.await_args.args[1]
-        facts = {"url": url, "tag": "input", "attrs": [["type", control]], "label": "", "href": None, "form": None}
+        facts = {"page": url, "tag": "input", "attrs": [["type", control]], "label": "", "href": None, "form": None}
 
         async def evaluate(script, args):
             if "kind" not in args:

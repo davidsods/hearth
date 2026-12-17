@@ -20,8 +20,7 @@ def browser_display_url(url: str | None) -> str:
 
 
 def sanitize_browser_text(text: str) -> str:
-    urls = r"(?:https?://|(?<![\w/])(?:\.\.?)?/|(?<![\w.%/-])[\w.%/-]+(?=\?[^?=&\s<>]+=))[^\s<>]+"
-    return sanitize_document_text(re.sub(urls, lambda match: browser_display_url(match[0]), text or "", flags=re.I))
+    return sanitize_document_text(re.sub(r"""[?#][^\s<>"`]+""", "", text or ""))
 
 
 def cap_browser_visible_text(text: str, *, limit: int = MAX_BROWSER_VISIBLE_TEXT_CHARS) -> str:

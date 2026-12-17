@@ -106,12 +106,13 @@ async def prepare_turn_context(
                     _shortcut_confirm_reply(pending) if pending is not None else _FORGED_MESSAGE
                 )
             else:
-                bound_reply = await resolve_approval_reply(approval_gate.handle_user_reply(
+                bound_reply = approval_gate.handle_user_reply(
                     chat_id,
                     user_text,
                     user_id=user_id,
                     telegram_message_ids=telegram_message_ids,
-                ))
+                )
+                bound_reply = await resolve_approval_reply(bound_reply)
             if bound_reply is not None:
                 ctx = TurnContext(
                     user_text=user_text,
@@ -216,9 +217,10 @@ async def prepare_turn_context(
                     user_id=user_id,
                 )
                 return ctx, reask, send_approval_turn, None
-        pending_reply = await resolve_approval_reply(approval_gate.handle_user_reply(
+        pending_reply = approval_gate.handle_user_reply(
             chat_id, user_text, user_id=user_id, telegram_message_ids=telegram_message_ids,
-        ))
+        )
+        pending_reply = await resolve_approval_reply(pending_reply)
         if pending_reply is not None:
             ctx = TurnContext(
                 user_text=user_text,

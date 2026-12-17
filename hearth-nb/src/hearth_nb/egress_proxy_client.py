@@ -217,8 +217,7 @@ def browser_action_proxy(host: str):
             raise RuntimeError("Browser action egress refused")
         yield f"http://hearth:{token}@127.0.0.1:{port}"
     finally:
-        if not span_close(token):
-            span_close(token)
+        span_close(token) or span_close(token)
 
 
 def span_redirect(span_id: str, host: str) -> bool:

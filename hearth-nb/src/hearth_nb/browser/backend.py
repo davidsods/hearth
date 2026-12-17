@@ -164,19 +164,17 @@ class FakeBrowserBackend(BrowserBackend):
 
 
 _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
-    if (doc !== document) return null;
     const nodes = doc.querySelectorAll(target);
-    if (nodes.length !== 1 || nodes[0].type === 'image') return null;
+    if (doc !== document || nodes.length !== 1 || nodes[0].type === 'image') return null;
     const el = nodes[0], form = el.form || el.closest('form');
     const submitter = el.form && el.type === 'submit' ? el : null;
-    const url = new URL(submitter?.hasAttribute('formaction') ? submitter.formAction
-        : form ? form.action : el.href || doc.URL, doc.baseURI);
+    const url = new URL(submitter?.hasAttribute('formaction') ? submitter.formAction : form?.action ?? el.href ?? doc.URL, doc.baseURI);
     const method = (submitter?.getAttribute('formmethod') || form?.method || 'GET').toUpperCase();
     const fields = form ? [...new FormData(form, submitter || undefined)] : [];
     if (fields.some(([, v]) => typeof v !== 'string')) return null;
     const ids = doc.__hearthTargets ??= {next: 0, elements: new WeakMap()};
     if (!ids.elements.has(el)) ids.elements.set(el, ++ids.next);
-    const facts = {url: doc.URL, origin: location.origin, html: doc.documentElement.outerHTML,
+    const facts = {page: doc.URL, origin: location.origin, html: doc.documentElement.outerHTML,
         tag: el.localName, attrs: [...el.attributes].map(a => [a.name, a.value]),
         id: ids.elements.get(el), href: el.href || null, checked: el.checked ?? null,
         radios: !el.form && el.type === 'radio' && el.name ? [...doc.querySelectorAll('input[type=radio]')]
@@ -188,26 +186,21 @@ _ACTION_DOM = r"""(doc, {target, expected, kind, value}) => {
     if (JSON.stringify(facts) !== JSON.stringify(expected) || el.matches(':disabled')) return null;
     if (kind === 'fill') {
         if (!el.name || el.readOnly || !['text','search','email','tel','url','password','textarea'].includes(el.type)) return null;
-        const copy = el.cloneNode();
-        copy.value = value;
-        if (copy.value !== value) return null;
-        el.value = value;
-        return true;
+        if (Object.assign(el.cloneNode(), {value}).value !== value) return null;
+        return Reflect.set(el, 'value', value);
     }
     if (kind === 'click' && el.localName === 'input' && ['checkbox','radio'].includes(el.type)) {
         el.click();
         return true;
     }
-    let body = null;
-    if (form && (kind === 'submit' || submitter)) {
-        if ((submitter?.getAttribute('formtarget') || form.target || '_self') !== '_self' ||
-            (submitter?.getAttribute('formenctype') || form.enctype) !== 'application/x-www-form-urlencoded' ||
-            !['GET','POST'].includes(method) || !form.checkValidity()) return null;
-        body = new URLSearchParams(fields.map(pair => pair.map(s => s.replace(/\r\n?|\n/g, '\r\n')))).toString();
-        if (method === 'GET') url.search = body;
-    } else if (kind !== 'click' || form || el.localName !== 'a' || !el.href ||
-               el.hasAttribute('download') || el.hasAttribute('ping') || (el.target || '_self') !== '_self') return null;
     url.hash = '';
+    if (!form) return kind === 'click' && el.localName === 'a' && el.href && !el.hasAttribute('download')
+        && !el.hasAttribute('ping') && (el.target || '_self') === '_self' ? [url.href, 'GET', null] : null;
+    if ((kind !== 'submit' && !submitter) || (submitter?.getAttribute('formtarget') || form.target || '_self') !== '_self' ||
+        (submitter?.getAttribute('formenctype') || form.enctype) !== 'application/x-www-form-urlencoded' ||
+        !['GET','POST'].includes(method) || !form.checkValidity()) return null;
+    const body = new URLSearchParams(fields.map(pair => pair.map(s => s.replace(/\r\n?|\n/g, '\r\n')))).toString();
+    if (method === 'GET') url.search = body;
     return [url.href, method, method === 'POST' ? body : null];
 }"""
 
@@ -218,11 +211,10 @@ class PlaywrightBrowserBackend(BrowserBackend):
 
         if not self.page or self._primary_page_closed() or not self._inert:
             return None
-        if self._action_doc is None:
-            self._action_doc = await self._page.evaluate_handle("document"), uuid4().hex
+        self._action_doc = self._action_doc or (await self._page.evaluate_handle("document"), uuid4().hex)
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": target})
-        if not facts or facts["url"] != self.page.url:
+        if not facts or facts["page"] != self.page.url:
             return None
         form = facts["form"]
         element = ElementSnapshot(
@@ -230,39 +222,34 @@ class PlaywrightBrowserBackend(BrowserBackend):
             FormSnapshot(form[0], form[1], tuple((name, value) for name, value, _ in form[2])) if form else None,
             facts["label"], facts["href"],
         )
-        return BrowserActionSnapshot(facts["url"], _plan_hash(facts), (element,), document_id=identity)
+        return BrowserActionSnapshot(facts["page"], _plan_hash(facts), (element,), document_id=identity)
 
     async def perform_action(self, kind, args, expected) -> bool | None:
         import httpx
         from hearth_nb.browser.actions import _page_host
         from hearth_nb.egress_proxy_client import browser_action_proxy
-
         doc, identity = self._action_doc
         facts = await doc.evaluate(_ACTION_DOM, {"target": args["target"]})
-        if (not facts or not nb_browser_actions_enabled() or identity != expected.document_id
-                or _plan_hash(facts) != expected.revision):
+        if not facts or (identity, _plan_hash(facts)) != (expected.document_id, expected.revision):
             return False
-        destination = facts["form"][0] if facts["form"] else facts["href"] or facts["url"]
+        destination = facts["form"][0] if facts["form"] else facts["href"] or facts["page"]
         host, parsed = _page_host(destination), urlparse(destination)
-        if parsed.scheme != "https" or parsed.port not in (None, 443):
+        if parsed.scheme != "https" or parsed.port not in (None, 443) or not nb_browser_actions_enabled():
             return False
         with browser_action_proxy(host) as proxy:
             self._scope = None  # Chromium cannot attach the grant to its subresource requests.
             result = await doc.evaluate(_ACTION_DOM, {**args, "kind": kind, "expected": facts})
-            if result is None or result is True:
-                return bool(result)
+            if not isinstance(result, list):
+                return result is True
             url, method, body = result
             headers = {"content-type": "application/x-www-form-urlencoded"} if body is not None else {}
             if parsed[:2] == urlparse(expected.url)[:2] and (cookies := await self._context.cookies([url])):
                 headers["cookie"] = "; ".join(f"{c['name']}={c['value']}" for c in cookies)
             if urlparse(url)[:2] != parsed[:2] or await doc.evaluate(_ACTION_DOM, {"target": args["target"]}) != facts:
                 return False
-            try:
-                async with httpx.AsyncClient(proxy=proxy, trust_env=False, timeout=8, follow_redirects=False) as client:
-                    async with client.stream(method, url, content=body, headers=headers) as response:
-                        return response.is_success or None
-            except httpx.HTTPError:
-                return None
+            async with (httpx.AsyncClient(proxy=proxy, trust_env=False, timeout=8, follow_redirects=False) as client,
+                        client.stream(method, url, content=body, headers=headers) as response):
+                return response.is_success or None
 
     def __init__(self) -> None:
         self._playwright: Any = None
@@ -341,11 +328,11 @@ class PlaywrightBrowserBackend(BrowserBackend):
             await dispatch_browser_route(
                 route,
                 request,
-                scope=(scope := self._scope),
+                scope=self._scope,
                 tool=self._tool_name(),
                 navigation_frame=self._navigation_frame,
                 record_redirect=self._pending_redirects.__setitem__,
-                scope_active=lambda: self._scope is scope,
+                scope_active=lambda scope=self._scope: self._scope is scope,
             )
 
         async def _block_web_socket(route: Any) -> None:

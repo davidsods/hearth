@@ -686,7 +686,7 @@ class ApprovalsStore:
                            AND (json_extract(changed.extra_json, '$.confirm_delivered_at') IS NOT NULL
                                 OR json_extract(changed.extra_json, '$.invalidated_at')>
                                    json_extract(approvals.extra_json, '$.confirm_delivered_at')))))))""",
-                (BROWSER_NOT_EXECUTED, approval_id, chat_id, user_id, *BROWSER_APPROVAL_TOOLS,
+                (None, approval_id, chat_id, user_id, *BROWSER_APPROVAL_TOOLS,
                  digest, inbound, reply_to_message_id, reply_to_message_id, bound, message_id),
             )
             if cur.rowcount == 1:
@@ -697,8 +697,7 @@ class ApprovalsStore:
                         "WHERE chat_id=? AND status='denied' AND json_extract(extra_json, '$.invalidated_at') IS NOT NULL",
                         (chat_id,),
                     )
-                _BROWSER_PLANS.pop(approval_id, None)
-                return plan or BROWSER_NOT_EXECUTED
+                return _BROWSER_PLANS.pop(approval_id, plan)
             row = self.get_by_id(approval_id)
             if row is None or row.chat_id != chat_id or row.user_id != user_id or not user_id:
                 return "That browser confirmation does not match the requesting sender."
@@ -712,6 +711,10 @@ class ApprovalsStore:
             if not row.extra.get("confirm_delivered_at"):
                 return "That browser confirmation has not been delivered."
             return f"Review the delivered browser confirmation and reply yes:{approval_id} through Telegram."
+
+    def record_browser_outcome(self, approval_id: str, message: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE approvals SET outcome_message=? WHERE id=? AND status='claimed'", (message, approval_id))
 
     def claim_latest_for_execution(
         self,

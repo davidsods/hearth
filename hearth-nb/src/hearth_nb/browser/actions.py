@@ -140,37 +140,33 @@ def _page_host(url: str) -> str:
     return parsed.hostname
 
 
-def plan_values(value: str, fields) -> tuple[str, ...]:
-    return tuple(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
-
-
-async def execute_claimed_action(key: tuple[str, str], plan: dict) -> str:
+async def execute_claimed_action(store, approval_id: str, key: tuple[str, str], plan: dict) -> str:
     from hearth_nb.approvals_store import BROWSER_NOT_EXECUTED
     from hearth_nb.browser.runtime import hold_browser_session, take_browser_session
     session = take_browser_session(key)
-    if session is None:
-        return BROWSER_NOT_EXECUTED
-    keep = False
+    message = BROWSER_NOT_EXECUTED
     try:
-        kind, args = plan["kind"], plan["args"]
-        _validate_action_args(kind, args)
-        live = await session.action_snapshot(args["target"]) if nb_browser_actions_enabled() else None
-        if live is not None and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled():
-            outcome = await session.perform_action(kind, args, live)
-            if outcome is None:
-                return "TOOL_ERROR: Browser action completion could not be verified."
-            if outcome:
-                keep = kind != "submit"
-                return "Browser action completed."
-    except Exception:
-        pass  # Browser exceptions may include private page contents.
+        with suppress(Exception):  # Browser exceptions may contain private values.
+            kind, args = plan["kind"], plan["args"]
+            live = await session.action_snapshot(args["target"]) if session and nb_browser_actions_enabled() else None
+            if live and asdict(live) == plan["snapshot"] and nb_browser_actions_enabled():
+                message = "TOOL_ERROR: Browser action completion could not be verified."
+                if (outcome := await session.perform_action(kind, args, live)) is False:
+                    message = BROWSER_NOT_EXECUTED
+                elif outcome is True:
+                    link = kind == "click" and plan["link"]
+                    message = "Link request succeeded. Open a page to start a new session." if link else "Browser action completed."
+                    if kind != "submit" and not link:
+                        hold_browser_session(key, session)
+                        session = None
     finally:
-        if keep:
-            hold_browser_session(key, session)
-        else:
-            with suppress(Exception):
-                await session.close()
-    return BROWSER_NOT_EXECUTED
+        try:
+            store.record_browser_outcome(approval_id, message)
+        finally:
+            if session:
+                with suppress(Exception):
+                    await session.close()
+    return message
 
 
 class _BrowserActionTool(Tool):
@@ -227,13 +223,12 @@ class _BrowserActionTool(Tool):
             return ToolResult.error(ACTION_REFUSAL)
         form, value = element.form, args.get("value", "")
         fields = form.fields if form else ()
-        values = plan_values(value, fields)
+        values = tuple(" ".join(raw.casefold().split()) for raw in (value, *(raw for _, raw in fields)) if raw.strip())
 
         def overlaps(text: str) -> bool:
             text = " ".join(text.casefold().split())
             for value in values:
-                size = min(4, len(value))
-                if value in text or value[:size] in text or value[-size:] in text:
+                if value in text or value[:4] in text or value[-4:] in text:
                     return True
             return False
 
@@ -248,27 +243,31 @@ class _BrowserActionTool(Tool):
 
         try:
             page = snapshot.url
-            action = form.action_url if form else (element.navigation_url if element.tag == "a" else page)
+            action = form.action_url if form else element.navigation_url or page
             _page_host(page)
-            destination = browser_display_url(action)
             metadata = {
                 "kind": redact(self.kind), "host": redact(_page_host(action)), "target": redact(target),
-                "page": redact_url(page), "form_action": destination if form else None,
+                "page": redact_url(page), "form_action": redact_url(action) if form else None,
                 "method": redact(form.method) if form else None,
                 "fields": [(redact(name), len(raw)) for name, raw in fields],
                 "field_label": redact(dict(element.attrs).get("name") or target),
                 "value_length": len(value) if self.kind == "fill" else None,
             }
-            summary = f"Browser {self.kind} {metadata['target']} on {metadata['page'] if form else destination}"
+            summary = f"Browser {self.kind} {metadata['target']} on {metadata['page']}"
+            destination = browser_display_url(action)
             if form:
                 summary += f"\nForm {metadata['method']} {metadata['form_action']}"
-            if not destination or redact(destination) != destination or overlaps(summary) or (self.kind == "submit" and form is None):
+            elif element.tag == "a":
+                summary += f"\nLink {destination}"
+            if (not destination or redact_url(action) != destination or overlaps(summary)
+                    or self.kind == "submit" and not form or element.tag == "a" and not element.navigation_url):
                 raise ValueError("Browser summary cannot be displayed")
             user_id = current_approval_user_id("")
             prompt = gate.request(
                 chat_id, action_type=self.name, impact=ImpactTag.OUTBOUND, user_id=user_id,
                 summary=summary, payload=metadata, private_plan={
-                    "kind": self.kind, "args": dict(args), "element": asdict(element), "snapshot": asdict(snapshot)},
+                    "kind": self.kind, "args": dict(args), "link": element.tag == "a",
+                    "snapshot": asdict(snapshot), "values": {chat_id: values}},
             )
         except Exception:
             prompt = ACTION_REFUSAL

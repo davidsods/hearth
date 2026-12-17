@@ -1,8 +1,6 @@
 """Localhost HTTP CONNECT proxy for OS egress (HEA-242; stdlib only).
 
-Runs **outside** ``sandbox-exec``. CONNECT allow/deny is decided only from
-``egress_proxy_policy`` (static hosts + proxy-side feature flags). Unix-socket
-IPC (``egress_proxy_client``) is **attribution only** — not a security boundary.
+Runs outside ``sandbox-exec`` and enforces static policy and revocable browser grants.
 """
 
 from __future__ import annotations
@@ -18,7 +16,7 @@ import threading
 import time
 from base64 import b64decode
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from hearth_nb.egress_hosts import normalize_egress_host
@@ -69,20 +67,21 @@ class _SpanRecord:
     name: str
     redirect_hosts: set[str]
     opened_at: float
-    sockets: set[socket.socket] = field(default_factory=set)
 
 
 class PermitRegistry:
-    """Ordinary attribution spans and credential-bound browser action grants."""
+    """Active spans for CONNECT attribution (not CONNECT authorization)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._spans: dict[str, _SpanRecord] = {}
+        self._actions: dict[str, tuple[str, set[socket.socket], float]] = {}
 
     def clear(self) -> None:
         with self._lock:
-            for span_id in list(self._spans):
-                self._revoke(span_id)
+            self._spans.clear()
+            for token in tuple(self._actions):
+                self._revoke(token)
 
     def expire_stale(self, *, now: float | None = None) -> int:
         moment = time.monotonic() if now is None else now
@@ -95,14 +94,15 @@ class PermitRegistry:
                 if moment - span.opened_at > ttl
             ]
             for span_id in expired:
-                if self._revoke(span_id):
+                if self._spans.pop(span_id, None) is not None:
                     removed += 1
+            removed += sum(self._revoke(token) for token, grant in tuple(self._actions.items()) if moment >= grant[2])
         return removed
 
     def has_active_span(self) -> bool:
         self.expire_stale()
         with self._lock:
-            return any(span.kind != "action" for span in self._spans.values())
+            return bool(self._spans)
 
     def active_tool_names(self) -> frozenset[str]:
         with self._lock:
@@ -121,8 +121,9 @@ class PermitRegistry:
 
     def attribution_label(self) -> str | None:
         with self._lock:
-            if (span := next((span for span in self._spans.values() if span.kind != "action"), None)) is None:
+            if not self._spans:
                 return None
+            span = next(iter(self._spans.values()))
             if span.kind == "tool":
                 return f"tool:{span.name}"
             return f"channel:{span.name}"
@@ -153,30 +154,33 @@ class PermitRegistry:
         host = normalize_egress_host(host)
         with self._lock:
             if (not nb_browser_actions_enabled() or not host or is_model_provider_host(host)
-                    or len(span_id) != 64 or span_id in self._spans):
+                    or len(span_id) != 64 or span_id in self._actions):
                 return False
-            self._spans[span_id] = _SpanRecord(span_id, "action", "browser_action", {host}, time.monotonic())
+            self._actions[span_id] = host, set(), time.monotonic() + _permit_span_ttl_sec()
             return True
 
-    def bind_action_socket(self, token: str, host: str, sock: socket.socket) -> bool:
-        self.expire_stale()
+    def bind_action_socket(self, token: str, host: str, sock: socket.socket, peer: tuple[str, int] | None = None) -> bool:
         with self._lock:
-            span = self._spans.get(token)
-            if not nb_browser_actions_enabled() or span is None or span.kind != "action" or host not in span.redirect_hosts:
+            grant = self._actions.get(token)
+            if not nb_browser_actions_enabled() or not grant or host != grant[0] or time.monotonic() >= grant[2]:
                 return False
-            span.sockets.add(sock)
+            if peer is not None:
+                with suppress(BlockingIOError):
+                    sock.connect(peer)  # Nonblocking, under the same lock as revoke.
+            grant[1].add(sock)
             return True
 
     def _revoke(self, span_id: str) -> bool:
-        span = self._spans.pop(span_id, None)
-        for sock in span.sockets if span else ():
+        grant = self._actions.pop(span_id, None)
+        for sock in grant[1] if grant else ():
             with suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
-        return span is not None
+            sock.close()
+        return grant is not None
 
     def close(self, span_id: str) -> bool:
         with self._lock:
-            return self._revoke(span_id)
+            return self._revoke(span_id) or self._spans.pop(span_id, None) is not None
 
     def redirect(self, span_id: str, host: str) -> bool:
         label = normalize_egress_host(host)
@@ -184,7 +188,7 @@ class PermitRegistry:
             return False
         with self._lock:
             span = self._spans.get(span_id)
-            if span is None or span.kind == "action":
+            if span is None:
                 return False
             span.redirect_hosts.add(label)
             return True
@@ -297,11 +301,23 @@ def _read_client_tunnel_bytes(
     return bytes(buf)
 
 
-def _upstream_connect(hostname: str, port: int) -> socket.socket:
+def _upstream_connect(hostname: str, port: int, token: str = "") -> socket.socket:
     peer = vetted_upstream_peer(hostname, port)
     if peer is None:
         raise OSError(f"no vetted address for {hostname!r}")
-    return _STOCK_CREATE_CONNECTION(peer, timeout=15.0)
+    if not token:
+        return _STOCK_CREATE_CONNECTION(peer, timeout=15.0)
+    remote = socket.socket(socket.AF_INET6 if ":" in peer[0] else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        remote.setblocking(False)
+        if (not _get_registry().bind_action_socket(token, normalize_egress_host(hostname), remote, peer)
+                or not select.select([], [remote], [], 15)[1] or remote.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)):
+            raise OSError("browser upstream unavailable")
+        remote.settimeout(15)
+        return remote
+    except BaseException:
+        remote.close()
+        raise
 
 
 def _relay_sockets(
@@ -351,17 +367,15 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 return
             host, port = target
             label = normalize_egress_host(host)
-            registry = _get_registry()
             auth = [line.partition(b":")[2].strip() for line in header_block.split(b"\r\n")[1:]
                     if line.partition(b":")[0].lower() == b"proxy-authorization"]
             token = ""
-            if auth:
+            if len(auth) == 1 and auth[0].startswith(b"Basic "):
                 with suppress(ValueError):
-                    if len(auth) == 1 and auth[0].startswith(b"Basic "):
-                        token = b64decode(auth[0][6:], validate=True).decode("ascii").removeprefix("hearth:")
-                verdict = ConnectVerdict(port == 443 and registry.bind_action_socket(token, label, client), False, False, "browser-action")
-            else:
-                verdict = evaluate_connect_for_proxy(host, port)
+                    token = b64decode(auth[0][6:], validate=True).decode("ascii").removeprefix("hearth:")
+            verdict = evaluate_connect_for_proxy(host, port)
+            if auth:
+                verdict = ConnectVerdict(port == 443 and _get_registry().bind_action_socket(token, label, client), False, False, "browser-action")
             if not verdict.allowed:
                 log_egress_blocked(
                     host=label,
@@ -390,9 +404,8 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 except OSError:
                     pass
                 return
+            registry = _get_registry()
             attribution = "unattributed" if verdict.unattributed else (registry.attribution_label() or "attributed")
-            if auth:
-                attribution = "tool:browser_action"
             log_egress_connect(
                 host=label,
                 port=port,
@@ -400,7 +413,7 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                 reason=verdict.reason,
             )
             try:
-                remote = _upstream_connect(host, port)
+                remote = _upstream_connect(host, port, token)
             except OSError as exc:
                 log_egress_blocked(
                     host=normalize_egress_host(host),
@@ -409,10 +422,8 @@ class _ConnectProxyHandler(socketserver.BaseRequestHandler):
                     detail=f"upstream connect failed: {exc}",
                 )
                 return
-            if auth and not registry.bind_action_socket(token, label, remote):
-                remote.close()
-                return
-            _relay_sockets(client, remote, left_prefetch=client_bytes)
+            with remote:
+                _relay_sockets(client, remote, left_prefetch=client_bytes)
         except Exception as exc:
             _LOG.debug("CONNECT handler error: %s", exc)
             try:

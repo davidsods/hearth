@@ -137,9 +137,13 @@ def test_model_results_scrub_relative_urls_in_text_and_links(monkeypatch):
     monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
     url = "https://actions.example/form"
     state = BrowserPageState(
-        url, text="Read /return?q=John+Smith#review and //actions.example/p?q=private#topic or docs/return?q=private",
+        url, text=("Read /return?q=John+Smith#review and //actions.example/p?q=private#topic or docs/return?q=private. "
+                   "Also see ?q=private, return?private, return#private, #private, ../return?private, "
+                   "./return#private and mailto:demo@example.test?private. Ready? Choose a path / finish."),
         links=(("/return?q=John+Smith#review", "//actions.example/p?q=private#topic"),
-               ("//actions.example/p?q=private#topic", "View /return?q=John+Smith#review")),
+               ("//actions.example/p?q=private#topic", "View /return?q=John+Smith#review"),
+               ("?q=private", "Query ?q=private"), ("return?private", "Bare return#private"),
+               ("#private", "Fragment #private")),
     )
 
     async def flow():
@@ -151,6 +155,7 @@ def test_model_results_scrub_relative_urls_in_text_and_links(monkeypatch):
                 assert "/return" in result and "//actions.example/p" in result
                 for secret in ("John", "Smith", "private", "#review", "#topic", "?q="):
                     assert secret not in result
+            assert "Ready? Choose a path / finish." in await BrowserReadTool().execute()
         finally:
             await close_browser_turn_session()
 
