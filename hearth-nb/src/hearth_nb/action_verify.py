@@ -144,39 +144,6 @@ _CALENDAR_ACTION_CLAIM = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-_CALENDAR_APPROVAL_QUESTION = re.compile(
-    r"(?:(?:sure|ok|okay|certainly)[,!]? )?"
-    r"(?:should i|shall i|can i|could i|may i|would you like me to|(?:do you )?want me to) "
-    r"(?:go ahead and )?(?:book|schedule|set (?:it )?up|add|create|put|move|reschedule|update)"
-    r"\b(?P<details>.*)\?",
-    re.IGNORECASE,
-)
-_CALENDAR_PROPOSED_RESULT = re.compile(
-    r"\bso (?:you(?:['’]re| will be|['’]ll be) (?:all )?(?:booked|scheduled|set for)|"
-    r"it['’]s (?:now )?(?:booked|scheduled|rescheduled|moved|(?:on|in) your calendar))\b",
-    re.IGNORECASE,
-)
-_CALENDAR_PRIOR_WRITE = re.compile(
-    r"\b(?:given that|since|because|after|as|now that|once)\b|\bi(?:['’]ve| have)? (?:already )?"
-    r"(?:set|booked|scheduled|added|created|put)|\blocked (?:it )?in\b",
-    re.IGNORECASE,
-)
-_CALENDAR_FUTURE_CONFIRM = re.compile(
-    r"\b(?:reply|say|answer)\b.*\b(?:i['’]ll|i will|i can)\b|"
-    r"^i(?:['’]ll| will| can| could| would) (?:put|add|schedule|book|create)",
-    re.IGNORECASE,
-)
-# Past-tense first-person booking verbs only ("I'll put" is a proposal).
-_CALENDAR_PAST_ACTION_CLAIM = re.compile(
-    r"\bi(?:['’]ve| have) (?:just |now |already )?(?:scheduled|booked|added|created|put|"
-    r"set up|moved|rescheduled|penciled|pencilled|blocked)\b|"
-    r"\bi (?:scheduled|booked|added|created|put|moved|rescheduled)\b",
-    re.IGNORECASE,
-)
-_CALENDAR_SENTENCE_BREAK = re.compile(
-    r"(?<=[!?])\s*|(?<!\b[a-z]\.[a-z]\.)(?<=[.;])\s+|\n+",
-    re.IGNORECASE,
-)
 _LOOKUP_CLAIM = re.compile(
     r"\b(?:i found|i['’]?ve found|i have found|here['’]?s what i found|"
     r"search results show)\b",
@@ -813,23 +780,20 @@ def _honest(reply: str, kind: str) -> bool:
             "did not update",
             "nothing changed",
         )
-    elif kind in {"calendar", "calendar_write"}:
+    elif kind == "calendar":
         markers = (
             "didn't add",
             "nothing was created",
+            "reply yes",
+            "reply **yes",
+            "need your approval",
+            "waiting for your approval",
+            "to confirm",
             "isn't wired",
             "can't read your calendar",
             "can't",
             "cannot",
         )
-        if kind == "calendar":
-            markers += (
-                "reply yes",
-                "reply **yes",
-                "need your approval",
-                "waiting for your approval",
-                "to confirm",
-            )
     elif kind == "list":
         markers = (
             "didn't update",
@@ -858,54 +822,6 @@ def _honest(reply: str, kind: str) -> bool:
             "no matching",
         )
     return any(marker in low for marker in markers)
-
-
-def _calendar_sentence_claim(sentence: str) -> bool:
-    if _honest(sentence, "calendar_write"):
-        return False
-    stripped = sentence.strip()
-    # Future-tense confirm lines ("Reply yes and I'll put it on your calendar.")
-    # ask for approval; they do not claim a completed write.
-    if stripped.endswith("?") or _CALENDAR_FUTURE_CONFIRM.search(stripped):
-        approval = _CALENDAR_APPROVAL_QUESTION.fullmatch(stripped)
-        if (
-            approval is None
-            and _CALENDAR_FUTURE_CONFIRM.search(stripped)
-            and not _claim_present(stripped, _CALENDAR_PAST_ACTION_CLAIM)
-            and not _claim_present(stripped, _CALENDAR_ACTION_CLAIM)
-        ):
-            return False
-    else:
-        approval = None
-    if approval:
-        # Exclude the proposed verb and its stated result. The rest of the
-        # question can still refer to a write as already completed.
-        details = approval["details"]
-        # "so you're booked" / "so you'll be booked" states the proposed
-        # outcome, unless it refers back to an earlier write ("given that ...").
-        if not _CALENDAR_PRIOR_WRITE.search(details):
-            details = _CALENDAR_PROPOSED_RESULT.sub(" ", details)
-        sentence = details
-    return reply_claims_calendar_write(sentence) or _claim_present(sentence, _CALENDAR_ACTION_CLAIM)
-
-
-def _unbacked_calendar_claim(user_text: str, reply: str) -> bool:
-    write_turn = _user_wants_calendar_write(user_text)
-    from hearth_nb.calendar_write_routing import user_message_requests_calendar_write
-
-    if (
-        write_turn
-        and user_message_requests_calendar_write(user_text or "")
-        and _catalog_real("create_event")
-    ):
-        return _bare_done(reply) or any(
-            _calendar_sentence_claim(sentence) for sentence in _CALENDAR_SENTENCE_BREAK.split(reply)
-        )
-    # Preserve the existing stub and out-of-scope calendar checks.
-    return not _honest(reply, "calendar") and (
-        reply_claims_calendar_write(reply)
-        or (write_turn and (_bare_done(reply) or _claim_present(reply, _CALENDAR_ACTION_CLAIM)))
-    )
 
 
 def _verified_note_save(user_text: str, memory: Any | None) -> bool:
@@ -1334,7 +1250,11 @@ def verify_claimed_actions(
     ):
         corrections.append(("reminder", _unbacked_reminder_message(user_text), "no_successful_reminder"))
 
-    if not calendar_ok and _unbacked_calendar_claim(user_text, text):
+    calendar_claimed = reply_claims_calendar_write(text) or (
+        (_bare_done(text) or _claim_present(text, _CALENDAR_ACTION_CLAIM))
+        and _user_wants_calendar_write(user_text)
+    )
+    if calendar_claimed and not calendar_ok and not _honest(text, "calendar"):
         msg, cause = calendar_failure_reply(tool_results)
         corrections.append(("calendar", msg, cause))
 
