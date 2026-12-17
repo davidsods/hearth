@@ -13,7 +13,12 @@ from urllib.parse import urljoin, urlparse
 
 from hearth_nb.browser.content import browser_source_text, cap_browser_visible_text
 from hearth_nb.browser.egress_log import log_browser_request_host
-from hearth_nb.browser.evidence import BrowserToolName, PageObservation, PageOutcome
+from hearth_nb.browser.evidence import (
+    BrowserToolName,
+    PageObservation,
+    PageOutcome,
+    visible_char_count,
+)
 from hearth_nb.browser.profile import (
     new_ephemeral_browser_profile_dir,
     remove_ephemeral_browser_profile_dir,
@@ -493,7 +498,7 @@ async def ensure_browser_page(
             if state.text:
                 # The tool still has to select and render the text for the model.
                 visible = sanitize_document_text(browser_source_text(state.text)).strip()
-                outcome = "not_shown" if visible else "filtered"
+                outcome = "not_shown" if visible_char_count(visible) else "filtered"
             observation = replace(observation, final_url=state.url, outcome=outcome)
         elif state == READ_ONLY_NAVIGATION_REFUSAL:
             observation = replace(observation, outcome="refused")

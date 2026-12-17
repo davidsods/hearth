@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from nanobot.agent.tools.base import Tool, ToolResult
-from nanobot.utils.helpers import _render_tool_result_reference
 
 from hearth_nb.browser.backend import (
     BrowserPageState,
@@ -23,7 +22,13 @@ from hearth_nb.browser.content import (
     cap_browser_visible_text,
     wrap_browser_page_for_tool,
 )
-from hearth_nb.browser.evidence import BrowserToolName, PageObservation, PageOutcome
+from hearth_nb.browser.evidence import (
+    BrowserToolName,
+    PageObservation,
+    PageOutcome,
+    tool_result_reference_overhead,
+    visible_char_count,
+)
 from hearth_nb.browser.flags import browser_disabled_message, nb_browser_enabled
 from hearth_nb.browser.runtime import (
     browser_host_scope,
@@ -71,9 +76,7 @@ def _preview_page_text_chars(
         return 0
     if name_max <= 0:
         return 0
-    reference_overhead = len(_render_tool_result_reference(
-        "", original_size=len(body), preview="", truncated_preview=True,
-    ))
+    reference_overhead = tool_result_reference_overhead(len(body))
     path_chars = len(str(bucket)) + 1 + name_max
     available = _MODEL_RESULT_LIMIT - reference_overhead - path_chars
     if available <= 0:
@@ -88,7 +91,7 @@ def _preview_page_text_chars(
     text_end = text_start + len(visible)
     head = body[text_start:min(head_chars, text_end)]
     tail = body[max(len(body) - tail_chars, text_start):text_end]
-    return len(head.strip()) + len(tail.strip())
+    return visible_char_count(head) + visible_char_count(tail)
 
 
 def _list_page_links(
@@ -172,8 +175,9 @@ async def _execute_page_tool(
             body = opened_prefix + body
 
         visible = sanitize_document_text(source_text).strip()
-        outcome: PageOutcome = "text" if visible else ("filtered" if raw_text else "no_text")
-        text_chars = min(len(visible), _MODEL_RESULT_LIMIT)
+        shown_chars = visible_char_count(visible)
+        outcome: PageOutcome = "text" if shown_chars else ("filtered" if raw_text else "no_text")
+        text_chars = min(shown_chars, _MODEL_RESULT_LIMIT)
         if len(body) > _MODEL_RESULT_LIMIT:
             text_chars = _preview_page_text_chars(
                 body, visible, url=state.url, opened_prefix=opened_prefix, bucket=scope.tool_result_bucket,

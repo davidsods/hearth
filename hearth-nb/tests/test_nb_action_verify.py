@@ -27,7 +27,7 @@ from hearth_nb.browser.content import (
     cap_browser_visible_text,
     wrap_browser_page_for_tool,
 )
-from hearth_nb.browser.evidence import PageObservation
+from hearth_nb.browser.evidence import PageObservation, visible_char_count
 from hearth_nb.finalize_reply import finalize_turn_reply
 from hearth_nb.integrity_hook import HearthIntegrityHook, TurnIntegrityState
 from hearth_nb.secret_redaction import redact_secrets
@@ -223,11 +223,11 @@ def test_browser_page_ledger_finalizes_model_reply(
         outcome = "not_shown" if html == _HIDDEN_PAGE else ("text" if has_text else "no_text")
         assert state.page_observations[-1] == PageObservation(
             "browser_open", _BROWSER_URL, redirect, outcome,
-            text_chars=len(_HEADING) if has_text else 0,
+            text_chars=visible_char_count(_HEADING) if has_text else 0,
         )
     elif html == _LONG_PAGE:
         assert state.page_observations[-1] == PageObservation(
-            calls[-1].name, _BROWSER_URL, _BROWSER_URL, "text", len(_HEADING) + len("Extra")
+            calls[-1].name, _BROWSER_URL, _BROWSER_URL, "text", visible_char_count(_HEADING) + visible_char_count("Extra")
         )
     elif expected == _NO_USABLE_TEXT:
         assert state.page_observations[-1] == PageObservation("browser_open", _BROWSER_URL, _BROWSER_URL, "filtered")
@@ -516,3 +516,114 @@ def test_chat_turn_rewrites_false_send_and_buffers_channel(ollama_url: str) -> N
     assert reply == channel_deliveries[0] == MSG_STUB_SEND
     assert _PLANTED_TOKEN not in reply
     assert not state.stream_deltas
+
+
+
+# Architecture review of PR #473: pages whose text is only invisible or blank-rendering
+# characters must not count as page text. They are recorded as filtered, so the reply
+# becomes the filtered no-usable-text reply.
+_INVISIBLE_BODIES = {
+    "zwsp": "\u200b",
+    "bom": "\ufeff",
+    "soft-hyphen": "\u00ad",
+    "rlm-lrm": "\u200f\u200e",
+    "word-joiner": "\u2060",
+    "zwj-zwnj": "\u200d\u200c",
+    "hangul-filler": "\u3164",
+    "blank-braille": "\u2800",
+    "cgj": "\u034f",
+    "vs16": "\ufe0f",
+    "controls": "\u0001\u0002",
+    "zwsp-with-spaces": " \u200b \u200b ",
+}
+
+
+def _run_invisible_page_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, html, followup
+) -> None:
+    redirect = None
+    tool_message = ""
+    expected = _NO_USABLE_TEXT
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HEARTH_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("HEARTH_INTENT_ROUTER", "deterministic")
+    monkeypatch.setenv("HEARTH_NB_BROWSER_ENABLED", "1")
+    monkeypatch.setenv("HEARTH_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    if html == _LONG_PAGE:
+        monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "8192")
+    elif redirect:
+        monkeypatch.setenv("HEARTH_OLLAMA_NUM_CTX", "4096")
+
+    class Backend(FakeBrowserBackend):
+        async def open_url(self, url, *, tool, scope):
+            if html is None:
+                return page_fetch_failed_tool_message(url)
+            if redirect:
+                assert scope.note_open(url, tool=tool) is None
+                assert scope.allow_top_level_request(url)
+                assert scope.allow_redirect_hop(url, redirect, tool=tool)
+                assert scope.allow_top_level_request(redirect)
+                scope.finish_open(success=True)
+                text = cap_browser_visible_text(html) if html == _HIDDEN_PAGE else visible_text_from_html(html)
+                self.page = BrowserPageState(redirect, html=html, text=text)
+                return self.page
+            page = await super().open_url(url, tool=tool, scope=scope)
+            if html in {_FILTERED_LONG, _LONG_PAGE}:
+                assert isinstance(page, BrowserPageState)
+                # Playwright caps inner_text before the tool sanitizes it.
+                page.text = cap_browser_visible_text(html)
+            if html == _LONG_PAGE:
+                page.links = ((_BROWSER_URL + "/details", "Details"),)
+            return page
+
+    backend = Backend(fixtures={"example.com": html or ""})
+    monkeypatch.setattr("hearth_nb.browser.backend._TEST_BACKEND", backend)
+    calls = [ToolCallRequest("open", "browser_open", {"url": _BROWSER_URL})]
+    claim = _HEADING_CLAIM
+    if followup == "refused":
+        calls.append(ToolCallRequest("second", "browser_open", {"url": _OUT_OF_SCOPE}))
+        claim += " I couldn't fetch the second URL."
+    elif followup in {"read", "extract"}:
+        calls.append(ToolCallRequest(followup, f"browser_{followup}", {}))
+    responses = iter([*(LLMResponse(None, [call]) for call in calls), LLMResponse(content=claim)])
+
+    async def respond(self, messages, *args, **kwargs):
+        response = next(responses)
+        if response.content and (html in {_HIDDEN_PAGE, _LONG_PAGE} or redirect and expected == _HEADING_CLAIM):
+            result = next(
+                m["content"] for m in messages if m["role"] == "tool" and m["tool_call_id"] == calls[-1].id
+            )
+            _, marker, preview = result.partition("\nPreview:\n")
+            assert marker
+            assert (_HEADING in preview) == (html != _HIDDEN_PAGE)
+            assert ("Extra" in preview) == (html == _LONG_PAGE)
+        return response
+
+    monkeypatch.setattr(HearthOllamaProvider, "chat", respond)
+    monkeypatch.setattr(HearthOllamaProvider, "chat_stream", respond)
+    state = TurnIntegrityState(user_text=_BROWSER_USER_TEXT)
+    reply = asyncio.run(chat(_BROWSER_USER_TEXT, integrity_state=state))
+
+    assert reply == expected
+    assert tool_message in state.tool_results[0].content
+    assert state.tool_results[0].status == ("error" if html is None else "ok")
+    assert backend.page is None
+    assert len(state.page_observations) == 2 * len(calls)
+    shown = [o for o in state.page_observations if o.tool != "browser_open" or o.outcome != "not_shown"]
+    assert all(o.text_chars == 0 for o in state.page_observations)
+    assert any(o.outcome == "filtered" for o in state.page_observations)
+
+
+@pytest.mark.parametrize("followup", [None, "read", "refused"])
+@pytest.mark.parametrize("body", list(_INVISIBLE_BODIES.values()), ids=list(_INVISIBLE_BODIES))
+def test_invisible_only_browser_page_blocks_invented_heading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, body, followup
+) -> None:
+    _run_invisible_page_case(monkeypatch, tmp_path, f"<p>{body}</p>", followup)
+
+
+@pytest.mark.parametrize("followup", [None, "read"])
+def test_offloaded_invisible_only_browser_page_blocks_invented_heading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, followup
+) -> None:
+    _run_invisible_page_case(monkeypatch, tmp_path, "<p>" + "\u200b" * 5_000 + "</p>", followup)
