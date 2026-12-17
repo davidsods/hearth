@@ -19,7 +19,7 @@ from hearth_nb.acceptance.claim_vs_state import (
 )
 from hearth_nb.document_memory import HearthDbStore
 from hearth_nb.store.db import open_hearth_connection
-from hearth_nb.tracing import TraceStore
+from hearth_nb.tracing import TraceStore, TurnTrace
 
 
 def _hearth_db_conn(data: Path) -> sqlite3.Connection:
@@ -210,6 +210,7 @@ def test_send_claim_requires_explicit_trace_success(
     before = snapshot_hearth_state(data)
     trace = TraceStore(data / "nb" / "traces.db")
     try:
+        trace.begin_turn(TurnTrace("turn1"))
         trace.upsert_turn({"trace_id": "turn1", "started_at": 1})
         attrs = {"tool": tool}
         if result is not None:

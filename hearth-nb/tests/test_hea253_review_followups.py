@@ -33,6 +33,7 @@ def test_badreply_skips_why_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     store = trace_db.TraceStore(db)
     now = time.time()
     try:
+        store.begin_turn(trace_db.TurnTrace("w" * 32))
         store.upsert_turn(
             {
                 "trace_id": "w" * 32,
@@ -56,6 +57,7 @@ def test_badreply_skips_why_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                 "label": WHY_TURN_LABEL,
             }
         )
+        store.begin_turn(trace_db.TurnTrace("r" * 32))
         store.upsert_turn(
             {
                 "trace_id": "r" * 32,

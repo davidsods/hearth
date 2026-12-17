@@ -223,6 +223,7 @@ def test_traces_cli_renders_daemon_and_nb_traces(tmp_path: Path) -> None:
         nb_id = uuid.uuid4().hex
         daemon_id = uuid.uuid4().hex
         now = time.time()
+        nb_rt.store.begin_turn(nb_tracing.TurnTrace(nb_id))
         nb_rt.store.upsert_turn(
             {
                 "trace_id": nb_id,
@@ -260,6 +261,7 @@ def test_traces_cli_renders_daemon_and_nb_traces(tmp_path: Path) -> None:
                 "attrs": {"model": "llama3.2", "input_tokens": 10, "output_tokens": 3},
             }
         )
+        nb_rt.store.begin_turn(nb_tracing.TurnTrace(daemon_id))
         nb_rt.store.upsert_turn(
             {
                 "trace_id": daemon_id,
@@ -324,6 +326,7 @@ def test_prune_max_turns(tmp_path: Path) -> None:
     for i in range(5):
         tid = uuid.uuid4().hex
         ids.append(tid)
+        store.begin_turn(nb_tracing.TurnTrace(tid))
         store.upsert_turn(
             {
                 "trace_id": tid,
@@ -378,6 +381,7 @@ def test_prune_max_mb(tmp_path: Path) -> None:
     blob = "x" * 50_000
     for i in range(6):
         tid = uuid.uuid4().hex
+        store.begin_turn(nb_tracing.TurnTrace(tid))
         store.upsert_turn(
             {
                 "trace_id": tid,

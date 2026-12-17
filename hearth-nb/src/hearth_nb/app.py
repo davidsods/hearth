@@ -23,7 +23,6 @@ from nanobot.agent.tools.base import Tool
 from nanobot.agent.tools.registry import ToolRegistry
 from nanobot.config.home import set_home_path
 from nanobot.config.schema import Config
-from nanobot.providers.base import LLMResponse
 from nanobot.providers.generation import GenerationSettings
 from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 
@@ -488,14 +487,6 @@ class HearthOllamaProvider(OpenAICompatProvider):
             on_tool_call_delta=on_tool_call_delta,
             provider_context=provider_context,
         )
-
-    async def chat_stream_with_retry(self, *args: Any, **kwargs: Any) -> LLMResponse:
-        response = await super().chat_stream_with_retry(*args, **kwargs)
-        turn = trace_db.current_turn()
-        if turn is not None and turn.enabled:
-            # The runner can discard calls in no-tools finalization before invoking hooks.
-            turn.note_browser_fill_calls(response.tool_calls)
-        return response
 
 
 def _forbidden_modules_loaded_since(before: frozenset[str]) -> list[str]:

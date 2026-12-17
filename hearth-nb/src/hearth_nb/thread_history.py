@@ -359,11 +359,19 @@ class ThreadHistory:
         tool_outputs: Sequence[str] | None = None,
         untrusted: bool = False,
     ) -> None:
+        from hearth_nb.tracing import current_turn
+
         user_text = redact_secrets(user_text)
         reply = redact_secrets(reply)
         parts = _untrusted_parts(reply, tool_outputs or ())
         if parts is None and untrusted:
             parts = ("", reply.strip())
+        turn = current_turn()
+        if turn is not None:
+            user_text = turn.redact_fill(user_text)
+            reply = turn.redact_fill(reply)
+            if parts is not None:
+                parts = (turn.redact_fill(parts[0]), turn.redact_fill(parts[1]))
         if parts is None:
             user_text, stored = _fit_plain(user_text, reply, self._max_chars)
             stored_untrusted = False

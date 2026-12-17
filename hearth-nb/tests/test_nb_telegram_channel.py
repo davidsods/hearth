@@ -297,6 +297,7 @@ def test_badreply_writes_loadable_draft(tmp_path: Path, monkeypatch: pytest.Monk
     trace_id = "abc123deadbeef" * 2
     now = time.time()
     try:
+        store.begin_turn(trace_db.TurnTrace(trace_id))
         store.upsert_turn(
             {
                 "trace_id": trace_id,
